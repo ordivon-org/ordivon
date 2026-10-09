@@ -152,3 +152,67 @@ def test_configured_file_supports_repeated_agent_launches_without_reprompt(
     assert SENTINEL not in combined
     assert "workstation.discord_user_provider" in first.stdout
     assert "workstation.discord_user_provider" in second.stdout
+
+
+DCE_BOOTSTRAP = SCRIPTS / "discord-dce-bootstrap.sh"
+DCE_RUN = SCRIPTS / "discord-dce-run.sh"
+
+
+def make_fake_dce(tmp_path: Path) -> Path:
+    path = tmp_path / "DiscordChatExporter.Cli"
+    path.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "if [[ \"${1:-}\" == \"--version\" ]]; then printf 'v2.48.0\\n'; exit 0; fi\n"
+        "printf 'DISCORD_TOKEN_PRESENT=%s\\n' \"${DISCORD_TOKEN:+yes}\"\n"
+        "printf 'DCE_ARGS=%s\\n' \"$*\"\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def test_dce_bootstrap_plan_is_pinned_and_arch_qualified(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    proc = run_script(DCE_BOOTSTRAP, "--print-plan", env=env)
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["version"] == "2.48"
+    assert payload["asset"] in {
+        "DiscordChatExporter.Cli.linux-x64.zip",
+        "DiscordChatExporter.Cli.linux-arm64.zip",
+    }
+    assert len(payload["sha256"]) == 64
+    assert payload["url"].endswith(payload["asset"])
+
+
+def test_dce_runner_uses_shared_file_without_echoing_token(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_dce = make_fake_dce(tmp_path)
+    env["ORDIVON_DCE_CLI"] = str(fake_dce)
+
+    source = tmp_path / "token-source"
+    source.write_text(SENTINEL, encoding="utf-8")
+    installed = run_script(INSTALL, "--from", str(source), env=env)
+    assert installed.returncode == 0, installed.stderr
+
+    proc = run_script(DCE_RUN, "export", "--channel", "123", env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert SENTINEL not in proc.stderr
+    assert "DISCORD_TOKEN_PRESENT=yes" in proc.stdout
+    assert "DCE_ARGS=export --channel 123" in proc.stdout
+
+
+def test_dce_runner_supports_ordivon_env_fallback_without_argv_secret(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_dce = make_fake_dce(tmp_path)
+    env["ORDIVON_DCE_CLI"] = str(fake_dce)
+    env["ORDIVON_DISCORD_USER_TOKEN"] = SENTINEL
+
+    proc = run_script(DCE_RUN, "export", "--guild", "456", env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert SENTINEL not in proc.stderr
+    assert "DISCORD_TOKEN_PRESENT=yes" in proc.stdout
+    assert "DCE_ARGS=export --guild 456" in proc.stdout

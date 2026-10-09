@@ -140,3 +140,61 @@ Primary launch checkpoint is complete when:
 4. one locally configured real token is eventually present for an authenticated smoke.
 
 No live token is required to freeze this operations candidate.
+
+
+## DiscordChatExporter historical bulk operations
+
+Agent 2's historical adapter uses DiscordChatExporter 2.48 and accepts an alternate executable path.
+Agent 8 provides a pinned executable bootstrap plus a credential wrapper for that seam.
+
+Install or verify the pinned DCE CLI:
+
+\`\`\`bash
+platform/workstation/scripts/discord-dce-bootstrap.sh
+\`\`\`
+
+The bootstrap selects the Linux asset for the current architecture, verifies the official 2.48
+SHA-256 before extraction, verifies the executable reports \`v2.48.0\`, and installs it under:
+
+\`\`\`text
+~/.local/share/ordivon/discord-chat-exporter/2.48/
+\`\`\`
+
+with a convenience symlink at:
+
+\`\`\`text
+~/.local/bin/DiscordChatExporter.Cli
+\`\`\`
+
+For planning/CI without network:
+
+\`\`\`bash
+platform/workstation/scripts/discord-dce-bootstrap.sh --print-plan
+\`\`\`
+
+Run DCE through the shared Ordivon credential file:
+
+\`\`\`bash
+platform/workstation/scripts/discord-dce-run.sh export ...
+\`\`\`
+
+The wrapper maps the configured Ordivon token source to DCE's native \`DISCORD_TOKEN\` child
+environment and then execs the pinned CLI. It never adds the token to DCE argv.
+
+Credential precedence for DCE execution:
+
+1. \`ORDIVON_DISCORD_TOKEN_FILE\`;
+2. the default \`~/.config/ordivon/discord/user-token\` file;
+3. \`ORDIVON_DISCORD_USER_TOKEN\`;
+4. an already configured native \`DISCORD_TOKEN\`.
+
+When Agent 2's Python adapter is composed, pass the wrapper as its executable:
+
+\`\`\`bash
+python -m workstation.discord_dce_adapter export \
+  --request request.json \
+  --state-dir state \
+  --executable /path/to/platform/workstation/scripts/discord-dce-run.sh
+\`\`\`
+
+That keeps Agent 2's command/receipt contract unchanged while giving DCE the credential it expects.
