@@ -191,7 +191,7 @@ def test_history_defaults_direct_but_historical_hint_routes_indexed() -> None:
     ))
 
     assert fresh["routeUsed"] == "DIRECT"
-    assert fresh["data"][0]["content"] == "fresh"
+    assert fresh["data"]["messages"][0]["content"] == "fresh"
     assert historical["routeUsed"] == "INDEXED"
     assert historical["data"]["messages"][0]["content"] == "historical"
 
@@ -399,3 +399,125 @@ def test_history_fallback_never_drops_direct_only_cursor_arguments() -> None:
         )
 
     assert index.calls == []
+
+
+def test_direct_and_indexed_history_share_stable_message_core_schema() -> None:
+    class SameMessageProvider(FakeProvider):
+        async def fetch_messages(
+            self,
+            channel_id,
+            *,
+            limit=100,
+            before=None,
+            after=None,
+            oldest_first=None,
+        ):
+            return [
+                {
+                    "id": "50",
+                    "guildId": "10",
+                    "channelId": str(channel_id),
+                    "author": {"id": "2", "name": "alice"},
+                    "content": "same",
+                    "createdAt": "2026-10-09T12:00:00+00:00",
+                    "editedAt": "2026-10-09T12:01:00+00:00",
+                    "attachments": [{"id": "a1", "filename": "x.txt"}],
+                    "embeds": [],
+                    "reactions": [],
+                    "reference": None,
+                }
+            ]
+
+    class SameMessageIndex(FakeIndex):
+        def timeline(self, **kwargs):
+            return {
+                "messages": [
+                    {
+                        "messageId": "50",
+                        "guildId": "10",
+                        "channelId": "20",
+                        "authorId": "2",
+                        "content": "same",
+                        "createdAtMs": 1791547200000,
+                        "editedAtMs": 1791547260000,
+                        "observedAtMs": 1791547261000,
+                        "state": "PRESENT",
+                    }
+                ],
+                "coverage": {"standing": "UNKNOWN"},
+                "hasMore": False,
+            }
+
+    api = DiscordAgentAPI(provider=SameMessageProvider(), index=SameMessageIndex())
+    direct = asyncio.run(
+        api.execute("history", {"channelId": "20"}, route=Route.DIRECT)
+    )
+    indexed = asyncio.run(
+        api.execute("history", {"channelId": "20"}, route=Route.INDEXED)
+    )
+
+    direct_message = direct["data"]["messages"][0]
+    indexed_message = indexed["data"]["messages"][0]
+    core = (
+        "messageId",
+        "guildId",
+        "channelId",
+        "authorId",
+        "content",
+        "createdAtMs",
+        "editedAtMs",
+        "source",
+        "sourceFreshness",
+        "observedAtMs",
+    )
+    assert tuple(key for key in core if key in direct_message) == core
+    assert tuple(key for key in core if key in indexed_message) == core
+    assert {
+        key: direct_message[key]
+        for key in ("messageId", "guildId", "channelId", "authorId", "content", "createdAtMs", "editedAtMs")
+    } == {
+        key: indexed_message[key]
+        for key in ("messageId", "guildId", "channelId", "authorId", "content", "createdAtMs", "editedAtMs")
+    }
+    assert direct_message["source"] == "DIRECT"
+    assert direct_message["sourceFreshness"] == "LIVE_REQUEST"
+    assert direct_message["observedAtMs"] is None
+    assert direct_message["attachments"][0]["filename"] == "x.txt"
+    assert indexed_message["source"] == "INDEXED"
+    assert indexed_message["sourceFreshness"] == "LOCAL_INDEX"
+    assert indexed_message["observedAtMs"] == 1791547261000
+
+
+def test_history_outer_shape_and_direct_continuation_are_route_stable() -> None:
+    api = DiscordAgentAPI(provider=FakeProvider(), index=FakeIndex())
+
+    direct = asyncio.run(
+        api.execute("history", {"channelId": "20", "limit": 5})
+    )
+    indexed = asyncio.run(
+        api.execute(
+            "history",
+            {"channelId": "20", "limit": 5},
+            freshness=Freshness.HISTORICAL,
+        )
+    )
+
+    assert set(direct["data"]) == {"messages", "page", "coverage"}
+    assert set(indexed["data"]) == {"messages", "page", "coverage"}
+    assert direct["data"]["page"]["hasMore"] is None
+    assert direct["data"]["page"]["nextBeforeMessageId"] == "50"
+    assert indexed["data"]["page"]["hasMore"] is False
+
+
+def test_search_and_message_reads_use_normalized_message_core() -> None:
+    api = DiscordAgentAPI(index=FakeIndex())
+
+    search = asyncio.run(api.execute("search", {"query": "x"}))
+    message = asyncio.run(api.execute("message", {"messageId": "60"}))
+
+    assert search["data"]["messages"][0]["messageId"] == "60"
+    assert search["data"]["messages"][0]["source"] == "INDEXED"
+    assert message["data"]["messageId"] == "60"
+    assert message["data"]["source"] == "INDEXED"
+    assert "createdAtMs" in message["data"]
+    assert "authorId" in message["data"]

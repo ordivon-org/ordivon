@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -150,6 +151,118 @@ def _history_argument_families(
     )
 
 
+def _timestamp_ms(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return int(parsed.timestamp() * 1000)
+
+
+def _normalized_message(
+    value: Mapping[str, Any],
+    *,
+    route: Route,
+) -> dict[str, Any]:
+    author = value.get("author")
+    author_id = value.get("authorId")
+    if author_id is None and isinstance(author, Mapping):
+        author_id = author.get("id")
+
+    message_id = value.get("messageId")
+    if message_id is None:
+        message_id = value.get("id")
+
+    created_at_ms = value.get("createdAtMs")
+    if created_at_ms is None:
+        created_at_ms = _timestamp_ms(value.get("createdAt"))
+    else:
+        created_at_ms = _timestamp_ms(created_at_ms)
+
+    edited_at_ms = value.get("editedAtMs")
+    if edited_at_ms is None:
+        edited_at_ms = _timestamp_ms(value.get("editedAt"))
+    else:
+        edited_at_ms = _timestamp_ms(edited_at_ms)
+
+    result: dict[str, Any] = {
+        "messageId": None if message_id is None else str(message_id),
+        "guildId": (
+            None if value.get("guildId") is None else str(value.get("guildId"))
+        ),
+        "channelId": (
+            None if value.get("channelId") is None else str(value.get("channelId"))
+        ),
+        "authorId": None if author_id is None else str(author_id),
+        "content": str(value.get("content") or ""),
+        "createdAtMs": created_at_ms,
+        "editedAtMs": edited_at_ms,
+        "source": route.value,
+        "sourceFreshness": "LIVE_REQUEST" if route is Route.DIRECT else "LOCAL_INDEX",
+        "observedAtMs": _timestamp_ms(value.get("observedAtMs")),
+    }
+
+    rich_fields = (
+        "author",
+        "attachments",
+        "embeds",
+        "reactions",
+        "reference",
+        "mentions",
+        "roleMentions",
+        "pinned",
+        "type",
+        "tts",
+        "mentionEveryone",
+        "state",
+        "deletedAtMs",
+        "versionRef",
+        "versions",
+        "matchedVersionRef",
+        "score",
+    )
+    for field in rich_fields:
+        if field in value:
+            result[field] = value[field]
+    return result
+
+
+def _normalized_messages(
+    values: Any,
+    *,
+    route: Route,
+) -> list[dict[str, Any]]:
+    if not isinstance(values, list):
+        raise DiscordAgentAPIError(
+            "BACKEND_CONTRACT_ERROR",
+            "message collection backend result must be a list",
+        )
+    normalized = []
+    for value in values:
+        if not isinstance(value, Mapping):
+            raise DiscordAgentAPIError(
+                "BACKEND_CONTRACT_ERROR",
+                "message collection item must be an object",
+            )
+        normalized.append(_normalized_message(value, route=route))
+    return normalized
+
+
 class DiscordAgentAPI:
     """Agent-facing facade over direct Discord and local indexed conversation backends.
 
@@ -283,6 +396,12 @@ class DiscordAgentAPI:
 
         try:
             data = await self._execute_on(selected, operation, args)
+            data = self._normalize_result_data(
+                operation,
+                data,
+                route=selected,
+                arguments=args,
+            )
             return self._envelope(
                 operation=operation,
                 route_requested=requested_route,
@@ -309,6 +428,12 @@ class DiscordAgentAPI:
                 raise
             try:
                 data = await self._execute_on(fallback, operation, args)
+                data = self._normalize_result_data(
+                    operation,
+                    data,
+                    route=fallback,
+                    arguments=args,
+                )
             except Exception:
                 raise primary_exc
             return self._envelope(
@@ -483,6 +608,114 @@ class DiscordAgentAPI:
             "ROUTE_UNSUPPORTED",
             f"{operation} is not implemented on the indexed route",
         )
+
+    def _normalize_result_data(
+        self,
+        operation: str,
+        data: Any,
+        *,
+        route: Route,
+        arguments: Mapping[str, Any],
+    ) -> Any:
+        if operation == "history":
+            if route is Route.DIRECT:
+                messages = _normalized_messages(data, route=route)
+                page: dict[str, Any] = {
+                    "hasMore": None,
+                    "nextCursor": None,
+                    "nextBeforeMessageId": None,
+                    "nextAfterMessageId": None,
+                }
+                if messages:
+                    last_message_id = messages[-1]["messageId"]
+                    if _pick(arguments, "oldestFirst", "oldest_first") is True:
+                        page["nextAfterMessageId"] = last_message_id
+                    else:
+                        page["nextBeforeMessageId"] = last_message_id
+                return {
+                    "messages": messages,
+                    "page": page,
+                    "coverage": None,
+                }
+
+            if not isinstance(data, Mapping):
+                raise DiscordAgentAPIError(
+                    "BACKEND_CONTRACT_ERROR",
+                    "indexed history backend result must be an object",
+                )
+            return {
+                "messages": _normalized_messages(data.get("messages", []), route=route),
+                "page": {
+                    "hasMore": data.get("hasMore"),
+                    "nextCursor": data.get("nextCursor"),
+                    "nextBeforeMessageId": None,
+                    "nextAfterMessageId": None,
+                },
+                "coverage": data.get("coverage"),
+                **(
+                    {"ordering": data["ordering"]}
+                    if "ordering" in data
+                    else {}
+                ),
+            }
+
+        if operation in {"search", "timeline", "thread"}:
+            if not isinstance(data, Mapping):
+                raise DiscordAgentAPIError(
+                    "BACKEND_CONTRACT_ERROR",
+                    f"{operation} backend result must be an object",
+                )
+            result = dict(data)
+            result["messages"] = _normalized_messages(
+                data.get("messages", []),
+                route=route,
+            )
+            return result
+
+        if operation == "message":
+            if data is None:
+                return None
+            if not isinstance(data, Mapping):
+                raise DiscordAgentAPIError(
+                    "BACKEND_CONTRACT_ERROR",
+                    "message backend result must be an object",
+                )
+            return _normalized_message(data, route=route)
+
+        if operation == "context":
+            if not isinstance(data, Mapping):
+                raise DiscordAgentAPIError(
+                    "BACKEND_CONTRACT_ERROR",
+                    "context backend result must be an object",
+                )
+            result = dict(data)
+            result["messages"] = _normalized_messages(
+                data.get("messages", []),
+                route=route,
+            )
+            ancestors = data.get("replyAncestors", [])
+            if isinstance(ancestors, list):
+                normalized_ancestors = []
+                for value in ancestors:
+                    if isinstance(value, Mapping):
+                        normalized_ancestors.append(
+                            _normalized_message(value, route=route)
+                        )
+                result["replyAncestors"] = normalized_ancestors
+            return result
+
+        if operation == "pins":
+            return {
+                "messages": _normalized_messages(data, route=route),
+                "page": {
+                    "hasMore": False,
+                    "nextCursor": None,
+                    "nextBeforeMessageId": None,
+                    "nextAfterMessageId": None,
+                },
+            }
+
+        return data
 
     def _envelope(
         self,

@@ -164,3 +164,66 @@ An explicit route rejects arguments it cannot preserve. Likewise, opt-in fallbac
 occurs when the same request is semantically representable on the fallback route. This
 prevents a provider failure from turning, for example, `before=<snowflake>` into an
 unbounded local timeline query.
+
+
+## Stable Agent message contract
+
+Backend-native message objects are normalized at the Agent-facing boundary. The stable
+core is identical whether a message came from the direct provider or the local index:
+
+- `messageId`
+- `guildId`
+- `channelId`
+- `authorId`
+- `content`
+- `createdAtMs`
+- `editedAtMs`
+- `source` = `DIRECT` | `INDEXED`
+- `sourceFreshness` = `LIVE_REQUEST` | `LOCAL_INDEX`
+- `observedAtMs` when the index has an observation timestamp
+
+Rich fields remain available when the backend has them: `author`, `attachments`,
+`embeds`, `reactions`, `reference`, mentions, state/version metadata and score.
+
+`history` has one outer shape on both routes:
+
+```json
+{
+  "messages": [],
+  "page": {
+    "hasMore": null,
+    "nextCursor": null,
+    "nextBeforeMessageId": null,
+    "nextAfterMessageId": null
+  },
+  "coverage": null
+}
+```
+
+For direct history the facade does not guess whether another page exists, so
+`hasMore=null`. It does expose a deterministic Snowflake continuation anchor from the
+last returned message: normally `nextBeforeMessageId`, or `nextAfterMessageId` when
+`oldestFirst=true`.
+
+Indexed search/timeline/thread/message/context results also normalize their message core,
+while retaining index-specific coverage/version metadata.
+
+## Historical bulk acquisition handoff
+
+Agent 2's DCE historical lane is an acquisition path feeding the local index; it is not a
+third Agent query route. Agent workflows remain:
+
+```
+large historical backfill -> DCE -> local index -> INDEXED queries
+fresh/current request      -> discord.py-self -> DIRECT
+```
+
+Until the currently reported DCE multi-file CSV defects are closed, the Agent-facing
+integration preference is:
+
+- guild / multi-channel bulk: **Json**
+- channel/thread bulk where stable message identity matters: **Json**
+- Csv: compatibility/search-only single-context input, not the default acquisition format
+
+This keeps the router independent from DCE's internal pagination and avoids treating
+identity-lossy multi-channel CSV as a normal indexed truth source.
