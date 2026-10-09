@@ -1,0 +1,142 @@
+# Discord provider operations R1
+
+Status: Agent 8 credential / operations candidate under Human Decision Baseline R2.
+
+## Operational decision
+
+The primary launch environment is the existing Linux/WSL Workstation Runtime.
+
+Reasons:
+
+- `discord.py-self==2.1.0` is already pinned and mechanically verified in the Linux Workstation environment;
+- Ordivon Runtime already executes Workstation Python jobs there;
+- a WSL-local credential file gives stable unattended Agent launches without requiring a Human prompt on every command;
+- Windows-native provider execution remains optional until it has equal dependency/runtime evidence.
+
+The default credential path is:
+
+```text
+~/.config/ordivon/discord/user-token
+```
+
+The file is the preferred automation mechanism. Direct environment input remains supported by the provider for interactive/legacy use.
+
+## One-time bootstrap
+
+From the repository root:
+
+```bash
+platform/workstation/scripts/discord-provider-bootstrap.sh
+```
+
+Bootstrap:
+
+1. installs/synchronizes the pinned `discord` dependency group;
+2. verifies `discord.py-self` and the provider module import;
+3. creates the local Discord config directory;
+4. reports whether a credential file is configured;
+5. never prints credential contents.
+
+Bootstrap succeeds even when no real token is present so implementation and CI do not depend on a live account.
+
+## Install or replace the local token
+
+The launcher expects a local file rather than a token value on its command line.
+
+```bash
+platform/workstation/scripts/discord-provider-install-token.sh --from /path/to/local/token-file
+```
+
+The installer copies the file atomically to the default provider location with mode `0600` and reports only path/metadata.
+
+It can also read from stdin:
+
+```bash
+platform/workstation/scripts/discord-provider-install-token.sh --from -
+```
+
+No token text is printed.
+
+A token initially staged on Windows can be copied once from its WSL-visible path with `--from`. The steady-state provider credential should stay in the WSL-local config path so Runtime launches do not depend on a Windows mount or interactive desktop session.
+
+## Agent / Runtime launch
+
+Use:
+
+```bash
+platform/workstation/scripts/discord-provider-run.sh status
+platform/workstation/scripts/discord-provider-run.sh guilds
+platform/workstation/scripts/discord-provider-run.sh channels --guild-id <id>
+platform/workstation/scripts/discord-provider-run.sh messages --channel-id <id> --limit 200
+```
+
+The launcher:
+
+- selects explicit `--token-file`, then `ORDIVON_DISCORD_TOKEN_FILE`, then the default file;
+- verifies the selected file is readable and non-empty;
+- best-effort normalizes its mode to `0600`;
+- removes a stale `ORDIVON_DISCORD_USER_TOKEN` from the child environment when file mode is selected;
+- invokes the pinned provider through `uv run --group discord`;
+- does not use shell tracing or print credential contents.
+
+For Agent automation, pass only the command and ordinary provider arguments. The token file can remain configured between runs, so no repeated Human interaction is required.
+
+## Environment fallback
+
+`ORDIVON_DISCORD_USER_TOKEN` remains supported because Human Decision Baseline R2 explicitly permits practical token-owning providers.
+
+For generic Ordivon Runtime automation, the local file is preferable because Runtime can retain explicit execution environment values as operational evidence. A file path is sufficient for the launcher; credential bytes do not need to be placed in the Job proposal.
+
+This is an operational preference, not a least-authority product gate.
+
+## Windows versus WSL
+
+Current recommendation:
+
+| Placement | Standing | Use |
+| --- | --- | --- |
+| WSL local config | PRIMARY | Agent/Runtime one-shot provider |
+| Windows local file | OPTIONAL STAGING | one-time import into WSL or future Windows-native provider |
+| Environment variable | SUPPORTED FALLBACK | interactive/legacy use |
+| Windows Credential Manager / DPAPI | HOLD | add only if operational need justifies it |
+
+Windows-native execution can be added later if it becomes materially more reliable than the proven Linux Runtime path.
+
+Current 2026-10-09 active-user Windows census found only Microsoft Store python/python3 aliases, no py, no uv, and no usable native Python version readback. This is why Windows-native is not the first operational target.
+
+## Routine lifecycle
+
+Install once, then reuse:
+
+```text
+bootstrap
+  -> install/replace token file once
+  -> discord-provider-run.sh <operation>
+  -> repeat operations without Human re-entry
+```
+
+Replacing the token is the same installer command against a new source file.
+
+## Failure behavior
+
+The scripts fail with a short non-secret error when:
+
+- the source credential file is missing or empty;
+- the configured provider token file is unreadable or empty;
+- no credential source exists;
+- dependency/import bootstrap fails.
+
+They intentionally do not print the token while diagnosing these cases.
+
+## Integration handoff
+
+Agent 3 owns the provider core. Agent 8 owns these operational files.
+
+Primary launch checkpoint is complete when:
+
+1. Agent 1 confirms the upstream/library identity;
+2. Agent 3 exact provider candidate is green;
+3. this bootstrap/launcher suite passes with synthetic credentials;
+4. one locally configured real token is eventually present for an authenticated smoke.
+
+No live token is required to freeze this operations candidate.

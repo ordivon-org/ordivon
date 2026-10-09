@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+INSTALL = SCRIPTS / "discord-provider-install-token.sh"
+BOOTSTRAP = SCRIPTS / "discord-provider-bootstrap.sh"
+RUN = SCRIPTS / "discord-provider-run.sh"
+SENTINEL = "SYNTHETIC_DISCORD_TOKEN_DO_NOT_PRINT"
+
+
+def run_script(path: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(path), *args],
+        cwd=ROOT,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def make_fake_uv(tmp_path: Path) -> Path:
+    path = tmp_path / "fake-uv"
+    path.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "printf 'FAKE_UV_ARGS=%s\\n' \"$*\"\n"
+        "printf 'DIRECT_TOKEN_PRESENT=%s\\n' \"${ORDIVON_DISCORD_USER_TOKEN:+yes}\"\n"
+        "printf 'TOKEN_FILE=%s\\n' \"${ORDIVON_DISCORD_TOKEN_FILE:-}\"\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def clean_env(tmp_path: Path) -> dict[str, str]:
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path / "home")
+    env.pop("ORDIVON_DISCORD_USER_TOKEN", None)
+    env.pop("ORDIVON_DISCORD_TOKEN_FILE", None)
+    return env
+
+
+def test_install_token_is_atomic_private_and_does_not_echo(tmp_path: Path) -> None:
+    source = tmp_path / "source-token"
+    source.write_text(SENTINEL + "\n", encoding="utf-8")
+    env = clean_env(tmp_path)
+
+    proc = run_script(INSTALL, "--from", str(source), env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert SENTINEL not in proc.stderr
+    payload = json.loads(proc.stdout)
+    target = Path(payload["targetPath"])
+    assert target.read_text(encoding="utf-8") == SENTINEL + "\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(target.parent.stat().st_mode) == 0o700
+    assert payload["secretContentReturned"] is False
+
+
+def test_bootstrap_works_without_real_token_and_reports_metadata(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_uv = make_fake_uv(tmp_path)
+    env["ORDIVON_UV_BIN"] = str(fake_uv)
+    env["ORDIVON_DISCORD_SKIP_SYNC"] = "1"
+
+    proc = run_script(BOOTSTRAP, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    lines = proc.stdout.splitlines()
+    payload = json.loads(lines[-1])
+    assert payload["tokenConfigured"] is False
+    assert payload["secretContentReturned"] is False
+    assert "FAKE_UV_ARGS=" in proc.stdout
+
+
+def test_launcher_prefers_file_and_drops_stale_direct_env(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_uv = make_fake_uv(tmp_path)
+    env["ORDIVON_UV_BIN"] = str(fake_uv)
+    source = tmp_path / "token-source"
+    source.write_text(SENTINEL, encoding="utf-8")
+
+    installed = run_script(INSTALL, "--from", str(source), env=env)
+    assert installed.returncode == 0
+    target = json.loads(installed.stdout)["targetPath"]
+
+    env["ORDIVON_DISCORD_USER_TOKEN"] = SENTINEL + "-stale"
+    proc = run_script(RUN, "status", env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert "DIRECT_TOKEN_PRESENT=yes" not in proc.stdout
+    assert f"TOKEN_FILE={target}" in proc.stdout
+    assert "--token-file" in proc.stdout
+    assert "workstation.discord_user_provider" in proc.stdout
+
+
+def test_launcher_supports_direct_env_fallback_without_echo(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_uv = make_fake_uv(tmp_path)
+    env["ORDIVON_UV_BIN"] = str(fake_uv)
+    env["ORDIVON_DISCORD_USER_TOKEN"] = SENTINEL
+
+    proc = run_script(RUN, "guilds", env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert SENTINEL not in proc.stderr
+    assert "DIRECT_TOKEN_PRESENT=yes" in proc.stdout
+    assert "workstation.discord_user_provider" in proc.stdout
+
+
+def test_launcher_fails_without_any_credential_source(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_uv = make_fake_uv(tmp_path)
+    env["ORDIVON_UV_BIN"] = str(fake_uv)
+
+    proc = run_script(RUN, "status", env=env)
+
+    assert proc.returncode == 5
+    assert "credential is not configured" in proc.stderr.lower()
+    assert SENTINEL not in proc.stderr
+
+
+def test_configured_file_supports_repeated_agent_launches_without_reprompt(
+    tmp_path: Path,
+) -> None:
+    env = clean_env(tmp_path)
+    fake_uv = make_fake_uv(tmp_path)
+    env["ORDIVON_UV_BIN"] = str(fake_uv)
+    source = tmp_path / "token-source"
+    source.write_text(SENTINEL, encoding="utf-8")
+
+    installed = run_script(INSTALL, "--from", str(source), env=env)
+    assert installed.returncode == 0
+
+    first = run_script(RUN, "status", env=env)
+    second = run_script(RUN, "guilds", env=env)
+
+    assert first.returncode == 0, first.stderr
+    assert second.returncode == 0, second.stderr
+    combined = first.stdout + first.stderr + second.stdout + second.stderr
+    assert SENTINEL not in combined
+    assert "workstation.discord_user_provider" in first.stdout
+    assert "workstation.discord_user_provider" in second.stdout
