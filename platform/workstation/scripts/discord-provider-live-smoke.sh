@@ -50,10 +50,10 @@ done
 
 [[ "$GUILD_ID" =~ ^[0-9]+$ ]] || { echo "guild id must be decimal" >&2; exit 2; }
 [[ "$CHANNEL_ID" =~ ^[0-9]+$ ]] || { echo "channel id must be decimal" >&2; exit 2; }
-[[ "$LIMIT" =~ ^[0-9]+$ ]] && (( LIMIT >= 1 && LIMIT <= 100 )) || {
+if ! [[ "$LIMIT" =~ ^[0-9]+$ ]] || (( LIMIT < 1 || LIMIT > 100 )); then
   echo "limit must be an integer in 1..100" >&2
   exit 2
-}
+fi
 [[ -x "$RUNNER" ]] || { echo "Discord provider runner is not executable: $RUNNER" >&2; exit 2; }
 
 DEFAULT_TOKEN_FILE="${HOME}/.config/ordivon/discord/user-token"
@@ -82,8 +82,7 @@ PY
 fi
 
 tmp="$(mktemp -d)"
-cleanup() { rm -rf -- "$tmp"; }
-trap cleanup EXIT
+trap 'rm -rf -- "$tmp"' EXIT
 
 provider_calls=0
 run_step() {
