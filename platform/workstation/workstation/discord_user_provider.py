@@ -275,6 +275,10 @@ def _serialize_channel(channel: Any) -> dict[str, Any]:
     parent = getattr(channel, "parent", None)
     applied_tags = getattr(channel, "applied_tags", ()) or ()
     available_tags = getattr(channel, "available_tags", ()) or ()
+    recipient = getattr(channel, "recipient", None)
+    recipients = list(getattr(channel, "recipients", ()) or ())
+    if recipient is not None and all(_id(item) != _id(recipient) for item in recipients):
+        recipients.insert(0, recipient)
     return {
         "id": _id(channel),
         "guildId": _id(guild),
@@ -307,14 +311,22 @@ def _serialize_channel(channel: Any) -> dict[str, Any]:
         "videoQualityMode": _enum_name(getattr(channel, "video_quality_mode", None)),
         "permissionsSynced": getattr(channel, "permissions_synced", None),
         "permissionOverwrites": _serialize_permission_overwrites(channel),
+        "recipientId": _id(recipient),
+        "recipientIds": [_id(item) for item in recipients],
+        "recipients": [_serialize_user(item) for item in recipients],
     }
 
 
 def _serialize_guild(guild: Any) -> dict[str, Any]:
+    owner = getattr(guild, "owner", None)
+    if isinstance(owner, bool) or owner is None:
+        owner_projection: bool | dict[str, Any] | None = owner
+    else:
+        owner_projection = _serialize_user(owner)
     return {
         "id": _id(guild),
         "name": getattr(guild, "name", None),
-        "owner": getattr(guild, "owner", None),
+        "owner": owner_projection,
         "ownerId": _id(getattr(guild, "owner_id", None)),
         "memberCount": getattr(guild, "member_count", None)
         or getattr(guild, "approximate_member_count", None),

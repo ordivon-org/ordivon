@@ -113,6 +113,8 @@ class FakeChannel:
         self.archive_timestamp = None
         self.auto_archive_duration = None
         self.applied_tags = []
+        self.recipient = None
+        self.recipients = []
         self.available_tags = [
             SimpleNamespace(id=71, name="help", moderated=False, emoji="❓")
         ]
@@ -174,7 +176,7 @@ class FakeGuild:
     def __init__(self, guild_id=1, name="Guild"):
         self.id = guild_id
         self.name = name
-        self.owner = False
+        self.owner = fake_user(99, "owner")
         self.owner_id = 99
         self.member_count = 3
         self.approximate_presence_count = 2
@@ -277,7 +279,19 @@ class FakeClient:
         self.guild.threads = [thread]
         self.channel.threads = [thread]
         self.channel.archived = [archived]
-        self.private = [FakeChannel(4, guild=None, name="dm")]
+        dm = FakeChannel(4, guild=None, name="dm")
+        dm.type = FakeType("private")
+        dm.recipient = fake_user(77, "dm-recipient")
+        dm.recipients = [dm.recipient]
+
+        group_dm = FakeChannel(6, guild=None, name="group")
+        group_dm.type = FakeType("group")
+        group_dm.recipients = [
+            fake_user(78, "group-one"),
+            fake_user(79, "group-two"),
+        ]
+
+        self.private = [dm, group_dm]
         self.gateway_connected = False
 
     async def login(self, token):
@@ -438,6 +452,8 @@ def test_provider_core_read_surface():
     assert status["currentUser"]["id"] == "7"
     assert user["id"] == "70"
     assert guilds[0]["id"] == "1"
+    assert guilds[0]["ownerId"] == "99"
+    assert guilds[0]["owner"]["id"] == "99"
     assert channel["id"] == "2"
     assert channel["availableTags"][0]["name"] == "help"
     assert channel["defaultLayout"] == "list_view"
@@ -446,6 +462,12 @@ def test_provider_core_read_surface():
     assert channel_threads[0]["id"] == "3"
     assert archived_threads[0]["id"] == "5"
     assert private_channels[0]["id"] == "4"
+    assert private_channels[0]["recipientId"] == "77"
+    assert private_channels[0]["recipientIds"] == ["77"]
+    assert private_channels[0]["recipients"][0]["id"] == "77"
+    assert private_channels[1]["id"] == "6"
+    assert private_channels[1]["recipientId"] is None
+    assert private_channels[1]["recipientIds"] == ["78", "79"]
     assert roles[0]["id"] == "50"
     assert roles[0]["permissions"]["view_channel"] is True
     assert permissions["currentUserPermissions"]["send_messages"] is True
@@ -572,3 +594,25 @@ def test_gateway_open_failure_cleans_task_state():
             await provider.close()
 
     run(scenario())
+
+
+def test_guild_and_private_channel_projection_is_json_safe():
+    provider = DiscordUserProvider("token", client=FakeClient())
+
+    async def scenario():
+        await provider.open()
+        try:
+            return await provider.list_guilds(), await provider.list_private_channels()
+        finally:
+            await provider.close()
+
+    guilds, private_channels = run(scenario())
+    import json
+
+    payload = json.dumps(
+        {"guilds": guilds, "privateChannels": private_channels},
+        sort_keys=True,
+    )
+    assert '"ownerId": "99"' in payload
+    assert '"recipientId": "77"' in payload
+    assert '"recipientIds": ["78", "79"]' in payload

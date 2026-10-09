@@ -72,9 +72,9 @@ Gateway-backed cache/member behavior; it is not a permanent daemon.
 R1 exposes:
 
 - current account identity and direct user lookup;
-- guild enumeration/details;
+- guild enumeration/details with JSON-safe owner projection;
 - guild channel enumeration/details;
-- private channel/DM enumeration;
+- private channel/DM enumeration with stable 1:1/group recipient IDs and recipient summaries;
 - channel/thread message history with before/after/around positioning;
 - direct message lookup;
 - Gateway-backed active guild/channel thread enumeration;
@@ -92,6 +92,14 @@ R1 exposes:
 Active-thread enumeration is intentionally treated as Gateway/cache-backed because
 `discord.py-self==2.1.0` does not expose a public guild active-thread REST helper. Archived thread
 enumeration uses the provider's direct `archived_threads` APIs.
+
+## Projection invariants
+
+- channel IDs remain the canonical DM/group conversation identity;
+- 1:1 DMs additionally expose `recipientId`, `recipientIds`, and structured recipient summaries;
+- group DMs expose `recipientIds` and structured recipients;
+- guild `owner` is always JSON-safe: `bool`, structured user summary, or `null`; arbitrary
+  discord.py-self objects are never emitted into CLI JSON.
 
 ## Lane boundary
 
