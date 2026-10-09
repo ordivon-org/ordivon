@@ -52,7 +52,8 @@ uv run --group discord python -m workstation.discord_user_provider messages --ch
 uv run --group discord python -m workstation.discord_user_provider message --channel-id <id> --message-id <id>
 uv run --group discord python -m workstation.discord_user_provider threads --guild-id <id>
 uv run --group discord python -m workstation.discord_user_provider channel-threads --channel-id <id>
-uv run --group discord python -m workstation.discord_user_provider archived-threads --channel-id <id>
+uv run --group discord python -m workstation.discord_user_provider archived-threads --channel-id <id> --before-archive-timestamp <ISO8601>
+uv run --group discord python -m workstation.discord_user_provider archived-threads --channel-id <id> --private --joined --before-thread-id <snowflake>
 uv run --group discord python -m workstation.discord_user_provider private-channels
 uv run --group discord python -m workstation.discord_user_provider pins --channel-id <id>
 uv run --group discord python -m workstation.discord_user_provider member --guild-id <id> --member-id <id>
@@ -79,6 +80,8 @@ R1 exposes:
 - direct message lookup;
 - Gateway-backed active guild/channel thread enumeration;
 - REST-backed archived public/private/joined thread enumeration where the channel supports it;
+- mode-correct archived-thread pagination: archive-timestamp cursor for public/private/forum and
+  thread-ID cursor only for joined-private enumeration;
 - forum/post metadata exposed through channel/thread serialization, including tags/layout fields;
 - pins with provider pagination controls;
 - direct member lookup and Gateway-backed member enumeration;
@@ -92,6 +95,12 @@ R1 exposes:
 Active-thread enumeration is intentionally treated as Gateway/cache-backed because
 `discord.py-self==2.1.0` does not expose a public guild active-thread REST helper. Archived thread
 enumeration uses the provider's direct `archived_threads` APIs.
+
+Archived-thread cursor semantics are not interchangeable:
+- public/private/forum pages use `beforeArchiveTimestamp` / `--before-archive-timestamp`;
+- joined-private pages use `beforeThreadId` / `--before-thread-id`;
+- the page envelope returns only the corresponding next cursor and keeps `hasMore=null` when
+  page-size equality does not prove exhaustion.
 
 ## Projection invariants
 

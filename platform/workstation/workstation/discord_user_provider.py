@@ -85,6 +85,26 @@ def _iso(value: Any) -> str | None:
     return isoformat() if callable(isoformat) else str(value)
 
 
+def _parse_iso_datetime(value: datetime | str) -> datetime:
+    if isinstance(value, datetime):
+        result = value
+    else:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            result = datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise DiscordUserProviderError(
+                "archived-thread archive cursor must be an ISO-8601 timestamp"
+            ) from exc
+    if result.tzinfo is None:
+        raise DiscordUserProviderError(
+            "archived-thread archive cursor must include an explicit timezone"
+        )
+    return result
+
+
 def _enum_name(value: Any) -> str | int | None:
     if value is None:
         return None
@@ -497,34 +517,146 @@ class DiscordUserProvider:
             )
         return [_serialize_channel(thread) for thread in (getattr(channel, "threads", ()) or ())]
 
-    async def list_archived_threads(
+    async def fetch_archived_threads_page(
         self,
         channel_id: str | int,
         *,
         limit: int | None = 100,
-        before: str | int | None = None,
+        before: datetime | str | int | None = None,
+        before_archive_timestamp: datetime | str | None = None,
+        before_thread_id: str | int | None = None,
         private: bool = False,
         joined: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
+        """Fetch one archived-thread page with mode-correct continuation semantics.
+
+        Public/private/forum archived enumeration is ordered by archive timestamp.
+        Joined-private enumeration is ordered by thread Snowflake.
+        """
+
         self._require_open()
         if limit is not None and limit < 1:
             raise DiscordUserProviderError("archived-thread limit must be positive or None")
+        if joined and not private:
+            raise DiscordUserProviderError(
+                "joined archived-thread enumeration requires private=True"
+            )
+        if before is not None and (
+            before_archive_timestamp is not None or before_thread_id is not None
+        ):
+            raise DiscordUserProviderError(
+                "use before only as an alias; do not combine it with a typed archived-thread cursor"
+            )
+
         channel = await self._client.fetch_channel(int(channel_id))
         archived = getattr(channel, "archived_threads", None)
         if archived is None:
             raise DiscordUserProviderError(
                 f"channel {channel_id} does not support archived thread enumeration"
             )
+
         parameters = inspect.signature(archived).parameters
+        if private and "private" not in parameters:
+            raise DiscordUserProviderError(
+                f"channel {channel_id} does not support private archived-thread enumeration"
+            )
+        if joined and "joined" not in parameters:
+            raise DiscordUserProviderError(
+                f"channel {channel_id} does not support joined archived-thread enumeration"
+            )
+
         kwargs: dict[str, Any] = {"limit": limit}
-        if before is not None:
-            kwargs["before"] = _SnowflakeRef(int(before))
         if "private" in parameters:
             kwargs["private"] = private
         if "joined" in parameters:
             kwargs["joined"] = joined
+
+        if joined:
+            if before_archive_timestamp is not None:
+                raise DiscordUserProviderError(
+                    "joined-private archived threads use before_thread_id, not archive timestamp"
+                )
+            thread_cursor = before_thread_id if before_thread_id is not None else before
+            if thread_cursor is not None:
+                if isinstance(thread_cursor, datetime):
+                    raise DiscordUserProviderError(
+                        "joined-private archived-thread cursor must be a thread Snowflake"
+                    )
+                try:
+                    kwargs["before"] = _SnowflakeRef(int(thread_cursor))
+                except (TypeError, ValueError) as exc:
+                    raise DiscordUserProviderError(
+                        "joined-private archived-thread cursor must be a thread Snowflake"
+                    ) from exc
+            cursor_kind = "THREAD_ID"
+        else:
+            if before_thread_id is not None:
+                raise DiscordUserProviderError(
+                    "public/private/forum archived threads use before_archive_timestamp, "
+                    "not before_thread_id"
+                )
+            archive_cursor = (
+                before_archive_timestamp if before_archive_timestamp is not None else before
+            )
+            if archive_cursor is not None:
+                if isinstance(archive_cursor, int):
+                    raise DiscordUserProviderError(
+                        "public/private/forum archived-thread cursor must be an "
+                        "archive timestamp, not a thread Snowflake"
+                    )
+                kwargs["before"] = _parse_iso_datetime(archive_cursor)
+            cursor_kind = "ARCHIVE_TIMESTAMP"
+
         threads = await _collect(archived(**kwargs), limit=limit)
-        return [_serialize_channel(thread) for thread in threads]
+        serialized = [_serialize_channel(thread) for thread in threads]
+        next_archive_timestamp = None
+        next_thread_id = None
+        if threads:
+            if joined:
+                next_thread_id = _id(threads[-1])
+            else:
+                next_archive_timestamp = _iso(
+                    getattr(threads[-1], "archive_timestamp", None)
+                )
+
+        has_more: bool | None
+        if limit is None or (limit is not None and len(threads) < limit):
+            has_more = False
+        else:
+            has_more = None
+
+        return {
+            "threads": serialized,
+            "page": {
+                "hasMore": has_more,
+                "cursorKind": cursor_kind,
+                "nextBeforeArchiveTimestamp": next_archive_timestamp,
+                "nextBeforeThreadId": next_thread_id,
+            },
+            "mode": "JOINED_PRIVATE" if joined else ("PRIVATE" if private else "PUBLIC"),
+        }
+
+    async def list_archived_threads(
+        self,
+        channel_id: str | int,
+        *,
+        limit: int | None = 100,
+        before: datetime | str | int | None = None,
+        before_archive_timestamp: datetime | str | None = None,
+        before_thread_id: str | int | None = None,
+        private: bool = False,
+        joined: bool = False,
+    ) -> list[dict[str, Any]]:
+        page = await self.fetch_archived_threads_page(
+            channel_id,
+            limit=limit,
+            before=before,
+            before_archive_timestamp=before_archive_timestamp,
+            before_thread_id=before_thread_id,
+            private=private,
+            joined=joined,
+        )
+        return page["threads"]
 
     async def list_roles(self, guild_id: str | int) -> list[dict[str, Any]]:
         self._require_open()
@@ -816,7 +948,12 @@ def _parser() -> argparse.ArgumentParser:
     archived_threads = sub.add_parser("archived-threads")
     archived_threads.add_argument("--channel-id", required=True)
     archived_threads.add_argument("--limit", type=int, default=100)
-    archived_threads.add_argument("--before")
+    archived_threads.add_argument(
+        "--before",
+        help="legacy mode-aware alias: ISO archive timestamp or joined-private thread ID",
+    )
+    archived_threads.add_argument("--before-archive-timestamp")
+    archived_threads.add_argument("--before-thread-id")
     archived_threads.add_argument("--private", action="store_true")
     archived_threads.add_argument("--joined", action="store_true")
 
@@ -895,10 +1032,12 @@ async def _run_cli(args: argparse.Namespace) -> Any:
         if args.command == "channel-threads":
             return await provider.list_channel_threads(args.channel_id)
         if args.command == "archived-threads":
-            return await provider.list_archived_threads(
+            return await provider.fetch_archived_threads_page(
                 args.channel_id,
                 limit=args.limit,
                 before=args.before,
+                before_archive_timestamp=args.before_archive_timestamp,
+                before_thread_id=args.before_thread_id,
                 private=args.private,
                 joined=args.joined,
             )

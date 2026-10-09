@@ -275,6 +275,7 @@ class FakeClient:
         thread.thread_members = [FakeThreadMember(80, 3)]
         archived = FakeChannel(5, guild=self.guild, name="archived-thread")
         archived.archived = True
+        archived.archive_timestamp = datetime(2026, 2, 1, tzinfo=UTC)
         self.thread = thread
         self.guild.threads = [thread]
         self.channel.threads = [thread]
@@ -616,3 +617,84 @@ def test_guild_and_private_channel_projection_is_json_safe():
     assert '"ownerId": "99"' in payload
     assert '"recipientId": "77"' in payload
     assert '"recipientIds": ["78", "79"]' in payload
+
+
+def test_archived_thread_page_uses_archive_timestamp_for_non_joined_modes():
+    client = FakeClient()
+    provider = DiscordUserProvider("token", client=client)
+
+    async def scenario():
+        await provider.open()
+        try:
+            return await provider.fetch_archived_threads_page(
+                2,
+                limit=1,
+                before_archive_timestamp="2026-03-01T00:00:00+00:00",
+                private=True,
+            )
+        finally:
+            await provider.close()
+
+    page = run(scenario())
+    call = client.channel.archived_calls[-1]
+    assert isinstance(call["before"], datetime)
+    assert call["before"] == datetime(2026, 3, 1, tzinfo=UTC)
+    assert page["threads"][0]["id"] == "5"
+    assert page["page"]["cursorKind"] == "ARCHIVE_TIMESTAMP"
+    assert page["page"]["nextBeforeArchiveTimestamp"] == "2026-02-01T00:00:00+00:00"
+    assert page["page"]["nextBeforeThreadId"] is None
+    assert page["page"]["hasMore"] is None
+
+
+def test_archived_thread_page_uses_thread_id_for_joined_private_mode():
+    client = FakeClient()
+    provider = DiscordUserProvider("token", client=client)
+
+    async def scenario():
+        await provider.open()
+        try:
+            return await provider.fetch_archived_threads_page(
+                2,
+                limit=1,
+                before_thread_id=300,
+                private=True,
+                joined=True,
+            )
+        finally:
+            await provider.close()
+
+    page = run(scenario())
+    call = client.channel.archived_calls[-1]
+    assert call["before"].id == 300
+    assert page["page"]["cursorKind"] == "THREAD_ID"
+    assert page["page"]["nextBeforeThreadId"] == "5"
+    assert page["page"]["nextBeforeArchiveTimestamp"] is None
+
+
+def test_archived_thread_cursor_modes_reject_ambiguous_or_wrong_cursor_types():
+    provider = DiscordUserProvider("token", client=FakeClient())
+
+    async def scenario():
+        await provider.open()
+        try:
+            with pytest.raises(DiscordUserProviderError, match="before_archive_timestamp"):
+                await provider.fetch_archived_threads_page(2, before_thread_id=300)
+            with pytest.raises(DiscordUserProviderError, match="before_thread_id"):
+                await provider.fetch_archived_threads_page(
+                    2,
+                    before_archive_timestamp="2026-02-01T00:00:00+00:00",
+                    private=True,
+                    joined=True,
+                )
+            with pytest.raises(DiscordUserProviderError, match="private=True"):
+                await provider.fetch_archived_threads_page(
+                    2,
+                    before_thread_id=300,
+                    joined=True,
+                )
+            with pytest.raises(DiscordUserProviderError, match="archive timestamp"):
+                await provider.fetch_archived_threads_page(2, before=300)
+        finally:
+            await provider.close()
+
+    run(scenario())
