@@ -268,3 +268,27 @@ correct lifecycle based on these requirements.
 `message_current` is normalized through the same stable Agent message schema as indexed
 `message`. This gives Agents an explicit fresh exact-message path while keeping the
 historical/indexed message operation available.
+
+
+## Full Agent5 P1=C indexed search mapping
+
+The Agent-facing search call forwards the full current Agent5 structured-filter surface:
+
+- guildId
+- channelId
+- threadId
+- parentChannelId
+- authorId
+- messageType
+- hasAttachments
+- mentionedUserId
+- repliesToMessageId
+- isDm
+- sinceMs / untilMs
+- state
+- versionScope
+- limit
+- cursor
+
+These are mapped deterministically to the index backend snake_case contract. The facade
+does not silently omit filters that Agent5 supports.

@@ -826,3 +826,54 @@ def test_capabilities_mark_gateway_backed_provider_r2_operations() -> None:
         "download_attachment",
     ):
         assert operation in caps["routes"]["direct"]
+
+
+def test_search_forwards_full_agent5_p1c_filter_surface() -> None:
+    index = FakeIndex()
+    api = DiscordAgentAPI(index=index)
+
+    result = asyncio.run(
+        api.execute(
+            "search",
+            {
+                "query": "deployment",
+                "guildId": "10",
+                "channelId": "20",
+                "threadId": "30",
+                "parentChannelId": "21",
+                "authorId": "2",
+                "messageType": "reply",
+                "hasAttachments": False,
+                "mentionedUserId": "3",
+                "repliesToMessageId": "4",
+                "isDm": True,
+                "sinceMs": 100,
+                "untilMs": 200,
+                "state": "PRESENT",
+                "versionScope": "CURRENT",
+                "limit": 17,
+                "cursor": "cursor-1",
+            },
+        )
+    )
+
+    assert result["routeUsed"] == "INDEXED"
+    operation, call = index.calls[-1]
+    assert operation == "search"
+    assert call["query"] == "deployment"
+    assert call["guild_id"] == "10"
+    assert call["channel_id"] == "20"
+    assert call["thread_id"] == "30"
+    assert call["parent_channel_id"] == "21"
+    assert call["author_id"] == "2"
+    assert call["message_type"] == "reply"
+    assert call["has_attachments"] is False
+    assert call["mentioned_user_id"] == "3"
+    assert call["replies_to_message_id"] == "4"
+    assert call["is_dm"] is True
+    assert call["since_ms"] == 100
+    assert call["until_ms"] == 200
+    assert call["state"] == "PRESENT"
+    assert call["version_scope"] == "CURRENT"
+    assert call["limit"] == 17
+    assert call["cursor"] == "cursor-1"
