@@ -358,3 +358,31 @@ Agent 5's current canonical search model already defines `is_dm=true` by nullabl
 `messages.guild_id`. Its historical admission therefore needs a narrow consumer-side
 change to accept null `guildId` only when the normalized record is explicitly a direct
 channel and `isDm=true`. That patch remains Agent 5-owned.
+
+
+## Atomic normalized-output commit
+
+Agent 7 exact review found that the previous JSONL writer could expose partial history at the
+final output path when a later file in a multi-file normalization batch failed.
+
+Independent CEX:
+`message:discord-agent7-dce-r4-exact-review-r1:20261009`
+`job-01a12167-1ce4-7710-bdba-def0a154b248`
+
+The writer now follows a fail-closed commit sequence:
+
+1. create a unique sibling temporary file;
+2. fully consume the export iterator into that temporary file;
+3. flush and `fsync` the temporary file;
+4. commit with `os.replace(temp, final)` only after iteration finishes;
+5. remove the temporary file on any exception.
+
+Consequences:
+
+- first failed normalization leaves no new final JSONL;
+- failed rerun preserves an already-valid final artifact byte-for-byte;
+- successful normalization still replaces the final path atomically and returns the final
+  SHA-256/count.
+
+This is an artifact-commit repair only. It does not alter the normalized historical record
+schema, DCE source fidelity, DM normalization, or Agent 5 canonical ingestion contract.

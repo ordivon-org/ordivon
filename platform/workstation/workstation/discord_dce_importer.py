@@ -6,6 +6,8 @@ import argparse
 import csv
 import hashlib
 import json
+import os
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -456,21 +458,47 @@ def iter_export_records(
 
 
 def write_jsonl(records: Iterable[Mapping[str, Any]], output: str | Path) -> dict[str, Any]:
+    """Atomically materialize normalized history.
+
+    Iterator failure must never leave a plausible partial final artifact.  The
+    complete stream is written and fsynced to a sibling temporary file first;
+    only successful iteration commits the new final path with os.replace().
+    """
+
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     count = 0
-    with output.open("w", encoding="utf-8", newline="\n") as stream:
-        for record in records:
-            stream.write(
-                json.dumps(
-                    dict(record),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            prefix=output.name + ".",
+            suffix=".tmp",
+            dir=output.parent,
+            delete=False,
+        ) as stream:
+            temp_path = Path(stream.name)
+            for record in records:
+                stream.write(
+                    json.dumps(
+                        dict(record),
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                    )
                 )
-            )
-            stream.write("\n")
-            count += 1
+                stream.write("\n")
+                count += 1
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, output)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
     return {
         "path": str(output),
         "recordCount": count,

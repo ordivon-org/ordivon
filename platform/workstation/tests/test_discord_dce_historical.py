@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -420,3 +421,42 @@ def test_guild_channel_never_normalizes_to_dm() -> None:
     [record, *_] = list(iter_dce_json_records(FIXTURES / "channel.json"))
     assert record["guildId"] == "1134557553011998840"
     assert record["isDm"] is False
+
+
+def test_jsonl_failed_late_file_leaves_no_new_final_artifact(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    shutil.copy2(FIXTURES / "channel.json", tree / "a-valid.json")
+    (tree / "z-bad.json").write_text(
+        '{"guild":{"id":"1"},"channel":{"id":"2"},"messages":[',
+        encoding="utf-8",
+    )
+    output = tmp_path / "messages.jsonl"
+
+    with pytest.raises(DceImportError):
+        write_jsonl(iter_export_records(tree), output)
+
+    assert not output.exists()
+    assert list(output.parent.glob(output.name + ".*.tmp")) == []
+
+
+def test_jsonl_failed_rerun_preserves_prior_final_bytes(tmp_path: Path) -> None:
+    output = tmp_path / "messages.jsonl"
+    previous = b'{"stable":"prior"}\n'
+    output.write_bytes(previous)
+    before = hashlib.sha256(previous).hexdigest()
+
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    shutil.copy2(FIXTURES / "channel.json", tree / "a-valid.json")
+    (tree / "z-bad.json").write_text(
+        '{"guild":{"id":"1"},"channel":{"id":"2"},"messages":[',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(DceImportError):
+        write_jsonl(iter_export_records(tree), output)
+
+    assert output.read_bytes() == previous
+    assert hashlib.sha256(output.read_bytes()).hexdigest() == before
+    assert not output.with_name(output.name + ".tmp").exists()
