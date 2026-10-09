@@ -253,7 +253,7 @@ Additional DIRECT operations:
 - `channel(channelId)`
 - `member(guildId, memberId)`
 - `channel_threads(channelId)` — Gateway-backed active channel threads
-- `archived_threads(channelId, limit, beforeThreadId, private, joined)`
+- `archived_threads(channelId, limit, beforeArchiveTimestamp, beforeThreadId, private, joined)` — preserves Provider R4 typed page continuation
 - `roles(guildId)`
 - `channel_permissions(channelId)`
 - `message_current(channelId, messageId)`
@@ -305,3 +305,39 @@ The Agent-facing search call forwards the full current Agent5 structured-filter 
 
 These are mapped deterministically to the index backend snake_case contract. The facade
 does not silently omit filters that Agent5 supports.
+
+
+## Provider R4 archived-thread page contract
+
+The Agent-facing `archived_threads` operation consumes Provider R4's typed page API
+when it is available:
+
+`fetch_archived_threads_page(channelId, ...)`
+
+Accepted typed continuation fields are:
+
+- `beforeArchiveTimestamp` for public/private/forum archive-timestamp ordering;
+- `beforeThreadId` for joined-private Snowflake ordering;
+- legacy `before` only as the Provider R4 alias.
+
+The Provider R4 result is preserved as one envelope:
+
+```json
+{
+  "threads": [],
+  "page": {
+    "hasMore": null,
+    "cursorKind": "ARCHIVE_TIMESTAMP",
+    "nextBeforeArchiveTimestamp": null,
+    "nextBeforeThreadId": null
+  },
+  "mode": "PUBLIC"
+}
+```
+
+The facade does not translate one cursor kind into the other. Invalid mode/cursor
+combinations are left to the typed Provider R4 validation and fail closed.
+
+Compatibility rule: if an older provider lacks the page API, the facade may use
+`list_archived_threads` for legacy `before` / `beforeThreadId` calls. It rejects
+`beforeArchiveTimestamp` instead of silently discarding or reinterpreting it.

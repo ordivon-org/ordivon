@@ -38,12 +38,25 @@ class DirectProvider(Protocol):
     async def list_private_channels(self) -> list[dict[str, Any]]: ...
     async def list_active_threads(self, guild_id: str | int) -> list[dict[str, Any]]: ...
     async def list_channel_threads(self, channel_id: str | int) -> list[dict[str, Any]]: ...
+    async def fetch_archived_threads_page(
+        self,
+        channel_id: str | int,
+        *,
+        limit: int | None = 100,
+        before: datetime | str | int | None = None,
+        before_archive_timestamp: datetime | str | None = None,
+        before_thread_id: str | int | None = None,
+        private: bool = False,
+        joined: bool = False,
+    ) -> dict[str, Any]: ...
     async def list_archived_threads(
         self,
         channel_id: str | int,
         *,
         limit: int | None = 100,
-        before: str | int | None = None,
+        before: datetime | str | int | None = None,
+        before_archive_timestamp: datetime | str | None = None,
+        before_thread_id: str | int | None = None,
         private: bool = False,
         joined: bool = False,
     ) -> list[dict[str, Any]]: ...
@@ -640,10 +653,40 @@ class DiscordAgentAPI:
         if operation == "channel_threads":
             return await provider.list_channel_threads(_require(args, "channelId"))
         if operation == "archived_threads":
+            fetch_page = getattr(provider, "fetch_archived_threads_page", None)
+            before_archive_timestamp = _pick(
+                args,
+                "beforeArchiveTimestamp",
+                "before_archive_timestamp",
+            )
+            before_thread_id = _pick(
+                args,
+                "beforeThreadId",
+                "before_thread_id",
+            )
+            if callable(fetch_page):
+                return await fetch_page(
+                    _require(args, "channelId"),
+                    limit=_pick(args, "limit", default=100),
+                    before=_pick(args, "before"),
+                    before_archive_timestamp=before_archive_timestamp,
+                    before_thread_id=before_thread_id,
+                    private=bool(_pick(args, "private", default=False)),
+                    joined=bool(_pick(args, "joined", default=False)),
+                )
+            if before_archive_timestamp is not None:
+                raise DiscordAgentAPIError(
+                    "ROUTE_ARGUMENT_UNSUPPORTED",
+                    "legacy archived-thread provider cannot preserve beforeArchiveTimestamp",
+                )
             return await provider.list_archived_threads(
                 _require(args, "channelId"),
                 limit=_pick(args, "limit", default=100),
-                before=_pick(args, "before", "beforeThreadId"),
+                before=(
+                    before_thread_id
+                    if before_thread_id is not None
+                    else _pick(args, "before")
+                ),
                 private=bool(_pick(args, "private", default=False)),
                 joined=bool(_pick(args, "joined", default=False)),
             )

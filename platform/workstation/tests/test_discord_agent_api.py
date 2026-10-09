@@ -1098,3 +1098,278 @@ def test_real_agent5_indexed_history_paginates_through_agent_facade(
         assert second["data"]["page"]["nextCursor"] is None
     finally:
         archive.close()
+
+
+
+def test_archived_threads_public_timestamp_cursor_uses_provider_r4_page_contract() -> None:
+    class ProviderR4Page(FakeProvider):
+        async def fetch_archived_threads_page(
+            self,
+            channel_id,
+            *,
+            limit=100,
+            before=None,
+            before_archive_timestamp=None,
+            before_thread_id=None,
+            private=False,
+            joined=False,
+        ):
+            self.calls.append(
+                (
+                    "archived_threads_page",
+                    {
+                        "channelId": str(channel_id),
+                        "limit": limit,
+                        "before": before,
+                        "beforeArchiveTimestamp": before_archive_timestamp,
+                        "beforeThreadId": before_thread_id,
+                        "private": private,
+                        "joined": joined,
+                    },
+                )
+            )
+            return {
+                "threads": [{"id": "42", "parentId": str(channel_id), "archived": True}],
+                "page": {
+                    "hasMore": None,
+                    "cursorKind": "ARCHIVE_TIMESTAMP",
+                    "nextBeforeArchiveTimestamp": "2026-01-31T23:00:00+00:00",
+                    "nextBeforeThreadId": None,
+                },
+                "mode": "PUBLIC",
+            }
+
+    provider = ProviderR4Page()
+    result = asyncio.run(
+        DiscordAgentAPI(provider=provider).execute(
+            "archived_threads",
+            {
+                "channelId": "20",
+                "limit": 1,
+                "beforeArchiveTimestamp": "2026-02-01T00:00:00+00:00",
+            },
+        )
+    )
+
+    assert result["routeUsed"] == "DIRECT"
+    assert provider.calls[-1] == (
+        "archived_threads_page",
+        {
+            "channelId": "20",
+            "limit": 1,
+            "before": None,
+            "beforeArchiveTimestamp": "2026-02-01T00:00:00+00:00",
+            "beforeThreadId": None,
+            "private": False,
+            "joined": False,
+        },
+    )
+    assert result["data"]["threads"][0]["id"] == "42"
+    assert result["data"]["page"] == {
+        "hasMore": None,
+        "cursorKind": "ARCHIVE_TIMESTAMP",
+        "nextBeforeArchiveTimestamp": "2026-01-31T23:00:00+00:00",
+        "nextBeforeThreadId": None,
+    }
+    assert result["data"]["mode"] == "PUBLIC"
+
+
+def test_archived_threads_joined_private_typed_cursor_and_wrong_kind() -> None:
+    class PageProvider(FakeProvider):
+        async def fetch_archived_threads_page(
+            self,
+            channel_id,
+            *,
+            limit=100,
+            before=None,
+            before_archive_timestamp=None,
+            before_thread_id=None,
+            private=False,
+            joined=False,
+        ):
+            if joined and before_archive_timestamp is not None:
+                raise ValueError("joined-private archived threads use before_thread_id")
+            self.calls.append(
+                (
+                    "archived_threads_page",
+                    {
+                        "beforeArchiveTimestamp": before_archive_timestamp,
+                        "beforeThreadId": before_thread_id,
+                        "private": private,
+                        "joined": joined,
+                    },
+                )
+            )
+            return {
+                "threads": [{"id": "52" if before_thread_id is None else "51"}],
+                "page": {
+                    "hasMore": None if before_thread_id is None else False,
+                    "cursorKind": "THREAD_ID",
+                    "nextBeforeArchiveTimestamp": None,
+                    "nextBeforeThreadId": "52" if before_thread_id is None else "51",
+                },
+                "mode": "JOINED_PRIVATE",
+            }
+
+    provider = PageProvider()
+    api = DiscordAgentAPI(provider=provider)
+    first = asyncio.run(
+        api.execute(
+            "archived_threads",
+            {"channelId": "20", "limit": 1, "private": True, "joined": True},
+        )
+    )
+    cursor = first["data"]["page"]["nextBeforeThreadId"]
+    second = asyncio.run(
+        api.execute(
+            "archived_threads",
+            {
+                "channelId": "20",
+                "limit": 1,
+                "private": True,
+                "joined": True,
+                "beforeThreadId": cursor,
+            },
+        )
+    )
+
+    assert first["data"]["threads"][0]["id"] == "52"
+    assert second["data"]["threads"][0]["id"] == "51"
+    assert provider.calls[-1][1]["beforeThreadId"] == "52"
+    assert second["data"]["page"]["cursorKind"] == "THREAD_ID"
+
+    with pytest.raises(ValueError, match="before_thread_id"):
+        asyncio.run(
+            api.execute(
+                "archived_threads",
+                {
+                    "channelId": "20",
+                    "private": True,
+                    "joined": True,
+                    "beforeArchiveTimestamp": "2026-02-01T00:00:00+00:00",
+                },
+            )
+        )
+
+
+def test_archived_threads_joined_private_forwards_thread_cursor_page_contract() -> None:
+    class ProviderR4Page(FakeProvider):
+        async def fetch_archived_threads_page(
+            self,
+            channel_id,
+            *,
+            limit=100,
+            before=None,
+            before_archive_timestamp=None,
+            before_thread_id=None,
+            private=False,
+            joined=False,
+        ):
+            self.calls.append(
+                (
+                    "archived_threads_page",
+                    {
+                        "channelId": str(channel_id),
+                        "limit": limit,
+                        "before": before,
+                        "beforeArchiveTimestamp": before_archive_timestamp,
+                        "beforeThreadId": before_thread_id,
+                        "private": private,
+                        "joined": joined,
+                    },
+                )
+            )
+            return {
+                "threads": [{"id": "43", "parentId": str(channel_id), "archived": True}],
+                "page": {
+                    "hasMore": None,
+                    "cursorKind": "THREAD_ID",
+                    "nextBeforeArchiveTimestamp": None,
+                    "nextBeforeThreadId": "42",
+                },
+                "mode": "JOINED_PRIVATE",
+            }
+
+    provider = ProviderR4Page()
+    result = asyncio.run(
+        DiscordAgentAPI(provider=provider).execute(
+            "archived_threads",
+            {
+                "channelId": "20",
+                "limit": 1,
+                "beforeThreadId": "99",
+                "private": True,
+                "joined": True,
+            },
+        )
+    )
+
+    assert provider.calls[-1] == (
+        "archived_threads_page",
+        {
+            "channelId": "20",
+            "limit": 1,
+            "before": None,
+            "beforeArchiveTimestamp": None,
+            "beforeThreadId": "99",
+            "private": True,
+            "joined": True,
+        },
+    )
+    assert result["data"]["page"]["cursorKind"] == "THREAD_ID"
+    assert result["data"]["page"]["nextBeforeThreadId"] == "42"
+    assert result["data"]["mode"] == "JOINED_PRIVATE"
+
+
+def test_archived_threads_wrong_typed_cursor_error_propagates() -> None:
+    class ProviderR4Page(FakeProvider):
+        async def fetch_archived_threads_page(
+            self,
+            channel_id,
+            *,
+            limit=100,
+            before=None,
+            before_archive_timestamp=None,
+            before_thread_id=None,
+            private=False,
+            joined=False,
+        ):
+            if joined and before_archive_timestamp is not None:
+                raise RuntimeError(
+                    "joined-private archived threads use before_thread_id, not archive timestamp"
+                )
+            raise AssertionError("test requires joined-private wrong cursor")
+
+    api = DiscordAgentAPI(provider=ProviderR4Page())
+    with pytest.raises(
+        RuntimeError,
+        match="joined-private archived threads use before_thread_id",
+    ):
+        asyncio.run(
+            api.execute(
+                "archived_threads",
+                {
+                    "channelId": "20",
+                    "beforeArchiveTimestamp": "2026-02-01T00:00:00+00:00",
+                    "private": True,
+                    "joined": True,
+                },
+            )
+        )
+
+
+def test_legacy_archived_threads_rejects_unrepresentable_timestamp_cursor() -> None:
+    api = DiscordAgentAPI(provider=FakeProvider())
+
+    with pytest.raises(DiscordAgentAPIError) as exc:
+        asyncio.run(
+            api.execute(
+                "archived_threads",
+                {
+                    "channelId": "20",
+                    "beforeArchiveTimestamp": "2026-02-01T00:00:00+00:00",
+                },
+            )
+        )
+
+    assert exc.value.code == "ROUTE_ARGUMENT_UNSUPPORTED"
