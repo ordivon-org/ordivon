@@ -270,3 +270,29 @@ Executable evidence:
 Agent 5's existing rich-JSON canonical ingestion contract remains the primary historical
 index path. CSV remains a lossy compatibility input and is not promoted to canonical Discord
 message identity.
+
+
+### External media-dir resume rule
+
+A producer-side R3 falsification found one additional local edge case:
+
+- managed media tamper correctly invalidated resume;
+- multi-file/partition JSON remained stable;
+- but a caller-managed external `mediaDir` could be deleted while the data receipt still
+  reused successfully.
+
+The successor deliberately does **not** scan or take ownership of arbitrary external media
+directories. Instead, any job with `media=true` and an explicit external `mediaDir`
+is non-reusable: rerunning the request executes DCE again.
+
+Managed adapter-owned media continues to use file SHA-256 verification and may resume.
+
+Evidence:
+
+- producer falsification:
+  `job-01a12158-cca4-7523-b13d-1278ada47a24`;
+- focused RED:
+  `job-01a12159-6233-7473-b555-b327360cc509`;
+- focused + owner GREEN:
+  `job-01a12159-e99b-7d11-b35e-378b5bfbee0e`
+  (19/19 focused; 249 pytest + 2 subtests owner-wide; all provider/policy/build checks green).

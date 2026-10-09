@@ -357,3 +357,32 @@ def test_csv_record_id_binds_source_file_identity(tmp_path: Path) -> None:
     assert {item["recordId"] for item in first_records}.isdisjoint(
         {item["recordId"] for item in second_records}
     )
+
+
+def test_external_media_directory_disables_resume_reuse(tmp_path: Path) -> None:
+    class ExternalMediaRunner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def run(self, argv: list[str], *, cwd: Path | None = None) -> ProcessResult:
+            del cwd
+            self.calls += 1
+            output = Path(argv[argv.index("--output") + 1])
+            media = Path(argv[argv.index("--media-dir") + 1])
+            output.mkdir(parents=True, exist_ok=True)
+            media.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(FIXTURES / "channel.json", output / "channel.json")
+            (media / "asset.bin").write_bytes(b"abc")
+            return ProcessResult(0, "", "")
+
+    external = tmp_path / "external-media"
+    runner = ExternalMediaRunner()
+    req = request(media=True, mediaDir=str(external))
+
+    first = run_dce_export(req, state_dir=tmp_path / "state", runner=runner, executable="dce")
+    shutil.rmtree(external)
+    second = run_dce_export(req, state_dir=tmp_path / "state", runner=runner, executable="dce")
+
+    assert first["managedMedia"] is False
+    assert second["reused"] is False
+    assert runner.calls == 2

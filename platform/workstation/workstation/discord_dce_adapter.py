@@ -359,6 +359,15 @@ def _receipt_is_reusable(
 ) -> bool:
     if receipt.get("requestDigest") != request_digest:
         return False
+    request = receipt.get("request")
+    if (
+        isinstance(request, Mapping)
+        and request.get("media") is True
+        and receipt.get("managedMedia") is not True
+    ):
+        # The adapter cannot prove the integrity/ownership of caller-managed
+        # external media directories, so those jobs are intentionally rerun.
+        return False
     if not _receipt_files_match(
         receipt.get("outputs"),
         state_dir=state_dir,
