@@ -248,8 +248,14 @@ def build_dce_argv(
     output_dir: Path,
     *,
     executable: str = "DiscordChatExporter.Cli",
+    default_media_dir: Path | None = None,
 ) -> list[str]:
-    """Build the exact DCE 2.48 command for one historical job."""
+    """Build the exact DCE 2.48 command for one historical job.
+
+    When media download is enabled, run_dce_export supplies a media directory
+    separate from the data-output directory.  This prevents attachments whose
+    filenames end in .json/.csv from being mistaken for export data.
+    """
 
     command = "exportguild" if request.target_kind == "guild" else "export"
     argv = [executable, command]
@@ -287,8 +293,11 @@ def build_dce_argv(
         argv.append("--media")
     if request.reuse_media:
         argv.append("--reuse-media")
-    if request.media_dir is not None:
-        argv += ["--media-dir", request.media_dir]
+    effective_media_dir = request.media_dir
+    if effective_media_dir is None and default_media_dir is not None:
+        effective_media_dir = str(default_media_dir.resolve())
+    if effective_media_dir is not None:
+        argv += ["--media-dir", effective_media_dir]
     if request.utc:
         argv.append("--utc")
 
@@ -307,18 +316,15 @@ def _discover_outputs(directory: Path, request: DceExportRequest) -> list[Path]:
     )
 
 
-def _receipt_is_reusable(
-    receipt: Mapping[str, Any],
+def _receipt_files_match(
+    items: Any,
     *,
     state_dir: Path,
-    request_digest: str,
+    require_nonempty: bool,
 ) -> bool:
-    if receipt.get("requestDigest") != request_digest:
+    if not isinstance(items, list) or (require_nonempty and not items):
         return False
-    outputs = receipt.get("outputs")
-    if not isinstance(outputs, list) or not outputs:
-        return False
-    for item in outputs:
+    for item in items:
         if not isinstance(item, Mapping):
             return False
         relative = item.get("path")
@@ -334,6 +340,40 @@ def _receipt_is_reusable(
     return True
 
 
+def _receipt_rows(paths: list[Path], *, state_dir: Path) -> list[dict[str, Any]]:
+    return [
+        {
+            "path": str(path.relative_to(state_dir)),
+            "sha256": _sha256_file(path),
+            "sizeBytes": path.stat().st_size,
+        }
+        for path in paths
+    ]
+
+
+def _receipt_is_reusable(
+    receipt: Mapping[str, Any],
+    *,
+    state_dir: Path,
+    request_digest: str,
+) -> bool:
+    if receipt.get("requestDigest") != request_digest:
+        return False
+    if not _receipt_files_match(
+        receipt.get("outputs"),
+        state_dir=state_dir,
+        require_nonempty=True,
+    ):
+        return False
+    if receipt.get("managedMedia") is True and not _receipt_files_match(
+        receipt.get("mediaFiles"),
+        state_dir=state_dir,
+        require_nonempty=False,
+    ):
+        return False
+    return True
+
+
 def run_dce_export(
     request: DceExportRequest,
     *,
@@ -345,8 +385,8 @@ def run_dce_export(
 
     Resume is deliberately job-granular: a prior export is reused only when the
     request digest matches and every committed output file still matches its
-    recorded SHA-256.  This is enough for practical Agent jobs without trying to
-    reproduce DCE's internal page cursor.
+    recorded SHA-256.  Managed media is stored outside the data-output tree and
+    is also verified before reuse.
     """
 
     state_dir = Path(state_dir)
@@ -355,7 +395,11 @@ def run_dce_export(
     job_dir = state_dir / "dce-jobs" / request.job_id
     receipt_path = job_dir / "receipt.json"
     final_dir = job_dir / "export"
-    staging_dir = job_dir / "staging"
+    final_media_dir = job_dir / "media"
+    staging_root = job_dir / "staging"
+    staging_data_dir = staging_root / "export"
+    staging_media_dir = staging_root / "media"
+    managed_media = request.media and request.media_dir is None
 
     if receipt_path.is_file():
         try:
@@ -369,42 +413,61 @@ def run_dce_export(
         ):
             return {**dict(receipt), "reused": True}
 
-    shutil.rmtree(staging_dir, ignore_errors=True)
-    staging_dir.mkdir(parents=True, exist_ok=True)
-    argv = build_dce_argv(request, staging_dir, executable=executable)
+    shutil.rmtree(staging_root, ignore_errors=True)
+    staging_data_dir.mkdir(parents=True, exist_ok=True)
+    default_media_dir = staging_media_dir if managed_media else None
+    argv = build_dce_argv(
+        request,
+        staging_data_dir,
+        executable=executable,
+        default_media_dir=default_media_dir,
+    )
     result = runner.run(argv, cwd=job_dir)
 
     if result.returncode != 0:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        shutil.rmtree(staging_root, ignore_errors=True)
         raise DceExportError(
             f"DiscordChatExporter failed with exit code {result.returncode}",
             result=result,
         )
 
-    outputs = _discover_outputs(staging_dir, request)
+    outputs = _discover_outputs(staging_data_dir, request)
     if not outputs:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        shutil.rmtree(staging_root, ignore_errors=True)
         raise DceExportError(
             f"DiscordChatExporter produced no {_data_suffix(request)} export files",
             result=result,
         )
 
     shutil.rmtree(final_dir, ignore_errors=True)
+    if managed_media:
+        shutil.rmtree(final_media_dir, ignore_errors=True)
     final_dir.parent.mkdir(parents=True, exist_ok=True)
-    os.replace(staging_dir, final_dir)
+    os.replace(staging_data_dir, final_dir)
+    if managed_media and staging_media_dir.exists():
+        os.replace(staging_media_dir, final_media_dir)
+    shutil.rmtree(staging_root, ignore_errors=True)
 
     committed_outputs = _discover_outputs(final_dir, request)
-    output_rows = [
-        {
-            "path": str(path.relative_to(state_dir)),
-            "sha256": _sha256_file(path),
-            "sizeBytes": path.stat().st_size,
-        }
-        for path in committed_outputs
-    ]
+    output_rows = _receipt_rows(committed_outputs, state_dir=state_dir)
+    media_files = (
+        sorted(
+            (path for path in final_media_dir.rglob("*") if path.is_file()),
+            key=lambda path: path.as_posix(),
+        )
+        if managed_media and final_media_dir.is_dir()
+        else []
+    )
+    media_rows = _receipt_rows(media_files, state_dir=state_dir)
+    media_root: str | None = None
+    if managed_media and final_media_dir.is_dir():
+        media_root = str(final_media_dir.relative_to(state_dir))
+    elif request.media_dir is not None:
+        media_root = request.media_dir
+
     receipt = {
-        "schemaVersion": 1,
-        "kind": "ordivon.discord.dce-historical-export-receipt.r2",
+        "schemaVersion": 2,
+        "kind": "ordivon.discord.dce-historical-export-receipt.r3",
         "requestDigest": digest,
         "request": request.to_dict(),
         "exporter": {
@@ -413,8 +476,16 @@ def run_dce_export(
             "releaseCommit": DCE_RELEASE_COMMIT,
             "currentPrimeCommitAtAudit": DCE_PRIME_COMMIT,
         },
-        "argv": build_dce_argv(request, final_dir, executable=executable),
+        "argv": build_dce_argv(
+            request,
+            final_dir,
+            executable=executable,
+            default_media_dir=final_media_dir if managed_media else None,
+        ),
         "outputs": output_rows,
+        "managedMedia": managed_media,
+        "mediaRoot": media_root,
+        "mediaFiles": media_rows,
     }
     _atomic_json(receipt_path, receipt)
     return {**receipt, "reused": False}

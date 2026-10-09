@@ -248,3 +248,112 @@ def test_format_and_thread_enums_match_release_cli_names() -> None:
     assert DceThreadMode.NONE.value == "None"
     assert DceThreadMode.ACTIVE.value == "Active"
     assert DceThreadMode.ALL.value == "All"
+
+
+def test_media_assets_with_json_extension_are_separated_from_data_outputs(
+    tmp_path: Path,
+) -> None:
+    class MediaRunner:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def run(self, argv: list[str], *, cwd: Path | None = None) -> ProcessResult:
+            del cwd
+            self.calls.append(list(argv))
+            output = Path(argv[argv.index("--output") + 1])
+            media = Path(argv[argv.index("--media-dir") + 1])
+            output.mkdir(parents=True, exist_ok=True)
+            media.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(FIXTURES / "channel.json", output / "channel.json")
+            (media / "downloaded.json").write_text(
+                '{"attachment": true}',
+                encoding="utf-8",
+            )
+            return ProcessResult(0, "fixture stdout", "")
+
+    runner = MediaRunner()
+    receipt = run_dce_export(
+        request(media=True),
+        state_dir=tmp_path,
+        runner=runner,
+        executable="dce",
+    )
+
+    assert [Path(item["path"]).name for item in receipt["outputs"]] == ["channel.json"]
+    assert receipt["mediaRoot"] is not None
+    assert (tmp_path / receipt["mediaRoot"] / "downloaded.json").is_file()
+    assert len(list(iter_export_records(tmp_path / "dce-jobs/channel-history-r1/export"))) == 2
+
+
+def test_directory_import_skips_non_dce_json_media_asset(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    media = tree / "media"
+    media.mkdir(parents=True)
+    shutil.copy2(FIXTURES / "channel.json", tree / "channel.json")
+    (media / "downloaded.json").write_text('{"attachment": true}', encoding="utf-8")
+
+    records = list(iter_export_records(tree))
+
+    assert len(records) == 2
+    assert {item["messageId"] for item in records} == {
+        "1505183172474699901",
+        "1505183172474699902",
+    }
+
+
+def test_multiple_csv_files_reject_one_global_context(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    shutil.copy2(FIXTURES / "channel.csv", tree / "channel-a.csv")
+    shutil.copy2(FIXTURES / "channel.csv", tree / "channel-b.csv")
+    context = DceCsvContext(
+        guild_id="1134557553011998840",
+        channel_id="200",
+    )
+
+    with pytest.raises(DceImportError, match="multiple CSV"):
+        list(iter_export_records(tree, csv_context=context))
+
+
+def test_multiple_csv_files_accept_explicit_per_file_context_map(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    shutil.copy2(FIXTURES / "channel.csv", tree / "channel-a.csv")
+    shutil.copy2(FIXTURES / "channel.csv", tree / "channel-b.csv")
+    contexts = {
+        "channel-a.csv": DceCsvContext(
+            guild_id="1134557553011998840",
+            channel_id="200",
+        ),
+        "channel-b.csv": DceCsvContext(
+            guild_id="1134557553011998840",
+            channel_id="201",
+        ),
+    }
+
+    records = list(iter_export_records(tree, csv_contexts=contexts))
+
+    assert len(records) == 4
+    assert [record["channelId"] for record in records] == ["200", "200", "201", "201"]
+
+
+def test_csv_record_id_binds_source_file_identity(tmp_path: Path) -> None:
+    first = tmp_path / "first.csv"
+    second = tmp_path / "second.csv"
+    shutil.copy2(FIXTURES / "channel.csv", first)
+    shutil.copy2(FIXTURES / "channel.csv", second)
+    second.write_text(second.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    context = DceCsvContext(
+        guild_id="1134557553011998840",
+        channel_id="1505183172474699827",
+    )
+
+    first_records = list(iter_dce_csv_records(first, context=context))
+    second_records = list(iter_dce_csv_records(second, context=context))
+
+    assert [item["rawCsv"] for item in first_records] == [
+        item["rawCsv"] for item in second_records
+    ]
+    assert {item["recordId"] for item in first_records}.isdisjoint(
+        {item["recordId"] for item in second_records}
+    )

@@ -1,6 +1,6 @@
-# DiscordChatExporter Historical Bulk R2
+# DiscordChatExporter Historical Bulk R3
 
-Status: Agent 2 implementation candidate / fixture-green / no live credential required
+Status: Agent 2 practical-CEX successor / fixture-green / no live credential required
 
 Canonical Work: `work:ordivon:discord-user-read-projection-r1:20261009@rev12`
 
@@ -101,11 +101,16 @@ environment.
 Resume is intentionally job-granular:
 
 1. request fields + the 2.48 execution identity are hashed;
-2. successful export files are committed under
+2. successful export data is committed under
    `dce-jobs/<jobId>/export/`;
-3. the receipt stores SHA-256 + size for every Json/Csv data file;
-4. rerunning an identical job reuses it only if all files still match;
-5. missing/tampered files force a real rerun.
+3. when `media=true` and the caller did not choose an external media directory, DCE is
+   forced to a separate managed `dce-jobs/<jobId>/media/` root;
+4. the receipt stores SHA-256 + size for every Json/Csv data file and every managed media file;
+5. rerunning an identical job reuses it only if the committed files still match;
+6. missing/tampered files force a real rerun.
+
+Keeping media outside the export-data tree prevents downloaded attachments named
+`*.json` or `*.csv` from being misclassified as historical export data.
 
 This avoids reimplementing DCE's internal paginator while making normal Agent bulk jobs
 restartable.
@@ -153,11 +158,13 @@ It does **not** contain:
 
 Therefore CSV import requires explicit `DceCsvContext` and emits
 `fidelity=DCE_CSV_LOSSY_NO_MESSAGE_ID` with `messageId=null`.
-A deterministic local `recordId=dce-csv:<sha256>` is generated for indexing.
+The deterministic local `recordId=dce-csv:<sha256>` binds the source-file SHA-256,
+guild/channel context, row ordinal and row content, so equal rows from distinct files do
+not collide accidentally.
 
 Do not invent a Discord message ID from CSV.
 
-Example:
+A single CSV file can use one context:
 
 ```bash
 uv run python -m workstation.discord_dce_importer \
@@ -165,6 +172,14 @@ uv run python -m workstation.discord_dce_importer \
   --csv-context tests/fixtures/discord_dce_historical_r2/csv-context.json \
   --output /tmp/dce.csv.normalized.jsonl
 ```
+
+A directory with multiple CSV exports cannot use one global channel context. It must use
+`--csv-context-map`, whose keys are relative CSV paths and whose values are
+`DceCsvContext` objects. Without that map, multi-file CSV fails instead of silently
+attributing every row to one channel.
+
+Directory imports also schema-filter extension-matching files, so downloaded media such
+as `media/downloaded.json` is skipped rather than parsed as a DCE export.
 
 ## Agent 5 mapping recommendation
 
@@ -219,3 +234,39 @@ Focused TDD:
 The focused suite covers command generation, channel/thread/guild targets, resume/tamper,
 failure behavior, Json rich mapping, thread identity, CSV lossiness, directory import,
 JSONL output, and input validation.
+
+
+## Practical falsification successor
+
+Agent 7 independently falsified the frozen R2 candidate at
+`git:55dc4707e5a1c5ba2570309b84877d90136cee53` and found three local defects:
+
+1. downloaded media named `*.json` or `*.csv` could be mixed into data discovery;
+2. a directory containing multiple CSV exports could be normalized through one global
+   channel context;
+3. identical rows in distinct CSV source files could receive the same fallback record ID.
+
+The R3 successor closes all three without changing the accepted rich-JSON message contract:
+
+- managed media is physically separated from data output and hashed independently;
+- directory import schema-filters extension-matching media;
+- multi-file CSV requires an explicit relative-path context map;
+- CSV fallback record identity now includes source-file SHA-256.
+
+Executable evidence:
+
+- independent CEX packet:
+  `message:discord-agent7-dce-historical-r2-practical-cex-r1:20261009`;
+- local RED reproduction:
+  `job-01a12151-8f0f-7931-9905-6e689a6aa228` (5/5 expected failures);
+- focused successor GREEN:
+  `job-01a12154-a42d-7b42-887f-85abb86d8749` (18/18 + Ruff);
+- multi-file/media CLI regression:
+  `job-01a12155-edd3-7190-9771-4c6b2741673c`;
+- Workstation owner CI:
+  `job-01a12156-279c-7853-9858-d33add88ef62` (248 pytest + 2 subtests,
+  Cloudflare provider 29/29, policy/operations/build green).
+
+Agent 5's existing rich-JSON canonical ingestion contract remains the primary historical
+index path. CSV remains a lossy compatibility input and is not promoted to canonical Discord
+message identity.

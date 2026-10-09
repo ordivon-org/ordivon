@@ -268,6 +268,7 @@ def iter_dce_csv_records(
             stable_payload = {
                 "guildId": context.guild_id,
                 "channelId": context.channel_id,
+                "sourceFileSha256": source_digest,
                 "ordinal": ordinal,
                 "row": row,
             }
@@ -319,18 +320,59 @@ def iter_dce_csv_records(
             yield record
 
 
+def _looks_like_dce_json(path: Path) -> bool:
+    """Cheaply distinguish DCE data JSON from downloaded JSON attachments.
+
+    DCE writes guild/channel/messages in the preamble before the potentially
+    large message array.  Reading only a bounded prefix avoids parsing a large
+    export twice while filtering ordinary media JSON deterministically.
+    """
+
+    try:
+        with path.open("r", encoding="utf-8") as stream:
+            prefix = stream.read(131072)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return (
+        prefix.lstrip().startswith("{")
+        and '"guild"' in prefix
+        and '"channel"' in prefix
+        and '"messages"' in prefix
+    )
+
+
+def _looks_like_dce_csv(path: Path) -> bool:
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as stream:
+            reader = csv.reader(stream)
+            headers = set(next(reader))
+    except (OSError, UnicodeDecodeError, StopIteration, csv.Error):
+        return False
+    return _REQUIRED_CSV_HEADERS <= headers
+
+
 def iter_export_records(
     path: str | Path,
     *,
     csv_context: DceCsvContext | None = None,
+    csv_contexts: Mapping[str, DceCsvContext] | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Yield deterministic records from one DCE file or an export directory."""
+    """Yield deterministic records from one DCE file or an export directory.
+
+    Directory mode filters extension-matching media assets by the DCE data
+    schema.  A single global CSV context is accepted only for one CSV data file;
+    multi-file CSV requires an explicit relative-path -> context mapping.
+    """
+
+    if csv_context is not None and csv_contexts is not None:
+        raise DceImportError("use csv_context or csv_contexts, not both")
 
     path = Path(path)
+    directory_mode = path.is_dir()
     if path.is_file():
         candidates = [path]
-    elif path.is_dir():
-        candidates = sorted(
+    elif directory_mode:
+        raw_candidates = sorted(
             (
                 candidate
                 for candidate in path.rglob("*")
@@ -338,19 +380,52 @@ def iter_export_records(
             ),
             key=lambda candidate: candidate.as_posix(),
         )
+        candidates = [
+            candidate
+            for candidate in raw_candidates
+            if (
+                candidate.suffix.lower() == ".json"
+                and _looks_like_dce_json(candidate)
+            )
+            or (
+                candidate.suffix.lower() == ".csv"
+                and _looks_like_dce_csv(candidate)
+            )
+        ]
     else:
         raise DceImportError(f"DCE export path does not exist: {path}")
+
+    csv_candidates = [
+        candidate for candidate in candidates if candidate.suffix.lower() == ".csv"
+    ]
+    if len(csv_candidates) > 1 and csv_context is not None:
+        raise DceImportError(
+            "multiple CSV export files require explicit per-file DceCsvContext mapping"
+        )
 
     for candidate in candidates:
         suffix = candidate.suffix.lower()
         if suffix == ".json":
             yield from iter_dce_json_records(candidate)
-        elif suffix == ".csv":
-            if csv_context is None:
-                raise DceImportError(
-                    "CSV import requires DceCsvContext because DCE CSV omits channel identity"
-                )
-            yield from iter_dce_csv_records(candidate, context=csv_context)
+            continue
+
+        if csv_contexts is not None:
+            key = (
+                candidate.relative_to(path).as_posix()
+                if directory_mode
+                else candidate.name
+            )
+            context = csv_contexts.get(key)
+            if context is None:
+                raise DceImportError(f"missing CSV context for export file: {key}")
+        else:
+            context = csv_context
+
+        if context is None:
+            raise DceImportError(
+                "CSV import requires DceCsvContext because DCE CSV omits channel identity"
+            )
+        yield from iter_dce_csv_records(candidate, context=context)
 
 
 def write_jsonl(records: Iterable[Mapping[str, Any]], output: str | Path) -> dict[str, Any]:
@@ -382,9 +457,19 @@ def main() -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument(
         "--csv-context",
-        help="JSON file containing guildId/channelId metadata for CSV imports",
+        help="JSON file containing one guildId/channelId context for a single CSV export",
+    )
+    parser.add_argument(
+        "--csv-context-map",
+        help=(
+            "JSON object mapping relative CSV export paths to per-file "
+            "guildId/channelId context objects"
+        ),
     )
     args = parser.parse_args()
+
+    if args.csv_context and args.csv_context_map:
+        raise DceImportError("--csv-context and --csv-context-map are mutually exclusive")
 
     context = None
     if args.csv_context:
@@ -393,8 +478,25 @@ def main() -> int:
             raise DceImportError("CSV context file must contain an object")
         context = DceCsvContext.from_dict(raw)
 
+    contexts = None
+    if args.csv_context_map:
+        raw_map = json.loads(Path(args.csv_context_map).read_text(encoding="utf-8"))
+        if not isinstance(raw_map, Mapping):
+            raise DceImportError("CSV context map file must contain an object")
+        contexts = {}
+        for key, raw_context in raw_map.items():
+            if not isinstance(key, str) or not isinstance(raw_context, Mapping):
+                raise DceImportError(
+                    "CSV context map must map relative path strings to context objects"
+                )
+            contexts[key] = DceCsvContext.from_dict(raw_context)
+
     result = write_jsonl(
-        iter_export_records(args.input, csv_context=context),
+        iter_export_records(
+            args.input,
+            csv_context=context,
+            csv_contexts=contexts,
+        ),
         args.output,
     )
     print(json.dumps(result, sort_keys=True))
