@@ -218,7 +218,7 @@ The smoke runs:
 
 1. current-user;
 2. guild enumeration and exact target-guild check;
-3. exact target-channel resolve;
+3. exact target-channel resolve, including exact target guild binding;
 4. bounded recent history;
 5. one exact-message round trip when a recent message exists;
 6. one Gateway-required operation (`channel-threads`, falling back to bounded `members`).

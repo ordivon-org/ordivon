@@ -316,3 +316,63 @@ def test_live_smoke_empty_history_is_partial_not_false_pass(tmp_path: Path) -> N
     assert payload["selectedMessageId"] is None
     assert payload["exactMessageRoundTrip"] is False
     assert payload["gatewayOperation"] == "channel-threads"
+
+
+def make_fake_provider_runner_with_channel_guild(
+    tmp_path: Path,
+    guild_id: str | None,
+) -> Path:
+    path = make_fake_provider_runner(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    original = '{"id":"1505183172474699827","guildId":"1134557553011998840"}'
+    replacement = json.dumps(
+        {
+            "id": "1505183172474699827",
+            "guildId": guild_id,
+        },
+        separators=(",", ":"),
+    )
+    assert original in text
+    path.write_text(text.replace(original, replacement, 1), encoding="utf-8")
+    return path
+
+
+def test_live_smoke_rejects_null_target_channel_guild_binding(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake = make_fake_provider_runner_with_channel_guild(tmp_path, None)
+    env["ORDIVON_DISCORD_RUNNER"] = str(fake)
+    token = tmp_path / "token"
+    token.write_text(SENTINEL, encoding="utf-8")
+    env["ORDIVON_DISCORD_TOKEN_FILE"] = str(token)
+
+    proc = run_script(SMOKE, env=env)
+
+    assert proc.returncode == 22, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert SENTINEL not in proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "ACCESS_FAILED"
+    assert payload["failedStep"] == "target-channel"
+    assert payload["providerCallsExecuted"] == 3
+
+
+def test_live_smoke_rejects_wrong_target_channel_guild_binding(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake = make_fake_provider_runner_with_channel_guild(
+        tmp_path,
+        "999999999999999999",
+    )
+    env["ORDIVON_DISCORD_RUNNER"] = str(fake)
+    token = tmp_path / "token"
+    token.write_text(SENTINEL, encoding="utf-8")
+    env["ORDIVON_DISCORD_TOKEN_FILE"] = str(token)
+
+    proc = run_script(SMOKE, env=env)
+
+    assert proc.returncode == 22, proc.stderr
+    assert SENTINEL not in proc.stdout
+    assert SENTINEL not in proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "ACCESS_FAILED"
+    assert payload["failedStep"] == "target-channel"
+    assert payload["providerCallsExecuted"] == 3

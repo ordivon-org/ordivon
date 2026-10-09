@@ -170,7 +170,7 @@ guild_id, channel_id=sys.argv[2:]
 assert isinstance(value, dict)
 assert str(value.get("id")) == channel_id
 actual=value.get("guildId")
-assert actual is None or str(actual) == guild_id
+assert str(actual) == guild_id
 PY
 then
   emit_failure ACCESS_FAILED target-channel 0
