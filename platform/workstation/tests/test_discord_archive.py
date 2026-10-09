@@ -1,0 +1,665 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from workstation.discord_archive import DiscordArchive
+
+FIXTURES = Path(__file__).parent / "fixtures" / "discord_archive"
+
+
+def read_fixture(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def complete_manifest(*, message_count: int = 2, attachments: int = 2) -> dict:
+    return {
+        "standing": "SNAPSHOT_COMPLETE",
+        "scopeDiscoveryComplete": True,
+        "requestedLowerMessageId": None,
+        "requestedUpperMessageId": "100000000000000999",
+        "oldestObservedMessageId": "100000000000000101",
+        "newestObservedMessageId": "100000000000000102",
+        "messageCount": message_count,
+        "pageCount": 1,
+        "discoveredThreads": 0,
+        "completedThreads": 0,
+        "skippedContainers": 0,
+        "deniedContainers": 0,
+        "failedContainers": 0,
+        "lowerTerminalProven": True,
+        "upperFenceProven": True,
+        "paginationTerminalProven": True,
+        "filterApplied": False,
+        "contentRepresentation": "DISCORD_MARKDOWN",
+        "messageFidelityStanding": "TEXT_COMPLETE",
+        "rawEvidenceKind": "DCE_EXPORT_JSON",
+        "versionObservationStanding": "OBSERVED_ONLY",
+        "attachmentExpected": attachments,
+        "attachmentStored": 0,
+        "attachmentsRequired": False,
+        "continuityProven": False,
+        "gaps": [],
+    }
+
+
+def partial_manifest() -> dict:
+    data = complete_manifest(message_count=1, attachments=1)
+    data.update(
+        {
+            "standing": "PARTIAL",
+            "failedContainers": 1,
+            "gaps": [
+                {
+                    "kind": "EXPORT_FAILURE",
+                    "bounded": True,
+                    "reason": "synthetic known channel failure",
+                    "affectedPredicate": "message-content",
+                }
+            ],
+        }
+    )
+    return data
+
+
+@pytest.fixture
+def archive(tmp_path: Path) -> DiscordArchive:
+    store = DiscordArchive(tmp_path / "archive.sqlite")
+    yield store
+    store.close()
+
+
+def import_v1(archive: DiscordArchive) -> dict:
+    return archive.import_dce_text(
+        read_fixture("dce_v1.json"),
+        coverage_manifest=complete_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+
+
+def test_schema_contains_required_tables_and_single_version_fts(archive: DiscordArchive) -> None:
+    names = {
+        row[0]
+        for row in archive.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('table','view')"
+        )
+    }
+    required = {
+        "guilds",
+        "channels",
+        "threads",
+        "users",
+        "messages",
+        "message_versions",
+        "attachments",
+        "reactions",
+        "mentions",
+        "reply_edges",
+        "ingest_runs",
+        "checkpoints",
+        "coverage",
+        "coverage_gaps",
+        "raw_events",
+        "blobs",
+        "ingest_pages",
+        "message_versions_fts",
+    }
+    assert required <= names
+    assert "messages_fts" not in names
+
+
+def test_dce_import_preserves_exact_snowflake_and_raw_export_evidence(
+    archive: DiscordArchive,
+) -> None:
+    result = import_v1(archive)
+    assert result["coverageStanding"] == "SNAPSHOT_COMPLETE"
+    message = archive.message("100000000000000101")
+    assert message is not None
+    assert message["messageId"] == "100000000000000101"
+    assert message["authorId"] == "100000000000000201"
+
+    root = archive.conn.execute(
+        "SELECT evidence_kind, payload_json, payload_sha256 "
+        "FROM raw_events WHERE event_kind='DCE_EXPORT_ARTIFACT'"
+    ).fetchone()
+    assert root is not None
+    assert root["evidence_kind"] == "DCE_EXPORT_JSON"
+    assert root["payload_json"] == read_fixture("dce_v1.json")
+    assert len(root["payload_sha256"]) == 64
+
+    source = archive.source("100000000000000101")
+    assert source["rawPayloadIncluded"] is False
+    assert source["evidence"][0]["evidenceKind"] == "DCE_MESSAGE_DERIVED"
+    assert "payload_json" not in source["evidence"][0]
+
+
+def test_identical_reimport_is_idempotent_without_duplicate_version(
+    archive: DiscordArchive,
+) -> None:
+    first = import_v1(archive)
+    second = import_v1(archive)
+    assert first["versionsCreated"] == 2
+    assert second["versionsCreated"] == 0
+    assert second["messagesCreated"] == 0
+    assert second["idempotentReplay"] is True
+    assert archive.conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 2
+    assert archive.conn.execute("SELECT count(*) FROM message_versions").fetchone()[0] == 2
+    assert (
+        archive.conn.execute("SELECT count(*) FROM message_version_observations").fetchone()[0]
+        == 2
+    )
+
+
+def test_edit_creates_new_observed_version_current_and_history_search_split(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    archive.import_dce_text(
+        read_fixture("dce_v2_edited_partial.json"),
+        coverage_manifest=partial_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    message = archive.message("100000000000000101", version_scope="ALL_OBSERVED")
+    assert message is not None
+    assert message["content"] == "new deployment gate gamma"
+    assert len(message["versions"]) == 2
+
+    current_old = archive.search(
+        "old", channel_id="100000000000000010", version_scope="CURRENT"
+    )
+    assert current_old["messages"] == []
+    assert current_old["absence"]["classification"] == (
+        "NO_MATCH_IN_INCOMPLETE_OR_UNKNOWN_SCOPE"
+    )
+
+    history_old = archive.search(
+        "old",
+        channel_id="100000000000000010",
+        version_scope="ALL_OBSERVED",
+        state="ANY",
+    )
+    assert [item["messageId"] for item in history_old["messages"]] == [
+        "100000000000000101"
+    ]
+    assert "old release gate alpha" == history_old["messages"][0]["content"]
+
+    current_new = archive.search(
+        "deployment", channel_id="100000000000000010", version_scope="CURRENT"
+    )
+    assert [item["messageId"] for item in current_new["messages"]] == [
+        "100000000000000101"
+    ]
+
+
+def test_missing_from_later_partial_dce_export_does_not_tombstone(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    archive.import_dce_text(
+        read_fixture("dce_v2_edited_partial.json"),
+        coverage_manifest=partial_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    message = archive.message("100000000000000102")
+    assert message is not None
+    assert message["state"] == "PRESENT"
+    assert message["deletedAtMs"] is None
+
+
+def test_explicit_delete_tombstones_without_destroying_version_and_later_snapshot_does_not_revive(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    archive.observe_delete(
+        message_id="100000000000000101",
+        observed_at_ms=1791536400000,
+        source_payload={"id": "100000000000000101", "kind": "MESSAGE_DELETE"},
+        checkpoint={
+            "scopeType": "channel",
+            "scopeId": "100000000000000010",
+            "streamKind": "incremental",
+            "newestSeenMessageId": "100000000000000101",
+            "reachedBoundary": False,
+        },
+    )
+    deleted = archive.message("100000000000000101", version_scope="ALL_OBSERVED")
+    assert deleted is not None
+    assert deleted["state"] == "DELETED"
+    assert len(deleted["versions"]) == 1
+
+    default_search = archive.search(
+        "release", channel_id="100000000000000010", version_scope="ALL_OBSERVED"
+    )
+    assert default_search["messages"] == []
+
+    audit_search = archive.search(
+        "release",
+        channel_id="100000000000000010",
+        version_scope="ALL_OBSERVED",
+        state="ANY",
+    )
+    assert audit_search["messages"][0]["state"] == "DELETED"
+
+    import_v1(archive)
+    assert archive.message("100000000000000101")["state"] == "DELETED"
+
+
+def test_delete_event_and_checkpoint_are_atomic_on_failure(
+    archive: DiscordArchive,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import_v1(archive)
+    before_events = archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0]
+
+    def explode(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("synthetic checkpoint failure")
+
+    monkeypatch.setattr(archive, "_upsert_checkpoint", explode)
+    with pytest.raises(RuntimeError, match="checkpoint failure"):
+        archive.observe_delete(
+            message_id="100000000000000101",
+            observed_at_ms=1791536401000,
+            source_payload={"id": "100000000000000101", "kind": "MESSAGE_DELETE"},
+            checkpoint={
+                "scopeType": "channel",
+                "scopeId": "100000000000000010",
+                "streamKind": "incremental",
+            },
+        )
+
+    assert archive.message("100000000000000101")["state"] == "PRESENT"
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == before_events
+    assert archive.conn.execute("SELECT count(*) FROM checkpoints").fetchone()[0] == 0
+
+
+def test_attachment_metadata_is_not_blob_and_signed_query_is_not_projected(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    result = archive.attachments("100000000000000101")
+    attachment = result["attachments"][0]
+    assert attachment["contentStanding"] == "METADATA_ONLY"
+    assert attachment["digest"] is None
+    assert attachment["localBlobRef"] is None
+    assert attachment["remoteLocatorStanding"] == "REDACTED"
+    assert attachment["remoteLocator"] == (
+        "https://cdn.discordapp.com/attachments/100/301/file.txt"
+    )
+    rendered = json.dumps(result)
+    assert "sig=" not in rendered
+    assert "?ex=" not in rendered
+    assert "not-a-secret" not in rendered
+
+    source = json.dumps(archive.source("100000000000000101"))
+    assert "cdn.discordapp.com" not in source
+    assert "not-a-secret" not in source
+
+
+def test_content_addressed_attachment_store_deduplicates_bytes(
+    archive: DiscordArchive, tmp_path: Path
+) -> None:
+    import_v1(archive)
+    blob_root = tmp_path / "blobs"
+    first = archive.archive_attachment_bytes(
+        message_id="100000000000000101",
+        attachment_id="100000000000000301",
+        data=b"hello",
+        blob_root=blob_root,
+        detected_mime="text/plain",
+    )
+    second = archive.archive_attachment_bytes(
+        message_id="100000000000000102",
+        attachment_id="100000000000000302",
+        data=b"hello",
+        blob_root=blob_root,
+        detected_mime="text/plain",
+    )
+    assert first["contentStanding"] == "ARCHIVED"
+    assert archive.coverage(channel_id="100000000000000010")["coverage"][
+        "attachmentStored"
+    ] == 2
+    assert second["sha256"] == first["sha256"]
+    assert archive.conn.execute("SELECT count(*) FROM blobs").fetchone()[0] == 1
+    assert (blob_root / first["localBlobRef"]).read_bytes() == b"hello"
+
+
+def test_attachment_size_mismatch_fails_closed(
+    archive: DiscordArchive, tmp_path: Path
+) -> None:
+    import_v1(archive)
+    result = archive.archive_attachment_bytes(
+        message_id="100000000000000101",
+        attachment_id="100000000000000301",
+        data=b"wrong-size",
+        blob_root=tmp_path / "blobs",
+    )
+    assert result["contentStanding"] == "FAILED"
+    assert result["reason"] == "SIZE_MISMATCH"
+    assert archive.attachments("100000000000000101")["attachments"][0][
+        "contentStanding"
+    ] == "FAILED"
+
+
+def test_negative_search_complete_vs_partial_coverage(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    complete = archive.search("definitelyabsent", channel_id="100000000000000010")
+    assert complete["messages"] == []
+    assert complete["retrieval"]["supportsAbsenceClaim"] is True
+    assert complete["absence"]["classification"] == "NO_MATCH_IN_CURRENT_COMPLETE_SCOPE"
+
+    archive.import_dce_text(
+        read_fixture("dce_v2_edited_partial.json"),
+        coverage_manifest=partial_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    partial = archive.search("definitelyabsent", channel_id="100000000000000010")
+    assert partial["retrieval"]["supportsAbsenceClaim"] is False
+    assert partial["absence"]["classification"] == "NO_MATCH_IN_INCOMPLETE_OR_UNKNOWN_SCOPE"
+    assert partial["coverage"]["standing"] == "PARTIAL"
+
+
+def test_unknown_discovery_dominates_claimed_complete(
+    archive: DiscordArchive,
+) -> None:
+    manifest = complete_manifest()
+    manifest["scopeDiscoveryComplete"] = False
+    result = archive.import_dce_text(
+        read_fixture("dce_v1.json"),
+        coverage_manifest=manifest,
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    assert result["coverageStanding"] == "UNKNOWN"
+    search = archive.search("absent", channel_id="100000000000000010")
+    assert search["absence"]["classification"] == "NO_MATCH_IN_INCOMPLETE_OR_UNKNOWN_SCOPE"
+
+
+def test_filter_or_noncanonical_text_representation_blocks_absence_claim(
+    archive: DiscordArchive,
+) -> None:
+    manifest = complete_manifest()
+    manifest["filterApplied"] = True
+    manifest["filterSpec"] = "content:needle"
+    archive.import_dce_text(
+        read_fixture("dce_v1.json"),
+        coverage_manifest=manifest,
+        source_version="2.48",
+        content_representation="FORMATTED_TEXT",
+    )
+    result = archive.search("absent", channel_id="100000000000000010")
+    assert result["retrieval"]["supportsAbsenceClaim"] is False
+
+
+def test_fts_desync_blocks_negative_and_rebuild_restores_results(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    assert archive.fts_integrity() is True
+    archive.conn.execute("DELETE FROM message_versions_fts")
+    archive.conn.commit()
+
+    broken = archive.search("release", channel_id="100000000000000010")
+    assert broken["messages"] == []
+    assert broken["retrieval"]["indexStanding"] == "STALE_OR_UNKNOWN"
+    assert broken["absence"]["classification"] == "UNKNOWN_DUE_TO_INDEX"
+
+    archive.rebuild_fts()
+    repaired = archive.search("release", channel_id="100000000000000010")
+    assert [item["messageId"] for item in repaired["messages"]] == [
+        "100000000000000101"
+    ]
+    assert repaired["retrieval"]["indexStanding"] == "CURRENT"
+
+
+def test_reopen_repairs_missing_initial_fts_projection(tmp_path: Path) -> None:
+    db_path = tmp_path / "archive.sqlite"
+    first = DiscordArchive(db_path)
+    import_v1(first)
+    first.conn.execute("DELETE FROM message_versions_fts")
+    first.conn.execute(
+        "UPDATE archive_state SET index_high_sequence = 0 WHERE singleton = 1"
+    )
+    first.conn.commit()
+    first.close()
+
+    reopened = DiscordArchive(db_path)
+    try:
+        result = reopened.search("release", channel_id="100000000000000010")
+        assert [item["messageId"] for item in result["messages"]] == [
+            "100000000000000101"
+        ]
+        assert result["retrieval"]["indexStanding"] == "CURRENT"
+    finally:
+        reopened.close()
+
+
+def test_decimal_snowflake_order_key_avoids_lexical_length_trap(
+    archive: DiscordArchive,
+) -> None:
+    document = {
+        "guild": {"id": "100000000000000001", "name": "Synthetic Guild"},
+        "channel": {"id": "100000000000000010", "type": "GuildTextChat", "name": "archive"},
+        "exportedAt": "2026-10-09T11:00:00+00:00",
+        "messages": [
+            {
+                "id": "100000000000000000",
+                "timestamp": "2026-10-09T11:00:00+00:00",
+                "content": "eighteen",
+                "author": {"id": "100000000000000201", "name": "alice"},
+            },
+            {
+                "id": "99999999999999999",
+                "timestamp": "2026-10-09T11:00:00+00:00",
+                "content": "seventeen",
+                "author": {"id": "100000000000000201", "name": "alice"},
+            },
+        ],
+    }
+    manifest = complete_manifest(message_count=2, attachments=0)
+    manifest["oldestObservedMessageId"] = "99999999999999999"
+    manifest["newestObservedMessageId"] = "100000000000000000"
+    archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=manifest,
+        content_representation="DISCORD_MARKDOWN",
+    )
+    timeline = archive.timeline(channel_id="100000000000000010")
+    ordered = [
+        item["messageId"]
+        for item in timeline["messages"]
+        if item["messageId"] in {"99999999999999999", "100000000000000000"}
+    ]
+    assert ordered == ["99999999999999999", "100000000000000000"]
+
+
+def test_reply_target_can_arrive_later_and_context_resolves_ancestor(
+    archive: DiscordArchive,
+) -> None:
+    child = {
+        "guild": {"id": "100000000000000001", "name": "Synthetic Guild"},
+        "channel": {"id": "100000000000000010", "type": "GuildTextChat", "name": "archive"},
+        "exportedAt": "2026-10-09T12:00:00+00:00",
+        "messages": [
+            {
+                "id": "100000000000000500",
+                "timestamp": "2026-10-09T12:00:00+00:00",
+                "content": "child first",
+                "author": {"id": "100000000000000202", "name": "bob"},
+                "reference": {
+                    "type": "Reply",
+                    "messageId": "100000000000000400",
+                    "channelId": "100000000000000010",
+                    "guildId": "100000000000000001",
+                },
+            }
+        ],
+    }
+    archive.import_dce_text(json.dumps(child), coverage_manifest=partial_manifest())
+    assert archive.neighbors("100000000000000500")["replyTo"] == "100000000000000400"
+    unresolved = archive.context("100000000000000500")
+    assert unresolved["replyAncestors"] == [
+        {"messageId": "100000000000000400", "state": "UNRESOLVED_REFERENCE"}
+    ]
+
+    parent = {
+        "guild": child["guild"],
+        "channel": child["channel"],
+        "exportedAt": "2026-10-09T12:01:00+00:00",
+        "messages": [
+            {
+                "id": "100000000000000400",
+                "timestamp": "2026-10-09T11:59:00+00:00",
+                "content": "parent later",
+                "author": {"id": "100000000000000201", "name": "alice"},
+            }
+        ],
+    }
+    archive.import_dce_text(json.dumps(parent), coverage_manifest=partial_manifest())
+    resolved = archive.context("100000000000000500")
+    assert resolved["replyAncestors"][0]["messageId"] == "100000000000000400"
+    edge = archive.conn.execute(
+        "SELECT resolved_target_pk FROM reply_edges WHERE target_message_id = ?",
+        ("100000000000000400",),
+    ).fetchone()
+    assert edge is not None and edge[0] is not None
+
+
+def test_null_reference_message_id_does_not_fabricate_reply_edge(
+    archive: DiscordArchive,
+) -> None:
+    document = json.loads(read_fixture("dce_v1.json"))
+    document["messages"] = [document["messages"][0]]
+    document["messages"][0]["reference"] = {
+        "type": "Reply",
+        "messageId": None,
+        "channelId": "100000000000000010",
+        "guildId": "100000000000000001",
+    }
+    archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=complete_manifest(message_count=1, attachments=1),
+    )
+    assert archive.conn.execute("SELECT count(*) FROM reply_edges").fetchone()[0] == 0
+
+
+def test_thread_parent_mapping_uses_category_id_as_parent_container_not_category_semantics(
+    archive: DiscordArchive,
+) -> None:
+    manifest = complete_manifest(message_count=1, attachments=0)
+    result = archive.import_dce_text(
+        read_fixture("dce_thread.json"),
+        coverage_manifest=manifest,
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    assert result["coverageStanding"] == "SNAPSHOT_COMPLETE"
+    thread = archive.conn.execute(
+        "SELECT parent_channel_id FROM threads WHERE thread_id = ?",
+        ("100000000000000020",),
+    ).fetchone()
+    assert thread is not None
+    assert thread["parent_channel_id"] == "100000000000000010"
+    coverage = archive.coverage(thread_id="100000000000000020")
+    assert coverage["coverage"]["scopeType"] == "thread"
+
+
+def test_malformed_import_rolls_back_without_partial_ingest_run(
+    archive: DiscordArchive,
+) -> None:
+    with pytest.raises(ValueError, match="messages"):
+        archive.import_dce_text(read_fixture("dce_malformed.json"))
+    assert archive.conn.execute("SELECT count(*) FROM ingest_runs").fetchone()[0] == 0
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == 0
+
+
+def test_no_replace_semantics_in_archive_source_or_migration() -> None:
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "workstation" / "discord_archive.py").read_text(encoding="utf-8")
+    migration = (
+        root / "discord_archive" / "migrations" / "001_initial.sql"
+    ).read_text(encoding="utf-8")
+    assert "INSERT OR REPLACE" not in source.upper()
+    assert "INSERT OR REPLACE" not in migration.upper()
+
+
+def test_fts_external_content_integrity_and_foreign_key_check(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    assert archive.fts_integrity() is True
+    assert archive.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    integrity = archive.conn.execute("PRAGMA integrity_check").fetchone()[0]
+    assert integrity == "ok"
+
+
+def test_all_public_snowflake_ids_are_strings(archive: DiscordArchive) -> None:
+    import_v1(archive)
+    message = archive.resolve(
+        "discord:guild:100000000000000001:channel:100000000000000010:"
+        "message:100000000000000101"
+    )["message"]
+    assert isinstance(message["messageId"], str)
+    assert isinstance(message["channelId"], str)
+    assert isinstance(message["authorId"], str)
+
+
+def test_source_projection_does_not_return_root_export_payload(archive: DiscordArchive) -> None:
+    import_v1(archive)
+    result = archive.source("100000000000000101")
+    serialized = json.dumps(result)
+    assert "Authorization" not in serialized
+    assert "sig=" not in serialized
+    assert "rawPayloadIncluded" in serialized
+    assert result["rawPayloadIncluded"] is False
+
+
+
+def test_semantically_identical_new_export_adds_observation_not_version(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    document = json.loads(read_fixture("dce_v1.json"))
+    document["exportedAt"] = "2026-10-09T08:05:00+00:00"
+    result = archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=complete_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    assert result["versionsCreated"] == 0
+    assert archive.conn.execute("SELECT count(*) FROM message_versions").fetchone()[0] == 2
+    assert (
+        archive.conn.execute("SELECT count(*) FROM message_version_observations").fetchone()[0]
+        == 4
+    )
+
+
+def test_phrase_author_and_time_filters_compose_with_fts(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    phrase = archive.search(
+        '"release gate"',
+        channel_id="100000000000000010",
+        author_id="100000000000000201",
+        since_ms=1791528000000,
+        until_ms=1791532800000,
+    )
+    assert [item["messageId"] for item in phrase["messages"]] == [
+        "100000000000000101"
+    ]
+    wrong_author = archive.search(
+        '"release gate"',
+        channel_id="100000000000000010",
+        author_id="100000000000000202",
+    )
+    assert wrong_author["messages"] == []
+    assert wrong_author["retrieval"]["supportsAbsenceClaim"] is True

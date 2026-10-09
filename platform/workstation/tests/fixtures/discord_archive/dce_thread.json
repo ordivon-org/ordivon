@@ -1,0 +1,29 @@
+{
+  "guild": {"id": "100000000000000001", "name": "Synthetic Guild"},
+  "channel": {
+    "id": "100000000000000020",
+    "type": "GuildPublicThread",
+    "name": "same-title",
+    "categoryId": "100000000000000010",
+    "category": "archive"
+  },
+  "exportedAt": "2026-10-09T10:00:00+00:00",
+  "messageCount": 1,
+  "messages": [
+    {
+      "id": "100000000000000120",
+      "type": "Default",
+      "timestamp": "2026-10-09T07:02:00+00:00",
+      "timestampEdited": null,
+      "isPinned": false,
+      "content": "thread lexical needle",
+      "author": {"id": "100000000000000201", "name": "alice", "isBot": false},
+      "attachments": [],
+      "reactions": [],
+      "mentions": [],
+      "reference": null,
+      "embeds": [],
+      "stickers": []
+    }
+  ]
+}

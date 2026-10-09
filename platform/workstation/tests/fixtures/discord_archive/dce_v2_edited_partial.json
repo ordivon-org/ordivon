@@ -1,0 +1,43 @@
+{
+  "guild": {"id": "100000000000000001", "name": "Synthetic Guild"},
+  "channel": {
+    "id": "100000000000000010",
+    "type": "GuildTextChat",
+    "name": "archive",
+    "categoryId": "100000000000000009",
+    "category": "Research"
+  },
+  "dateRange": {"after": "2026-10-09T06:00:00+00:00", "before": null},
+  "exportedAt": "2026-10-09T09:00:00+00:00",
+  "messageCount": 1,
+  "messages": [
+    {
+      "id": "100000000000000101",
+      "type": "Default",
+      "timestamp": "2026-10-09T07:00:00+00:00",
+      "timestampEdited": "2026-10-09T08:30:00+00:00",
+      "isPinned": true,
+      "content": "new deployment gate gamma",
+      "author": {
+        "id": "100000000000000201",
+        "name": "alice",
+        "nickname": "Alice",
+        "isBot": false
+      },
+      "attachments": [
+        {
+          "id": "100000000000000301",
+          "url": "https://cdn.discordapp.com/attachments/100/301/file.txt?ex=rotated&sig=still-not-a-secret",
+          "fileName": "file.txt",
+          "fileSizeBytes": 5,
+          "contentType": "text/plain"
+        }
+      ],
+      "reactions": [],
+      "mentions": [],
+      "reference": null,
+      "embeds": [],
+      "stickers": []
+    }
+  ]
+}

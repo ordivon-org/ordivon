@@ -1,0 +1,1850 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "discord_archive" / "migrations"
+
+COMPLETE_STANDINGS = {"SNAPSHOT_COMPLETE", "TEMPORALLY_COMPLETE"}
+VALID_STANDINGS = COMPLETE_STANDINGS | {"PARTIAL", "UNKNOWN"}
+THREAD_TYPES = {10, 11, 12}
+THREAD_TYPE_NAMES = {
+    "GuildNewsThread",
+    "GuildPublicThread",
+    "GuildPrivateThread",
+    "AnnouncementThread",
+    "PublicThread",
+    "PrivateThread",
+}
+CHANNEL_KIND_BY_NAME = {
+    "GuildTextChat": 0,
+    "DirectTextChat": 1,
+    "GuildVoiceChat": 2,
+    "GroupDirectTextChat": 3,
+    "GuildCategory": 4,
+    "GuildNews": 5,
+    "GuildStore": 6,
+    "GuildNewsThread": 10,
+    "GuildPublicThread": 11,
+    "GuildPrivateThread": 12,
+    "GuildStageVoice": 13,
+    "GuildForum": 15,
+    "GuildMedia": 16,
+}
+TRUTH_BOUNDARY = (
+    "local canonical conversation archive projection; no live Discord read and no "
+    "credential authority"
+)
+
+
+def _now_ms() -> int:
+    return int(datetime.now(tz=UTC).timestamp() * 1000)
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _sha256_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _sha256_text(value: str) -> str:
+    return _sha256_bytes(value.encode("utf-8"))
+
+
+def _parse_timestamp_ms(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return int(parsed.timestamp() * 1000)
+
+
+def _snowflake(value: Any, field: str) -> str:
+    text = str(value).strip()
+    if not text or not text.isdecimal():
+        raise ValueError(f"{field} must be an exact decimal Discord snowflake string")
+    if len(text) > 20:
+        raise ValueError(f"{field} exceeds uint64 decimal width")
+    return text
+
+
+def _snowflake_order_key(value: str) -> str:
+    value = _snowflake(value, "snowflake")
+    return value.zfill(20)
+
+
+def _channel_kind(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value)
+    if text.isdecimal():
+        return int(text)
+    return CHANNEL_KIND_BY_NAME.get(text)
+
+
+def _is_thread_kind(raw_value: Any, normalized: int | None) -> bool:
+    if normalized in THREAD_TYPES:
+        return True
+    return str(raw_value) in THREAD_TYPE_NAMES
+
+
+def _redact_remote_locator(value: Any) -> tuple[str | None, str]:
+    if not value:
+        return None, "NOT_PRESENT"
+    text = str(value)
+    parts = urlsplit(text)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return None, "UNKNOWN"
+    redacted = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    if parts.query or parts.fragment:
+        return redacted, "REDACTED"
+    return redacted, "CANONICAL_UNSIGNED"
+
+
+class DiscordArchive:
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA synchronous = NORMAL")
+        self.conn.execute("PRAGMA busy_timeout = 5000")
+        self._migrate()
+        self._ensure_fts_current()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> DiscordArchive:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _migrate(self) -> None:
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL)"
+        )
+        applied = {
+            int(row[0])
+            for row in self.conn.execute("SELECT version FROM schema_migrations").fetchall()
+        }
+        for migration in sorted(MIGRATIONS_DIR.glob("*.sql")):
+            version = int(migration.name.split("_", 1)[0])
+            if version in applied:
+                continue
+            script = migration.read_text(encoding="utf-8")
+            self.conn.executescript(script)
+            self.conn.execute(
+                "INSERT INTO schema_migrations(version, applied_at_ms) VALUES (?, ?)",
+                (version, _now_ms()),
+            )
+            self.conn.commit()
+
+    def _state(self) -> tuple[int, int]:
+        row = self.conn.execute(
+            "SELECT archive_high_sequence, index_high_sequence "
+            "FROM archive_state WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("archive_state missing")
+        return int(row[0]), int(row[1])
+
+    def _bump_high_sequence(self, cursor: sqlite3.Cursor) -> int:
+        row = cursor.execute(
+            "SELECT archive_high_sequence FROM archive_state WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("archive_state missing")
+        value = int(row[0]) + 1
+        cursor.execute(
+            "UPDATE archive_state SET archive_high_sequence = ?, index_high_sequence = ? "
+            "WHERE singleton = 1",
+            (value, value),
+        )
+        return value
+
+    def fts_integrity(self) -> bool:
+        try:
+            self.conn.execute(
+                "INSERT INTO message_versions_fts(message_versions_fts, rank) "
+                "VALUES ('integrity-check', 1)"
+            )
+            return True
+        except sqlite3.DatabaseError:
+            return False
+
+    def rebuild_fts(self) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO message_versions_fts(message_versions_fts) VALUES ('rebuild')"
+            )
+            archive_high, _ = self._state()
+            self.conn.execute(
+                "UPDATE archive_state SET index_high_sequence = ? WHERE singleton = 1",
+                (archive_high,),
+            )
+
+    def _ensure_fts_current(self) -> None:
+        archive_high, index_high = self._state()
+        if archive_high != index_high or not self.fts_integrity():
+            self.rebuild_fts()
+
+    def _ensure_ingest_run(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        source_kind: str,
+        source_identity: str,
+        source_version: str | None,
+        source_digest: str,
+        observed_at_ms: int,
+        coverage_manifest: dict[str, Any] | None,
+        filter_applied: bool,
+        filter_spec: str | None,
+        content_representation: str,
+        evidence_fidelity: str,
+    ) -> tuple[str, bool]:
+        existing = cursor.execute(
+            "SELECT ingest_run_id FROM ingest_runs WHERE source_digest = ?",
+            (source_digest,),
+        ).fetchone()
+        if existing is not None:
+            return str(existing[0]), False
+        run_id = f"ingest:{source_kind.lower()}:{source_digest[:24]}"
+        cursor.execute(
+            """
+            INSERT INTO ingest_runs(
+                ingest_run_id, source_kind, source_identity, source_version,
+                source_digest, started_at_ms, status, coverage_manifest_json,
+                filter_applied, filter_spec, content_representation, evidence_fidelity
+            ) VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                source_kind,
+                source_identity,
+                source_version,
+                source_digest,
+                observed_at_ms,
+                _json_dumps(coverage_manifest) if coverage_manifest is not None else None,
+                int(filter_applied),
+                filter_spec,
+                content_representation,
+                evidence_fidelity,
+            ),
+        )
+        return run_id, True
+
+    def _insert_raw_event(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        ingest_run_id: str,
+        parent_event_pk: int | None,
+        event_kind: str,
+        evidence_kind: str,
+        guild_id: str | None,
+        channel_id: str | None,
+        message_id: str | None,
+        observed_at_ms: int,
+        payload_json: str,
+        dedupe_key: str,
+    ) -> tuple[int, bool]:
+        existing = cursor.execute(
+            "SELECT raw_event_pk FROM raw_events WHERE dedupe_key = ?",
+            (dedupe_key,),
+        ).fetchone()
+        if existing is not None:
+            return int(existing[0]), False
+        cursor.execute(
+            """
+            INSERT INTO raw_events(
+                ingest_run_id, parent_event_pk, event_kind, evidence_kind,
+                guild_id, channel_id, message_id, observed_at_ms,
+                payload_json, payload_sha256, dedupe_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ingest_run_id,
+                parent_event_pk,
+                event_kind,
+                evidence_kind,
+                guild_id,
+                channel_id,
+                message_id,
+                observed_at_ms,
+                payload_json,
+                _sha256_text(payload_json),
+                dedupe_key,
+            ),
+        )
+        return int(cursor.lastrowid), True
+
+    def _upsert_guild(
+        self,
+        cursor: sqlite3.Cursor,
+        guild: dict[str, Any] | None,
+        observed_at_ms: int,
+    ) -> str | None:
+        if not guild or guild.get("id") in {None, ""}:
+            return None
+        guild_id = _snowflake(guild["id"], "guild.id")
+        cursor.execute(
+            """
+            INSERT INTO guilds(guild_id, name, first_seen_at_ms, last_seen_at_ms)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                name = COALESCE(excluded.name, guilds.name),
+                last_seen_at_ms = MAX(guilds.last_seen_at_ms, excluded.last_seen_at_ms)
+            """,
+            (guild_id, guild.get("name"), observed_at_ms, observed_at_ms),
+        )
+        return guild_id
+
+    def _upsert_channel(
+        self,
+        cursor: sqlite3.Cursor,
+        channel: dict[str, Any],
+        guild_id: str | None,
+        observed_at_ms: int,
+    ) -> tuple[str, bool]:
+        channel_id = _snowflake(channel["id"], "channel.id")
+        raw_kind = channel.get("type")
+        kind = _channel_kind(raw_kind)
+        parent_container = channel.get("categoryId")
+        parent_container_id = (
+            _snowflake(parent_container, "channel.categoryId")
+            if parent_container not in {None, ""}
+            else None
+        )
+        cursor.execute(
+            """
+            INSERT INTO channels(
+                channel_id, guild_id, parent_container_id, kind, name, topic,
+                position, nsfw, first_seen_at_ms, last_seen_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(channel_id) DO UPDATE SET
+                guild_id = COALESCE(excluded.guild_id, channels.guild_id),
+                parent_container_id = COALESCE(
+                    excluded.parent_container_id, channels.parent_container_id
+                ),
+                kind = COALESCE(excluded.kind, channels.kind),
+                name = COALESCE(excluded.name, channels.name),
+                topic = COALESCE(excluded.topic, channels.topic),
+                position = COALESCE(excluded.position, channels.position),
+                nsfw = COALESCE(excluded.nsfw, channels.nsfw),
+                last_seen_at_ms = MAX(channels.last_seen_at_ms, excluded.last_seen_at_ms)
+            """,
+            (
+                channel_id,
+                guild_id,
+                parent_container_id,
+                kind,
+                channel.get("name"),
+                channel.get("topic"),
+                channel.get("position"),
+                int(bool(channel["isNsfw"])) if "isNsfw" in channel else None,
+                observed_at_ms,
+                observed_at_ms,
+            ),
+        )
+        is_thread = _is_thread_kind(raw_kind, kind)
+        if is_thread and parent_container_id is not None:
+            cursor.execute(
+                """
+                INSERT INTO threads(
+                    thread_id, parent_channel_id, archived, locked,
+                    archive_timestamp_ms, auto_archive_duration, discovered_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(thread_id) DO UPDATE SET
+                    parent_channel_id = excluded.parent_channel_id,
+                    archived = COALESCE(excluded.archived, threads.archived),
+                    locked = COALESCE(excluded.locked, threads.locked),
+                    archive_timestamp_ms = COALESCE(
+                        excluded.archive_timestamp_ms, threads.archive_timestamp_ms
+                    ),
+                    auto_archive_duration = COALESCE(
+                        excluded.auto_archive_duration, threads.auto_archive_duration
+                    )
+                """,
+                (
+                    channel_id,
+                    parent_container_id,
+                    int(bool(channel["isArchived"])) if "isArchived" in channel else None,
+                    int(bool(channel["isLocked"])) if "isLocked" in channel else None,
+                    _parse_timestamp_ms(channel.get("archiveTimestamp")),
+                    channel.get("autoArchiveDuration"),
+                    observed_at_ms,
+                ),
+            )
+        return channel_id, is_thread
+
+    def _upsert_user(
+        self,
+        cursor: sqlite3.Cursor,
+        user: dict[str, Any] | None,
+        observed_at_ms: int,
+    ) -> str | None:
+        if not user or user.get("id") in {None, ""}:
+            return None
+        user_id = _snowflake(user["id"], "user.id")
+        cursor.execute(
+            """
+            INSERT INTO users(
+                user_id, username, display_name, discriminator, avatar_url,
+                is_bot, first_seen_at_ms, last_seen_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = COALESCE(excluded.username, users.username),
+                display_name = COALESCE(excluded.display_name, users.display_name),
+                discriminator = COALESCE(excluded.discriminator, users.discriminator),
+                avatar_url = COALESCE(excluded.avatar_url, users.avatar_url),
+                is_bot = COALESCE(excluded.is_bot, users.is_bot),
+                last_seen_at_ms = MAX(users.last_seen_at_ms, excluded.last_seen_at_ms)
+            """,
+            (
+                user_id,
+                user.get("name") or user.get("username"),
+                user.get("nickname") or user.get("globalName") or user.get("displayName"),
+                user.get("discriminator"),
+                user.get("avatarUrl") or user.get("avatar"),
+                int(bool(user["isBot"])) if "isBot" in user else None,
+                observed_at_ms,
+                observed_at_ms,
+            ),
+        )
+        return user_id
+
+    def _normalized_message(self, message: dict[str, Any]) -> dict[str, Any]:
+        attachments = []
+        for attachment in message.get("attachments") or []:
+            attachments.append(
+                {
+                    "id": str(attachment.get("id", "")),
+                    "fileName": attachment.get("fileName") or attachment.get("filename"),
+                    "fileSizeBytes": attachment.get("fileSizeBytes") or attachment.get("size"),
+                    "contentType": attachment.get("contentType") or attachment.get("content_type"),
+                    "width": attachment.get("width"),
+                    "height": attachment.get("height"),
+                }
+            )
+        reactions = []
+        for reaction in message.get("reactions") or []:
+            emoji = reaction.get("emoji") or {}
+            reactions.append(
+                {
+                    "emojiId": str(emoji.get("id")) if emoji.get("id") is not None else None,
+                    "emojiName": emoji.get("name") or emoji.get("code"),
+                    "count": reaction.get("count", 0),
+                }
+            )
+        mentions = []
+        for mention in message.get("mentions") or []:
+            if mention.get("id") is not None:
+                mentions.append(str(mention["id"]))
+        return {
+            "id": str(message.get("id")),
+            "type": message.get("type"),
+            "timestamp": message.get("timestamp"),
+            "timestampEdited": message.get("timestampEdited"),
+            "isPinned": bool(message.get("isPinned", False)),
+            "content": message.get("content") or "",
+            "authorId": str((message.get("author") or {}).get("id", "")),
+            "attachments": attachments,
+            "reactions": reactions,
+            "mentions": mentions,
+            "reference": message.get("reference"),
+            "embeds": message.get("embeds") or [],
+            "stickers": message.get("stickers") or [],
+            "forwardedMessage": message.get("forwardedMessage"),
+            "interaction": message.get("interaction"),
+        }
+
+    def _project_relations(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        message_pk: int,
+        message: dict[str, Any],
+        source_event_pk: int,
+    ) -> None:
+        cursor.execute("DELETE FROM attachments WHERE message_pk = ?", (message_pk,))
+        for attachment in message.get("attachments") or []:
+            attachment_id = _snowflake(attachment["id"], "attachment.id")
+            remote, remote_standing = _redact_remote_locator(attachment.get("url"))
+            cursor.execute(
+                """
+                INSERT INTO attachments(
+                    attachment_id, message_pk, filename, expected_size, reported_mime,
+                    width, height, content_standing, remote_locator_redacted,
+                    remote_locator_standing, source_event_pk
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'METADATA_ONLY', ?, ?, ?)
+                """,
+                (
+                    attachment_id,
+                    message_pk,
+                    attachment.get("fileName") or attachment.get("filename"),
+                    attachment.get("fileSizeBytes") or attachment.get("size"),
+                    attachment.get("contentType") or attachment.get("content_type"),
+                    attachment.get("width"),
+                    attachment.get("height"),
+                    remote,
+                    remote_standing,
+                    source_event_pk,
+                ),
+            )
+
+        cursor.execute("DELETE FROM reactions WHERE message_pk = ?", (message_pk,))
+        for reaction in message.get("reactions") or []:
+            emoji = reaction.get("emoji") or {}
+            emoji_id = str(emoji["id"]) if emoji.get("id") is not None else None
+            emoji_name = emoji.get("name") or emoji.get("code") or "unknown"
+            emoji_key = emoji_id or f"name:{emoji_name}"
+            cursor.execute(
+                """
+                INSERT INTO reactions(
+                    message_pk, emoji_key, emoji_id, emoji_name, reaction_count, source_event_pk
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    message_pk,
+                    emoji_key,
+                    emoji_id,
+                    emoji_name,
+                    int(reaction.get("count", 0)),
+                    source_event_pk,
+                ),
+            )
+
+        cursor.execute("DELETE FROM mentions WHERE message_pk = ?", (message_pk,))
+        for ordinal, mention in enumerate(message.get("mentions") or []):
+            if mention.get("id") is None:
+                continue
+            target_id = _snowflake(mention["id"], "mention.id")
+            cursor.execute(
+                """
+                INSERT INTO mentions(
+                    message_pk, mention_type, target_id, ordinal, source_event_pk
+                ) VALUES (?, 'USER', ?, ?, ?)
+                """,
+                (message_pk, target_id, ordinal, source_event_pk),
+            )
+
+        cursor.execute("DELETE FROM reply_edges WHERE source_message_pk = ?", (message_pk,))
+        reference = message.get("reference")
+        if isinstance(reference, dict) and reference.get("messageId") not in {None, ""}:
+            target_message_id = _snowflake(reference["messageId"], "reference.messageId")
+            target = cursor.execute(
+                "SELECT message_pk FROM messages WHERE message_id = ?",
+                (target_message_id,),
+            ).fetchone()
+            target_channel_id = reference.get("channelId")
+            target_guild_id = reference.get("guildId")
+            cursor.execute(
+                """
+                INSERT INTO reply_edges(
+                    source_message_pk, target_message_id, target_channel_id,
+                    target_guild_id, reference_type, resolved_target_pk, source_event_pk
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    message_pk,
+                    target_message_id,
+                    _snowflake(target_channel_id, "reference.channelId")
+                    if target_channel_id not in {None, ""}
+                    else None,
+                    _snowflake(target_guild_id, "reference.guildId")
+                    if target_guild_id not in {None, ""}
+                    else None,
+                    str(reference.get("type") or "REPLY"),
+                    int(target[0]) if target is not None else None,
+                    source_event_pk,
+                ),
+            )
+
+    def _upsert_message(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        ingest_run_id: str,
+        root_event_pk: int,
+        guild_id: str | None,
+        channel_id: str,
+        message: dict[str, Any],
+        observed_at_ms: int,
+    ) -> tuple[bool, bool]:
+        message_id = _snowflake(message["id"], "message.id")
+        author_id = self._upsert_user(cursor, message.get("author"), observed_at_ms)
+        created_at_ms = _parse_timestamp_ms(message.get("timestamp"))
+        if created_at_ms is None:
+            raise ValueError(f"message {message_id} missing timestamp")
+
+        raw_message = _json_dumps(message)
+        raw_digest = _sha256_text(raw_message)
+        message_event_pk, _ = self._insert_raw_event(
+            cursor,
+            ingest_run_id=ingest_run_id,
+            parent_event_pk=root_event_pk,
+            event_kind="MESSAGE_OBSERVATION",
+            evidence_kind="DCE_MESSAGE_DERIVED",
+            guild_id=guild_id,
+            channel_id=channel_id,
+            message_id=message_id,
+            observed_at_ms=observed_at_ms,
+            payload_json=raw_message,
+            dedupe_key=f"dce-message:{ingest_run_id}:{message_id}:{raw_digest}",
+        )
+
+        existing_message = cursor.execute(
+            "SELECT message_pk FROM messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        message_created = existing_message is None
+        if message_created:
+            cursor.execute(
+                """
+                INSERT INTO messages(
+                    message_id, message_order_key, guild_id, channel_id, author_id,
+                    message_type, flags, created_at_ms, first_seen_at_ms,
+                    last_seen_at_ms, state
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PRESENT')
+                """,
+                (
+                    message_id,
+                    _snowflake_order_key(message_id),
+                    guild_id,
+                    channel_id,
+                    author_id,
+                    _channel_kind(message.get("type")),
+                    message.get("flags"),
+                    created_at_ms,
+                    observed_at_ms,
+                    observed_at_ms,
+                ),
+            )
+            message_pk = int(cursor.lastrowid)
+        else:
+            message_pk = int(existing_message[0])
+            cursor.execute(
+                """
+                UPDATE messages SET
+                    guild_id = COALESCE(?, guild_id),
+                    channel_id = ?,
+                    author_id = COALESCE(?, author_id),
+                    message_type = COALESCE(?, message_type),
+                    flags = COALESCE(?, flags),
+                    last_seen_at_ms = MAX(last_seen_at_ms, ?)
+                WHERE message_pk = ?
+                """,
+                (
+                    guild_id,
+                    channel_id,
+                    author_id,
+                    _channel_kind(message.get("type")),
+                    message.get("flags"),
+                    observed_at_ms,
+                    message_pk,
+                ),
+            )
+
+        normalized = self._normalized_message(message)
+        normalized_json = _json_dumps(normalized)
+        state_hash = _sha256_text(normalized_json)
+        version = cursor.execute(
+            "SELECT version_pk FROM message_versions WHERE message_pk = ? AND state_hash = ?",
+            (message_pk, state_hash),
+        ).fetchone()
+        version_created = version is None
+        if version_created:
+            version_ref = f"message-version:{message_id}:{state_hash[:24]}"
+            cursor.execute(
+                """
+                INSERT INTO message_versions(
+                    version_ref, message_pk, observed_at_ms, edited_at_ms,
+                    is_pinned, content, state_hash, normalized_json, source_event_pk
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version_ref,
+                    message_pk,
+                    observed_at_ms,
+                    _parse_timestamp_ms(message.get("timestampEdited")),
+                    int(bool(message.get("isPinned", False))),
+                    message.get("content") or "",
+                    state_hash,
+                    normalized_json,
+                    message_event_pk,
+                ),
+            )
+            version_pk = int(cursor.lastrowid)
+        else:
+            version_pk = int(version[0])
+
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO message_version_observations(
+                version_pk, source_event_pk, observed_at_ms
+            ) VALUES (?, ?, ?)
+            """,
+            (version_pk, message_event_pk, observed_at_ms),
+        )
+
+        current = cursor.execute(
+            """
+            SELECT m.current_observed_at_ms, m.deleted_at_ms, v.state_hash
+            FROM messages m
+            LEFT JOIN message_versions v ON v.version_pk = m.current_version_pk
+            WHERE m.message_pk = ?
+            """,
+            (message_pk,),
+        ).fetchone()
+        current_observed = int(current[0]) if current and current[0] is not None else -1
+        current_hash = str(current[2]) if current and current[2] is not None else ""
+        may_become_current = current is None or current[1] is None
+        newer = (observed_at_ms, state_hash) > (current_observed, current_hash)
+        if may_become_current and newer:
+            cursor.execute(
+                """
+                UPDATE messages SET
+                    current_version_pk = ?,
+                    current_observed_at_ms = ?,
+                    author_id = COALESCE(?, author_id),
+                    state = 'PRESENT'
+                WHERE message_pk = ?
+                """,
+                (version_pk, observed_at_ms, author_id, message_pk),
+            )
+            self._project_relations(
+                cursor,
+                message_pk=message_pk,
+                message=message,
+                source_event_pk=message_event_pk,
+            )
+
+        cursor.execute(
+            """
+            UPDATE reply_edges SET resolved_target_pk = ?
+            WHERE target_message_id = ? AND resolved_target_pk IS NULL
+            """,
+            (message_pk, message_id),
+        )
+        return message_created, version_created
+
+    def _derive_coverage_standing(self, manifest: dict[str, Any] | None) -> str:
+        if manifest is None:
+            return "UNKNOWN"
+        requested = str(manifest.get("standing") or manifest.get("status") or "UNKNOWN").upper()
+        if requested not in VALID_STANDINGS:
+            return "UNKNOWN"
+        gaps = manifest.get("gaps") or []
+        if any(not bool(gap.get("bounded", False)) for gap in gaps if isinstance(gap, dict)):
+            return "UNKNOWN"
+        discovery_complete = bool(manifest.get("scopeDiscoveryComplete", False))
+        discovered = int(manifest.get("discoveredThreads", 0) or 0)
+        completed = int(manifest.get("completedThreads", 0) or 0)
+        bounded_failures = sum(
+            int(manifest.get(key, 0) or 0)
+            for key in ("skippedContainers", "deniedContainers", "failedContainers")
+        )
+        boundaries = all(
+            bool(manifest.get(key, False))
+            for key in ("lowerTerminalProven", "upperFenceProven", "paginationTerminalProven")
+        )
+        attachments_required = bool(manifest.get("attachmentsRequired", False))
+        attachments_closed = int(manifest.get("attachmentExpected", 0) or 0) == int(
+            manifest.get("attachmentStored", 0) or 0
+        )
+        if requested in COMPLETE_STANDINGS:
+            if not discovery_complete or not boundaries or completed != discovered:
+                return "UNKNOWN"
+            if bounded_failures or gaps:
+                return "PARTIAL"
+            if attachments_required and not attachments_closed:
+                return "PARTIAL"
+            if requested == "TEMPORALLY_COMPLETE" and not bool(
+                manifest.get("continuityProven", False)
+            ):
+                return "UNKNOWN"
+            return requested
+        if requested == "PARTIAL":
+            return "PARTIAL" if discovery_complete else "UNKNOWN"
+        return "UNKNOWN"
+
+    def _apply_coverage(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        manifest: dict[str, Any] | None,
+        guild_id: str | None,
+        channel_id: str,
+        is_thread: bool,
+        observed_count: int,
+        run_id: str,
+        observed_at_ms: int,
+        source_version: str | None,
+        content_representation: str,
+    ) -> str:
+        manifest = manifest or {}
+        scope_type = "thread" if is_thread else "channel"
+        scope_id = channel_id
+        standing = self._derive_coverage_standing(manifest)
+        archive_high, index_high = self._state()
+        cursor.execute(
+            """
+            INSERT INTO coverage(
+                scope_type, scope_id, guild_id, channel_id, thread_id, standing,
+                scope_discovery_complete, requested_lower_message_id,
+                requested_upper_message_id, oldest_observed_message_id,
+                newest_observed_message_id, observed_message_count, fetched_page_count,
+                discovered_threads, completed_threads, skipped_containers,
+                denied_containers, failed_containers, lower_terminal_proven,
+                upper_fence_proven, pagination_terminal_proven, filter_applied,
+                content_representation, message_fidelity_standing, raw_evidence_kind,
+                version_observation_standing, attachment_expected, attachment_stored,
+                continuity_start_ms, continuity_end_ms, continuity_proven,
+                last_backfill_at_ms, last_incremental_at_ms, last_reconciliation_at_ms,
+                source_api_version, ingest_impl_version,
+                archive_high_sequence, index_high_sequence
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            )
+            ON CONFLICT(scope_type, scope_id) DO UPDATE SET
+                guild_id = excluded.guild_id,
+                channel_id = excluded.channel_id,
+                thread_id = excluded.thread_id,
+                standing = excluded.standing,
+                scope_discovery_complete = excluded.scope_discovery_complete,
+                requested_lower_message_id = excluded.requested_lower_message_id,
+                requested_upper_message_id = excluded.requested_upper_message_id,
+                oldest_observed_message_id = excluded.oldest_observed_message_id,
+                newest_observed_message_id = excluded.newest_observed_message_id,
+                observed_message_count = excluded.observed_message_count,
+                fetched_page_count = excluded.fetched_page_count,
+                discovered_threads = excluded.discovered_threads,
+                completed_threads = excluded.completed_threads,
+                skipped_containers = excluded.skipped_containers,
+                denied_containers = excluded.denied_containers,
+                failed_containers = excluded.failed_containers,
+                lower_terminal_proven = excluded.lower_terminal_proven,
+                upper_fence_proven = excluded.upper_fence_proven,
+                pagination_terminal_proven = excluded.pagination_terminal_proven,
+                filter_applied = excluded.filter_applied,
+                content_representation = excluded.content_representation,
+                message_fidelity_standing = excluded.message_fidelity_standing,
+                raw_evidence_kind = excluded.raw_evidence_kind,
+                version_observation_standing = excluded.version_observation_standing,
+                attachment_expected = excluded.attachment_expected,
+                attachment_stored = excluded.attachment_stored,
+                continuity_start_ms = excluded.continuity_start_ms,
+                continuity_end_ms = excluded.continuity_end_ms,
+                continuity_proven = excluded.continuity_proven,
+                last_backfill_at_ms = excluded.last_backfill_at_ms,
+                last_incremental_at_ms = excluded.last_incremental_at_ms,
+                last_reconciliation_at_ms = excluded.last_reconciliation_at_ms,
+                source_api_version = excluded.source_api_version,
+                ingest_impl_version = excluded.ingest_impl_version,
+                archive_high_sequence = excluded.archive_high_sequence,
+                index_high_sequence = excluded.index_high_sequence
+            """,
+            (
+                scope_type,
+                scope_id,
+                guild_id,
+                channel_id,
+                channel_id if is_thread else None,
+                standing,
+                int(bool(manifest.get("scopeDiscoveryComplete", False))),
+                manifest.get("requestedLowerMessageId"),
+                manifest.get("requestedUpperMessageId"),
+                manifest.get("oldestObservedMessageId"),
+                manifest.get("newestObservedMessageId"),
+                int(manifest.get("messageCount", observed_count) or 0),
+                int(manifest.get("pageCount", 0) or 0),
+                int(manifest.get("discoveredThreads", 0) or 0),
+                int(manifest.get("completedThreads", 0) or 0),
+                int(manifest.get("skippedContainers", 0) or 0),
+                int(manifest.get("deniedContainers", 0) or 0),
+                int(manifest.get("failedContainers", 0) or 0),
+                int(bool(manifest.get("lowerTerminalProven", False))),
+                int(bool(manifest.get("upperFenceProven", False))),
+                int(bool(manifest.get("paginationTerminalProven", False))),
+                int(bool(manifest.get("filterApplied", False))),
+                str(manifest.get("contentRepresentation") or content_representation),
+                str(manifest.get("messageFidelityStanding") or "UNKNOWN"),
+                str(manifest.get("rawEvidenceKind") or "DCE_EXPORT_JSON"),
+                str(manifest.get("versionObservationStanding") or "OBSERVED_ONLY"),
+                int(manifest.get("attachmentExpected", 0) or 0),
+                int(manifest.get("attachmentStored", 0) or 0),
+                _parse_timestamp_ms(manifest.get("continuityStart")),
+                _parse_timestamp_ms(manifest.get("continuityEnd")),
+                int(bool(manifest.get("continuityProven", False))),
+                observed_at_ms,
+                _parse_timestamp_ms(manifest.get("lastIncremental")),
+                _parse_timestamp_ms(manifest.get("lastReconciliation")),
+                manifest.get("sourceApiVersion"),
+                source_version,
+                archive_high,
+                index_high,
+            ),
+        )
+        cursor.execute(
+            "DELETE FROM coverage_gaps WHERE scope_type = ? AND scope_id = ? "
+            "AND evidence_run_id = ?",
+            (scope_type, scope_id, run_id),
+        )
+        for gap in manifest.get("gaps") or []:
+            if not isinstance(gap, dict):
+                continue
+            cursor.execute(
+                """
+                INSERT INTO coverage_gaps(
+                    scope_type, scope_id, gap_kind, lower_message_id, upper_message_id,
+                    affected_predicate, bounded, discovered_at_ms, reason, evidence_run_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    scope_type,
+                    scope_id,
+                    str(gap.get("kind") or "UNKNOWN"),
+                    gap.get("lowerMessageId"),
+                    gap.get("upperMessageId"),
+                    gap.get("affectedPredicate"),
+                    int(bool(gap.get("bounded", False))),
+                    observed_at_ms,
+                    gap.get("reason"),
+                    run_id,
+                ),
+            )
+        return standing
+
+    def import_dce_text(
+        self,
+        text: str,
+        *,
+        coverage_manifest: dict[str, Any] | None = None,
+        source_identity: str = "Tyrrrz/DiscordChatExporter",
+        source_version: str | None = None,
+        content_representation: str = "UNKNOWN",
+    ) -> dict[str, Any]:
+        document = json.loads(text)
+        if not isinstance(document, dict):
+            raise ValueError("DCE export root must be an object")
+        messages = document.get("messages")
+        if not isinstance(messages, list):
+            raise ValueError("DCE export messages must be an array")
+        channel = document.get("channel")
+        if not isinstance(channel, dict) or channel.get("id") is None:
+            raise ValueError("DCE export requires channel.id")
+        observed_at_ms = _parse_timestamp_ms(document.get("exportedAt")) or _now_ms()
+        source_digest = _sha256_text(text)
+        guild = document.get("guild") if isinstance(document.get("guild"), dict) else None
+
+        with self.conn:
+            cursor = self.conn.cursor()
+            guild_id = self._upsert_guild(cursor, guild, observed_at_ms)
+            channel_id, is_thread = self._upsert_channel(
+                cursor, channel, guild_id, observed_at_ms
+            )
+            filter_applied = bool((coverage_manifest or {}).get("filterApplied", False))
+            run_id, run_created = self._ensure_ingest_run(
+                cursor,
+                source_kind="DCE_EXPORT_JSON",
+                source_identity=source_identity,
+                source_version=source_version,
+                source_digest=source_digest,
+                observed_at_ms=observed_at_ms,
+                coverage_manifest=coverage_manifest,
+                filter_applied=filter_applied,
+                filter_spec=(coverage_manifest or {}).get("filterSpec"),
+                content_representation=content_representation,
+                evidence_fidelity="DERIVED_EXPORT",
+            )
+            root_event_pk, root_event_created = self._insert_raw_event(
+                cursor,
+                ingest_run_id=run_id,
+                parent_event_pk=None,
+                event_kind="DCE_EXPORT_ARTIFACT",
+                evidence_kind="DCE_EXPORT_JSON",
+                guild_id=guild_id,
+                channel_id=channel_id,
+                message_id=None,
+                observed_at_ms=observed_at_ms,
+                payload_json=text,
+                dedupe_key=f"dce-export:{source_digest}",
+            )
+            message_created = 0
+            version_created = 0
+            for message in messages:
+                if not isinstance(message, dict):
+                    raise ValueError("DCE messages must contain objects")
+                created, versioned = self._upsert_message(
+                    cursor,
+                    ingest_run_id=run_id,
+                    root_event_pk=root_event_pk,
+                    guild_id=guild_id,
+                    channel_id=channel_id,
+                    message=message,
+                    observed_at_ms=observed_at_ms,
+                )
+                message_created += int(created)
+                version_created += int(versioned)
+
+            mutated = run_created or root_event_created or message_created > 0 or version_created > 0
+            if mutated:
+                high = self._bump_high_sequence(cursor)
+            else:
+                high, _ = self._state()
+            standing = self._apply_coverage(
+                cursor,
+                manifest=coverage_manifest,
+                guild_id=guild_id,
+                channel_id=channel_id,
+                is_thread=is_thread,
+                observed_count=len(messages),
+                run_id=run_id,
+                observed_at_ms=observed_at_ms,
+                source_version=source_version,
+                content_representation=content_representation,
+            )
+            cursor.execute(
+                "UPDATE ingest_runs SET finished_at_ms = ?, status = 'COMPLETE' "
+                "WHERE ingest_run_id = ?",
+                (_now_ms(), run_id),
+            )
+            cursor.execute(
+                "UPDATE coverage SET archive_high_sequence = ?, index_high_sequence = ? "
+                "WHERE scope_type = ? AND scope_id = ?",
+                (high, high, "thread" if is_thread else "channel", channel_id),
+            )
+
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-archive-import",
+            "ingestRunId": run_id,
+            "sourceDigest": source_digest,
+            "messageCount": len(messages),
+            "messagesCreated": message_created,
+            "versionsCreated": version_created,
+            "coverageStanding": standing,
+            "idempotentReplay": not mutated,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def import_dce_file(
+        self,
+        path: str | Path,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return self.import_dce_text(Path(path).read_text(encoding="utf-8"), **kwargs)
+
+    def _upsert_checkpoint(
+        self,
+        cursor: sqlite3.Cursor,
+        checkpoint: dict[str, Any],
+        ingest_run_id: str,
+        observed_at_ms: int,
+    ) -> None:
+        scope_type = str(checkpoint["scopeType"])
+        scope_id = str(checkpoint["scopeId"])
+        stream_kind = str(checkpoint["streamKind"])
+        oldest = checkpoint.get("oldestSeenMessageId")
+        newest = checkpoint.get("newestSeenMessageId")
+        oldest_text = _snowflake(oldest, "checkpoint.oldest") if oldest is not None else None
+        newest_text = _snowflake(newest, "checkpoint.newest") if newest is not None else None
+        cursor.execute(
+            """
+            INSERT INTO checkpoints(
+                scope_type, scope_id, stream_kind,
+                oldest_seen_message_id, oldest_seen_order_key,
+                newest_seen_message_id, newest_seen_order_key,
+                next_cursor_json, reached_boundary, last_success_at_ms, ingest_run_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(scope_type, scope_id, stream_kind) DO UPDATE SET
+                oldest_seen_message_id = excluded.oldest_seen_message_id,
+                oldest_seen_order_key = excluded.oldest_seen_order_key,
+                newest_seen_message_id = excluded.newest_seen_message_id,
+                newest_seen_order_key = excluded.newest_seen_order_key,
+                next_cursor_json = excluded.next_cursor_json,
+                reached_boundary = excluded.reached_boundary,
+                last_success_at_ms = excluded.last_success_at_ms,
+                ingest_run_id = excluded.ingest_run_id
+            """,
+            (
+                scope_type,
+                scope_id,
+                stream_kind,
+                oldest_text,
+                _snowflake_order_key(oldest_text) if oldest_text else None,
+                newest_text,
+                _snowflake_order_key(newest_text) if newest_text else None,
+                _json_dumps(checkpoint.get("nextCursor"))
+                if checkpoint.get("nextCursor") is not None
+                else None,
+                int(bool(checkpoint.get("reachedBoundary", False))),
+                observed_at_ms,
+                ingest_run_id,
+            ),
+        )
+
+    def observe_delete(
+        self,
+        *,
+        message_id: str,
+        observed_at_ms: int,
+        source_payload: dict[str, Any],
+        checkpoint: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        message_id = _snowflake(message_id, "message_id")
+        payload_json = _json_dumps(source_payload)
+        source_digest = _sha256_text(
+            _json_dumps(
+                {
+                    "kind": "MESSAGE_DELETE",
+                    "messageId": message_id,
+                    "observedAtMs": observed_at_ms,
+                    "payload": source_payload,
+                }
+            )
+        )
+        with self.conn:
+            cursor = self.conn.cursor()
+            run_id, _ = self._ensure_ingest_run(
+                cursor,
+                source_kind="INCREMENTAL_EVENT",
+                source_identity="discord-read-transport",
+                source_version=None,
+                source_digest=source_digest,
+                observed_at_ms=observed_at_ms,
+                coverage_manifest=None,
+                filter_applied=False,
+                filter_spec=None,
+                content_representation="DISCORD_MARKDOWN",
+                evidence_fidelity="EVENT_OBSERVATION",
+            )
+            row = cursor.execute(
+                "SELECT message_pk, channel_id, guild_id FROM messages WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            raw_event_pk, _ = self._insert_raw_event(
+                cursor,
+                ingest_run_id=run_id,
+                parent_event_pk=None,
+                event_kind="MESSAGE_DELETE",
+                evidence_kind="GATEWAY_EVENT",
+                guild_id=str(row["guild_id"]) if row and row["guild_id"] else None,
+                channel_id=str(row["channel_id"]) if row else None,
+                message_id=message_id,
+                observed_at_ms=observed_at_ms,
+                payload_json=payload_json,
+                dedupe_key=f"delete:{message_id}:{observed_at_ms}:{_sha256_text(payload_json)}",
+            )
+            resolved = row is not None
+            if row is not None:
+                cursor.execute(
+                    """
+                    UPDATE messages SET
+                        deleted_at_ms = COALESCE(deleted_at_ms, ?),
+                        tombstone_event_pk = COALESCE(tombstone_event_pk, ?),
+                        state = 'DELETED',
+                        last_seen_at_ms = MAX(last_seen_at_ms, ?)
+                    WHERE message_pk = ?
+                    """,
+                    (observed_at_ms, raw_event_pk, observed_at_ms, int(row["message_pk"])),
+                )
+            if checkpoint is not None:
+                self._upsert_checkpoint(cursor, checkpoint, run_id, observed_at_ms)
+            high = self._bump_high_sequence(cursor)
+            cursor.execute(
+                "UPDATE ingest_runs SET finished_at_ms = ?, status = 'COMPLETE' "
+                "WHERE ingest_run_id = ?",
+                (_now_ms(), run_id),
+            )
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-archive-delete-observation",
+            "messageId": message_id,
+            "resolvedTombstone": resolved,
+            "archiveHighSequence": high,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def archive_attachment_bytes(
+        self,
+        *,
+        message_id: str,
+        attachment_id: str,
+        data: bytes,
+        blob_root: str | Path,
+        detected_mime: str | None = None,
+    ) -> dict[str, Any]:
+        message_id = _snowflake(message_id, "message_id")
+        attachment_id = _snowflake(attachment_id, "attachment_id")
+        row = self.conn.execute(
+            """
+            SELECT a.attachment_pk, a.expected_size, m.channel_id
+            FROM attachments a
+            JOIN messages m ON m.message_pk = a.message_pk
+            WHERE m.message_id = ? AND a.attachment_id = ?
+            """,
+            (message_id, attachment_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"unknown attachment {attachment_id} on message {message_id}")
+        if row["expected_size"] is not None and int(row["expected_size"]) != len(data):
+            with self.conn:
+                self.conn.execute(
+                    "UPDATE attachments SET content_standing = 'FAILED', last_error = ? "
+                    "WHERE attachment_pk = ?",
+                    ("SIZE_MISMATCH", int(row["attachment_pk"])),
+                )
+            return {
+                "contentStanding": "FAILED",
+                "reason": "SIZE_MISMATCH",
+                "truthBoundary": TRUTH_BOUNDARY,
+            }
+
+        digest = _sha256_bytes(data)
+        relpath = Path("sha256") / digest[:2] / digest[2:4] / digest
+        root = Path(blob_root)
+        target = root / relpath
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if _sha256_bytes(target.read_bytes()) != digest:
+                raise RuntimeError("content-addressed blob path contains mismatched bytes")
+        else:
+            fd, temp_name = tempfile.mkstemp(prefix=".part-", dir=target.parent)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_name, target)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+
+        with self.conn:
+            cursor = self.conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO blobs(sha256, byte_size, detected_mime, storage_relpath, verified_at_ms)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(sha256) DO UPDATE SET
+                    detected_mime = COALESCE(excluded.detected_mime, blobs.detected_mime),
+                    verified_at_ms = MAX(blobs.verified_at_ms, excluded.verified_at_ms)
+                """,
+                (digest, len(data), detected_mime, str(relpath), _now_ms()),
+            )
+            cursor.execute(
+                """
+                UPDATE attachments SET
+                    blob_sha256 = ?, content_standing = 'ARCHIVED', last_error = NULL
+                WHERE attachment_pk = ?
+                """,
+                (digest, int(row["attachment_pk"])),
+            )
+            channel_id = str(row["channel_id"])
+            archived_count = int(
+                cursor.execute(
+                    """
+                    SELECT count(*)
+                    FROM attachments a
+                    JOIN messages m ON m.message_pk = a.message_pk
+                    WHERE m.channel_id = ? AND a.content_standing = 'ARCHIVED'
+                    """,
+                    (channel_id,),
+                ).fetchone()[0]
+            )
+            cursor.execute(
+                """
+                UPDATE coverage SET attachment_stored = MIN(attachment_expected, ?)
+                WHERE scope_id = ? AND scope_type IN ('channel', 'thread')
+                """,
+                (archived_count, channel_id),
+            )
+            high = self._bump_high_sequence(cursor)
+            cursor.execute(
+                """
+                UPDATE coverage
+                SET archive_high_sequence = ?, index_high_sequence = ?
+                WHERE scope_id = ? AND scope_type IN ('channel', 'thread')
+                """,
+                (high, high, channel_id),
+            )
+        return {
+            "contentStanding": "ARCHIVED",
+            "sha256": digest,
+            "localBlobRef": str(relpath),
+            "archiveHighSequence": high,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def message(self, message_id: str, version_scope: str = "CURRENT") -> dict[str, Any] | None:
+        message_id = _snowflake(message_id, "message_id")
+        if version_scope not in {"CURRENT", "ALL_OBSERVED"}:
+            raise ValueError("version_scope must be CURRENT or ALL_OBSERVED")
+        row = self.conn.execute(
+            """
+            SELECT m.*, v.version_ref, v.content, v.observed_at_ms AS version_observed_at_ms,
+                   v.edited_at_ms, v.is_pinned, v.normalized_json
+            FROM messages m
+            LEFT JOIN message_versions v ON v.version_pk = m.current_version_pk
+            WHERE m.message_id = ?
+            """,
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        result = self._message_row(row)
+        if version_scope == "ALL_OBSERVED":
+            versions = self.conn.execute(
+                """
+                SELECT version_ref, observed_at_ms, edited_at_ms, is_pinned, content, state_hash
+                FROM message_versions
+                WHERE message_pk = ?
+                ORDER BY observed_at_ms, version_pk
+                """,
+                (int(row["message_pk"]),),
+            ).fetchall()
+            result["versions"] = [dict(version) for version in versions]
+        return result
+
+    def _message_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "messageId": str(row["message_id"]),
+            "guildId": str(row["guild_id"]) if row["guild_id"] is not None else None,
+            "channelId": str(row["channel_id"]),
+            "authorId": str(row["author_id"]) if row["author_id"] is not None else None,
+            "createdAtMs": int(row["created_at_ms"]),
+            "state": str(row["state"]),
+            "deletedAtMs": int(row["deleted_at_ms"]) if row["deleted_at_ms"] else None,
+            "versionRef": str(row["version_ref"]) if row["version_ref"] else None,
+            "content": str(row["content"]) if row["content"] is not None else "",
+            "observedAtMs": (
+                int(row["version_observed_at_ms"])
+                if "version_observed_at_ms" in row.keys()
+                and row["version_observed_at_ms"] is not None
+                else None
+            ),
+        }
+
+    def _coverage_for_scope(self, scope_type: str, scope_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM coverage WHERE scope_type = ? AND scope_id = ?",
+            (scope_type, scope_id),
+        ).fetchone()
+        if row is None:
+            return None
+        gaps = self.conn.execute(
+            """
+            SELECT gap_kind, lower_message_id, upper_message_id,
+                   affected_predicate, bounded, reason
+            FROM coverage_gaps
+            WHERE scope_type = ? AND scope_id = ? AND resolved_at_ms IS NULL
+            ORDER BY gap_pk
+            """,
+            (scope_type, scope_id),
+        ).fetchall()
+        return {
+            "scopeType": scope_type,
+            "scopeId": scope_id,
+            "standing": str(row["standing"]),
+            "scopeDiscoveryComplete": bool(row["scope_discovery_complete"]),
+            "observedMessageCount": int(row["observed_message_count"]),
+            "oldestObservedMessageId": row["oldest_observed_message_id"],
+            "newestObservedMessageId": row["newest_observed_message_id"],
+            "attachmentExpected": int(row["attachment_expected"]),
+            "attachmentStored": int(row["attachment_stored"]),
+            "contentRepresentation": str(row["content_representation"]),
+            "messageFidelityStanding": str(row["message_fidelity_standing"]),
+            "rawEvidenceKind": str(row["raw_evidence_kind"]),
+            "versionObservationStanding": str(row["version_observation_standing"]),
+            "archiveHighSequence": int(row["archive_high_sequence"]),
+            "indexHighSequence": int(row["index_high_sequence"]),
+            "knownGaps": [
+                {
+                    "kind": str(gap["gap_kind"]),
+                    "lowerMessageId": gap["lower_message_id"],
+                    "upperMessageId": gap["upper_message_id"],
+                    "affectedPredicate": gap["affected_predicate"],
+                    "bounded": bool(gap["bounded"]),
+                    "reason": gap["reason"],
+                }
+                for gap in gaps
+            ],
+            "_proof": {
+                "lowerTerminalProven": bool(row["lower_terminal_proven"]),
+                "upperFenceProven": bool(row["upper_fence_proven"]),
+                "paginationTerminalProven": bool(row["pagination_terminal_proven"]),
+                "filterApplied": bool(row["filter_applied"]),
+            },
+        }
+
+    def coverage(
+        self,
+        *,
+        channel_id: str | None = None,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        if channel_id is not None and thread_id is not None:
+            raise ValueError("provide channel_id or thread_id, not both")
+        if thread_id is not None:
+            scope_type = "thread"
+            scope_id = _snowflake(thread_id, "thread_id")
+        elif channel_id is not None:
+            scope_type = "channel"
+            scope_id = _snowflake(channel_id, "channel_id")
+        else:
+            raise ValueError("channel_id or thread_id is required")
+        item = self._coverage_for_scope(scope_type, scope_id)
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-coverage",
+            "coverage": item
+            or {
+                "scopeType": scope_type,
+                "scopeId": scope_id,
+                "standing": "UNKNOWN",
+                "knownGaps": [],
+            },
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def _supports_negative(
+        self,
+        coverage: dict[str, Any] | None,
+        *,
+        index_current: bool,
+        version_scope: str,
+    ) -> bool:
+        if coverage is None or not index_current:
+            return False
+        proof = coverage.get("_proof") or {}
+        if coverage.get("standing") not in COMPLETE_STANDINGS:
+            return False
+        if not coverage.get("scopeDiscoveryComplete"):
+            return False
+        if not all(
+            proof.get(key)
+            for key in (
+                "lowerTerminalProven",
+                "upperFenceProven",
+                "paginationTerminalProven",
+            )
+        ):
+            return False
+        if proof.get("filterApplied"):
+            return False
+        if coverage.get("messageFidelityStanding") not in {"COMPLETE", "TEXT_COMPLETE"}:
+            return False
+        if coverage.get("contentRepresentation") != "DISCORD_MARKDOWN":
+            return False
+        if coverage.get("knownGaps"):
+            return False
+        if version_scope == "ALL_OBSERVED":
+            return coverage.get("versionObservationStanding") in {
+                "OBSERVED_ONLY",
+                "OBSERVED_COMPLETE_FOR_CUT",
+            }
+        return True
+
+    def search(
+        self,
+        query: str | None = None,
+        *,
+        channel_id: str | None = None,
+        thread_id: str | None = None,
+        author_id: str | None = None,
+        since_ms: int | None = None,
+        until_ms: int | None = None,
+        state: str = "PRESENT",
+        version_scope: str = "CURRENT",
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        if version_scope not in {"CURRENT", "ALL_OBSERVED"}:
+            raise ValueError("version_scope must be CURRENT or ALL_OBSERVED")
+        if state not in {"PRESENT", "DELETED", "ANY"}:
+            raise ValueError("state must be PRESENT, DELETED, or ANY")
+        if not 1 <= limit <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        if channel_id is not None and thread_id is not None:
+            raise ValueError("provide channel_id or thread_id, not both")
+        scope_id = None
+        scope_type = None
+        if thread_id is not None:
+            scope_id = _snowflake(thread_id, "thread_id")
+            scope_type = "thread"
+        elif channel_id is not None:
+            scope_id = _snowflake(channel_id, "channel_id")
+            scope_type = "channel"
+        if author_id is not None:
+            author_id = _snowflake(author_id, "author_id")
+
+        where = []
+        params: list[Any] = []
+        if version_scope == "CURRENT":
+            where.append("m.current_version_pk = v.version_pk")
+        if scope_id is not None:
+            where.append("m.channel_id = ?")
+            params.append(scope_id)
+        if author_id is not None:
+            where.append("m.author_id = ?")
+            params.append(author_id)
+        if since_ms is not None:
+            where.append("m.created_at_ms >= ?")
+            params.append(since_ms)
+        if until_ms is not None:
+            where.append("m.created_at_ms < ?")
+            params.append(until_ms)
+        if state != "ANY":
+            where.append("m.state = ?")
+            params.append(state)
+
+        rank_expr = "0.0 AS score"
+        from_sql = "message_versions v JOIN messages m ON m.message_pk = v.message_pk"
+        if query:
+            from_sql = (
+                "message_versions_fts f "
+                "JOIN message_versions v ON v.version_pk = f.rowid "
+                "JOIN messages m ON m.message_pk = v.message_pk"
+            )
+            where.insert(0, "message_versions_fts MATCH ?")
+            params.insert(0, query)
+            rank_expr = "bm25(message_versions_fts) AS score"
+        where_sql = " AND ".join(where) if where else "1=1"
+        order_sql = "score, m.created_at_ms, m.message_order_key" if query else (
+            "m.created_at_ms, m.message_order_key"
+        )
+        try:
+            rows = self.conn.execute(
+                f"""
+                SELECT m.*, v.version_ref, v.content,
+                       v.observed_at_ms AS version_observed_at_ms,
+                       v.edited_at_ms, v.is_pinned, {rank_expr}
+                FROM {from_sql}
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                LIMIT ?
+                """,
+                (*params, limit),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            raise ValueError(f"invalid lexical query: {exc}") from exc
+
+        archive_high, index_high = self._state()
+        integrity = self.fts_integrity()
+        index_current = integrity and archive_high == index_high
+        coverage = (
+            self._coverage_for_scope(scope_type, scope_id)
+            if scope_type is not None and scope_id is not None
+            else None
+        )
+        supports_absence = self._supports_negative(
+            coverage, index_current=index_current, version_scope=version_scope
+        )
+        if rows:
+            absence = {"classification": "NOT_APPLICABLE"}
+        elif not index_current and query:
+            absence = {"classification": "UNKNOWN_DUE_TO_INDEX"}
+        elif supports_absence:
+            absence = {
+                "classification": (
+                    "NO_MATCH_IN_CURRENT_COMPLETE_SCOPE"
+                    if version_scope == "CURRENT"
+                    else "NO_MATCH_IN_ALL_OBSERVED_COMPLETE_SCOPE"
+                )
+            }
+        else:
+            absence = {"classification": "NO_MATCH_IN_INCOMPLETE_OR_UNKNOWN_SCOPE"}
+
+        messages = []
+        for row in rows:
+            item = self._message_row(row)
+            item["matchedVersionRef"] = str(row["version_ref"])
+            item["score"] = float(row["score"])
+            messages.append(item)
+
+        public_coverage = None
+        if coverage is not None:
+            public_coverage = {key: value for key, value in coverage.items() if key != "_proof"}
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-search",
+            "query": query,
+            "messages": messages,
+            "hasMore": len(rows) == limit,
+            "nextCursor": None,
+            "ordering": "relevance" if query else "chronological",
+            "rankingApplied": bool(query),
+            "retrieval": {
+                "strategy": ["structured", "fts5"] if query else ["structured"],
+                "ranking": "bm25" if query else None,
+                "exhaustiveForPredicate": supports_absence,
+                "supportsAbsenceClaim": supports_absence,
+                "indexStanding": "CURRENT" if index_current else "STALE_OR_UNKNOWN",
+                "corpusView": version_scope,
+                "indexedFields": ["content"],
+                "archiveHighSequence": archive_high,
+                "indexHighSequence": index_high,
+            },
+            "coverage": public_coverage,
+            "absence": absence,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def context(
+        self,
+        message_id: str,
+        *,
+        before: int = 2,
+        after: int = 2,
+        include_reply_ancestors: bool = True,
+    ) -> dict[str, Any]:
+        target = self.message(message_id)
+        if target is None:
+            raise KeyError(message_id)
+        rows = self.conn.execute(
+            """
+            SELECT m.*, v.version_ref, v.content,
+                   v.observed_at_ms AS version_observed_at_ms,
+                   v.edited_at_ms, v.is_pinned
+            FROM messages m
+            LEFT JOIN message_versions v ON v.version_pk = m.current_version_pk
+            WHERE m.channel_id = ?
+            ORDER BY m.created_at_ms, m.message_order_key
+            """,
+            (target["channelId"],),
+        ).fetchall()
+        index = next(i for i, row in enumerate(rows) if str(row["message_id"]) == message_id)
+        lo = max(0, index - max(before, 0))
+        hi = min(len(rows), index + max(after, 0) + 1)
+        window = [self._message_row(row) for row in rows[lo:hi]]
+        ancestors: list[dict[str, Any]] = []
+        if include_reply_ancestors:
+            seen = {message_id}
+            current_id = message_id
+            for _ in range(32):
+                edge = self.conn.execute(
+                    """
+                    SELECT target_message_id
+                    FROM reply_edges re
+                    JOIN messages m ON m.message_pk = re.source_message_pk
+                    WHERE m.message_id = ?
+                    """,
+                    (current_id,),
+                ).fetchone()
+                if edge is None or edge[0] is None:
+                    break
+                current_id = str(edge[0])
+                if current_id in seen:
+                    break
+                seen.add(current_id)
+                ancestor = self.message(current_id)
+                if ancestor is None:
+                    ancestors.append(
+                        {"messageId": current_id, "state": "UNRESOLVED_REFERENCE"}
+                    )
+                    break
+                ancestors.append(ancestor)
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-context",
+            "messageId": message_id,
+            "messages": window,
+            "replyAncestors": ancestors,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def attachments(self, message_id: str, include_missing: bool = True) -> dict[str, Any]:
+        message_id = _snowflake(message_id, "message_id")
+        where = "" if include_missing else "AND a.content_standing = 'ARCHIVED'"
+        rows = self.conn.execute(
+            f"""
+            SELECT a.*, b.storage_relpath, b.detected_mime
+            FROM attachments a
+            JOIN messages m ON m.message_pk = a.message_pk
+            LEFT JOIN blobs b ON b.sha256 = a.blob_sha256
+            WHERE m.message_id = ? {where}
+            ORDER BY a.attachment_pk
+            """,
+            (message_id,),
+        ).fetchall()
+        items = []
+        for row in rows:
+            items.append(
+                {
+                    "attachmentId": str(row["attachment_id"]),
+                    "filename": row["filename"],
+                    "mediaType": row["reported_mime"],
+                    "detectedMediaType": row["detected_mime"],
+                    "sizeBytes": row["expected_size"],
+                    "digest": row["blob_sha256"],
+                    "localBlobRef": row["storage_relpath"],
+                    "contentStanding": str(row["content_standing"]),
+                    "remoteLocator": row["remote_locator_redacted"],
+                    "remoteLocatorStanding": str(row["remote_locator_standing"]),
+                }
+            )
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-attachments",
+            "messageId": message_id,
+            "attachments": items,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def source(self, message_id: str) -> dict[str, Any]:
+        message_id = _snowflake(message_id, "message_id")
+        rows = self.conn.execute(
+            """
+            SELECT v.version_ref, re.raw_event_pk, re.event_kind, re.evidence_kind,
+                   re.payload_sha256, re.observed_at_ms, ir.ingest_run_id,
+                   ir.source_kind, ir.source_identity, ir.source_version,
+                   ir.source_digest
+            FROM messages m
+            JOIN message_versions v ON v.message_pk = m.message_pk
+            JOIN message_version_observations mvo ON mvo.version_pk = v.version_pk
+            JOIN raw_events re ON re.raw_event_pk = mvo.source_event_pk
+            JOIN ingest_runs ir ON ir.ingest_run_id = re.ingest_run_id
+            WHERE m.message_id = ?
+            ORDER BY re.observed_at_ms, re.raw_event_pk
+            """,
+            (message_id,),
+        ).fetchall()
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-source",
+            "messageId": message_id,
+            "evidence": [
+                {
+                    "versionRef": str(row["version_ref"]),
+                    "rawEventRef": f"raw-event:{int(row['raw_event_pk'])}",
+                    "eventKind": str(row["event_kind"]),
+                    "evidenceKind": str(row["evidence_kind"]),
+                    "payloadSha256": str(row["payload_sha256"]),
+                    "observedAtMs": int(row["observed_at_ms"]),
+                    "ingestRunId": str(row["ingest_run_id"]),
+                    "sourceKind": str(row["source_kind"]),
+                    "sourceIdentity": str(row["source_identity"]),
+                    "sourceVersion": row["source_version"],
+                    "sourceDigest": str(row["source_digest"]),
+                }
+                for row in rows
+            ],
+            "rawPayloadIncluded": False,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def resolve(self, locator: str) -> dict[str, Any]:
+        candidate = locator.rsplit(":", 1)[-1]
+        if not candidate.isdecimal():
+            raise ValueError("locator must end in an exact decimal message snowflake")
+        message = self.message(candidate)
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-resolve",
+            "locator": locator,
+            "message": message,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def thread(self, thread_id: str, limit: int = 100) -> dict[str, Any]:
+        result = self.search(thread_id=thread_id, state="ANY", limit=limit)
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-thread",
+            "threadId": _snowflake(thread_id, "thread_id"),
+            "messages": result["messages"],
+            "coverage": result["coverage"],
+            "hasMore": result["hasMore"],
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def timeline(
+        self,
+        *,
+        channel_id: str | None = None,
+        thread_id: str | None = None,
+        author_id: str | None = None,
+        since_ms: int | None = None,
+        until_ms: int | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        result = self.search(
+            channel_id=channel_id,
+            thread_id=thread_id,
+            author_id=author_id,
+            since_ms=since_ms,
+            until_ms=until_ms,
+            state="ANY",
+            limit=limit,
+        )
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-timeline",
+            "messages": result["messages"],
+            "coverage": result["coverage"],
+            "hasMore": result["hasMore"],
+            "ordering": "chronological",
+            "rankingApplied": False,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def neighbors(self, message_id: str) -> dict[str, Any]:
+        message_id = _snowflake(message_id, "message_id")
+        row = self.conn.execute(
+            "SELECT message_pk, channel_id FROM messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(message_id)
+        message_pk = int(row["message_pk"])
+        reply_to = self.conn.execute(
+            "SELECT target_message_id FROM reply_edges WHERE source_message_pk = ?",
+            (message_pk,),
+        ).fetchone()
+        replies = self.conn.execute(
+            "SELECT m.message_id FROM reply_edges re "
+            "JOIN messages m ON m.message_pk = re.source_message_pk "
+            "WHERE re.target_message_id = ? ORDER BY m.created_at_ms, m.message_order_key",
+            (message_id,),
+        ).fetchall()
+        mentions = self.conn.execute(
+            "SELECT target_id FROM mentions WHERE message_pk = ? ORDER BY ordinal",
+            (message_pk,),
+        ).fetchall()
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-neighbors",
+            "messageId": message_id,
+            "replyTo": str(reply_to[0]) if reply_to else None,
+            "replies": [str(item[0]) for item in replies],
+            "mentions": [str(item[0]) for item in mentions],
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
