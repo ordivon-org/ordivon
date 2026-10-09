@@ -666,6 +666,49 @@ def test_phrase_author_and_time_filters_compose_with_fts(
     assert wrong_author["retrieval"]["supportsAbsenceClaim"] is True
 
 
+
+
+def test_guild_attachment_mention_and_reply_filters_compose(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+
+    result = archive.search(
+        guild_id="100000000000000001",
+        channel_id="100000000000000010",
+        author_id="100000000000000202",
+        has_attachments=True,
+        mentioned_user_id="100000000000000201",
+        replies_to_message_id="100000000000000101",
+    )
+
+    assert [item["messageId"] for item in result["messages"]] == [
+        "100000000000000102"
+    ]
+    assert result["filters"] == {
+        "guildId": "100000000000000001",
+        "channelId": "100000000000000010",
+        "threadId": None,
+        "authorId": "100000000000000202",
+        "hasAttachments": True,
+        "mentionedUserId": "100000000000000201",
+        "repliesToMessageId": "100000000000000101",
+        "sinceMs": None,
+        "untilMs": None,
+        "state": "PRESENT",
+        "versionScope": "CURRENT",
+    }
+
+    wrong_guild = archive.search(guild_id="100000000000000999")
+    assert wrong_guild["messages"] == []
+
+    without_attachments = archive.search(
+        channel_id="100000000000000010",
+        has_attachments=False,
+    )
+    assert without_attachments["messages"] == []
+
+
 def test_search_cursor_pages_and_terminal_full_page_are_exact(
     archive: DiscordArchive,
 ) -> None:

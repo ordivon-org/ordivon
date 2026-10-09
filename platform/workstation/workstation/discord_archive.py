@@ -1589,9 +1589,13 @@ class DiscordArchive:
         self,
         query: str | None = None,
         *,
+        guild_id: str | None = None,
         channel_id: str | None = None,
         thread_id: str | None = None,
         author_id: str | None = None,
+        has_attachments: bool | None = None,
+        mentioned_user_id: str | None = None,
+        replies_to_message_id: str | None = None,
         since_ms: int | None = None,
         until_ms: int | None = None,
         state: str = "PRESENT",
@@ -1615,17 +1619,30 @@ class DiscordArchive:
         elif channel_id is not None:
             scope_id = _snowflake(channel_id, "channel_id")
             scope_type = "channel"
+        if guild_id is not None:
+            guild_id = _snowflake(guild_id, "guild_id")
         if author_id is not None:
             author_id = _snowflake(author_id, "author_id")
+        if mentioned_user_id is not None:
+            mentioned_user_id = _snowflake(mentioned_user_id, "mentioned_user_id")
+        if replies_to_message_id is not None:
+            replies_to_message_id = _snowflake(
+                replies_to_message_id,
+                "replies_to_message_id",
+            )
 
         archive_high, index_high = self._state()
         query_fingerprint = _sha256_text(
             _json_dumps(
                 {
                     "query": query,
+                    "guildId": guild_id,
                     "scopeType": scope_type,
                     "scopeId": scope_id,
                     "authorId": author_id,
+                    "hasAttachments": has_attachments,
+                    "mentionedUserId": mentioned_user_id,
+                    "repliesToMessageId": replies_to_message_id,
                     "sinceMs": since_ms,
                     "untilMs": until_ms,
                     "state": state,
@@ -1655,12 +1672,43 @@ class DiscordArchive:
         params: list[Any] = []
         if version_scope == "CURRENT":
             where.append("m.current_version_pk = v.version_pk")
+        if guild_id is not None:
+            where.append("m.guild_id = ?")
+            params.append(guild_id)
         if scope_id is not None:
             where.append("m.channel_id = ?")
             params.append(scope_id)
         if author_id is not None:
             where.append("m.author_id = ?")
             params.append(author_id)
+        if has_attachments is not None:
+            attachment_predicate = (
+                "EXISTS" if has_attachments else "NOT EXISTS"
+            )
+            where.append(
+                f"{attachment_predicate} ("
+                "SELECT 1 FROM attachments a "
+                "WHERE a.message_pk = m.message_pk AND a.is_current = 1"
+                ")"
+            )
+        if mentioned_user_id is not None:
+            where.append(
+                "EXISTS ("
+                "SELECT 1 FROM mentions mn "
+                "WHERE mn.message_pk = m.message_pk "
+                "AND mn.mention_type = 'USER' AND mn.target_id = ?"
+                ")"
+            )
+            params.append(mentioned_user_id)
+        if replies_to_message_id is not None:
+            where.append(
+                "EXISTS ("
+                "SELECT 1 FROM reply_edges re "
+                "WHERE re.source_message_pk = m.message_pk "
+                "AND re.target_message_id = ?"
+                ")"
+            )
+            params.append(replies_to_message_id)
         if since_ms is not None:
             where.append("m.created_at_ms >= ?")
             params.append(since_ms)
@@ -1759,6 +1807,19 @@ class DiscordArchive:
             "schemaVersion": 1,
             "kind": "ordivon.conversation-search",
             "query": query,
+            "filters": {
+                "guildId": guild_id,
+                "channelId": channel_id,
+                "threadId": thread_id,
+                "authorId": author_id,
+                "hasAttachments": has_attachments,
+                "mentionedUserId": mentioned_user_id,
+                "repliesToMessageId": replies_to_message_id,
+                "sinceMs": since_ms,
+                "untilMs": until_ms,
+                "state": state,
+                "versionScope": version_scope,
+            },
             "messages": messages,
             "hasMore": has_more,
             "nextCursor": next_cursor,
