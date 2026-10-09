@@ -2092,3 +2092,149 @@ def test_historical_record_without_is_dm_marker_retains_legacy_admission(
     result = archive.import_historical_records([record])
     assert result["recordCount"] == 1
     assert archive.message(record["messageId"])["guildId"] == record["guildId"]
+
+
+def gateway_create_update_pair() -> tuple[dict, dict]:
+    message_id = "100000000000000811"
+    payload = gateway_message_payload(message_id)
+    payload["content"] = "old gateway batch content"
+    create = gateway_event(
+        "message.create",
+        event_id="gw-batch-create",
+        message_id=message_id,
+        payload=payload,
+        sequence=1,
+    )
+    update = gateway_event(
+        "message.update",
+        event_id="gw-batch-update",
+        message_id=message_id,
+        payload={"cachedMessage": payload},
+        raw={
+            "id": message_id,
+            "content": "new gateway batch content",
+            "edited_timestamp": "2026-10-09T15:31:00+00:00",
+        },
+        sequence=2,
+    )
+    return create, update
+
+
+def test_gateway_batch_ordered_create_update_ends_at_new_state(
+    archive: DiscordArchive,
+) -> None:
+    create, update = gateway_create_update_pair()
+    result = archive.import_gateway_events([create, update])
+
+    assert result["appliedCount"] == 2
+    assert result["evidenceOnlyCount"] == 0
+    assert result["refreshRequired"] == []
+    message = archive.message(
+        "100000000000000811",
+        version_scope="ALL_OBSERVED",
+    )
+    assert message is not None
+    assert message["content"] == "new gateway batch content"
+    assert len(message["versions"]) == 2
+
+
+def test_gateway_batch_reverse_sequence_fails_before_any_mutation(
+    archive: DiscordArchive,
+) -> None:
+    create, update = gateway_create_update_pair()
+
+    with pytest.raises(ValueError, match="sequence moved backwards within session"):
+        archive.import_gateway_events([update, create])
+
+    assert archive.conn.execute("SELECT count(*) FROM ingest_runs").fetchone()[0] == 0
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == 0
+    assert archive.conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+    assert archive._state() == (0, 0)
+
+
+def test_gateway_batch_same_sequence_distinct_events_are_preserved(
+    archive: DiscordArchive,
+) -> None:
+    message_id = "100000000000000811"
+    create = gateway_event(
+        "message.create",
+        event_id="gw-same-seq-create",
+        message_id=message_id,
+        payload=gateway_message_payload(message_id),
+        sequence=5,
+    )
+    reaction = gateway_event(
+        "reaction.add",
+        event_id="gw-same-seq-reaction",
+        message_id=message_id,
+        payload={"emoji": "spark", "eventType": "REACTION_ADD"},
+        raw={"emoji": {"id": None, "name": "spark"}},
+        sequence=5,
+    )
+
+    result = archive.import_gateway_events([create, reaction])
+
+    assert result["appliedCount"] == 2
+    count = archive.conn.execute(
+        """
+        SELECT reaction_count
+        FROM reactions
+        WHERE message_pk = (
+            SELECT message_pk FROM messages WHERE message_id = ?
+        ) AND emoji_key = ?
+        """,
+        (message_id, "name:spark"),
+    ).fetchone()[0]
+    assert count == 2
+    assert archive.conn.execute(
+        """
+        SELECT count(*)
+        FROM raw_events
+        WHERE dedupe_key IN (?, ?)
+        """,
+        (
+            "gateway-event:gw-same-seq-create",
+            "gateway-event:gw-same-seq-reaction",
+        ),
+    ).fetchone()[0] == 2
+
+
+def test_gateway_batch_without_sequence_binds_caller_order_into_source_digest(
+    tmp_path: Path,
+) -> None:
+    first_event = gateway_event(
+        "gateway.connect",
+        event_id="gw-no-seq-connect",
+        payload={"runCount": 1},
+        sequence=None,
+    )
+    second_event = gateway_event(
+        "gateway.ready",
+        event_id="gw-no-seq-ready",
+        payload={"currentUserId": "100000000000000201"},
+        sequence=None,
+    )
+
+    first = DiscordArchive(tmp_path / "first.sqlite")
+    second = DiscordArchive(tmp_path / "second.sqlite")
+    try:
+        first.import_gateway_events([first_event, second_event])
+        second.import_gateway_events([second_event, first_event])
+        digest_a = first.conn.execute(
+            """
+            SELECT source_digest
+            FROM ingest_runs
+            WHERE source_kind = 'GATEWAY_EVENTS'
+            """
+        ).fetchone()[0]
+        digest_b = second.conn.execute(
+            """
+            SELECT source_digest
+            FROM ingest_runs
+            WHERE source_kind = 'GATEWAY_EVENTS'
+            """
+        ).fetchone()[0]
+        assert digest_a != digest_b
+    finally:
+        first.close()
+        second.close()

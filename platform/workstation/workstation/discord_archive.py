@@ -2066,17 +2066,33 @@ class DiscordArchive:
         if not normalized_events:
             raise GatewayEventError("gateway event batch is empty")
 
-        identities = []
-        for event in normalized_events:
+        identities: list[dict[str, Any]] = []
+        last_sequence_by_session: dict[str, int] = {}
+        for ordinal, event in enumerate(normalized_events):
             payload_json = _json_dumps(
                 {key: value for key, value in event.items() if key != "observedAtMs"}
             )
-            identities.append((str(event["eventId"]), _sha256_text(payload_json)))
+            session_digest = event.get("sessionDigest")
+            gateway_sequence = event.get("gatewaySequence")
+            if session_digest is not None and gateway_sequence is not None:
+                previous = last_sequence_by_session.get(str(session_digest))
+                if previous is not None and int(gateway_sequence) < previous:
+                    raise GatewayEventError(
+                        "gateway event batch sequence moved backwards within session"
+                    )
+                last_sequence_by_session[str(session_digest)] = int(gateway_sequence)
+            identities.append(
+                {
+                    "ordinal": ordinal,
+                    "eventId": str(event["eventId"]),
+                    "payloadSha256": _sha256_text(payload_json),
+                }
+            )
         source_digest = _sha256_text(
             _json_dumps(
                 {
                     "sourceContract": source_contract,
-                    "events": sorted(identities),
+                    "events": identities,
                 }
             )
         )

@@ -138,3 +138,21 @@ acquisition gaps may still exist.
 Checkpoint/freshness updates do not advance message-corpus archive/index high-water. They
 therefore do not invalidate search pagination or historical coverage merely because runtime
 freshness metadata changed.
+
+## Gateway batch ordering identity
+
+`import_gateway_events()` treats caller order as part of batch identity.
+
+For events with both a non-null `sessionDigest` and `gatewaySequence`, sequence values
+must be monotonic non-decreasing within that session for the batch. A backwards move is
+rejected before an ingest run or raw event is written.
+
+Equal sequence values are allowed because one Gateway dispatch may yield more than one
+distinct normalized semantic event.
+
+When sequence is unavailable, Agent 5 does not invent an order. The exact caller order is
+bound into the batch source digest, so two differently ordered batches cannot share one
+ingest identity while producing different canonical outcomes.
+
+This is a batch-local ordering invariant. It does not claim a persisted cross-process
+Gateway sequence authority.
