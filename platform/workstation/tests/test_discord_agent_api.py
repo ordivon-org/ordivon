@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ from workstation.discord_agent_api import (
     Route,
     execute_agent_operation,
 )
+from workstation.discord_archive import DiscordArchive
 
 
 class FakeProvider:
@@ -877,3 +879,48 @@ def test_search_forwards_full_agent5_p1c_filter_surface() -> None:
     assert call["version_scope"] == "CURRENT"
     assert call["limit"] == 17
     assert call["cursor"] == "cursor-1"
+
+
+def test_real_agent5_archive_search_is_callable_through_agent_facade(tmp_path: Path) -> None:
+    archive = DiscordArchive(tmp_path / "agent-api-integration.sqlite")
+    try:
+        fixture = (
+            Path(__file__).parent
+            / "fixtures"
+            / "discord_archive"
+            / "dce_v1.json"
+        ).read_text(encoding="utf-8")
+        archive.import_dce_text(
+            fixture,
+            content_representation="DISCORD_MARKDOWN",
+        )
+
+        result = asyncio.run(
+            DiscordAgentAPI(index=archive).execute(
+                "search",
+                {
+                    "query": "cont*",
+                    "guildId": "100000000000000001",
+                    "channelId": "100000000000000010",
+                    "parentChannelId": "100000000000000009",
+                    "authorId": "100000000000000202",
+                    "messageType": "Reply",
+                    "hasAttachments": True,
+                    "mentionedUserId": "100000000000000201",
+                    "repliesToMessageId": "100000000000000101",
+                    "isDm": False,
+                },
+            )
+        )
+
+        assert result["routeUsed"] == "INDEXED"
+        assert [item["messageId"] for item in result["data"]["messages"]] == [
+            "100000000000000102"
+        ]
+        assert result["data"]["messages"][0]["messageType"] == 19
+        assert result["data"]["messages"][0]["isDm"] is False
+        assert result["data"]["filters"]["parentChannelId"] == "100000000000000009"
+        assert result["data"]["filters"]["messageType"] == 19
+        assert result["data"]["filters"]["isDm"] is False
+    finally:
+        archive.close()

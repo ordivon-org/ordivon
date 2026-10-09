@@ -292,6 +292,8 @@ def _normalized_message(
         "tts",
         "mentionEveryone",
         "state",
+        "messageType",
+        "isDm",
         "deletedAtMs",
         "versionRef",
         "versions",
