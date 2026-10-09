@@ -216,3 +216,103 @@ def test_dce_runner_supports_ordivon_env_fallback_without_argv_secret(tmp_path: 
     assert SENTINEL not in proc.stderr
     assert "DISCORD_TOKEN_PRESENT=yes" in proc.stdout
     assert "DCE_ARGS=export --guild 456" in proc.stdout
+
+
+SMOKE = SCRIPTS / "discord-provider-live-smoke.sh"
+
+
+def make_fake_provider_runner(tmp_path: Path, *, empty_history: bool = False, fail_threads: bool = False) -> Path:
+    path = tmp_path / "fake-provider-runner"
+    history = "[]" if empty_history else (
+        '[{"id":"9001","channelId":"1505183172474699827",'
+        '"guildId":"1134557553011998840","content":"synthetic"}]'
+    )
+    thread_exit = "exit 31" if fail_threads else "printf '[]\\n'; exit 0"
+    path.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "cmd=\"$1\"; shift\n"
+        "case \"$cmd\" in\n"
+        "  current-user) printf '{\"id\":\"42\",\"name\":\"synthetic\"}\\n' ;;\n"
+        "  guilds) printf '[{\"id\":\"1134557553011998840\",\"name\":\"g\"}]\\n' ;;\n"
+        "  channel) printf '{\"id\":\"1505183172474699827\",\"guildId\":\"1134557553011998840\"}\\n' ;;\n"
+        f"  messages) printf '%s\\n' '{history}' ;;\n"
+        "  message) printf '{\"id\":\"9001\",\"channelId\":\"1505183172474699827\"}\\n' ;;\n"
+        f"  channel-threads) {thread_exit} ;;\n"
+        "  members) printf '[{\"id\":\"77\"}]\\n' ;;\n"
+        "  *) exit 32 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def test_live_smoke_reports_pending_credential_without_provider_call(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake = make_fake_provider_runner(tmp_path)
+    env["ORDIVON_DISCORD_RUNNER"] = str(fake)
+
+    proc = run_script(SMOKE, env=env)
+
+    assert proc.returncode == 20
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "PENDING_CREDENTIAL"
+    assert payload["providerCallsExecuted"] == 0
+
+
+def test_live_smoke_runs_full_unattended_contract_with_synthetic_runner(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake = make_fake_provider_runner(tmp_path)
+    env["ORDIVON_DISCORD_RUNNER"] = str(fake)
+    token = tmp_path / "token"
+    token.write_text(SENTINEL, encoding="utf-8")
+    env["ORDIVON_DISCORD_TOKEN_FILE"] = str(token)
+
+    proc = run_script(SMOKE, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert SENTINEL not in proc.stdout
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "PASS_AUTHENTICATED_SMOKE"
+    assert payload["recentMessageCount"] == 1
+    assert payload["selectedMessageId"] == "9001"
+    assert payload["exactMessageRoundTrip"] is True
+    assert payload["gatewayOperation"] == "channel-threads"
+    assert payload["providerCallsExecuted"] == 6
+
+
+def test_live_smoke_uses_members_as_gateway_fallback(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake = make_fake_provider_runner(tmp_path, fail_threads=True)
+    env["ORDIVON_DISCORD_RUNNER"] = str(fake)
+    token = tmp_path / "token"
+    token.write_text(SENTINEL, encoding="utf-8")
+    env["ORDIVON_DISCORD_TOKEN_FILE"] = str(token)
+
+    proc = run_script(SMOKE, env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "PASS_AUTHENTICATED_SMOKE"
+    assert payload["gatewayOperation"] == "members"
+    assert payload["providerCallsExecuted"] == 7
+
+
+def test_live_smoke_empty_history_is_partial_not_false_pass(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake = make_fake_provider_runner(tmp_path, empty_history=True)
+    env["ORDIVON_DISCORD_RUNNER"] = str(fake)
+    token = tmp_path / "token"
+    token.write_text(SENTINEL, encoding="utf-8")
+    env["ORDIVON_DISCORD_TOKEN_FILE"] = str(token)
+
+    proc = run_script(SMOKE, env=env)
+
+    assert proc.returncode == 24, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["status"] == "PARTIAL_NO_MESSAGE_FOR_ROUNDTRIP"
+    assert payload["recentMessageCount"] == 0
+    assert payload["selectedMessageId"] is None
+    assert payload["exactMessageRoundTrip"] is False
+    assert payload["gatewayOperation"] == "channel-threads"

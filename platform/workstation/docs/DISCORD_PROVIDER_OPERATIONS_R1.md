@@ -198,3 +198,50 @@ python -m workstation.discord_dce_adapter export \
 \`\`\`
 
 That keeps Agent 2's command/receipt contract unchanged while giving DCE the credential it expects.
+
+
+## One-command authenticated smoke
+
+Agent 3 owns the live-read semantics; Agent 8 provides an unattended orchestration wrapper:
+
+```bash
+platform/workstation/scripts/discord-provider-live-smoke.sh
+```
+
+Default validation target:
+
+- guild `1134557553011998840`
+- channel `1505183172474699827`
+- at most 20 recent messages
+
+The smoke runs:
+
+1. current-user;
+2. guild enumeration and exact target-guild check;
+3. exact target-channel resolve;
+4. bounded recent history;
+5. one exact-message round trip when a recent message exists;
+6. one Gateway-required operation (`channel-threads`, falling back to bounded `members`).
+
+Machine-readable final statuses include:
+
+- `PENDING_CREDENTIAL`
+- `AUTH_FAILED`
+- `ACCESS_FAILED`
+- `DIRECT_READ_FAILED`
+- `GATEWAY_FAILED`
+- `PARTIAL_NO_MESSAGE_FOR_ROUNDTRIP`
+- `PASS_AUTHENTICATED_SMOKE`
+
+When no configured credential exists, the script performs zero provider calls and returns
+`PENDING_CREDENTIAL`. An empty recent-history page is transport-valid but cannot satisfy the
+exact-message round-trip requirement, so it returns a partial status rather than a false PASS.
+
+Override the target only when another validation scope is explicitly desired:
+
+```bash
+platform/workstation/scripts/discord-provider-live-smoke.sh \
+  --guild-id <id> \
+  --channel-id <id> \
+  --limit 20
+```
