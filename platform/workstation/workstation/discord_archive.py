@@ -767,8 +767,8 @@ class DiscordArchive:
         message_event_kind: str = "MESSAGE_OBSERVATION",
         message_evidence_kind: str = "DCE_MESSAGE_DERIVED",
         message_dedupe_prefix: str = "dce-message",
-        prefer_current_on_equal_observed: bool = False,
-    ) -> tuple[bool, bool]:
+        prefer_current_by_validated_order: bool = False,
+    ) -> tuple[bool, bool, bool]:
         message_id = _snowflake(message["id"], "message.id")
         author_id = self._upsert_user(cursor, message.get("author"), observed_at_ms)
         created_at_ms = _parse_timestamp_ms(message.get("timestamp"))
@@ -912,13 +912,11 @@ class DiscordArchive:
         current_observed = int(current[0]) if current and current[0] is not None else -1
         current_hash = str(current[2]) if current and current[2] is not None else ""
         may_become_current = current is None or current[1] is None
-        newer = observed_at_ms > current_observed or (
+        newer = prefer_current_by_validated_order or observed_at_ms > current_observed or (
             observed_at_ms == current_observed
-            and (
-                prefer_current_on_equal_observed
-                or state_hash > current_hash
-            )
+            and state_hash > current_hash
         )
+        became_current = False
         if pending_tombstone is not None:
             cursor.execute(
                 """
@@ -964,6 +962,7 @@ class DiscordArchive:
                 message=message,
                 source_event_pk=message_event_pk,
             )
+            became_current = True
 
         cursor.execute(
             """
@@ -972,7 +971,7 @@ class DiscordArchive:
             """,
             (message_pk, message_id),
         )
-        return message_created, version_created
+        return message_created, version_created, became_current
 
     def _derive_coverage_standing(self, manifest: dict[str, Any] | None) -> str:
         if manifest is None:
@@ -1274,7 +1273,7 @@ class DiscordArchive:
             for message in messages:
                 if not isinstance(message, dict):
                     raise ValueError("DCE messages must contain objects")
-                created, versioned = self._upsert_message(
+                created, versioned, _became_current = self._upsert_message(
                     cursor,
                     ingest_run_id=run_id,
                     root_event_pk=root_event_pk,
@@ -1570,7 +1569,7 @@ class DiscordArchive:
                         f"{_sha256_text(record_json)}"
                     ),
                 )
-                message_created, version_created = self._upsert_message(
+                message_created, version_created, _became_current = self._upsert_message(
                     cursor,
                     ingest_run_id=run_id,
                     root_event_pk=root_event_pk,
@@ -2109,6 +2108,7 @@ class DiscordArchive:
         replay_count = 0
         refresh_required: list[dict[str, str]] = []
         mutated = False
+        qualified_message_current: dict[str, tuple[str, int]] = {}
 
         with self.conn:
             cursor = self.conn.cursor()
@@ -2187,7 +2187,18 @@ class DiscordArchive:
                         guild_id,
                         observed_at_ms,
                     )
-                    self._upsert_message(
+                    message_id = str(message["id"])
+                    session_digest = event.get("sessionDigest")
+                    gateway_sequence = event.get("gatewaySequence")
+                    previous_order = qualified_message_current.get(message_id)
+                    prefer_current = (
+                        previous_order is not None
+                        and session_digest is not None
+                        and gateway_sequence is not None
+                        and previous_order[0] == str(session_digest)
+                        and int(gateway_sequence) >= previous_order[1]
+                    )
+                    _created, _versioned, became_current = self._upsert_message(
                         cursor,
                         ingest_run_id=run_id,
                         root_event_pk=root_event_pk,
@@ -2198,8 +2209,17 @@ class DiscordArchive:
                         message_event_kind="GATEWAY_MESSAGE_OBSERVATION",
                         message_evidence_kind="GATEWAY_MESSAGE_SERIALIZED",
                         message_dedupe_prefix="gateway-message",
-                        prefer_current_on_equal_observed=True,
+                        prefer_current_by_validated_order=prefer_current,
                     )
+                    if (
+                        became_current
+                        and session_digest is not None
+                        and gateway_sequence is not None
+                    ):
+                        qualified_message_current[message_id] = (
+                            str(session_digest),
+                            int(gateway_sequence),
+                        )
                     applied = True
 
                 elif event_type == "message.update":
@@ -2213,7 +2233,18 @@ class DiscordArchive:
                         )
                     else:
                         guild_id, channel_id, message = patched
-                        self._upsert_message(
+                        message_id = str(message["id"])
+                        session_digest = event.get("sessionDigest")
+                        gateway_sequence = event.get("gatewaySequence")
+                        previous_order = qualified_message_current.get(message_id)
+                        prefer_current = (
+                            previous_order is not None
+                            and session_digest is not None
+                            and gateway_sequence is not None
+                            and previous_order[0] == str(session_digest)
+                            and int(gateway_sequence) >= previous_order[1]
+                        )
+                        _created, _versioned, became_current = self._upsert_message(
                             cursor,
                             ingest_run_id=run_id,
                             root_event_pk=root_event_pk,
@@ -2224,8 +2255,17 @@ class DiscordArchive:
                             message_event_kind="GATEWAY_MESSAGE_OBSERVATION",
                             message_evidence_kind="GATEWAY_MESSAGE_PARTIAL_MERGE",
                             message_dedupe_prefix="gateway-message",
-                            prefer_current_on_equal_observed=True,
+                            prefer_current_by_validated_order=prefer_current,
                         )
+                        if (
+                            became_current
+                            and session_digest is not None
+                            and gateway_sequence is not None
+                        ):
+                            qualified_message_current[message_id] = (
+                                str(session_digest),
+                                int(gateway_sequence),
+                            )
                         applied = True
 
                 elif event_type == "message.delete":

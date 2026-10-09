@@ -2291,3 +2291,122 @@ def test_gateway_batch_equal_observed_time_uses_validated_event_order(
     assert current is not None
     assert current["content"] == "new gateway hash-adversarial content"
     assert len(current["versions"]) == 2
+
+
+def test_gateway_batch_sequence_beats_regressing_observed_time(
+    archive: DiscordArchive,
+) -> None:
+    message_id = "100000000000000920"
+    payload = gateway_message_payload(message_id)
+    payload["content"] = "old sequence-authoritative content"
+
+    create = gateway_event(
+        "message.create",
+        event_id="gw-clock-order-create",
+        message_id=message_id,
+        payload=payload,
+        sequence=20,
+    )
+    create["observedAt"] = "2026-10-10T00:00:02+00:00"
+
+    update = gateway_event(
+        "message.update",
+        event_id="gw-clock-order-update",
+        message_id=message_id,
+        payload={"cachedMessage": payload},
+        raw={
+            "id": message_id,
+            "content": "new sequence-authoritative content",
+            "edited_timestamp": "2026-10-10T00:00:01+00:00",
+        },
+        sequence=21,
+    )
+    update["observedAt"] = "2026-10-10T00:00:01+00:00"
+
+    result = archive.import_gateway_events([create, update])
+
+    assert result["appliedCount"] == 2
+    assert result["refreshRequired"] == []
+    current = archive.message(message_id, version_scope="ALL_OBSERVED")
+    assert current is not None
+    assert current["content"] == "new sequence-authoritative content"
+    assert len(current["versions"]) == 2
+
+
+def test_gateway_batch_does_not_invent_cross_session_sequence_order(
+    archive: DiscordArchive,
+) -> None:
+    message_id = "100000000000000921"
+    payload = gateway_message_payload(message_id)
+    payload["content"] = "old cross-session content"
+
+    create = gateway_event(
+        "message.create",
+        event_id="gw-cross-session-create",
+        message_id=message_id,
+        payload=payload,
+        sequence=20,
+    )
+    create["observedAt"] = "2026-10-10T00:00:02+00:00"
+    create["sessionDigest"] = "sha256:" + "1" * 64
+
+    update = gateway_event(
+        "message.update",
+        event_id="gw-cross-session-update",
+        message_id=message_id,
+        payload={"cachedMessage": payload},
+        raw={
+            "id": message_id,
+            "content": "new cross-session content",
+            "edited_timestamp": "2026-10-10T00:00:01+00:00",
+        },
+        sequence=21,
+    )
+    update["observedAt"] = "2026-10-10T00:00:01+00:00"
+    update["sessionDigest"] = "sha256:" + "2" * 64
+
+    archive.import_gateway_events([create, update])
+
+    current = archive.message(message_id, version_scope="ALL_OBSERVED")
+    assert current is not None
+    assert current["content"] == "old cross-session content"
+    assert len(current["versions"]) == 2
+
+
+def test_gateway_sequence_authority_does_not_cross_ingest_batches(
+    archive: DiscordArchive,
+) -> None:
+    message_id = "100000000000000922"
+    payload = gateway_message_payload(message_id)
+    payload["content"] = "old prior-batch content"
+
+    create = gateway_event(
+        "message.create",
+        event_id="gw-prior-batch-create",
+        message_id=message_id,
+        payload=payload,
+        sequence=30,
+    )
+    create["observedAt"] = "2026-10-10T00:00:03+00:00"
+
+    update = gateway_event(
+        "message.update",
+        event_id="gw-next-batch-update",
+        message_id=message_id,
+        payload={"cachedMessage": payload},
+        raw={
+            "id": message_id,
+            "content": "new next-batch content",
+            "edited_timestamp": "2026-10-10T00:00:01+00:00",
+        },
+        sequence=31,
+    )
+    update["observedAt"] = "2026-10-10T00:00:01+00:00"
+
+    archive.import_gateway_events([create])
+    archive.import_gateway_events([update])
+
+    current = archive.message(message_id, version_scope="ALL_OBSERVED")
+    assert current is not None
+    assert current["content"] == "old prior-batch content"
+    assert len(current["versions"]) == 2

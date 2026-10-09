@@ -149,12 +149,20 @@ rejected before an ingest run or raw event is written.
 
 Equal sequence values are allowed because one Gateway dispatch may yield more than one
 distinct normalized semantic event.
-For Gateway message observations with the same observed millisecond, validated processing order
-controls the current projection; semantic state hashes are not used to reorder those events.
+
+For message create/update observations in one admitted batch, a later qualified observation
+may override regressing `observedAt` only when the previous current observation for that
+message was also established in the batch under the same non-null `sessionDigest` /
+`gatewaySequence` domain. In that qualified lineage, validated Gateway order controls the
+current projection and `observedAt` remains evidence-time metadata.
+
+A different session, a new ingest batch, or an event without sequence qualification does
+not inherit that authority. Those cases fall back to the ordinary evidence-time/state
+currentness rule.
 
 When sequence is unavailable, Agent 5 does not invent an order. The exact caller order is
 bound into the batch source digest, so two differently ordered batches cannot share one
 ingest identity while producing different canonical outcomes.
 
-This is a batch-local ordering invariant. It does not claim a persisted cross-process
-Gateway sequence authority.
+This is a batch-local ordering invariant. It does not claim a persisted cross-process,
+cross-batch, or cross-session Gateway sequence authority.
