@@ -149,6 +149,8 @@ rejected before an ingest run or raw event is written.
 
 Equal sequence values are allowed because one Gateway dispatch may yield more than one
 distinct normalized semantic event.
+For Gateway message observations with the same observed millisecond, validated processing order
+controls the current projection; semantic state hashes are not used to reorder those events.
 
 When sequence is unavailable, Agent 5 does not invent an order. The exact caller order is
 bound into the batch source digest, so two differently ordered batches cannot share one

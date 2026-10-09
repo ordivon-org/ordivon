@@ -2238,3 +2238,56 @@ def test_gateway_batch_without_sequence_binds_caller_order_into_source_digest(
     finally:
         first.close()
         second.close()
+
+
+def test_gateway_batch_equal_observed_time_uses_validated_event_order(
+    archive: DiscordArchive,
+) -> None:
+    message_id = "100000000000000812"
+    payload = {
+        "id": message_id,
+        "guildId": "100000000000000001",
+        "channelId": "100000000000000010",
+        "author": {
+            "id": "100000000000000201",
+            "name": "alice",
+            "displayName": "Alice",
+            "bot": False,
+        },
+        "content": "old gateway hash-adversarial content",
+        "createdAt": "2026-10-09T15:29:59+00:00",
+        "editedAt": None,
+        "type": "default",
+        "pinned": False,
+        "attachments": [],
+        "embeds": [],
+        "reactions": [],
+        "mentions": [],
+        "reference": None,
+    }
+    create = gateway_event(
+        "message.create",
+        event_id="gw-equal-time-create",
+        message_id=message_id,
+        payload=payload,
+        sequence=20,
+    )
+    update = gateway_event(
+        "message.update",
+        event_id="gw-equal-time-update",
+        message_id=message_id,
+        payload={"cachedMessage": payload},
+        raw={
+            "id": message_id,
+            "content": "new gateway hash-adversarial content",
+            "edited_timestamp": "2026-10-09T15:31:00+00:00",
+        },
+        sequence=21,
+    )
+
+    archive.import_gateway_events([create, update])
+
+    current = archive.message(message_id, version_scope="ALL_OBSERVED")
+    assert current is not None
+    assert current["content"] == "new gateway hash-adversarial content"
+    assert len(current["versions"]) == 2

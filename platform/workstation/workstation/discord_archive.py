@@ -767,6 +767,7 @@ class DiscordArchive:
         message_event_kind: str = "MESSAGE_OBSERVATION",
         message_evidence_kind: str = "DCE_MESSAGE_DERIVED",
         message_dedupe_prefix: str = "dce-message",
+        prefer_current_on_equal_observed: bool = False,
     ) -> tuple[bool, bool]:
         message_id = _snowflake(message["id"], "message.id")
         author_id = self._upsert_user(cursor, message.get("author"), observed_at_ms)
@@ -911,7 +912,13 @@ class DiscordArchive:
         current_observed = int(current[0]) if current and current[0] is not None else -1
         current_hash = str(current[2]) if current and current[2] is not None else ""
         may_become_current = current is None or current[1] is None
-        newer = (observed_at_ms, state_hash) > (current_observed, current_hash)
+        newer = observed_at_ms > current_observed or (
+            observed_at_ms == current_observed
+            and (
+                prefer_current_on_equal_observed
+                or state_hash > current_hash
+            )
+        )
         if pending_tombstone is not None:
             cursor.execute(
                 """
@@ -2191,6 +2198,7 @@ class DiscordArchive:
                         message_event_kind="GATEWAY_MESSAGE_OBSERVATION",
                         message_evidence_kind="GATEWAY_MESSAGE_SERIALIZED",
                         message_dedupe_prefix="gateway-message",
+                        prefer_current_on_equal_observed=True,
                     )
                     applied = True
 
@@ -2216,6 +2224,7 @@ class DiscordArchive:
                             message_event_kind="GATEWAY_MESSAGE_OBSERVATION",
                             message_evidence_kind="GATEWAY_MESSAGE_PARTIAL_MERGE",
                             message_dedupe_prefix="gateway-message",
+                            prefer_current_on_equal_observed=True,
                         )
                         applied = True
 
