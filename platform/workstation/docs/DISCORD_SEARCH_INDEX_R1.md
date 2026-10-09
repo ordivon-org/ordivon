@@ -126,11 +126,18 @@ archive.import_historical_jsonl(path)
 Admission currently requires:
 
 - `fidelity = DCE_JSON_RICH_TRANSFORMED`;
-- exact decimal guild/channel/message IDs;
+- exact decimal channel/message IDs;
+- guild channels: exact decimal `guildId`;
+- normalized DMs: `isDm=true`, `guildId=null`, and a direct-message channel type;
 - `rawMessage.id == messageId`;
 - normalized content/author/timestamp identity consistent with `rawMessage`;
 - exporter/source-file provenance including a valid `sourceFileSha256`;
 - non-negative `sourceOrdinal`.
+
+For DiscordChatExporter DM history, Agent 2 preserves the source pseudo-guild under
+`export.dceGuildId = "0"` while normalizing canonical `guildId` to null. Agent 5 keeps
+that provenance in the raw normalized-record evidence and stores the canonical channel
+and message with nullable guild identity. Contradictory DM shapes fail closed.
 
 The normalized record itself is retained as a raw evidence event and the preserved DCE
 `rawMessage` enters the ordinary message/version projection. Existing FTS5 triggers

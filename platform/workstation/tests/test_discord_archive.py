@@ -1951,3 +1951,144 @@ def test_thread_cursor_pages_all_rows(archive: DiscordArchive) -> None:
             limit=1,
             cursor=first["nextCursor"],
         )
+
+
+def historical_dm_record(
+    *,
+    channel_type: str = "DirectTextChat",
+    is_dm: object = True,
+    guild_id: str | None = None,
+) -> dict:
+    record = historical_record(source_digest_hex="d" * 64)
+    message_id = "1600000000000000101"
+    channel_id = "1600000000000000001"
+    raw = dict(record["rawMessage"])
+    raw["id"] = message_id
+    raw["content"] = "private historical dm needle"
+    record.update(
+        {
+            "recordId": f"discord:{channel_id}:{message_id}",
+            "messageId": message_id,
+            "guildId": guild_id,
+            "guildName": None if guild_id is None else "unexpected guild",
+            "isDm": is_dm,
+            "channelId": channel_id,
+            "channelName": "alice",
+            "channelType": channel_type,
+            "parentId": None,
+            "threadId": None,
+            "content": raw["content"],
+            "rawMessage": raw,
+        }
+    )
+    record["export"] = dict(record["export"])
+    record["export"].update(
+        {
+            "sourceFile": "dm.json",
+            "dceGuildId": "0",
+            "dceGuildName": "Direct Messages",
+        }
+    )
+    return record
+
+
+def test_historical_dm_record_admits_nullable_guild_and_is_searchable(
+    archive: DiscordArchive,
+) -> None:
+    record = historical_dm_record()
+    result = archive.import_historical_records([record])
+
+    assert result["recordCount"] == 1
+    message = archive.message(record["messageId"])
+    assert message is not None
+    assert message["guildId"] is None
+    assert message["isDm"] is True
+
+    channel = archive.conn.execute(
+        "SELECT guild_id, kind FROM channels WHERE channel_id = ?",
+        (record["channelId"],),
+    ).fetchone()
+    assert channel is not None
+    assert channel["guild_id"] is None
+    assert channel["kind"] == 1
+
+    dm = archive.search("private", is_dm=True)
+    assert [item["messageId"] for item in dm["messages"]] == [record["messageId"]]
+    assert archive.search("private", is_dm=False)["messages"] == []
+
+    root = archive.conn.execute(
+        """
+        SELECT payload_json
+        FROM raw_events
+        WHERE event_kind = 'DCE_HISTORICAL_RECORD'
+        """
+    ).fetchone()
+    assert root is not None
+    payload = json.loads(root["payload_json"])
+    assert payload["export"]["dceGuildId"] == "0"
+    assert payload["export"]["dceGuildName"] == "Direct Messages"
+
+
+@pytest.mark.parametrize("channel_type", ["DirectGroupTextChat", "GroupDirectTextChat"])
+def test_historical_group_dm_aliases_project_channel_kind_three(
+    archive: DiscordArchive,
+    channel_type: str,
+) -> None:
+    record = historical_dm_record(channel_type=channel_type)
+    archive.import_historical_records([record])
+    row = archive.conn.execute(
+        "SELECT guild_id, kind FROM channels WHERE channel_id = ?",
+        (record["channelId"],),
+    ).fetchone()
+    assert row is not None
+    assert row["guild_id"] is None
+    assert row["kind"] == 3
+
+
+@pytest.mark.parametrize(
+    ("updates", "error"),
+    [
+        (
+            {"isDm": True, "guildId": "100000000000000001"},
+            "isDm=true requires guildId=null",
+        ),
+        (
+            {"isDm": False, "guildId": None, "channelType": "GuildTextChat"},
+            "isDm=false requires an exact guildId",
+        ),
+        (
+            {"isDm": True, "guildId": None, "channelType": "GuildTextChat"},
+            "isDm=true requires a direct-message channel type",
+        ),
+        (
+            {
+                "isDm": False,
+                "guildId": "100000000000000001",
+                "channelType": "DirectTextChat",
+            },
+            "isDm=false cannot use a direct-message channel type",
+        ),
+        (
+            {"isDm": "true", "guildId": None},
+            "isDm must be boolean",
+        ),
+    ],
+)
+def test_historical_dm_shape_contradictions_fail_closed(
+    updates: dict,
+    error: str,
+) -> None:
+    record = historical_dm_record()
+    record.update(updates)
+    with pytest.raises(ValueError, match=error):
+        DiscordArchive._validate_historical_record(record)
+
+
+def test_historical_record_without_is_dm_marker_retains_legacy_admission(
+    archive: DiscordArchive,
+) -> None:
+    record = historical_record()
+    assert "isDm" not in record
+    result = archive.import_historical_records([record])
+    assert result["recordCount"] == 1
+    assert archive.message(record["messageId"])["guildId"] == record["guildId"]

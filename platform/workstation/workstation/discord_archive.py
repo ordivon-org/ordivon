@@ -29,6 +29,7 @@ CHANNEL_KIND_BY_NAME = {
     "GuildTextChat": 0,
     "DirectTextChat": 1,
     "GuildVoiceChat": 2,
+    "DirectGroupTextChat": 3,
     "GroupDirectTextChat": 3,
     "GuildCategory": 4,
     "GuildNews": 5,
@@ -1356,7 +1357,35 @@ class DiscordArchive:
             )
 
         message_id = _snowflake(record.get("messageId"), "historical.messageId")
-        guild_id = _snowflake(record.get("guildId"), "historical.guildId")
+        channel_type = record.get("channelType")
+        channel_kind = _channel_kind(channel_type)
+        has_dm_marker = "isDm" in record
+        is_dm = record.get("isDm")
+        if has_dm_marker and not isinstance(is_dm, bool):
+            raise HistoricalRecordError("historical isDm must be boolean when present")
+
+        guild_value = record.get("guildId")
+        if has_dm_marker and is_dm:
+            if channel_kind not in {1, 3}:
+                raise HistoricalRecordError(
+                    "historical isDm=true requires a direct-message channel type"
+                )
+            if guild_value not in {None, ""}:
+                raise HistoricalRecordError(
+                    "historical isDm=true requires guildId=null"
+                )
+            guild_id = None
+        else:
+            if has_dm_marker and guild_value in {None, ""}:
+                raise HistoricalRecordError(
+                    "historical isDm=false requires an exact guildId"
+                )
+            guild_id = _snowflake(guild_value, "historical.guildId")
+            if has_dm_marker and channel_kind in {1, 3}:
+                raise HistoricalRecordError(
+                    "historical isDm=false cannot use a direct-message channel type"
+                )
+
         channel_id = _snowflake(record.get("channelId"), "historical.channelId")
         parent = record.get("parentId")
         parent_id = (
