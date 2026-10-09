@@ -1,0 +1,16 @@
+{
+  "jobId": "target-channel-history",
+  "targetKind": "channel",
+  "targetId": "1505183172474699827",
+  "format": "Json",
+  "after": null,
+  "before": null,
+  "includeThreads": "None",
+  "includeVoice": false,
+  "media": false,
+  "reuseMedia": false,
+  "parallel": 1,
+  "reverse": false,
+  "markdown": false,
+  "utc": true
+}

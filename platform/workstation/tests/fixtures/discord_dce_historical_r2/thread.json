@@ -1,0 +1,32 @@
+{
+  "guild": {"id": "1134557553011998840", "name": "Fixture Guild", "iconUrl": null},
+  "channel": {
+    "id": "1505183172474699999",
+    "type": "GuildPublicThread",
+    "categoryId": "1505183172474699827",
+    "category": "history",
+    "name": "thread-a",
+    "topic": null
+  },
+  "dateRange": {"after": null, "before": null},
+  "exportedAt": "2026-10-09T12:00:00+00:00",
+  "messages": [
+    {
+      "id": "1505183172474700001",
+      "type": "Default",
+      "timestamp": "2026-10-08T11:00:00+00:00",
+      "timestampEdited": null,
+      "callEndedTimestamp": null,
+      "isPinned": false,
+      "content": "thread message",
+      "author": {"id": "900000000000000001", "name": "alice", "isBot": false},
+      "attachments": [],
+      "embeds": [],
+      "stickers": [],
+      "reactions": [],
+      "mentions": [],
+      "inlineEmojis": []
+    }
+  ],
+  "messageCount": 1
+}
