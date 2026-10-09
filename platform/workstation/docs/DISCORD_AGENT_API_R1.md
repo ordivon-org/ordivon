@@ -147,11 +147,12 @@ DIRECT-only provider cursor controls:
 - `after` / `afterMessageId`
 - `oldestFirst`
 
-INDEXED-only structured history filters:
+INDEXED-only structured history filters / continuation:
 - `threadId`
 - `authorId`
 - `sinceMs`
 - `untilMs`
+- `cursor`
 
 AUTO rules:
 - DIRECT-only arguments select DIRECT.
@@ -178,6 +179,9 @@ core is identical whether a message came from the direct provider or the local i
 - `content`
 - `createdAtMs`
 - `editedAtMs`
+- `messageType` = canonical Discord numeric message type when known
+- `messageTypeName` = canonical type name when known
+- `isDm` = stable DM discriminator, derived from `guildId` when absent upstream
 - `source` = `DIRECT` | `INDEXED`
 - `sourceFreshness` = `LIVE_REQUEST` | `LOCAL_INDEX`
 - `observedAtMs` when the index has an observation timestamp
@@ -202,8 +206,17 @@ Rich fields remain available when the backend has them: `author`, `attachments`,
 
 For direct history the facade does not guess whether another page exists, so
 `hasMore=null`. It does expose a deterministic Snowflake continuation anchor from the
-last returned message: normally `nextBeforeMessageId`, or `nextAfterMessageId` when
-`oldestFirst=true`.
+last returned message: normally `nextBeforeMessageId`. It uses
+`nextAfterMessageId` when the provider's effective order is oldest-first, including the
+discord.py-self default produced by an `afterMessageId` request when `oldestFirst` is
+omitted.
+
+Indexed history/timeline and thread calls forward the opaque Agent5 `cursor`; a history
+request carrying only `cursor` is classified as INDEXED so continuation cannot silently
+fall back to the direct provider.
+
+Pins do not expose a provider exhaustion proof. Their page therefore reports
+`hasMore=null`, not a false terminal claim, and does not invent a continuation cursor.
 
 Indexed search/timeline/thread/message/context results also normalize their message core,
 while retaining index-specific coverage/version metadata.

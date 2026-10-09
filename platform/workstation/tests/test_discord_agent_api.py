@@ -238,9 +238,11 @@ class FakeIndex:
         self.calls.append(("context", {"messageId": message_id, **kwargs}))
         return {"messageId": message_id, "messages": []}
 
-    def thread(self, thread_id, limit=100):
-        self.calls.append(("thread", {"threadId": thread_id, "limit": limit}))
-        return {"threadId": thread_id, "messages": []}
+    def thread(self, thread_id, limit=100, cursor=None):
+        self.calls.append(
+            ("thread", {"threadId": thread_id, "limit": limit, "cursor": cursor})
+        )
+        return {"threadId": thread_id, "messages": [], "nextCursor": None}
 
     def timeline(self, **kwargs):
         self.calls.append(("timeline", kwargs))
@@ -922,5 +924,177 @@ def test_real_agent5_archive_search_is_callable_through_agent_facade(tmp_path: P
         assert result["data"]["filters"]["parentChannelId"] == "100000000000000009"
         assert result["data"]["filters"]["messageType"] == 19
         assert result["data"]["filters"]["isDm"] is False
+    finally:
+        archive.close()
+
+
+
+def test_direct_history_after_defaults_to_next_after_continuation() -> None:
+    provider = FakeProvider()
+    result = asyncio.run(
+        DiscordAgentAPI(provider=provider).execute(
+            "history",
+            {"channelId": "20", "afterMessageId": "40", "limit": 5},
+        )
+    )
+
+    assert result["routeUsed"] == "DIRECT"
+    assert result["data"]["page"]["hasMore"] is None
+    assert result["data"]["page"]["nextAfterMessageId"] == "50"
+    assert result["data"]["page"]["nextBeforeMessageId"] is None
+
+
+def test_pins_do_not_claim_terminal_without_exhaustion_proof() -> None:
+    result = asyncio.run(
+        DiscordAgentAPI(provider=FakeProvider()).execute(
+            "pins",
+            {"channelId": "20", "limit": 1},
+        )
+    )
+
+    assert result["data"]["page"] == {
+        "hasMore": None,
+        "nextCursor": None,
+        "nextBeforeMessageId": None,
+        "nextAfterMessageId": None,
+    }
+
+
+def test_indexed_history_cursor_is_routed_and_forwarded() -> None:
+    index = FakeIndex()
+    result = asyncio.run(
+        DiscordAgentAPI(index=index).execute(
+            "history",
+            {"channelId": "20", "limit": 1, "cursor": "cursor-2"},
+        )
+    )
+
+    assert result["routeUsed"] == "INDEXED"
+    operation, call = index.calls[-1]
+    assert operation == "timeline"
+    assert call["cursor"] == "cursor-2"
+
+
+def test_indexed_thread_cursor_is_forwarded() -> None:
+    index = FakeIndex()
+    asyncio.run(
+        DiscordAgentAPI(index=index).execute(
+            "thread",
+            {"threadId": "30", "limit": 2, "cursor": "thread-cursor"},
+        )
+    )
+
+    assert index.calls[-1] == (
+        "thread",
+        {"threadId": "30", "limit": 2, "cursor": "thread-cursor"},
+    )
+
+
+def test_direct_and_indexed_message_classification_is_stable() -> None:
+    class ClassifiedProvider(FakeProvider):
+        async def fetch_messages(
+            self,
+            channel_id,
+            *,
+            limit=100,
+            before=None,
+            after=None,
+            around=None,
+            oldest_first=None,
+        ):
+            return [
+                {
+                    "id": "50",
+                    "guildId": None,
+                    "channelId": str(channel_id),
+                    "author": {"id": "2"},
+                    "content": "reply",
+                    "type": "reply",
+                }
+            ]
+
+    class ClassifiedIndex(FakeIndex):
+        def timeline(self, **kwargs):
+            return {
+                "messages": [
+                    {
+                        "messageId": "50",
+                        "guildId": None,
+                        "channelId": "20",
+                        "authorId": "2",
+                        "content": "reply",
+                        "messageType": 19,
+                        "isDm": True,
+                    }
+                ],
+                "hasMore": False,
+                "nextCursor": None,
+            }
+
+    api = DiscordAgentAPI(provider=ClassifiedProvider(), index=ClassifiedIndex())
+    direct = asyncio.run(
+        api.execute("history", {"channelId": "20"}, route=Route.DIRECT)
+    )
+    indexed = asyncio.run(
+        api.execute("history", {"channelId": "20"}, route=Route.INDEXED)
+    )
+
+    direct_message = direct["data"]["messages"][0]
+    indexed_message = indexed["data"]["messages"][0]
+    for message in (direct_message, indexed_message):
+        assert message["isDm"] is True
+        assert message["messageType"] == 19
+        assert message["messageTypeName"] == "Reply"
+    assert direct_message["type"] == "reply"
+
+
+def test_real_agent5_indexed_history_paginates_through_agent_facade(
+    tmp_path: Path,
+) -> None:
+    archive = DiscordArchive(tmp_path / "agent-api-pagination.sqlite")
+    try:
+        fixture = (
+            Path(__file__).parent
+            / "fixtures"
+            / "discord_archive"
+            / "dce_v1.json"
+        ).read_text(encoding="utf-8")
+        archive.import_dce_text(
+            fixture,
+            content_representation="DISCORD_MARKDOWN",
+        )
+        api = DiscordAgentAPI(index=archive)
+
+        first = asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "100000000000000010", "limit": 1},
+                freshness=Freshness.HISTORICAL,
+            )
+        )
+        cursor = first["data"]["page"]["nextCursor"]
+        assert first["routeUsed"] == "INDEXED"
+        assert [item["messageId"] for item in first["data"]["messages"]] == [
+            "100000000000000101"
+        ]
+        assert first["data"]["page"]["hasMore"] is True
+        assert isinstance(cursor, str) and cursor
+
+        second = asyncio.run(
+            api.execute(
+                "history",
+                {
+                    "channelId": "100000000000000010",
+                    "limit": 1,
+                    "cursor": cursor,
+                },
+            )
+        )
+        assert second["routeUsed"] == "INDEXED"
+        assert [item["messageId"] for item in second["data"]["messages"]] == [
+            "100000000000000102"
+        ]
+        assert second["data"]["page"]["hasMore"] is False
+        assert second["data"]["page"]["nextCursor"] is None
     finally:
         archive.close()

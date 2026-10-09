@@ -106,7 +106,12 @@ class IndexedConversation(Protocol):
     def search(self, query: str | None = None, **kwargs: Any) -> dict[str, Any]: ...
     def message(self, message_id: str, version_scope: str = "CURRENT") -> dict[str, Any] | None: ...
     def context(self, message_id: str, **kwargs: Any) -> dict[str, Any]: ...
-    def thread(self, thread_id: str, limit: int = 100) -> dict[str, Any]: ...
+    def thread(
+        self,
+        thread_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> dict[str, Any]: ...
     def timeline(self, **kwargs: Any) -> dict[str, Any]: ...
     def attachments(self, message_id: str, **kwargs: Any) -> dict[str, Any]: ...
     def source(self, message_id: str) -> dict[str, Any]: ...
@@ -170,6 +175,7 @@ _HISTORY_INDEXED_ONLY = {
     "since_ms",
     "untilMs",
     "until_ms",
+    "cursor",
 }
 
 
@@ -211,6 +217,61 @@ def _history_argument_families(
         _present_keys(args, _HISTORY_DIRECT_ONLY),
         _present_keys(args, _HISTORY_INDEXED_ONLY),
     )
+
+
+_MESSAGE_TYPE_NAMES_BY_CODE = {
+    0: "Default",
+    1: "RecipientAdd",
+    2: "RecipientRemove",
+    3: "Call",
+    4: "ChannelNameChange",
+    5: "ChannelIconChange",
+    6: "ChannelPinnedMessage",
+    7: "UserJoin",
+    8: "GuildBoost",
+    9: "GuildBoostTier1",
+    10: "GuildBoostTier2",
+    11: "GuildBoostTier3",
+    12: "ChannelFollowAdd",
+    14: "GuildDiscoveryDisqualified",
+    15: "GuildDiscoveryRequalified",
+    16: "GuildDiscoveryGracePeriodInitialWarning",
+    17: "GuildDiscoveryGracePeriodFinalWarning",
+    18: "ThreadCreated",
+    19: "Reply",
+    20: "ChatInputCommand",
+    21: "ThreadStarterMessage",
+    22: "GuildInviteReminder",
+    23: "ContextMenuCommand",
+    24: "AutoModerationAction",
+    25: "RoleSubscriptionPurchase",
+    26: "InteractionPremiumUpsell",
+    27: "StageStart",
+    28: "StageEnd",
+    29: "StageSpeaker",
+    31: "StageTopic",
+    32: "GuildApplicationPremiumSubscription",
+}
+_MESSAGE_TYPE_CODES_BY_KEY = {
+    "".join(character for character in name.casefold() if character.isalnum()): code
+    for code, name in _MESSAGE_TYPE_NAMES_BY_CODE.items()
+}
+
+
+def _message_type_identity(value: Any) -> tuple[int | None, str | None]:
+    if value is None or isinstance(value, bool):
+        return None, None
+    if isinstance(value, int):
+        return value, _MESSAGE_TYPE_NAMES_BY_CODE.get(value)
+    text = str(value).strip()
+    if text.isdecimal():
+        code = int(text)
+        return code, _MESSAGE_TYPE_NAMES_BY_CODE.get(code)
+    key = "".join(character for character in text.casefold() if character.isalnum())
+    code = _MESSAGE_TYPE_CODES_BY_KEY.get(key)
+    if code is None:
+        return None, None
+    return code, _MESSAGE_TYPE_NAMES_BY_CODE[code]
 
 
 def _timestamp_ms(value: Any) -> int | None:
@@ -262,11 +323,19 @@ def _normalized_message(
     else:
         edited_at_ms = _timestamp_ms(edited_at_ms)
 
+    guild_id = (
+        None if value.get("guildId") is None else str(value.get("guildId"))
+    )
+    raw_message_type = value.get("messageType")
+    if raw_message_type is None:
+        raw_message_type = value.get("type")
+    message_type_code, message_type_name = _message_type_identity(raw_message_type)
+    explicit_is_dm = value.get("isDm")
+    is_dm = guild_id is None if explicit_is_dm is None else bool(explicit_is_dm)
+
     result: dict[str, Any] = {
         "messageId": None if message_id is None else str(message_id),
-        "guildId": (
-            None if value.get("guildId") is None else str(value.get("guildId"))
-        ),
+        "guildId": guild_id,
         "channelId": (
             None if value.get("channelId") is None else str(value.get("channelId"))
         ),
@@ -274,6 +343,9 @@ def _normalized_message(
         "content": str(value.get("content") or ""),
         "createdAtMs": created_at_ms,
         "editedAtMs": edited_at_ms,
+        "messageType": message_type_code,
+        "messageTypeName": message_type_name,
+        "isDm": is_dm,
         "source": route.value,
         "sourceFreshness": "LIVE_REQUEST" if route is Route.DIRECT else "LOCAL_INDEX",
         "observedAtMs": _timestamp_ms(value.get("observedAtMs")),
@@ -292,8 +364,6 @@ def _normalized_message(
         "tts",
         "mentionEveryone",
         "state",
-        "messageType",
-        "isDm",
         "deletedAtMs",
         "versionRef",
         "versions",
@@ -693,6 +763,7 @@ class DiscordAgentAPI:
             return index.thread(
                 str(_require(args, "threadId")),
                 limit=_pick(args, "limit", default=100),
+                cursor=_pick(args, "cursor"),
             )
         if operation in {"timeline", "history"}:
             if operation == "history":
@@ -710,6 +781,7 @@ class DiscordAgentAPI:
                 since_ms=_pick(args, "sinceMs", "since_ms"),
                 until_ms=_pick(args, "untilMs", "until_ms"),
                 limit=_pick(args, "limit", default=100),
+                cursor=_pick(args, "cursor"),
             )
         if operation == "attachments":
             return index.attachments(
@@ -757,7 +829,17 @@ class DiscordAgentAPI:
                 }
                 if messages:
                     last_message_id = messages[-1]["messageId"]
-                    if _pick(arguments, "oldestFirst", "oldest_first") is True:
+                    explicit_oldest_first = _pick(
+                        arguments,
+                        "oldestFirst",
+                        "oldest_first",
+                    )
+                    effective_oldest_first = (
+                        bool(explicit_oldest_first)
+                        if explicit_oldest_first is not None
+                        else _pick(arguments, "after", "afterMessageId") is not None
+                    )
+                    if effective_oldest_first:
                         page["nextAfterMessageId"] = last_message_id
                     else:
                         page["nextBeforeMessageId"] = last_message_id
@@ -837,7 +919,7 @@ class DiscordAgentAPI:
             return {
                 "messages": _normalized_messages(data, route=route),
                 "page": {
-                    "hasMore": False,
+                    "hasMore": None,
                     "nextCursor": None,
                     "nextBeforeMessageId": None,
                     "nextAfterMessageId": None,
