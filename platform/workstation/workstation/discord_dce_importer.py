@@ -24,6 +24,13 @@ _THREAD_TYPES = {
     "11",
     "12",
 }
+_DIRECT_TYPES = {
+    "DirectTextChat",
+    "DirectGroupTextChat",
+    "GroupDirectTextChat",
+    "1",
+    "3",
+}
 _REQUIRED_CSV_HEADERS = {
     "AuthorID",
     "Author",
@@ -99,8 +106,9 @@ def _base_record(
     *,
     record_id: str,
     message_id: str | None,
-    guild_id: str,
+    guild_id: str | None,
     guild_name: str | None,
+    is_dm: bool,
     channel_id: str,
     channel_name: str | None,
     channel_type: str | None,
@@ -124,6 +132,7 @@ def _base_record(
         "messageId": message_id,
         "guildId": guild_id,
         "guildName": guild_name,
+        "isDm": is_dm,
         "channelId": channel_id,
         "channelName": channel_name,
         "channelType": channel_type,
@@ -162,11 +171,22 @@ def iter_dce_json_records(path: str | Path) -> Iterator[dict[str, Any]]:
     if document.get("messageCount") != len(messages):
         raise DceImportError("DCE JSON messageCount does not match messages length")
 
-    guild_id = str(guild.get("id") or "")
+    dce_guild_id = str(guild.get("id") or "")
     channel_id = str(channel.get("id") or "")
-    if not guild_id.isdecimal() or not channel_id.isdecimal():
+    if not dce_guild_id.isdecimal() or not channel_id.isdecimal():
         raise DceImportError("DCE JSON guild/channel IDs must be decimal strings")
     channel_type = _optional_text(channel.get("type"))
+    is_dm = channel_type in _DIRECT_TYPES
+    if dce_guild_id == "0" and not is_dm:
+        raise DceImportError(
+            "DCE pseudo-guild 0 is valid only for direct-message channel types"
+        )
+    if is_dm and dce_guild_id != "0":
+        raise DceImportError(
+            "DCE direct-message channel must use the Direct Messages pseudo-guild 0"
+        )
+    guild_id = None if is_dm else dce_guild_id
+    guild_name = None if is_dm else _optional_text(guild.get("name"))
     parent_id = _optional_text(channel.get("categoryId"))
     source_digest = _sha256_file(path)
     seen_ids: set[str] = set()
@@ -194,7 +214,8 @@ def iter_dce_json_records(path: str | Path) -> Iterator[dict[str, Any]]:
             record_id=f"discord:{channel_id}:{message_id}",
             message_id=message_id,
             guild_id=guild_id,
-            guild_name=_optional_text(guild.get("name")),
+            guild_name=guild_name,
+            is_dm=is_dm,
             channel_id=channel_id,
             channel_name=_optional_text(channel.get("name")),
             channel_type=channel_type,
@@ -234,6 +255,8 @@ def iter_dce_json_records(path: str | Path) -> Iterator[dict[str, Any]]:
                 "format": "Json",
                 "exportedAt": document.get("exportedAt"),
                 "dateRange": document.get("dateRange"),
+                "dceGuildId": dce_guild_id,
+                "dceGuildName": _optional_text(guild.get("name")),
             }
         )
         yield record
@@ -253,6 +276,9 @@ def iter_dce_csv_records(
 
     path = Path(path)
     source_digest = _sha256_file(path)
+    csv_is_dm = context.channel_type in _DIRECT_TYPES or context.guild_id == "0"
+    normalized_guild_id = None if csv_is_dm else context.guild_id
+    normalized_guild_name = None if csv_is_dm else context.guild_name
     with path.open("r", encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         headers = set(reader.fieldnames or [])
@@ -276,8 +302,9 @@ def iter_dce_csv_records(
             record = _base_record(
                 record_id=f"dce-csv:{record_hash}",
                 message_id=None,
-                guild_id=context.guild_id,
-                guild_name=context.guild_name,
+                guild_id=normalized_guild_id,
+                guild_name=normalized_guild_name,
+                is_dm=csv_is_dm,
                 channel_id=context.channel_id,
                 channel_name=context.channel_name,
                 channel_type=context.channel_type,

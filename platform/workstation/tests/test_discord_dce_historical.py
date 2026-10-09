@@ -386,3 +386,37 @@ def test_external_media_directory_disables_resume_reuse(tmp_path: Path) -> None:
     assert first["managedMedia"] is False
     assert second["reused"] is False
     assert runner.calls == 2
+
+
+def test_direct_messages_bulk_uses_native_exportdm_command(tmp_path: Path) -> None:
+    req = request(
+        jobId="dm-history",
+        targetKind="direct_messages",
+        targetId=None,
+        includeThreads="None",
+    )
+
+    argv = build_dce_argv(req, tmp_path / "out", executable="dce")
+
+    assert argv[:2] == ["dce", "exportdm"]
+    assert "--channel" not in argv
+    assert "--guild" not in argv
+
+
+def test_dce_dm_pseudo_guild_normalizes_to_canonical_nullable_guild() -> None:
+    [record] = list(iter_dce_json_records(FIXTURES / "dm.json"))
+
+    assert record["guildId"] is None
+    assert record["guildName"] is None
+    assert record["isDm"] is True
+    assert record["channelType"] == "DirectTextChat"
+    assert record["threadId"] is None
+    assert record["messageId"] == "1600000000000000101"
+    assert record["export"]["dceGuildId"] == "0"
+    assert record["export"]["dceGuildName"] == "Direct Messages"
+
+
+def test_guild_channel_never_normalizes_to_dm() -> None:
+    [record, *_] = list(iter_dce_json_records(FIXTURES / "channel.json"))
+    assert record["guildId"] == "1134557553011998840"
+    assert record["isDm"] is False

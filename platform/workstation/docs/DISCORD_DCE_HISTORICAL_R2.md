@@ -296,3 +296,65 @@ Evidence:
 - focused + owner GREEN:
   `job-01a12159-e99b-7d11-b35e-378b5bfbee0e`
   (19/19 focused; 249 pytest + 2 subtests owner-wide; all provider/policy/build checks green).
+
+
+## Historical direct-message support
+
+Agent 7 raised a historical-DM gap using a synthetic `guildId=null` normalized record.
+Exact DCE 2.48 source audit clarified the upstream shape before implementation:
+
+- `ExportDirectMessagesCommand` is the native `exportdm` bulk command;
+- DCE resolves DM channels through `Guild.DirectMessages.Id`;
+- `Guild.DirectMessages` is a pseudo-guild with `Snowflake.Zero`, name
+  `Direct Messages`;
+- a Discord DM channel without `guild_id` is parsed with that pseudo-guild ID;
+- JsonMessageWriter always serializes the export guild.
+
+Therefore real DCE 2.48 DM JSON uses `guild.id = "0"`, not a null guild object.
+
+Canonical normalization deliberately separates source representation from local query
+semantics:
+
+- DCE source evidence remains preserved through
+  `export.dceGuildId="0"` and `export.dceGuildName="Direct Messages"`;
+- `DirectTextChat` / `DirectGroupTextChat` records normalize to
+  `guildId=null`, `guildName=null`, `isDm=true`;
+- ordinary guild-channel records retain their real guild ID and `isDm=false`;
+- inconsistent DCE shapes (pseudo-guild 0 on a non-DM channel, or a direct channel with a
+  nonzero guild) fail import rather than being guessed.
+
+The export adapter also supports:
+
+```text
+targetKind=direct_messages -> DiscordChatExporter.Cli exportdm
+```
+
+No target ID is used for `exportdm`.
+
+Source audit:
+`job-01a1215b-9516-7da0-b6fb-074a93facccb`
+
+RED:
+`job-01a1215d-7e6f-7230-8f69-ae9615972e55`
+
+Producer GREEN / DM JSONL smoke:
+`job-01a12161-8498-7300-b45a-012ea5119fbc`
+
+The resulting fixture record has:
+
+```json
+{
+  "guildId": null,
+  "isDm": true,
+  "channelType": "DirectTextChat",
+  "export": {
+    "dceGuildId": "0",
+    "dceGuildName": "Direct Messages"
+  }
+}
+```
+
+Agent 5's current canonical search model already defines `is_dm=true` by nullable
+`messages.guild_id`. Its historical admission therefore needs a narrow consumer-side
+change to accept null `guildId` only when the normalized record is explicitly a direct
+channel and `isDm=true`. That patch remains Agent 5-owned.

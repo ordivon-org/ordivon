@@ -87,7 +87,7 @@ class SubprocessDceRunner:
 class DceExportRequest:
     job_id: str
     target_kind: str
-    target_id: str
+    target_id: str | None
     format: DceFormat = DceFormat.JSON
     after: str | None = None
     before: str | None = None
@@ -109,12 +109,19 @@ class DceExportRequest:
             raise ValueError("jobId must match [A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 
         target_kind = _required_text(raw.get("targetKind"), "targetKind")
-        if target_kind not in {"channel", "thread", "guild"}:
-            raise ValueError("targetKind must be channel, thread, or guild")
+        if target_kind not in {"channel", "thread", "guild", "direct_messages"}:
+            raise ValueError(
+                "targetKind must be channel, thread, guild, or direct_messages"
+            )
 
-        target_id = _required_text(raw.get("targetId"), "targetId")
-        if not _SNOWFLAKE.fullmatch(target_id):
-            raise ValueError("targetId must be a decimal Discord snowflake")
+        if target_kind == "direct_messages":
+            target_id = None
+            if raw.get("targetId") not in {None, ""}:
+                raise ValueError("direct_messages target does not use targetId")
+        else:
+            target_id = _required_text(raw.get("targetId"), "targetId")
+            if not _SNOWFLAKE.fullmatch(target_id):
+                raise ValueError("targetId must be a decimal Discord snowflake")
 
         try:
             export_format = DceFormat(str(raw.get("format", DceFormat.JSON.value)))
@@ -127,8 +134,13 @@ class DceExportRequest:
         except ValueError as exc:
             raise ValueError("includeThreads must be None, Active, or All") from exc
 
-        if target_kind == "thread" and thread_mode is not DceThreadMode.NONE:
-            raise ValueError("thread targets must use includeThreads=None")
+        if (
+            target_kind in {"thread", "direct_messages"}
+            and thread_mode is not DceThreadMode.NONE
+        ):
+            raise ValueError(
+                "thread/direct_messages targets must use includeThreads=None"
+            )
 
         parallel_raw = raw.get("parallel", 1)
         if (
@@ -257,12 +269,21 @@ def build_dce_argv(
     filenames end in .json/.csv from being mistaken for export data.
     """
 
-    command = "exportguild" if request.target_kind == "guild" else "export"
+    if request.target_kind == "guild":
+        command = "exportguild"
+    elif request.target_kind == "direct_messages":
+        command = "exportdm"
+    else:
+        command = "export"
     argv = [executable, command]
 
     if request.target_kind == "guild":
+        if request.target_id is None:
+            raise ValueError("guild target requires targetId")
         argv += ["--guild", request.target_id]
-    else:
+    elif request.target_kind != "direct_messages":
+        if request.target_id is None:
+            raise ValueError("channel/thread target requires targetId")
         argv += ["--channel", request.target_id]
 
     argv += [
