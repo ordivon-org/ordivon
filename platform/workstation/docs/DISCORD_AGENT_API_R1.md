@@ -227,3 +227,44 @@ integration preference is:
 
 This keeps the router independent from DCE's internal pagination and avoids treating
 identity-lossy multi-channel CSV as a normal indexed truth source.
+
+
+## Provider R2 E-level direct surface
+
+R4 composes the exact Agent 3 Provider R2 contract and exposes its useful read operations
+without requiring Agents to bypass the facade.
+
+Additional DIRECT operations:
+
+- `user(userId)`
+- `channel(channelId)`
+- `member(guildId, memberId)`
+- `channel_threads(channelId)` — Gateway-backed active channel threads
+- `archived_threads(channelId, limit, beforeThreadId, private, joined)`
+- `roles(guildId)`
+- `channel_permissions(channelId)`
+- `message_current(channelId, messageId)`
+- `reaction_users(channelId, messageId, emoji, limit, afterUserId)`
+- `thread_members(threadId)`
+- `download_attachment(channelId, messageId, attachmentId, outputPath)`
+
+Existing DIRECT operations remain:
+`status/current_user/guilds/guild/channels/dms/active_threads/history/pins/members`.
+
+`history` now also preserves the Provider R2 `aroundMessageId` cursor.
+`pins` preserves `limit`, `beforeMessageId` and `oldestFirst`.
+
+The capability response marks operations that require an on-demand Gateway-ready provider
+instance:
+
+- `active_threads`
+- `channel_threads`
+- `members`
+
+The facade does not silently open or own the Gateway lifecycle; that remains the Provider /
+Gateway owner responsibility. A launcher or higher-level composition may choose the
+correct lifecycle based on these requirements.
+
+`message_current` is normalized through the same stable Agent message schema as indexed
+`message`. This gives Agents an explicit fresh exact-message path while keeping the
+historical/indexed message operation available.

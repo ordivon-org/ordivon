@@ -30,11 +30,30 @@ class Freshness(StrEnum):
 class DirectProvider(Protocol):
     async def status(self) -> dict[str, Any]: ...
     async def current_user(self) -> dict[str, Any]: ...
+    async def get_user(self, user_id: str | int) -> dict[str, Any]: ...
     async def list_guilds(self) -> list[dict[str, Any]]: ...
     async def get_guild(self, guild_id: str | int) -> dict[str, Any]: ...
+    async def get_channel(self, channel_id: str | int) -> dict[str, Any]: ...
     async def list_channels(self, guild_id: str | int) -> list[dict[str, Any]]: ...
     async def list_private_channels(self) -> list[dict[str, Any]]: ...
     async def list_active_threads(self, guild_id: str | int) -> list[dict[str, Any]]: ...
+    async def list_channel_threads(self, channel_id: str | int) -> list[dict[str, Any]]: ...
+    async def list_archived_threads(
+        self,
+        channel_id: str | int,
+        *,
+        limit: int | None = 100,
+        before: str | int | None = None,
+        private: bool = False,
+        joined: bool = False,
+    ) -> list[dict[str, Any]]: ...
+    async def list_roles(self, guild_id: str | int) -> list[dict[str, Any]]: ...
+    async def channel_permissions(self, channel_id: str | int) -> dict[str, Any]: ...
+    async def get_member(
+        self,
+        guild_id: str | int,
+        member_id: str | int,
+    ) -> dict[str, Any]: ...
     async def fetch_messages(
         self,
         channel_id: str | int,
@@ -42,9 +61,39 @@ class DirectProvider(Protocol):
         limit: int | None = 100,
         before: str | int | None = None,
         after: str | int | None = None,
+        around: str | int | None = None,
         oldest_first: bool | None = None,
     ) -> list[dict[str, Any]]: ...
-    async def list_pins(self, channel_id: str | int) -> list[dict[str, Any]]: ...
+    async def fetch_message(
+        self,
+        channel_id: str | int,
+        message_id: str | int,
+    ) -> dict[str, Any]: ...
+    async def list_pins(
+        self,
+        channel_id: str | int,
+        *,
+        limit: int | None = 50,
+        before: str | int | None = None,
+        oldest_first: bool = False,
+    ) -> list[dict[str, Any]]: ...
+    async def list_reaction_users(
+        self,
+        channel_id: str | int,
+        message_id: str | int,
+        emoji: str,
+        *,
+        limit: int | None = None,
+        after: str | int | None = None,
+    ) -> list[dict[str, Any]]: ...
+    async def list_thread_members(self, thread_id: str | int) -> list[dict[str, Any]]: ...
+    async def download_attachment(
+        self,
+        channel_id: str | int,
+        message_id: str | int,
+        attachment_id: str | int,
+        output_path: str,
+    ) -> dict[str, Any]: ...
     async def list_members(
         self,
         guild_id: str | int,
@@ -69,12 +118,23 @@ class IndexedConversation(Protocol):
 _DIRECT_ONLY = {
     "status",
     "current_user",
+    "user",
     "guilds",
     "guild",
+    "channel",
     "channels",
     "dms",
     "active_threads",
+    "channel_threads",
+    "archived_threads",
+    "roles",
+    "channel_permissions",
+    "member",
+    "message_current",
     "pins",
+    "reaction_users",
+    "thread_members",
+    "download_attachment",
     "members",
 }
 _INDEXED_ONLY = {
@@ -96,6 +156,8 @@ _HISTORY_DIRECT_ONLY = {
     "beforeMessageId",
     "after",
     "afterMessageId",
+    "around",
+    "aroundMessageId",
     "oldestFirst",
     "oldest_first",
 }
@@ -297,6 +359,11 @@ class DiscordAgentAPI:
             "dualRouteOperations": sorted(_DUAL),
             "routeModes": [item.value for item in Route],
             "freshnessHints": [item.value for item in Freshness],
+            "operationRequirements": {
+                "active_threads": ["gateway"],
+                "channel_threads": ["gateway"],
+                "members": ["gateway"],
+            },
         }
 
     def choose_route(
@@ -484,16 +551,39 @@ class DiscordAgentAPI:
             return await provider.status()
         if operation == "current_user":
             return await provider.current_user()
+        if operation == "user":
+            return await provider.get_user(_require(args, "userId"))
         if operation == "guilds":
             return await provider.list_guilds()
         if operation == "guild":
             return await provider.get_guild(_require(args, "guildId"))
+        if operation == "channel":
+            return await provider.get_channel(_require(args, "channelId"))
         if operation == "channels":
             return await provider.list_channels(_require(args, "guildId"))
         if operation == "dms":
             return await provider.list_private_channels()
         if operation == "active_threads":
             return await provider.list_active_threads(_require(args, "guildId"))
+        if operation == "channel_threads":
+            return await provider.list_channel_threads(_require(args, "channelId"))
+        if operation == "archived_threads":
+            return await provider.list_archived_threads(
+                _require(args, "channelId"),
+                limit=_pick(args, "limit", default=100),
+                before=_pick(args, "before", "beforeThreadId"),
+                private=bool(_pick(args, "private", default=False)),
+                joined=bool(_pick(args, "joined", default=False)),
+            )
+        if operation == "roles":
+            return await provider.list_roles(_require(args, "guildId"))
+        if operation == "channel_permissions":
+            return await provider.channel_permissions(_require(args, "channelId"))
+        if operation == "member":
+            return await provider.get_member(
+                _require(args, "guildId"),
+                _require(args, "memberId"),
+            )
         if operation == "history":
             _, indexed_history_args = _history_argument_families(args)
             if indexed_history_args:
@@ -507,10 +597,40 @@ class DiscordAgentAPI:
                 limit=_pick(args, "limit", default=100),
                 before=_pick(args, "before", "beforeMessageId"),
                 after=_pick(args, "after", "afterMessageId"),
+                around=_pick(args, "around", "aroundMessageId"),
                 oldest_first=_pick(args, "oldestFirst", "oldest_first"),
             )
+        if operation == "message_current":
+            return await provider.fetch_message(
+                _require(args, "channelId"),
+                _require(args, "messageId"),
+            )
         if operation == "pins":
-            return await provider.list_pins(_require(args, "channelId"))
+            return await provider.list_pins(
+                _require(args, "channelId"),
+                limit=_pick(args, "limit", default=50),
+                before=_pick(args, "before", "beforeMessageId"),
+                oldest_first=bool(
+                    _pick(args, "oldestFirst", "oldest_first", default=False)
+                ),
+            )
+        if operation == "reaction_users":
+            return await provider.list_reaction_users(
+                _require(args, "channelId"),
+                _require(args, "messageId"),
+                str(_require(args, "emoji")),
+                limit=_pick(args, "limit"),
+                after=_pick(args, "after", "afterUserId"),
+            )
+        if operation == "thread_members":
+            return await provider.list_thread_members(_require(args, "threadId"))
+        if operation == "download_attachment":
+            return await provider.download_attachment(
+                _require(args, "channelId"),
+                _require(args, "messageId"),
+                _require(args, "attachmentId"),
+                str(_require(args, "outputPath")),
+            )
         if operation == "members":
             return await provider.list_members(
                 _require(args, "guildId"),
@@ -672,7 +792,7 @@ class DiscordAgentAPI:
             )
             return result
 
-        if operation == "message":
+        if operation in {"message", "message_current"}:
             if data is None:
                 return None
             if not isinstance(data, Mapping):

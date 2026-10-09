@@ -26,6 +26,10 @@ class FakeProvider:
         self.calls.append(("current_user", None))
         return {"id": "1", "name": "agent"}
 
+    async def get_user(self, user_id):
+        self.calls.append(("user", str(user_id)))
+        return {"id": str(user_id), "name": "user"}
+
     async def list_guilds(self):
         self.calls.append(("guilds", None))
         return [{"id": "10"}]
@@ -33,6 +37,10 @@ class FakeProvider:
     async def get_guild(self, guild_id):
         self.calls.append(("guild", guild_id))
         return {"id": str(guild_id)}
+
+    async def get_channel(self, channel_id):
+        self.calls.append(("channel", str(channel_id)))
+        return {"id": str(channel_id), "type": "text"}
 
     async def list_channels(self, guild_id):
         self.calls.append(("channels", guild_id))
@@ -46,6 +54,50 @@ class FakeProvider:
         self.calls.append(("active_threads", guild_id))
         return [{"id": "40", "guildId": str(guild_id)}]
 
+    async def list_channel_threads(self, channel_id):
+        self.calls.append(("channel_threads", str(channel_id)))
+        return [{"id": "41", "parentId": str(channel_id)}]
+
+    async def list_archived_threads(
+        self,
+        channel_id,
+        *,
+        limit=100,
+        before=None,
+        private=False,
+        joined=False,
+    ):
+        self.calls.append(
+            (
+                "archived_threads",
+                {
+                    "channelId": str(channel_id),
+                    "limit": limit,
+                    "before": before,
+                    "private": private,
+                    "joined": joined,
+                },
+            )
+        )
+        return [{"id": "42", "parentId": str(channel_id), "archived": True}]
+
+    async def list_roles(self, guild_id):
+        self.calls.append(("roles", str(guild_id)))
+        return [{"id": "r1", "name": "role"}]
+
+    async def channel_permissions(self, channel_id):
+        self.calls.append(("channel_permissions", str(channel_id)))
+        return {
+            "channel": {"id": str(channel_id)},
+            "currentUserPermissions": {"read_messages": True},
+        }
+
+    async def get_member(self, guild_id, member_id):
+        self.calls.append(
+            ("member", {"guildId": str(guild_id), "memberId": str(member_id)})
+        )
+        return {"id": str(member_id), "guildId": str(guild_id)}
+
     async def fetch_messages(
         self,
         channel_id,
@@ -53,6 +105,7 @@ class FakeProvider:
         limit=100,
         before=None,
         after=None,
+        around=None,
         oldest_first=None,
     ):
         self.calls.append(
@@ -63,6 +116,7 @@ class FakeProvider:
                     "limit": limit,
                     "before": before,
                     "after": after,
+                    "around": around,
                     "oldestFirst": oldest_first,
                 },
             )
@@ -71,9 +125,95 @@ class FakeProvider:
             raise RuntimeError("synthetic provider outage")
         return [{"id": "50", "channelId": str(channel_id), "content": "fresh"}]
 
-    async def list_pins(self, channel_id):
-        self.calls.append(("pins", channel_id))
-        return [{"id": "51", "channelId": str(channel_id)}]
+    async def fetch_message(self, channel_id, message_id):
+        self.calls.append(
+            (
+                "message_current",
+                {"channelId": str(channel_id), "messageId": str(message_id)},
+            )
+        )
+        return {
+            "id": str(message_id),
+            "guildId": "10",
+            "channelId": str(channel_id),
+            "author": {"id": "2"},
+            "content": "current",
+            "createdAt": "2026-10-09T12:00:00+00:00",
+        }
+
+    async def list_pins(
+        self,
+        channel_id,
+        *,
+        limit=50,
+        before=None,
+        oldest_first=False,
+    ):
+        self.calls.append(
+            (
+                "pins",
+                {
+                    "channelId": str(channel_id),
+                    "limit": limit,
+                    "before": before,
+                    "oldestFirst": oldest_first,
+                },
+            )
+        )
+        return [{"id": "51", "channelId": str(channel_id), "content": "pin"}]
+
+    async def list_reaction_users(
+        self,
+        channel_id,
+        message_id,
+        emoji,
+        *,
+        limit=None,
+        after=None,
+    ):
+        self.calls.append(
+            (
+                "reaction_users",
+                {
+                    "channelId": str(channel_id),
+                    "messageId": str(message_id),
+                    "emoji": emoji,
+                    "limit": limit,
+                    "after": after,
+                },
+            )
+        )
+        return [{"id": "u3", "name": "reactor"}]
+
+    async def list_thread_members(self, thread_id):
+        self.calls.append(("thread_members", str(thread_id)))
+        return [{"id": "tm1"}]
+
+    async def download_attachment(
+        self,
+        channel_id,
+        message_id,
+        attachment_id,
+        output_path,
+    ):
+        self.calls.append(
+            (
+                "download_attachment",
+                {
+                    "channelId": str(channel_id),
+                    "messageId": str(message_id),
+                    "attachmentId": str(attachment_id),
+                    "outputPath": str(output_path),
+                },
+            )
+        )
+        return {
+            "messageId": str(message_id),
+            "channelId": str(channel_id),
+            "attachment": {"id": str(attachment_id)},
+            "outputPath": str(output_path),
+            "bytesWritten": 3,
+        }
 
     async def list_members(self, guild_id, *, limit=1000):
         self.calls.append(("members", {"guildId": str(guild_id), "limit": limit}))
@@ -410,6 +550,7 @@ def test_direct_and_indexed_history_share_stable_message_core_schema() -> None:
             limit=100,
             before=None,
             after=None,
+            around=None,
             oldest_first=None,
         ):
             return [
@@ -521,3 +662,167 @@ def test_search_and_message_reads_use_normalized_message_core() -> None:
     assert message["data"]["source"] == "INDEXED"
     assert "createdAtMs" in message["data"]
     assert "authorId" in message["data"]
+
+
+def test_provider_r2_e_level_direct_surface_is_agent_callable() -> None:
+    provider = FakeProvider()
+    api = DiscordAgentAPI(provider=provider)
+
+    user = asyncio.run(api.execute("user", {"userId": "2"}))
+    channel = asyncio.run(api.execute("channel", {"channelId": "20"}))
+    member = asyncio.run(
+        api.execute("member", {"guildId": "10", "memberId": "2"})
+    )
+    roles = asyncio.run(api.execute("roles", {"guildId": "10"}))
+    permissions = asyncio.run(
+        api.execute("channel_permissions", {"channelId": "20"})
+    )
+    channel_threads = asyncio.run(
+        api.execute("channel_threads", {"channelId": "20"})
+    )
+    archived = asyncio.run(
+        api.execute(
+            "archived_threads",
+            {
+                "channelId": "20",
+                "limit": 25,
+                "beforeThreadId": "99",
+                "private": True,
+                "joined": True,
+            },
+        )
+    )
+    current_message = asyncio.run(
+        api.execute(
+            "message_current",
+            {"channelId": "20", "messageId": "50"},
+        )
+    )
+    reaction_users = asyncio.run(
+        api.execute(
+            "reaction_users",
+            {
+                "channelId": "20",
+                "messageId": "50",
+                "emoji": "👍",
+                "limit": 10,
+                "afterUserId": "8",
+            },
+        )
+    )
+    thread_members = asyncio.run(
+        api.execute("thread_members", {"threadId": "40"})
+    )
+    download = asyncio.run(
+        api.execute(
+            "download_attachment",
+            {
+                "channelId": "20",
+                "messageId": "50",
+                "attachmentId": "a1",
+                "outputPath": "/tmp/a.bin",
+            },
+        )
+    )
+
+    assert user["data"]["id"] == "2"
+    assert channel["data"]["id"] == "20"
+    assert member["data"]["id"] == "2"
+    assert roles["data"][0]["id"] == "r1"
+    assert permissions["data"]["currentUserPermissions"]["read_messages"] is True
+    assert channel_threads["data"][0]["id"] == "41"
+    assert archived["data"][0]["id"] == "42"
+    assert current_message["data"]["messageId"] == "50"
+    assert current_message["data"]["source"] == "DIRECT"
+    assert reaction_users["data"][0]["id"] == "u3"
+    assert thread_members["data"][0]["id"] == "tm1"
+    assert download["data"]["bytesWritten"] == 3
+
+    assert (
+        "archived_threads",
+        {
+            "channelId": "20",
+            "limit": 25,
+            "before": "99",
+            "private": True,
+            "joined": True,
+        },
+    ) in provider.calls
+    assert (
+        "reaction_users",
+        {
+            "channelId": "20",
+            "messageId": "50",
+            "emoji": "👍",
+            "limit": 10,
+            "after": "8",
+        },
+    ) in provider.calls
+
+
+def test_provider_r2_history_around_and_pin_parameters_are_preserved() -> None:
+    provider = FakeProvider()
+    api = DiscordAgentAPI(provider=provider)
+
+    history = asyncio.run(
+        api.execute(
+            "history",
+            {"channelId": "20", "aroundMessageId": "50", "limit": 7},
+        )
+    )
+    pins = asyncio.run(
+        api.execute(
+            "pins",
+            {
+                "channelId": "20",
+                "limit": 9,
+                "beforeMessageId": "55",
+                "oldestFirst": True,
+            },
+        )
+    )
+
+    assert history["routeUsed"] == "DIRECT"
+    assert (
+        "history",
+        {
+            "channelId": "20",
+            "limit": 7,
+            "before": None,
+            "after": None,
+            "around": "50",
+            "oldestFirst": None,
+        },
+    ) in provider.calls
+    assert pins["data"]["messages"][0]["messageId"] == "51"
+    assert (
+        "pins",
+        {
+            "channelId": "20",
+            "limit": 9,
+            "before": "55",
+            "oldestFirst": True,
+        },
+    ) in provider.calls
+
+
+def test_capabilities_mark_gateway_backed_provider_r2_operations() -> None:
+    caps = DiscordAgentAPI(provider=FakeProvider()).capabilities()
+    assert caps["operationRequirements"] == {
+        "active_threads": ["gateway"],
+        "channel_threads": ["gateway"],
+        "members": ["gateway"],
+    }
+    for operation in (
+        "user",
+        "channel",
+        "archived_threads",
+        "roles",
+        "channel_permissions",
+        "member",
+        "message_current",
+        "reaction_users",
+        "thread_members",
+        "download_attachment",
+    ):
+        assert operation in caps["routes"]["direct"]
