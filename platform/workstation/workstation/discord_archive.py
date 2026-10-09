@@ -3481,8 +3481,18 @@ class DiscordArchive:
             "truthBoundary": TRUTH_BOUNDARY,
         }
 
-    def thread(self, thread_id: str, limit: int = 100) -> dict[str, Any]:
-        result = self.search(thread_id=thread_id, state="ANY", limit=limit)
+    def thread(
+        self,
+        thread_id: str,
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        result = self.search(
+            thread_id=thread_id,
+            state="ANY",
+            limit=limit,
+            cursor=cursor,
+        )
         return {
             "schemaVersion": 1,
             "kind": "ordivon.conversation-thread",
@@ -3490,6 +3500,8 @@ class DiscordArchive:
             "messages": result["messages"],
             "coverage": result["coverage"],
             "hasMore": result["hasMore"],
+            "nextCursor": result["nextCursor"],
+            "retrieval": result["retrieval"],
             "truthBoundary": TRUTH_BOUNDARY,
         }
 
@@ -3502,6 +3514,7 @@ class DiscordArchive:
         since_ms: int | None = None,
         until_ms: int | None = None,
         limit: int = 100,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         result = self.search(
             channel_id=channel_id,
@@ -3511,6 +3524,7 @@ class DiscordArchive:
             until_ms=until_ms,
             state="ANY",
             limit=limit,
+            cursor=cursor,
         )
         return {
             "schemaVersion": 1,
@@ -3518,6 +3532,8 @@ class DiscordArchive:
             "messages": result["messages"],
             "coverage": result["coverage"],
             "hasMore": result["hasMore"],
+            "nextCursor": result["nextCursor"],
+            "retrieval": result["retrieval"],
             "ordering": "chronological",
             "rankingApplied": False,
             "truthBoundary": TRUTH_BOUNDARY,

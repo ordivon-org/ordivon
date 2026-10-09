@@ -1858,3 +1858,96 @@ def test_older_gateway_checkpoint_cannot_replace_newer_freshness(
     assert state["droppedEventCount"] == 4
     assert state["lastGatewaySequence"] == 200
     assert state["observedAtMs"] == 1791560500000
+
+
+def test_timeline_cursor_pages_without_false_terminal_and_binds_filters(
+    archive: DiscordArchive,
+) -> None:
+    document = json.loads(read_fixture("dce_v1.json"))
+    for message in document["messages"]:
+        message["author"] = {
+            "id": "100000000000000201",
+            "name": "alice",
+        }
+    archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=complete_manifest(message_count=2, attachments=1),
+        content_representation="DISCORD_MARKDOWN",
+    )
+
+    since_ms = 0
+    until_ms = 9_999_999_999_999
+    first = archive.timeline(
+        channel_id="100000000000000010",
+        author_id="100000000000000201",
+        since_ms=since_ms,
+        until_ms=until_ms,
+        limit=1,
+    )
+    assert [item["messageId"] for item in first["messages"]] == [
+        "100000000000000101"
+    ]
+    assert first["hasMore"] is True
+    assert isinstance(first["nextCursor"], str) and first["nextCursor"]
+
+    second = archive.timeline(
+        channel_id="100000000000000010",
+        author_id="100000000000000201",
+        since_ms=since_ms,
+        until_ms=until_ms,
+        limit=1,
+        cursor=first["nextCursor"],
+    )
+    assert [item["messageId"] for item in second["messages"]] == [
+        "100000000000000102"
+    ]
+    assert second["hasMore"] is False
+    assert second["nextCursor"] is None
+
+    with pytest.raises(ValueError, match="query fingerprint mismatch"):
+        archive.timeline(
+            channel_id="100000000000000010",
+            author_id="100000000000000202",
+            since_ms=since_ms,
+            until_ms=until_ms,
+            limit=1,
+            cursor=first["nextCursor"],
+        )
+
+
+def test_thread_cursor_pages_all_rows(archive: DiscordArchive) -> None:
+    document = json.loads(read_fixture("dce_v1.json"))
+    document["channel"]["id"] = "100000000000000880"
+    document["channel"]["type"] = "GuildPublicThread"
+    document["channel"]["name"] = "pagination-thread"
+    document["channel"]["categoryId"] = "100000000000000010"
+    archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=complete_manifest(message_count=2, attachments=1),
+        content_representation="DISCORD_MARKDOWN",
+    )
+
+    first = archive.thread("100000000000000880", limit=1)
+    assert [item["messageId"] for item in first["messages"]] == [
+        "100000000000000101"
+    ]
+    assert first["hasMore"] is True
+    assert isinstance(first["nextCursor"], str) and first["nextCursor"]
+
+    second = archive.thread(
+        "100000000000000880",
+        limit=1,
+        cursor=first["nextCursor"],
+    )
+    assert [item["messageId"] for item in second["messages"]] == [
+        "100000000000000102"
+    ]
+    assert second["hasMore"] is False
+    assert second["nextCursor"] is None
+
+    with pytest.raises(ValueError, match="query fingerprint mismatch"):
+        archive.timeline(
+            channel_id="100000000000000880",
+            limit=1,
+            cursor=first["nextCursor"],
+        )

@@ -151,3 +151,20 @@ an old absence claim.
 DCE CSV lacks Discord message identity. It can remain a separate lossy/search-compatibility
 input after its per-file source identity is stable, but Agent 5 will not invent Discord
 message IDs or force CSV rows into the canonical message table.
+
+## Timeline / thread continuation
+
+`timeline(...)` and `thread(...)` expose the same opaque continuation model as
+`search(...)`.
+
+Both accept an optional `cursor` and return:
+
+- `hasMore`;
+- `nextCursor`;
+- the underlying retrieval metadata.
+
+The continuation binds the complete structured query identity. For timeline this includes
+channel/thread, author, time bounds, state, version scope and page size. Reusing a cursor
+with changed predicates is rejected instead of silently returning a different slice.
+
+A page with `hasMore=true` therefore always carries a usable `nextCursor`.
