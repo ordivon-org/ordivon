@@ -974,7 +974,7 @@ def test_wave3_migration_upgrades_existing_r1_database(tmp_path: Path) -> None:
             for row in upgraded.conn.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
-        } == {1, 2, 3}
+        } == {1, 2, 3, 4}
     finally:
         upgraded.close()
 
@@ -1410,3 +1410,337 @@ def test_historical_ingest_preserves_coverage_row_but_marks_it_stale(
     )
     assert missing["retrieval"]["coverageStanding"] == "STALE"
     assert missing["retrieval"]["supportsAbsenceClaim"] is False
+
+
+def gateway_event(
+    event_type: str,
+    *,
+    event_id: str,
+    message_id: str | None = None,
+    channel_id: str | None = "100000000000000010",
+    guild_id: str | None = "100000000000000001",
+    payload: object = None,
+    raw: dict | None = None,
+    sequence: int = 1,
+) -> dict:
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.discord.gateway-event",
+        "eventId": event_id,
+        "eventType": event_type,
+        "observedAt": "2026-10-09T15:30:00+00:00",
+        "gatewaySequence": sequence,
+        "sessionDigest": "sha256:" + "d" * 64,
+        "guildId": guild_id,
+        "channelId": channel_id,
+        "threadId": None,
+        "messageId": message_id,
+        "userId": None,
+        "payload": payload,
+        "raw": raw,
+    }
+
+
+def gateway_message_payload(
+    message_id: str = "100000000000000801",
+) -> dict:
+    return {
+        "id": message_id,
+        "guildId": "100000000000000001",
+        "channelId": "100000000000000010",
+        "author": {
+            "id": "100000000000000201",
+            "name": "alice",
+            "displayName": "Alice",
+            "bot": False,
+        },
+        "content": "gateway live alpha",
+        "createdAt": "2026-10-09T15:29:59+00:00",
+        "editedAt": None,
+        "type": "default",
+        "pinned": False,
+        "attachments": [
+            {
+                "id": "100000000000000901",
+                "filename": "live.txt",
+                "size": 5,
+                "contentType": "text/plain",
+                "height": None,
+                "width": None,
+            }
+        ],
+        "embeds": [],
+        "reactions": [{"emoji": "spark", "count": 1, "me": False}],
+        "mentions": ["100000000000000202"],
+        "reference": None,
+    }
+
+
+def test_gateway_message_create_enters_canonical_search(archive: DiscordArchive) -> None:
+    event = gateway_event(
+        "message.create",
+        event_id="gw-create-1",
+        message_id="100000000000000801",
+        payload=gateway_message_payload(),
+    )
+    result = archive.import_gateway_events([event])
+
+    assert result["eventCount"] == 1
+    assert result["appliedCount"] == 1
+    assert result["refreshRequired"] == []
+    found = archive.search(
+        "gateway",
+        channel_id="100000000000000010",
+        message_type="Default",
+        has_attachments=True,
+        mentioned_user_id="100000000000000202",
+    )
+    assert [item["messageId"] for item in found["messages"]] == [
+        "100000000000000801"
+    ]
+    assert archive.fts_integrity() is True
+    attachment = archive.attachments("100000000000000801")["attachments"][0]
+    assert attachment["sizeBytes"] == 5
+    source = archive.source("100000000000000801")
+    assert {item["evidenceKind"] for item in source["evidence"]} >= {
+        "GATEWAY_EVENT_ENVELOPE",
+        "GATEWAY_MESSAGE_SERIALIZED",
+    }
+
+
+def test_gateway_partial_update_versions_message_without_erasing_relations(
+    archive: DiscordArchive,
+) -> None:
+    archive.import_gateway_events(
+        [
+            gateway_event(
+                "message.create",
+                event_id="gw-create-2",
+                message_id="100000000000000801",
+                payload=gateway_message_payload(),
+                sequence=2,
+            )
+        ]
+    )
+    event = gateway_event(
+        "message.update",
+        event_id="gw-update-2",
+        message_id="100000000000000801",
+        payload={"cachedMessage": gateway_message_payload()},
+        raw={
+            "id": "100000000000000801",
+            "content": "gateway edited omega",
+            "edited_timestamp": "2026-10-09T15:30:01+00:00",
+        },
+        sequence=3,
+    )
+    result = archive.import_gateway_events([event])
+    assert result["appliedCount"] == 1
+
+    message = archive.message("100000000000000801", version_scope="ALL_OBSERVED")
+    assert message is not None
+    assert message["content"] == "gateway edited omega"
+    assert len(message["versions"]) == 2
+    assert len(archive.attachments("100000000000000801")["attachments"]) == 1
+    assert archive.conn.execute(
+        "SELECT reaction_count FROM reactions WHERE message_pk = "
+        "(SELECT message_pk FROM messages WHERE message_id = ?)",
+        ("100000000000000801",),
+    ).fetchone()[0] == 1
+    assert archive.search(
+        "omega",
+        mentioned_user_id="100000000000000202",
+        has_attachments=True,
+    )["messages"]
+
+
+def test_gateway_delete_before_historical_backfill_never_revives_message(
+    archive: DiscordArchive,
+) -> None:
+    delete = gateway_event(
+        "message.delete",
+        event_id="gw-delete-before-backfill",
+        message_id="100000000000000101",
+        sequence=4,
+        payload=None,
+        raw={
+            "id": "100000000000000101",
+            "channel_id": "100000000000000010",
+            "guild_id": "100000000000000001",
+        },
+    )
+    result = archive.import_gateway_events([delete])
+    assert result["appliedCount"] == 1
+    assert archive.conn.execute(
+        "SELECT count(*) FROM messages"
+    ).fetchone()[0] == 0
+    assert archive.conn.execute(
+        "SELECT count(*) FROM message_tombstones WHERE message_id = ?",
+        ("100000000000000101",),
+    ).fetchone()[0] == 1
+
+    archive.import_historical_records([historical_record()])
+    message = archive.message("100000000000000101", version_scope="ALL_OBSERVED")
+    assert message is not None
+    assert message["state"] == "DELETED"
+    assert archive.search(
+        "release",
+        channel_id="100000000000000010",
+    )["messages"] == []
+    deleted = archive.search(
+        "release",
+        channel_id="100000000000000010",
+        state="DELETED",
+    )
+    assert [item["messageId"] for item in deleted["messages"]] == [
+        "100000000000000101"
+    ]
+
+
+def test_gateway_bulk_delete_and_reactions_update_existing_projection(
+    archive: DiscordArchive,
+) -> None:
+    create = gateway_event(
+        "message.create",
+        event_id="gw-create-reaction",
+        message_id="100000000000000801",
+        payload=gateway_message_payload(),
+        sequence=5,
+    )
+    add = gateway_event(
+        "reaction.add",
+        event_id="gw-reaction-add",
+        message_id="100000000000000801",
+        payload={"emoji": "spark", "eventType": "REACTION_ADD"},
+        raw={"emoji": {"id": None, "name": "spark"}},
+        sequence=6,
+    )
+    remove = gateway_event(
+        "reaction.remove",
+        event_id="gw-reaction-remove",
+        message_id="100000000000000801",
+        payload={"emoji": "spark", "eventType": "REACTION_REMOVE"},
+        raw={"emoji": {"id": None, "name": "spark"}},
+        sequence=7,
+    )
+    result = archive.import_gateway_events([create, add, remove])
+    assert result["appliedCount"] == 3
+    count = archive.conn.execute(
+        """
+        SELECT reaction_count FROM reactions
+        WHERE message_pk = (
+            SELECT message_pk FROM messages WHERE message_id = ?
+        ) AND emoji_key = ?
+        """,
+        ("100000000000000801", "name:spark"),
+    ).fetchone()[0]
+    assert count == 1
+
+    bulk = gateway_event(
+        "message.bulk_delete",
+        event_id="gw-bulk-delete",
+        message_id=None,
+        payload={
+            "messageIds": [
+                "100000000000000801",
+                "100000000000000899",
+            ]
+        },
+        raw=None,
+        sequence=8,
+    )
+    archive.import_gateway_events([bulk])
+    assert archive.message("100000000000000801")["state"] == "DELETED"
+    assert archive.conn.execute(
+        "SELECT count(*) FROM message_tombstones WHERE message_id = ?",
+        ("100000000000000899",),
+    ).fetchone()[0] == 1
+
+
+def test_gateway_thread_create_updates_thread_metadata(archive: DiscordArchive) -> None:
+    event = gateway_event(
+        "thread.create",
+        event_id="gw-thread-create",
+        message_id=None,
+        payload={
+            "id": "100000000000000880",
+            "guildId": "100000000000000001",
+            "parentId": "100000000000000010",
+            "name": "live-thread",
+            "type": "public_thread",
+            "archived": False,
+            "locked": False,
+            "autoArchiveDuration": 1440,
+            "appliedTagIds": [],
+        },
+        sequence=9,
+    )
+    event["threadId"] = "100000000000000880"
+    result = archive.import_gateway_events([event])
+    assert result["appliedCount"] == 1
+    row = archive.conn.execute(
+        """
+        SELECT c.name, c.parent_container_id, t.parent_channel_id, t.archived
+        FROM channels c JOIN threads t ON t.thread_id = c.channel_id
+        WHERE c.channel_id = ?
+        """,
+        ("100000000000000880",),
+    ).fetchone()
+    assert tuple(row) == (
+        "live-thread",
+        "100000000000000010",
+        "100000000000000010",
+        0,
+    )
+
+
+def test_gateway_unknown_partial_update_is_evidence_only_and_requests_refresh(
+    archive: DiscordArchive,
+) -> None:
+    event = gateway_event(
+        "message.update",
+        event_id="gw-update-unknown",
+        message_id="100000000000000999",
+        payload={"cachedMessage": None},
+        raw={"content": "unknown update"},
+        sequence=10,
+    )
+    result = archive.import_gateway_events([event])
+    assert result["appliedCount"] == 0
+    assert result["evidenceOnlyCount"] == 1
+    assert result["refreshRequired"] == [
+        {
+            "eventId": "gw-update-unknown",
+            "reason": "message.update target is not indexed",
+        }
+    ]
+    assert archive.conn.execute(
+        "SELECT count(*) FROM raw_events WHERE dedupe_key = ?",
+        ("gateway-event:gw-update-unknown",),
+    ).fetchone()[0] == 1
+
+
+def test_gateway_event_replay_is_idempotent_and_event_id_rebind_is_rejected(
+    archive: DiscordArchive,
+) -> None:
+    event = gateway_event(
+        "gateway.ready",
+        event_id="gw-ready-replay",
+        payload={"currentUserId": "100000000000000201"},
+        sequence=11,
+    )
+    first = archive.import_gateway_events([event])
+    high = first["archiveHighSequence"]
+    second = archive.import_gateway_events([event])
+    assert second["idempotentReplay"] is True
+    assert second["replayCount"] == 1
+    assert second["archiveHighSequence"] == high
+
+    rebound = dict(event)
+    rebound["payload"] = {"currentUserId": "100000000000000202"}
+    with pytest.raises(ValueError, match="eventId rebound"):
+        archive.import_gateway_events([rebound])
+    assert archive.conn.execute(
+        "SELECT count(*) FROM raw_events WHERE dedupe_key = ?",
+        ("gateway-event:gw-ready-replay",),
+    ).fetchone()[0] == 1

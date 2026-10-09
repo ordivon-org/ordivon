@@ -36,6 +36,9 @@ CHANNEL_KIND_BY_NAME = {
     "GuildNewsThread": 10,
     "GuildPublicThread": 11,
     "GuildPrivateThread": 12,
+    "news_thread": 10,
+    "public_thread": 11,
+    "private_thread": 12,
     "GuildStageVoice": 13,
     "GuildForum": 15,
     "GuildMedia": 16,
@@ -93,6 +96,14 @@ class HistoricalRecordError(ValueError):
 
 class HistoricalRecordUnsupported(HistoricalRecordError):
     """The historical record is intentionally search-only / identity-lossy."""
+
+
+class GatewayEventError(ValueError):
+    """A normalized Gateway event cannot be admitted."""
+
+
+class GatewayEventIdentityConflict(ArchiveIntegrityError):
+    """One Gateway event ID was rebound to different bytes."""
 
 
 def _now_ms() -> int:
@@ -166,7 +177,14 @@ def _message_type_code(value: Any) -> int | None:
     text = str(value).strip()
     if text.isdecimal():
         return int(text)
-    return MESSAGE_TYPE_BY_NAME.get(text)
+    exact = MESSAGE_TYPE_BY_NAME.get(text)
+    if exact is not None:
+        return exact
+    folded = text.casefold()
+    for name, code in MESSAGE_TYPE_BY_NAME.items():
+        if name.casefold() == folded:
+            return code
+    return None
 
 
 def _attachment_size(attachment: dict[str, Any]) -> int | None:
@@ -745,6 +763,9 @@ class DiscordArchive:
         channel_id: str,
         message: dict[str, Any],
         observed_at_ms: int,
+        message_event_kind: str = "MESSAGE_OBSERVATION",
+        message_evidence_kind: str = "DCE_MESSAGE_DERIVED",
+        message_dedupe_prefix: str = "dce-message",
     ) -> tuple[bool, bool]:
         message_id = _snowflake(message["id"], "message.id")
         author_id = self._upsert_user(cursor, message.get("author"), observed_at_ms)
@@ -758,14 +779,16 @@ class DiscordArchive:
             cursor,
             ingest_run_id=ingest_run_id,
             parent_event_pk=root_event_pk,
-            event_kind="MESSAGE_OBSERVATION",
-            evidence_kind="DCE_MESSAGE_DERIVED",
+            event_kind=message_event_kind,
+            evidence_kind=message_evidence_kind,
             guild_id=guild_id,
             channel_id=channel_id,
             message_id=message_id,
             observed_at_ms=observed_at_ms,
             payload_json=raw_message,
-            dedupe_key=f"dce-message:{ingest_run_id}:{message_id}:{raw_digest}",
+            dedupe_key=(
+                f"{message_dedupe_prefix}:{ingest_run_id}:{message_id}:{raw_digest}"
+            ),
         )
 
         existing_message = cursor.execute(
@@ -862,6 +885,19 @@ class DiscordArchive:
             (version_pk, message_event_pk, observed_at_ms),
         )
 
+        pending_tombstone = (
+            cursor.execute(
+                """
+                SELECT observed_at_ms, source_event_pk
+                FROM message_tombstones
+                WHERE message_id = ?
+                """,
+                (message_id,),
+            ).fetchone()
+            if message_created
+            else None
+        )
+
         current = cursor.execute(
             """
             SELECT m.current_observed_at_ms, m.deleted_at_ms, v.state_hash
@@ -875,7 +911,34 @@ class DiscordArchive:
         current_hash = str(current[2]) if current and current[2] is not None else ""
         may_become_current = current is None or current[1] is None
         newer = (observed_at_ms, state_hash) > (current_observed, current_hash)
-        if may_become_current and newer:
+        if pending_tombstone is not None:
+            cursor.execute(
+                """
+                UPDATE messages SET
+                    current_version_pk = ?,
+                    current_observed_at_ms = ?,
+                    author_id = COALESCE(?, author_id),
+                    deleted_at_ms = ?,
+                    tombstone_event_pk = ?,
+                    state = 'DELETED'
+                WHERE message_pk = ?
+                """,
+                (
+                    version_pk,
+                    observed_at_ms,
+                    author_id,
+                    int(pending_tombstone["observed_at_ms"]),
+                    int(pending_tombstone["source_event_pk"]),
+                    message_pk,
+                ),
+            )
+            self._project_relations(
+                cursor,
+                message_pk=message_pk,
+                message=message,
+                source_event_pk=message_event_pk,
+            )
+        elif may_become_current and newer:
             cursor.execute(
                 """
                 UPDATE messages SET
@@ -1552,6 +1615,689 @@ class DiscordArchive:
             source_contract=source_contract,
         )
 
+
+    @staticmethod
+    def _validate_gateway_event(record: Mapping[str, Any]) -> dict[str, Any]:
+        if record.get("kind") != "ordivon.discord.gateway-event":
+            raise GatewayEventError(
+                "gateway event kind must be ordivon.discord.gateway-event"
+            )
+        event_id = str(record.get("eventId") or "").strip()
+        event_type = str(record.get("eventType") or "").strip()
+        if not event_id or not event_type:
+            raise GatewayEventError("gateway event requires eventId and eventType")
+        observed_at_ms = _parse_timestamp_ms(record.get("observedAt"))
+        if observed_at_ms is None:
+            raise GatewayEventError("gateway event requires observedAt")
+        normalized = dict(record)
+        normalized["eventId"] = event_id
+        normalized["eventType"] = event_type
+        normalized["observedAtMs"] = observed_at_ms
+        for key in ("guildId", "channelId", "threadId", "messageId", "userId"):
+            value = record.get(key)
+            normalized[key] = (
+                _snowflake(value, f"gateway.{key}") if value not in {None, ""} else None
+            )
+        sequence = record.get("gatewaySequence")
+        if sequence is not None:
+            if isinstance(sequence, bool):
+                raise GatewayEventError("gatewaySequence must be an integer or null")
+            try:
+                sequence = int(sequence)
+            except (TypeError, ValueError) as exc:
+                raise GatewayEventError(
+                    "gatewaySequence must be an integer or null"
+                ) from exc
+            if sequence < 0:
+                raise GatewayEventError("gatewaySequence must be non-negative")
+        normalized["gatewaySequence"] = sequence
+        session_digest = record.get("sessionDigest")
+        if session_digest not in {None, ""}:
+            session_digest = str(session_digest)
+            digest_hex = session_digest.removeprefix("sha256:")
+            if not session_digest.startswith("sha256:") or len(digest_hex) != 64:
+                raise GatewayEventError("sessionDigest must use sha256:<64 hex>")
+            if any(char not in "0123456789abcdefABCDEF" for char in digest_hex):
+                raise GatewayEventError("sessionDigest must use sha256:<64 hex>")
+            normalized["sessionDigest"] = session_digest.lower()
+        else:
+            normalized["sessionDigest"] = None
+        if record.get("payload") is not None and not isinstance(
+            record.get("payload"), (Mapping, list, str, int, float, bool)
+        ):
+            raise GatewayEventError("gateway payload is not JSON-compatible")
+        if record.get("raw") is not None and not isinstance(record.get("raw"), Mapping):
+            raise GatewayEventError("gateway raw must be an object or null")
+        return normalized
+
+    @staticmethod
+    def _gateway_message_payload(
+        event: Mapping[str, Any],
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        message_id = payload.get("id") or event.get("messageId")
+        channel_id = payload.get("channelId") or event.get("channelId")
+        if message_id in {None, ""} or channel_id in {None, ""}:
+            raise GatewayEventError("message.create requires messageId and channelId")
+        author = payload.get("author")
+        if isinstance(author, Mapping):
+            author = dict(author)
+            if "bot" in author and "isBot" not in author:
+                author["isBot"] = bool(author.get("bot"))
+        else:
+            author = None
+
+        attachments = []
+        for item in payload.get("attachments") or []:
+            if not isinstance(item, Mapping):
+                continue
+            attachments.append(dict(item))
+
+        reactions = []
+        for item in payload.get("reactions") or []:
+            if not isinstance(item, Mapping):
+                continue
+            emoji = item.get("emoji")
+            if isinstance(emoji, Mapping):
+                emoji_value = dict(emoji)
+            else:
+                emoji_value = {"name": str(emoji)} if emoji not in {None, ""} else {}
+            reactions.append(
+                {
+                    "emoji": emoji_value,
+                    "count": int(item.get("count", 0) or 0),
+                }
+            )
+
+        mentions = []
+        for item in payload.get("mentions") or []:
+            if isinstance(item, Mapping):
+                if item.get("id") not in {None, ""}:
+                    mentions.append(dict(item))
+            elif item not in {None, ""}:
+                mentions.append({"id": str(item)})
+
+        return {
+            "id": str(message_id),
+            "type": payload.get("type"),
+            "timestamp": payload.get("createdAt"),
+            "timestampEdited": payload.get("editedAt"),
+            "isPinned": bool(payload.get("pinned", False)),
+            "content": payload.get("content") or "",
+            "author": author,
+            "attachments": attachments,
+            "reactions": reactions,
+            "mentions": mentions,
+            "reference": payload.get("reference"),
+            "embeds": payload.get("embeds") or [],
+            "stickers": payload.get("stickers") or [],
+            "forwardedMessage": payload.get("forwardedMessage"),
+            "interaction": payload.get("interaction"),
+        }
+
+    @staticmethod
+    def _normalized_to_message(
+        normalized: Mapping[str, Any],
+        *,
+        author_id: str | None,
+    ) -> dict[str, Any]:
+        reactions = []
+        for item in normalized.get("reactions") or []:
+            if not isinstance(item, Mapping):
+                continue
+            reactions.append(
+                {
+                    "emoji": {
+                        "id": item.get("emojiId"),
+                        "name": item.get("emojiName"),
+                    },
+                    "count": int(item.get("count", 0) or 0),
+                }
+            )
+        mentions = [
+            {"id": str(item)}
+            for item in (normalized.get("mentions") or [])
+            if item not in {None, ""}
+        ]
+        return {
+            "id": str(normalized.get("id") or ""),
+            "type": normalized.get("type"),
+            "timestamp": normalized.get("timestamp"),
+            "timestampEdited": normalized.get("timestampEdited"),
+            "isPinned": bool(normalized.get("isPinned", False)),
+            "content": normalized.get("content") or "",
+            "author": {"id": author_id} if author_id else None,
+            "attachments": [
+                dict(item)
+                for item in (normalized.get("attachments") or [])
+                if isinstance(item, Mapping)
+            ],
+            "reactions": reactions,
+            "mentions": mentions,
+            "reference": normalized.get("reference"),
+            "embeds": normalized.get("embeds") or [],
+            "stickers": normalized.get("stickers") or [],
+            "forwardedMessage": normalized.get("forwardedMessage"),
+            "interaction": normalized.get("interaction"),
+        }
+
+    def _gateway_patch_message(
+        self,
+        cursor: sqlite3.Cursor,
+        event: Mapping[str, Any],
+    ) -> tuple[str | None, str | None, dict[str, Any]] | None:
+        message_id = event.get("messageId")
+        if message_id in {None, ""}:
+            return None
+        row = cursor.execute(
+            """
+            SELECT m.guild_id, m.channel_id, m.author_id, v.normalized_json
+            FROM messages m
+            LEFT JOIN message_versions v ON v.version_pk = m.current_version_pk
+            WHERE m.message_id = ?
+            """,
+            (message_id,),
+        ).fetchone()
+        if row is None or row["normalized_json"] is None:
+            return None
+        normalized = json.loads(str(row["normalized_json"]))
+        message = self._normalized_to_message(
+            normalized,
+            author_id=str(row["author_id"]) if row["author_id"] else None,
+        )
+        raw = event.get("raw")
+        if not isinstance(raw, Mapping):
+            return str(row["guild_id"]) if row["guild_id"] else None, str(row["channel_id"]), message
+
+        if raw.get("id") not in {None, ""}:
+            raw_id = _snowflake(raw["id"], "gateway.raw.id")
+            if raw_id != str(message_id):
+                raise GatewayEventError("message.update raw id/messageId mismatch")
+        if "content" in raw:
+            message["content"] = raw.get("content") or ""
+        if "edited_timestamp" in raw:
+            message["timestampEdited"] = raw.get("edited_timestamp")
+        elif "editedAt" in raw:
+            message["timestampEdited"] = raw.get("editedAt")
+        if "timestamp" in raw and raw.get("timestamp") not in {None, ""}:
+            message["timestamp"] = raw.get("timestamp")
+        if "type" in raw:
+            message["type"] = raw.get("type")
+        if "pinned" in raw:
+            message["isPinned"] = bool(raw.get("pinned"))
+        if isinstance(raw.get("author"), Mapping):
+            author = dict(raw["author"])
+            if "bot" in author and "isBot" not in author:
+                author["isBot"] = bool(author.get("bot"))
+            message["author"] = author
+        if isinstance(raw.get("attachments"), list):
+            message["attachments"] = [
+                dict(item) for item in raw["attachments"] if isinstance(item, Mapping)
+            ]
+        if isinstance(raw.get("mentions"), list):
+            message["mentions"] = [
+                dict(item)
+                for item in raw["mentions"]
+                if isinstance(item, Mapping) and item.get("id") not in {None, ""}
+            ]
+        if isinstance(raw.get("reactions"), list):
+            message["reactions"] = [
+                dict(item) for item in raw["reactions"] if isinstance(item, Mapping)
+            ]
+        if isinstance(raw.get("embeds"), list):
+            message["embeds"] = list(raw["embeds"])
+        reference = raw.get("message_reference")
+        if isinstance(reference, Mapping):
+            message["reference"] = {
+                "messageId": reference.get("message_id"),
+                "channelId": reference.get("channel_id"),
+                "guildId": reference.get("guild_id"),
+            }
+        return (
+            str(row["guild_id"]) if row["guild_id"] else None,
+            str(row["channel_id"]),
+            message,
+        )
+
+    @staticmethod
+    def _gateway_thread_channel(
+        event: Mapping[str, Any],
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        thread_id = payload.get("id") or event.get("threadId")
+        parent_id = payload.get("parentId") or event.get("channelId")
+        if thread_id in {None, ""} or parent_id in {None, ""}:
+            raise GatewayEventError("thread event requires threadId and parent channelId")
+        return {
+            "id": str(thread_id),
+            "type": payload.get("type"),
+            "name": payload.get("name"),
+            "categoryId": str(parent_id),
+            "isArchived": payload.get("archived"),
+            "isLocked": payload.get("locked"),
+            "autoArchiveDuration": payload.get("autoArchiveDuration"),
+        }
+
+    @staticmethod
+    def _gateway_emoji(event: Mapping[str, Any]) -> tuple[str, str | None, str]:
+        raw = event.get("raw")
+        payload = event.get("payload")
+        emoji: Any = None
+        if isinstance(raw, Mapping):
+            emoji = raw.get("emoji")
+        if emoji is None and isinstance(payload, Mapping):
+            emoji = payload.get("emoji")
+        if isinstance(emoji, Mapping):
+            emoji_id = (
+                str(emoji.get("id")) if emoji.get("id") not in {None, ""} else None
+            )
+            emoji_name = str(emoji.get("name") or emoji_id or "unknown")
+        else:
+            emoji_id = None
+            emoji_name = str(emoji or "unknown")
+        return emoji_id or f"name:{emoji_name}", emoji_id, emoji_name
+
+    def _apply_gateway_tombstone(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        message_id: str,
+        guild_id: str | None,
+        channel_id: str | None,
+        observed_at_ms: int,
+        source_event_pk: int,
+    ) -> bool:
+        message_id = _snowflake(message_id, "gateway.messageId")
+        cursor.execute(
+            """
+            INSERT INTO message_tombstones(
+                message_id, guild_id, channel_id, observed_at_ms, source_event_pk
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(message_id) DO UPDATE SET
+                guild_id = COALESCE(excluded.guild_id, message_tombstones.guild_id),
+                channel_id = COALESCE(
+                    excluded.channel_id, message_tombstones.channel_id
+                ),
+                observed_at_ms = MIN(
+                    excluded.observed_at_ms, message_tombstones.observed_at_ms
+                ),
+                source_event_pk = CASE
+                    WHEN excluded.observed_at_ms < message_tombstones.observed_at_ms
+                    THEN excluded.source_event_pk
+                    ELSE message_tombstones.source_event_pk
+                END
+            """,
+            (message_id, guild_id, channel_id, observed_at_ms, source_event_pk),
+        )
+        row = cursor.execute(
+            "SELECT message_pk, deleted_at_ms FROM messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        deleted_at_ms = (
+            observed_at_ms
+            if row["deleted_at_ms"] is None
+            else min(int(row["deleted_at_ms"]), observed_at_ms)
+        )
+        cursor.execute(
+            """
+            UPDATE messages SET
+                deleted_at_ms = ?,
+                tombstone_event_pk = ?,
+                state = 'DELETED',
+                last_seen_at_ms = MAX(last_seen_at_ms, ?)
+            WHERE message_pk = ?
+            """,
+            (deleted_at_ms, source_event_pk, observed_at_ms, int(row["message_pk"])),
+        )
+        return True
+
+    def _apply_gateway_reaction(
+        self,
+        cursor: sqlite3.Cursor,
+        *,
+        event: Mapping[str, Any],
+        source_event_pk: int,
+    ) -> bool:
+        message_id = event.get("messageId")
+        if message_id in {None, ""}:
+            return False
+        row = cursor.execute(
+            "SELECT message_pk FROM messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        message_pk = int(row["message_pk"])
+        event_type = str(event["eventType"])
+        if event_type == "reaction.clear":
+            cursor.execute("DELETE FROM reactions WHERE message_pk = ?", (message_pk,))
+            return True
+        emoji_key, emoji_id, emoji_name = self._gateway_emoji(event)
+        if event_type == "reaction.clear_emoji":
+            cursor.execute(
+                "DELETE FROM reactions WHERE message_pk = ? AND emoji_key = ?",
+                (message_pk, emoji_key),
+            )
+            return True
+        current = cursor.execute(
+            """
+            SELECT reaction_count FROM reactions
+            WHERE message_pk = ? AND emoji_key = ?
+            """,
+            (message_pk, emoji_key),
+        ).fetchone()
+        current_count = int(current[0]) if current is not None else 0
+        if event_type == "reaction.add":
+            new_count = current_count + 1
+        elif event_type == "reaction.remove":
+            new_count = max(current_count - 1, 0)
+        else:
+            return False
+        if new_count == 0:
+            cursor.execute(
+                "DELETE FROM reactions WHERE message_pk = ? AND emoji_key = ?",
+                (message_pk, emoji_key),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO reactions(
+                    message_pk, emoji_key, emoji_id, emoji_name,
+                    reaction_count, source_event_pk
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(message_pk, emoji_key) DO UPDATE SET
+                    emoji_id = COALESCE(excluded.emoji_id, reactions.emoji_id),
+                    emoji_name = excluded.emoji_name,
+                    reaction_count = excluded.reaction_count,
+                    source_event_pk = excluded.source_event_pk
+                """,
+                (
+                    message_pk,
+                    emoji_key,
+                    emoji_id,
+                    emoji_name,
+                    new_count,
+                    source_event_pk,
+                ),
+            )
+        return True
+
+    def import_gateway_events(
+        self,
+        events: Iterable[Mapping[str, Any]],
+        *,
+        source_contract: str = "ordivon.discord.gateway-event",
+    ) -> dict[str, Any]:
+        normalized_events = [
+            self._validate_gateway_event(event)
+            for event in events
+        ]
+        if not normalized_events:
+            raise GatewayEventError("gateway event batch is empty")
+
+        identities = []
+        for event in normalized_events:
+            payload_json = _json_dumps(
+                {key: value for key, value in event.items() if key != "observedAtMs"}
+            )
+            identities.append((str(event["eventId"]), _sha256_text(payload_json)))
+        source_digest = _sha256_text(
+            _json_dumps(
+                {
+                    "sourceContract": source_contract,
+                    "events": sorted(identities),
+                }
+            )
+        )
+
+        applied_count = 0
+        evidence_only_count = 0
+        replay_count = 0
+        refresh_required: list[dict[str, str]] = []
+        mutated = False
+
+        with self.conn:
+            cursor = self.conn.cursor()
+            started_at_ms = min(int(event["observedAtMs"]) for event in normalized_events)
+            run_id, _run_created = self._ensure_ingest_run(
+                cursor,
+                source_kind="GATEWAY_EVENTS",
+                source_identity=source_contract,
+                source_version=None,
+                source_digest=source_digest,
+                observed_at_ms=started_at_ms,
+                coverage_manifest=None,
+                filter_applied=False,
+                filter_spec=None,
+                content_representation="GATEWAY_NORMALIZED_JSON",
+                evidence_fidelity="GATEWAY_EVENT_OBSERVATION",
+            )
+
+            for event in normalized_events:
+                event_id = str(event["eventId"])
+                event_type = str(event["eventType"])
+                observed_at_ms = int(event["observedAtMs"])
+                payload_json = _json_dumps(
+                    {key: value for key, value in event.items() if key != "observedAtMs"}
+                )
+                payload_digest = _sha256_text(payload_json)
+                dedupe_key = f"gateway-event:{event_id}"
+                existing = cursor.execute(
+                    """
+                    SELECT raw_event_pk, payload_sha256
+                    FROM raw_events
+                    WHERE dedupe_key = ?
+                    """,
+                    (dedupe_key,),
+                ).fetchone()
+                if existing is not None:
+                    if str(existing["payload_sha256"]) != payload_digest:
+                        raise GatewayEventIdentityConflict(
+                            f"gateway eventId rebound to different payload: {event_id}"
+                        )
+                    replay_count += 1
+                    continue
+
+                root_event_pk, _ = self._insert_raw_event(
+                    cursor,
+                    ingest_run_id=run_id,
+                    parent_event_pk=None,
+                    event_kind=event_type.upper().replace(".", "_"),
+                    evidence_kind="GATEWAY_EVENT_ENVELOPE",
+                    guild_id=event.get("guildId"),
+                    channel_id=event.get("channelId"),
+                    message_id=event.get("messageId"),
+                    observed_at_ms=observed_at_ms,
+                    payload_json=payload_json,
+                    dedupe_key=dedupe_key,
+                )
+                mutated = True
+                applied = False
+
+                if event_type == "message.create":
+                    payload = event.get("payload")
+                    if not isinstance(payload, Mapping):
+                        raise GatewayEventError("message.create requires object payload")
+                    message = self._gateway_message_payload(event, payload)
+                    guild_id = self._upsert_guild(
+                        cursor,
+                        {"id": event["guildId"]} if event.get("guildId") else None,
+                        observed_at_ms,
+                    )
+                    channel_id, _ = self._upsert_channel(
+                        cursor,
+                        {
+                            "id": event.get("channelId") or payload.get("channelId"),
+                            "type": None,
+                        },
+                        guild_id,
+                        observed_at_ms,
+                    )
+                    self._upsert_message(
+                        cursor,
+                        ingest_run_id=run_id,
+                        root_event_pk=root_event_pk,
+                        guild_id=guild_id,
+                        channel_id=channel_id,
+                        message=message,
+                        observed_at_ms=observed_at_ms,
+                        message_event_kind="GATEWAY_MESSAGE_OBSERVATION",
+                        message_evidence_kind="GATEWAY_MESSAGE_SERIALIZED",
+                        message_dedupe_prefix="gateway-message",
+                    )
+                    applied = True
+
+                elif event_type == "message.update":
+                    patched = self._gateway_patch_message(cursor, event)
+                    if patched is None:
+                        refresh_required.append(
+                            {
+                                "eventId": event_id,
+                                "reason": "message.update target is not indexed",
+                            }
+                        )
+                    else:
+                        guild_id, channel_id, message = patched
+                        self._upsert_message(
+                            cursor,
+                            ingest_run_id=run_id,
+                            root_event_pk=root_event_pk,
+                            guild_id=guild_id,
+                            channel_id=channel_id,
+                            message=message,
+                            observed_at_ms=observed_at_ms,
+                            message_event_kind="GATEWAY_MESSAGE_OBSERVATION",
+                            message_evidence_kind="GATEWAY_MESSAGE_PARTIAL_MERGE",
+                            message_dedupe_prefix="gateway-message",
+                        )
+                        applied = True
+
+                elif event_type == "message.delete":
+                    message_id = event.get("messageId")
+                    if message_id in {None, ""}:
+                        raise GatewayEventError("message.delete requires messageId")
+                    self._apply_gateway_tombstone(
+                        cursor,
+                        message_id=str(message_id),
+                        guild_id=event.get("guildId"),
+                        channel_id=event.get("channelId"),
+                        observed_at_ms=observed_at_ms,
+                        source_event_pk=root_event_pk,
+                    )
+                    applied = True
+
+                elif event_type == "message.bulk_delete":
+                    payload = event.get("payload")
+                    if not isinstance(payload, Mapping):
+                        raise GatewayEventError(
+                            "message.bulk_delete requires object payload"
+                        )
+                    message_ids = payload.get("messageIds")
+                    if not isinstance(message_ids, list):
+                        raise GatewayEventError(
+                            "message.bulk_delete payload requires messageIds"
+                        )
+                    for message_id in message_ids:
+                        self._apply_gateway_tombstone(
+                            cursor,
+                            message_id=_snowflake(
+                                message_id,
+                                "gateway.bulk_delete.messageId",
+                            ),
+                            guild_id=event.get("guildId"),
+                            channel_id=event.get("channelId"),
+                            observed_at_ms=observed_at_ms,
+                            source_event_pk=root_event_pk,
+                        )
+                    applied = True
+
+                elif event_type.startswith("reaction."):
+                    if self._apply_gateway_reaction(
+                        cursor,
+                        event=event,
+                        source_event_pk=root_event_pk,
+                    ):
+                        applied = True
+                    else:
+                        refresh_required.append(
+                            {
+                                "eventId": event_id,
+                                "reason": "reaction target is not indexed",
+                            }
+                        )
+
+                elif event_type in {
+                    "thread.create",
+                    "thread.update",
+                    "thread.join",
+                    "thread.remove",
+                }:
+                    payload = event.get("payload")
+                    if event_type == "thread.update" and isinstance(payload, Mapping):
+                        payload = payload.get("after")
+                    if not isinstance(payload, Mapping):
+                        refresh_required.append(
+                            {
+                                "eventId": event_id,
+                                "reason": "thread event lacks current thread payload",
+                            }
+                        )
+                    else:
+                        guild_id = self._upsert_guild(
+                            cursor,
+                            {"id": event["guildId"]} if event.get("guildId") else None,
+                            observed_at_ms,
+                        )
+                        channel = self._gateway_thread_channel(event, payload)
+                        self._upsert_channel(
+                            cursor,
+                            channel,
+                            guild_id,
+                            observed_at_ms,
+                        )
+                        applied = True
+
+                elif event_type == "thread.delete":
+                    refresh_required.append(
+                        {
+                            "eventId": event_id,
+                            "reason": "thread deletion retained as evidence; "
+                            "thread deleted-state projection is not modeled",
+                        }
+                    )
+
+                if applied:
+                    applied_count += 1
+                else:
+                    evidence_only_count += 1
+
+            high, _ = self._state()
+            if mutated:
+                high = self._bump_high_sequence(cursor)
+            cursor.execute(
+                """
+                UPDATE ingest_runs SET finished_at_ms = ?, status = 'COMPLETE'
+                WHERE ingest_run_id = ?
+                """,
+                (_now_ms(), run_id),
+            )
+
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-gateway-index-import.r1",
+            "sourceContract": source_contract,
+            "eventCount": len(normalized_events),
+            "appliedCount": applied_count,
+            "evidenceOnlyCount": evidence_only_count,
+            "replayCount": replay_count,
+            "refreshRequired": refresh_required,
+            "archiveHighSequence": high,
+            "idempotentReplay": replay_count == len(normalized_events),
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
     def _upsert_checkpoint(
         self,
         cursor: sqlite3.Cursor,
@@ -1654,18 +2400,14 @@ class DiscordArchive:
                 dedupe_key=f"delete:{message_id}:{observed_at_ms}:{_sha256_text(payload_json)}",
             )
             resolved = row is not None
-            if row is not None:
-                cursor.execute(
-                    """
-                    UPDATE messages SET
-                        deleted_at_ms = COALESCE(deleted_at_ms, ?),
-                        tombstone_event_pk = COALESCE(tombstone_event_pk, ?),
-                        state = 'DELETED',
-                        last_seen_at_ms = MAX(last_seen_at_ms, ?)
-                    WHERE message_pk = ?
-                    """,
-                    (observed_at_ms, raw_event_pk, observed_at_ms, int(row["message_pk"])),
-                )
+            self._apply_gateway_tombstone(
+                cursor,
+                message_id=message_id,
+                guild_id=str(row["guild_id"]) if row and row["guild_id"] else None,
+                channel_id=str(row["channel_id"]) if row else None,
+                observed_at_ms=observed_at_ms,
+                source_event_pk=raw_event_pk,
+            )
             if checkpoint is not None:
                 self._upsert_checkpoint(cursor, checkpoint, run_id, observed_at_ms)
             high = self._bump_high_sequence(cursor)
@@ -2406,29 +3148,54 @@ class DiscordArchive:
 
     def source(self, message_id: str) -> dict[str, Any]:
         message_id = _snowflake(message_id, "message_id")
-        rows = self.conn.execute(
-            """
-            SELECT v.version_ref, re.raw_event_pk, re.event_kind, re.evidence_kind,
-                   re.payload_sha256, re.observed_at_ms, ir.ingest_run_id,
-                   ir.source_kind, ir.source_identity, ir.source_version,
-                   ir.source_digest
-            FROM messages m
-            JOIN message_versions v ON v.message_pk = m.message_pk
-            JOIN message_version_observations mvo ON mvo.version_pk = v.version_pk
-            JOIN raw_events re ON re.raw_event_pk = mvo.source_event_pk
-            JOIN ingest_runs ir ON ir.ingest_run_id = re.ingest_run_id
-            WHERE m.message_id = ?
-            ORDER BY re.observed_at_ms, re.raw_event_pk
-            """,
-            (message_id,),
-        ).fetchall()
+        rows = list(
+            self.conn.execute(
+                """
+                SELECT v.version_ref, re.raw_event_pk, re.event_kind, re.evidence_kind,
+                       re.payload_sha256, re.observed_at_ms, ir.ingest_run_id,
+                       ir.source_kind, ir.source_identity, ir.source_version,
+                       ir.source_digest
+                FROM messages m
+                JOIN message_versions v ON v.message_pk = m.message_pk
+                JOIN message_version_observations mvo ON mvo.version_pk = v.version_pk
+                JOIN raw_events re ON re.raw_event_pk = mvo.source_event_pk
+                JOIN ingest_runs ir ON ir.ingest_run_id = re.ingest_run_id
+                WHERE m.message_id = ?
+                """,
+                (message_id,),
+            ).fetchall()
+        )
+        rows.extend(
+            self.conn.execute(
+                """
+                SELECT NULL AS version_ref, re.raw_event_pk, re.event_kind,
+                       re.evidence_kind, re.payload_sha256, re.observed_at_ms,
+                       ir.ingest_run_id, ir.source_kind, ir.source_identity,
+                       ir.source_version, ir.source_digest
+                FROM raw_events re
+                JOIN ingest_runs ir ON ir.ingest_run_id = re.ingest_run_id
+                WHERE re.message_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM message_version_observations mvo
+                      WHERE mvo.source_event_pk = re.raw_event_pk
+                  )
+                """,
+                (message_id,),
+            ).fetchall()
+        )
+        rows.sort(key=lambda row: (int(row["observed_at_ms"]), int(row["raw_event_pk"])))
         return {
             "schemaVersion": 1,
             "kind": "ordivon.conversation-source",
             "messageId": message_id,
             "evidence": [
                 {
-                    "versionRef": str(row["version_ref"]),
+                    "versionRef": (
+                        str(row["version_ref"])
+                        if row["version_ref"] is not None
+                        else None
+                    ),
                     "rawEventRef": f"raw-event:{int(row['raw_event_pk'])}",
                     "eventKind": str(row["event_kind"]),
                     "evidenceKind": str(row["evidence_kind"]),
