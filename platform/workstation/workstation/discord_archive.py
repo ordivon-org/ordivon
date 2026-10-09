@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -120,6 +121,23 @@ def _redact_remote_locator(value: Any) -> tuple[str | None, str]:
     if parts.query or parts.fragment:
         return redacted, "REDACTED"
     return redacted, "CANONICAL_UNSIGNED"
+
+
+def _encode_cursor(payload: dict[str, Any]) -> str:
+    raw = _json_dumps(payload).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(value: str) -> dict[str, Any]:
+    try:
+        padded = value + "=" * (-len(value) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        payload = json.loads(decoded)
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("INVALID_CURSOR: malformed cursor") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("INVALID_CURSOR: cursor payload must be an object")
+    return payload
 
 
 class DiscordArchive:
@@ -493,7 +511,10 @@ class DiscordArchive:
         message: dict[str, Any],
         source_event_pk: int,
     ) -> None:
-        cursor.execute("DELETE FROM attachments WHERE message_pk = ?", (message_pk,))
+        cursor.execute(
+            "UPDATE attachments SET is_current = 0 WHERE message_pk = ?",
+            (message_pk,),
+        )
         for attachment in message.get("attachments") or []:
             attachment_id = _snowflake(attachment["id"], "attachment.id")
             remote, remote_standing = _redact_remote_locator(attachment.get("url"))
@@ -501,9 +522,19 @@ class DiscordArchive:
                 """
                 INSERT INTO attachments(
                     attachment_id, message_pk, filename, expected_size, reported_mime,
-                    width, height, content_standing, remote_locator_redacted,
+                    width, height, content_standing, is_current, remote_locator_redacted,
                     remote_locator_standing, source_event_pk
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'METADATA_ONLY', ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'METADATA_ONLY', 1, ?, ?, ?)
+                ON CONFLICT(message_pk, attachment_id) DO UPDATE SET
+                    filename = excluded.filename,
+                    expected_size = excluded.expected_size,
+                    reported_mime = excluded.reported_mime,
+                    width = excluded.width,
+                    height = excluded.height,
+                    is_current = 1,
+                    remote_locator_redacted = excluded.remote_locator_redacted,
+                    remote_locator_standing = excluded.remote_locator_standing,
+                    source_event_pk = excluded.source_event_pk
                 """,
                 (
                     attachment_id,
@@ -805,13 +836,28 @@ class DiscordArchive:
         is_thread: bool,
         observed_count: int,
         run_id: str,
+        proof_digest: str,
         observed_at_ms: int,
         source_version: str | None,
         content_representation: str,
     ) -> str:
-        manifest = manifest or {}
+        manifest = dict(manifest or {})
         scope_type = "thread" if is_thread else "channel"
         scope_id = channel_id
+        verified_attachment_count = int(
+            cursor.execute(
+                """
+                SELECT count(*)
+                FROM attachments a
+                JOIN messages m ON m.message_pk = a.message_pk
+                WHERE m.channel_id = ?
+                  AND a.is_current = 1
+                  AND a.content_standing = 'ARCHIVED'
+                """,
+                (channel_id,),
+            ).fetchone()[0]
+        )
+        manifest["attachmentStored"] = verified_attachment_count
         standing = self._derive_coverage_standing(manifest)
         archive_high, index_high = self._state()
         cursor.execute(
@@ -914,6 +960,11 @@ class DiscordArchive:
             ),
         )
         cursor.execute(
+            "UPDATE coverage SET current_proof_digest = ? "
+            "WHERE scope_type = ? AND scope_id = ?",
+            (proof_digest, scope_type, scope_id),
+        )
+        cursor.execute(
             "DELETE FROM coverage_gaps WHERE scope_type = ? AND scope_id = ? "
             "AND evidence_run_id = ?",
             (scope_type, scope_id, run_id),
@@ -985,6 +1036,38 @@ class DiscordArchive:
                 content_representation=content_representation,
                 evidence_fidelity="DERIVED_EXPORT",
             )
+            scope_type = "thread" if is_thread else "channel"
+            manifest_json = _json_dumps(coverage_manifest or {})
+            coverage_manifest_digest = _sha256_text(manifest_json)
+            coverage_proof_digest = _sha256_text(
+                _json_dumps(
+                    {
+                        "sourceDigest": source_digest,
+                        "scopeType": scope_type,
+                        "scopeId": channel_id,
+                        "coverageManifestDigest": coverage_manifest_digest,
+                    }
+                )
+            )
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO coverage_proofs(
+                    proof_digest, coverage_manifest_digest, source_digest,
+                    scope_type, scope_id, ingest_run_id, observed_at_ms, manifest_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    coverage_proof_digest,
+                    coverage_manifest_digest,
+                    source_digest,
+                    scope_type,
+                    channel_id,
+                    run_id,
+                    observed_at_ms,
+                    manifest_json,
+                ),
+            )
+            proof_created = cursor.rowcount > 0
             root_event_pk, root_event_created = self._insert_raw_event(
                 cursor,
                 ingest_run_id=run_id,
@@ -1015,7 +1098,13 @@ class DiscordArchive:
                 message_created += int(created)
                 version_created += int(versioned)
 
-            mutated = run_created or root_event_created or message_created > 0 or version_created > 0
+            mutated = (
+                run_created
+                or root_event_created
+                or message_created > 0
+                or version_created > 0
+                or proof_created
+            )
             if mutated:
                 high = self._bump_high_sequence(cursor)
             else:
@@ -1028,6 +1117,7 @@ class DiscordArchive:
                 is_thread=is_thread,
                 observed_count=len(messages),
                 run_id=run_id,
+                proof_digest=coverage_proof_digest,
                 observed_at_ms=observed_at_ms,
                 source_version=source_version,
                 content_representation=content_representation,
@@ -1052,6 +1142,9 @@ class DiscordArchive:
             "messagesCreated": message_created,
             "versionsCreated": version_created,
             "coverageStanding": standing,
+            "coverageManifestDigest": coverage_manifest_digest,
+            "coverageProofDigest": coverage_proof_digest,
+            "coverageProofCreated": proof_created,
             "idempotentReplay": not mutated,
             "truthBoundary": TRUTH_BOUNDARY,
         }
@@ -1276,7 +1369,9 @@ class DiscordArchive:
                     SELECT count(*)
                     FROM attachments a
                     JOIN messages m ON m.message_pk = a.message_pk
-                    WHERE m.channel_id = ? AND a.content_standing = 'ARCHIVED'
+                    WHERE m.channel_id = ?
+                      AND a.is_current = 1
+                      AND a.content_standing = 'ARCHIVED'
                     """,
                     (channel_id,),
                 ).fetchone()[0]
@@ -1371,6 +1466,16 @@ class DiscordArchive:
             """,
             (scope_type, scope_id),
         ).fetchall()
+        proof = None
+        if row["current_proof_digest"] is not None:
+            proof = self.conn.execute(
+                """
+                SELECT proof_digest, coverage_manifest_digest
+                FROM coverage_proofs
+                WHERE proof_digest = ?
+                """,
+                (str(row["current_proof_digest"]),),
+            ).fetchone()
         return {
             "scopeType": scope_type,
             "scopeId": scope_id,
@@ -1387,6 +1492,12 @@ class DiscordArchive:
             "versionObservationStanding": str(row["version_observation_standing"]),
             "archiveHighSequence": int(row["archive_high_sequence"]),
             "indexHighSequence": int(row["index_high_sequence"]),
+            "coverageProofDigest": (
+                str(proof["proof_digest"]) if proof is not None else None
+            ),
+            "coverageManifestDigest": (
+                str(proof["coverage_manifest_digest"]) if proof is not None else None
+            ),
             "knownGaps": [
                 {
                     "kind": str(gap["gap_kind"]),
@@ -1486,6 +1597,7 @@ class DiscordArchive:
         state: str = "PRESENT",
         version_scope: str = "CURRENT",
         limit: int = 50,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         if version_scope not in {"CURRENT", "ALL_OBSERVED"}:
             raise ValueError("version_scope must be CURRENT or ALL_OBSERVED")
@@ -1505,6 +1617,39 @@ class DiscordArchive:
             scope_type = "channel"
         if author_id is not None:
             author_id = _snowflake(author_id, "author_id")
+
+        archive_high, index_high = self._state()
+        query_fingerprint = _sha256_text(
+            _json_dumps(
+                {
+                    "query": query,
+                    "scopeType": scope_type,
+                    "scopeId": scope_id,
+                    "authorId": author_id,
+                    "sinceMs": since_ms,
+                    "untilMs": until_ms,
+                    "state": state,
+                    "versionScope": version_scope,
+                    "limit": limit,
+                }
+            )
+        )
+        offset = 0
+        if cursor is not None:
+            cursor_payload = _decode_cursor(cursor)
+            if cursor_payload.get("queryFingerprint") != query_fingerprint:
+                raise ValueError("INVALID_CURSOR: query fingerprint mismatch")
+            if (
+                cursor_payload.get("archiveHighSequence") != archive_high
+                or cursor_payload.get("indexHighSequence") != index_high
+            ):
+                raise ValueError("CURSOR_STALE")
+            try:
+                offset = int(cursor_payload["offset"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("INVALID_CURSOR: missing offset") from exc
+            if offset < 0:
+                raise ValueError("INVALID_CURSOR: negative offset")
 
         where = []
         params: list[Any] = []
@@ -1550,14 +1695,16 @@ class DiscordArchive:
                 FROM {from_sql}
                 WHERE {where_sql}
                 ORDER BY {order_sql}
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (*params, limit),
+                (*params, limit + 1, offset),
             ).fetchall()
         except sqlite3.OperationalError as exc:
             raise ValueError(f"invalid lexical query: {exc}") from exc
 
-        archive_high, index_high = self._state()
+        after_archive_high, after_index_high = self._state()
+        if (after_archive_high, after_index_high) != (archive_high, index_high):
+            raise ValueError("CURSOR_STALE")
         integrity = self.fts_integrity()
         index_current = integrity and archive_high == index_high
         coverage = (
@@ -1568,6 +1715,21 @@ class DiscordArchive:
         supports_absence = self._supports_negative(
             coverage, index_current=index_current, version_scope=version_scope
         )
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        next_cursor = (
+            _encode_cursor(
+                {
+                    "queryFingerprint": query_fingerprint,
+                    "archiveHighSequence": archive_high,
+                    "indexHighSequence": index_high,
+                    "offset": offset + limit,
+                }
+            )
+            if has_more
+            else None
+        )
+
         if rows:
             absence = {"classification": "NOT_APPLICABLE"}
         elif not index_current and query:
@@ -1598,8 +1760,8 @@ class DiscordArchive:
             "kind": "ordivon.conversation-search",
             "query": query,
             "messages": messages,
-            "hasMore": len(rows) == limit,
-            "nextCursor": None,
+            "hasMore": has_more,
+            "nextCursor": next_cursor,
             "ordering": "relevance" if query else "chronological",
             "rankingApplied": bool(query),
             "retrieval": {
@@ -1681,9 +1843,20 @@ class DiscordArchive:
             "truthBoundary": TRUTH_BOUNDARY,
         }
 
-    def attachments(self, message_id: str, include_missing: bool = True) -> dict[str, Any]:
+    def attachments(
+        self,
+        message_id: str,
+        include_missing: bool = True,
+        *,
+        include_historical: bool = False,
+    ) -> dict[str, Any]:
         message_id = _snowflake(message_id, "message_id")
-        where = "" if include_missing else "AND a.content_standing = 'ARCHIVED'"
+        clauses = []
+        if not include_historical:
+            clauses.append("a.is_current = 1")
+        if not include_missing:
+            clauses.append("a.content_standing = 'ARCHIVED'")
+        where = ("AND " + " AND ".join(clauses)) if clauses else ""
         rows = self.conn.execute(
             f"""
             SELECT a.*, b.storage_relpath, b.detected_mime

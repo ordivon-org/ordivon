@@ -101,6 +101,7 @@ def test_schema_contains_required_tables_and_single_version_fts(archive: Discord
         "ingest_runs",
         "checkpoints",
         "coverage",
+        "coverage_proofs",
         "coverage_gaps",
         "raw_events",
         "blobs",
@@ -663,3 +664,273 @@ def test_phrase_author_and_time_filters_compose_with_fts(
     )
     assert wrong_author["messages"] == []
     assert wrong_author["retrieval"]["supportsAbsenceClaim"] is True
+
+
+def test_search_cursor_pages_and_terminal_full_page_are_exact(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+
+    page1 = archive.search(channel_id="100000000000000010", limit=1)
+    assert len(page1["messages"]) == 1
+    assert page1["hasMore"] is True
+    assert isinstance(page1["nextCursor"], str) and page1["nextCursor"]
+
+    page2 = archive.search(
+        channel_id="100000000000000010",
+        limit=1,
+        cursor=page1["nextCursor"],
+    )
+    assert len(page2["messages"]) == 1
+    assert page2["hasMore"] is False
+    assert page2["nextCursor"] is None
+    assert {
+        item["messageId"] for item in page1["messages"] + page2["messages"]
+    } == {"100000000000000101", "100000000000000102"}
+
+    terminal_full_page = archive.search(
+        channel_id="100000000000000010",
+        limit=2,
+    )
+    assert len(terminal_full_page["messages"]) == 2
+    assert terminal_full_page["hasMore"] is False
+    assert terminal_full_page["nextCursor"] is None
+
+
+def test_search_cursor_fails_closed_after_archive_mutation(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    page1 = archive.search(channel_id="100000000000000010", limit=1)
+    assert page1["nextCursor"]
+
+    archive.observe_delete(
+        message_id="100000000000000102",
+        observed_at_ms=1791540000000,
+        source_payload={"id": "100000000000000102", "kind": "MESSAGE_DELETE"},
+    )
+
+    with pytest.raises(ValueError, match="CURSOR_STALE"):
+        archive.search(
+            channel_id="100000000000000010",
+            limit=1,
+            cursor=page1["nextCursor"],
+        )
+
+
+def test_search_cursor_is_bound_to_query_fingerprint(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    page1 = archive.search(channel_id="100000000000000010", limit=1)
+    assert page1["nextCursor"]
+
+    with pytest.raises(ValueError, match="query fingerprint mismatch"):
+        archive.search(
+            "beta",
+            channel_id="100000000000000010",
+            limit=1,
+            cursor=page1["nextCursor"],
+        )
+
+
+def test_verified_attachment_survives_same_id_message_edit(
+    archive: DiscordArchive,
+    tmp_path: Path,
+) -> None:
+    import_v1(archive)
+    stored = archive.archive_attachment_bytes(
+        message_id="100000000000000101",
+        attachment_id="100000000000000301",
+        data=b"hello",
+        blob_root=tmp_path / "blobs",
+        detected_mime="text/plain",
+    )
+
+    archive.import_dce_text(
+        read_fixture("dce_v2_edited_partial.json"),
+        coverage_manifest=partial_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+
+    attachment = archive.attachments("100000000000000101")["attachments"][0]
+    assert attachment["contentStanding"] == "ARCHIVED"
+    assert attachment["digest"] == stored["sha256"]
+    assert attachment["localBlobRef"] == stored["localBlobRef"]
+    assert archive.coverage(channel_id="100000000000000010")["coverage"][
+        "attachmentStored"
+    ] == 1
+
+
+def test_removed_attachment_remains_historical_and_archived(
+    archive: DiscordArchive,
+    tmp_path: Path,
+) -> None:
+    import_v1(archive)
+    stored = archive.archive_attachment_bytes(
+        message_id="100000000000000101",
+        attachment_id="100000000000000301",
+        data=b"hello",
+        blob_root=tmp_path / "blobs",
+    )
+    document = json.loads(read_fixture("dce_v2_edited_partial.json"))
+    document["messages"][0]["attachments"] = []
+
+    archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=partial_manifest(),
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+
+    assert archive.attachments("100000000000000101")["attachments"] == []
+    historical = archive.attachments(
+        "100000000000000101",
+        include_historical=True,
+    )["attachments"]
+    assert len(historical) == 1
+    assert historical[0]["contentStanding"] == "ARCHIVED"
+    assert historical[0]["digest"] == stored["sha256"]
+    assert archive.coverage(channel_id="100000000000000010")["coverage"][
+        "attachmentStored"
+    ] == 0
+
+
+def test_changed_coverage_proof_is_new_evidence_not_idempotent_artifact_replay(
+    archive: DiscordArchive,
+) -> None:
+    unknown = complete_manifest()
+    unknown.update(
+        {
+            "standing": "UNKNOWN",
+            "scopeDiscoveryComplete": False,
+            "lowerTerminalProven": False,
+            "upperFenceProven": False,
+            "paginationTerminalProven": False,
+            "messageFidelityStanding": "UNKNOWN",
+            "gaps": [
+                {
+                    "kind": "DISCOVERY_UNKNOWN",
+                    "bounded": False,
+                    "reason": "synthetic",
+                    "affectedPredicate": "message-content",
+                }
+            ],
+        }
+    )
+
+    first = archive.import_dce_text(
+        read_fixture("dce_v1.json"),
+        coverage_manifest=unknown,
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+    first_cov = archive.coverage(channel_id="100000000000000010")["coverage"]
+    first_high = first_cov["archiveHighSequence"]
+
+    second = import_v1(archive)
+    second_cov = archive.coverage(channel_id="100000000000000010")["coverage"]
+
+    assert first["idempotentReplay"] is False
+    assert first_cov["standing"] == "UNKNOWN"
+    assert second["idempotentReplay"] is False
+    assert second["coverageProofCreated"] is True
+    assert second_cov["standing"] == "SNAPSHOT_COMPLETE"
+    assert second_cov["coverageProofDigest"] == second["coverageProofDigest"]
+    assert second_cov["coverageManifestDigest"] == second["coverageManifestDigest"]
+    assert second_cov["archiveHighSequence"] > first_high
+    assert first["coverageProofDigest"] != second["coverageProofDigest"]
+
+    proof_rows = archive.conn.execute(
+        """
+        SELECT proof_digest, coverage_manifest_digest, manifest_json
+        FROM coverage_proofs
+        ORDER BY observed_at_ms, proof_digest
+        """
+    ).fetchall()
+    assert len(proof_rows) == 2
+    assert {row["proof_digest"] for row in proof_rows} == {
+        first["coverageProofDigest"],
+        second["coverageProofDigest"],
+    }
+
+    trusted = archive.search(
+        "definitelyabsent",
+        channel_id="100000000000000010",
+    )
+    assert trusted["retrieval"]["supportsAbsenceClaim"] is True
+    assert trusted["coverage"]["coverageProofDigest"] == second["coverageProofDigest"]
+
+    third = import_v1(archive)
+    assert third["idempotentReplay"] is True
+    assert third["coverageProofCreated"] is False
+    assert third["coverageProofDigest"] == second["coverageProofDigest"]
+
+
+def test_coverage_attachment_stored_is_derived_from_verified_f2_blobs(
+    archive: DiscordArchive,
+) -> None:
+    manifest = complete_manifest()
+    manifest["attachmentStored"] = manifest["attachmentExpected"]
+    manifest["attachmentsRequired"] = False
+
+    archive.import_dce_text(
+        read_fixture("dce_v1.json"),
+        coverage_manifest=manifest,
+        source_version="2.48",
+        content_representation="DISCORD_MARKDOWN",
+    )
+
+    coverage = archive.coverage(channel_id="100000000000000010")["coverage"]
+    assert coverage["attachmentStored"] == 0
+    assert all(
+        item["contentStanding"] == "METADATA_ONLY"
+        for message_id in ("100000000000000101", "100000000000000102")
+        for item in archive.attachments(message_id)["attachments"]
+    )
+
+
+
+def test_wave3_migration_upgrades_existing_r1_database(tmp_path: Path) -> None:
+    db_path = tmp_path / "r1.sqlite"
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        (Path(__file__).parents[1] / "discord_archive" / "migrations" / "001_initial.sql")
+        .read_text(encoding="utf-8")
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms) VALUES (1, 1)"
+    )
+    conn.commit()
+    conn.close()
+
+    upgraded = DiscordArchive(db_path)
+    try:
+        columns = {
+            row["name"]
+            for row in upgraded.conn.execute("PRAGMA table_info(attachments)").fetchall()
+        }
+        coverage_columns = {
+            row["name"]
+            for row in upgraded.conn.execute("PRAGMA table_info(coverage)").fetchall()
+        }
+        assert "is_current" in columns
+        assert "current_proof_digest" in coverage_columns
+        assert (
+            upgraded.conn.execute(
+                "SELECT count(*) FROM sqlite_master "
+                "WHERE type='table' AND name='coverage_proofs'"
+            ).fetchone()[0]
+            == 1
+        )
+        assert {
+            int(row[0])
+            for row in upgraded.conn.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        } == {1, 2}
+    finally:
+        upgraded.close()

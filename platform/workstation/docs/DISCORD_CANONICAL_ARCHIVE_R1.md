@@ -178,3 +178,45 @@ Vector search remains an optional derived fuzzy entry point and cannot become ar
 - No live Discord call is performed by this candidate.
 - No merge, publication, provider effect or protected-branch authority is implied by an isolated candidate commit.
 - PostgreSQL and vector storage remain HOLD.
+
+
+## Wave 3 F2 successor laws
+
+The Wave 3 narrow successor adds a forward migration rather than rewriting migration 001.
+
+### Stable pagination
+
+A search continuation is an opaque local cursor bound to the complete query fingerprint,
+the archive high-water sequence, the FTS index high-water sequence, and the next
+position. The archive fetches one extra row to prove `hasMore`. A cursor is rejected
+as `CURSOR_STALE` after a relevant archive/index mutation and as `INVALID_CURSOR`
+when reused for a different query/filter/scope/page-size contract. No public caller is
+asked to manage SQLite OFFSET state.
+
+### Durable attachment relations
+
+Attachments have an explicit current/historical projection. Re-projecting an edited
+message does not delete attachment rows. The same attachment ID is upserted while an
+existing verified CAS digest/blob relation remains authoritative. If a later message
+version omits an attachment, its relation becomes non-current but remains auditable
+with historical attachment projection.
+
+Canonical `coverage.attachment_stored` is derived from current F2 attachment rows
+whose bytes are actually `ARCHIVED`; an upstream acquisition copy count cannot
+upgrade F2 CAS truth.
+
+### Coverage proof identity
+
+DCE artifact bytes and coverage proof are distinct evidence identities. Each normalized
+coverage manifest receives an immutable manifest digest, and the combination of source
+artifact digest + scope + manifest digest receives a `coverageProofDigest`.
+`coverage.current_proof_digest` points to the exact proof currently governing that
+scope.
+
+Therefore:
+
+- same artifact + same proof may be idempotent;
+- same artifact + changed proof is a new canonical evidence observation;
+- a UNKNOWN/PARTIAL -> COMPLETE transition advances archive high-water and cannot be
+  reported as an idempotent artifact replay;
+- negative-search support reads the currently bound durable proof identity.
