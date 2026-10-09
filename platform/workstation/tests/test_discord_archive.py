@@ -974,7 +974,7 @@ def test_wave3_migration_upgrades_existing_r1_database(tmp_path: Path) -> None:
             for row in upgraded.conn.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
-        } == {1, 2, 3, 4}
+        } == {1, 2, 3, 4, 5}
     finally:
         upgraded.close()
 
@@ -1744,3 +1744,117 @@ def test_gateway_event_replay_is_idempotent_and_event_id_rebind_is_rejected(
         "SELECT count(*) FROM raw_events WHERE dedupe_key = ?",
         ("gateway-event:gw-ready-replay",),
     ).fetchone()[0] == 1
+
+
+def gateway_checkpoint(*, dropped: int, sequence: int = 123) -> dict:
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.discord.gateway-checkpoint",
+        "run_count": 1,
+        "connection_count": 1,
+        "resume_count": 0,
+        "disconnect_count": 0,
+        "event_count": 12,
+        "dropped_event_count": dropped,
+        "last_gateway_sequence": sequence,
+        "last_session_digest": "sha256:" + "e" * 64,
+        "last_event_id": "gateway-event-last",
+        "last_event_type": "message.create",
+        "last_event_at": "2026-10-09T15:40:00+00:00",
+        "ready": True,
+        "opened_at": "2026-10-09T15:39:00+00:00",
+        "closed_at": None,
+    }
+
+
+def test_gateway_freshness_unknown_before_checkpoint(archive: DiscordArchive) -> None:
+    import_v1(archive)
+    result = archive.search(
+        "release",
+        channel_id="100000000000000010",
+    )
+    assert result["retrieval"]["gatewayLive"]["standing"] == "UNKNOWN"
+    assert result["retrieval"]["gatewayLive"]["gapDetected"] is None
+
+
+def test_gateway_checkpoint_drop_count_is_visible_without_blocking_search(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    before = archive.search(
+        "release",
+        channel_id="100000000000000010",
+    )
+    high_before = before["retrieval"]["archiveHighSequence"]
+
+    observed = archive.observe_gateway_checkpoint(
+        gateway_checkpoint(dropped=3),
+        observed_at_ms=1791560400000,
+    )
+    assert observed["standing"] == "GAP_DETECTED"
+    assert observed["gapDetected"] is True
+    assert observed["droppedEventCount"] == 3
+    assert observed["lastGatewaySequence"] == 123
+    assert observed["archiveHighSequence"] == high_before
+
+    after = archive.search(
+        "release",
+        channel_id="100000000000000010",
+    )
+    assert [item["messageId"] for item in after["messages"]] == [
+        "100000000000000101"
+    ]
+    assert after["retrieval"]["archiveHighSequence"] == high_before
+    assert after["retrieval"]["gatewayLive"]["standing"] == "GAP_DETECTED"
+    assert after["retrieval"]["gatewayLive"]["droppedEventCount"] == 3
+    assert after["retrieval"]["supportsAbsenceClaim"] is True
+
+
+def test_gateway_checkpoint_zero_drop_reports_observed_no_gap(
+    archive: DiscordArchive,
+) -> None:
+    result = archive.observe_gateway_checkpoint(
+        gateway_checkpoint(dropped=0),
+        observed_at_ms=1791560400000,
+    )
+    assert result["standing"] == "OBSERVED_NO_GAP"
+    assert result["gapDetected"] is False
+    assert result["droppedEventCount"] == 0
+
+
+def test_gateway_checkpoint_replay_is_idempotent_and_does_not_move_highwater(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    checkpoint = gateway_checkpoint(dropped=2)
+    first = archive.observe_gateway_checkpoint(
+        checkpoint,
+        observed_at_ms=1791560400000,
+    )
+    second = archive.observe_gateway_checkpoint(
+        checkpoint,
+        observed_at_ms=1791560400000,
+    )
+    assert first["idempotentReplay"] is False
+    assert second["idempotentReplay"] is True
+    assert second["archiveHighSequence"] == first["archiveHighSequence"]
+
+
+def test_older_gateway_checkpoint_cannot_replace_newer_freshness(
+    archive: DiscordArchive,
+) -> None:
+    newer = gateway_checkpoint(dropped=4, sequence=200)
+    older = gateway_checkpoint(dropped=0, sequence=100)
+    archive.observe_gateway_checkpoint(
+        newer,
+        observed_at_ms=1791560500000,
+    )
+    archive.observe_gateway_checkpoint(
+        older,
+        observed_at_ms=1791560400000,
+    )
+    state = archive.gateway_freshness()
+    assert state["standing"] == "GAP_DETECTED"
+    assert state["droppedEventCount"] == 4
+    assert state["lastGatewaySequence"] == 200
+    assert state["observedAtMs"] == 1791560500000

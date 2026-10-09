@@ -100,3 +100,41 @@ information to safely reconstruct the canonical projection. Integration may use 
 provider or a historical fetch to reconcile it.
 
 No event is silently guessed into a stronger state than its payload supports.
+
+## Gateway checkpoint freshness / gap signal
+
+Agent 5 can also consume Agent 4 checkpoint snapshots:
+
+```python
+archive.observe_gateway_checkpoint(checkpoint)
+archive.gateway_freshness()
+```
+
+Accepted checkpoint kind:
+
+`ordivon.discord.gateway-checkpoint`
+
+The latest checkpoint is projected into `search(...).retrieval.gatewayLive`.
+
+Standing values:
+
+- `UNKNOWN`: no checkpoint has been observed;
+- `OBSERVED_NO_GAP`: the observed checkpoint reports `dropped_event_count == 0`;
+- `GAP_DETECTED`: the observed checkpoint reports one or more dropped queue events.
+
+The projection includes:
+
+- dropped event count;
+- last Gateway sequence;
+- session digest;
+- last event ID/type/time;
+- ready standing;
+- local observation time.
+
+This is deliberately **not** a completeness proof. A zero drop count only means the
+observed local Gateway queue did not report drops in that checkpoint lineage. Other
+acquisition gaps may still exist.
+
+Checkpoint/freshness updates do not advance message-corpus archive/index high-water. They
+therefore do not invalidate search pagination or historical coverage merely because runtime
+freshness metadata changed.

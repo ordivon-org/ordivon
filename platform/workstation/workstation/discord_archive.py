@@ -2298,6 +2298,260 @@ class DiscordArchive:
             "truthBoundary": TRUTH_BOUNDARY,
         }
 
+
+    def observe_gateway_checkpoint(
+        self,
+        checkpoint: Mapping[str, Any],
+        *,
+        source_identity: str = "agent4-gateway",
+        observed_at_ms: int | None = None,
+    ) -> dict[str, Any]:
+        if checkpoint.get("kind") != "ordivon.discord.gateway-checkpoint":
+            raise GatewayEventError(
+                "gateway checkpoint kind must be ordivon.discord.gateway-checkpoint"
+            )
+        source_identity = str(source_identity).strip()
+        if not source_identity:
+            raise GatewayEventError("gateway checkpoint source_identity is required")
+
+        def non_negative_int(*names: str, default: int | None = None) -> int | None:
+            value: Any = None
+            for name in names:
+                if name in checkpoint:
+                    value = checkpoint.get(name)
+                    break
+            if value is None:
+                return default
+            if isinstance(value, bool):
+                raise GatewayEventError(f"{names[0]} must be a non-negative integer")
+            try:
+                value = int(value)
+            except (TypeError, ValueError) as exc:
+                raise GatewayEventError(
+                    f"{names[0]} must be a non-negative integer"
+                ) from exc
+            if value < 0:
+                raise GatewayEventError(f"{names[0]} must be non-negative")
+            return value
+
+        dropped = non_negative_int(
+            "dropped_event_count",
+            "droppedEventCount",
+            default=0,
+        )
+        assert dropped is not None
+        sequence = non_negative_int(
+            "last_gateway_sequence",
+            "lastGatewaySequence",
+            default=None,
+        )
+        session_digest = checkpoint.get(
+            "last_session_digest",
+            checkpoint.get("lastSessionDigest"),
+        )
+        if session_digest not in {None, ""}:
+            session_digest = str(session_digest)
+            digest_hex = session_digest.removeprefix("sha256:")
+            if not session_digest.startswith("sha256:") or len(digest_hex) != 64:
+                raise GatewayEventError(
+                    "last_session_digest must use sha256:<64 hex>"
+                )
+            if any(char not in "0123456789abcdefABCDEF" for char in digest_hex):
+                raise GatewayEventError(
+                    "last_session_digest must use sha256:<64 hex>"
+                )
+            session_digest = session_digest.lower()
+        else:
+            session_digest = None
+
+        if observed_at_ms is None:
+            observed_at_ms = (
+                _parse_timestamp_ms(
+                    checkpoint.get("closed_at", checkpoint.get("closedAt"))
+                )
+                or _parse_timestamp_ms(
+                    checkpoint.get("last_event_at", checkpoint.get("lastEventAt"))
+                )
+                or _parse_timestamp_ms(
+                    checkpoint.get("opened_at", checkpoint.get("openedAt"))
+                )
+                or _now_ms()
+            )
+        if isinstance(observed_at_ms, bool) or int(observed_at_ms) < 0:
+            raise GatewayEventError("observed_at_ms must be non-negative")
+        observed_at_ms = int(observed_at_ms)
+
+        last_event_at_ms = _parse_timestamp_ms(
+            checkpoint.get("last_event_at", checkpoint.get("lastEventAt"))
+        )
+        ready = bool(checkpoint.get("ready", False))
+        checkpoint_json = _json_dumps(dict(checkpoint))
+        source_digest = _sha256_text(
+            _json_dumps(
+                {
+                    "sourceIdentity": source_identity,
+                    "checkpoint": dict(checkpoint),
+                }
+            )
+        )
+        standing = "GAP_DETECTED" if dropped > 0 else "OBSERVED_NO_GAP"
+
+        with self.conn:
+            cursor = self.conn.cursor()
+            run_id, _ = self._ensure_ingest_run(
+                cursor,
+                source_kind="GATEWAY_CHECKPOINT",
+                source_identity=source_identity,
+                source_version=None,
+                source_digest=source_digest,
+                observed_at_ms=observed_at_ms,
+                coverage_manifest=None,
+                filter_applied=False,
+                filter_spec=None,
+                content_representation="GATEWAY_CHECKPOINT_JSON",
+                evidence_fidelity="GATEWAY_CHECKPOINT_OBSERVATION",
+            )
+            source_event_pk, created = self._insert_raw_event(
+                cursor,
+                ingest_run_id=run_id,
+                parent_event_pk=None,
+                event_kind="GATEWAY_CHECKPOINT",
+                evidence_kind="GATEWAY_CHECKPOINT_OBSERVATION",
+                guild_id=None,
+                channel_id=None,
+                message_id=None,
+                observed_at_ms=observed_at_ms,
+                payload_json=checkpoint_json,
+                dedupe_key=f"gateway-checkpoint:{source_identity}:{source_digest}",
+            )
+            if created:
+                cursor.execute(
+                    """
+                    INSERT INTO gateway_stream_state(
+                        source_identity, observed_at_ms, dropped_event_count,
+                        last_gateway_sequence, session_digest, last_event_id,
+                        last_event_type, last_event_at_ms, ready, gap_standing,
+                        checkpoint_json, source_event_pk
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_identity) DO UPDATE SET
+                        observed_at_ms = excluded.observed_at_ms,
+                        dropped_event_count = excluded.dropped_event_count,
+                        last_gateway_sequence = excluded.last_gateway_sequence,
+                        session_digest = excluded.session_digest,
+                        last_event_id = excluded.last_event_id,
+                        last_event_type = excluded.last_event_type,
+                        last_event_at_ms = excluded.last_event_at_ms,
+                        ready = excluded.ready,
+                        gap_standing = excluded.gap_standing,
+                        checkpoint_json = excluded.checkpoint_json,
+                        source_event_pk = excluded.source_event_pk
+                    WHERE excluded.observed_at_ms >= gateway_stream_state.observed_at_ms
+                    """,
+                    (
+                        source_identity,
+                        observed_at_ms,
+                        dropped,
+                        sequence,
+                        session_digest,
+                        checkpoint.get(
+                            "last_event_id",
+                            checkpoint.get("lastEventId"),
+                        ),
+                        checkpoint.get(
+                            "last_event_type",
+                            checkpoint.get("lastEventType"),
+                        ),
+                        last_event_at_ms,
+                        int(ready),
+                        standing,
+                        checkpoint_json,
+                        source_event_pk,
+                    ),
+                )
+            high, _ = self._state()
+            cursor.execute(
+                """
+                UPDATE ingest_runs SET finished_at_ms = ?, status = 'COMPLETE'
+                WHERE ingest_run_id = ?
+                """,
+                (_now_ms(), run_id),
+            )
+
+        result = self.gateway_freshness(source_identity=source_identity)
+        result["archiveHighSequence"] = high
+        result["idempotentReplay"] = not created
+        return result
+
+    def gateway_freshness(
+        self,
+        *,
+        source_identity: str | None = None,
+    ) -> dict[str, Any]:
+        if source_identity is None:
+            row = self.conn.execute(
+                """
+                SELECT * FROM gateway_stream_state
+                ORDER BY observed_at_ms DESC, source_identity
+                LIMIT 1
+                """
+            ).fetchone()
+        else:
+            source_identity = str(source_identity).strip()
+            row = self.conn.execute(
+                """
+                SELECT * FROM gateway_stream_state
+                WHERE source_identity = ?
+                """,
+                (source_identity,),
+            ).fetchone()
+        if row is None:
+            return {
+                "schemaVersion": 1,
+                "kind": "ordivon.discord-gateway-freshness.r1",
+                "sourceIdentity": source_identity,
+                "standing": "UNKNOWN",
+                "gapDetected": None,
+                "droppedEventCount": None,
+                "lastGatewaySequence": None,
+                "sessionDigest": None,
+                "lastEventId": None,
+                "lastEventType": None,
+                "lastEventAtMs": None,
+                "ready": None,
+                "observedAtMs": None,
+                "truthBoundary": (
+                    "local Gateway queue/checkpoint freshness signal only; "
+                    "not a completeness claim"
+                ),
+            }
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-gateway-freshness.r1",
+            "sourceIdentity": str(row["source_identity"]),
+            "standing": str(row["gap_standing"]),
+            "gapDetected": str(row["gap_standing"]) == "GAP_DETECTED",
+            "droppedEventCount": int(row["dropped_event_count"]),
+            "lastGatewaySequence": (
+                int(row["last_gateway_sequence"])
+                if row["last_gateway_sequence"] is not None
+                else None
+            ),
+            "sessionDigest": row["session_digest"],
+            "lastEventId": row["last_event_id"],
+            "lastEventType": row["last_event_type"],
+            "lastEventAtMs": (
+                int(row["last_event_at_ms"])
+                if row["last_event_at_ms"] is not None
+                else None
+            ),
+            "ready": bool(row["ready"]),
+            "observedAtMs": int(row["observed_at_ms"]),
+            "truthBoundary": (
+                "local Gateway queue/checkpoint freshness signal only; "
+                "not a completeness claim"
+            ),
+        }
+
     def _upsert_checkpoint(
         self,
         cursor: sqlite3.Cursor,
@@ -3028,6 +3282,7 @@ class DiscordArchive:
                 "supportsPrefix": True,
                 "archiveHighSequence": archive_high,
                 "indexHighSequence": index_high,
+                "gatewayLive": self.gateway_freshness(),
             },
             "coverage": public_coverage,
             "absence": absence,
