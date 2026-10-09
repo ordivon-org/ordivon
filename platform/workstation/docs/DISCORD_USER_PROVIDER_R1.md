@@ -39,37 +39,67 @@ The pinned provider package is `discord.py-self==2.1.0`.
 
 ## One-shot Agent interface
 
-The module is directly executable:
+Run the provider through the Discord dependency group:
 
 ```bash
-python -m workstation.discord_user_provider status
-python -m workstation.discord_user_provider current-user
-python -m workstation.discord_user_provider guilds
-python -m workstation.discord_user_provider channels --guild-id <id>
-python -m workstation.discord_user_provider messages --channel-id <id> --limit 200
-python -m workstation.discord_user_provider threads --guild-id <id>
-python -m workstation.discord_user_provider private-channels
-python -m workstation.discord_user_provider pins --channel-id <id>
-python -m workstation.discord_user_provider members --guild-id <id> --limit 1000
+uv run --group discord python -m workstation.discord_user_provider status
+uv run --group discord python -m workstation.discord_user_provider current-user
+uv run --group discord python -m workstation.discord_user_provider user --user-id <id>
+uv run --group discord python -m workstation.discord_user_provider guilds
+uv run --group discord python -m workstation.discord_user_provider channel --channel-id <id>
+uv run --group discord python -m workstation.discord_user_provider channels --guild-id <id>
+uv run --group discord python -m workstation.discord_user_provider messages --channel-id <id> --limit 200
+uv run --group discord python -m workstation.discord_user_provider message --channel-id <id> --message-id <id>
+uv run --group discord python -m workstation.discord_user_provider threads --guild-id <id>
+uv run --group discord python -m workstation.discord_user_provider channel-threads --channel-id <id>
+uv run --group discord python -m workstation.discord_user_provider archived-threads --channel-id <id>
+uv run --group discord python -m workstation.discord_user_provider private-channels
+uv run --group discord python -m workstation.discord_user_provider pins --channel-id <id>
+uv run --group discord python -m workstation.discord_user_provider member --guild-id <id> --member-id <id>
+uv run --group discord python -m workstation.discord_user_provider members --guild-id <id> --limit 1000
+uv run --group discord python -m workstation.discord_user_provider reaction-users --channel-id <id> --message-id <id> --emoji "👍"
+uv run --group discord python -m workstation.discord_user_provider thread-members --thread-id <id>
+uv run --group discord python -m workstation.discord_user_provider roles --guild-id <id>
+uv run --group discord python -m workstation.discord_user_provider permissions --channel-id <id>
+uv run --group discord python -m workstation.discord_user_provider attachment-download --channel-id <id> --message-id <id> --attachment-id <id> --output <path>
 ```
 
-All commands are on-demand. A persistent Gateway/session service can be added when a task actually
-benefits from it.
+All commands are on-demand. The provider opens Gateway state only for operations that need
+Gateway-backed cache/member behavior; it is not a permanent daemon.
 
 ## Current read surface
 
 R1 exposes:
 
-- current account identity;
-- guild enumeration;
-- guild channel enumeration;
+- current account identity and direct user lookup;
+- guild enumeration/details;
+- guild channel enumeration/details;
 - private channel/DM enumeration;
-- channel/thread message history;
-- active threads;
-- pins;
-- member enumeration;
-- message attachments, embeds, reactions, mentions and references in structured output.
+- channel/thread message history with before/after/around positioning;
+- direct message lookup;
+- Gateway-backed active guild/channel thread enumeration;
+- REST-backed archived public/private/joined thread enumeration where the channel supports it;
+- forum/post metadata exposed through channel/thread serialization, including tags/layout fields;
+- pins with provider pagination controls;
+- direct member lookup and Gateway-backed member enumeration;
+- thread-member enumeration;
+- roles, permission overwrites, and effective current-user channel permissions;
+- reaction summaries plus reaction-user enumeration;
+- message attachments, embeds, mentions and reply references;
+- attachment byte download on demand;
+- voice/stage channel metadata available from channel serialization.
 
-Next increments should add provider-native structured search helpers, archived thread/forum
-enumeration, richer permission/voice metadata, attachment fetch-on-demand, and on-demand Gateway
-events. The existing F2 archive/FTS code is optional Lego for the P1=C local search surface.
+Active-thread enumeration is intentionally treated as Gateway/cache-backed because
+`discord.py-self==2.1.0` does not expose a public guild active-thread REST helper. Archived thread
+enumeration uses the provider's direct `archived_threads` APIs.
+
+## Lane boundary
+
+Agent 3 owns the primary direct provider surface. Long-lived Gateway event capture, reconnect/event
+normalization, and incremental event checkpoint logic belong to the Agent 4 Gateway lane. Local
+FTS/index storage belongs to Agent 5, and Agent-facing routing belongs to Agent 6.
+
+Next increments should be driven by concrete API gaps or Agent workflows rather than by adding
+another abstraction layer. Useful candidates include richer voice-state snapshots, provider-native
+search/user-specific endpoints, and raw REST extensions only where `discord.py-self` lacks a
+needed capability.

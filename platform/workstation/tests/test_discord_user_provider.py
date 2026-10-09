@@ -20,6 +20,67 @@ class FakeType:
     name: str
 
 
+class FakePermissions:
+    def __iter__(self):
+        return iter((("view_channel", True), ("read_message_history", True), ("send_messages", True)))
+
+
+class FakeOverwrite:
+    def __iter__(self):
+        return iter((("view_channel", True), ("send_messages", False), ("manage_channels", None)))
+
+
+class FakeRole:
+    def __init__(self, role_id=50, name="reader"):
+        self.id = role_id
+        self.name = name
+        self.position = 1
+        self.hoist = False
+        self.managed = False
+        self.mentionable = True
+        self.colour = SimpleNamespace(value=123)
+        self.permissions = FakePermissions()
+
+
+class FakeAttachment:
+    def __init__(self):
+        self.id = 31
+        self.filename = "note.txt"
+        self.size = 5
+        self.url = "https://cdn.invalid/note.txt"
+        self.proxy_url = "https://proxy.invalid/note.txt"
+        self.content_type = "text/plain"
+        self.description = None
+        self.height = None
+        self.width = None
+        self.ephemeral = False
+
+    async def read(self):
+        return b"hello"
+
+
+class FakeReaction:
+    def __init__(self, emoji="👍"):
+        self.emoji = emoji
+        self.count = 2
+        self.me = False
+        self.user_calls = []
+
+    def users(self, *, limit=None, after=None):
+        self.user_calls.append({"limit": limit, "after": after})
+        values = [fake_user(60, "reactor"), fake_user(61, "reactor2")]
+        return FakeAsyncItems(values if limit is None else values[:limit])
+
+
+class FakeThreadMember:
+    def __init__(self, user_id, thread_id):
+        self.id = user_id
+        self.thread_id = thread_id
+        self.joined_at = datetime(2026, 10, 9, 12, 1, tzinfo=UTC)
+        self.flags = 0
+        self.user = fake_user(user_id, "thread-user")
+
+
 class FakeAsyncItems:
     def __init__(self, items):
         self.items = list(items)
@@ -46,15 +107,67 @@ class FakeChannel:
         self.slowmode_delay = 0
         self.archived = None
         self.locked = None
+        self.owner_id = None
+        self.message_count = None
+        self.member_count = None
+        self.archive_timestamp = None
+        self.auto_archive_duration = None
+        self.applied_tags = []
+        self.available_tags = [
+            SimpleNamespace(id=71, name="help", moderated=False, emoji="❓")
+        ]
+        self.default_reaction_emoji = "✅"
+        self.default_sort_order = FakeType("latest_activity")
+        self.default_layout = FakeType("list_view")
+        self.bitrate = None
+        self.user_limit = None
+        self.rtc_region = None
+        self.video_quality_mode = None
+        self.permissions_synced = True
+        self.overwrites = {FakeRole(): FakeOverwrite()} if guild is not None else {}
+        self.threads = []
+        self.archived = []
         self._messages = list(messages)
         self.history_calls = []
+        self.archived_calls = []
+        self.thread_members = []
 
     def history(self, **kwargs):
         self.history_calls.append(kwargs)
         return FakeAsyncItems(self._messages)
 
-    async def pins(self):
-        return self._messages[:1]
+    async def pins(self, **kwargs):
+        self.pin_kwargs = kwargs
+        limit = kwargs.get("limit")
+        values = self._messages[:1]
+        return values if limit is None else values[:limit]
+
+    async def fetch_message(self, message_id):
+        return next(message for message in self._messages if message.id == message_id)
+
+    def archived_threads(
+        self,
+        *,
+        private=False,
+        joined=False,
+        limit=100,
+        before=None,
+    ):
+        self.archived_calls.append(
+            {
+                "private": private,
+                "joined": joined,
+                "limit": limit,
+                "before": before,
+            }
+        )
+        return FakeAsyncItems(self.archived[:limit])
+
+    def permissions_for(self, _member):
+        return FakePermissions()
+
+    async def fetch_members(self):
+        return self.thread_members
 
 
 class FakeGuild:
@@ -69,14 +182,26 @@ class FakeGuild:
         self.unavailable = False
         self.threads = []
         self.channels = []
+        self.roles = [FakeRole()]
 
     async def fetch_channels(self):
         return self.channels
 
-    async def fetch_active_threads(self):
-        return self.threads
+    async def fetch_roles(self):
+        return self.roles
 
-    def fetch_members(self, *, limit=None):
+    async def fetch_member(self, member_id):
+        member = fake_user(member_id, "current")
+        member.nick = "Current"
+        member.joined_at = datetime(2026, 1, 1, tzinfo=UTC)
+        member.premium_since = None
+        member.pending = False
+        member.communication_disabled_until = None
+        member.roles = [FakeRole()]
+        member.guild_permissions = FakePermissions()
+        return member
+
+    async def fetch_members(self):
         values = [
             SimpleNamespace(
                 id=10,
@@ -97,7 +222,7 @@ class FakeGuild:
                 system=False,
             ),
         ]
-        return FakeAsyncItems(values[:limit])
+        return values
 
 
 def fake_user(user_id=7, name="user"):
@@ -127,22 +252,9 @@ def fake_message(message_id, *, channel, content="hello"):
         mention_everyone=False,
         mentions=[fake_user(21, "mentioned")],
         role_mentions=[],
-        attachments=[
-            SimpleNamespace(
-                id=31,
-                filename="note.txt",
-                size=5,
-                url="https://cdn.invalid/note.txt",
-                proxy_url="https://proxy.invalid/note.txt",
-                content_type="text/plain",
-                description=None,
-                height=None,
-                width=None,
-                ephemeral=False,
-            )
-        ],
+        attachments=[FakeAttachment()],
         embeds=[],
-        reactions=[SimpleNamespace(emoji="👍", count=2, me=False)],
+        reactions=[FakeReaction()],
         reference=SimpleNamespace(message_id=41, channel_id=channel.id, guild_id=channel.guild.id),
     )
 
@@ -156,11 +268,30 @@ class FakeClient:
         self.channel = FakeChannel(2, guild=self.guild)
         self.channel._messages = [fake_message(100, channel=self.channel)]
         self.guild.channels = [self.channel]
-        self.guild.threads = [FakeChannel(3, guild=self.guild, name="thread")]
+        thread = FakeChannel(3, guild=self.guild, name="thread")
+        thread.type = FakeType("public_thread")
+        thread.thread_members = [FakeThreadMember(80, 3)]
+        archived = FakeChannel(5, guild=self.guild, name="archived-thread")
+        archived.archived = True
+        self.thread = thread
+        self.guild.threads = [thread]
+        self.channel.threads = [thread]
+        self.channel.archived = [archived]
         self.private = [FakeChannel(4, guild=None, name="dm")]
+        self.gateway_connected = False
 
     async def login(self, token):
         self.logged_token = token
+
+    async def connect(self, *, reconnect=True):
+        assert reconnect is True
+        self.gateway_connected = True
+        while not self.closed:
+            await asyncio.sleep(0.001)
+
+    async def wait_until_ready(self):
+        while not self.gateway_connected:
+            await asyncio.sleep(0)
 
     async def close(self):
         self.closed = True
@@ -173,10 +304,25 @@ class FakeClient:
         assert guild_id == self.guild.id
         return self.guild
 
+    def get_guild(self, guild_id):
+        return self.guild if guild_id == self.guild.id else None
+
+    async def fetch_user(self, user_id):
+        return fake_user(user_id, "fetched")
+
     async def fetch_channel(self, channel_id):
         if channel_id == self.channel.id:
             return self.channel
+        if channel_id == self.thread.id:
+            return self.thread
         raise LookupError(channel_id)
+
+    def get_channel(self, channel_id):
+        if channel_id == self.channel.id:
+            return self.channel
+        if channel_id == self.thread.id:
+            return self.thread
+        return None
 
     async def fetch_private_channels(self):
         return self.private
@@ -216,28 +362,99 @@ def test_provider_core_read_surface():
     async def scenario():
         await provider.open()
         status = await provider.status()
+        user = await provider.get_user(70)
         guilds = await provider.list_guilds()
+        channel = await provider.get_channel(2)
         channels = await provider.list_channels(1)
+        await provider.open_gateway()
         threads = await provider.list_active_threads(1)
+        channel_threads = await provider.list_channel_threads(2)
+        archived_threads = await provider.list_archived_threads(
+            2,
+            limit=10,
+            before=300,
+            private=True,
+            joined=True,
+        )
         private_channels = await provider.list_private_channels()
+        roles = await provider.list_roles(1)
+        permissions = await provider.channel_permissions(2)
+        member = await provider.get_member(1, 7)
+        message = await provider.fetch_message(2, 100)
+        reaction_users = await provider.list_reaction_users(2, 100, "👍", limit=1, after=59)
+        thread_members = await provider.list_thread_members(3)
+        around_messages = await provider.fetch_messages(2, limit=1, around=100)
         members = await provider.list_members(1, limit=2)
         messages = await provider.fetch_messages(2, limit=1, before=200, after=50)
         pins = await provider.list_pins(2)
         await provider.close()
-        return status, guilds, channels, threads, private_channels, members, messages, pins
+        return (
+            status,
+            user,
+            guilds,
+            channel,
+            channels,
+            threads,
+            channel_threads,
+            archived_threads,
+            private_channels,
+            roles,
+            permissions,
+            member,
+            message,
+            reaction_users,
+            thread_members,
+            around_messages,
+            members,
+            messages,
+            pins,
+        )
 
-    status, guilds, channels, threads, private_channels, members, messages, pins = run(
-        scenario()
-    )
+    (
+        status,
+        user,
+        guilds,
+        channel,
+        channels,
+        threads,
+        channel_threads,
+        archived_threads,
+        private_channels,
+        roles,
+        permissions,
+        member,
+        message,
+        reaction_users,
+        thread_members,
+        around_messages,
+        members,
+        messages,
+        pins,
+    ) = run(scenario())
 
     assert client.logged_token == "secret-token"
     assert client.closed is True
     assert status["providerId"] == "provider/discord/discord-py-self-v1"
     assert status["currentUser"]["id"] == "7"
+    assert user["id"] == "70"
     assert guilds[0]["id"] == "1"
+    assert channel["id"] == "2"
+    assert channel["availableTags"][0]["name"] == "help"
+    assert channel["defaultLayout"] == "list_view"
     assert channels[0]["id"] == "2"
     assert threads[0]["id"] == "3"
+    assert channel_threads[0]["id"] == "3"
+    assert archived_threads[0]["id"] == "5"
     assert private_channels[0]["id"] == "4"
+    assert roles[0]["id"] == "50"
+    assert roles[0]["permissions"]["view_channel"] is True
+    assert permissions["currentUserPermissions"]["send_messages"] is True
+    assert member["id"] == "7"
+    assert member["roleIds"] == ["50"]
+    assert message["id"] == "100"
+    assert reaction_users[0]["id"] == "60"
+    assert thread_members[0]["threadId"] == "3"
+    assert around_messages[0]["id"] == "100"
     assert [member["id"] for member in members] == ["10", "11"]
     assert messages[0]["content"] == "hello"
     assert messages[0]["attachments"][0]["filename"] == "note.txt"
@@ -249,10 +466,32 @@ def test_provider_core_read_surface():
     assert history_call["limit"] == 1
     assert history_call["before"].id == 200
     assert history_call["after"].id == 50
+    around_call = client.channel.history_calls[-2]
+    assert around_call["around"].id == 100
 
     # Credential is an input to the provider, never part of ordinary structured output.
     assert "secret-token" not in repr(
-        [status, guilds, channels, threads, private_channels, members, messages, pins]
+        [
+            status,
+            user,
+            guilds,
+            channel,
+            channels,
+            threads,
+            channel_threads,
+            archived_threads,
+            private_channels,
+            roles,
+            permissions,
+            member,
+            message,
+            reaction_users,
+            thread_members,
+            around_messages,
+            members,
+            messages,
+            pins,
+        ]
     )
 
 
@@ -264,6 +503,71 @@ def test_provider_rejects_non_positive_history_limit():
         try:
             with pytest.raises(DiscordUserProviderError, match="positive"):
                 await provider.fetch_messages(2, limit=0)
+        finally:
+            await provider.close()
+
+    run(scenario())
+
+
+def test_member_enumeration_requires_gateway_mode():
+    provider = DiscordUserProvider("token", client=FakeClient())
+
+    async def scenario():
+        await provider.open()
+        try:
+            with pytest.raises(DiscordUserProviderError, match="Gateway mode"):
+                await provider.list_members(1, limit=1)
+        finally:
+            await provider.close()
+
+    run(scenario())
+
+
+def test_attachment_download_on_demand(tmp_path: Path):
+    provider = DiscordUserProvider("token", client=FakeClient())
+    output = tmp_path / "downloaded" / "note.txt"
+
+    async def scenario():
+        await provider.open()
+        try:
+            return await provider.download_attachment(2, 100, 31, output)
+        finally:
+            await provider.close()
+
+    result = run(scenario())
+    assert output.read_bytes() == b"hello"
+    assert result["bytesWritten"] == 5
+    assert result["attachment"]["filename"] == "note.txt"
+
+
+def test_active_threads_require_gateway_mode():
+    provider = DiscordUserProvider("token", client=FakeClient())
+
+    async def scenario():
+        await provider.open()
+        try:
+            with pytest.raises(DiscordUserProviderError, match="Gateway mode"):
+                await provider.list_active_threads(1)
+        finally:
+            await provider.close()
+
+    run(scenario())
+
+
+def test_gateway_open_failure_cleans_task_state():
+    class FailingReadyClient(FakeClient):
+        async def wait_until_ready(self):
+            raise RuntimeError("ready failed")
+
+    provider = DiscordUserProvider("token", client=FailingReadyClient())
+
+    async def scenario():
+        await provider.open()
+        try:
+            with pytest.raises(RuntimeError, match="ready failed"):
+                await provider.open_gateway()
+            assert provider._gateway_task is None
+            assert provider._gateway_active is False
         finally:
             await provider.close()
 
