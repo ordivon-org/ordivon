@@ -1,0 +1,463 @@
+from __future__ import annotations
+
+import inspect
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import Any, Protocol
+
+
+class DiscordAgentAPIError(RuntimeError):
+    """Typed Agent-facing routing failure."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class Route(StrEnum):
+    AUTO = "AUTO"
+    DIRECT = "DIRECT"
+    INDEXED = "INDEXED"
+
+
+class Freshness(StrEnum):
+    ANY = "ANY"
+    FRESH = "FRESH"
+    HISTORICAL = "HISTORICAL"
+
+
+class DirectProvider(Protocol):
+    async def status(self) -> dict[str, Any]: ...
+    async def current_user(self) -> dict[str, Any]: ...
+    async def list_guilds(self) -> list[dict[str, Any]]: ...
+    async def get_guild(self, guild_id: str | int) -> dict[str, Any]: ...
+    async def list_channels(self, guild_id: str | int) -> list[dict[str, Any]]: ...
+    async def list_private_channels(self) -> list[dict[str, Any]]: ...
+    async def list_active_threads(self, guild_id: str | int) -> list[dict[str, Any]]: ...
+    async def fetch_messages(
+        self,
+        channel_id: str | int,
+        *,
+        limit: int | None = 100,
+        before: str | int | None = None,
+        after: str | int | None = None,
+        oldest_first: bool | None = None,
+    ) -> list[dict[str, Any]]: ...
+    async def list_pins(self, channel_id: str | int) -> list[dict[str, Any]]: ...
+    async def list_members(
+        self,
+        guild_id: str | int,
+        *,
+        limit: int | None = 1000,
+    ) -> list[dict[str, Any]]: ...
+
+
+class IndexedConversation(Protocol):
+    def search(self, query: str | None = None, **kwargs: Any) -> dict[str, Any]: ...
+    def message(self, message_id: str, version_scope: str = "CURRENT") -> dict[str, Any] | None: ...
+    def context(self, message_id: str, **kwargs: Any) -> dict[str, Any]: ...
+    def thread(self, thread_id: str, limit: int = 100) -> dict[str, Any]: ...
+    def timeline(self, **kwargs: Any) -> dict[str, Any]: ...
+    def attachments(self, message_id: str, **kwargs: Any) -> dict[str, Any]: ...
+    def source(self, message_id: str) -> dict[str, Any]: ...
+    def coverage(self, **kwargs: Any) -> dict[str, Any]: ...
+    def resolve(self, locator: str) -> dict[str, Any]: ...
+    def neighbors(self, message_id: str) -> dict[str, Any]: ...
+
+
+_DIRECT_ONLY = {
+    "status",
+    "current_user",
+    "guilds",
+    "guild",
+    "channels",
+    "dms",
+    "active_threads",
+    "pins",
+    "members",
+}
+_INDEXED_ONLY = {
+    "search",
+    "message",
+    "context",
+    "thread",
+    "timeline",
+    "attachments",
+    "source",
+    "coverage",
+    "resolve",
+    "neighbors",
+}
+_DUAL = {"history"}
+_ALL_OPERATIONS = _DIRECT_ONLY | _INDEXED_ONLY | _DUAL
+
+
+def _enum_value(value: str | StrEnum, enum_type: type[StrEnum], field: str) -> StrEnum:
+    if isinstance(value, enum_type):
+        return value
+    try:
+        return enum_type(str(value).upper())
+    except ValueError as exc:
+        allowed = ", ".join(item.value for item in enum_type)
+        raise DiscordAgentAPIError(
+            "INVALID_ARGUMENT",
+            f"{field} must be one of: {allowed}",
+        ) from exc
+
+
+def _require(args: Mapping[str, Any], key: str) -> Any:
+    value = args.get(key)
+    if value is None or value == "":
+        raise DiscordAgentAPIError("INVALID_ARGUMENT", f"{key} is required")
+    return value
+
+
+def _pick(args: Mapping[str, Any], *names: str, default: Any = None) -> Any:
+    for name in names:
+        if name in args:
+            return args[name]
+    return default
+
+
+class DiscordAgentAPI:
+    """Agent-facing facade over direct Discord and local indexed conversation backends.
+
+    The facade deliberately keeps the provider and local index as separate truth/freshness
+    sources. AUTO chooses a route from the task shape, while DIRECT and INDEXED remain
+    explicit overrides.
+    """
+
+    def __init__(
+        self,
+        *,
+        provider: DirectProvider | None = None,
+        index: IndexedConversation | None = None,
+        provider_id: str = "provider/discord/direct",
+        index_id: str = "index/discord/local",
+    ) -> None:
+        self.provider = provider
+        self.index = index
+        self.provider_id = provider_id
+        self.index_id = index_id
+
+    def capabilities(self) -> dict[str, Any]:
+        direct = sorted(_DIRECT_ONLY | (_DUAL if self.provider is not None else set()))
+        indexed = sorted(_INDEXED_ONLY | (_DUAL if self.index is not None else set()))
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-agent-api-capabilities",
+            "routes": {
+                "direct": direct if self.provider is not None else [],
+                "indexed": indexed if self.index is not None else [],
+            },
+            "dualRouteOperations": sorted(_DUAL),
+            "routeModes": [item.value for item in Route],
+            "freshnessHints": [item.value for item in Freshness],
+        }
+
+    def choose_route(
+        self,
+        operation: str,
+        *,
+        route: Route | str = Route.AUTO,
+        freshness: Freshness | str = Freshness.ANY,
+    ) -> Route:
+        operation = operation.strip().lower()
+        if operation not in _ALL_OPERATIONS:
+            raise DiscordAgentAPIError(
+                "UNSUPPORTED_OPERATION",
+                f"unsupported Discord Agent API operation: {operation}",
+            )
+        requested = _enum_value(route, Route, "route")
+        freshness_value = _enum_value(freshness, Freshness, "freshness")
+
+        if requested is Route.DIRECT:
+            if operation in _INDEXED_ONLY:
+                raise DiscordAgentAPIError(
+                    "ROUTE_UNSUPPORTED",
+                    f"{operation} is not available on the direct provider route",
+                )
+            return Route.DIRECT
+
+        if requested is Route.INDEXED:
+            if operation in _DIRECT_ONLY:
+                raise DiscordAgentAPIError(
+                    "ROUTE_UNSUPPORTED",
+                    f"{operation} is not available on the indexed route",
+                )
+            return Route.INDEXED
+
+        if operation in _DIRECT_ONLY:
+            return Route.DIRECT
+        if operation in _INDEXED_ONLY:
+            return Route.INDEXED
+
+        # history is intentionally dual-route: fresh/current work defaults direct,
+        # historical/cache-heavy work can prefer the local index.
+        if freshness_value is Freshness.HISTORICAL:
+            return Route.INDEXED
+        return Route.DIRECT
+
+    async def execute(
+        self,
+        operation: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        route: Route | str = Route.AUTO,
+        freshness: Freshness | str = Freshness.ANY,
+        allow_fallback: bool = False,
+    ) -> dict[str, Any]:
+        operation = operation.strip().lower()
+        args = dict(arguments or {})
+        requested_route = _enum_value(route, Route, "route")
+        freshness_value = _enum_value(freshness, Freshness, "freshness")
+        selected = self.choose_route(
+            operation,
+            route=requested_route,
+            freshness=freshness_value,
+        )
+
+        try:
+            data = await self._execute_on(selected, operation, args)
+            return self._envelope(
+                operation=operation,
+                route_requested=requested_route,
+                route_used=selected,
+                freshness=freshness_value,
+                data=data,
+                fallback_used=False,
+            )
+        except Exception as primary_exc:
+            if not (
+                allow_fallback
+                and requested_route is Route.AUTO
+                and operation in _DUAL
+            ):
+                raise
+
+            fallback = Route.INDEXED if selected is Route.DIRECT else Route.DIRECT
+            if not self._route_available(fallback):
+                raise
+            try:
+                data = await self._execute_on(fallback, operation, args)
+            except Exception:
+                raise primary_exc
+            return self._envelope(
+                operation=operation,
+                route_requested=requested_route,
+                route_used=fallback,
+                freshness=freshness_value,
+                data=data,
+                fallback_used=True,
+                fallback_from=selected,
+                fallback_reason=type(primary_exc).__name__,
+            )
+
+    def _route_available(self, route: Route) -> bool:
+        if route is Route.DIRECT:
+            return self.provider is not None
+        if route is Route.INDEXED:
+            return self.index is not None
+        return False
+
+    async def _execute_on(
+        self,
+        route: Route,
+        operation: str,
+        args: Mapping[str, Any],
+    ) -> Any:
+        if route is Route.DIRECT:
+            if self.provider is None:
+                raise DiscordAgentAPIError(
+                    "BACKEND_UNAVAILABLE",
+                    "direct Discord provider is not configured",
+                )
+            return await self._direct(operation, args)
+
+        if self.index is None:
+            raise DiscordAgentAPIError(
+                "BACKEND_UNAVAILABLE",
+                "local Discord index is not configured",
+            )
+        return self._indexed(operation, args)
+
+    async def _direct(self, operation: str, args: Mapping[str, Any]) -> Any:
+        provider = self.provider
+        if provider is None:
+            raise DiscordAgentAPIError("BACKEND_UNAVAILABLE", "direct provider unavailable")
+
+        if operation == "status":
+            return await provider.status()
+        if operation == "current_user":
+            return await provider.current_user()
+        if operation == "guilds":
+            return await provider.list_guilds()
+        if operation == "guild":
+            return await provider.get_guild(_require(args, "guildId"))
+        if operation == "channels":
+            return await provider.list_channels(_require(args, "guildId"))
+        if operation == "dms":
+            return await provider.list_private_channels()
+        if operation == "active_threads":
+            return await provider.list_active_threads(_require(args, "guildId"))
+        if operation == "history":
+            return await provider.fetch_messages(
+                _require(args, "channelId"),
+                limit=_pick(args, "limit", default=100),
+                before=_pick(args, "before", "beforeMessageId"),
+                after=_pick(args, "after", "afterMessageId"),
+                oldest_first=_pick(args, "oldestFirst", "oldest_first"),
+            )
+        if operation == "pins":
+            return await provider.list_pins(_require(args, "channelId"))
+        if operation == "members":
+            return await provider.list_members(
+                _require(args, "guildId"),
+                limit=_pick(args, "limit", default=1000),
+            )
+        raise DiscordAgentAPIError(
+            "ROUTE_UNSUPPORTED",
+            f"{operation} is not implemented on the direct route",
+        )
+
+    def _indexed(self, operation: str, args: Mapping[str, Any]) -> Any:
+        index = self.index
+        if index is None:
+            raise DiscordAgentAPIError("BACKEND_UNAVAILABLE", "local index unavailable")
+
+        if operation == "search":
+            return index.search(
+                _pick(args, "query"),
+                guild_id=_pick(args, "guildId", "guild_id"),
+                channel_id=_pick(args, "channelId", "channel_id"),
+                thread_id=_pick(args, "threadId", "thread_id"),
+                author_id=_pick(args, "authorId", "author_id"),
+                has_attachments=_pick(args, "hasAttachments", "has_attachments"),
+                mentioned_user_id=_pick(args, "mentionedUserId", "mentioned_user_id"),
+                replies_to_message_id=_pick(args, "repliesToMessageId", "replies_to_message_id"),
+                since_ms=_pick(args, "sinceMs", "since_ms"),
+                until_ms=_pick(args, "untilMs", "until_ms"),
+                state=_pick(args, "state", default="PRESENT"),
+                version_scope=_pick(args, "versionScope", "version_scope", default="CURRENT"),
+                limit=_pick(args, "limit", default=50),
+                cursor=_pick(args, "cursor"),
+            )
+        if operation == "message":
+            return index.message(
+                str(_require(args, "messageId")),
+                version_scope=_pick(args, "versionScope", "version_scope", default="CURRENT"),
+            )
+        if operation == "context":
+            return index.context(
+                str(_require(args, "messageId")),
+                before=_pick(args, "before", default=2),
+                after=_pick(args, "after", default=2),
+                include_reply_ancestors=_pick(
+                    args,
+                    "includeReplyAncestors",
+                    "include_reply_ancestors",
+                    default=True,
+                ),
+            )
+        if operation == "thread":
+            return index.thread(
+                str(_require(args, "threadId")),
+                limit=_pick(args, "limit", default=100),
+            )
+        if operation in {"timeline", "history"}:
+            return index.timeline(
+                channel_id=_pick(args, "channelId", "channel_id"),
+                thread_id=_pick(args, "threadId", "thread_id"),
+                author_id=_pick(args, "authorId", "author_id"),
+                since_ms=_pick(args, "sinceMs", "since_ms"),
+                until_ms=_pick(args, "untilMs", "until_ms"),
+                limit=_pick(args, "limit", default=100),
+            )
+        if operation == "attachments":
+            return index.attachments(
+                str(_require(args, "messageId")),
+                include_missing=_pick(args, "includeMissing", "include_missing", default=True),
+                include_historical=_pick(
+                    args,
+                    "includeHistorical",
+                    "include_historical",
+                    default=False,
+                ),
+            )
+        if operation == "source":
+            return index.source(str(_require(args, "messageId")))
+        if operation == "coverage":
+            return index.coverage(
+                channel_id=_pick(args, "channelId", "channel_id"),
+                thread_id=_pick(args, "threadId", "thread_id"),
+            )
+        if operation == "resolve":
+            return index.resolve(str(_require(args, "locator")))
+        if operation == "neighbors":
+            return index.neighbors(str(_require(args, "messageId")))
+        raise DiscordAgentAPIError(
+            "ROUTE_UNSUPPORTED",
+            f"{operation} is not implemented on the indexed route",
+        )
+
+    def _envelope(
+        self,
+        *,
+        operation: str,
+        route_requested: Route,
+        route_used: Route,
+        freshness: Freshness,
+        data: Any,
+        fallback_used: bool,
+        fallback_from: Route | None = None,
+        fallback_reason: str | None = None,
+    ) -> dict[str, Any]:
+        direct = route_used is Route.DIRECT
+        envelope = {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-agent-api-result",
+            "operation": operation,
+            "routeRequested": route_requested.value,
+            "routeUsed": route_used.value,
+            "backend": {
+                "id": self.provider_id if direct else self.index_id,
+                "kind": "DIRECT_PROVIDER" if direct else "LOCAL_INDEX",
+            },
+            "freshness": {
+                "requested": freshness.value,
+                "standing": "LIVE_REQUEST" if direct else "LOCAL_INDEX",
+            },
+            "fallbackUsed": fallback_used,
+            "data": data,
+        }
+        if fallback_used:
+            envelope["fallback"] = {
+                "from": fallback_from.value if fallback_from is not None else None,
+                "reason": fallback_reason,
+            }
+        return envelope
+
+
+async def execute_agent_operation(
+    *,
+    provider: DirectProvider | None,
+    index: IndexedConversation | None,
+    operation: str,
+    arguments: Mapping[str, Any] | None = None,
+    route: Route | str = Route.AUTO,
+    freshness: Freshness | str = Freshness.ANY,
+    allow_fallback: bool = False,
+) -> dict[str, Any]:
+    """Small functional entry point for tool/MCP wrappers."""
+
+    api = DiscordAgentAPI(provider=provider, index=index)
+    result = api.execute(
+        operation,
+        arguments,
+        route=route,
+        freshness=freshness,
+        allow_fallback=allow_fallback,
+    )
+    if inspect.isawaitable(result):
+        return await result
+    return result
