@@ -974,6 +974,232 @@ def test_wave3_migration_upgrades_existing_r1_database(tmp_path: Path) -> None:
             for row in upgraded.conn.execute(
                 "SELECT version FROM schema_migrations ORDER BY version"
             ).fetchall()
-        } == {1, 2}
+        } == {1, 2, 3}
     finally:
         upgraded.close()
+
+
+def test_attachment_size_conflict_rolls_back_entire_import_and_preserves_archive(
+    archive: DiscordArchive, tmp_path: Path
+) -> None:
+    import_v1(archive)
+    stored = archive.archive_attachment_bytes(
+        message_id="100000000000000101",
+        attachment_id="100000000000000301",
+        data=b"hello",
+        blob_root=tmp_path / "blobs",
+        detected_mime="text/plain",
+    )
+    before_message = archive.message("100000000000000101", version_scope="ALL_OBSERVED")
+    before_attachment = archive.attachments("100000000000000101")["attachments"][0]
+    before_coverage = archive.coverage(channel_id="100000000000000010")["coverage"]
+    before_raw_events = archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0]
+    before_versions = archive.conn.execute("SELECT count(*) FROM message_versions").fetchone()[0]
+
+    document = json.loads(read_fixture("dce_v2_edited_partial.json"))
+    document["messages"][0]["attachments"][0]["fileSizeBytes"] = 99
+    document["messages"][0]["attachments"][0]["contentType"] = "application/x-drift"
+
+    with pytest.raises(ValueError, match="ATTACHMENT_BLOB_SIZE_CONFLICT"):
+        archive.import_dce_text(
+            json.dumps(document),
+            coverage_manifest=partial_manifest(),
+            source_version="2.48",
+            content_representation="DISCORD_MARKDOWN",
+        )
+
+    after_message = archive.message("100000000000000101", version_scope="ALL_OBSERVED")
+    after_attachment = archive.attachments("100000000000000101")["attachments"][0]
+    after_coverage = archive.coverage(channel_id="100000000000000010")["coverage"]
+
+    assert after_message == before_message
+    assert after_attachment["contentStanding"] == "ARCHIVED"
+    assert after_attachment["digest"] == stored["sha256"] == before_attachment["digest"]
+    assert after_attachment["sizeBytes"] == 5
+    assert after_attachment["mediaType"] == "text/plain"
+    assert after_coverage["coverageProofDigest"] == before_coverage["coverageProofDigest"]
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == before_raw_events
+    assert (
+        archive.conn.execute("SELECT count(*) FROM message_versions").fetchone()[0]
+        == before_versions
+    )
+
+
+def test_zero_byte_attachment_size_is_preserved_exactly(archive: DiscordArchive) -> None:
+    document = json.loads(read_fixture("dce_v1.json"))
+    document["messageCount"] = 1
+    document["messages"] = [document["messages"][0]]
+    document["messages"][0]["attachments"][0]["fileSizeBytes"] = 0
+    archive.import_dce_text(
+        json.dumps(document),
+        coverage_manifest=complete_manifest(message_count=1, attachments=1),
+        content_representation="DISCORD_MARKDOWN",
+    )
+    attachment = archive.attachments("100000000000000101")["attachments"][0]
+    assert attachment["sizeBytes"] == 0
+
+
+def test_verified_attachment_accepts_unknown_or_equal_size_on_edit(
+    archive: DiscordArchive, tmp_path: Path
+) -> None:
+    import_v1(archive)
+    stored = archive.archive_attachment_bytes(
+        message_id="100000000000000101",
+        attachment_id="100000000000000301",
+        data=b"hello",
+        blob_root=tmp_path / "blobs",
+    )
+
+    equal_size = json.loads(read_fixture("dce_v2_edited_partial.json"))
+    equal_size["messages"][0]["attachments"][0]["fileSizeBytes"] = 5
+    archive.import_dce_text(
+        json.dumps(equal_size),
+        coverage_manifest=partial_manifest(),
+        content_representation="DISCORD_MARKDOWN",
+    )
+    after_equal = archive.attachments("100000000000000101")["attachments"][0]
+    assert after_equal["contentStanding"] == "ARCHIVED"
+    assert after_equal["digest"] == stored["sha256"]
+    assert after_equal["sizeBytes"] == 5
+
+    unknown_size = json.loads(read_fixture("dce_v2_edited_partial.json"))
+    unknown_size["exportedAt"] = "2026-10-09T09:05:00+00:00"
+    unknown_size["messages"][0]["content"] = "new deployment gate gamma delta"
+    unknown_size["messages"][0]["attachments"][0].pop("fileSizeBytes", None)
+    unknown_size["messages"][0]["attachments"][0].pop("size", None)
+    archive.import_dce_text(
+        json.dumps(unknown_size),
+        coverage_manifest=partial_manifest(),
+        content_representation="DISCORD_MARKDOWN",
+    )
+    after_unknown = archive.attachments("100000000000000101")["attachments"][0]
+    assert after_unknown["contentStanding"] == "ARCHIVED"
+    assert after_unknown["digest"] == stored["sha256"]
+    assert after_unknown["sizeBytes"] == 5
+
+
+def test_practical_structured_filters_and_prefix_search_compose(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+
+    result = archive.search(
+        "cont*",
+        guild_id="100000000000000001",
+        channel_id="100000000000000010",
+        parent_channel_id="100000000000000009",
+        author_id="100000000000000202",
+        message_type="Reply",
+        has_attachments=True,
+        mentioned_user_id="100000000000000201",
+        replies_to_message_id="100000000000000101",
+        is_dm=False,
+    )
+    assert [item["messageId"] for item in result["messages"]] == [
+        "100000000000000102"
+    ]
+    assert result["messages"][0]["messageType"] == 19
+    assert result["messages"][0]["isDm"] is False
+    assert result["retrieval"]["supportsPrefix"] is True
+    assert result["retrieval"]["querySyntax"] == "sqlite-fts5"
+    assert result["filters"] == {
+        "guildId": "100000000000000001",
+        "channelId": "100000000000000010",
+        "threadId": None,
+        "parentChannelId": "100000000000000009",
+        "authorId": "100000000000000202",
+        "messageType": 19,
+        "hasAttachments": True,
+        "mentionedUserId": "100000000000000201",
+        "repliesToMessageId": "100000000000000101",
+        "isDm": False,
+        "sinceMs": None,
+        "untilMs": None,
+        "state": "PRESENT",
+        "versionScope": "CURRENT",
+    }
+
+    no_attachments = archive.search(
+        channel_id="100000000000000010",
+        has_attachments=False,
+    )
+    assert no_attachments["messages"] == []
+
+    defaults = archive.search(
+        channel_id="100000000000000010",
+        message_type="Default",
+    )
+    assert [item["messageId"] for item in defaults["messages"]] == [
+        "100000000000000101"
+    ]
+
+
+def test_dm_filter_and_guild_filter_are_distinct(archive: DiscordArchive) -> None:
+    dm = {
+        "guild": None,
+        "channel": {
+            "id": "100000000000000050",
+            "type": "DirectTextChat",
+            "name": "dm",
+        },
+        "exportedAt": "2026-10-09T14:00:00+00:00",
+        "messageCount": 1,
+        "messages": [
+            {
+                "id": "100000000000000700",
+                "type": "Default",
+                "timestamp": "2026-10-09T14:00:00+00:00",
+                "content": "private direct needle",
+                "author": {"id": "100000000000000201", "name": "alice"},
+                "attachments": [],
+                "mentions": [],
+                "reactions": [],
+                "reference": None,
+            }
+        ],
+    }
+    archive.import_dce_text(
+        json.dumps(dm),
+        coverage_manifest=complete_manifest(message_count=1, attachments=0),
+        content_representation="DISCORD_MARKDOWN",
+    )
+    dm_result = archive.search("private", is_dm=True)
+    assert [item["messageId"] for item in dm_result["messages"]] == [
+        "100000000000000700"
+    ]
+    assert dm_result["messages"][0]["guildId"] is None
+    assert dm_result["messages"][0]["isDm"] is True
+
+    guild_result = archive.search("private", is_dm=False)
+    assert guild_result["messages"] == []
+
+    with pytest.raises(ValueError, match="guild_id cannot be combined"):
+        archive.search(
+            guild_id="100000000000000001",
+            is_dm=True,
+        )
+
+
+def test_structured_filter_change_invalidates_cursor_fingerprint(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    first = archive.search(
+        channel_id="100000000000000010",
+        limit=1,
+        has_attachments=True,
+    )
+    assert first["nextCursor"] is not None
+
+    with pytest.raises(ValueError, match="query fingerprint mismatch"):
+        archive.search(
+            channel_id="100000000000000010",
+            limit=1,
+            has_attachments=False,
+            cursor=first["nextCursor"],
+        )
+
+def test_unknown_message_type_filter_fails_explicitly(archive: DiscordArchive) -> None:
+    import_v1(archive)
+    with pytest.raises(ValueError, match="unknown message_type"):
+        archive.search(message_type="NotARealDiscordMessageType")

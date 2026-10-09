@@ -39,10 +39,51 @@ CHANNEL_KIND_BY_NAME = {
     "GuildForum": 15,
     "GuildMedia": 16,
 }
+MESSAGE_TYPE_BY_NAME = {
+    "Default": 0,
+    "RecipientAdd": 1,
+    "RecipientRemove": 2,
+    "Call": 3,
+    "ChannelNameChange": 4,
+    "ChannelIconChange": 5,
+    "ChannelPinnedMessage": 6,
+    "UserJoin": 7,
+    "GuildBoost": 8,
+    "GuildBoostTier1": 9,
+    "GuildBoostTier2": 10,
+    "GuildBoostTier3": 11,
+    "ChannelFollowAdd": 12,
+    "GuildDiscoveryDisqualified": 14,
+    "GuildDiscoveryRequalified": 15,
+    "GuildDiscoveryGracePeriodInitialWarning": 16,
+    "GuildDiscoveryGracePeriodFinalWarning": 17,
+    "ThreadCreated": 18,
+    "Reply": 19,
+    "ChatInputCommand": 20,
+    "ThreadStarterMessage": 21,
+    "GuildInviteReminder": 22,
+    "ContextMenuCommand": 23,
+    "AutoModerationAction": 24,
+    "RoleSubscriptionPurchase": 25,
+    "InteractionPremiumUpsell": 26,
+    "StageStart": 27,
+    "StageEnd": 28,
+    "StageSpeaker": 29,
+    "StageTopic": 31,
+    "GuildApplicationPremiumSubscription": 32,
+}
 TRUTH_BOUNDARY = (
     "local canonical conversation archive projection; no live Discord read and no "
     "credential authority"
 )
+
+
+class ArchiveIntegrityError(ValueError):
+    """Canonical archive evidence contradicts a new observation."""
+
+
+class AttachmentIdentityConflict(ArchiveIntegrityError):
+    """A known attachment ID contradicts its verified local blob."""
 
 
 def _now_ms() -> int:
@@ -102,6 +143,40 @@ def _channel_kind(value: Any) -> int | None:
     if text.isdecimal():
         return int(text)
     return CHANNEL_KIND_BY_NAME.get(text)
+
+
+def _message_type_code(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("message type must not be boolean")
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError("message type must be non-negative")
+        return value
+    text = str(value).strip()
+    if text.isdecimal():
+        return int(text)
+    return MESSAGE_TYPE_BY_NAME.get(text)
+
+
+def _attachment_size(attachment: dict[str, Any]) -> int | None:
+    value = (
+        attachment.get("fileSizeBytes")
+        if attachment.get("fileSizeBytes") is not None
+        else attachment.get("size")
+    )
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("attachment size must not be boolean")
+    try:
+        size = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("attachment size must be an integer") from exc
+    if size < 0:
+        raise ValueError("attachment size must be non-negative")
+    return size
 
 
 def _is_thread_kind(raw_value: Any, normalized: int | None) -> bool:
@@ -465,7 +540,7 @@ class DiscordArchive:
                 {
                     "id": str(attachment.get("id", "")),
                     "fileName": attachment.get("fileName") or attachment.get("filename"),
-                    "fileSizeBytes": attachment.get("fileSizeBytes") or attachment.get("size"),
+                    "fileSizeBytes": _attachment_size(attachment),
                     "contentType": attachment.get("contentType") or attachment.get("content_type"),
                     "width": attachment.get("width"),
                     "height": attachment.get("height"),
@@ -517,6 +592,32 @@ class DiscordArchive:
         )
         for attachment in message.get("attachments") or []:
             attachment_id = _snowflake(attachment["id"], "attachment.id")
+            incoming_size = _attachment_size(attachment)
+            existing = cursor.execute(
+                """
+                SELECT a.blob_sha256, b.byte_size
+                FROM attachments a
+                LEFT JOIN blobs b ON b.sha256 = a.blob_sha256
+                WHERE a.message_pk = ? AND a.attachment_id = ?
+                """,
+                (message_pk, attachment_id),
+            ).fetchone()
+            if (
+                existing is not None
+                and existing["blob_sha256"] is not None
+                and incoming_size is not None
+            ):
+                if existing["byte_size"] is None:
+                    raise RuntimeError(
+                        "verified attachment blob relation is missing blob metadata"
+                    )
+                if int(existing["byte_size"]) != incoming_size:
+                    raise AttachmentIdentityConflict(
+                        "ATTACHMENT_BLOB_SIZE_CONFLICT: "
+                        f"attachment {attachment_id} reports {incoming_size} bytes "
+                        f"but archived blob has {int(existing['byte_size'])} bytes"
+                    )
+
             remote, remote_standing = _redact_remote_locator(attachment.get("url"))
             cursor.execute(
                 """
@@ -526,13 +627,20 @@ class DiscordArchive:
                     remote_locator_standing, source_event_pk
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'METADATA_ONLY', 1, ?, ?, ?)
                 ON CONFLICT(message_pk, attachment_id) DO UPDATE SET
-                    filename = excluded.filename,
-                    expected_size = excluded.expected_size,
-                    reported_mime = excluded.reported_mime,
-                    width = excluded.width,
-                    height = excluded.height,
+                    filename = COALESCE(excluded.filename, attachments.filename),
+                    expected_size = COALESCE(
+                        excluded.expected_size, attachments.expected_size
+                    ),
+                    reported_mime = COALESCE(
+                        excluded.reported_mime, attachments.reported_mime
+                    ),
+                    width = COALESCE(excluded.width, attachments.width),
+                    height = COALESCE(excluded.height, attachments.height),
                     is_current = 1,
-                    remote_locator_redacted = excluded.remote_locator_redacted,
+                    remote_locator_redacted = COALESCE(
+                        excluded.remote_locator_redacted,
+                        attachments.remote_locator_redacted
+                    ),
                     remote_locator_standing = excluded.remote_locator_standing,
                     source_event_pk = excluded.source_event_pk
                 """,
@@ -540,7 +648,7 @@ class DiscordArchive:
                     attachment_id,
                     message_pk,
                     attachment.get("fileName") or attachment.get("filename"),
-                    attachment.get("fileSizeBytes") or attachment.get("size"),
+                    incoming_size,
                     attachment.get("contentType") or attachment.get("content_type"),
                     attachment.get("width"),
                     attachment.get("height"),
@@ -671,7 +779,7 @@ class DiscordArchive:
                     guild_id,
                     channel_id,
                     author_id,
-                    _channel_kind(message.get("type")),
+                    _message_type_code(message.get("type")),
                     message.get("flags"),
                     created_at_ms,
                     observed_at_ms,
@@ -696,7 +804,7 @@ class DiscordArchive:
                     guild_id,
                     channel_id,
                     author_id,
-                    _channel_kind(message.get("type")),
+                    _message_type_code(message.get("type")),
                     message.get("flags"),
                     observed_at_ms,
                     message_pk,
@@ -1437,6 +1545,10 @@ class DiscordArchive:
             "channelId": str(row["channel_id"]),
             "authorId": str(row["author_id"]) if row["author_id"] is not None else None,
             "createdAtMs": int(row["created_at_ms"]),
+            "messageType": (
+                int(row["message_type"]) if row["message_type"] is not None else None
+            ),
+            "isDm": row["guild_id"] is None,
             "state": str(row["state"]),
             "deletedAtMs": int(row["deleted_at_ms"]) if row["deleted_at_ms"] else None,
             "versionRef": str(row["version_ref"]) if row["version_ref"] else None,
@@ -1592,10 +1704,13 @@ class DiscordArchive:
         guild_id: str | None = None,
         channel_id: str | None = None,
         thread_id: str | None = None,
+        parent_channel_id: str | None = None,
         author_id: str | None = None,
+        message_type: int | str | None = None,
         has_attachments: bool | None = None,
         mentioned_user_id: str | None = None,
         replies_to_message_id: str | None = None,
+        is_dm: bool | None = None,
         since_ms: int | None = None,
         until_ms: int | None = None,
         state: str = "PRESENT",
@@ -1621,6 +1736,8 @@ class DiscordArchive:
             scope_type = "channel"
         if guild_id is not None:
             guild_id = _snowflake(guild_id, "guild_id")
+        if parent_channel_id is not None:
+            parent_channel_id = _snowflake(parent_channel_id, "parent_channel_id")
         if author_id is not None:
             author_id = _snowflake(author_id, "author_id")
         if mentioned_user_id is not None:
@@ -1630,6 +1747,15 @@ class DiscordArchive:
                 replies_to_message_id,
                 "replies_to_message_id",
             )
+        message_type_code = _message_type_code(message_type)
+        if message_type is not None and message_type_code is None:
+            raise ValueError(f"unknown message_type: {message_type!r}")
+        if has_attachments is not None and not isinstance(has_attachments, bool):
+            raise ValueError("has_attachments must be bool or None")
+        if is_dm is not None and not isinstance(is_dm, bool):
+            raise ValueError("is_dm must be bool or None")
+        if guild_id is not None and is_dm is True:
+            raise ValueError("guild_id cannot be combined with is_dm=True")
 
         archive_high, index_high = self._state()
         query_fingerprint = _sha256_text(
@@ -1639,10 +1765,13 @@ class DiscordArchive:
                     "guildId": guild_id,
                     "scopeType": scope_type,
                     "scopeId": scope_id,
+                    "parentChannelId": parent_channel_id,
                     "authorId": author_id,
+                    "messageType": message_type_code,
                     "hasAttachments": has_attachments,
                     "mentionedUserId": mentioned_user_id,
                     "repliesToMessageId": replies_to_message_id,
+                    "isDm": is_dm,
                     "sinceMs": since_ms,
                     "untilMs": until_ms,
                     "state": state,
@@ -1678,13 +1807,23 @@ class DiscordArchive:
         if scope_id is not None:
             where.append("m.channel_id = ?")
             params.append(scope_id)
+        if parent_channel_id is not None:
+            where.append(
+                "EXISTS ("
+                "SELECT 1 FROM channels c "
+                "WHERE c.channel_id = m.channel_id "
+                "AND c.parent_container_id = ?"
+                ")"
+            )
+            params.append(parent_channel_id)
         if author_id is not None:
             where.append("m.author_id = ?")
             params.append(author_id)
+        if message_type_code is not None:
+            where.append("m.message_type = ?")
+            params.append(message_type_code)
         if has_attachments is not None:
-            attachment_predicate = (
-                "EXISTS" if has_attachments else "NOT EXISTS"
-            )
+            attachment_predicate = "EXISTS" if has_attachments else "NOT EXISTS"
             where.append(
                 f"{attachment_predicate} ("
                 "SELECT 1 FROM attachments a "
@@ -1709,6 +1848,10 @@ class DiscordArchive:
                 ")"
             )
             params.append(replies_to_message_id)
+        if is_dm is True:
+            where.append("m.guild_id IS NULL")
+        elif is_dm is False:
+            where.append("m.guild_id IS NOT NULL")
         if since_ms is not None:
             where.append("m.created_at_ms >= ?")
             params.append(since_ms)
@@ -1811,10 +1954,13 @@ class DiscordArchive:
                 "guildId": guild_id,
                 "channelId": channel_id,
                 "threadId": thread_id,
+                "parentChannelId": parent_channel_id,
                 "authorId": author_id,
+                "messageType": message_type_code,
                 "hasAttachments": has_attachments,
                 "mentionedUserId": mentioned_user_id,
                 "repliesToMessageId": replies_to_message_id,
+                "isDm": is_dm,
                 "sinceMs": since_ms,
                 "untilMs": until_ms,
                 "state": state,
@@ -1833,6 +1979,9 @@ class DiscordArchive:
                 "indexStanding": "CURRENT" if index_current else "STALE_OR_UNKNOWN",
                 "corpusView": version_scope,
                 "indexedFields": ["content"],
+                "querySyntax": "sqlite-fts5",
+                "supportsPhrase": True,
+                "supportsPrefix": True,
                 "archiveHighSequence": archive_high,
                 "indexHighSequence": index_high,
             },
