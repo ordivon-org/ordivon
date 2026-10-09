@@ -131,3 +131,36 @@ Agent query vocabulary.
 
 Agent 5 may replace/extend the concrete search engine as long as the indexed backend keeps
 the small method contract consumed here.
+
+
+## History argument compatibility
+
+`history` is dual-route, but the two backends do not support identical pagination
+vocabularies. R2 therefore classifies arguments instead of silently dropping them.
+
+Common:
+- `channelId`
+- `limit`
+
+DIRECT-only provider cursor controls:
+- `before` / `beforeMessageId`
+- `after` / `afterMessageId`
+- `oldestFirst`
+
+INDEXED-only structured history filters:
+- `threadId`
+- `authorId`
+- `sinceMs`
+- `untilMs`
+
+AUTO rules:
+- DIRECT-only arguments select DIRECT.
+- INDEXED-only arguments select INDEXED.
+- `freshness=HISTORICAL` selects INDEXED when no DIRECT-only cursor is present.
+- `freshness=FRESH` cannot be combined with INDEXED-only historical filters.
+- Mixing DIRECT-only and INDEXED-only arguments fails with `INVALID_ARGUMENT`.
+
+An explicit route rejects arguments it cannot preserve. Likewise, opt-in fallback only
+occurs when the same request is semantically representable on the fallback route. This
+prevents a provider failure from turning, for example, `before=<snowflake>` into an
+unbounded local timeline query.

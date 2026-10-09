@@ -90,6 +90,24 @@ _INDEXED_ONLY = {
 }
 _DUAL = {"history"}
 _ALL_OPERATIONS = _DIRECT_ONLY | _INDEXED_ONLY | _DUAL
+_HISTORY_DIRECT_ONLY = {
+    "before",
+    "beforeMessageId",
+    "after",
+    "afterMessageId",
+    "oldestFirst",
+    "oldest_first",
+}
+_HISTORY_INDEXED_ONLY = {
+    "threadId",
+    "thread_id",
+    "authorId",
+    "author_id",
+    "sinceMs",
+    "since_ms",
+    "untilMs",
+    "until_ms",
+}
 
 
 def _enum_value(value: str | StrEnum, enum_type: type[StrEnum], field: str) -> StrEnum:
@@ -117,6 +135,19 @@ def _pick(args: Mapping[str, Any], *names: str, default: Any = None) -> Any:
         if name in args:
             return args[name]
     return default
+
+
+def _present_keys(args: Mapping[str, Any], names: set[str]) -> set[str]:
+    return {name for name in names if name in args and args[name] is not None}
+
+
+def _history_argument_families(
+    args: Mapping[str, Any],
+) -> tuple[set[str], set[str]]:
+    return (
+        _present_keys(args, _HISTORY_DIRECT_ONLY),
+        _present_keys(args, _HISTORY_INDEXED_ONLY),
+    )
 
 
 class DiscordAgentAPI:
@@ -161,6 +192,7 @@ class DiscordAgentAPI:
         *,
         route: Route | str = Route.AUTO,
         freshness: Freshness | str = Freshness.ANY,
+        arguments: Mapping[str, Any] | None = None,
     ) -> Route:
         operation = operation.strip().lower()
         if operation not in _ALL_OPERATIONS:
@@ -170,12 +202,29 @@ class DiscordAgentAPI:
             )
         requested = _enum_value(route, Route, "route")
         freshness_value = _enum_value(freshness, Freshness, "freshness")
+        args = dict(arguments or {})
+
+        direct_history_args: set[str] = set()
+        indexed_history_args: set[str] = set()
+        if operation == "history":
+            direct_history_args, indexed_history_args = _history_argument_families(args)
+            if direct_history_args and indexed_history_args:
+                raise DiscordAgentAPIError(
+                    "INVALID_ARGUMENT",
+                    "history mixes direct-only and indexed-only arguments",
+                )
 
         if requested is Route.DIRECT:
             if operation in _INDEXED_ONLY:
                 raise DiscordAgentAPIError(
                     "ROUTE_UNSUPPORTED",
                     f"{operation} is not available on the direct provider route",
+                )
+            if operation == "history" and indexed_history_args:
+                raise DiscordAgentAPIError(
+                    "ROUTE_ARGUMENT_UNSUPPORTED",
+                    "direct history cannot preserve indexed-only filters: "
+                    + ", ".join(sorted(indexed_history_args)),
                 )
             return Route.DIRECT
 
@@ -185,6 +234,12 @@ class DiscordAgentAPI:
                     "ROUTE_UNSUPPORTED",
                     f"{operation} is not available on the indexed route",
                 )
+            if operation == "history" and direct_history_args:
+                raise DiscordAgentAPIError(
+                    "ROUTE_ARGUMENT_UNSUPPORTED",
+                    "indexed history cannot preserve direct-only cursors: "
+                    + ", ".join(sorted(direct_history_args)),
+                )
             return Route.INDEXED
 
         if operation in _DIRECT_ONLY:
@@ -192,9 +247,17 @@ class DiscordAgentAPI:
         if operation in _INDEXED_ONLY:
             return Route.INDEXED
 
-        # history is intentionally dual-route: fresh/current work defaults direct,
-        # historical/cache-heavy work can prefer the local index.
-        if freshness_value is Freshness.HISTORICAL:
+        if freshness_value is Freshness.FRESH and indexed_history_args:
+            raise DiscordAgentAPIError(
+                "INVALID_ARGUMENT",
+                "FRESH history conflicts with indexed-only historical filters",
+            )
+        if freshness_value is Freshness.HISTORICAL and direct_history_args:
+            raise DiscordAgentAPIError(
+                "INVALID_ARGUMENT",
+                "HISTORICAL history conflicts with direct-only provider cursors",
+            )
+        if indexed_history_args or freshness_value is Freshness.HISTORICAL:
             return Route.INDEXED
         return Route.DIRECT
 
@@ -215,6 +278,7 @@ class DiscordAgentAPI:
             operation,
             route=requested_route,
             freshness=freshness_value,
+            arguments=args,
         )
 
         try:
@@ -237,6 +301,11 @@ class DiscordAgentAPI:
 
             fallback = Route.INDEXED if selected is Route.DIRECT else Route.DIRECT
             if not self._route_available(fallback):
+                raise
+            direct_history_args, indexed_history_args = _history_argument_families(args)
+            if (
+                fallback is Route.INDEXED and direct_history_args
+            ) or (fallback is Route.DIRECT and indexed_history_args):
                 raise
             try:
                 data = await self._execute_on(fallback, operation, args)
@@ -301,6 +370,13 @@ class DiscordAgentAPI:
         if operation == "active_threads":
             return await provider.list_active_threads(_require(args, "guildId"))
         if operation == "history":
+            _, indexed_history_args = _history_argument_families(args)
+            if indexed_history_args:
+                raise DiscordAgentAPIError(
+                    "ROUTE_ARGUMENT_UNSUPPORTED",
+                    "direct history cannot preserve indexed-only filters: "
+                    + ", ".join(sorted(indexed_history_args)),
+                )
             return await provider.fetch_messages(
                 _require(args, "channelId"),
                 limit=_pick(args, "limit", default=100),
@@ -365,6 +441,14 @@ class DiscordAgentAPI:
                 limit=_pick(args, "limit", default=100),
             )
         if operation in {"timeline", "history"}:
+            if operation == "history":
+                direct_history_args, _ = _history_argument_families(args)
+                if direct_history_args:
+                    raise DiscordAgentAPIError(
+                        "ROUTE_ARGUMENT_UNSUPPORTED",
+                        "indexed history cannot preserve direct-only cursors: "
+                        + ", ".join(sorted(direct_history_args)),
+                    )
             return index.timeline(
                 channel_id=_pick(args, "channelId", "channel_id"),
                 thread_id=_pick(args, "threadId", "thread_id"),

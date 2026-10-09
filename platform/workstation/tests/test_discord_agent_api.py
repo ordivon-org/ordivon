@@ -295,3 +295,107 @@ def test_functional_entry_point_is_wrapper_friendly() -> None:
     )
     assert result["operation"] == "guilds"
     assert result["routeUsed"] == "DIRECT"
+
+
+def test_history_route_is_inferred_from_route_specific_arguments() -> None:
+    provider = FakeProvider()
+    index = FakeIndex()
+    api = DiscordAgentAPI(provider=provider, index=index)
+
+    direct = asyncio.run(
+        api.execute("history", {"channelId": "20", "before": "99"})
+    )
+    indexed = asyncio.run(
+        api.execute(
+            "history",
+            {"channelId": "20", "sinceMs": 100, "untilMs": 200},
+        )
+    )
+
+    assert direct["routeUsed"] == "DIRECT"
+    assert provider.calls[0][0] == "history"
+    assert provider.calls[0][1]["before"] == "99"
+
+    assert indexed["routeUsed"] == "INDEXED"
+    operation, kwargs = index.calls[-1]
+    assert operation == "timeline"
+    assert kwargs["since_ms"] == 100
+    assert kwargs["until_ms"] == 200
+
+
+def test_history_mixed_route_specific_arguments_fail_closed() -> None:
+    api = DiscordAgentAPI(provider=FakeProvider(), index=FakeIndex())
+
+    with pytest.raises(DiscordAgentAPIError) as exc:
+        asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "20", "before": "99", "sinceMs": 100},
+            )
+        )
+    assert exc.value.code == "INVALID_ARGUMENT"
+
+
+def test_history_explicit_route_rejects_arguments_it_cannot_preserve() -> None:
+    api = DiscordAgentAPI(provider=FakeProvider(), index=FakeIndex())
+
+    with pytest.raises(DiscordAgentAPIError) as direct_exc:
+        asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "20", "sinceMs": 100},
+                route=Route.DIRECT,
+            )
+        )
+    assert direct_exc.value.code == "ROUTE_ARGUMENT_UNSUPPORTED"
+
+    with pytest.raises(DiscordAgentAPIError) as indexed_exc:
+        asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "20", "before": "99"},
+                route=Route.INDEXED,
+            )
+        )
+    assert indexed_exc.value.code == "ROUTE_ARGUMENT_UNSUPPORTED"
+
+
+def test_history_freshness_hint_cannot_conflict_with_route_specific_arguments() -> None:
+    api = DiscordAgentAPI(provider=FakeProvider(), index=FakeIndex())
+
+    with pytest.raises(DiscordAgentAPIError) as fresh_exc:
+        asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "20", "sinceMs": 100},
+                freshness=Freshness.FRESH,
+            )
+        )
+    assert fresh_exc.value.code == "INVALID_ARGUMENT"
+
+    with pytest.raises(DiscordAgentAPIError) as historical_exc:
+        asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "20", "before": "99"},
+                freshness=Freshness.HISTORICAL,
+            )
+        )
+    assert historical_exc.value.code == "INVALID_ARGUMENT"
+
+
+def test_history_fallback_never_drops_direct_only_cursor_arguments() -> None:
+    provider = FakeProvider(fail_history=True)
+    index = FakeIndex()
+    api = DiscordAgentAPI(provider=provider, index=index)
+
+    with pytest.raises(RuntimeError, match="synthetic provider outage"):
+        asyncio.run(
+            api.execute(
+                "history",
+                {"channelId": "20", "before": "99"},
+                allow_fallback=True,
+            )
+        )
+
+    assert index.calls == []
