@@ -1203,3 +1203,210 @@ def test_unknown_message_type_filter_fails_explicitly(archive: DiscordArchive) -
     import_v1(archive)
     with pytest.raises(ValueError, match="unknown message_type"):
         archive.search(message_type="NotARealDiscordMessageType")
+
+
+def historical_record(
+    *,
+    message_index: int = 0,
+    source_digest_hex: str = "a" * 64,
+    source_ordinal: int = 0,
+) -> dict:
+    document = json.loads(read_fixture("dce_v1.json"))
+    raw = dict(document["messages"][message_index])
+    message_id = str(raw["id"])
+    channel_id = str(document["channel"]["id"])
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.discord.historical.message.r1",
+        "source": "discord",
+        "transport": "DiscordChatExporter",
+        "fidelity": "DCE_JSON_RICH_TRANSFORMED",
+        "recordId": f"discord:{channel_id}:{message_id}",
+        "messageId": message_id,
+        "guildId": str(document["guild"]["id"]),
+        "guildName": document["guild"]["name"],
+        "channelId": channel_id,
+        "channelName": document["channel"]["name"],
+        "channelType": document["channel"]["type"],
+        "parentId": document["channel"].get("categoryId"),
+        "threadId": None,
+        "authorId": str(raw["author"]["id"]),
+        "authorName": raw["author"]["name"],
+        "timestamp": raw["timestamp"],
+        "content": raw["content"],
+        "messageType": raw.get("type"),
+        "editedTimestamp": raw.get("timestampEdited"),
+        "isPinned": bool(raw.get("isPinned", False)),
+        "author": raw["author"],
+        "hasAttachments": bool(raw.get("attachments")),
+        "attachmentCount": len(raw.get("attachments") or []),
+        "attachments": raw.get("attachments") or [],
+        "embeds": raw.get("embeds") or [],
+        "stickers": raw.get("stickers") or [],
+        "reactions": raw.get("reactions") or [],
+        "mentions": raw.get("mentions") or [],
+        "reference": raw.get("reference"),
+        "forwardedMessage": raw.get("forwardedMessage"),
+        "interaction": raw.get("interaction"),
+        "inlineEmojis": raw.get("inlineEmojis") or [],
+        "rawMessage": raw,
+        "export": {
+            "exporterVersion": "2.48",
+            "exporterSourceRevision": "905489b01b5523719082275c34c232fc47f827c6",
+            "sourceFile": "channel.json",
+            "sourceFileSha256": f"sha256:{source_digest_hex}",
+            "sourceOrdinal": source_ordinal,
+            "format": "Json",
+            "exportedAt": document["exportedAt"],
+            "dateRange": document.get("dateRange"),
+        },
+    }
+
+
+def test_historical_rich_record_import_is_searchable_and_provenanced(
+    archive: DiscordArchive,
+) -> None:
+    record = historical_record()
+    result = archive.import_historical_records([record])
+
+    assert result["recordCount"] == 1
+    assert result["sourceFileCount"] == 1
+    assert result["messagesCreated"] == 1
+    assert result["versionsCreated"] == 1
+    assert result["idempotentReplay"] is False
+
+    search = archive.search(
+        '"release gate"',
+        channel_id="100000000000000010",
+    )
+    assert [item["messageId"] for item in search["messages"]] == [
+        "100000000000000101"
+    ]
+    assert search["retrieval"]["coverageStanding"] == "UNKNOWN"
+
+    source = archive.source("100000000000000101")
+    assert source["evidence"][0]["sourceKind"] == "DCE_HISTORICAL_JSON_R1"
+    root = archive.conn.execute(
+        """
+        SELECT event_kind, evidence_kind, payload_json
+        FROM raw_events
+        WHERE event_kind = 'DCE_HISTORICAL_RECORD'
+        """
+    ).fetchone()
+    assert root is not None
+    assert root["evidence_kind"] == "DCE_NORMALIZED_RECORD_R1"
+    assert json.loads(root["payload_json"])["recordId"] == record["recordId"]
+
+
+def test_historical_record_replay_is_idempotent(archive: DiscordArchive) -> None:
+    record = historical_record()
+    first = archive.import_historical_records([record])
+    raw_events = archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0]
+    versions = archive.conn.execute("SELECT count(*) FROM message_versions").fetchone()[0]
+
+    second = archive.import_historical_records([record])
+    assert first["idempotentReplay"] is False
+    assert second["idempotentReplay"] is True
+    assert second["messagesCreated"] == 0
+    assert second["versionsCreated"] == 0
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == raw_events
+    assert archive.conn.execute("SELECT count(*) FROM message_versions").fetchone()[0] == versions
+
+
+def test_historical_edit_creates_version_without_duplicate_message(
+    archive: DiscordArchive,
+) -> None:
+    first = historical_record()
+    archive.import_historical_records([first])
+
+    edited = historical_record(source_digest_hex="b" * 64)
+    edited["content"] = "historical edited deployment omega"
+    edited["rawMessage"]["content"] = edited["content"]
+    edited["rawMessage"]["timestampEdited"] = "2026-10-09T08:45:00+00:00"
+    edited["editedTimestamp"] = edited["rawMessage"]["timestampEdited"]
+
+    result = archive.import_historical_records([edited])
+    assert result["messagesCreated"] == 0
+    assert result["versionsCreated"] == 1
+    message = archive.message("100000000000000101", version_scope="ALL_OBSERVED")
+    assert message is not None
+    assert message["content"] == "historical edited deployment omega"
+    assert len(message["versions"]) == 2
+    old = archive.search(
+        "release",
+        channel_id="100000000000000010",
+        version_scope="ALL_OBSERVED",
+        state="ANY",
+    )
+    assert [item["messageId"] for item in old["messages"]] == [
+        "100000000000000101"
+    ]
+
+
+def test_historical_jsonl_batch_rolls_back_on_bad_second_record(
+    archive: DiscordArchive, tmp_path: Path
+) -> None:
+    path = tmp_path / "history.jsonl"
+    path.write_text(
+        json.dumps(historical_record()) + "\n" + "{not-json}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="line 2"):
+        archive.import_historical_jsonl(path)
+
+    assert archive.conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == 0
+    assert archive.conn.execute("SELECT count(*) FROM ingest_runs").fetchone()[0] == 0
+
+
+def test_historical_csv_lossy_record_is_not_admitted_to_canonical_messages(
+    archive: DiscordArchive,
+) -> None:
+    record = historical_record()
+    record["fidelity"] = "DCE_CSV_LOSSY_NO_MESSAGE_ID"
+    record["messageId"] = None
+    record.pop("rawMessage", None)
+
+    with pytest.raises(ValueError, match="cannot enter canonical messages"):
+        archive.import_historical_records([record])
+
+    assert archive.conn.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+    assert archive.conn.execute("SELECT count(*) FROM raw_events").fetchone()[0] == 0
+
+
+def test_historical_ingest_preserves_coverage_row_but_marks_it_stale(
+    archive: DiscordArchive,
+) -> None:
+    import_v1(archive)
+    before = archive.coverage(channel_id="100000000000000010")["coverage"]
+
+    record = historical_record(source_digest_hex="c" * 64)
+    record["messageId"] = "100000000000000150"
+    record["recordId"] = "discord:100000000000000010:100000000000000150"
+    record["content"] = "late historical search needle"
+    record["rawMessage"]["id"] = record["messageId"]
+    record["rawMessage"]["content"] = record["content"]
+    record["rawMessage"]["timestamp"] = "2026-10-09T07:30:00+00:00"
+    record["timestamp"] = record["rawMessage"]["timestamp"]
+
+    archive.import_historical_records([record])
+
+    after = archive.coverage(channel_id="100000000000000010")["coverage"]
+    assert after["standing"] == before["standing"]
+    assert after["coverageProofDigest"] == before["coverageProofDigest"]
+    assert after["archiveHighSequence"] == before["archiveHighSequence"]
+
+    found = archive.search(
+        "historical",
+        channel_id="100000000000000010",
+    )
+    assert [item["messageId"] for item in found["messages"]] == [
+        "100000000000000150"
+    ]
+
+    missing = archive.search(
+        "definitelyabsentterm",
+        channel_id="100000000000000010",
+    )
+    assert missing["retrieval"]["coverageStanding"] == "STALE"
+    assert missing["retrieval"]["supportsAbsenceClaim"] is False

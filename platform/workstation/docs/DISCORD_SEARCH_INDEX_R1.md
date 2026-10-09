@@ -109,3 +109,45 @@ uv run python -m scripts.discord_search_smoke --messages 2000
 ```
 
 The smoke benchmark has no fragile latency threshold. It reports deterministic result counts plus import/FTS/structured query timings for local comparison.
+
+## Historical DCE normalized-record ingestion
+
+Agent 2 / DiscordChatExporter may hand the index either Python mappings or JSONL records with:
+
+`kind = ordivon.discord.historical.message.r1`
+
+Supported canonical path:
+
+```python
+archive.import_historical_records(records)
+archive.import_historical_jsonl(path)
+```
+
+Admission currently requires:
+
+- `fidelity = DCE_JSON_RICH_TRANSFORMED`;
+- exact decimal guild/channel/message IDs;
+- `rawMessage.id == messageId`;
+- normalized content/author/timestamp identity consistent with `rawMessage`;
+- exporter/source-file provenance including a valid `sourceFileSha256`;
+- non-negative `sourceOrdinal`.
+
+The normalized record itself is retained as a raw evidence event and the preserved DCE
+`rawMessage` enters the ordinary message/version projection. Existing FTS5 triggers
+therefore index historical records without a second search database.
+
+Exact replay of the same normalized record is idempotent. A later record for the same
+Discord message with a different semantic state creates another observed message version.
+
+Historical-record ingestion deliberately does **not** manufacture or overwrite scope
+coverage. If it advances archive/index high-water beyond an older coverage record,
+search still works normally but coverage metadata is reported as stale and cannot support
+an old absence claim.
+
+### CSV boundary
+
+`DCE_CSV_LOSSY_NO_MESSAGE_ID` is not admitted to canonical `messages`.
+
+DCE CSV lacks Discord message identity. It can remain a separate lossy/search-compatibility
+input after its per-file source identity is stable, but Agent 5 will not invent Discord
+message IDs or force CSV rows into the canonical message table.

@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,14 @@ class ArchiveIntegrityError(ValueError):
 
 class AttachmentIdentityConflict(ArchiveIntegrityError):
     """A known attachment ID contradicts its verified local blob."""
+
+
+class HistoricalRecordError(ValueError):
+    """A normalized historical record cannot be admitted to canonical messages."""
+
+
+class HistoricalRecordUnsupported(HistoricalRecordError):
+    """The historical record is intentionally search-only / identity-lossy."""
 
 
 def _now_ms() -> int:
@@ -1264,6 +1273,285 @@ class DiscordArchive:
     ) -> dict[str, Any]:
         return self.import_dce_text(Path(path).read_text(encoding="utf-8"), **kwargs)
 
+    @staticmethod
+    def _validate_historical_record(
+        record: Mapping[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], int]:
+        if record.get("kind") != "ordivon.discord.historical.message.r1":
+            raise HistoricalRecordError(
+                "historical record kind must be ordivon.discord.historical.message.r1"
+            )
+        fidelity = str(record.get("fidelity") or "")
+        if fidelity == "DCE_CSV_LOSSY_NO_MESSAGE_ID":
+            raise HistoricalRecordUnsupported(
+                "DCE_CSV_LOSSY_NO_MESSAGE_ID cannot enter canonical messages "
+                "because Discord message identity is absent"
+            )
+        if fidelity != "DCE_JSON_RICH_TRANSFORMED":
+            raise HistoricalRecordError(
+                f"unsupported historical record fidelity: {fidelity or 'missing'}"
+            )
+
+        message_id = _snowflake(record.get("messageId"), "historical.messageId")
+        guild_id = _snowflake(record.get("guildId"), "historical.guildId")
+        channel_id = _snowflake(record.get("channelId"), "historical.channelId")
+        parent = record.get("parentId")
+        parent_id = (
+            _snowflake(parent, "historical.parentId")
+            if parent not in {None, ""}
+            else None
+        )
+
+        raw = record.get("rawMessage")
+        if not isinstance(raw, Mapping):
+            raise HistoricalRecordError("rich historical record requires rawMessage object")
+        raw_message = dict(raw)
+        if _snowflake(raw_message.get("id"), "historical.rawMessage.id") != message_id:
+            raise HistoricalRecordError("historical messageId/rawMessage.id mismatch")
+
+        record_content = record.get("content")
+        normalized_content = "" if record_content is None else str(record_content)
+        raw_content = raw_message.get("content")
+        raw_content_text = "" if raw_content is None else str(raw_content)
+        if normalized_content != raw_content_text:
+            raise HistoricalRecordError("historical content/rawMessage.content mismatch")
+
+        record_author_id = record.get("authorId")
+        raw_author = (
+            raw_message.get("author")
+            if isinstance(raw_message.get("author"), Mapping)
+            else {}
+        )
+        raw_author_id = raw_author.get("id")
+        if record_author_id not in {None, ""}:
+            if _snowflake(record_author_id, "historical.authorId") != _snowflake(
+                raw_author_id,
+                "historical.rawMessage.author.id",
+            ):
+                raise HistoricalRecordError(
+                    "historical authorId/rawMessage.author.id mismatch"
+                )
+
+        timestamp = record.get("timestamp")
+        raw_timestamp = raw_message.get("timestamp")
+        if timestamp not in {None, ""} and raw_timestamp not in {None, ""}:
+            if str(timestamp) != str(raw_timestamp):
+                raise HistoricalRecordError(
+                    "historical timestamp/rawMessage.timestamp mismatch"
+                )
+        observed_at_ms = (
+            _parse_timestamp_ms((record.get("export") or {}).get("exportedAt"))
+            if isinstance(record.get("export"), Mapping)
+            else None
+        )
+        observed_at_ms = (
+            observed_at_ms
+            or _parse_timestamp_ms(timestamp)
+            or _parse_timestamp_ms(raw_timestamp)
+            or _now_ms()
+        )
+
+        export = record.get("export")
+        if not isinstance(export, Mapping):
+            raise HistoricalRecordError("historical record requires export provenance")
+        source_file_sha256 = str(export.get("sourceFileSha256") or "")
+        if not source_file_sha256.startswith("sha256:"):
+            raise HistoricalRecordError("sourceFileSha256 must use sha256:<hex>")
+        digest_hex = source_file_sha256.removeprefix("sha256:")
+        if len(digest_hex) != 64 or any(
+            char not in "0123456789abcdefABCDEF" for char in digest_hex
+        ):
+            raise HistoricalRecordError("sourceFileSha256 must contain 64 hex digits")
+        ordinal = export.get("sourceOrdinal")
+        if isinstance(ordinal, bool):
+            raise HistoricalRecordError("sourceOrdinal must be a non-negative integer")
+        try:
+            ordinal_int = int(ordinal)
+        except (TypeError, ValueError) as exc:
+            raise HistoricalRecordError(
+                "sourceOrdinal must be a non-negative integer"
+            ) from exc
+        if ordinal_int < 0:
+            raise HistoricalRecordError("sourceOrdinal must be non-negative")
+
+        guild = {
+            "id": guild_id,
+            "name": record.get("guildName"),
+        }
+        channel = {
+            "id": channel_id,
+            "type": record.get("channelType"),
+            "name": record.get("channelName"),
+            "categoryId": parent_id,
+        }
+        provenance = {
+            "recordId": str(record.get("recordId") or ""),
+            "fidelity": fidelity,
+            "sourceFileSha256": source_file_sha256,
+            "sourceFile": export.get("sourceFile"),
+            "sourceOrdinal": ordinal_int,
+            "exporterVersion": export.get("exporterVersion"),
+            "exporterSourceRevision": export.get("exporterSourceRevision"),
+        }
+        if not provenance["recordId"]:
+            raise HistoricalRecordError("historical recordId is required")
+        return guild, channel, raw_message, observed_at_ms
+
+    def import_historical_records(
+        self,
+        records: Iterable[Mapping[str, Any]],
+        *,
+        source_contract: str = "ordivon.discord.historical.message.r1",
+    ) -> dict[str, Any]:
+        record_count = 0
+        source_files: set[str] = set()
+        messages_created = 0
+        versions_created = 0
+        mutated = False
+        run_ids: set[str] = set()
+
+        with self.conn:
+            cursor = self.conn.cursor()
+            for record in records:
+                if not isinstance(record, Mapping):
+                    raise HistoricalRecordError("historical records must be objects")
+                guild, channel, raw_message, observed_at_ms = (
+                    self._validate_historical_record(record)
+                )
+                export = record["export"]
+                source_file_sha256 = str(export["sourceFileSha256"])
+                source_files.add(source_file_sha256)
+                source_digest = _sha256_text(
+                    f"{source_contract}:{source_file_sha256}"
+                )
+                source_version = (
+                    str(export.get("exporterVersion"))
+                    if export.get("exporterVersion") is not None
+                    else None
+                )
+                run_id, run_created = self._ensure_ingest_run(
+                    cursor,
+                    source_kind="DCE_HISTORICAL_JSON_R1",
+                    source_identity=source_contract,
+                    source_version=source_version,
+                    source_digest=source_digest,
+                    observed_at_ms=observed_at_ms,
+                    coverage_manifest=None,
+                    filter_applied=False,
+                    filter_spec=None,
+                    content_representation="DCE_TRANSFORMED_JSON",
+                    evidence_fidelity="DCE_JSON_RICH_TRANSFORMED",
+                )
+                run_ids.add(run_id)
+                guild_id = self._upsert_guild(cursor, guild, observed_at_ms)
+                channel_id, _is_thread = self._upsert_channel(
+                    cursor,
+                    channel,
+                    guild_id,
+                    observed_at_ms,
+                )
+
+                record_json = _json_dumps(dict(record))
+                record_id = str(record["recordId"])
+                ordinal = int(export["sourceOrdinal"])
+                root_event_pk, root_created = self._insert_raw_event(
+                    cursor,
+                    ingest_run_id=run_id,
+                    parent_event_pk=None,
+                    event_kind="DCE_HISTORICAL_RECORD",
+                    evidence_kind="DCE_NORMALIZED_RECORD_R1",
+                    guild_id=guild_id,
+                    channel_id=channel_id,
+                    message_id=str(record["messageId"]),
+                    observed_at_ms=observed_at_ms,
+                    payload_json=record_json,
+                    dedupe_key=(
+                        "dce-historical-record:"
+                        f"{source_file_sha256}:{ordinal}:{record_id}:"
+                        f"{_sha256_text(record_json)}"
+                    ),
+                )
+                message_created, version_created = self._upsert_message(
+                    cursor,
+                    ingest_run_id=run_id,
+                    root_event_pk=root_event_pk,
+                    guild_id=guild_id,
+                    channel_id=channel_id,
+                    message=raw_message,
+                    observed_at_ms=observed_at_ms,
+                )
+                record_count += 1
+                messages_created += int(message_created)
+                versions_created += int(version_created)
+                mutated = (
+                    mutated
+                    or run_created
+                    or root_created
+                    or message_created
+                    or version_created
+                )
+
+            if record_count == 0:
+                raise HistoricalRecordError("historical record batch is empty")
+
+            high, _ = self._state()
+            if mutated:
+                high = self._bump_high_sequence(cursor)
+            for run_id in run_ids:
+                cursor.execute(
+                    "UPDATE ingest_runs SET finished_at_ms = ?, status = 'COMPLETE' "
+                    "WHERE ingest_run_id = ?",
+                    (_now_ms(), run_id),
+                )
+
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.discord-historical-index-import.r1",
+            "sourceContract": source_contract,
+            "recordCount": record_count,
+            "sourceFileCount": len(source_files),
+            "messagesCreated": messages_created,
+            "versionsCreated": versions_created,
+            "archiveHighSequence": high,
+            "idempotentReplay": not mutated,
+            "truthBoundary": TRUTH_BOUNDARY,
+        }
+
+    def import_historical_jsonl(
+        self,
+        path: str | Path,
+        *,
+        source_contract: str = "ordivon.discord.historical.message.r1",
+    ) -> dict[str, Any]:
+        path = Path(path)
+
+        def records() -> Iterable[Mapping[str, Any]]:
+            try:
+                with path.open("r", encoding="utf-8") as stream:
+                    for line_no, line in enumerate(stream, 1):
+                        if not line.strip():
+                            continue
+                        try:
+                            value = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            raise HistoricalRecordError(
+                                f"invalid historical JSONL at line {line_no}"
+                            ) from exc
+                        if not isinstance(value, Mapping):
+                            raise HistoricalRecordError(
+                                f"historical JSONL line {line_no} is not an object"
+                            )
+                        yield value
+            except OSError as exc:
+                raise HistoricalRecordError(
+                    f"cannot read historical JSONL: {path}"
+                ) from exc
+
+        return self.import_historical_records(
+            records(),
+            source_contract=source_contract,
+        )
+
     def _upsert_checkpoint(
         self,
         cursor: sqlite3.Cursor,
@@ -1664,9 +1952,10 @@ class DiscordArchive:
         coverage: dict[str, Any] | None,
         *,
         index_current: bool,
+        coverage_current: bool,
         version_scope: str,
     ) -> bool:
-        if coverage is None or not index_current:
+        if coverage is None or not index_current or not coverage_current:
             return False
         proof = coverage.get("_proof") or {}
         if coverage.get("standing") not in COMPLETE_STANDINGS:
@@ -1903,8 +2192,16 @@ class DiscordArchive:
             if scope_type is not None and scope_id is not None
             else None
         )
+        coverage_current = (
+            coverage is not None
+            and int(coverage.get("archiveHighSequence", -1)) == archive_high
+            and int(coverage.get("indexHighSequence", -1)) == index_high
+        )
         supports_absence = self._supports_negative(
-            coverage, index_current=index_current, version_scope=version_scope
+            coverage,
+            index_current=index_current,
+            coverage_current=coverage_current,
+            version_scope=version_scope,
         )
         has_more = len(rows) > limit
         rows = rows[:limit]
@@ -1977,6 +2274,11 @@ class DiscordArchive:
                 "exhaustiveForPredicate": supports_absence,
                 "supportsAbsenceClaim": supports_absence,
                 "indexStanding": "CURRENT" if index_current else "STALE_OR_UNKNOWN",
+                "coverageStanding": (
+                    "CURRENT"
+                    if coverage_current
+                    else ("STALE" if coverage is not None else "UNKNOWN")
+                ),
                 "corpusView": version_scope,
                 "indexedFields": ["content"],
                 "querySyntax": "sqlite-fts5",
