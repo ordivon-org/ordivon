@@ -849,7 +849,7 @@ tasks:
 
   consumer:discord:materialize:
     desc: Materialize bounded Discord transport without provider or credential mutation
-    deps: [consumer:browserless:provider-carrier:materialize, consumer:discord:validate]
+    deps: [consumer:browserless:provider-carrier:validate, consumer:discord:validate]
     cmds:
       - install -d -m 0755 /etc/network-v2/discord /usr/local/libexec/network-v2
       - install -m 0644 consumers/discord/config/authority.json /etc/network-v2/discord/authority.json

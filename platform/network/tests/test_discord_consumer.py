@@ -107,3 +107,12 @@ def test_discord_validation_is_part_of_network_all_validate() -> None:
     end = taskfile.index("\n  core:install:", start)
     block = taskfile[start:end]
     assert "consumer:discord:validate" in block
+
+
+def test_discord_materialize_does_not_mutate_shared_provider_carrier() -> None:
+    taskfile = (ROOT / "Taskfile.yml").read_text()
+    start = taskfile.index("  consumer:discord:materialize:")
+    end = taskfile.index("\n  consumer:discord:start:", start)
+    block = taskfile[start:end]
+    assert "consumer:browserless:provider-carrier:materialize" not in block
+    assert "consumer:browserless:provider-carrier:validate" in block
