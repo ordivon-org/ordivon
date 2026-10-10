@@ -156,24 +156,6 @@ launchers = [
   { name = "powerpoint", path = "C:\\Program Files\\Microsoft Office\\root\\Office16\\POWERPNT.EXE" },
 ]
 
-[professional_software.surfshark]
-display_name = "Surfshark"
-category = "network.vpn-client"
-platform = "windows"
-provider = "windows-native-executable"
-launchers = [
-  { name = "surfshark", path = "C:\\Program Files\\Surfshark\\Surfshark.exe" },
-]
-
-[professional_software.wireguard-windows]
-display_name = "WireGuard"
-category = "network.vpn-client"
-platform = "windows"
-provider = "windows-native-executable"
-launchers = [
-  { name = "wireguard", path = "C:\\Program Files\\WireGuard\\wireguard.exe" },
-]
-
 [professional_software.godot]
 display_name = "Godot"
 category = "interactive.engine"

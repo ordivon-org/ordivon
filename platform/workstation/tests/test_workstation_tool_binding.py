@@ -39,3 +39,10 @@ def test_inventory_registry_names_workstation_v2_binding_source() -> None:
     row = next(item for item in data["sources"] if item["id"] == "workstation-declared-tool-bindings")
     assert row["source"] == "workstation/software.toml"
     assert row["mode"] == "read_only_live_binding"
+
+
+def test_windows_provider_vpn_clients_are_retired_from_workstation_catalog() -> None:
+    catalog = MODULE.read_catalog(ROOT / "workstation" / "software.toml")
+    declared = catalog["professional_software"]
+    assert "surfshark" not in declared
+    assert "wireguard-windows" not in declared
