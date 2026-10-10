@@ -99,3 +99,11 @@ def test_discord_has_standard_network_v2_lifecycle_tasks() -> None:
         "consumer:discord:stop:",
     ):
         assert task in taskfile
+
+
+def test_discord_validation_is_part_of_network_all_validate() -> None:
+    taskfile = (ROOT / "Taskfile.yml").read_text()
+    start = taskfile.index("  all:validate:")
+    end = taskfile.index("\n  core:install:", start)
+    block = taskfile[start:end]
+    assert "consumer:discord:validate" in block

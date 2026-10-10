@@ -84,7 +84,7 @@ tasks:
 
   all:validate:
     desc: Validate core plus optional provider and consumer profiles without changing live state
-    deps: [core:validate, network-router:validate, provider-egress:validate, provider:surfshark:identity-contract:validate, provider:surfshark:validate, consumer:browserless:provider-carrier:validate, consumer:windows-real-chrome:validate, consumer:finance:validate, consumer:supply-chain:validate, consumer:x-reality:validate, consumer:model-provider:validate]
+    deps: [core:validate, network-router:validate, provider-egress:validate, provider:surfshark:identity-contract:validate, provider:surfshark:validate, consumer:browserless:provider-carrier:validate, consumer:windows-real-chrome:validate, consumer:finance:validate, consumer:supply-chain:validate, consumer:x-reality:validate, consumer:model-provider:validate, consumer:discord:validate]
 
   core:install:
     desc: Materialize the exact validated R0 source generation into the live host under one systemd composition root
