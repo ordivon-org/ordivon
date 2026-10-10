@@ -245,3 +245,7 @@ platform/workstation/scripts/discord-provider-live-smoke.sh \
   --channel-id <id> \
   --limit 20
 ```
+
+## Network transport
+
+The operational launcher defaults Discord REST and Gateway traffic to the scoped Network v2 Discord consumer at `http://127.0.0.1:19981`. `ORDIVON_DISCORD_PROXY` may override that scoped proxy for an explicitly qualified equivalent. The launcher does not silently fall back to direct WSL egress. Network owns only transport; Discord credentials remain under the existing Workstation credential boundary.

@@ -3,6 +3,8 @@ set -euo pipefail
 
 DEFAULT_TOKEN_FILE="${HOME}/.config/ordivon/discord/user-token"
 DCE_CLI="${ORDIVON_DCE_CLI:-${HOME}/.local/bin/DiscordChatExporter.Cli}"
+DEFAULT_PROXY="http://127.0.0.1:19981"
+proxy_url="${ORDIVON_DCE_PROXY:-$DEFAULT_PROXY}"
 
 token_file=""
 if [[ -n "${ORDIVON_DISCORD_TOKEN_FILE:-}" ]]; then
@@ -35,5 +37,11 @@ fi
   echo "DiscordChatExporter.Cli is not installed/executable at: $DCE_CLI" >&2
   exit 6
 }
+
+export HTTP_PROXY="$proxy_url"
+export HTTPS_PROXY="$proxy_url"
+export http_proxy="$proxy_url"
+export https_proxy="$proxy_url"
+unset ALL_PROXY all_proxy NO_PROXY no_proxy || true
 
 exec "$DCE_CLI" "$@"

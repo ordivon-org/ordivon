@@ -232,15 +232,11 @@ PY
 fi
 
 gateway_operation=""
-if run_step gateway channel-threads --channel-id "$CHANNEL_ID"; then
-  gateway_operation="channel-threads"
+if run_step gateway threads --guild-id "$GUILD_ID"; then
+  gateway_operation="threads"
 else
-  if run_step gateway_fallback members --guild-id "$GUILD_ID" --limit 10; then
-    gateway_operation="members"
-  else
-    emit_failure GATEWAY_FAILED gateway-required-operation 0
-    exit 25
-  fi
+  emit_failure GATEWAY_FAILED gateway-required-operation 0
+  exit 25
 fi
 
 status="PASS_AUTHENTICATED_SMOKE"

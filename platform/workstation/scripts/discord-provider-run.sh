@@ -5,8 +5,10 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 WORKSTATION_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 UV_BIN="${ORDIVON_UV_BIN:-uv}"
 DEFAULT_TOKEN_FILE="${HOME}/.config/ordivon/discord/user-token"
+DEFAULT_PROXY="http://127.0.0.1:19981"
 
 token_file=""
+proxy_url="${ORDIVON_DISCORD_PROXY:-$DEFAULT_PROXY}"
 provider_args=()
 
 while (($#)); do
@@ -14,6 +16,11 @@ while (($#)); do
     --token-file)
       [[ $# -ge 2 ]] || { echo "--token-file requires a path" >&2; exit 2; }
       token_file="$2"
+      shift 2
+      ;;
+    --proxy)
+      [[ $# -ge 2 ]] || { echo "--proxy requires a URL" >&2; exit 2; }
+      proxy_url="$2"
       shift 2
       ;;
     --)
@@ -48,11 +55,11 @@ if [[ -n "$token_file" ]]; then
   chmod 600 "$token_file" 2>/dev/null || true
   unset ORDIVON_DISCORD_USER_TOKEN || true
   export ORDIVON_DISCORD_TOKEN_FILE="$token_file"
-  exec "$UV_BIN" run --group discord python -m workstation.discord_user_provider     --token-file "$token_file" "${provider_args[@]}"
+  exec "$UV_BIN" run --group discord python -m workstation.discord_user_provider     --token-file "$token_file" --proxy "$proxy_url" "${provider_args[@]}"
 fi
 
 if [[ -n "${ORDIVON_DISCORD_USER_TOKEN:-}" ]]; then
-  exec "$UV_BIN" run --group discord python -m workstation.discord_user_provider     "${provider_args[@]}"
+  exec "$UV_BIN" run --group discord python -m workstation.discord_user_provider     --proxy "$proxy_url" "${provider_args[@]}"
 fi
 
 echo "Discord credential is not configured. Install a token file with discord-provider-install-token.sh or set ORDIVON_DISCORD_USER_TOKEN." >&2

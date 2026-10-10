@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import workstation.discord_user_provider as provider_module
 from workstation.discord_user_provider import (
     DiscordUserProvider,
     DiscordUserProviderError,
@@ -698,3 +699,37 @@ def test_archived_thread_cursor_modes_reject_ambiguous_or_wrong_cursor_types():
             await provider.close()
 
     run(scenario())
+
+
+def test_provider_constructs_library_client_with_scoped_proxy(monkeypatch):
+    captured = {}
+
+    class FakeDiscordModule:
+        @staticmethod
+        def Client(**kwargs):
+            captured.update(kwargs)
+            return FakeClient()
+
+    monkeypatch.setattr(provider_module, "_discord", FakeDiscordModule)
+    provider = DiscordUserProvider(
+        "token",
+        proxy="http://127.0.0.1:19981",
+    )
+
+    assert isinstance(provider._client, FakeClient)
+    assert captured == {"proxy": "http://127.0.0.1:19981"}
+
+
+def test_provider_without_proxy_preserves_library_default(monkeypatch):
+    captured = {}
+
+    class FakeDiscordModule:
+        @staticmethod
+        def Client(**kwargs):
+            captured.update(kwargs)
+            return FakeClient()
+
+    monkeypatch.setattr(provider_module, "_discord", FakeDiscordModule)
+    DiscordUserProvider("token")
+
+    assert captured == {}

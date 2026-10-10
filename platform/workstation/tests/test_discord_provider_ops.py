@@ -101,6 +101,7 @@ def test_launcher_prefers_file_and_drops_stale_direct_env(tmp_path: Path) -> Non
     assert "DIRECT_TOKEN_PRESENT=yes" not in proc.stdout
     assert f"TOKEN_FILE={target}" in proc.stdout
     assert "--token-file" in proc.stdout
+    assert "--proxy http://127.0.0.1:19981" in proc.stdout
     assert "workstation.discord_user_provider" in proc.stdout
 
 
@@ -165,6 +166,8 @@ def make_fake_dce(tmp_path: Path) -> Path:
         "set -euo pipefail\n"
         "if [[ \"${1:-}\" == \"--version\" ]]; then printf 'v2.48.0\\n'; exit 0; fi\n"
         "printf 'DISCORD_TOKEN_PRESENT=%s\\n' \"${DISCORD_TOKEN:+yes}\"\n"
+        "printf 'HTTPS_PROXY=%s\\n' \"${HTTPS_PROXY:-}\"\n"
+        "printf 'https_proxy=%s\\n' \"${https_proxy:-}\"\n"
         "printf 'DCE_ARGS=%s\\n' \"$*\"\n",
         encoding="utf-8",
     )
@@ -201,6 +204,8 @@ def test_dce_runner_uses_shared_file_without_echoing_token(tmp_path: Path) -> No
     assert SENTINEL not in proc.stdout
     assert SENTINEL not in proc.stderr
     assert "DISCORD_TOKEN_PRESENT=yes" in proc.stdout
+    assert "HTTPS_PROXY=http://127.0.0.1:19981" in proc.stdout
+    assert "https_proxy=http://127.0.0.1:19981" in proc.stdout
     assert "DCE_ARGS=export --channel 123" in proc.stdout
 
 
@@ -227,7 +232,7 @@ def make_fake_provider_runner(tmp_path: Path, *, empty_history: bool = False, fa
         '[{"id":"9001","channelId":"1505183172474699827",'
         '"guildId":"1134557553011998840","content":"synthetic"}]'
     )
-    thread_exit = "exit 31" if fail_threads else "printf '[]\\n'; exit 0"
+    threads_exit = "exit 31" if fail_threads else "printf '[]\\n'; exit 0"
     path.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
@@ -238,7 +243,8 @@ def make_fake_provider_runner(tmp_path: Path, *, empty_history: bool = False, fa
         "  channel) printf '{\"id\":\"1505183172474699827\",\"guildId\":\"1134557553011998840\"}\\n' ;;\n"
         f"  messages) printf '%s\\n' '{history}' ;;\n"
         "  message) printf '{\"id\":\"9001\",\"channelId\":\"1505183172474699827\"}\\n' ;;\n"
-        f"  channel-threads) {thread_exit} ;;\n"
+        f"  threads) {threads_exit} ;;\n"
+        "  channel-threads) printf '[]\\n'; exit 0 ;;\n"
         "  members) printf '[{\"id\":\"77\"}]\\n' ;;\n"
         "  *) exit 32 ;;\n"
         "esac\n",
@@ -278,11 +284,11 @@ def test_live_smoke_runs_full_unattended_contract_with_synthetic_runner(tmp_path
     assert payload["recentMessageCount"] == 1
     assert payload["selectedMessageId"] == "9001"
     assert payload["exactMessageRoundTrip"] is True
-    assert payload["gatewayOperation"] == "channel-threads"
+    assert payload["gatewayOperation"] == "threads"
     assert payload["providerCallsExecuted"] == 6
 
 
-def test_live_smoke_uses_members_as_gateway_fallback(tmp_path: Path) -> None:
+def test_live_smoke_fails_when_guild_threads_gateway_witness_fails(tmp_path: Path) -> None:
     env = clean_env(tmp_path)
     fake = make_fake_provider_runner(tmp_path, fail_threads=True)
     env["ORDIVON_DISCORD_RUNNER"] = str(fake)
@@ -292,11 +298,11 @@ def test_live_smoke_uses_members_as_gateway_fallback(tmp_path: Path) -> None:
 
     proc = run_script(SMOKE, env=env)
 
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 25, proc.stderr
     payload = json.loads(proc.stdout)
-    assert payload["status"] == "PASS_AUTHENTICATED_SMOKE"
-    assert payload["gatewayOperation"] == "members"
-    assert payload["providerCallsExecuted"] == 7
+    assert payload["status"] == "GATEWAY_FAILED"
+    assert payload["failedStep"] == "gateway-required-operation"
+    assert payload["providerCallsExecuted"] == 6
 
 
 def test_live_smoke_empty_history_is_partial_not_false_pass(tmp_path: Path) -> None:
@@ -315,7 +321,7 @@ def test_live_smoke_empty_history_is_partial_not_false_pass(tmp_path: Path) -> N
     assert payload["recentMessageCount"] == 0
     assert payload["selectedMessageId"] is None
     assert payload["exactMessageRoundTrip"] is False
-    assert payload["gatewayOperation"] == "channel-threads"
+    assert payload["gatewayOperation"] == "threads"
 
 
 def make_fake_provider_runner_with_channel_guild(
@@ -376,3 +382,32 @@ def test_live_smoke_rejects_wrong_target_channel_guild_binding(tmp_path: Path) -
     assert payload["status"] == "ACCESS_FAILED"
     assert payload["failedStep"] == "target-channel"
     assert payload["providerCallsExecuted"] == 3
+
+
+def test_launcher_allows_explicit_scoped_proxy_override(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_uv = make_fake_uv(tmp_path)
+    env["ORDIVON_UV_BIN"] = str(fake_uv)
+    env["ORDIVON_DISCORD_USER_TOKEN"] = SENTINEL
+    env["ORDIVON_DISCORD_PROXY"] = "http://127.0.0.1:29981"
+
+    proc = run_script(RUN, "guilds", env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "--proxy http://127.0.0.1:29981" in proc.stdout
+    assert SENTINEL not in proc.stdout + proc.stderr
+
+
+def test_dce_runner_allows_explicit_scoped_proxy_override(tmp_path: Path) -> None:
+    env = clean_env(tmp_path)
+    fake_dce = make_fake_dce(tmp_path)
+    env["ORDIVON_DCE_CLI"] = str(fake_dce)
+    env["ORDIVON_DISCORD_USER_TOKEN"] = SENTINEL
+    env["ORDIVON_DCE_PROXY"] = "http://127.0.0.1:29981"
+
+    proc = run_script(DCE_RUN, "export", "--channel", "123", env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "HTTPS_PROXY=http://127.0.0.1:29981" in proc.stdout
+    assert "https_proxy=http://127.0.0.1:29981" in proc.stdout
+    assert SENTINEL not in proc.stdout + proc.stderr

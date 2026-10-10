@@ -378,22 +378,28 @@ async def _collect(value: Any, *, limit: int | None = None) -> list[Any]:
 class DiscordUserProvider:
     """On-demand Discord user-account provider backed by discord.py-self."""
 
-    def __init__(self, token: str, *, client: Any | None = None) -> None:
+    def __init__(
+        self,
+        token: str,
+        *,
+        client: Any | None = None,
+        proxy: str | None = None,
+    ) -> None:
         if not token or not token.strip():
             raise DiscordUserProviderError("Discord user token is empty")
         self._token = token.strip()
-        self._client = client or self._create_client()
+        self._client = client or self._create_client(proxy=proxy)
         self._logged_in = False
         self._gateway_active = False
         self._gateway_task: asyncio.Task[Any] | None = None
 
     @staticmethod
-    def _create_client() -> Any:
+    def _create_client(*, proxy: str | None = None) -> Any:
         if _discord is None:
             raise DiscordUserProviderError(
                 "discord.py-self is not installed; install dependency group 'discord'"
             )
-        return _discord.Client()
+        return _discord.Client(proxy=proxy) if proxy else _discord.Client()
 
     async def open(self) -> None:
         if self._logged_in:
@@ -922,6 +928,10 @@ def _parser() -> argparse.ArgumentParser:
         "--token-file",
         help=f"credential file (otherwise {TOKEN_FILE_ENV}, {TOKEN_ENV}, or {DEFAULT_TOKEN_FILE})",
     )
+    parser.add_argument(
+        "--proxy",
+        help="HTTP proxy URL for Discord REST and Gateway transport",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("status")
@@ -1008,7 +1018,7 @@ def _parser() -> argparse.ArgumentParser:
 
 async def _run_cli(args: argparse.Namespace) -> Any:
     token = load_user_token(token_file=args.token_file)
-    provider = DiscordUserProvider(token)
+    provider = DiscordUserProvider(token, proxy=args.proxy)
     await provider.open()
     try:
         if args.command in {"members", "threads", "channel-threads"}:
