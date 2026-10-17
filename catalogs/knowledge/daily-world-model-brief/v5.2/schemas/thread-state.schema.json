@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordivon.local/schemas/daily-world-model-brief/v5.2/thread-state.schema.json",
+  "title": "Daily World-Model Brief ThreadState v5.2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "threadKey", "question", "lifecycle", "state", "stateDefinitionRevision", "evidenceDirection", "lastMaterialUpdateAt", "updatedAt"],
+  "properties": {
+    "schemaVersion": {"const": "5.2"},
+    "threadKey": {"type": "string", "minLength": 1},
+    "question": {"type": "string", "minLength": 1},
+    "lifecycle": {"enum": ["DORMANT", "ACTIVE", "RESOLVED", "RETIRED"]},
+    "state": {"type": "string", "minLength": 1},
+    "previousState": {"type": ["string", "null"]},
+    "stateDefinitionRevision": {"type": "string", "minLength": 1},
+    "evidenceDirection": {"enum": ["STRENGTHENING", "STABLE", "WEAKENING", "MIXED", "UNKNOWN"]},
+    "supportingEvidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "contraryEvidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "criticalAssumptions": {"type": "array", "items": {"type": "string"}},
+    "informationGaps": {"type": "array", "items": {"type": "string"}},
+    "indicators": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["indicatorKey", "observable", "role"],
+        "properties": {
+          "indicatorKey": {"type": "string", "minLength": 1},
+          "observable": {"type": "string", "minLength": 1},
+          "role": {"enum": ["SUPPORT", "WEAKEN", "FALSIFY", "INVALIDATE", "EARLY_WARNING", "NEXT_OBSERVATION"]},
+          "threshold": {"type": ["string", "null"]},
+          "persistenceRequirement": {"type": ["string", "null"]},
+          "latestObservation": {"type": ["string", "null"]},
+          "observedAt": {"type": ["string", "null"]},
+          "evidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+        }
+      }
+    },
+    "lastMaterialUpdateAt": {"type": ["string", "null"]},
+    "lastEvidenceReviewAt": {"type": ["string", "null"]},
+    "updatedAt": {"type": "string", "minLength": 1},
+    "sourceIdentity": {"type": ["string", "null"]},
+    "sourceDigest": {"type": ["string", "null"]}
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "5.2",
+  "threadKey": "thread:us-equity-concentration-fracture",
+  "question": "Will the divergence between cap-weight US equity resilience and median-stock/rates/credit deterioration converge through breadth catch-up, time/rotation repair, leader reset, or propagation into broad credit/earnings/funding?",
+  "revision": "r1",
+  "scope": "US large-cap equity market structure and its transmission into credit/earnings/funding; not an election or trade recommendation model.",
+  "states": [
+    {"state": "BROAD_EXPANSION", "definition": "Headline indices and cross-sectional participation are jointly healthy; no material representativeness fracture."},
+    {"state": "NARROWING", "definition": "Headline index resilience persists while participation/concentration measures weaken, but broad internal fracture is not yet established."},
+    {"state": "INTERNAL_FRACTURE", "definition": "Headline index remains resilient/high while multiple independent distribution measures show substantial median-stock deterioration."},
+    {"state": "LEADER_ISOLATION", "definition": "A small leader cohort carries most index resilience while breadth/median conditions remain weak and leader dependence rises."},
+    {"state": "CREDIT_EARNINGS_TRANSMISSION", "definition": "Weak-stock fracture is propagating into broad credit, primary/refinancing conditions and/or earnings-revision breadth beyond the weakest tail."},
+    {"state": "FUNDING_DELEVERAGING", "definition": "Funding/liquidity impairment and forced balance-sheet adjustment are observable, not merely spread repricing."},
+    {"state": "BREADTH_CATCHUP", "definition": "Participation repairs through laggard/equal-weight improvement without material broad-credit/funding deterioration."},
+    {"state": "TIME_ROTATION_REPAIR", "definition": "Headline index consolidates/rotates while internal participation repairs and systemic transmission does not deepen."},
+    {"state": "LEADER_RESET", "definition": "Leaders reprice downward, narrowing the index/median gap, while broad funding remains orderly."}
+  ],
+  "transitions": [
+    {
+      "from": ["BROAD_EXPANSION", "NARROWING"],
+      "to": "INTERNAL_FRACTURE",
+      "requiresAll": ["headline_index_resilient_or_near_highs", "multiple_breadth_or_distribution_measures_materially_weak"],
+      "requiresAny": ["new_lows_dominate_new_highs_persistently", "sub_50pct_above_200dma", "equal_weight_materially_lags_cap_weight", "large_share_constituents_in_own_bear_market"],
+      "blocks": ["breadth_metrics_definition_or_timestamp_mismatch_unresolved"],
+      "minimumPersistence": "Use multiple independent distribution measures and avoid treating clustered daily observations as independent samples.",
+      "notes": "This transition is descriptive, not a crash forecast."
+    },
+    {
+      "from": ["INTERNAL_FRACTURE"],
+      "to": "LEADER_ISOLATION",
+      "requiresAll": ["leader_cohort_retains_relative_strength", "breadth_remains_weak"],
+      "requiresAny": ["top_weight_concentration_rises", "leader_earnings_or_fcf_remain_resilient", "index_return_dependence_on_small_cohort_rises"],
+      "blocks": ["broad_participation_repairs"],
+      "minimumPersistence": "Multi-session evidence; not one-day attribution.",
+      "notes": null
+    },
+    {
+      "from": ["INTERNAL_FRACTURE", "LEADER_ISOLATION"],
+      "to": "CREDIT_EARNINGS_TRANSMISSION",
+      "requiresAll": ["weakest_credit_or_rate_sensitive_sectors_under_pressure"],
+      "requiresAny": ["broad_hy_widens_materially", "ig_widens_with_primary_market_friction", "refinancing_or_issuance_functioning_deteriorates", "earnings_revision_breadth_turns_broadly_negative"],
+      "blocks": ["stress_remains_confined_to_weakest_credit_with_orderly_broad_funding"],
+      "minimumPersistence": "Require propagation beyond the weakest tail; credit repricing alone is insufficient.",
+      "notes": null
+    },
+    {
+      "from": ["CREDIT_EARNINGS_TRANSMISSION"],
+      "to": "FUNDING_DELEVERAGING",
+      "requiresAll": ["funding_or_liquidity_impairment_observed"],
+      "requiresAny": ["forced_sales_or_margin_deleveraging", "repo_or_haircut_deterioration", "dealer_intermediation_impairment", "refinancing_shutdown_or_failed_syndication_cluster"],
+      "blocks": ["orderly_primary_and_funding_markets"],
+      "minimumPersistence": "Operational funding evidence required; spread widening is not enough.",
+      "notes": null
+    },
+    {
+      "from": ["INTERNAL_FRACTURE", "LEADER_ISOLATION"],
+      "to": "BREADTH_CATCHUP",
+      "requiresAll": ["breadth_and_equal_weight_improve"],
+      "requiresAny": ["rate_pressure_eases", "earnings_breadth_improves", "cyclicals_and_small_mid_caps_participate"],
+      "blocks": ["broad_credit_funding_deterioration_deepens"],
+      "minimumPersistence": "Sustained multi-session repair, not one rotation day.",
+      "notes": null
+    },
+    {
+      "from": ["INTERNAL_FRACTURE", "LEADER_ISOLATION"],
+      "to": "TIME_ROTATION_REPAIR",
+      "requiresAll": ["headline_index_consolidates_or_rotates", "internal_participation_improves"],
+      "requiresAny": ["leader_relative_strength_cools_without_broad_selloff", "sector_participation_broadens"],
+      "blocks": ["broad_credit_funding_deterioration_deepens"],
+      "minimumPersistence": "Weeks rather than a single day where possible.",
+      "notes": null
+    },
+    {
+      "from": ["INTERNAL_FRACTURE", "LEADER_ISOLATION"],
+      "to": "LEADER_RESET",
+      "requiresAll": ["leader_prices_or_valuations_reprice_down", "broad_funding_remains_orderly"],
+      "requiresAny": ["index_median_gap_narrows_via_leader_decline", "top_weight_concentration_falls"],
+      "blocks": ["funding_deleveraging_evidence"],
+      "minimumPersistence": "Require evidence the convergence is primarily leader repricing rather than systemic funding impairment.",
+      "notes": null
+    }
+  ],
+  "forbiddenSoleEvidence": ["S&P 500 level", "one-day new-high/new-low count", "historical analogy to 1929/2000", "VIX alone"],
+  "indicatorCatalog": [
+    {"indicatorKey": "cap_vs_equal", "observable": "Cap-weight vs equal-weight relative performance", "role": "distribution"},
+    {"indicatorKey": "breadth_200dma", "observable": "Share of constituents above 200-day moving average", "role": "distribution"},
+    {"indicatorKey": "new_highs_lows", "observable": "52-week new highs vs lows with definition/persistence preserved", "role": "distribution"},
+    {"indicatorKey": "median_drawdown", "observable": "Median constituent drawdown from own high", "role": "distribution"},
+    {"indicatorKey": "credit_tiers", "observable": "CCC, broad HY, IG and primary/refinancing conditions", "role": "transmission"},
+    {"indicatorKey": "leader_fundamentals", "observable": "Top-weight earnings revisions, margins, FCF and financing", "role": "leader resilience"},
+    {"indicatorKey": "funding", "observable": "Repo/haircuts/dealer/issuance/refinancing functioning", "role": "systemic frontier"}
+  ]
+}

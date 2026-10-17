@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "5.2",
+  "editionId": "acceptance:high-news:2026-09-30:render-v52",
+  "researchPacketEditionId": "acceptance:high-news:2026-09-30",
+  "researchPacketDigest": null,
+  "usedEvidenceIds": ["ev-bonds", "ev-china-pmi", "ev-dots"],
+  "usedClaimIds": ["cl-bonds", "cl-china", "cl-dots"],
+  "usedJudgmentIds": ["j-market", "j-china", "j-dots"],
+  "usedNewsIds": ["news-market", "news-china", "news-dots"],
+  "newResearchPerformed": false,
+  "unpacketizedAssertions": 0,
+  "status": "PASS",
+  "notes": ["Acceptance render is intentionally SNAPSHOT; no prior-state transition was rendered."]
+}

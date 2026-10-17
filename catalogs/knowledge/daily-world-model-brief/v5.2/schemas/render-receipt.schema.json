@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordivon.local/schemas/daily-world-model-brief/v5.2/render-receipt.schema.json",
+  "title": "Daily World-Model Brief RenderReceipt v5.2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "editionId", "researchPacketEditionId", "usedEvidenceIds", "usedClaimIds", "usedJudgmentIds", "usedNewsIds", "newResearchPerformed", "unpacketizedAssertions", "status"],
+  "properties": {
+    "schemaVersion": {"const": "5.2"},
+    "editionId": {"type": "string", "minLength": 1},
+    "researchPacketEditionId": {"type": "string", "minLength": 1},
+    "researchPacketDigest": {"type": ["string", "null"]},
+    "usedEvidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "usedClaimIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "usedJudgmentIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "usedNewsIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "newResearchPerformed": {"const": false},
+    "unpacketizedAssertions": {"const": 0},
+    "status": {"enum": ["PASS", "DEGRADED"]},
+    "notes": {"type": "array", "items": {"type": "string"}}
+  }
+}

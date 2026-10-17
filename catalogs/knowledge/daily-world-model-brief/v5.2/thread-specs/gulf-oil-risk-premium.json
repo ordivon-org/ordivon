@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "5.2",
+  "threadKey": "thread:gulf-oil-risk-premium",
+  "question": "Over the next 1–3 weeks, does physical/logistics recovery continue faster than new supply damage, and how much war/logistics risk premium remains compressible?",
+  "revision": "r1",
+  "scope": "Gulf crude and product physical/logistics risk transmission; not a universal oil-price regime model.",
+  "states": [
+    {"state": "WAR_PEAK", "definition": "Physical disruption and/or logistics impairment are near the observed episode peak and dominate deliverable-barrel conditions."},
+    {"state": "RE_ESCALATION", "definition": "After partial stabilization/compression, fresh physical/logistics deterioration is re-expanding supply risk."},
+    {"state": "STALEMATE", "definition": "Recovery and deterioration signals offset; no durable direction in deliverable-barrel constraints is established."},
+    {"state": "RISK_PREMIUM_COMPRESSION", "definition": "Multiple physical/logistics seams are improving and risk premia are compressing, but normal functioning has not been re-established across the chain."},
+    {"state": "NORMALISATION", "definition": "Physical throughput, logistics/insurance/freight and market-structure evidence jointly show sustained return toward ordinary functioning; residual war premium is no longer the dominant marginal driver."}
+  ],
+  "transitions": [
+    {
+      "from": ["WAR_PEAK", "RE_ESCALATION", "STALEMATE"],
+      "to": "RISK_PREMIUM_COMPRESSION",
+      "requiresAll": ["gulf_throughput_or_exports_improving", "no_new_major_export_node_loss"],
+      "requiresAny": ["freight_or_war_risk_insurance_easing", "physical_differentials_easing", "backwardation_easing", "alternative_route_capacity_improving"],
+      "blocks": ["effective_hormuz_shutdown", "major_saudi_uae_production_loss", "simultaneous_l0_l1_deterioration"],
+      "minimumPersistence": "Evidence must persist beyond a single headline/price move and include at least one physical L0 seam plus one independent logistics/market-structure seam.",
+      "notes": "Price decline alone is insufficient."
+    },
+    {
+      "from": ["RISK_PREMIUM_COMPRESSION", "STALEMATE"],
+      "to": "NORMALISATION",
+      "requiresAll": ["sustained_export_and_strait_throughput_recovery", "freight_and_insurance_near_ordinary_functioning", "no_material_export_node_disruption"],
+      "requiresAny": ["physical_differentials_normalising", "curve_structure_normalising", "product_tightness_easing"],
+      "blocks": ["material_product_shortage_persists", "war_risk_insurance_remains_episode_extreme", "major_route_impairment_persists"],
+      "minimumPersistence": "Multi-day sustained confirmation across physical plus logistics/market-structure evidence.",
+      "notes": "Crude and products must be assessed separately."
+    },
+    {
+      "from": ["RISK_PREMIUM_COMPRESSION", "NORMALISATION", "STALEMATE"],
+      "to": "RE_ESCALATION",
+      "requiresAll": ["fresh_physical_or_logistics_deterioration"],
+      "requiresAny": ["exports_or_throughput_fall", "cancellations_rise", "physical_premiums_worsen", "freight_or_insurance_worsen", "product_tightness_worsens"],
+      "blocks": [],
+      "minimumPersistence": "A material physical/logistics event may trigger immediately; purely rhetorical escalation requires confirming operational evidence.",
+      "notes": null
+    }
+  ],
+  "forbiddenSoleEvidence": ["Brent spot price", "front-month daily return", "political rhetoric", "single anonymous ceasefire rumour"],
+  "indicatorCatalog": [
+    {"indicatorKey": "gulf_exports", "observable": "Actual/estimated Gulf crude exports and terminal loadings", "role": "physical L0"},
+    {"indicatorKey": "strait_throughput", "observable": "Hormuz/Bab el-Mandeb vessel/throughput evidence when relevant", "role": "physical/logistics L0"},
+    {"indicatorKey": "physical_differentials", "observable": "Grade/physical differentials", "role": "market-structure L1"},
+    {"indicatorKey": "freight_insurance", "observable": "VLCC freight and war-risk insurance", "role": "logistics L1"},
+    {"indicatorKey": "curve", "observable": "Backwardation/curve structure", "role": "market-structure L1"},
+    {"indicatorKey": "product_cracks", "observable": "Diesel/gasoil cracks and product tightness", "role": "product constraint L1"}
+  ]
+}

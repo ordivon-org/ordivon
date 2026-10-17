@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordivon.local/schemas/daily-world-model-brief/v5.2/research-packet.schema.json",
+  "title": "Daily World-Model Brief ResearchPacket v5.2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "editionId", "runtimeMode", "protocol", "clock", "evidence", "claims", "judgments", "newsObjects", "threadEvaluations", "verification"],
+  "properties": {
+    "schemaVersion": {"const": "5.2"},
+    "editionId": {"type": "string", "minLength": 1},
+    "runtimeMode": {"enum": ["STATEFUL", "SNAPSHOT", "DEGRADED"]},
+    "protocol": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "identity"],
+      "properties": {
+        "status": {"enum": ["VERIFIED", "FALLBACK"]},
+        "identity": {"type": "string", "minLength": 1},
+        "digest": {"type": ["string", "null"]},
+        "sourceRevision": {"type": ["string", "null"]}
+      }
+    },
+    "priorState": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": {"enum": ["VERIFIED", "PARTIAL", "UNAVAILABLE"]},
+        "editionId": {"type": ["string", "null"]},
+        "identity": {"type": ["string", "null"]},
+        "digest": {"type": ["string", "null"]}
+      }
+    },
+    "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timezone", "researchCutoffAt"],
+      "properties": {
+        "timezone": {"const": "Asia/Shanghai"},
+        "editionDate": {"type": ["string", "null"], "format": "date"},
+        "researchStartedAt": {"type": ["string", "null"], "format": "date-time"},
+        "researchCutoffAt": {"type": ["string", "null"], "format": "date-time"},
+        "coverageStartAt": {"type": ["string", "null"], "format": "date-time"},
+        "coverageEndAt": {"type": ["string", "null"], "format": "date-time"},
+        "marketCutoffAt": {"type": ["string", "null"], "format": "date-time"}
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/evidenceRecord"}
+    },
+    "claims": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/claim"}
+    },
+    "judgments": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/judgment"}
+    },
+    "newsObjects": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/newsObject"}
+    },
+    "threadEvaluations": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/threadEvaluation"}
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["overall", "gates"],
+      "properties": {
+        "overall": {"enum": ["PASS", "DEGRADED", "FAIL"]},
+        "gates": {
+          "type": "array",
+          "minItems": 8,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["gate", "status"],
+            "properties": {
+              "gate": {"enum": ["prior_state", "temporal", "evidence", "uncertainty", "causality", "judgment", "scope", "editorial_rendering"]},
+              "status": {"enum": ["PASS", "FAIL", "UNKNOWN"]},
+              "note": {"type": ["string", "null"]}
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "evidenceRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidenceId", "identity", "title", "sourceType", "lifecycle", "observedAt"],
+      "properties": {
+        "evidenceId": {"type": "string", "minLength": 1},
+        "identity": {"type": "string", "minLength": 1},
+        "title": {"type": "string", "minLength": 1},
+        "sourceType": {"enum": ["PRIMARY", "SECONDARY", "DATASET", "PAPER", "FILING", "REGULATORY", "OTHER"]},
+        "publisher": {"type": ["string", "null"]},
+        "occurredAt": {"type": ["string", "null"]},
+        "publishedAt": {"type": ["string", "null"]},
+        "dataAsOf": {"type": ["string", "null"]},
+        "observedAt": {"type": "string", "minLength": 1},
+        "geography": {"type": ["string", "null"]},
+        "scope": {"type": ["string", "null"]},
+        "lifecycle": {"enum": ["ACTIVE", "STALE", "SUPERSEDED", "CONTRADICTED", "RECALLED", "EXPIRED"]},
+        "notes": {"type": ["string", "null"]}
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claimId", "kind", "text", "factStatus", "evidenceIds"],
+      "properties": {
+        "claimId": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["FACT", "INTERPRETATION", "ANALYTICAL_JUDGMENT", "FORECAST", "UNKNOWN"]},
+        "text": {"type": "string", "minLength": 1},
+        "factStatus": {"enum": ["VERIFIED", "PARTIALLY_VERIFIED", "DISPUTED", "UNRESOLVED", "NOT_APPLICABLE"]},
+        "evidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "contraryEvidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "dataAsOf": {"type": ["string", "null"]},
+        "scope": {"type": ["string", "null"]}
+      }
+    },
+    "judgment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["judgmentId", "text", "object", "timeframe", "supportingClaimIds", "falsifier", "confidenceBasis"],
+      "properties": {
+        "judgmentId": {"type": "string", "minLength": 1},
+        "text": {"type": "string", "minLength": 1},
+        "object": {"type": "string", "minLength": 1},
+        "timeframe": {"type": "string", "minLength": 1},
+        "supportingClaimIds": {"type": "array", "minItems": 1, "items": {"type": "string"}, "uniqueItems": true},
+        "contraryClaimIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "keyAssumption": {"type": ["string", "null"]},
+        "falsifier": {"type": "string", "minLength": 1},
+        "likelihood": {"enum": ["ALMOST_NO_CHANCE", "VERY_UNLIKELY", "UNLIKELY", "ROUGHLY_EVEN_CHANCE", "LIKELY", "VERY_LIKELY", "ALMOST_CERTAIN", "NOT_APPLICABLE"]},
+        "confidenceBasis": {"type": "string", "minLength": 1},
+        "priorStateBinding": {"type": ["string", "null"]},
+        "changeType": {"enum": ["NEW", "UNCHANGED", "STRENGTHENED", "WEAKENED", "REVISED", "REVERSED", "WITHDRAWN", "NOT_APPLICABLE"]}
+      }
+    },
+    "newsObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["newsId", "event", "todayDelta", "claimIds", "judgmentIds", "affectedThreadKeys", "admissionStatus", "primarySection"],
+      "properties": {
+        "newsId": {"type": "string", "minLength": 1},
+        "event": {"type": "string", "minLength": 1},
+        "todayDelta": {"type": "string", "minLength": 1},
+        "claimIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "judgmentIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "affectedThreadKeys": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "admissionStatus": {"enum": ["ADMIT", "REJECT", "HOLD"]},
+        "rejectionReason": {"type": ["string", "null"]},
+        "primarySection": {"type": "string", "minLength": 1}
+      }
+    },
+    "threadEvaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadKey", "stateOwnerStatus", "transitionStatus"],
+      "properties": {
+        "threadKey": {"type": "string", "minLength": 1},
+        "stateOwnerStatus": {"enum": ["VERIFIED", "PARTIAL", "UNAVAILABLE"]},
+        "priorState": {"type": ["string", "null"]},
+        "proposedState": {"type": ["string", "null"]},
+        "transitionStatus": {"enum": ["NOT_EVALUATED", "NO_CHANGE", "ELIGIBLE", "BLOCKED", "UNKNOWN"]},
+        "guardEvidenceIds": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "blockingReason": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

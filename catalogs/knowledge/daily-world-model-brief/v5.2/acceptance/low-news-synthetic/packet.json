@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "5.2",
+  "editionId": "acceptance:low-news:synthetic",
+  "runtimeMode": "STATEFUL",
+  "protocol": {
+    "status": "VERIFIED",
+    "identity": "daily-world-model-brief/v5.2@acceptance",
+    "digest": null,
+    "sourceRevision": "9e4452cb45a4d61e2380994519aa6f644876f8dc"
+  },
+  "priorState": {
+    "status": "VERIFIED",
+    "editionId": "acceptance:low-news:synthetic:prior",
+    "identity": "synthetic-prior-state",
+    "digest": "sha256:synthetic"
+  },
+  "clock": {
+    "timezone": "Asia/Shanghai",
+    "editionDate": "2099-01-02",
+    "researchStartedAt": null,
+    "researchCutoffAt": "2099-01-02T09:00:00+08:00",
+    "coverageStartAt": "2099-01-01T09:00:00+08:00",
+    "coverageEndAt": "2099-01-02T09:00:00+08:00",
+    "marketCutoffAt": null
+  },
+  "evidence": [],
+  "claims": [],
+  "judgments": [],
+  "newsObjects": [],
+  "threadEvaluations": [],
+  "verification": {
+    "overall": "PASS",
+    "gates": [
+      {"gate": "prior_state", "status": "PASS", "note": "Synthetic verified prior; no material delta admitted."},
+      {"gate": "temporal", "status": "PASS", "note": null},
+      {"gate": "evidence", "status": "PASS", "note": "No unsupported item was admitted."},
+      {"gate": "uncertainty", "status": "PASS", "note": null},
+      {"gate": "causality", "status": "PASS", "note": null},
+      {"gate": "judgment", "status": "PASS", "note": "No new judgment was manufactured."},
+      {"gate": "scope", "status": "PASS", "note": null},
+      {"gate": "editorial_rendering", "status": "PASS", "note": "Optional sections remain absent."}
+    ]
+  }
+}

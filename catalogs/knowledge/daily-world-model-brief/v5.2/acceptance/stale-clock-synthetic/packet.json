@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "5.2",
+  "editionId": "acceptance:stale-clock:synthetic",
+  "runtimeMode": "DEGRADED",
+  "protocol": {"status": "VERIFIED", "identity": "daily-world-model-brief/v5.2@acceptance", "digest": null, "sourceRevision": "9e4452cb45a4d61e2380994519aa6f644876f8dc"},
+  "priorState": {"status": "UNAVAILABLE", "editionId": null, "identity": null, "digest": null},
+  "clock": {"timezone": "Asia/Shanghai", "editionDate": "2099-01-10", "researchStartedAt": null, "researchCutoffAt": "2099-01-10T09:00:00+08:00", "coverageStartAt": "2099-01-09T09:00:00+08:00", "coverageEndAt": "2099-01-10T09:00:00+08:00", "marketCutoffAt": "2099-01-10T08:55:00+08:00"},
+  "evidence": [
+    {"evidenceId": "ev-slow", "identity": "synthetic://weekly-financial-conditions", "title": "Synthetic weekly financial conditions index", "sourceType": "DATASET", "publisher": "Synthetic", "occurredAt": null, "publishedAt": "2099-01-10", "dataAsOf": "2098-12-27", "observedAt": "2099-01-10T08:00:00+08:00", "geography": "Exampleland", "scope": "weekly broad conditions", "lifecycle": "ACTIVE", "notes": "DataAsOf is two weeks before the fresh shock."},
+    {"evidenceId": "ev-fresh", "identity": "synthetic://fresh-long-yield-shock", "title": "Synthetic fresh long-yield shock", "sourceType": "DATASET", "publisher": "Synthetic", "occurredAt": "2099-01-10T08:30:00+08:00", "publishedAt": "2099-01-10T08:31:00+08:00", "dataAsOf": "2099-01-10T08:30:00+08:00", "observedAt": "2099-01-10T08:35:00+08:00", "geography": "Exampleland", "scope": "long-duration market", "lifecycle": "ACTIVE", "notes": null}
+  ],
+  "claims": [
+    {"claimId": "cl-slow", "kind": "FACT", "text": "The stale weekly index measured loose conditions as of two weeks earlier.", "factStatus": "VERIFIED", "evidenceIds": ["ev-slow"], "contraryEvidenceIds": [], "dataAsOf": "2098-12-27", "scope": "weekly broad conditions"},
+    {"claimId": "cl-fresh", "kind": "FACT", "text": "A material long-yield shock occurred after the weekly index measurement window.", "factStatus": "VERIFIED", "evidenceIds": ["ev-fresh"], "contraryEvidenceIds": [], "dataAsOf": "2099-01-10T08:30:00+08:00", "scope": "long-duration market"}
+  ],
+  "judgments": [
+    {"judgmentId": "j-clock", "text": "Current broad financial conditions cannot be asserted from the stale weekly index alone; the post-index shock makes the current state partially observed.", "object": "current financial conditions", "timeframe": "current", "supportingClaimIds": ["cl-slow", "cl-fresh"], "contraryClaimIds": [], "keyAssumption": "The fresh shock is material enough that the older aggregate may not represent current conditions.", "falsifier": "A new broad financial-conditions reading covering the shock window confirms the old state remains representative.", "likelihood": "NOT_APPLICABLE", "confidenceBasis": "Clock mismatch is known; current broad-state measurement is not yet available.", "priorStateBinding": null, "changeType": "NOT_APPLICABLE"}
+  ],
+  "newsObjects": [
+    {"newsId": "news-clock", "event": "Fresh shock occurs after slow financial-conditions measurement", "todayDelta": "The observation clocks diverged enough to block a current broad-state assertion.", "claimIds": ["cl-slow", "cl-fresh"], "judgmentIds": ["j-clock"], "affectedThreadKeys": [], "admissionStatus": "ADMIT", "rejectionReason": null, "primarySection": "core"}
+  ],
+  "threadEvaluations": [],
+  "verification": {
+    "overall": "DEGRADED",
+    "gates": [
+      {"gate": "prior_state", "status": "PASS", "note": "No cross-edition delta claim."},
+      {"gate": "temporal", "status": "UNKNOWN", "note": "Current broad conditions remain unmeasured after the fresh shock."},
+      {"gate": "evidence", "status": "PASS", "note": null},
+      {"gate": "uncertainty", "status": "PASS", "note": "Partial observation is explicit."},
+      {"gate": "causality", "status": "PASS", "note": null},
+      {"gate": "judgment", "status": "PASS", "note": null},
+      {"gate": "scope", "status": "PASS", "note": null},
+      {"gate": "editorial_rendering", "status": "PASS", "note": null}
+    ]
+  }
+}

@@ -1,0 +1,208 @@
+{
+  "schemaVersion": "5.2",
+  "editionId": "acceptance:high-news:2026-09-30",
+  "runtimeMode": "SNAPSHOT",
+  "protocol": {
+    "status": "VERIFIED",
+    "identity": "daily-world-model-brief/v5.2@acceptance",
+    "digest": null,
+    "sourceRevision": "9e4452cb45a4d61e2380994519aa6f644876f8dc"
+  },
+  "priorState": {
+    "status": "UNAVAILABLE",
+    "editionId": null,
+    "identity": null,
+    "digest": null
+  },
+  "clock": {
+    "timezone": "Asia/Shanghai",
+    "editionDate": "2026-09-30",
+    "researchStartedAt": null,
+    "researchCutoffAt": "2026-09-30T23:36:00+08:00",
+    "coverageStartAt": "2026-09-29T23:36:00+08:00",
+    "coverageEndAt": "2026-09-30T23:36:00+08:00",
+    "marketCutoffAt": null
+  },
+  "evidence": [
+    {
+      "evidenceId": "ev-bonds",
+      "identity": "https://www.reuters.com/markets/europe/global-markets-view-europe-2026-09-30/",
+      "title": "Morning Bid: A cruel quarter for bonds",
+      "sourceType": "SECONDARY",
+      "publisher": "Reuters",
+      "occurredAt": "2026-09-30",
+      "publishedAt": "2026-09-30",
+      "dataAsOf": "2026-09-30",
+      "observedAt": "2026-09-30T23:36:00+08:00",
+      "geography": "Global",
+      "scope": "sovereign bonds and broad equity context",
+      "lifecycle": "ACTIVE",
+      "notes": "Reuters reported a sharp quarterly rise in global sovereign yields while equities remained resilient."
+    },
+    {
+      "evidenceId": "ev-china-pmi",
+      "identity": "https://www.reuters.com/world/china/chinese-factory-activity-returns-growth-september-amid-ai-boom-2026-09-30/",
+      "title": "Chinese factory activity expands in September amid AI boom",
+      "sourceType": "SECONDARY",
+      "publisher": "Reuters",
+      "occurredAt": "2026-09-30",
+      "publishedAt": "2026-09-30",
+      "dataAsOf": "2026-09",
+      "observedAt": "2026-09-30T23:36:00+08:00",
+      "geography": "China",
+      "scope": "September PMI surveys",
+      "lifecycle": "ACTIVE",
+      "notes": "Official manufacturing PMI 50.1; private RatingDog PMI 52.1; non-manufacturing PMI 50.2; consumption/property weakness remained."
+    },
+    {
+      "evidenceId": "ev-dots",
+      "identity": "https://www.reuters.com/business/openai-takes-meta-with-always-on-dots-agent-enterprise-ai-push-2026-09-29/",
+      "title": "OpenAI takes on Meta with dots agent in autonomous AI push",
+      "sourceType": "SECONDARY",
+      "publisher": "Reuters",
+      "occurredAt": "2026-09-29",
+      "publishedAt": "2026-09-29",
+      "dataAsOf": "2026-09-29",
+      "observedAt": "2026-09-30T23:36:00+08:00",
+      "geography": "United States",
+      "scope": "OpenAI DevDay product announcement",
+      "lifecycle": "ACTIVE",
+      "notes": "Dots were presented as always-on agents; live demos had technical glitches."
+    }
+  ],
+  "claims": [
+    {
+      "claimId": "cl-bonds",
+      "kind": "FACT",
+      "text": "Global sovereign bond yields rose sharply over the quarter while major equity indices remained comparatively resilient.",
+      "factStatus": "VERIFIED",
+      "evidenceIds": ["ev-bonds"],
+      "contraryEvidenceIds": [],
+      "dataAsOf": "2026-09-30",
+      "scope": "global markets"
+    },
+    {
+      "claimId": "cl-china",
+      "kind": "FACT",
+      "text": "China's official September manufacturing PMI was 50.1, while broader domestic-demand/property weakness remained part of the same current picture.",
+      "factStatus": "VERIFIED",
+      "evidenceIds": ["ev-china-pmi"],
+      "contraryEvidenceIds": [],
+      "dataAsOf": "2026-09",
+      "scope": "China macro"
+    },
+    {
+      "claimId": "cl-dots",
+      "kind": "FACT",
+      "text": "OpenAI launched always-on Dots agents at DevDay, and the live demonstration experienced technical glitches.",
+      "factStatus": "VERIFIED",
+      "evidenceIds": ["ev-dots"],
+      "contraryEvidenceIds": [],
+      "dataAsOf": "2026-09-29",
+      "scope": "AI agents"
+    }
+  ],
+  "judgments": [
+    {
+      "judgmentId": "j-market",
+      "text": "The coexistence of high sovereign yields and resilient headline equities is a cross-asset tension, but it does not by itself establish systemic financial stress; distribution, credit and funding evidence are needed to locate transmission.",
+      "object": "global market transmission",
+      "timeframe": "current market state",
+      "supportingClaimIds": ["cl-bonds"],
+      "contraryClaimIds": [],
+      "keyAssumption": "Headline equity resilience may mask heterogeneous balance-sheet exposure.",
+      "falsifier": "Broad participation, credit and funding indicators repair while yields remain elevated, showing the tension is being absorbed without meaningful propagation.",
+      "likelihood": "NOT_APPLICABLE",
+      "confidenceBasis": "The observation is well-supported; the transmission judgment is intentionally bounded because this replay packet does not include a complete credit/funding sensor set.",
+      "priorStateBinding": null,
+      "changeType": "NOT_APPLICABLE"
+    },
+    {
+      "judgmentId": "j-china",
+      "text": "The September PMI readings support a current manufacturing improvement but are insufficient to establish a broad domestic-demand recovery.",
+      "object": "China macro activity",
+      "timeframe": "September 2026 release window",
+      "supportingClaimIds": ["cl-china"],
+      "contraryClaimIds": [],
+      "keyAssumption": "PMI survey signals are interpreted as activity direction, not as a complete measure of household/property demand.",
+      "falsifier": "Broad consumption, private investment and property indicators improve consistently enough to invalidate the narrow-manufacturing interpretation.",
+      "likelihood": "NOT_APPLICABLE",
+      "confidenceBasis": "Direct current survey readings are clear, but broad recovery requires wider indicators not contained in the packet.",
+      "priorStateBinding": null,
+      "changeType": "NOT_APPLICABLE"
+    },
+    {
+      "judgmentId": "j-dots",
+      "text": "The Dots launch is evidence that persistent agent identity and always-on workflow integration are becoming explicit product primitives; launch evidence does not prove durable reliability.",
+      "object": "AI agent product architecture",
+      "timeframe": "current product generation",
+      "supportingClaimIds": ["cl-dots"],
+      "contraryClaimIds": [],
+      "keyAssumption": "Product architecture and production reliability are separate capability dimensions.",
+      "falsifier": "If the product does not sustain real persistent workflows or is withdrawn before repeated production use, the architectural significance would be overstated.",
+      "likelihood": "NOT_APPLICABLE",
+      "confidenceBasis": "The product launch is observable; reliability remains explicitly unproven and the demo glitches reinforce that boundary.",
+      "priorStateBinding": null,
+      "changeType": "NOT_APPLICABLE"
+    }
+  ],
+  "newsObjects": [
+    {
+      "newsId": "news-market",
+      "event": "Global bond selloff coexists with resilient equities",
+      "todayDelta": "Quarter-end evidence makes the duration/equity divergence a material current market question.",
+      "claimIds": ["cl-bonds"],
+      "judgmentIds": ["j-market"],
+      "affectedThreadKeys": ["thread:us-equity-concentration-fracture"],
+      "admissionStatus": "ADMIT",
+      "rejectionReason": null,
+      "primarySection": "core"
+    },
+    {
+      "newsId": "news-china",
+      "event": "China manufacturing PMI returns above 50",
+      "todayDelta": "A new September survey reading became available and showed manufacturing expansion while broader weakness persisted.",
+      "claimIds": ["cl-china"],
+      "judgmentIds": ["j-china"],
+      "affectedThreadKeys": [],
+      "admissionStatus": "ADMIT",
+      "rejectionReason": null,
+      "primarySection": "core"
+    },
+    {
+      "newsId": "news-dots",
+      "event": "OpenAI launches Dots",
+      "todayDelta": "Always-on persistent agents became an explicit product offering, with launch-day reliability limits visible in the demo.",
+      "claimIds": ["cl-dots"],
+      "judgmentIds": ["j-dots"],
+      "affectedThreadKeys": [],
+      "admissionStatus": "ADMIT",
+      "rejectionReason": null,
+      "primarySection": "core"
+    }
+  ],
+  "threadEvaluations": [
+    {
+      "threadKey": "thread:us-equity-concentration-fracture",
+      "stateOwnerStatus": "UNAVAILABLE",
+      "priorState": null,
+      "proposedState": null,
+      "transitionStatus": "NOT_EVALUATED",
+      "guardEvidenceIds": [],
+      "blockingReason": "No verified prior ThreadState in this replay; SNAPSHOT mode forbids claiming a transition."
+    }
+  ],
+  "verification": {
+    "overall": "PASS",
+    "gates": [
+      {"gate": "prior_state", "status": "PASS", "note": "SNAPSHOT; no cross-edition change claim is emitted."},
+      {"gate": "temporal", "status": "PASS", "note": "Evidence clocks are explicit enough for this bounded replay."},
+      {"gate": "evidence", "status": "PASS", "note": "Each admitted main fact is source-bound."},
+      {"gate": "uncertainty", "status": "PASS", "note": "Transmission/reliability limits remain explicit."},
+      {"gate": "causality", "status": "PASS", "note": "No co-movement is presented as proven causality."},
+      {"gate": "judgment", "status": "PASS", "note": "Each judgment has timeframe, assumption and falsifier."},
+      {"gate": "scope", "status": "PASS", "note": "China, global markets and AI product claims preserve scope."},
+      {"gate": "editorial_rendering", "status": "PASS", "note": "Three core items are sufficient for this acceptance replay."}
+    ]
+  }
+}

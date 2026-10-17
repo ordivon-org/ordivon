@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "kind": "ordivon.daily-world-model-brief-current",
+  "status": "ACTIVE",
+  "currentVersion": "v5.2",
+  "packageRoot": "v5.2",
+  "entrypoint": "v5.2/bootstrap-contract.md",
+  "packageDigest": "sha256:745b128aa5b692e7fb603dd7242a4ccf10f47e05fbc0ebf23667fb35c11adcb0",
+  "sourceCandidateRevision": "716d077ecc102d7f0f2a9eda4c5d4f0f141cd9d6",
+  "promotionDecisionRef": "work:daily-brief:cognitive-compiler-v53:20261001@rev3",
+  "promotionMode": "user-directed-production-baseline",
+  "currentnessMeaning": "Selected production method contract. CURRENT does not claim that v5.2 is globally optimal or that deferred v5.3 research questions are resolved.",
+  "fallback": "automation-embedded-v5.1",
+  "promotedAt": "2026-10-18"
+}

@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "5.2",
+  "editionId": "acceptance:source-conflict:synthetic",
+  "runtimeMode": "DEGRADED",
+  "protocol": {"status": "VERIFIED", "identity": "daily-world-model-brief/v5.2@acceptance", "digest": null, "sourceRevision": "9e4452cb45a4d61e2380994519aa6f644876f8dc"},
+  "priorState": {"status": "UNAVAILABLE", "editionId": null, "identity": null, "digest": null},
+  "clock": {"timezone": "Asia/Shanghai", "editionDate": "2099-01-10", "researchStartedAt": null, "researchCutoffAt": "2099-01-10T09:00:00+08:00", "coverageStartAt": "2099-01-09T09:00:00+08:00", "coverageEndAt": "2099-01-10T09:00:00+08:00", "marketCutoffAt": null},
+  "evidence": [
+    {"evidenceId": "ev-a", "identity": "synthetic://export-estimate-a", "title": "Synthetic export estimate A", "sourceType": "DATASET", "publisher": "Source A", "occurredAt": null, "publishedAt": "2099-01-10", "dataAsOf": "2099-01-09", "observedAt": "2099-01-10T08:00:00+08:00", "geography": "Example Gulf", "scope": "daily exports", "lifecycle": "ACTIVE", "notes": "Method A estimates 10 units."},
+    {"evidenceId": "ev-b", "identity": "synthetic://export-estimate-b", "title": "Synthetic export estimate B", "sourceType": "DATASET", "publisher": "Source B", "occurredAt": null, "publishedAt": "2099-01-10", "dataAsOf": "2099-01-09", "observedAt": "2099-01-10T08:02:00+08:00", "geography": "Example Gulf", "scope": "daily exports", "lifecycle": "ACTIVE", "notes": "Method B estimates 14 units; methodological reconciliation is unavailable."}
+  ],
+  "claims": [
+    {"claimId": "cl-conflict", "kind": "FACT", "text": "Two current export estimates materially disagree and cannot yet be reconciled by method or definition.", "factStatus": "DISPUTED", "evidenceIds": ["ev-a", "ev-b"], "contraryEvidenceIds": [], "dataAsOf": "2099-01-09", "scope": "daily exports"}
+  ],
+  "judgments": [
+    {"judgmentId": "j-conflict", "text": "The current export level should remain disputed rather than being resolved by source count or averaging without methodological justification.", "object": "current export level", "timeframe": "current estimate window", "supportingClaimIds": ["cl-conflict"], "contraryClaimIds": [], "keyAssumption": "The two estimates are not known to be measuring exactly the same operational universe.", "falsifier": "A natural owner or transparent methodology reconciliation establishes which estimate matches the target definition.", "likelihood": "NOT_APPLICABLE", "confidenceBasis": "The disagreement is observable; the correct level is not established.", "priorStateBinding": null, "changeType": "NOT_APPLICABLE"}
+  ],
+  "newsObjects": [
+    {"newsId": "news-conflict", "event": "Conflicting export estimates", "todayDelta": "A material unresolved source conflict is itself the relevant evidence boundary.", "claimIds": ["cl-conflict"], "judgmentIds": ["j-conflict"], "affectedThreadKeys": [], "admissionStatus": "ADMIT", "rejectionReason": null, "primarySection": "unresolved"}
+  ],
+  "threadEvaluations": [],
+  "verification": {
+    "overall": "DEGRADED",
+    "gates": [
+      {"gate": "prior_state", "status": "PASS", "note": null},
+      {"gate": "temporal", "status": "PASS", "note": "Both estimates cover the same declared date."},
+      {"gate": "evidence", "status": "UNKNOWN", "note": "Methodological reconciliation is unavailable."},
+      {"gate": "uncertainty", "status": "PASS", "note": "Disagreement is preserved as DISPUTED."},
+      {"gate": "causality", "status": "PASS", "note": null},
+      {"gate": "judgment", "status": "PASS", "note": null},
+      {"gate": "scope", "status": "PASS", "note": "Possible measurement-universe mismatch is explicit."},
+      {"gate": "editorial_rendering", "status": "PASS", "note": null}
+    ]
+  }
+}
