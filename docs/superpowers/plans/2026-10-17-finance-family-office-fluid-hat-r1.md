@@ -9,6 +9,20 @@
 
 **Architecture:** Binance/official provider and cash ETF source -> existing Capital observation/risk/decision modules -> independently falsified investment memorandum and whole-household balance sheet. Host holds coordination, Runtime holds isolated execution, source owners hold provider and accounting truth. No new generic agent system, OMS, exchange client, permission middleware, or duplicate accounting framework.
 
+## Finance Controller R2 — positive-expectancy production loop (2026-10-17 user directive)
+
+**Primary objective: sustained positive expected *net real* economic returns and improvement of investment opportunities via mathematics, quantitative models, programming and strategy selection.** "Cash is not free" is the default opportunity-cost perspective: include inflation erosion, foregone alternatives, interest earned on idle cash and purchasing-power outcomes. Do not treat holding cash as a costless win, nor claim every cash allocation is necessarily a loss.
+
+**Standard workflow:** Controller decomposes and dispatches complete lifecycle work packets → research/data Agents gather sources and opportunities → engineering/quant Agents implement reproducible experiments and models → independent Reviewer independently falsifies and **repairs findings directly** where owner/authority permits → Controller integrates the best candidate and new evidence → repeat.
+
+**Candidate strategy pipeline:** Data and price structure → entry/exit/holding-horizon hypothesis → expected after-cost returns and evidence over competing market regimes → implementation and actual execution mechanics → sizing/portfolio optimization → monitoring/attribution and evolution. The benchmark set always includes available cash/cash-equivalent real yield; this is *comparison*, not a default rejection.
+
+**Clear Agent responsibility:** Controller coordinates cross-domain direction and resource allocation. Producers do substantive downstream work. Reviewer consumes the producer's complete work package and repairs it, rather than forwarding a cosmetic report back to the same producer. Controller does not repeatedly review routine engineering or count a one-time test pass as future-proof financial evidence.
+
+**SOXL current focus:** Compare cash ETF OHLCV (Nasdaq one-year source), SOXLUSDT perpetual history from May 2026, semiconductor peers and fundamentals; research bounce versus reversal with explicit price/technical evidence, create quantitative candidate strategies and evidence of positive after-cost expectation, THEN express the chosen exposure through several user-comparable entry, collateral, stop, scaling and risk-budget scenarios. Preserve account snapshot date and cash-market/perpetual clock boundaries.
+
+This is the operating priority for Finance; earlier sections defining read-only operations and private-data handling describe the **current workflow's authority**, not a universal strategic preference for staying out of markets.
+
 ## Audited current state and source authorities
 
 - Canonical: \`/root/projects/ordivon/domains/capital/README.md\` and \`docs/CURRENT_STATE.md\`; seven subdomains Markets, Trading, Portfolio, Risk, Research, Governance, Accounting.
