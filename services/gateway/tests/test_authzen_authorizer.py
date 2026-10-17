@@ -245,3 +245,45 @@ def test_gateway_middleware_blocks_h2_authzen_deny_and_invalid_evidence() -> Non
     assert result.is_error is True
     assert result.structured_content["error"]["code"] == "CAPABILITY_AUTHZ_ALLOW_INCOMPLETE"
     assert reached is False
+
+
+def test_authzen_authorizes_exact_host_actor_without_exporting_message_body() -> None:
+    authorizer, session = _authorizer(FakeResponse(decision=True))
+    resource = {
+        "type": "ordivon.host.actor",
+        "id": "host-actor:v1:test",
+        "properties": {
+            "identityContract": "ordivon.host-actor-resource-key.v1",
+            "actorRef": "actor:agent:scientific-owner",
+        },
+    }
+    result = asyncio.run(
+        authorizer.authorize(
+            principal_id="principal:cf-access:test",
+            issuer="https://team.cloudflareaccess.com",
+            requested_capability="host.message.post",
+            requested_resource=resource,
+            tool_name="message.post",
+            arguments={
+                "authorActorRef": "actor:agent:scientific-owner",
+                "body": "must-not-reach-pdp",
+                "standing": "ADMIT",
+            },
+            request_state={"untrusted": "must-not-reach-pdp"},
+        )
+    )
+
+    assert result["schemaVersion"] == 3
+    assert result["outcome"] == "ALLOW"
+    call = session.calls[0]
+    assert call["json"] == {
+        "subject": {
+            "type": "user",
+            "id": "principal:cf-access:test",
+            "properties": {"issuer": "https://team.cloudflareaccess.com"},
+        },
+        "resource": resource,
+        "action": {"name": "host.message.post"},
+    }
+    assert "must-not-reach-pdp" not in repr(call["json"])
+    assert "ADMIT" not in repr(call["json"])

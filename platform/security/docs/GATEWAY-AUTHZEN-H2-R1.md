@@ -1,6 +1,6 @@
 # Gateway AuthZEN H2 Principal Authorization R1
 
-Status: SOURCE-INTEGRATED / REVERSIBLE WIRING CANDIDATE; LIVE ENABLEMENT FORBIDDEN UNTIL PDP + CREDENTIAL OWNER IS QUALIFIED
+Status: SOURCE-INTEGRATED / DEFAULT-OFF REVERSIBLE WIRING; DEPLOYMENT ENABLEMENT REQUIRES QUALIFIED PDP + CREDENTIAL OWNER + POLICY
 Date: 2026-09-28
 
 ## Decision
@@ -67,6 +67,22 @@ The adapter:
 The existing schema-v2 delegated-Agent decision remains unchanged and still requires admitted
 `authorityProjection` plus `effectAdmission` before Gateway may call the natural owner.
 
+### Qualified H2 resource targets
+
+Gateway currently derives two H2 resources without trusting caller-authored policy assertions:
+
+- `artifact.runtime` -> `ordivon.runtime.artifact`, keyed by exact Runtime operation + artifact;
+- `host.message.post` -> `ordivon.host.actor`, keyed by the exact `authorActorRef` as
+  `host-actor:v1:<base64url(actorRef)>` with identity contract
+  `ordivon.host-actor-resource-key.v1`.
+
+The second target answers only whether the verified Principal may act as that Host Actor for
+`message.post`. The message body and any claimed scientific/value standing are deliberately not
+sent to AuthZEN. Host still owns ActorRef/message semantics and the scientific/domain owner still
+owns whether the message content is true or authoritative. The Host Actor target accepts only the
+schema-v3 interactive-Principal AuthZEN profile; the schema-v2 delegated-Agent Artifact admission
+contract cannot be reused as an actor-impersonation grant.
+
 ## Provider stance
 
 The PEP contract is provider-neutral.
@@ -115,17 +131,17 @@ default. Incomplete configuration fails closed. Loopback HTTP remains an explici
 This wiring contract is deployment plumbing only. It does not select a production PDP or credential
 owner and therefore does not satisfy the live gate below.
 
-## Live gate
+## Deployment enablement gate
 
-Do not wire `AuthZenPrincipalAuthorizer` into Gateway `main()` until all of these are true:
+Gateway source carries the reversible, default-off `main()` wiring. Do not enable that wiring in a deployment until all of these are true:
 
 1. a natural credential owner is selected and Gateway receives only a bounded reference/provider,
    not credential persistence authority;
 2. one AuthZEN-compatible PDP is production-qualified and at least one independent interoperability
    oracle passes the same request/decision fixtures;
-3. policy/resource names for `artifact.runtime` are explicitly configured and default-deny;
+3. every enabled H2 target has an explicit default-deny policy/resource binding; currently this means `artifact.runtime` and, when Host social writes are exposed through the protected ingress, `host.message.post`;
 4. denied, malformed, unavailable, stale/mismatched identity and object-binding cases prove no
-   natural-owner invocation;
+   natural-owner invocation, including a different `authorActorRef` for Host Actor authorization;
 5. live enablement has an immediate configuration rollback that removes the authorizer without
    changing owner truth;
 6. H3 delegated-Agent authorization remains separately gated on trusted Agent/Grant/approval

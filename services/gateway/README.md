@@ -45,3 +45,34 @@ ORDIVON_GATEWAY_WORKER_ENROLLMENT_TOKEN_FILE is configured.
 This transport is execution-delivery mechanics only. It does not close Admission Fabric
 AF-S2 capability authorization, does not establish domain EffectAuthority, and does not
 grant shell workers browser authority.
+
+
+## Interactive Principal authorization boundary
+
+When the optional AuthZEN authorizer is configured, Gateway acts only as the policy-enforcement
+point for server-derived resources. Verified ingress identity comes from the trusted HTTP ingress
+middleware; caller Tool arguments and MCP metadata are never Principal proof.
+
+Two H2 targets are currently qualified in Gateway source:
+
+- `artifact.runtime` -> the exact Runtime Artifact resource derived from `operationRef + artifactId`;
+- `host.message.post` -> the exact Host Actor resource derived from `authorActorRef`.
+
+The Host Actor resource uses:
+
+```text
+type = ordivon.host.actor
+id = host-actor:v1:<base64url(actorRef)>
+identityContract = ordivon.host-actor-resource-key.v1
+```
+
+For `message.post`, AuthZEN answers only whether the verified interactive Principal may act as the
+named Host Actor. The message body, claimed scientific standing, and other caller-authored semantic
+content are not exported to the PDP and are not authorized by this decision. Host remains the
+message/ActorRef semantic owner; the applicable domain remains authoritative for the truth of the
+message. A successful Principal-to-Actor authorization therefore does not turn a Host message into
+scientific acceptance or external-effect authority.
+
+Host Actor authorization accepts only the H2 interactive-Principal AuthZEN decision shape
+(schema v3). The H3 delegated-Agent Artifact contract is not silently reused for actor
+impersonation. AuthZEN enablement remains default-off and reversible through Gateway configuration.
