@@ -55,6 +55,8 @@ Before acting, classify the question:
 
 If two scopes disagree, preserve both identities and report the mismatch. Do not resolve it by guessing which one is newer or intended.
 
+For live-node status or diagnosis, use the receipt-bound installed operator artifact set unless validating one exact candidate bundle. Do not combine a source-tree operator wrapper with companion binaries from a different deployed receipt; a version-mixed diagnostic result is not live Runtime truth.
+
 ## Identity law
 
 - Host Task / Task Attempt: durable work meaning and outcome.

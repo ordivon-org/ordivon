@@ -56,6 +56,7 @@ CURRENTNESS_CLAUSES = (
     "## Four currentness scopes",
     "Every planning JSON must declare a non-authoritative `truthRole`.",
     "The Runtime server Tool catalog and an external client's visible Tool set are separate compatibility gates.",
+    "For live-node status or diagnosis, use the receipt-bound installed operator artifact set unless validating one exact candidate bundle.",
 )
 
 CONNECTOR_ACCEPTANCE_CLAUSES = {

@@ -19,6 +19,7 @@ Read [`docs/recovery.md`](docs/recovery.md) only when operating on Registry inte
 - systemd and cgroups own observation and termination of live process trees.
 - Result and Artifact files own their Digest-bound bytes.
 - Current tools, configuration, deployment, and health must be queried from the live system rather than copied into prose.
+- Live-node status/diagnosis uses the receipt-bound installed operator artifact set. Source-tree operator scripts belong to source/candidate verification and must not be mixed with companion binaries from another deployed receipt.
 
 ## Component boundary
 
