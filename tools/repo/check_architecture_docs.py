@@ -49,6 +49,7 @@ EXPECTED_HOST_NORTHBOUND_TOOLS = {
     "attention.get",
     "attention.reentry",
     "host.status",
+    "message.get",
     "message.post",
     "message.relation.add",
     "message.relation.list",

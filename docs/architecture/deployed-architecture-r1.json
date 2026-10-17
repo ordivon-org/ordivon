@@ -144,6 +144,7 @@
       "attention.get",
       "attention.reentry",
       "host.status",
+      "message.get",
       "message.post",
       "message.relation.add",
       "message.relation.list",
@@ -171,15 +172,16 @@
       "host.status"
     ],
     "connectorCatalogOwner": "mcp-client-connector",
-    "currentConsumerStanding": "source-and-live-owner-r2-current-chatgpt-gateway-action-set-stale-direct-host-connector-legacy-refresh-required",
-    "uxProjectionStanding": "Source Gateway/Host expose Work/Social/Attention R2 directly; current ChatGPT action catalogs are external stale projections and must be refreshed, not served by compatibility aliases.",
-    "serverStanding": "LIVE_GATEWAY_0_7_0_HOST_SCHEMA10_OBSERVED_NEW_ACTION_REACHABILITY_NOT_REPROVEN_THROUGH_STALE_CONNECTOR",
+    "currentConsumerStanding": "direct-host-message-post-live-validated-2026-10-18-client-catalog-still-stale-message-get-refresh-required",
+    "uxProjectionStanding": "Live Host 0.6.0 accepts the bounded message.post path; the current ChatGPT direct-Host action catalog remains an external stale projection because message.get is not advertised. Refresh belongs to the MCP client/connector, not compatibility aliases in Host.",
+    "serverStanding": "LIVE_HOST_0_6_0_SCHEMA10_MESSAGE_POST_REACHABILITY_VALIDATED_2026_10_18_CLIENT_CATALOG_STALE",
     "deploymentEvidence": {
-      "hostRelease": null,
-      "hostReleaseStanding": "not-requalified-in-this-projection",
-      "hostDoctor": "healthy-schema-10-observed-2026-09-29",
-      "gatewayLiveVersion": "0.7.0-observed-via-system.describe",
-      "connectorStanding": "current-chatgpt-action-set-stale"
+      "hostRelease": "7696acef0c5783e0bcc1388dd6abe0da54bf404b",
+      "hostReleaseStanding": "owner-native-current-release-verified-2026-10-18",
+      "hostDoctor": "healthy-schema-10-observed-2026-10-18",
+      "gatewayLiveVersion": "0.7.0-observed-via-system.describe-2026-09-29",
+      "connectorStanding": "direct-host-message-post-live-validated-message-get-not-advertised-refresh-required",
+      "messagePostRegression": "message:evening-knowledge-salon:day-seed:20261017 committed and exact-readback-verified"
     }
   },
   "runtimeNorthbound": {
@@ -211,9 +213,9 @@
     },
     "host": {
       "manifest": "services/host/mcp-surface.json",
-      "packageVersion": "0.5.0",
-      "surfaceEpoch": 3,
-      "declaredToolCount": 28
+      "packageVersion": "0.6.0",
+      "surfaceEpoch": 4,
+      "declaredToolCount": 29
     }
   }
 }
