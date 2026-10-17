@@ -1368,7 +1368,7 @@ def storage_status(
     ]
     if unavailable:
         reasons.append("STORAGE_MEASUREMENT_UNAVAILABLE")
-    elif cache_bytes > high:
+    if cache_bytes is not None and cache_bytes > high:
         reasons.append("CACHE_HIGH_WATERMARK")
     try:
         stat = os.statvfs(store_root)

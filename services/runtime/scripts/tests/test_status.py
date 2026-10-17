@@ -325,6 +325,46 @@ class RuntimeStatusTests(unittest.TestCase):
             )
             self.assertIn("STORAGE_MEASUREMENT_UNAVAILABLE", reasons)
 
+    def test_partial_storage_observation_preserves_known_cache_pressure(self) -> None:
+        namespace = runpy.run_path(str(SCRIPT))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = root / "runtime"
+            for path in (
+                store / "cache",
+                store / "workspaces",
+                root / "registry",
+                root / "deployments",
+                root / "candidates",
+            ):
+                path.mkdir(parents=True, exist_ok=True)
+            database = root / "registry" / "registry.sqlite3"
+            database.write_bytes(b"db")
+
+            def partial_probe(command, **kwargs):
+                path = Path(command[-1])
+                if path.name == "workspaces":
+                    raise subprocess.TimeoutExpired(command, float(kwargs["timeout"]))
+                measured = 101 if path.name == "cache" else 1
+                return subprocess.CompletedProcess(command, 0, f"{measured}\tignored\n", "")
+
+            reasons: list[str] = []
+            with mock.patch.object(namespace["subprocess"], "run", side_effect=partial_probe):
+                report = namespace["storage_status"](
+                    database,
+                    store,
+                    root / "deployments",
+                    root / "candidates",
+                    {"cacheHighWatermarkBytes": 100, "cacheLowWatermarkBytes": 50},
+                    reasons,
+                )
+
+            self.assertEqual(report["cacheBytes"], 101)
+            self.assertIsNone(report["workspaceBytes"])
+            self.assertEqual(report["measurementUnavailable"], ["workspace"])
+            self.assertIn("STORAGE_MEASUREMENT_UNAVAILABLE", reasons)
+            self.assertIn("CACHE_HIGH_WATERMARK", reasons)
+
     def test_registry_database_footprint_counts_only_sqlite_files(self) -> None:
         namespace = runpy.run_path(str(SCRIPT))
         with tempfile.TemporaryDirectory() as temporary:
