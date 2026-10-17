@@ -119,7 +119,7 @@ one competent Agent -> applicable ECC/Matt/Superpowers methods -> owner-native v
 
 Domain/upstream semantic acceptance remains with its natural owner; local verification does not mint it.
 
-Review independence is **candidate-specific, not role-name-specific**. When review matters, bind the admitted requirement/spec, fixed base, candidate, diff/artifact, evidence and review axes. If the reviewer changes the reviewed bytes/data/artifact, that actor becomes a producer of the new candidate. When the risk policy still requires producer-disjoint acceptance, re-establish independence on the new candidate rather than transferring the old verdict.
+Review independence is **candidate-content-specific, not role-name-specific**. When review matters, bind the admitted requirement/spec, fixed base, candidate content identity, carrier identity, diff/artifact, evidence and review axes. A carrier-only commit/ref/workspace transition may preserve the content verdict only when exact content equivalence is proved. If the reviewer changes the reviewed bytes/data/artifact content, that actor becomes a producer of the new content candidate. When the risk policy still requires producer-disjoint acceptance, re-establish independence on the changed content rather than transferring the old verdict.
 
 Do not spawn extra reviewers/falsifiers merely because multiple Agents are available.
 

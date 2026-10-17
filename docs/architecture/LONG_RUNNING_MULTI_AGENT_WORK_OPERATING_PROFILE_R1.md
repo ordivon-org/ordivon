@@ -127,7 +127,7 @@ Independent falsification/review is added only when confidence is insufficient o
 
 If the primary Agent is highly confident, the problem is routine, the write surface is bounded, and native verification directly proves the claim, stop after that verification. Do not create reviewer Agents for process symmetry.
 
-Independent review attaches to an exact candidate and claim, not permanently to an actor label. Bind the relevant requirement/spec, base, candidate, diff/artifact, evidence and review axes. If a Reviewer directly repairs the reviewed artifact, the repaired artifact is a new producer-owned candidate; any still-required producer-disjoint acceptance must be re-established rather than inherited from the old review.
+Independent review attaches to exact candidate content and claim, not permanently to an actor label or carrier HEAD. Bind the relevant requirement/spec, base, candidate content identity, carrier identity, diff/artifact, evidence and review axes. A carrier-only commit/ref/workspace change preserves a content verdict only with exact content-equivalence proof. If a Reviewer directly changes the reviewed content, the changed artifact is a new producer-owned candidate; any still-required producer-disjoint acceptance must be re-established rather than inherited from the old review.
 
 ## 9. Parallel organization
 

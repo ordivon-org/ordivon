@@ -126,10 +126,12 @@ def test_independent_review_is_exception_driven_not_default_ceremony():
     assert "If the primary Agent is highly confident" in operating
     assert "Do **not** assign an independent falsifier/reviewer to every ordinary Issue or patch." in profile
     assert "does not need a second Agent merely for ceremony" in profile
-    assert "candidate-specific, not role-name-specific" in package
-    assert "becomes a producer of the new candidate" in package
-    assert "Independent review attaches to an exact candidate and claim" in operating
-    assert "repaired artifact is a new producer-owned candidate" in operating
+    assert "candidate-content-specific, not role-name-specific" in package
+    assert "carrier-only commit/ref/workspace transition" in package
+    assert "becomes a producer of the new content candidate" in package
+    assert "Independent review attaches to exact candidate content and claim" in operating
+    assert "carrier-only commit/ref/workspace change preserves a content verdict" in operating
+    assert "changed artifact is a new producer-owned candidate" in operating
 
 
 def test_repository_ai_policy_precedes_public_contribution():
@@ -231,21 +233,25 @@ def test_oss_engineering_prompts_bind_real_failure_signal_and_candidate_identity
     assert "same signal, or a justified stronger owner-native behavioral verifier" in profile
 
     assert "All roles inherit the current Engineering LEGO contract" in roles
-    assert "exact BASE, candidate HEAD" in roles
+    assert "candidate content identity (prefer Git tree/patch digest)" in roles
+    assert "carrier HEAD/branch/workspace" in roles
     assert "V1 mechanical qualification from V2 behavioral repair evidence and V3 upstream/domain acceptance" in roles
     assert "Default WRITE SET = 0" in roles
-    assert "any byte-changing repair creates a new candidate" in roles
+    assert "carrier-only commit/ref/workspace change preserves the content verdict" in roles
+    assert "changes reviewed bytes/data/artifact content" in roles
 
     assert "TDD when an honest executable seam exists" in launch
     assert "current honest RED/failure signal -> minimal patch -> same-or-stronger GREEN" in launch
     assert "Controller must explicitly admit an equivalent owner-native behavioral verifier" in launch
-    assert "repaired HEAD is a new producer-owned candidate" in launch
+    assert "candidate content identity + carrier identity" in launch
+    assert "repaired content is a new producer-owned candidate" in launch
 
 
 def test_direct_repair_reviewer_independence_is_candidate_specific():
     prompt = read(ROOT / "docs/superpowers/prompts/finance-soxl-90-r1/E-review-repair.md")
-    assert "Bind the independent review to the exact incoming BASE/candidate(s)" in prompt
-    assert "Independence is candidate-specific" in prompt
-    assert "E is the producer of that new candidate" in prompt
-    assert "do not describe the repaired HEAD as independently reviewed by E" in prompt
+    assert "candidate content identity (code/data/report digests as applicable)" in prompt
+    assert "carrier commit/workspace refs" in prompt
+    assert "Independence is content-candidate-specific" in prompt
+    assert "E is the producer of that new content candidate" in prompt
+    assert "do not describe the changed repaired content as independently reviewed by E" in prompt
     assert "producer-disjoint V3/domain acceptance" in prompt
