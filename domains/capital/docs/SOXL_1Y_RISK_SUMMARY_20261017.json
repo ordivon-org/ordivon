@@ -1,0 +1,152 @@
+{
+  "asof_date": "2026-10-17",
+  "source": "Nasdaq ETF historical OHLCV via local network provider path",
+  "cash_etf_series": {
+    "SOXL": {
+      "rows": 251,
+      "valid_return_count": 248,
+      "close_start": "40.29",
+      "close_end": "93.67",
+      "year_close_return_pct": 132.49,
+      "max_peak_to_trough_close_drawdown_pct": -69.42,
+      "worst_daily_close_return_pct": -30.51,
+      "worst_daily_close_date": "2026-06-05",
+      "annualized_daily_return_volatility_pct": 136.19,
+      "p5_daily_close_return_pct": -14.51,
+      "daily_falls_over_10pct": 32,
+      "missing_volume_dates": [
+        "2026-04-20"
+      ]
+    },
+    "SOXX": {
+      "rows": 251,
+      "valid_return_count": 250,
+      "close_start": "288.17",
+      "close_end": "493.39",
+      "year_close_return_pct": 71.21,
+      "max_peak_to_trough_close_drawdown_pct": -29.01,
+      "worst_daily_close_return_pct": -10.44,
+      "worst_daily_close_date": "2026-06-05",
+      "annualized_daily_return_volatility_pct": 46.1,
+      "p5_daily_close_return_pct": -4.8,
+      "daily_falls_over_10pct": 1,
+      "missing_volume_dates": []
+    },
+    "SMH": {
+      "rows": 251,
+      "valid_return_count": 250,
+      "close_start": "342.83",
+      "close_end": "539.79",
+      "year_close_return_pct": 57.45,
+      "max_peak_to_trough_close_drawdown_pct": -24.62,
+      "worst_daily_close_return_pct": -9.22,
+      "worst_daily_close_date": "2026-06-05",
+      "annualized_daily_return_volatility_pct": 39.69,
+      "p5_daily_close_return_pct": -3.98,
+      "daily_falls_over_10pct": 0,
+      "missing_volume_dates": []
+    },
+    "QQQ": {
+      "rows": 251,
+      "valid_return_count": 250,
+      "close_start": "603.93",
+      "close_end": "709.80",
+      "year_close_return_pct": 17.53,
+      "max_peak_to_trough_close_drawdown_pct": -12.19,
+      "worst_daily_close_return_pct": -4.8,
+      "worst_daily_close_date": "2026-06-05",
+      "annualized_daily_return_volatility_pct": 19.84,
+      "p5_daily_close_return_pct": -1.95,
+      "daily_falls_over_10pct": 0,
+      "missing_volume_dates": []
+    },
+    "SPY": {
+      "rows": 251,
+      "valid_return_count": 250,
+      "close_start": "664.39",
+      "close_end": "763.25",
+      "year_close_return_pct": 14.88,
+      "max_peak_to_trough_close_drawdown_pct": -9.13,
+      "worst_daily_close_return_pct": -2.58,
+      "worst_daily_close_date": "2026-06-05",
+      "annualized_daily_return_volatility_pct": 12.76,
+      "p5_daily_close_return_pct": -1.4,
+      "daily_falls_over_10pct": 0,
+      "missing_volume_dates": [
+        "2026-04-20"
+      ]
+    }
+  },
+  "quality_audit": {
+    "overlap_with_independent_yahoo_origin_github_soxl_days": 250,
+    "agreed_cash_closes_within_half_percent": 249,
+    "nasdaq_source_missing_volume_and_disagreement": [
+      {
+        "date": "2026-04-20",
+        "nasdaq_close": "94.68",
+        "independent_yahoo_origin_close": "95.94",
+        "treatment": "Preserve Nasdaq original OHLC, volume blank; exclude Nasdaq Apr20 and two adjacent daily returns from risk statistics."
+      }
+    ],
+    "secondary_comparison_source": "SANGMOLEE/soxl-data GitHub SOXL.csv Yahoo origin, historical crosscheck only",
+    "original_nasdaq_price_adjustment": "Not stated by endpoint; closing price changes do not assert dividend-adjusted total investment return.",
+    "risk_distinctions": "SOXL US cash ETF, SOXX/SMH industry proxies, Binance SOXLUSDT perpetual, and issuer benchmark ICESEMIT are different instruments."
+  },
+  "hypothetical_open_order": {
+    "symbol": "SOXLUSDT",
+    "quantity": "4.18",
+    "limit_price": "90",
+    "notional": "376.20",
+    "last_observed_equity": "75.31",
+    "notional_to_equity": 4.995,
+    "loss_at_soxl_perpetual_declines": [
+      {
+        "decline_pct": 5,
+        "linear_loss_usdt": "18.8100",
+        "pct_last_observed_equity": 24.98
+      },
+      {
+        "decline_pct": 10,
+        "linear_loss_usdt": "37.6200",
+        "pct_last_observed_equity": 49.95
+      },
+      {
+        "decline_pct": 15,
+        "linear_loss_usdt": "56.4300",
+        "pct_last_observed_equity": 74.93
+      },
+      {
+        "decline_pct": 20,
+        "linear_loss_usdt": "75.2400",
+        "pct_last_observed_equity": 99.91
+      }
+    ]
+  },
+  "risk_budget_hypothetical_sizing": [
+    {
+      "exit_distance_pct": "5.00",
+      "max_quantity": {
+        "10percent": "1.67",
+        "20percent": "3.34",
+        "30percent": "5.02"
+      }
+    },
+    {
+      "exit_distance_pct": "10.00",
+      "max_quantity": {
+        "10percent": "0.83",
+        "20percent": "1.67",
+        "30percent": "2.51"
+      }
+    },
+    {
+      "exit_distance_pct": "15.00",
+      "max_quantity": {
+        "10percent": "0.55",
+        "20percent": "1.11",
+        "30percent": "1.67"
+      }
+    }
+  ],
+  "assumptions": "Pending order only if filled; no liquidation, costs, actual fills, equity changes or price gaps modeled; user risk budget UNSET."
+}

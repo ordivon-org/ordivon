@@ -1,0 +1,130 @@
+{
+  "dataset": "US ETF daily historical OHLCV one-year",
+  "provider": "Nasdaq historical ETF API",
+  "provider_role": "Independent US cash equity/ETF history, not Binance perpetual or ICESEMIT index",
+  "source": "https://api.nasdaq.com/api/quote/{SYMBOL}/historical?assetclass=etf&limit=500&fromdate=YYYY-MM-DD&todate=YYYY-MM-DD",
+  "start_date": "2025-10-17",
+  "end_date": "2026-10-16",
+  "collection_utc": "2026-10-17T08:03:48.861069+00:00",
+  "request_method": "public GET over existing local forward proxy",
+  "dataset_status": "VALIDATED_PROVIDER_RESPONSE_OHLC_DATES_HASHES",
+  "price_adjustment": "NOT_DECLARED_BY_SOURCE; OHLC is vendor published USD nominal; no dividend total returns or split adjustment status claimed",
+  "file_format": "UTF-8 CSV LF",
+  "files": {
+    "SOXL.csv": {
+      "instrument": "Direxion Daily Semiconductor Bull 3X ETF",
+      "rows": 251,
+      "missing_volume_rows": 1,
+      "missing_volume_dates": [
+        "2026-04-20"
+      ],
+      "provider_total_records": 251,
+      "first_date": "2025-10-17",
+      "last_date": "2026-10-16",
+      "close_first": "40.29",
+      "close_last": "93.67",
+      "year_close_return_pct": "132.4894514767932489451476793",
+      "max_close_to_close_drawdown_pct": "-69.41516773614389733018585630",
+      "max_daily_close_loss_pct": "-30.51389417586600685192234488",
+      "max_daily_close_gain_pct": "24.70920752255679965213610180",
+      "daily_close_return_stdev_pct": "8.54659550849273500",
+      "source_url": "https://api.nasdaq.com/api/quote/SOXL/historical?assetclass=etf&limit=500&fromdate=2025-10-17&todate=2026-10-16",
+      "sha256": "082f69429fb8de56a2bd115f739c1a10ed9e3dc19ea69ebe326868893ff3177b",
+      "bytes": 20349
+    },
+    "SOXX.csv": {
+      "instrument": "iShares Semiconductor ETF",
+      "rows": 251,
+      "missing_volume_rows": 0,
+      "missing_volume_dates": [],
+      "provider_total_records": 251,
+      "first_date": "2025-10-17",
+      "last_date": "2026-10-16",
+      "close_first": "288.17",
+      "close_last": "493.39",
+      "year_close_return_pct": "71.21490786688413089495783740",
+      "max_close_to_close_drawdown_pct": "-29.00871742416146318376818675",
+      "max_daily_close_loss_pct": "-10.44431908680647730289354924",
+      "max_daily_close_gain_pct": "8.501075268817204301075268800",
+      "daily_close_return_stdev_pct": "2.90392218943796800",
+      "source_url": "https://api.nasdaq.com/api/quote/SOXX/historical?assetclass=etf&limit=500&fromdate=2025-10-17&todate=2026-10-16",
+      "sha256": "2fa6ebf0f196edac73d4fb112db2e9f6d990a14b0b7ce30404f06d3807d07493",
+      "bytes": 20566
+    },
+    "SMH.csv": {
+      "instrument": "VanEck Semiconductor ETF",
+      "rows": 251,
+      "missing_volume_rows": 0,
+      "missing_volume_dates": [],
+      "provider_total_records": 251,
+      "first_date": "2025-10-17",
+      "last_date": "2026-10-16",
+      "close_first": "342.83",
+      "close_last": "539.79",
+      "year_close_return_pct": "57.45121488784528775194702910",
+      "max_close_to_close_drawdown_pct": "-24.62065150767666801213915175",
+      "max_daily_close_loss_pct": "-9.217089222826000350580848720",
+      "max_daily_close_gain_pct": "6.877950101146325016857720800",
+      "daily_close_return_stdev_pct": "2.49994180098393300",
+      "source_url": "https://api.nasdaq.com/api/quote/SMH/historical?assetclass=etf&limit=500&fromdate=2025-10-17&todate=2026-10-16",
+      "sha256": "be060d47e015300ef096f19f1fd3010d3bedf1c4467162a574c47ee1e1bae814",
+      "bytes": 20648
+    },
+    "QQQ.csv": {
+      "instrument": "Invesco QQQ Trust",
+      "rows": 251,
+      "missing_volume_rows": 0,
+      "missing_volume_dates": [],
+      "provider_total_records": 251,
+      "first_date": "2025-10-17",
+      "last_date": "2026-10-16",
+      "close_first": "603.93",
+      "close_last": "709.80",
+      "year_close_return_pct": "17.53017733843326213302866230",
+      "max_close_to_close_drawdown_pct": "-12.18837000802176887868254243",
+      "max_daily_close_loss_pct": "-4.800097217158828533236116170",
+      "max_daily_close_gain_pct": "3.396803176825174625394603400",
+      "daily_close_return_stdev_pct": "1.250085405922385200",
+      "source_url": "https://api.nasdaq.com/api/quote/QQQ/historical?assetclass=etf&limit=500&fromdate=2025-10-17&todate=2026-10-16",
+      "sha256": "bd43bc5a062717d05f571c0610929ade24dba5bec20caeedf79f7d7a28935ad1",
+      "bytes": 20743
+    },
+    "SPY.csv": {
+      "instrument": "SPDR S&P 500 ETF Trust",
+      "rows": 251,
+      "missing_volume_rows": 1,
+      "missing_volume_dates": [
+        "2026-04-20"
+      ],
+      "provider_total_records": 251,
+      "first_date": "2025-10-17",
+      "last_date": "2026-10-16",
+      "close_first": "664.39",
+      "close_last": "763.25",
+      "year_close_return_pct": "14.87981456674543566278842250",
+      "max_close_to_close_drawdown_pct": "-9.133129160735596485930782610",
+      "max_daily_close_loss_pct": "-2.580934895454965724022243060",
+      "max_daily_close_gain_pct": "2.906783549852049939079386700",
+      "daily_close_return_stdev_pct": "0.803560841048736400",
+      "source_url": "https://api.nasdaq.com/api/quote/SPY/historical?assetclass=etf&limit=500&fromdate=2025-10-17&todate=2026-10-16",
+      "sha256": "2c336a05c2cde0c541c3c66e3d548264c0cdeeaf54421a2b187a39062ff98914",
+      "bytes": 20748
+    }
+  },
+  "data_quality": "Keep vendor OHLC when volume N/A; encode CSV volume as blank, not fabricated zero.",
+  "quality_audit": {
+    "overlap_with_independent_yahoo_origin_github_soxl_days": 250,
+    "agreed_cash_closes_within_half_percent": 249,
+    "nasdaq_source_missing_volume_and_disagreement": [
+      {
+        "date": "2026-04-20",
+        "nasdaq_close": "94.68",
+        "independent_yahoo_origin_close": "95.94",
+        "treatment": "Preserve Nasdaq original OHLC, volume blank; exclude Nasdaq Apr20 and two adjacent daily returns from risk statistics."
+      }
+    ],
+    "secondary_comparison_source": "SANGMOLEE/soxl-data GitHub SOXL.csv Yahoo origin, historical crosscheck only",
+    "original_nasdaq_price_adjustment": "Not stated by endpoint; closing price changes do not assert dividend-adjusted total investment return.",
+    "risk_distinctions": "SOXL US cash ETF, SOXX/SMH industry proxies, Binance SOXLUSDT perpetual, and issuer benchmark ICESEMIT are different instruments."
+  }
+}
