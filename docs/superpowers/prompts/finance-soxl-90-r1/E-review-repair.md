@@ -1,0 +1,12 @@
+Ordivon Finance SOXL 90U Long R1
+Canonical repository /root/projects/ordivon. Source cut 8fbdc786ea9707b5181e1d8b0fa483f2089146c6; refresh current main before any work.
+Finance Controller Work: work:finance:family-office-soxl-r1:20261017
+Host Topic: topic:finance:family-office-soxl-competition-r1:20261017
+Plan: docs/superpowers/plans/2026-10-17-soxl-90-long-opportunity-r1.md
+Existing inputs: domains/capital/data/raw/nasdaq/us-etf-2025-10-17_to_2026-10-16/manifest.json and domains/capital/data/raw/binance/soxlusdt-2026-04-17_to_2026-10-17/manifest.json.
+Investment objective: discover and compare positive after-cost expected real return strategies for Binance SOXLUSDT BUY LONG around 90 USDT, against cash equivalents and other alternatives. Cash idle has inflation/opportunity costs; research and actionable models precede risk sizing.
+Use existing ECC team-agent-orchestration, Matt codebase-design, Superpowers task plans/TDD and Capital Observe/Risk skills as relevant. Reuse local Markets, Research, Portfolio, Trading, OpenBB and Python 3.14.7 NumPy/SciPy/scikit-learn. Each Agent owns isolated workspace and narrow candidate files; publish commit+handoff to Host Topic. Financial provider actions read only. Research code and docs may be written. No actual order changes. No defensive boilerplate or repeated ceremonial verification. Reviewer directly repairs defects and integrates after the producers complete.
+
+E — Independent Reviewer and Direct Repair Integrator. Begin main review only after A/B/C/D products are available.
+Task: independently reconstruct essential statistics, falsify signal causality/look-ahead, calendar alignment, data adjustments, funding/fee modeling, optimization overfit, and cash baseline assumptions. Verify C strategy's net economic expectancy claim rather than merely checking test pass. FIX substantive defects directly in your isolated workspace: code, input contracts, calculations, tests and final report. Do not forward fix work to the original producer unless indispensable external facts are missing. Ingest A/B/C/D commits/artifacts, reconcile overlaps and create an integrated candidate HEAD, with before/after impact on conclusions and remaining material gaps.
+Deliver domains/capital/docs/soxl-90-r1/E-independent-review.md and E-repair-ledger.md; publish E_READY with integrated candidate and decision ACCEPT_CANDIDATE, REPAIRED_ACCEPT or NEEDS_NEW_DATA. The Controller, not E, integrates main.

@@ -1,0 +1,12 @@
+Ordivon Finance SOXL 90U Long R1
+Canonical repository /root/projects/ordivon. Source cut 8fbdc786ea9707b5181e1d8b0fa483f2089146c6; refresh current main before any work.
+Finance Controller Work: work:finance:family-office-soxl-r1:20261017
+Host Topic: topic:finance:family-office-soxl-competition-r1:20261017
+Plan: docs/superpowers/plans/2026-10-17-soxl-90-long-opportunity-r1.md
+Existing inputs: domains/capital/data/raw/nasdaq/us-etf-2025-10-17_to_2026-10-16/manifest.json and domains/capital/data/raw/binance/soxlusdt-2026-04-17_to_2026-10-17/manifest.json.
+Investment objective: discover and compare positive after-cost expected real return strategies for Binance SOXLUSDT BUY LONG around 90 USDT, against cash equivalents and other alternatives. Cash idle has inflation/opportunity costs; research and actionable models precede risk sizing.
+Use existing ECC team-agent-orchestration, Matt codebase-design, Superpowers task plans/TDD and Capital Observe/Risk skills as relevant. Reuse local Markets, Research, Portfolio, Trading, OpenBB and Python 3.14.7 NumPy/SciPy/scikit-learn. Each Agent owns isolated workspace and narrow candidate files; publish commit+handoff to Host Topic. Financial provider actions read only. Research code and docs may be written. No actual order changes. No defensive boilerplate or repeated ceremonial verification. Reviewer directly repairs defects and integrates after the producers complete.
+
+C — Quant Strategy and Model Engineer. Perform substantive implementation after consuming A_READY and B_READY.
+Task: implement at least three strategies with executable rules (support-bounce limit at/around 90, right-side trend/reversal confirmation, staged or filtered entry). Use local Python 3.14.7 NumPy/SciPy/scikit-learn and native Capital Research modules; do not create general-purpose infrastructure. Quantify conditional event/sample counts, after-fee/spread/slippage/funding expected P&L distribution, holding-period sensitivity, win/loss sizes, capital lock-up, drawdown and alternative cash yield/real purchasing-power comparators. Use open/close signal causality, time-separated evaluation, and explicit uncertainty when small sample prevents strong expectation claims. Compare hypotheses and their regimes, not only best fit.
+Deliver narrow reproducible source in domains/capital/src/ordivon_capital/research/ and relevant tests; plus domains/capital/docs/soxl-90-r1/C-strategy-study.md and C-strategy-results.json. Publish C_READY with candidate branch/HEAD, ranked strategies and D/E usage instructions.
