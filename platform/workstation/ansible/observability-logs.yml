@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 shared log slice
+- name: Workstation v2 shared log slice
   hosts: operations_local
   become: true
   gather_facts: false

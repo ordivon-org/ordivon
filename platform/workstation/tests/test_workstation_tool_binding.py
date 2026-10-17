@@ -38,7 +38,8 @@ def test_inventory_registry_names_workstation_v2_binding_source() -> None:
     assert data["kind"] == "ordivon.workstation.v2.machine-inventory-source-registry"
     row = next(item for item in data["sources"] if item["id"] == "workstation-declared-tool-bindings")
     assert row["source"] == "workstation/software.toml"
-    assert row["mode"] == "read_only_live_binding"
+    assert row["mode"] == "versioned_declaration"
+    assert "exact_executable_digest" not in row["claimScope"]
 
 
 def test_managed_windows_binding_projects_exact_native_tool(tmp_path: Path) -> None:

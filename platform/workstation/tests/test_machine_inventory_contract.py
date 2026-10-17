@@ -17,6 +17,11 @@ def test_machine_inventory_source_registry_is_source_native() -> None:
     assert by_id["runtime-execution-affordances"]["provider"] == "ordivon_runtime"
     assert by_id["standard-sbom-projection"]["provider"] == "syft"
     assert by_id["standard-sbom-projection"]["defaultFastPath"] is False
+    declared = by_id["workstation-declared-tool-bindings"]
+    assert declared["mode"] == "versioned_declaration"
+    assert "configured_launcher" in declared["claimScope"]
+    assert "exact_executable_digest" not in declared["claimScope"]
+    assert "provider_version_evidence" not in declared["claimScope"]
 
     assert "task_authorization" in data["nonClaims"]
     assert "domain_semantic_capability" in data["nonClaims"]

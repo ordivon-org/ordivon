@@ -43,6 +43,20 @@ class ServiceProfileTests(unittest.TestCase):
         ):
             self.assertIn(service, playbook)
 
+    def test_active_playbooks_do_not_present_operations_as_current_owner(self) -> None:
+        text = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (ROOT / "ansible").glob("*.yml")
+        )
+        self.assertNotIn("Operations v2", text)
+        self.assertNotIn("Operations Prometheus", text)
+        self.assertNotIn("routine Operations", text)
+
+    def test_observability_documentation_is_not_a_live_state_oracle(self) -> None:
+        text = (ROOT / "observability/README.md").read_text(encoding="utf-8")
+        self.assertIn("not a live probe", text)
+        self.assertNotIn("Current live shared slices", text)
+
     def test_slice_playbooks_do_not_reintroduce_boot_autostart(self) -> None:
         metrics = (ROOT / "ansible/observability-metrics.yml").read_text()
         logs = (ROOT / "ansible/observability-logs.yml").read_text()
@@ -50,10 +64,10 @@ class ServiceProfileTests(unittest.TestCase):
 
         self.assertIn("Keep Netdata cold by default", metrics)
         self.assertIn("Keep node exporter cold by default", metrics)
-        self.assertIn("Keep Operations Prometheus cold by default", metrics)
+        self.assertIn("Keep Workstation Prometheus cold by default", metrics)
         self.assertNotIn("Enable and start Netdata", metrics)
         self.assertNotIn("Enable and start node exporter", metrics)
-        self.assertNotIn("Enable and start Operations Prometheus", metrics)
+        self.assertNotIn("Enable and start Workstation Prometheus", metrics)
         self.assertIn("try-restart, prometheus-node-exporter.service", metrics)
         self.assertIn("try-restart, prometheus.service", metrics)
         self.assertIn("Keep Loki cold by default", logs)

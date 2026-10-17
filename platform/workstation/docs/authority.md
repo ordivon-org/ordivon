@@ -58,3 +58,11 @@ read-only.
 Compatibility projections may remain while real consumers exist, but new consumers should bind
 to the current Workstation v2 contract and legacy projections should be retired only after a
 consumer census proves they are no longer required.
+
+## Legacy implementation identifiers
+
+Lower-case internal identifiers such as `operations_local`, `operations_*`, legacy file names,
+metric labels, datasource UIDs, or durable smoke/workflow identities such as `ordivon.operations.*`
+may remain where renaming would create needless migration risk.
+They are compatibility identifiers only. Human-facing current ownership is Workstation, and those
+identifiers must never be used to infer a separate Operations authority.

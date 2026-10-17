@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 production Temporal green cluster
+- name: Workstation v2 production Temporal green cluster
   hosts: operations_local
   become: true
   gather_facts: false

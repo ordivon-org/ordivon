@@ -25,6 +25,7 @@ Current default sources:
 - **Nix + Home Manager / WinGet Configuration + DSC** — desired state, not observation;
 - **Ordivon Runtime** — execution-target availability and exact mechanical execution truth;
 - **Syft** — on-demand standard SBOM projection (CycloneDX/SPDX/Syft JSON), not the default quick census.
+- **Workstation software catalog** — versioned caller-selectable declarations only; `software.toml` is not live availability evidence. `tool_binding.py` performs the separate live node-local binding step against natural filesystem/package/provider facts.
 
 ## Query contracts
 

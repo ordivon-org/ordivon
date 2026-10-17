@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 n8n rootless integration service
+- name: Workstation v2 n8n rootless integration service
   hosts: operations_local
   become: true
   gather_facts: false

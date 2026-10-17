@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 shared PostgreSQL and pgBackRest substrate
+- name: Workstation v2 shared PostgreSQL and pgBackRest substrate
   hosts: operations_local
   become: true
   gather_facts: false
@@ -129,7 +129,7 @@
           - not archive_mode_result.restart_required
           - not archive_command_result.restart_required
           - not archive_timeout_result.restart_required
-        fail_msg: PostgreSQL desired-state change requires an explicit owner-coordinated restart; routine Operations convergence will not perform it.
+        fail_msg: PostgreSQL desired-state change requires an explicit owner-coordinated restart; routine Workstation convergence will not perform it.
 
     - name: Verify pgBackRest stanza against the live PostgreSQL cluster
       ansible.builtin.command:

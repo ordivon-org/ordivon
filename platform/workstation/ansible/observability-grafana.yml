@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 Grafana visualization slice
+- name: Workstation v2 Grafana visualization slice
   hosts: operations_local
   become: true
   gather_facts: false

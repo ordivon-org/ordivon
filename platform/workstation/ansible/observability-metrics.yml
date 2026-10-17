@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 shared metrics slice
+- name: Workstation v2 shared metrics slice
   hosts: operations_local
   become: true
   gather_facts: false
@@ -29,25 +29,25 @@
         enabled: false
         state: stopped
 
-    - name: Install Operations v2 Prometheus configuration
+    - name: Install Workstation v2 Prometheus configuration
       ansible.builtin.copy:
         src: ../observability/prometheus.yml
         dest: /etc/prometheus/prometheus.yml
         owner: root
         group: root
         mode: "0644"
-      notify: Try-restart Operations Prometheus if active
+      notify: Try-restart Workstation Prometheus if active
 
-    - name: Bind Operations Prometheus to loopback on its own port
+    - name: Bind Workstation Prometheus to loopback on its own port
       ansible.builtin.copy:
         src: ../observability/prometheus.conf
         dest: /etc/conf.d/prometheus
         owner: root
         group: root
         mode: "0644"
-      notify: Try-restart Operations Prometheus if active
+      notify: Try-restart Workstation Prometheus if active
 
-    - name: Bind node exporter to loopback on the Operations v2 port
+    - name: Bind node exporter to loopback on the Workstation v2 port
       ansible.builtin.copy:
         src: ../observability/node-exporter.conf
         dest: /etc/conf.d/prometheus-node-exporter
@@ -62,7 +62,7 @@
         enabled: false
         state: stopped
 
-    - name: Keep Operations Prometheus cold by default
+    - name: Keep Workstation Prometheus cold by default
       ansible.builtin.systemd_service:
         name: prometheus.service
         enabled: false
@@ -83,7 +83,7 @@
         argv: [/usr/bin/systemctl, try-restart, prometheus-node-exporter.service]
       changed_when: false
 
-    - name: Try-restart Operations Prometheus if active
+    - name: Try-restart Workstation Prometheus if active
       ansible.builtin.command:
         argv: [/usr/bin/systemctl, try-restart, prometheus.service]
       changed_when: false

@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 external substrate
+- name: Workstation v2 external substrate
   hosts: operations_local
   become: true
   gather_facts: false
@@ -18,7 +18,7 @@
         state: present
 
 # Package installation and service lifecycle are deliberately separate owners.
-# Each accepted Operations slice enables/configures its own service in a dedicated
+# Each accepted Workstation slice enables/configures its own service in a dedicated
 # playbook; bootstrap must never stop a service that another slice has admitted.
 #
 # Intentional omissions:

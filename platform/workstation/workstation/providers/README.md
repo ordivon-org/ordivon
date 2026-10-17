@@ -2,7 +2,7 @@
 
 Status: PROVIDER-ONLY / STANDARDS-FIRST
 
-This directory contains concrete Workstation/Operations provider implementations and their
+This directory contains concrete Workstation provider implementations and their
 acceptance evidence. Providers are narrow adapters over OS/vendor-native mechanisms; this
 directory owns no workflow language, resolver, routing ontology, authorization model, or
 semantic task-completion model.
@@ -30,7 +30,6 @@ physically tested machine capabilities such as:
 - Windows WSL observation;
 - Windows Real Chrome interactive user-session lifecycle via Task Scheduler;
 - cross-node WSL service control;
-- Runtime/service observation;
 - bounded authority-evidence validation where an accepted maintenance contract still needs it.
 
 Provider presence does not imply generic workflow routing, authorization, or semantic Task

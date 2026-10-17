@@ -1,5 +1,5 @@
 ---
-- name: Operations v2 local host and WSL desired state
+- name: Workstation v2 local host and WSL desired state
   hosts: operations_local
   become: true
   gather_facts: false

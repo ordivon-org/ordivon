@@ -108,12 +108,10 @@
       "platform": "cross_target",
       "claimScope": [
         "caller_selected_declared_tool",
-        "configured_launcher",
-        "exact_executable_digest",
-        "provider_version_evidence"
+        "configured_launcher"
       ],
       "source": "workstation/software.toml",
-      "mode": "read_only_live_binding"
+      "mode": "versioned_declaration"
     }
   ],
   "nonClaims": [

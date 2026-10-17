@@ -1,25 +1,32 @@
 # Observability composition
 
-Operations v2 deliberately contains no Ordivon collector implementation.
+Workstation deliberately contains no Ordivon collector implementation.
 
-Selected composition:
+Selected desired composition:
 
 ```text
 node_exporter -> Prometheus
 journald -> Vector -> Loki
-OTel SDK/Collector -> standard telemetry path when introduced
+OTel SDK/Collector -> standard telemetry path when admitted
 Gatus -> black-box endpoint contracts
 Grafana -> visualization when explicitly admitted
+Tempo -> trace storage during explicit trace acceptance
 ```
 
-Current live shared slices:
+## Currentness boundary
 
-- metrics: node_exporter `127.0.0.1:29100` -> Prometheus `127.0.0.1:29091`;
-- logs: journald -> Vector -> Loki HTTP `127.0.0.1:3100` / gRPC `127.0.0.1:9096`.
-- traces: OTLP `127.0.0.1:4317/4318` -> Vector -> Tempo OTLP/HTTP `127.0.0.1:14318` -> query API `127.0.0.1:3200`; desired state does not itself prove live trace acceptance.
-- black-box SLO: Gatus `127.0.0.1:8080`, with desired state now owned under `observability/gatus/`; direct A/B endpoint probes bind the existing loopback CONNECT carriers without becoming Network or domain truth.
+This document describes the selected composition and desired-state ownership; it is **not a live probe**.
+The default Workstation service profile keeps the shared/heavy observability services cold unless an
+explicit acceptance or operating mode activates them. Historical acceptance documents may record
+earlier active slices and must not be promoted to present-tense service state.
 
-Rules:
+For a live question, read the natural source directly: systemd for local unit state, the relevant
+provider endpoint for provider state, and the owner verifier for semantic acceptance.
+
+Legacy lower-case identifiers such as `operations-v2.conf`, `operations-prometheus`, or historical
+metric labels may remain as compatibility identities. They do not create an Operations owner.
+
+## Rules
 
 1. every collector is an upstream component;
 2. monitoring configuration is version-controlled desired state;
