@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / 'catalogs/capabilities/packages/engineering-method-routing-r1.json'
 CARD = ROOT / 'catalogs/capabilities/packages/engineering.md'
+ROUTING_CARD = ROOT / 'catalogs/capabilities/packages/engineering-method-routing-r1.md'
 
 EXPECTED_SOURCE_COUNTS = {
     'ecc-native': 311,
@@ -67,3 +68,33 @@ def test_engineering_card_points_to_current_method_supply_without_becoming_a_lif
     assert 'engineering-method-routing-r1.md' in text
     assert '406-Skill census' in text
     assert 'not another workflow engine or authority layer' in text
+
+def test_engineering_contract_hardens_feedback_verification_and_review_identity():
+    text = CARD.read_text()
+    routing = ROUTING_CARD.read_text()
+    payload = load_catalog()
+
+    assert 'Feedback before non-trivial repair' in text
+    assert 'Baseline and after-state are distinct evidence' in text
+    assert 'Testing is conditional; **verification is mandatory**' in text
+    assert 'V1 PASS != V2 PASS != V3 PASS' in text
+    assert 'Review binds an exact candidate' in text
+    assert 'A reviewer may directly repair when authorized' in text
+    assert 'No Skill activation grants repository, Runtime, credential, provider, merge, release, publication or semantic-acceptance authority.' in text
+    assert 'Do **not** create an Engineering OS, global Engineering Controller, Engineering Registry, second task database or mandatory universal lifecycle' in text
+
+    invariants = payload['engineeringInvariants']
+    assert len(invariants) == 9
+    assert any('feedback' in item.lower() for item in invariants)
+    assert any('baseline' in item.lower() for item in invariants)
+    assert any('mechanical' in item.lower() and 'semantic' in item.lower() for item in invariants)
+    assert any('reviewer' in item.lower() and 'producer' in item.lower() for item in invariants)
+
+    review = payload['reviewContract']
+    assert review['candidateIdentity'] == 'current admitted requirement/spec + base + candidate + diff + evidence + review axes'
+    assert 'producer' in review['directRepairRule']
+    assert 'independent' in review['strictQualificationRule']
+
+    assert 'Task units are defined by responsibility, interface and independent verifiability' in routing
+    assert 'TDD' in routing and 'not mandatory globally' in routing
+    assert 'V1 PASS != V2 PASS != V3 PASS' in routing

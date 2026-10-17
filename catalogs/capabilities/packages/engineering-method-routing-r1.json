@@ -7,8 +7,27 @@
     "Select the smallest useful method set; installed does not mean active.",
     "Skills provide procedure, not tool/credential/effect authority.",
     "Host owns durable collaboration truth; Runtime owns physical execution truth; repository/domain owners own semantic acceptance.",
-    "Source-native categories are preserved before projecting into Ordivon routing classes."
+    "Source-native categories are preserved before projecting into Ordivon routing classes.",
+    "Testing is conditional; verification is mandatory.",
+    "Mechanical qualification, behavioral verification and semantic/domain acceptance are distinct.",
+    "Review verdicts bind an exact candidate identity and do not silently transfer across candidate mutation."
   ],
+  "engineeringInvariants": [
+    "Bind the current target, source cut and natural owner before mutation.",
+    "Establish the tightest practical feedback signal before non-trivial repair.",
+    "Use one hypothesis and one minimal intervention; do not stack speculative fixes.",
+    "Preserve baseline/failure-signature and after-state as distinct evidence when practical.",
+    "Testing is conditional; verification is mandatory.",
+    "Mechanical qualification, behavioral verification and semantic/domain acceptance are distinct evidence layers.",
+    "Review binds current admitted requirement/spec, fixed base, fixed candidate, diff, evidence and review axes.",
+    "A reviewer who changes candidate bytes becomes producer of the repaired candidate.",
+    "Repository, Host, Runtime, semantic acceptance and external-effect authorities remain separate."
+  ],
+  "reviewContract": {
+    "candidateIdentity": "current admitted requirement/spec + base + candidate + diff + evidence + review axes",
+    "directRepairRule": "An authorized reviewer may repair directly, but becomes producer of the repaired candidate.",
+    "strictQualificationRule": "Strict producer-disjoint qualification of repaired bytes requires another independent reviewer or acceptance owner."
+  },
   "sourceCounts": {
     "ecc-native": 311,
     "matt-native": 38,
