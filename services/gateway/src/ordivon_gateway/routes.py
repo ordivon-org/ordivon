@@ -59,9 +59,15 @@ def default_routes() -> dict[str, CapabilityRoute]:
             category="artifact",
             owner_tool="artifact.read",
             context_mode="none",
-            truth_boundary="Artifact bytes and physical production evidence remain Runtime-owned.",
-            description="Read Runtime-owned artifacts by stable execution operation reference.",
-            tags=("artifact", "evidence", "read", "runtime"),
+            truth_boundary=(
+                "Runtime owns Runtime Job Artifact bytes and physical execution evidence. "
+                "This capability does not own or imply Artifact semantic standing."
+            ),
+            description=(
+                "Read one Runtime Job Artifact by stable execution operation reference; "
+                "this is execution evidence, not Artifact semantic acceptance."
+            ),
+            tags=("artifact", "evidence", "job-artifact", "read", "runtime"),
         ),
     ]
     return {route.capability: route for route in routes}

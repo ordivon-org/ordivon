@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from artifact_core.contracts import file_fact
-from artifact_trust.vsa import verification_summary_statement, verify_verification_summary
+from artifact_evidence.vsa import verification_summary_statement, verify_verification_summary
 
 
 def _write_json(path: Path, value: Any) -> None:

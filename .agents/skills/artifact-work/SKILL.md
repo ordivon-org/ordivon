@@ -4,11 +4,20 @@ description: Create, transform, validate, package, or verify digital artifacts s
 compatibility: Requires filesystem access. Executable providers may be exposed through MCP, CLI, APIs, local applications, or workflow systems; some target validation requires Windows/PowerPoint or specialist validators.
 metadata:
   source-authority: ordivon-artifact-v2
-  source-revision: 39b6281b9b59c5d9d372a04e36f845758a7c93cf
+  current-source-path: capabilities/artifact
+  historical-import-revision: 39b6281b9b59c5d9d372a04e36f845758a7c93cf
   migration-generation: ordivon-next-r1
 ---
 
 # Artifact work
+
+## Canonical cognition contract
+
+**Artifact** here means the Ordivon Artifact semantic owner for exact digital-product bytes: subject commitment, profile semantics, admitted capability binding, evidence observation, and profile-scoped standing decision.
+
+A **Runtime Job Artifact** is different: it is Runtime-retained physical execution evidence such as stdout, stderr, execution results, receipts, or terminal evidence. Runtime/Gateway `artifact.read` reads that execution evidence; it is not the Artifact semantic subsystem and must not be used to infer Artifact standing.
+
+When dedicated Artifact actions are not directly exposed by the current client, use Runtime only as the physical carrier for the existing semantic surface at `capabilities/artifact/scripts/artifact_agent_surface.py`. Start with the surface projection, `artifact_family_status`, or `artifact_profile_coverage`; compile build/verify intent with `artifact_build_propose` / `artifact_verify_propose`. Do not recreate their registry or standing logic in prompts.
 
 Use mature native formats, standards, tools, and validators. Do not invent an Ordivon document/media AST, package format, transport protocol, validator, or workflow engine when a mature owner exists.
 
