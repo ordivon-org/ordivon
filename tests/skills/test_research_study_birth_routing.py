@@ -23,11 +23,16 @@ def test_birth_skill_preserves_owner_boundaries() -> None:
     assert "neither becomes Research Study semantic authority" in text
     assert "Method/reporting standards remain external scientific authorities" in text
     assert "editing an adopted frozen Birth Policy" in text
+    assert "Study Birth does not decide scientific/value admission" in text
+    assert "project birth/admission envelope" not in text
+    assert "Research owner admission check" not in text
 
 
 def test_method_router_hands_new_study_birth_to_dedicated_skill() -> None:
     router = METHOD_ROUTER.read_text(encoding="utf-8")
     method_map = METHOD_MAP.read_text(encoding="utf-8")
-    assert "use `research-study-birth` first" in router
-    assert "Route that action to `research-study-birth`" in method_map
+    assert "use `research-study-birth` for the mechanical Study envelope" in router
+    assert "does not decide scientific/value admission" in router
+    assert "Route the mechanical birth/binding action to `research-study-birth`" in method_map
+    assert "Scientific/value admission remains external" in method_map
     assert "Do not encode Research data-plane providers" in method_map

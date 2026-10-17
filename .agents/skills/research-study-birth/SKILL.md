@@ -1,7 +1,7 @@
 ---
 name: research-study-birth
 description: "Route creation or adoption of a new Ordivon research study, paper project, empirical study, benchmark study, replication, systematic review, meta-science study, or preregistered study through the canonical Research-v2 Study Birth owner. Use before creating a new forward research directory or assembling a research data/tool stack. Do not copy Paper-1/Paper-3 layouts or reconstruct Arrow/Parquet/DuckDB/Polars/pandas choices from memory; the Research owner resolves the current versioned birth policy and data-plane profile."
-compatibility: "Requires access to the current Ordivon Research-v2 source authority and its locked Python environment. This Skill routes to that owner; it does not own scientific methods, data-plane defaults, or execution authority."
+compatibility: "Requires access to the current Ordivon Research-v2 source authority and its locked Python environment. This Skill routes to that owner; it does not own scientific methods, scientific/value admission, data-plane defaults, or execution authority."
 metadata:
   source-authority: "Ordivon Research-v2 versioned Study Birth policy and provider"
 ---
@@ -19,9 +19,11 @@ The canonical Research-v2 source owns:
 - versioned frozen data-plane profiles;
 - method-authority bindings;
 - the `ordivon-research-study` provider;
-- Study-local `study-birth.json` bindings and admission checks.
+- Study-local `study-birth.json` bindings and mechanical birth checks.
 
 This Skill MUST NOT duplicate the current provider list or infer defaults from an older paper. Read them from the Research owner at execution time.
+
+Study Birth does not decide scientific/value admission. It does not calculate novelty, importance, tractability, ethics, publication value, reviewer acceptance, or external-effect authority. When a workload requires one of those decisions, obtain that standing from its natural scientific/value/ethics/provider owner before treating the corresponding downstream action as authorized.
 
 Workstation may materialize the locked environment and Runtime may execute commands, but neither becomes Research Study semantic authority. Method/reporting standards remain external scientific authorities.
 
@@ -69,8 +71,8 @@ The following are therefore anti-patterns:
 
 ## Relationship to Method Router
 
-`method-router` chooses the smallest useful reasoning method for an already scoped problem. `research-study-birth` establishes the machine-owned **project birth/admission envelope** for a new Research Study. If both are relevant, Study Birth establishes the Study contract and the method authority binding; Method Router may then help choose additional analysis Skills without taking ownership of the Study lifecycle.
+`method-router` chooses the smallest useful reasoning method for an already scoped problem. `research-study-birth` establishes the machine-owned **project birth/binding envelope** for a new Research Study. If both are relevant, Study Birth establishes the mechanical Study contract and the method-authority binding; Method Router may then help choose additional analysis Skills without taking ownership of scientific/value admission or the Study lifecycle.
 
 ## Stop condition
 
-Stop the birth phase when the Study exists under the managed Research root, its generated birth spec validates against the exact frozen policy/profile bindings, and the Research owner admission check passes. Continue scientific work only from that admitted Study state.
+Stop the birth phase when the Study exists under the managed Research root, its generated birth spec validates against the exact frozen policy/profile bindings, and the Research owner mechanical birth check passes. This proves only that the Study is structurally born under the current Research-v2 contract. Scientific/value admission and any consequential downstream effect remain with their natural owners.

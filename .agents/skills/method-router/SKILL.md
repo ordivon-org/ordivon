@@ -30,7 +30,7 @@ Do not activate every method merely because it exists. Do not turn the method ca
 
 ## Typical routes
 
-A request to **create or adopt a new forward Research Study/paper project** is a lifecycle/admission handoff rather than a reasoning-method choice: use `research-study-birth` first, then return to method routing only if the admitted Study still has a method-selection uncertainty.
+A request to **create or adopt a new forward Research Study/paper project** is a Study-birth/binding handoff rather than a reasoning-method choice: use `research-study-birth` for the mechanical Study envelope. That handoff does not decide scientific/value admission. Return to method routing only when a Study exists and a genuine method-selection uncertainty remains.
 
 - periodic/deep whole-Ordivon review, architecture re-anchoring, capability frontier, or future-reachability audit -> ordivon-whole-system-review
 - cross-layer problem operationalization / representation or generator change / recursive typed LEGO composition / solve-verify-attribution-repair loop -> recursive-lego-calculus
