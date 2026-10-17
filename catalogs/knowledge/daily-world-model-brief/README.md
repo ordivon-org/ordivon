@@ -13,7 +13,9 @@ At run start:
 
 The v5.2 package provenance remains bound to its existing natural writer, `agent:chatgpt:daily-brief-v52-20260930`, and its terminal source Work. That terminal Work is provenance, not a claim that the old promotion queue is active.
 
-The production selection is separately recorded by `promotionDecisionRef` and `promotionMode=user-directed-production-baseline`. This means “use v5.2 in production now”; it does not mean v5.2 is globally optimal or that deferred v5.3 research questions are resolved.
+Production currentness is source-owned by this directory: `CURRENT.json` records the selected package and a `selectionBasisRef` Git commit. The old v5.3 Work is retained only as `historicalDecisionContextRef`; because it is terminal, it is not a live owner or mutable currentness source.
+
+`promotionMode=user-directed-production-baseline` means “use v5.2 in production now”; it does not mean v5.2 is globally optimal or that deferred v5.3 research questions are resolved.
 
 The `v5.2/README.md` and `v5.2/ACCEPTANCE.md` retain their historical pre-promotion candidate wording so the validated package bytes remain unchanged. That wording is provenance, not currentness authority after the production-baseline decision recorded by `CURRENT.json`.
 

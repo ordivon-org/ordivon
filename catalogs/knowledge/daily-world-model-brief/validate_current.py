@@ -47,7 +47,8 @@ def verify_current() -> dict[str, str]:
     assert doc["status"] == "ACTIVE"
     assert doc["packageSourceOwnerActorRef"].startswith("agent:")
     assert "@rev" in doc["packageSourceWorkRef"]
-    assert "@rev" in doc["promotionDecisionRef"]
+    assert doc["selectionBasisRef"].startswith("git:")
+    assert "@rev" in doc["historicalDecisionContextRef"]
     assert doc["priorStatePolicy"] == "SNAPSHOT_UNLESS_VERIFIED_PRIOR_STATE_OWNER"
     assert (
         doc["persistencePolicy"]
@@ -67,6 +68,7 @@ def verify_current() -> dict[str, str]:
         "entrypoint": doc["entrypoint"],
         "packageDigest": actual,
         "packageSourceOwnerActorRef": doc["packageSourceOwnerActorRef"],
+        "selectionBasisRef": doc["selectionBasisRef"],
         "priorStatePolicy": doc["priorStatePolicy"],
         "persistencePolicy": doc["persistencePolicy"],
     }
