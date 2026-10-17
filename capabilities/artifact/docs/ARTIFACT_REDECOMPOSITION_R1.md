@@ -255,29 +255,32 @@ Keep one composition root, but make operation handlers individually replaceable 
 
 ### D3 — Trust is internally multi-responsibility
 
-artifact_trust/vsa.py is 808 lines.
+Historical baseline: `artifact_trust/vsa.py` was 808 lines and mixed unsigned VSA semantics,
+policy validation, Sigstore/Cosign effects, signed verification, and gate aggregation.
 
-Observed clusters:
+2026-10-18 standing: implemented and candidate-requalified. Unsigned VSA semantics now live in
+`artifact_evidence/vsa.py`; trust policy in `artifact_trust/policy.py`; Sigstore bundle-shape
+semantics in `artifact_trust/sigstore.py`; Cosign/tool effects in `artifact_trust/cosign.py`;
+and `artifact_trust/vsa.py` is a 225-line compatibility/orchestration module. Evidence no longer
+depends on the Trust implementation. The public `artifact_trust.vsa` call surface remains
+compatible.
 
-- VSA statement construction/verification;
-- policy validation;
-- Sigstore/Cosign selection/provenance;
-- signed VSA verification;
-- gate aggregation.
-
-Target direction:
-
-Separate pure trust semantics from external crypto/tool effects before adding more trust modes.
+Target direction is therefore satisfied for the current trust mode without inventing a generic
+trust-provider framework. New trust modes still require fresh consumer pressure.
 
 ### D4 — OCI package stage is another orchestration concentration
 
-execute_oci_package_stage is 362 lines with 30 conditional branches.
+Historical baseline: `execute_oci_package_stage` was a 362-line orchestration function.
 
-Target direction:
+2026-10-18 standing: implemented and candidate-requalified. `scripts/artifact_oci_package.py`
+is now a 124-line CLI adapter over `artifact_packages/oci.py`. The package plugin has explicit
+`_admit_package_inputs`, `_stage_package_inputs`, `_write_oci_layout`, and
+`_decide_release` nodes; the top-level `execute_oci_package_stage` is 118 lines. Existing
+ORAS OCI 1.1 subject/referrer mechanics and OPA release-policy behavior are preserved by the
+integration tests.
 
-Treat OCI as a package plugin with explicit package input admission, release evidence plan, staging, OCI layout writer/referrer writer, and final release-standing evaluation.
-
-Do not promote OCI-specific layout semantics into Artifact Kernel.
+OCI-specific layout semantics remain package-plugin internals and are not promoted into the
+Artifact Kernel.
 
 ### D5 — Transport implementation is present despite explicit non-ownership
 
@@ -399,6 +402,11 @@ Pressure-test the production Office/Web profile-v1 verification lineage through 
 
 Map every artifact_trust/vsa.py function to statement, policy, sigstore-effect, or aggregation; prove whether those groups can be separated without circular dependencies.
 
+2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION. The groups are separated into
+Evidence VSA semantics, Trust policy, Sigstore bundle semantics, Cosign effects, and a compatibility
+VSA orchestration façade with no circular dependency. Full Artifact verification:
+`job-01a14b95-ec97-7aa3-8379-1a85245d1060`.
+
 ### R2-S3 — Operation Composition Audit
 
 Map DirectPythonOperationProvider.prepare_operation() and produce() branches into independent operation handlers and measure whether the provider can become a registry-backed composition root.
@@ -408,6 +416,12 @@ Map DirectPythonOperationProvider.prepare_operation() and produce() branches int
 ### R2-S4 — Package Plugin Audit
 
 Decompose OCI packaging into package-plan/admission/staging/layout/release-decision nodes without modifying output bytes.
+
+2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION. OCI packaging is now a package
+plugin with explicit admission, staging, layout/referrer, release-decision, and top-level
+orchestration nodes behind a thin CLI adapter. Existing local-unsigned and signed-VSA package
+integration tests pass, and full Artifact verification passed under
+`job-01a14b95-ec97-7aa3-8379-1a85245d1060`.
 
 ### R2-S5 — Externalization Audit
 

@@ -33,8 +33,8 @@
     "productionV1ExampleProfiles": 13,
     "deliveryFacadeLines": 0,
     "directPythonProviderLines": 335,
-    "trustVsaLines": 808,
-    "ociPackageStageLines": 362,
+    "trustVsaLines": 225,
+    "ociPackageStageLines": 118,
     "directPythonProviderProjectFanout": 14,
     "productionPythonDeliveryFacadeImports": 0,
     "requiredEvidenceKeysAcrossBoundVerifyProfiles": 102,
@@ -45,7 +45,12 @@
     "directPythonProviderClassLines": 248,
     "directPythonProviderMethods": 17,
     "directPythonOperationKindBranchCount": 0,
-    "directPythonOperationHandlerCount": 5
+    "directPythonOperationHandlerCount": 5,
+    "trustPolicyLines": 130,
+    "trustSigstoreLines": 73,
+    "trustCosignLines": 333,
+    "ociPackagePluginLines": 746,
+    "ociPackageCliLines": 124
   },
   "nodes": [
     {
@@ -167,12 +172,17 @@
       "kind": "plugin",
       "responsibility": "Authenticate or authorize evidence/standing using explicit trust policy and cryptographic material.",
       "currentEvidence": [
+        "artifact_evidence/vsa.py",
+        "artifact_trust/policy.py",
+        "artifact_trust/sigstore.py",
+        "artifact_trust/cosign.py",
         "artifact_trust/vsa.py"
       ],
-      "state": "MULTI_RESPONSIBILITY_OWNER",
+      "state": "SEPARATED_POLICY_SIGSTORE_COSIGN_ORCHESTRATION",
       "mustNotOwn": [
         "base observation existence"
-      ]
+      ],
+      "resolution": "Unsigned VSA evidence semantics live downstream-independent in artifact_evidence.vsa. Trust policy validation, Sigstore bundle-shape semantics, Cosign/tool effects, and VSA trust orchestration are separately owned while artifact_trust.vsa preserves the compatibility surface."
     },
     {
       "id": "P04",
@@ -180,12 +190,14 @@
       "kind": "plugin",
       "responsibility": "Assemble artifact, evidence and trust material into an external package/release representation.",
       "currentEvidence": [
+        "artifact_packages/oci.py",
         "scripts/artifact_oci_package.py"
       ],
-      "state": "ORCHESTRATION_CONCENTRATION",
+      "state": "EXPLICIT_PACKAGE_PLUGIN_NODES",
       "mustNotOwn": [
         "kernel claim semantics"
-      ]
+      ],
+      "resolution": "The CLI is a 124-line adapter over artifact_packages.oci. Package internals expose explicit admission, staging, OCI layout, release-decision, and top-level orchestration nodes; execute_oci_package_stage is 118 lines and no longer contains the 362-line branch forest."
     },
     {
       "id": "A01",
@@ -573,10 +585,14 @@
     {
       "id": "R2-S2",
       "objective": "Separate Trust statement, policy, Sigstore effect and aggregation responsibilities at the design/test boundary.",
-      "status": "PLANNED",
+      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
       "nodeIds": [
         "P03"
-      ]
+      ],
+      "result": "TRUST_RESPONSIBILITIES_SEPARATED_WITH_COMPATIBILITY_FACADE",
+      "evidence": "artifact_trust/{policy.py,sigstore.py,cosign.py,vsa.py}; artifact_evidence/vsa.py; tests/test_artifact_trust_separation_r1.py",
+      "evidenceBoundary": "This separates unsigned evidence semantics, trust policy, Sigstore bundle semantics, Cosign effects and VSA aggregation without changing the public artifact_trust.vsa call surface. It does not introduce additional trust modes or claim external trust beyond existing policy/Sigstore/Cosign checks.",
+      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060"
     },
     {
       "id": "R2-S3",
@@ -594,10 +610,14 @@
     {
       "id": "R2-S4",
       "objective": "Model OCI package plan/admission/staging/layout/release-decision as package-plugin internals without changing bytes.",
-      "status": "PLANNED",
+      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
       "nodeIds": [
         "P04"
-      ]
+      ],
+      "result": "OCI_PACKAGE_PLUGIN_FACTORIZED_WITH_THIN_CLI",
+      "evidence": "artifact_packages/oci.py; scripts/artifact_oci_package.py; tests/test_artifact_oci_package_separation_r1.py; tests/test_artifact_oci_package.py",
+      "evidenceBoundary": "The package path preserves ORAS/OCI 1.1 bytes and OPA release-policy behavior while separating package admission, exact staging, OCI layout/referrer effects and release decision. OCI semantics remain outside the Artifact kernel.",
+      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060"
     },
     {
       "id": "R2-S5",

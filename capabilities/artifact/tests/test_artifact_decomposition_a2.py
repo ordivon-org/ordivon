@@ -93,7 +93,7 @@ class ArtifactDecompositionA2Tests(unittest.TestCase):
             self.assertEqual(result["status"], "PASS", result)
 
     def test_oci_uses_core_identity_and_trust_provenance_instead_of_delivery_monolith(self) -> None:
-        source = (ROOT / "scripts/artifact_oci_package.py").read_text(encoding="utf-8")
+        source = (ROOT / "artifact_packages/oci.py").read_text(encoding="utf-8")
         self.assertNotIn("artifact.sha256_file", source)
         self.assertNotIn("artifact.file_fact", source)
         self.assertNotIn("artifact.verify_file_fact", source)
@@ -104,7 +104,7 @@ class ArtifactDecompositionA2Tests(unittest.TestCase):
 
 
     def test_oci_has_no_broad_delivery_monolith_import(self) -> None:
-        source = (ROOT / "scripts/artifact_oci_package.py").read_text(encoding="utf-8")
+        source = (ROOT / "artifact_packages/oci.py").read_text(encoding="utf-8")
         self.assertNotIn("import artifact_delivery", source)
         self.assertNotIn("from artifact_delivery import", source)
         self.assertIn("aggregate_vsa_gates,", source)

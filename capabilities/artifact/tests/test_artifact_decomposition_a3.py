@@ -59,7 +59,7 @@ class ArtifactDecompositionA3TrustTests(unittest.TestCase):
             self.assertEqual(result["authenticity"], "NOT_VERIFIED")
 
     def test_oci_consumes_trust_package_not_delivery_trust_symbols(self) -> None:
-        source = (ROOT / "scripts/artifact_oci_package.py").read_text(encoding="utf-8")
+        source = (ROOT / "artifact_packages/oci.py").read_text(encoding="utf-8")
         self.assertIn("from artifact_trust.vsa import", source)
         self.assertIn("aggregate_vsa_gates", source)
         self.assertNotIn("from artifact_delivery import", source)
