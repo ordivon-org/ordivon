@@ -25,6 +25,7 @@ Mechanism health never proves workload consequence readiness.
 - **Carrier realization**: a physical realization that provides provider egress.
 - **Active realization**: the only realization currently admitted for production effects.
 - **Candidate realization**: a source/config realization under qualification with no production authority.
+- **Rollback realization**: retained recovery material with no present production authority; it may be activated only by the explicit rollback transaction.
 - **Serialized candidate**: a candidate that may only be exercised while the active realization is stopped because both would use the same single-session ClientIdentity.
 - **Consequence readiness**: owner-specific proof that the destination/policy behavior required by a consumer is currently satisfied.
 - **Adapter**: thin Ordivon code/config that translates upstream state into an Ordivon-owned contract; it must not reimplement the upstream mechanism.
@@ -95,6 +96,10 @@ Current R1 state:
 The realization registry contains no secret bytes and points to the existing
 ProviderProfile and ClientIdentity descriptors. Runtime/provider read-back,
 not this document, remains the authority for present-tense activation.
+
+## Historical migration sequence
+
+The migration gates and qualification notes below record how the system reached the current state. The **current boundary above is authoritative for present-tense ownership**; pre-adoption words such as “candidate”, “current legacy realization”, or “M3B HOLD” below are historical unless a later section explicitly promotes them back into current truth.
 
 ## Migration gates
 

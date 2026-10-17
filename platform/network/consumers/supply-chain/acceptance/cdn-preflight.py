@@ -18,7 +18,7 @@ FILES = ("authority.json", "egress.json")
 # release operator. Any further authorization change must be reviewed and
 # intentionally re-pinned, never implicitly inherited through this script.
 PINNED_SOURCE_BYTES = {
-    "authority.json": "sha256:d43559f2644c0f0ab0113022e96c663bbb2da5a05585b6f4194519d0f1223cc3",
+    "authority.json": "sha256:c27b83d92cdd5bd3bd491d8c87aa5ee2833b94cf9b3d6ceb23123498494c9f25",
     "egress.json": "sha256:c5fa529080f3eb0ede04c14bfca4f4699a7973e1fe3e013f3a704045a58cb377",
 }
 
@@ -48,7 +48,11 @@ def source_policy_valid(source: dict[str, dict]) -> bool:
         domains_b, suffixes_b = domain_lists(b, "egress.json")
         if domains_a != domains_b or suffixes_a != suffixes_b:
             return False
-        if a.get("networkAuthority", {}).get("name") != "provider-egress":
+        if a.get("networkAuthority") != {
+            "kind": "network-v2",
+            "name": "provider-egress",
+            "providerProfileId": "surfshark:th-bkk",
+        }:
             return False
         if domains_a.count(HOST) != 1 or any(x.startswith("*") for x in domains_a):
             return False

@@ -12,8 +12,11 @@ def test_supply_chain_authority_matches_enforced_destination_policy():
     egress = json.loads((CONSUMER / "config" / "egress.json").read_text())
     assert authority["listen"] == {"host": "127.0.0.1", "port": 19581, "protocol": "http"}
     assert authority["directFallback"] is False
-    assert authority["networkAuthority"]["carrierService"] == "network-v2-browserless-provider-carrier.service"
-    assert authority["networkAuthority"]["providerSite"] == "th-bkk"
+    assert authority["networkAuthority"] == {
+        "kind": "network-v2",
+        "name": "provider-egress",
+        "providerProfileId": "surfshark:th-bkk",
+    }
     route = next(r for r in egress["route"]["rules"] if r.get("inbound") == ["supply-chain-oci"])
     assert sorted(route["domain"]) == sorted(authority["allowedHttpsDomains"])
     assert sorted(route["domain_suffix"]) == sorted(authority["allowedHttpsDomainSuffixes"])

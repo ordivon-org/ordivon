@@ -9,8 +9,6 @@
   "networkAuthority": {
     "kind": "network-v2",
     "name": "provider-egress",
-    "namespace": "nv2-browserless-prod",
-    "serviceUnit": "network-v2-browserless.target",
     "providerProfileId": "surfshark:th-bkk"
   },
   "destinationPolicy": {

@@ -1,12 +1,12 @@
 # Claude Code consumer profile
 
-This consumer projects a dedicated Claude Code egress authority over the already-running Browserless Surfshark WireGuard carrier. It does not own the provider tunnel and does not create a second WireGuard session.
+This consumer projects a dedicated Claude Code egress authority over Network v2 `provider-egress`. It does not own the physical provider realization or create a second provider session.
 
 ## Boundary
 
 - Host listener: `127.0.0.1:19481` (HTTP proxy).
 - Namespace listener: `127.0.0.1:19480` inside `nv2-browserless-prod`.
-- Carrier: existing `network-v2-browserless.target` / `nv2blwg`.
+- Carrier: Network v2 `provider-egress` at the stable shared seam; historical Browserless/WireGuard unit names are compatibility implementation details.
 - DNS: Browserless namespace DNS, IPv4-only.
 - Direct fallback: forbidden.
 - Destination policy: exact Anthropic/Claude HTTPS domains only; final route action is reject.

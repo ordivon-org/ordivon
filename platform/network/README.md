@@ -64,9 +64,11 @@ Optional provider and consumer surfaces use their own namespaces, for example `p
 
 ## Current standing
 
-Current WSL platform standing: **LOCAL_WSL_GRADUATED**.
+Last accepted WSL evidence standing: **LOCAL_WSL_GRADUATED**.
 
-Proven locally:
+That label is historical acceptance evidence, not unconditional present-tense readiness. Current readiness must be re-established with `task evidence:verify-local`; source, kernel, or platform drift makes the checked-in capability projection stale and callers must fail closed or requalify the affected route.
+
+The last accepted local evidence proved:
 
 - IPv4 and IPv6;
 - A/AAAA DNS over UDP/TCP;

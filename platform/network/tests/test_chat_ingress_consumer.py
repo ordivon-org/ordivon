@@ -15,8 +15,7 @@ def test_chat_ingress_consumer_is_scoped_to_provider_egress_authority():
     assert cfg['networkAuthority'] == {
         'kind': 'network-v2',
         'name': 'provider-egress',
-        'namespace': 'nv2-browserless-prod',
-        'serviceUnit': 'network-v2-browserless.target',
+        'providerProfileId': 'surfshark:th-bkk',
     }
     assert cfg['directFallback'] is False
     assert cfg['allowedOrigins'] == ['https://chatgpt.com']

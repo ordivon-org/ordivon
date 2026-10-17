@@ -18,7 +18,7 @@ tasks:
   provider-egress:validate:
     desc: Validate semantic shared provider-egress ownership without changing the physical carrier
     cmds:
-      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.provider-egress-definition" and .name=="provider-egress" and .semanticAuthority=="network-v2-provider-egress" and .physicalRealization.realizationRegistryRef=="providers/surfshark/config/carrier-realizations.json" and .physicalRealization.namespace=="nv2-browserless-prod" and .physicalRealization.serviceUnit=="network-v2-browserless-provider-carrier.service" and .migration.legacyPhysicalNamesAreCompatibilityIdentifiers==true' config/provider-egress.json >/dev/null
+      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.provider-egress-definition" and .name=="provider-egress" and .semanticAuthority=="network-v2-provider-egress" and .physicalRealization=={"realizationRegistryRef":"providers/surfshark/config/carrier-realizations.json","stableConsumerProxy":"http://10.252.246.2:19680","providerReadyCommand":"/usr/local/libexec/network-v2/browserless-provider-carrier-ready"} and .migration.semanticRenameComplete==true' config/provider-egress.json >/dev/null
       - python -m pytest -q tests/test_provider_egress_definition.py tests/test_provider_carrier_realizations.py
 
   provider:surfshark:identity-contract:validate:
@@ -69,7 +69,7 @@ tasks:
     deps: [consumer:browserless:provider-carrier:validate]
     cmds:
       - /usr/bin/sing-box check -c consumers/supply-chain/config/egress.json
-      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.supply-chain-egress" and .listen=={"host":"127.0.0.1","port":19581,"protocol":"http"} and .networkAuthority.carrierService=="network-v2-browserless-provider-carrier.service" and .networkAuthority.providerSite=="th-bkk" and .directFallback==false' consumers/supply-chain/config/authority.json >/dev/null
+      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.supply-chain-egress" and .listen=={"host":"127.0.0.1","port":19581,"protocol":"http"} and .networkAuthority=={"kind":"network-v2","name":"provider-egress","providerProfileId":"surfshark:th-bkk"} and .directFallback==false' consumers/supply-chain/config/authority.json >/dev/null
       - jq -e '.inbounds==[{"type":"http","tag":"supply-chain-oci","listen":"127.0.0.1","listen_port":19581}] and .outbounds==[{"type":"http","tag":"provider-carrier","server":"10.252.246.2","server_port":19680}] and .route.rules[-1].action=="reject" and (has("dns")|not) and (has("services")|not)' consumers/supply-chain/config/egress.json >/dev/null
       - /usr/bin/systemd-analyze verify consumers/browserless/systemd/network-v2-browserless-provider-carrier.service consumers/supply-chain/systemd/network-v2-supply-chain-egress.service consumers/supply-chain/systemd/network-v2-supply-chain.target
       - /usr/bin/bash -n consumers/supply-chain/ready.sh consumers/supply-chain/acceptance/docker-rebind-smoke.sh
@@ -82,7 +82,7 @@ tasks:
     deps: [consumer:browserless:provider-carrier:validate]
     cmds:
       - /usr/bin/sing-box check -c consumers/model-provider/config/egress.json
-      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.model-provider-egress" and .listen=={"host":"127.0.0.1","port":19881,"protocol":"http"} and .directFallback==false and .networkAuthority.carrierService=="network-v2-browserless-provider-carrier.service" and .networkAuthority.providerSite=="th-bkk" and .authenticationAuthority=={"separate":true,"transportConsumerOwnsCredential":false}' consumers/model-provider/config/authority.json >/dev/null
+      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.model-provider-egress" and .listen=={"host":"127.0.0.1","port":19881,"protocol":"http"} and .directFallback==false and .networkAuthority=={"kind":"network-v2","name":"provider-egress","providerProfileId":"surfshark:th-bkk"} and .authenticationAuthority=={"separate":true,"transportConsumerOwnsCredential":false}' consumers/model-provider/config/authority.json >/dev/null
       - jq -e '.inbounds==[{"type":"http","tag":"model-provider-api","listen":"127.0.0.1","listen_port":19881}] and .outbounds==[{"type":"http","tag":"provider-carrier","server":"10.252.246.2","server_port":19680}] and .route.rules[-1].action=="reject" and (has("dns")|not) and (has("services")|not)' consumers/model-provider/config/egress.json >/dev/null
       - /usr/bin/systemd-analyze verify consumers/browserless/systemd/network-v2-browserless-provider-carrier.service consumers/model-provider/systemd/network-v2-model-provider-egress.service consumers/model-provider/systemd/network-v2-model-provider.target
       - /usr/bin/bash -n consumers/model-provider/ready.sh
@@ -692,7 +692,7 @@ tasks:
   consumer:chat-ingress:validate:
     desc: Validate the scoped ChatIngress proxy over the existing Browserless Network v2 authority
     cmds:
-      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.chat-ingress-egress" and .listen.host=="127.0.0.1" and .listen.port==19081 and .networkAuthority.namespace=="nv2-browserless-prod" and .networkAuthority.serviceUnit=="network-v2-browserless.target" and .directFallback==false' consumers/chat-ingress/config/egress.json >/dev/null
+      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.chat-ingress-egress" and .listen.host=="127.0.0.1" and .listen.port==19081 and .networkAuthority=={"kind":"network-v2","name":"provider-egress","providerProfileId":"surfshark:th-bkk"} and .directFallback==false' consumers/chat-ingress/config/egress.json >/dev/null
       - /usr/bin/sing-box check -c consumers/chat-ingress/config/sing-box.json
       - /usr/bin/systemd-analyze verify consumers/chat-ingress/systemd/network-v2-chat-ingress-proxy.service consumers/chat-ingress/systemd/network-v2-chat-ingress-relay.service consumers/chat-ingress/systemd/network-v2-chat-ingress.target
       - /usr/bin/bash -n consumers/chat-ingress/ready.sh
@@ -733,7 +733,7 @@ tasks:
       - /usr/bin/sing-box check -c consumers/claude/config/sing-box.json
       - /usr/bin/systemd-analyze verify consumers/claude/systemd/network-v2-claude-proxy.service consumers/claude/systemd/network-v2-claude-relay.service consumers/claude/systemd/network-v2-claude.target consumers/claude/systemd/network-v2-claude-client-netns.service consumers/claude/systemd/network-v2-claude-client-bridge.service consumers/claude/systemd/network-v2-claude-client.target
       - /usr/bin/bash -n consumers/claude/ready.sh
-      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.claude-egress" and .listen=={"host":"127.0.0.1","port":19481,"protocol":"http"} and .networkAuthority.namespace=="nv2-browserless-prod" and .networkAuthority.serviceUnit=="network-v2-browserless.target" and .directFallback==false' consumers/claude/config/authority.json >/dev/null
+      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.claude-egress" and .listen=={"host":"127.0.0.1","port":19481,"protocol":"http"} and .networkAuthority=={"kind":"network-v2","name":"provider-egress","providerProfileId":"surfshark:th-bkk"} and .directFallback==false' consumers/claude/config/authority.json >/dev/null
       - |
         set -eu
         declared=$(jq -cS '.allowedHttpsDomains|sort' consumers/claude/config/authority.json)

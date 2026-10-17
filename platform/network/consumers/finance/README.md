@@ -4,7 +4,7 @@ Finance owns nine scoped loopback authorities and domain semantics; it no longer
 
 ## Current topology
 
-Provider-bound venue traffic is lowered through the single Network v2 Browserless provider carrier at `10.252.246.2:19680`. The carrier runs inside `nv2-browserless-prod` over one Surfshark WireGuard identity. Finance keeps exact inbound+domain+port fencing in its own sing-box process, so sharing the physical carrier does not merge semantic authority.
+Provider-bound venue traffic is lowered through Network v2 `provider-egress` at the stable seam `10.252.246.2:19680`. The active physical realization is selected behind that seam; Finance does not depend on Browserless, WireGuard, or Gluetun service names. Finance keeps exact inbound+domain+port fencing in its own sing-box process, so sharing the physical carrier does not merge semantic authority.
 
 The provider-bound authorities remain OKX/Binance REST/WS on `127.0.0.1:19283-19290`. U.S. Treasury (`19291`) and FRED (`19292`) remain explicit `public-direct` lanes; direct is an admitted carrier for those authorities and never a fallback for exchange venues.
 

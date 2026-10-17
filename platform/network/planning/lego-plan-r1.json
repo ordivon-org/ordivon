@@ -4,114 +4,171 @@
   "truthRole": "planning-projection-not-project-truth",
   "project": {
     "id": "ordivon-network-v2",
-    "purpose": "Compose mature DNS/proxy/tunnel/failover mechanisms into isolated network paths and prove workload-relevant behavior with independent acceptance evidence without becoming a custom network stack.",
+    "purpose": "Turn explicit workload network requirements into bounded semantic routes, compose mature mechanisms behind stable seams, and accept only current consequence evidence without becoming a custom network controller.",
     "sourceEvidence": [
       "README.md",
       "docs/ARCHITECTURE.md",
-      "docs/ACCEPTANCE_MATRIX.md",
+      "docs/UPSTREAM_FIRST_CONVERGENCE_R1.md",
+      "config/network-capability-routes.json",
+      "config/provider-egress.json",
+      "providers/surfshark/config/carrier-realizations.json",
       "evidence/current-capabilities.json"
     ]
+  },
+  "currentState": {
+    "productionProviderRealization": "gluetun-v3.41.3-r1",
+    "rollbackRealization": "legacy-wireguard-r1",
+    "stableConsumerProxy": "http://10.252.246.2:19680",
+    "providerProfileId": "surfshark:th-bkk",
+    "clientIdentityId": "surfshark:linux-shared-r1",
+    "evidenceCurrentness": "verify-before-promote",
+    "compatibilityIdentifiersAreNotOwnership": true
   },
   "nodes": [
     {
       "id": "N01",
-      "label": "RequirementClassifier",
+      "label": "RequirementAuthority",
       "kind": "domain_decision",
-      "responsibility": "Classify the network requirement and select a mature mechanism rather than inventing a local stack.",
-      "authority": "Network",
+      "responsibility": "Accept an explicit workload requirement and preserve the owner boundary before selecting a route.",
+      "authority": "Network requirement admission",
       "state": "IMPLEMENTED",
-      "sharedRefs": [],
-      "evidence": [
-        "README.md",
-        "docs/ARCHITECTURE.md"
-      ],
       "dependencies": [],
       "mustNotOwn": [
-        "consumer-domain semantics"
+        "consumer business semantics",
+        "mechanism implementation"
       ],
       "acceptance": [
-        "Generic core stays independent of provider/consumer profiles."
+        "Requirements are explicit; no natural-language inference silently grants network authority."
       ]
     },
     {
       "id": "N02",
-      "label": "DataPlaneComposition",
-      "kind": "effect_executor",
-      "responsibility": "Realize DNS/proxy/tunnel/failover using mature external components and isolated topology.",
-      "authority": "Network realization",
+      "label": "CapabilityRouter",
+      "kind": "read_only_planner",
+      "responsibility": "Select a compatible semantic route and report current readiness without causing effects.",
+      "authority": "Network route planning",
       "state": "IMPLEMENTED",
-      "sharedRefs": [],
-      "evidence": [
-        "README.md"
+      "dependencies": [
+        "N01",
+        "N08"
       ],
-      "dependencies": [],
       "mustNotOwn": [
-        "provider remote truth"
+        "network mutation",
+        "provider effect authority",
+        "consumer semantic completion"
       ],
       "acceptance": [
-        "Live unit remains a bounded replaceable composition."
+        "Stale environment-bound evidence yields HOLD rather than a ready route."
       ]
     },
     {
       "id": "N03",
-      "label": "ProbeEvidence",
-      "kind": "verifier",
-      "responsibility": "Observe functional/lifecycle behavior with black-box metrics and exact acceptance evidence.",
-      "authority": "Network",
-      "state": "VERIFIED",
-      "sharedRefs": [
-        "L09"
+      "label": "ProviderEgressAuthority",
+      "kind": "semantic_route",
+      "responsibility": "Expose one mechanism-neutral provider-egress contract and stable consumer proxy seam.",
+      "authority": "Network provider-egress semantics",
+      "state": "IMPLEMENTED",
+      "dependencies": [
+        "N04",
+        "N05"
       ],
-      "evidence": [
-        "README.md",
-        "docs/ACCEPTANCE_MATRIX.md",
-        "evidence/current-capabilities.json"
-      ],
-      "dependencies": [],
       "mustNotOwn": [
-        "application semantic success"
+        "consumer destination policy",
+        "provider credentials",
+        "browser control"
       ],
       "acceptance": [
-        "Local WSL capability projection is refreshed only after acceptance gates pass."
+        "Consumer metadata binds provider-egress and ProviderProfile, not compatibility service names."
       ]
     },
     {
       "id": "N04",
-      "label": "FaultAcceptance",
-      "kind": "experimental_verifier",
-      "responsibility": "Falsify relevant failure modes using deterministic fault injection and reference-Linux lanes.",
-      "authority": "Network",
-      "state": "VERIFIED",
-      "sharedRefs": [],
-      "evidence": [
-        "README.md",
-        "docs/ACCEPTANCE_MATRIX.md"
-      ],
+      "label": "ProviderIdentity",
+      "kind": "authority_binding",
+      "responsibility": "Keep ProviderProfile and ClientIdentity distinct and enforce single-physical-session identity semantics.",
+      "authority": "Provider profile / client identity contracts",
+      "state": "IMPLEMENTED",
       "dependencies": [],
       "mustNotOwn": [
-        "universal network guarantees"
+        "secret projection into Git",
+        "consumer policy"
       ],
       "acceptance": [
-        "DNS/transport/recovery faults have explicit acceptance evidence."
+        "One ClientIdentity cannot authorize concurrent Legacy and Gluetun physical sessions."
       ]
     },
     {
       "id": "N05",
-      "label": "ProviderConsumerProfiles",
-      "kind": "adapter",
-      "responsibility": "Keep optional provider- and consumer-specific profiles outside generic graduation prerequisites.",
-      "authority": "Network profile owners",
-      "state": "IMPLEMENTED",
-      "sharedRefs": [],
-      "evidence": [
-        "README.md"
+      "label": "PhysicalRealization",
+      "kind": "effect_realization",
+      "responsibility": "Bind semantic provider-egress to one active physical realization while retaining an explicit rollback realization.",
+      "authority": "Network physical provider mode",
+      "state": "GLUETUN_ACTIVE_LEGACY_ROLLBACK",
+      "dependencies": [
+        "N04",
+        "N06"
       ],
-      "dependencies": [],
       "mustNotOwn": [
-        "generic core authority transfer"
+        "consumer semantic success"
       ],
       "acceptance": [
-        "Adding a profile does not redefine generic Network acceptance."
+        "Registry says Gluetun active and Legacy rollback; runtime read-back independently confirms present activation."
+      ]
+    },
+    {
+      "id": "N06",
+      "label": "MechanismComposition",
+      "kind": "substrate_composition",
+      "responsibility": "Compose mature upstream/network mechanisms such as Gluetun, WireGuard, sing-box, dnsproxy, systemd, Podman and probes behind bounded contracts.",
+      "authority": "Network composition only",
+      "state": "IMPLEMENTED",
+      "dependencies": [],
+      "mustNotOwn": [
+        "replacement upstream mechanism logic",
+        "universal network control"
+      ],
+      "acceptance": [
+        "DELETE / REUSE / COMPOSE is preferred over custom mechanism growth."
+      ]
+    },
+    {
+      "id": "N07",
+      "label": "ConsumerPolicy",
+      "kind": "consumer_owned_policy",
+      "responsibility": "Keep each consumer's destination allowlist, direct-fallback rule and semantic consequence boundary local to that consumer.",
+      "authority": "Individual consumer owners",
+      "state": "IMPLEMENTED",
+      "dependencies": [
+        "N03"
+      ],
+      "mustNotOwn": [
+        "physical provider lifecycle",
+        "shared ClientIdentity",
+        "generic Network graduation"
+      ],
+      "acceptance": [
+        "Sharing a carrier never merges consumer semantic authority."
+      ]
+    },
+    {
+      "id": "N08",
+      "label": "VerificationCurrentnessRollback",
+      "kind": "verifier",
+      "responsibility": "Separate mechanism health, route readiness, consumer consequences, evidence currentness and rollback proof.",
+      "authority": "Network evidence / acceptance",
+      "state": "IMPLEMENTED",
+      "dependencies": [
+        "N05",
+        "N07"
+      ],
+      "mustNotOwn": [
+        "application semantic success",
+        "truth promotion from stale evidence"
+      ],
+      "acceptance": [
+        "Historical PASS never becomes current readiness without fingerprint/currentness verification.",
+        "UNKNOWN is not FAIL and execution success is not semantic success.",
+        "Rollback proof is explicit and Legacy remains non-authoritative until rollback is invoked."
       ]
     }
   ],
@@ -120,55 +177,69 @@
       "from": "N01",
       "to": "N02",
       "type": "CONTROL",
-      "label": "classified requirement selects composition"
+      "label": "explicit requirement"
     },
     {
       "from": "N02",
       "to": "N03",
-      "type": "OBSERVATION",
-      "label": "functional evidence"
+      "type": "SELECTION",
+      "label": "provider-egress route"
     },
     {
-      "from": "N02",
-      "to": "N04",
-      "type": "OBSERVATION",
-      "label": "fault evidence"
+      "from": "N04",
+      "to": "N05",
+      "type": "AUTHORITY",
+      "label": "profile + client identity"
+    },
+    {
+      "from": "N06",
+      "to": "N05",
+      "type": "REALIZATION",
+      "label": "mature mechanisms"
     },
     {
       "from": "N05",
-      "to": "N02",
-      "type": "DEPENDENCY",
-      "label": "optional provider/consumer specialization"
-    }
-  ],
-  "slices": [
+      "to": "N03",
+      "type": "IMPLEMENTATION",
+      "label": "active physical realization behind stable seam"
+    },
     {
-      "id": "NS1",
-      "objective": "Keep future provider/consumer additions optional and evidence-scoped; do not expand generic core without a cross-workload need.",
-      "status": "PROPOSED",
-      "nodeIds": [
-        "N01",
-        "N05"
-      ],
-      "acceptance": [
-        "A new profile can be admitted without changing generic Network graduation unless evidence shows a missing generic mechanism."
-      ],
-      "evidence": [],
-      "blockers": [],
-      "nextAction": "Apply this gate to the next provider/consumer request."
+      "from": "N03",
+      "to": "N07",
+      "type": "DEPENDENCY",
+      "label": "shared carrier, consumer-owned policy"
+    },
+    {
+      "from": "N05",
+      "to": "N08",
+      "type": "OBSERVATION",
+      "label": "mechanism and rollback evidence"
+    },
+    {
+      "from": "N07",
+      "to": "N08",
+      "type": "OBSERVATION",
+      "label": "consumer consequence evidence"
+    },
+    {
+      "from": "N08",
+      "to": "N02",
+      "type": "CURRENTNESS",
+      "label": "ready / hold"
     }
   ],
-  "gaps": [],
   "doNotOwn": [
     "Runtime management ingress",
-    "consumer cutover semantics",
+    "consumer business semantics",
     "Workstation host reboot lifecycle",
-    "custom network stack"
+    "browser control",
+    "provider credentials",
+    "custom VPN or universal network controller"
   ],
   "review": {
-    "sourceRevision": "cacda2ae26ab90484939b5b3461a14786a8f8b39",
-    "updatedAt": "2026-09-18",
-    "standing": "INITIAL",
-    "notes": "Initial project-native LEGO planning projection. It does not replace owner-native architecture or evidence."
+    "sourceRevisionBasis": "e0e838f98bf8746b8670ef0b44cea68294bd0a6d",
+    "updatedAt": "2026-10-18",
+    "standing": "CURRENT",
+    "notes": "Post-Gluetun-adoption Agent mental-model projection. Runtime/evidence read-back remains required for present-tense readiness."
   }
 }

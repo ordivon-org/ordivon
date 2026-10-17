@@ -10,10 +10,12 @@ def test_provider_egress_semantic_owner_is_not_browserless():
     assert value["kind"] == "ordivon.network-v2.provider-egress-definition"
     assert value["name"] == "provider-egress"
     assert value["semanticAuthority"] == "network-v2-provider-egress"
-    assert value["physicalRealization"]["namespace"] == "nv2-browserless-prod"
-    assert value["physicalRealization"]["serviceUnit"] == "network-v2-browserless-provider-carrier.service"
-    assert value["migration"]["legacyPhysicalNamesAreCompatibilityIdentifiers"] is True
-    assert value["migration"]["physicalRenameRequiredForSemanticCorrectness"] is False
+    physical = value["physicalRealization"]
+    assert physical["realizationRegistryRef"] == "providers/surfshark/config/carrier-realizations.json"
+    assert physical["stableConsumerProxy"] == "http://10.252.246.2:19680"
+    assert physical["providerReadyCommand"] == "/usr/local/libexec/network-v2/browserless-provider-carrier-ready"
+    for leaked_key in ("namespace", "serviceUnit", "targetUnit", "compatibilityGeneration"):
+        assert leaked_key not in physical
 
 
 def test_consumer_authority_metadata_uses_provider_egress_semantic_name():
@@ -22,6 +24,8 @@ def test_consumer_authority_metadata_uses_provider_egress_semantic_name():
         ROOT / "consumers" / "claude" / "config" / "authority.json",
         ROOT / "consumers" / "supply-chain" / "config" / "authority.json",
         ROOT / "consumers" / "x-reality" / "config" / "authority.json",
+        ROOT / "consumers" / "model-provider" / "config" / "authority.json",
+        ROOT / "consumers" / "windows-real-chrome" / "config" / "authority.json",
         *sorted((ROOT / "consumers" / "finance" / "config").glob("*-authority.json")),
     ]
     assert paths
@@ -33,5 +37,8 @@ def test_consumer_authority_metadata_uses_provider_egress_semantic_name():
             continue
         assert isinstance(authority, dict), path
         assert authority["name"] == "provider-egress", path
+        assert authority["providerProfileId"] == "surfshark:th-bkk", path
+        for leaked_key in ("namespace", "carrierService", "serviceUnit", "targetUnit", "providerSite"):
+            assert leaked_key not in authority, (path, leaked_key)
         checked += 1
     assert checked > 0

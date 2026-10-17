@@ -3,17 +3,15 @@
   "kind": "ordivon.network-v2.provider-carrier-realizations",
   "providerProfileRef": "providers/surfshark/config/provider-profile.json",
   "clientIdentityRef": "providers/surfshark/config/client-identity-linux-shared.json",
-  "activeRealizationId": "legacy-wireguard-r1",
-  "candidateRealizationIds": [
-    "gluetun-v3.41.3-r1"
-  ],
+  "activeRealizationId": "gluetun-v3.41.3-r1",
+  "candidateRealizationIds": [],
   "realizations": [
     {
       "realizationId": "legacy-wireguard-r1",
-      "standing": "active",
+      "standing": "rollback",
       "mechanism": "network-v2-wg-quick",
-      "activationMode": "continuous",
-      "productionAuthority": true,
+      "activationMode": "rollback-only",
+      "productionAuthority": false,
       "concurrentWithActive": false,
       "providerProfileRef": "providers/surfshark/config/provider-profile.json",
       "clientIdentityRef": "providers/surfshark/config/client-identity-linux-shared.json",
@@ -23,10 +21,10 @@
     },
     {
       "realizationId": "gluetun-v3.41.3-r1",
-      "standing": "candidate",
+      "standing": "active",
       "mechanism": "gluetun",
-      "activationMode": "serialized-only",
-      "productionAuthority": false,
+      "activationMode": "continuous",
+      "productionAuthority": true,
       "concurrentWithActive": false,
       "providerProfileRef": "providers/surfshark/config/provider-profile.json",
       "clientIdentityRef": "providers/surfshark/config/client-identity-linux-shared.json",
@@ -44,9 +42,12 @@
     }
   ],
   "nonClaims": [
-    "candidate-is-not-installed-by-this-registry",
-    "candidate-has-no-production-effect-authority",
+    "registry-does-not-prove-live-process-state",
     "registry-does-not-materialize-provider-credentials",
-    "serialized-candidate-must-not-run-concurrently-with-active-realization"
+    "rollback-realization-is-not-production-authority",
+    "one-client-identity-must-not-have-concurrent-physical-sessions"
+  ],
+  "rollbackRealizationIds": [
+    "legacy-wireguard-r1"
   ]
 }

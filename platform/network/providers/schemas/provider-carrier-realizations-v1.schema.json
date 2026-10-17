@@ -9,6 +9,7 @@
     "providerProfileRef",
     "clientIdentityRef",
     "activeRealizationId",
+    "rollbackRealizationIds",
     "candidateRealizationIds",
     "realizations",
     "nonClaims"
@@ -19,6 +20,11 @@
     "providerProfileRef": {"type": "string", "minLength": 1},
     "clientIdentityRef": {"type": "string", "minLength": 1},
     "activeRealizationId": {"type": "string", "minLength": 1},
+    "rollbackRealizationIds": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
     "candidateRealizationIds": {
       "type": "array",
       "items": {"type": "string", "minLength": 1},
@@ -74,9 +80,9 @@
       ],
       "properties": {
         "realizationId": {"type": "string", "minLength": 1},
-        "standing": {"enum": ["active", "candidate"]},
+        "standing": {"enum": ["active", "candidate", "rollback"]},
         "mechanism": {"type": "string", "minLength": 1},
-        "activationMode": {"enum": ["continuous", "serialized-only"]},
+        "activationMode": {"enum": ["continuous", "serialized-only", "rollback-only"]},
         "productionAuthority": {"type": "boolean"},
         "concurrentWithActive": {"type": "boolean"},
         "providerProfileRef": {"type": "string", "minLength": 1},
