@@ -152,3 +152,14 @@ def test_binding_schema_cannot_grow_authority_payloads() -> None:
         }
     )
     assert schema["additionalProperties"] is False
+
+
+@pytest.mark.parametrize(
+    "unresolved",
+    [(["tool-surface"],), ("tool-surface", {"invalid": "object"}), ("tool-surface", 17)],
+)
+def test_malformed_unresolved_inputs_fail_with_typed_error(unresolved) -> None:
+    """Malformed caller input must never crash the handoff projection sorting step."""
+    with pytest.raises(AgentRunBindingError) as error:
+        _compile(unresolved_inputs=unresolved)
+    assert error.value.code == "INVALID_UNRESOLVED_INPUT"

@@ -87,14 +87,15 @@ def compile_agent_run_binding(
             "cognition binding references must have unique ids",
         )
 
-    unresolved = sorted(set(unresolved_inputs))
     if any(
-        not isinstance(value, str) or not value or value != value.strip() for value in unresolved
+        not isinstance(value, str) or not value or value != value.strip()
+        for value in unresolved_inputs
     ):
         raise AgentRunBindingError(
             "INVALID_UNRESOLVED_INPUT",
             "unresolved input identifiers must be non-empty trimmed strings",
         )
+    unresolved = sorted(set(unresolved_inputs))
 
     projection: dict[str, Any] = {
         "schemaVersion": 1,
