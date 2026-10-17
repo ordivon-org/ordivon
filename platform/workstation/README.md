@@ -40,6 +40,17 @@ Workstation v2 MUST NOT become:
 4. a wrapper around an upstream tool merely to rename its concepts with Ordivon terminology;
 5. a universal `health = green/red` oracle.
 
+## Agent interpretation rules
+
+- A file living under `platform/workstation/` does not transfer semantic authority to Workstation.
+- A declaration is not proof of current physical availability; an available binding is not task authorization.
+- Runtime Job/Attempt success is physical execution evidence, not consumer-domain success.
+- Provider source/install/service maintenance does not transfer provider-native remote truth.
+- Migration records and dated inventory snapshots are historical evidence, not live node-state probes.
+- `workstation:ci` is portable/queue-safe verification; `workstation:verify` additionally checks current node consequences.
+
+The concise authority and currentness contract is in `docs/authority.md`.
+
 ## Retained Ordivon residual
 
 Only four classes of custom behavior are expected to survive migration:

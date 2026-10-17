@@ -26,7 +26,7 @@ class ConvergencePlanTests(unittest.TestCase):
             ["artifact", "distribution", "game", "media", "runtime", "workstation"],
         )
         self.assertIn("runtime:verify", plan["verifyTasks"])
-        self.assertIn("workstation:ci", plan["verifyTasks"])
+        self.assertIn("workstation:verify", plan["verifyTasks"])
         self.assertIn("runtime:verify", plan["queueVerifyTasks"])
         self.assertIn("workstation:ci", plan["queueVerifyTasks"])
         self.assertEqual(plan["queueClass"], "SCOPED")

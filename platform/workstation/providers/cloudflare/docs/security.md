@@ -8,14 +8,13 @@ lifecycle: active
 source_role: canonical
 visibility: public
 owners:
-  - ordivon-world
-  - ordivon-cloudflare-provider
+  - workstation
 audience:
   - security-reviewer
   - builder
   - operator
   - agent
-updated: 2026-08-03
+updated: 2026-10-18
 summary: Canonical threat and control boundary for HMAC identity, replay, Fetch and Browser restrictions, private R2 Artifacts, public routes, execution confidentiality, and client verification.
 evidence_status: verified
 readiness: READY

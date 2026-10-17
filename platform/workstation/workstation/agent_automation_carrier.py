@@ -19,11 +19,25 @@ CONTROL_PYTHON = Path("/root/.local/share/ordivon-workstation/agent-automation-m
 ADMISSION_ROOT = Path("/root/.local/state/ordivon-workstation/agent-automation/state")
 ADMISSION_LOCK = ADMISSION_ROOT / "release-admission.lock"
 ADMISSION_CLOSED = ADMISSION_ROOT / "release-admission.closed.json"
-MUTATING_ACTIONS = frozenset({"launch", "birth", "reconcile", "human-resume", "continue", "session-continuity-repair"})
+READ_ONLY_ACTIONS = frozenset({"census", "human-handoff", "provider-preflight", "doctor"})
 
 
 def _action(argv: list[str]) -> str | None:
-    return next((value for value in argv if value in MUTATING_ACTIONS), None)
+    index = 0
+    while index < len(argv):
+        value = argv[index]
+        if value == "--config":
+            index += 2
+            continue
+        if not value.startswith("-"):
+            return value
+        index += 1
+    return None
+
+
+def _requires_admission_fence(action: str | None) -> bool:
+    # Fail closed: only actions explicitly proven read-only may bypass the stable release fence.
+    return action not in READ_ONLY_ACTIONS
 
 
 @contextmanager
@@ -48,7 +62,8 @@ def _admission_read_lease(action: str | None):
 
 def main() -> int:
     action = _action(sys.argv[1:])
-    with _admission_read_lease(action):
+    fenced_action = action if _requires_admission_fence(action) else None
+    with _admission_read_lease(fenced_action):
         source_root = DEFAULT_SOURCE_ROOT.resolve()
         scripts = source_root / "scripts"
         facade = scripts / "agent_automation_browserless.py"

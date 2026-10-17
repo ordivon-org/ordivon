@@ -46,7 +46,8 @@ verify_task = "security:verify"
 [[owners]]
 name = "workstation"
 root = "platform/workstation/"
-verify_task = "workstation:ci"
+verify_task = "workstation:verify"
+queue_verify_task = "workstation:ci"
 
 [[owners]]
 name = "network"

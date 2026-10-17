@@ -27,7 +27,7 @@ Temporal production-green Workflow
         -> Temporal Workflow result
 ```
 
-The second path now runs against the Operations-managed Temporal production-green cluster at `127.0.0.1:17233`, backed by PostgreSQL. It proves the integration composition on the accepted production substrate. This does **not** grant global application cutover from the existing `7233` dogfood/dev cluster; cutover remains a separate owner/workflow-drain decision.
+The second path now runs against the Workstation-managed Temporal production-green cluster at `127.0.0.1:17233`, backed by PostgreSQL. It proves the integration composition on the accepted production substrate. This does **not** grant global application cutover from the existing `7233` dogfood/dev cluster; cutover remains a separate owner/workflow-drain decision.
 
 ## Source of truth
 

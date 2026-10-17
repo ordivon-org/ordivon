@@ -8,12 +8,12 @@ lifecycle: active
 source_role: canonical
 visibility: public
 owners:
-  - ordivon-cloudflare-provider
+  - workstation
 audience:
   - operator
   - builder
   - agent
-updated: 2026-08-03
+updated: 2026-10-18
 summary: Canonical operational contract for Cloudflare endpoint, signed client use, Fetch and Browser bounds, request state, budgets, lifecycle, installation, Artifact verification, and policy identity.
 evidence_status: verified
 readiness: READY

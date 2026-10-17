@@ -93,9 +93,13 @@ class AffectedOwnersTests(unittest.TestCase):
             ["network:ci"],
         )
 
-    def test_workstation_uses_portable_ci_not_live_consequence_verify(self) -> None:
+    def test_workstation_separates_full_and_queue_verification(self) -> None:
         self.assertEqual(
             self.tasks("platform/workstation/tests/test_service_profiles.py"),
+            ["workstation:verify"],
+        )
+        self.assertEqual(
+            self.queue_tasks("platform/workstation/tests/test_service_profiles.py"),
             ["workstation:ci"],
         )
 

@@ -6,7 +6,7 @@ Date: 2026-09-12
 
 **BLUE DEV TEMPORAL RETIRED; PRODUCTION POSTGRESQL TEMPORAL IS THE ONLY LIVE TEMPORAL CLUSTER.**
 
-The historical Agent Automation dev cluster on `127.0.0.1:7233` has completed its drain and retirement. It has no listener and its old systemd service is absent. New and continuing admitted Agent Automation work uses the Operations-managed PostgreSQL-backed Temporal cluster on `127.0.0.1:17233`.
+The historical Agent Automation dev cluster on `127.0.0.1:7233` has completed its drain and retirement. It has no listener and its old systemd service is absent. New and continuing admitted Agent Automation work uses the Workstation-managed PostgreSQL-backed Temporal cluster on `127.0.0.1:17233`.
 
 The retirement did not fabricate or import Event History into the production cluster. The old SQLite state was archived in place under `/var/lib/ordivon-temporal-agent/archive/`.
 

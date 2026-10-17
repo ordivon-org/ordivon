@@ -8,12 +8,12 @@ lifecycle: active
 source_role: canonical
 visibility: public
 owners:
-  - ordivon-cloudflare-provider
+  - workstation
 audience:
   - builder
   - operator
   - agent
-updated: 2026-08-03
+updated: 2026-10-18
 summary: Canonical capability contract for signed bounded Cloudflare Fetch, Browser snapshot, Receipt, private Artifact, release, rollback, lifecycle, and garbage collection operations.
 evidence_status: verified
 readiness: READY
@@ -71,7 +71,7 @@ sudo ordivon-edge-gc run
 ordivon-edge-lifecycle --check
 ```
 
-The canonical maintained source is `/root/projects/ordivon/platform/workstation/providers/cloudflare` inside the canonical monorepo Workstation owner. `ORDIVON_CLOUDFLARE_PROVIDER_ROOT` may override it explicitly; the historical `ORDIVON_WORLD_REPO` variable remains a compatibility fallback only. Operations owns maintenance/installation of these provider bytes; Cloudflare remains authoritative for provider-native remote state, and consumers retain their own task/semantic authority. Historical release and GC receipts remain private under `/root/backups/ordivon-world/` for continuity.
+The canonical maintained source is `/root/projects/ordivon/platform/workstation/providers/cloudflare` inside the canonical monorepo Workstation owner. `ORDIVON_CLOUDFLARE_PROVIDER_ROOT` may override it explicitly; the historical `ORDIVON_WORLD_REPO` variable remains a compatibility fallback only. Workstation owns maintenance/installation of these provider bytes; Cloudflare remains authoritative for provider-native remote state, and consumers retain their own task/semantic authority. Historical release and GC receipts remain private under `/root/backups/ordivon-world/` for continuity.
 
 ## Release behavior
 

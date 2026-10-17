@@ -10,8 +10,8 @@ The extraction changes physical ownership only. Remote Cloudflare deployment sta
 
 The former World repository remains immutable provenance for pre-extraction history.
 
-## Operations absorption — 2026-09-13
+## Workstation absorption — 2026-09-13
 
 The short-lived standalone provider repository at `/root/projects/ordivon-cloudflare-provider` was an extraction/cutover staging point only. Its final staging revision was `44f0cc3eb19e665f61b942bf24915ea06c493eb2`. The maintained source is now `/root/projects/ordivon/platform/workstation/providers/cloudflare` under the canonical monorepo Workstation owner.
 
-Operations owns source maintenance, installation, local service/timer realization, and operational health/SLO plumbing. Cloudflare/provider-native systems retain authority for Worker/R2/request/receipt state; consuming domains retain task meaning, authorization, and semantic verification.
+Workstation owns source maintenance, installation, local service/timer realization, and operational health/SLO plumbing. Cloudflare/provider-native systems retain authority for Worker/R2/request/receipt state; consuming domains retain task meaning, authorization, and semantic verification.

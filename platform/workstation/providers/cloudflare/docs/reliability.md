@@ -8,13 +8,12 @@ lifecycle: active
 source_role: canonical
 visibility: public
 owners:
-  - ordivon-world
-  - ordivon-cloudflare-provider
+  - workstation
 audience:
   - builder
   - operator
   - agent
-updated: 2026-08-03
+updated: 2026-10-18
 summary: Canonical failure model for authoritative request state, conditional transitions, lease fencing, generation-bound Artifacts, ambiguous writes, cleanup, retention, and replay.
 evidence_status: verified
 readiness: READY

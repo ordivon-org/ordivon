@@ -58,13 +58,30 @@ class AgentAutomationWrapperTests(unittest.TestCase):
                     w.main()
             run.assert_not_called()
 
-    def test_closed_gate_blocks_mutating_admission_but_not_read_only_action(self):
+    def test_closed_gate_blocks_real_mutating_admission_but_not_read_only_action(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td); lock=root/'release.lock'; closed=root/'closed.json'; root.mkdir(exist_ok=True); closed.write_text('{}')
             with patch.object(w,'ADMISSION_ROOT',root), patch.object(w,'ADMISSION_LOCK',lock), patch.object(w,'ADMISSION_CLOSED',closed):
                 with self.assertRaisesRegex(SystemExit,'HOLD_CLOSED'):
-                    with w._admission_read_lease('birth'): pass
+                    with w._admission_read_lease('launch'): pass
                 with w._admission_read_lease(None): pass
+
+    def test_unknown_future_action_is_fenced_fail_closed(self):
+        self.assertTrue(w._requires_admission_fence('future-mutating-action'))
+
+    def test_only_explicit_read_only_actions_bypass_release_fence(self):
+        for action in ('census','human-handoff','provider-preflight','doctor'):
+            with self.subTest(action=action):
+                self.assertFalse(w._requires_admission_fence(action))
+        for action in ('launch','reconcile','human-resume','continue','session-continuity-repair'):
+            with self.subTest(action=action):
+                self.assertTrue(w._requires_admission_fence(action))
+
+    def test_action_parser_skips_explicit_config_pair(self):
+        self.assertEqual(
+            w._action(['--config','/tmp/agent.json','provider-preflight','--endpoint-id','carrier-a']),
+            'provider-preflight',
+        )
 
     def test_mutating_cli_lease_blocks_behind_cross_process_release_fence(self):
         with tempfile.TemporaryDirectory() as td:

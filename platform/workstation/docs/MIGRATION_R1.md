@@ -1,5 +1,9 @@
 # Workstation E2E v2 Migration R2
 
+> Historical migration record. Service states and acceptance facts in this document describe the
+> dated rollout evidence, not guaranteed current node state. For live questions, reread the natural
+> authority or run `workstation:verify`; see `authority.md`.
+
 ## Objective
 
 Rename/merge the former Operations v2 implementation into Workstation v2, then drain `/root/workstation-lab` into this owner in bounded slices. Mature external substrates remain preferred; migrate only node-owner semantics that still have a real consumer and cannot be delegated without losing exact realization/binding meaning.

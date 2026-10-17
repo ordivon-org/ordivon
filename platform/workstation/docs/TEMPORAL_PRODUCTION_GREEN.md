@@ -1,6 +1,6 @@
 # Temporal production green cluster
 
-Operations owns the production self-hosted Temporal service lifecycle and PostgreSQL persistence. Workstation owns only the exact upstream binary materialization.
+Workstation owns the generic node-local lifecycle and PostgreSQL/pgBackRest realization for the production self-hosted Temporal substrate. Temporal owns durable workflow state and semantics; Workstation does not acquire workflow authority by operating the local service.
 
 ## Green-cluster rule
 
@@ -12,7 +12,7 @@ The existing Agent Automation dogfood cluster on `127.0.0.1:7233` is not modifie
 - SQL plugin: `postgres12`;
 - core DB: `temporal`, schema 1.19;
 - visibility DB: `temporal_visibility`, schema 1.14;
-- PostgreSQL substrate: Operations-managed local PostgreSQL/pgBackRest;
+- PostgreSQL substrate: Workstation-managed local PostgreSQL/pgBackRest;
 - schema authority: the exact Temporal 1.31.2 `temporal-sql-tool` plus exact upstream schema directory.
 
 ## Ports

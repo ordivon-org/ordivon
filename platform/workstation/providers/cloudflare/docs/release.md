@@ -8,13 +8,12 @@ lifecycle: active
 source_role: canonical
 visibility: public
 owners:
-  - ordivon-world
-  - ordivon-cloudflare-provider
+  - workstation
 audience:
   - operator
   - builder
   - agent
-updated: 2026-08-03
+updated: 2026-10-18
 summary: Canonical release contract for Worker-input identity, zero-traffic candidate admission, affected-capability smoke, ambiguous deployment reconciliation, promotion, rollback, and private receipts.
 evidence_status: verified
 readiness: READY

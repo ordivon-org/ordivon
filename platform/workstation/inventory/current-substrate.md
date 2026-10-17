@@ -1,6 +1,9 @@
-# Current substrate census — initial 2026-09-11; refreshed through 2026-09-14
+# Historical substrate census — initial 2026-09-11; refreshed through 2026-09-14
 
-This is a factual snapshot, not a universal semantic-health declaration.
+Despite the legacy filename, this is dated evidence only. It must not be used as a current service-state
+oracle; reread the natural authority or run the relevant current consequence verification.
+
+This is a factual historical snapshot, not a universal semantic-health declaration.
 
 ## Present before Operations v2 R1
 
