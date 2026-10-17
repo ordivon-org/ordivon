@@ -98,3 +98,29 @@ def test_engineering_contract_hardens_feedback_verification_and_review_identity(
     assert 'Task units are defined by responsibility, interface and independent verifiability' in routing
     assert 'TDD' in routing and 'not mandatory globally' in routing
     assert 'V1 PASS != V2 PASS != V3 PASS' in routing
+
+
+def test_engineering_lego_map_is_complete_atomic_and_reenterable():
+    text = CARD.read_text()
+    payload = load_catalog()
+    legos = payload['engineeringLegos']
+
+    assert [item['id'] for item in legos] == [f'E{i}' for i in range(13)]
+    assert len({item['id'] for item in legos}) == 13
+    for item in legos:
+        assert item['responsibility']
+        assert item['owner']
+        assert item['proof']
+        assert item['forbiddenAuthority']
+
+    assert legos[0]['owner'] == 'natural domain/product/Work owner'
+    assert 'second durable task truth' in legos[5]['forbiddenAuthority']
+    assert 'merge, release, publication' in legos[7]['forbiddenAuthority']
+    assert 'semantic completion' in legos[8]['forbiddenAuthority']
+    assert 'producer' in legos[10]['directRepairConsequence']
+    assert 'new current evidence may supersede old PASS' in legos[12]['reentryRule']
+
+    assert 'Engineering must not invent product priority, scientific value or business authority' in text
+    assert 'transient decomposition must not create a second durable task truth' in text
+    assert 'an old PASS is not immortal' in text
+    assert 'repair the first broken LEGO that explains the evidence' in text

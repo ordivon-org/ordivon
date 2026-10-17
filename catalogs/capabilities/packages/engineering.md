@@ -53,6 +53,32 @@ These invariants are the cognitive floor for an Engineer regardless of which ext
 
 Task decomposition is semantic, not time-box ontology. Prefer a unit with one dominant engineering goal/risk, typed inputs/outputs, an independently observable done condition and a boundary that a reviewer can accept or reject without inheriting the implementer's private reasoning. Fixed minute counts, commit counts or ticket counts are executor-specific heuristics.
 
+
+
+### LEGO-by-LEGO authority map
+
+Use this as a task-conditioned map, not a new lifecycle or registry. A LEGO is healthy when it has one dominant responsibility, a visible owner, typed enough inputs/outputs to compose, an honest verifier, and no hidden authority.
+
+| LEGO | One job | Natural owner | Minimum proof | Must not silently own |
+|---|---|---|---|---|
+| **E0 Problem Admission** | Decide that a real problem/change is worth engineering | domain/product/Work owner | admitted requirement, defect, incident or change request | Engineering must not invent product priority, scientific value or business authority |
+| **E1 Frame / Acceptance** | Make the admitted problem testable | Engineer with the natural requirement owner | goal, scope, constraints and observable acceptance predicate | Engineer may clarify acceptance but must not redefine the owner's goal |
+| **E2 Target / Authority Binding** | Bind the exact thing that may be changed | repository/system natural owner + current writer grant | current source/system identity, revision, write scope and owner | repository path ownership must not be promoted into domain/effect authority |
+| **E3 Feedback / Baseline** | Build the smallest honest signal for the problem | Engineer / verifier author | reproduction, baseline, failure signature or measurable acceptance seam | a convenient proxy must not be promoted into the real requirement |
+| **E4 Method Selection** | Choose the smallest useful procedure | Skills/method supply, selected by the Engineer | exact current method binding when method guidance materially helps | method activation grants no task truth, write permission or effect authority |
+| **E5 Task / Interface Decomposition** | Split work only where independent composition/verification improves execution | task-local Engineer/controller composition | clear responsibility, inputs, outputs, dependency/interface and done signal | transient decomposition must not create a second durable task truth |
+| **E6 Hypothesis / Plan** | Record only the causal/design decisions needed for the next intervention | Engineer | one active diagnostic hypothesis per minimal causal experiment, or a bounded implementation decision/plan | plan text must not become requirement authority; alternative design exploration is not forced into one-hypothesis debugging rules |
+| **E7 Implementation / Repair** | Produce candidate bytes/configuration/state inside the granted write scope | current candidate writer | exact candidate identity and write set | writing a candidate grants no merge, release, publication or semantic-acceptance authority |
+| **E8 Physical Execution** | Execute the bounded physical operation and retain execution evidence | Runtime or the selected mature execution provider | exact execution/Job/process/tool evidence | process/tool success must not become behavioral or semantic completion |
+| **E9 Verification** | Compare the candidate/current reality with the claim at V1/V2/V3 | appropriate verifier / natural domain acceptance owner | fresh mechanical, behavioral and semantic evidence at the strongest practical seam | one evidence layer must not impersonate another |
+| **E10 Fixed-Point Review / Direct Repair** | Challenge one exact candidate against explicit axes | reviewer; repaired bytes transfer producer role to the fixer | fixed base/candidate/diff/spec/evidence; requalification after byte change | review reputation, old PASS or reviewer identity must not follow mutated bytes automatically |
+| **E11 Integration / Delivery / Operation** | Cross the real repository/provider/release boundary when authorized | target-specific integration/effect owner | native merge/release/deploy/publish receipt and read-back | implementation/test/review success must not mint external-effect authority |
+| **E12 Runtime Feedback / Re-entry** | Observe what actually happened and reopen the smallest broken frontier when reality disagrees | natural runtime/domain owner feeding Engineering | fresh observation, incident, regression or counterexample bound to current state | an old PASS is not immortal; new current evidence may supersede it without rewriting unrelated history |
+
+**Atomicity check:** if one supposed LEGO both decides the goal, owns durable collaboration/task truth, mutates source, executes effects and certifies semantic completion, it is not one LEGO. Split only the conflicting responsibility/authority boundary; do not automatically create a new service.
+
+**Child-simple repair rule:** repair the first broken LEGO that explains the evidence. Do not redesign downstream healthy LEGO pieces merely because they are nearby.
+
 ### Evidence ladder
 
 Use the strongest practical evidence that actually bridges to the claim:

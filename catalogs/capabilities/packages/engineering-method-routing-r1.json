@@ -28,6 +28,114 @@
     "directRepairRule": "An authorized reviewer may repair directly, but becomes producer of the repaired candidate.",
     "strictQualificationRule": "Strict producer-disjoint qualification of repaired bytes requires another independent reviewer or acceptance owner."
   },
+  "engineeringLegos": [
+    {
+      "id": "E0",
+      "name": "Problem Admission",
+      "responsibility": "Decide that a real problem/change is worth engineering.",
+      "owner": "natural domain/product/Work owner",
+      "proof": "admitted requirement, defect, incident or change request",
+      "forbiddenAuthority": "Engineering must not invent product priority, scientific value or business authority."
+    },
+    {
+      "id": "E1",
+      "name": "Frame / Acceptance",
+      "responsibility": "Make the admitted problem testable.",
+      "owner": "Engineer with the natural requirement owner",
+      "proof": "goal, scope, constraints and observable acceptance predicate",
+      "forbiddenAuthority": "Engineer may clarify acceptance but must not redefine the owner's goal."
+    },
+    {
+      "id": "E2",
+      "name": "Target / Authority Binding",
+      "responsibility": "Bind the exact thing that may be changed.",
+      "owner": "repository/system natural owner plus current writer grant",
+      "proof": "current source/system identity, revision, write scope and owner",
+      "forbiddenAuthority": "Repository path ownership is mechanics only and must not become domain/effect authority."
+    },
+    {
+      "id": "E3",
+      "name": "Feedback / Baseline",
+      "responsibility": "Build the smallest honest signal for the problem.",
+      "owner": "Engineer / verifier author",
+      "proof": "reproduction, baseline, failure signature or measurable acceptance seam",
+      "forbiddenAuthority": "A convenient proxy must not be promoted into the real requirement."
+    },
+    {
+      "id": "E4",
+      "name": "Method Selection",
+      "responsibility": "Choose the smallest useful procedure.",
+      "owner": "Skills/method supply selected by the Engineer",
+      "proof": "exact current method binding when method guidance materially helps",
+      "forbiddenAuthority": "Method activation grants no task truth, write permission or effect authority."
+    },
+    {
+      "id": "E5",
+      "name": "Task / Interface Decomposition",
+      "responsibility": "Split work only where independent composition or verification improves execution.",
+      "owner": "task-local Engineer/controller composition",
+      "proof": "clear responsibility, inputs, outputs, dependency/interface and done signal",
+      "forbiddenAuthority": "Transient decomposition must not create a second durable task truth."
+    },
+    {
+      "id": "E6",
+      "name": "Hypothesis / Plan",
+      "responsibility": "Record only the causal or design decisions needed for the next intervention.",
+      "owner": "Engineer",
+      "proof": "one active diagnostic hypothesis per minimal causal experiment, or a bounded implementation decision/plan",
+      "forbiddenAuthority": "Plan text must not become requirement authority; design alternatives are not forced into debugging's one-hypothesis rule."
+    },
+    {
+      "id": "E7",
+      "name": "Implementation / Repair",
+      "responsibility": "Produce candidate bytes, configuration or state inside the granted write scope.",
+      "owner": "current candidate writer",
+      "proof": "exact candidate identity and write set",
+      "forbiddenAuthority": "Writing a candidate grants no merge, release, publication or semantic-acceptance authority."
+    },
+    {
+      "id": "E8",
+      "name": "Physical Execution",
+      "responsibility": "Execute the bounded physical operation and retain execution evidence.",
+      "owner": "Runtime or selected mature execution provider",
+      "proof": "exact execution/Job/process/tool evidence",
+      "forbiddenAuthority": "Physical/process/tool success must not become behavioral or semantic completion."
+    },
+    {
+      "id": "E9",
+      "name": "Verification",
+      "responsibility": "Compare candidate/current reality with the claim at V1/V2/V3.",
+      "owner": "appropriate verifier / natural domain acceptance owner",
+      "proof": "fresh mechanical, behavioral and semantic evidence at the strongest practical seam",
+      "forbiddenAuthority": "One evidence layer must not impersonate another."
+    },
+    {
+      "id": "E10",
+      "name": "Fixed-Point Review / Direct Repair",
+      "responsibility": "Challenge one exact candidate against explicit review axes.",
+      "owner": "reviewer",
+      "proof": "fixed base/candidate/diff/spec/evidence and requalification after byte change",
+      "forbiddenAuthority": "Review reputation, old PASS or reviewer identity must not follow mutated bytes automatically.",
+      "directRepairConsequence": "A reviewer who changes candidate bytes is producer of the repaired candidate; strict independent qualification must be re-established when required."
+    },
+    {
+      "id": "E11",
+      "name": "Integration / Delivery / Operation",
+      "responsibility": "Cross the real repository/provider/release boundary when authorized.",
+      "owner": "target-specific integration/effect owner",
+      "proof": "native merge/release/deploy/publish receipt and read-back",
+      "forbiddenAuthority": "Implementation/test/review success must not mint external-effect authority."
+    },
+    {
+      "id": "E12",
+      "name": "Runtime Feedback / Re-entry",
+      "responsibility": "Observe what actually happened and reopen the smallest broken frontier when reality disagrees.",
+      "owner": "natural runtime/domain owner feeding Engineering",
+      "proof": "fresh observation, incident, regression or counterexample bound to current state",
+      "forbiddenAuthority": "An old PASS is not immortal and does not block newer counterevidence.",
+      "reentryRule": "new current evidence may supersede old PASS and reopen only the smallest broken frontier"
+    }
+  ],
   "sourceCounts": {
     "ecc-native": 311,
     "matt-native": 38,
