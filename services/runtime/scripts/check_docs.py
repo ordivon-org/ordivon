@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / ".ordivon/project.yaml"
 TOOL_SOURCE = ROOT / "crates/ordivon-runtime-mcp/src/server/tools.rs"
 TOOL_REFERENCE = ROOT / "docs/reference/tools.md"
+PLANNING_ROOT = ROOT / "planning"
 
 REQUIRED_FRONTMATTER = {
     "schema_version",
@@ -50,6 +52,12 @@ TOOL_PATTERN = re.compile(
     re.DOTALL,
 )
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+CURRENTNESS_CLAUSES = (
+    "## Four currentness scopes",
+    "Every planning JSON must declare a non-authoritative `truthRole`.",
+    "The Runtime server Tool catalog and an external client's visible Tool set are separate compatibility gates.",
+)
+
 CONNECTOR_ACCEPTANCE_CLAUSES = {
     "docs/releases.md": (
         "Server deployment acceptance and external connector acceptance are separate gates.",
@@ -269,6 +277,23 @@ def validate_links() -> list[str]:
     return errors
 
 
+def validate_planning_metadata() -> list[str]:
+    errors: list[str] = []
+    for path in sorted(PLANNING_ROOT.glob("*.json")):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            errors.append(f"{path.relative_to(ROOT)} is not readable planning JSON: {error}")
+            continue
+        truth_role = value.get("truthRole")
+        if not isinstance(truth_role, str) or not truth_role.strip():
+            errors.append(
+                f"{path.relative_to(ROOT)} lacks truthRole; planning artifacts must declare "
+                "that they are revision-bound analysis/evidence rather than current Runtime truth"
+            )
+    return errors
+
+
 def validate_public_contracts() -> list[str]:
     errors: list[str] = []
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -285,6 +310,10 @@ def validate_public_contracts() -> list[str]:
     project = PROJECT.read_text(encoding="utf-8")
     if "enforcement: strict" not in project:
         errors.append("project manifest is not strict")
+    currentness = (ROOT / "docs/currentness.md").read_text(encoding="utf-8")
+    for clause in CURRENTNESS_CLAUSES:
+        if clause not in currentness:
+            errors.append(f"docs/currentness.md lacks cognitive-currentness clause: {clause}")
     for relative_path, clauses in CONNECTOR_ACCEPTANCE_CLAUSES.items():
         contract = (ROOT / relative_path).read_text(encoding="utf-8")
         for clause in clauses:
@@ -309,7 +338,7 @@ def main() -> int:
     elif TOOL_REFERENCE.read_text(encoding="utf-8") != expected_reference:
         errors.append("generated Tool reference is stale; run python3 scripts/check_docs.py --write")
 
-    for validator in (validate_frontmatter, validate_links, validate_public_contracts):
+    for validator in (validate_frontmatter, validate_links, validate_planning_metadata, validate_public_contracts):
         try:
             errors.extend(validator())
         except (DocumentError, OSError, UnicodeError) as error:

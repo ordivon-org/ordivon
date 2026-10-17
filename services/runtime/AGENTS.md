@@ -4,6 +4,8 @@
 
 Do not preload the documentation tree. Confirm the exact Git state, then inspect the relevant source, tests, and live process state.
 
+Read [`docs/currentness.md`](docs/currentness.md) before using the word "current" about Runtime. Source, live deployment, planning projections, and the caller-visible Tool surface are separate facts and must not be inferred from one another.
+
 Read [`docs/runtime.md`](docs/runtime.md) only when changing or diagnosing cross-component execution semantics: Workspace, request identity, Job, Attempt, reservation, runner bundle, process ownership, terminal result, Artifact, or reconciliation.
 
 Read [`docs/recovery.md`](docs/recovery.md) only when operating on Registry integrity, backups, administrative repair, or restore. Read [`docs/effect-kernel.md`](docs/effect-kernel.md) before adding an operation identity field, retry path, external receipt, authority contract, world precondition, or structured effect adapter.
@@ -33,3 +35,8 @@ Ordivon Runtime is trusted-local. Put untrusted code behind an external isolatio
 ## Verification
 
 Run the smallest checks that can invalidate the changed boundary. CI is the machine-owned default verification contract.
+
+- Source/contract change: run the focused test first, then `mise run verify` before completion.
+- Linux dispatch, Runner, cgroup, cancellation, authority-profile, resource-control, or recovery change: also retain exact-candidate `scripts/local-acceptance run` evidence.
+- Public Tool/catalog change: server verification is not enough; retain external-client catalog acceptance for each supported frozen/selective client.
+- Deployment claim: use the live deployment receipt and installed-artifact checks; a source PASS is not deployment evidence.

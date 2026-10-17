@@ -319,6 +319,49 @@ class RuntimeStatusTests(unittest.TestCase):
                     )
                 )
             )
+            self.assertEqual(
+                report["measurementUnavailable"],
+                ["registry", "deployment", "candidate", "cache", "workspace"],
+            )
+            self.assertIn("STORAGE_MEASUREMENT_UNAVAILABLE", reasons)
+
+    def test_storage_budget_preserves_cheap_control_plane_measurements(self) -> None:
+        namespace = runpy.run_path(str(SCRIPT))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store = root / "runtime"
+            for path in (
+                store / "cache",
+                store / "workspaces",
+                root / "registry",
+                root / "deployments",
+                root / "candidates",
+            ):
+                path.mkdir(parents=True, exist_ok=True)
+
+            def selective_probe(command, **kwargs):
+                path = Path(command[-1])
+                if path.name in {"cache", "workspaces"}:
+                    raise subprocess.TimeoutExpired(command, float(kwargs["timeout"]))
+                return subprocess.CompletedProcess(command, 0, "123\tignored\n", "")
+
+            reasons: list[str] = []
+            with mock.patch.object(namespace["subprocess"], "run", side_effect=selective_probe):
+                report = namespace["storage_status"](
+                    root / "registry" / "registry.sqlite3",
+                    store,
+                    root / "deployments",
+                    root / "candidates",
+                    {},
+                    reasons,
+                )
+
+            self.assertEqual(report["registryBytes"], 123)
+            self.assertEqual(report["deploymentBytes"], 123)
+            self.assertEqual(report["candidateBytes"], 123)
+            self.assertIsNone(report["cacheBytes"])
+            self.assertIsNone(report["workspaceBytes"])
+            self.assertEqual(report["measurementUnavailable"], ["cache", "workspace"])
             self.assertIn("STORAGE_MEASUREMENT_UNAVAILABLE", reasons)
 
     def test_successful_rollback_result_becomes_current_release_truth(self) -> None:

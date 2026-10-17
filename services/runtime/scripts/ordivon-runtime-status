@@ -1323,15 +1323,28 @@ def storage_status(
             return None
         return directory_bytes(path, min(STORAGE_PROBE_TIMEOUT_SECONDS, remaining))
 
-    cache_bytes = measure(store_root / "cache")
-    workspace_bytes = measure(store_root / "workspaces")
+    # Measure small control-plane roots before large recursive data roots so an
+    # expensive cache/workspace scan cannot consume the shared diagnose budget
+    # and hide otherwise-cheap Registry/deployment facts.
     registry_bytes = measure(database.parent)
     deployment_bytes = measure(deployment_root)
     candidate_bytes = measure(candidate_root)
+    cache_bytes = measure(store_root / "cache")
+    workspace_bytes = measure(store_root / "workspaces")
     high = config.get("cacheHighWatermarkBytes") or DEFAULT_CACHE_HIGH_WATERMARK_BYTES
     low = config.get("cacheLowWatermarkBytes") or DEFAULT_CACHE_LOW_WATERMARK_BYTES
-    measurements = (cache_bytes, workspace_bytes, registry_bytes, deployment_bytes, candidate_bytes)
-    if any(value is None for value in measurements):
+    unavailable = [
+        name
+        for name, value in (
+            ("registry", registry_bytes),
+            ("deployment", deployment_bytes),
+            ("candidate", candidate_bytes),
+            ("cache", cache_bytes),
+            ("workspace", workspace_bytes),
+        )
+        if value is None
+    ]
+    if unavailable:
         reasons.append("STORAGE_MEASUREMENT_UNAVAILABLE")
     elif cache_bytes > high:
         reasons.append("CACHE_HIGH_WATERMARK")
@@ -1349,6 +1362,7 @@ def storage_status(
         "registryBytes": registry_bytes,
         "deploymentBytes": deployment_bytes,
         "candidateBytes": candidate_bytes,
+        "measurementUnavailable": unavailable,
         "diskTotalBytes": disk_total,
         "diskAvailableBytes": disk_available,
     }

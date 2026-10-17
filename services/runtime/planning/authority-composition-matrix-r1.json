@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "truthRole": "planning-projection-not-runtime-truth",
   "kind": "ordivon.runtime-authority-composition-matrix",
   "sourceRevision": "75dc93c56e367535cbff0d50921d188798c9de5e",
   "rows": [

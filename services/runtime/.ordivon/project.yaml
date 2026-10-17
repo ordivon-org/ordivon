@@ -19,6 +19,7 @@ managed_paths:
   - docs/quickstart.md
   - docs/status.md
   - docs/runtime.md
+  - docs/currentness.md
   - docs/effect-kernel.md
   - docs/operations.md
   - docs/data-and-privacy.md

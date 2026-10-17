@@ -52,6 +52,7 @@ participant or Host admits work
 
 - Use [`docs/quickstart.md`](docs/quickstart.md) to build, verify, install, and exercise Runtime.
 - Use [`docs/status.md`](docs/status.md) for the current maturity and support boundary.
+- Use [`docs/currentness.md`](docs/currentness.md) to distinguish current source, live deployment, planning projections, and the caller-visible Tool surface.
 - Use [`docs/runtime.md`](docs/runtime.md) for the canonical execution model and [`docs/operations.md`](docs/operations.md) for operation and recovery.
 
 ## Status
@@ -173,6 +174,7 @@ Runtime persists commands, Job/Attempt state, bounded output, Artifacts, Workspa
 | --- | --- |
 | install and verify | [`docs/quickstart.md`](docs/quickstart.md) |
 | current maturity and limits | [`docs/status.md`](docs/status.md) |
+| source/live/planning/client currentness | [`docs/currentness.md`](docs/currentness.md) |
 | architecture and truth owners | [`docs/runtime.md`](docs/runtime.md) |
 | effect commitment and uncertainty | [`docs/effect-kernel.md`](docs/effect-kernel.md) |
 | deployment, health, lifecycle, rollback | [`docs/operations.md`](docs/operations.md) |
