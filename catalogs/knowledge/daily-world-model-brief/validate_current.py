@@ -45,6 +45,14 @@ def verify_current() -> dict[str, str]:
     doc = json.loads(CURRENT.read_text(encoding="utf-8"))
     assert doc["kind"] == "ordivon.daily-world-model-brief-current"
     assert doc["status"] == "ACTIVE"
+    assert doc["packageSourceOwnerActorRef"].startswith("agent:")
+    assert "@rev" in doc["packageSourceWorkRef"]
+    assert "@rev" in doc["promotionDecisionRef"]
+    assert doc["priorStatePolicy"] == "SNAPSHOT_UNLESS_VERIFIED_PRIOR_STATE_OWNER"
+    assert (
+        doc["persistencePolicy"]
+        == "OPTIONAL_ONLY_WITH_VERIFIED_CURRENT_EXTERNAL_NEWS_OWNER"
+    )
 
     package = ROOT / doc["packageRoot"]
     entrypoint = ROOT / doc["entrypoint"]
@@ -58,6 +66,9 @@ def verify_current() -> dict[str, str]:
         "currentVersion": doc["currentVersion"],
         "entrypoint": doc["entrypoint"],
         "packageDigest": actual,
+        "packageSourceOwnerActorRef": doc["packageSourceOwnerActorRef"],
+        "priorStatePolicy": doc["priorStatePolicy"],
+        "persistencePolicy": doc["persistencePolicy"],
     }
 
 
