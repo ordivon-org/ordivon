@@ -1307,6 +1307,27 @@ def directory_bytes(path: Path, timeout_seconds: float) -> int | None:
         return None
 
 
+def registry_database_footprint_bytes(database: Path) -> int | None:
+    total = 0
+    for path in (
+        database,
+        Path(str(database) + "-wal"),
+        Path(str(database) + "-shm"),
+    ):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            if path == database:
+                return None
+            continue
+        except OSError:
+            return None
+        if not path.is_file():
+            return None
+        total += stat.st_size
+    return total
+
+
 def storage_status(
     database: Path,
     store_root: Path,
@@ -1323,12 +1344,13 @@ def storage_status(
             return None
         return directory_bytes(path, min(STORAGE_PROBE_TIMEOUT_SECONDS, remaining))
 
-    # Measure small control-plane roots before large recursive data roots so an
-    # expensive cache/workspace scan cannot consume the shared diagnose budget
-    # and hide otherwise-cheap Registry/deployment facts.
-    registry_bytes = measure(database.parent)
+    # Keep the cheap, bounded SQLite footprint independent from recursive
+    # Registry-root measurement. Attempts/traces remain part of registryBytes
+    # and may honestly be unavailable when the bounded recursive probe expires.
+    registry_database_bytes = registry_database_footprint_bytes(database)
     deployment_bytes = measure(deployment_root)
     candidate_bytes = measure(candidate_root)
+    registry_bytes = measure(database.parent)
     cache_bytes = measure(store_root / "cache")
     workspace_bytes = measure(store_root / "workspaces")
     high = config.get("cacheHighWatermarkBytes") or DEFAULT_CACHE_HIGH_WATERMARK_BYTES
@@ -1360,6 +1382,7 @@ def storage_status(
         "cacheLowWatermarkBytes": low,
         "workspaceBytes": workspace_bytes,
         "registryBytes": registry_bytes,
+        "registryDatabaseBytes": registry_database_bytes,
         "deploymentBytes": deployment_bytes,
         "candidateBytes": candidate_bytes,
         "measurementUnavailable": unavailable,

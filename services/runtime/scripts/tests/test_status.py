@@ -325,6 +325,25 @@ class RuntimeStatusTests(unittest.TestCase):
             )
             self.assertIn("STORAGE_MEASUREMENT_UNAVAILABLE", reasons)
 
+    def test_registry_database_footprint_counts_only_sqlite_files(self) -> None:
+        namespace = runpy.run_path(str(SCRIPT))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = root / "registry.sqlite3"
+            database.write_bytes(b"database")
+            Path(str(database) + "-wal").write_bytes(b"wal")
+            Path(str(database) + "-shm").write_bytes(b"shm!")
+            (root / "attempts").mkdir()
+            (root / "attempts" / "large-result").write_bytes(b"x" * 100)
+
+            self.assertEqual(namespace["registry_database_footprint_bytes"](database), 15)
+
+            Path(str(database) + "-wal").unlink()
+            self.assertEqual(namespace["registry_database_footprint_bytes"](database), 12)
+
+            database.unlink()
+            self.assertIsNone(namespace["registry_database_footprint_bytes"](database))
+
     def test_storage_budget_preserves_cheap_control_plane_measurements(self) -> None:
         namespace = runpy.run_path(str(SCRIPT))
         with tempfile.TemporaryDirectory() as temporary:
@@ -338,6 +357,10 @@ class RuntimeStatusTests(unittest.TestCase):
                 root / "candidates",
             ):
                 path.mkdir(parents=True, exist_ok=True)
+            database = root / "registry" / "registry.sqlite3"
+            database.write_bytes(b"db")
+            Path(str(database) + "-wal").write_bytes(b"wal")
+            Path(str(database) + "-shm").write_bytes(b"shm!")
 
             def selective_probe(command, **kwargs):
                 path = Path(command[-1])
@@ -357,6 +380,7 @@ class RuntimeStatusTests(unittest.TestCase):
                 )
 
             self.assertEqual(report["registryBytes"], 123)
+            self.assertEqual(report["registryDatabaseBytes"], 9)
             self.assertEqual(report["deploymentBytes"], 123)
             self.assertEqual(report["candidateBytes"], 123)
             self.assertIsNone(report["cacheBytes"])
