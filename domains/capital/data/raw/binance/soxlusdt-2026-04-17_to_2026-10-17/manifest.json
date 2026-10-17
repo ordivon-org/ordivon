@@ -1,0 +1,65 @@
+{
+  "dataset": "Binance USD-M SOXLUSDT historical candles",
+  "capture_started_utc": "2026-10-17T07:43:26.966868+00:00",
+  "requested_start_utc": "2026-04-17T00:00:00+00:00",
+  "requested_end_utc": "2026-10-17T07:43:26.966868+00:00",
+  "contract_listed_utc": "2026-05-15T14:00:00+00:00",
+  "source_authority": "Binance official USD-M Futures REST via binance-sdk-derivatives-trading-usds-futures 17.4.0",
+  "provider_documentation": "https://developers.binance.info/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data",
+  "finance_policy": "public market observation only; no credentials or financial writes; daily ETF cash market is NOT included",
+  "notes": [
+    "4/17 to launch 5/15 missing by product inception; NOT an outage",
+    "Mark/index volume values are placeholders, not trading volume",
+    "Latest open bar is excluded from completed-bars count",
+    "Binance index may follow exchange-owned orderbook proxy during equity-market closure, not independent ETF cash quote.",
+    "May15 first trade 1d/4h intervals begin before launch 14:00Z; these initial bins contain partial launch-day trading only",
+    "Mark/index May14 data predates May15 contract launch and must not be used as executable contract trade history."
+  ],
+  "files": {
+    "trade_1d.csv": {
+      "series": "trade_1d",
+      "rows": 156,
+      "closed_rows": 155,
+      "first_bar_utc": "2026-05-15T00:00:00+00:00",
+      "last_bar_utc": "2026-10-17T00:00:00+00:00",
+      "gaps_count": 0,
+      "gaps_first_ten": [],
+      "sha256": "132ef8eace290906858218bea2bc3446b22b7f3de7a9e107f1165d87e205c4c9",
+      "file_bytes": 25268
+    },
+    "trade_4h.csv": {
+      "series": "trade_4h",
+      "rows": 929,
+      "closed_rows": 928,
+      "first_bar_utc": "2026-05-15T12:00:00+00:00",
+      "last_bar_utc": "2026-10-17T04:00:00+00:00",
+      "gaps_count": 0,
+      "gaps_first_ten": [],
+      "sha256": "c6b122fa07a48d9b4705749554a4e58b938b3ea3b717425a923a8c59af3091c2",
+      "file_bytes": 145599
+    },
+    "mark_1d.csv": {
+      "series": "mark_1d",
+      "rows": 157,
+      "closed_rows": 156,
+      "first_bar_utc": "2026-05-14T00:00:00+00:00",
+      "last_bar_utc": "2026-10-17T00:00:00+00:00",
+      "gaps_count": 0,
+      "gaps_first_ten": [],
+      "sha256": "598a476b76b1489d6f0a532cf31e10f37b083099a349b06e0dca2b82a23dca84",
+      "file_bytes": 19831
+    },
+    "index_1d.csv": {
+      "series": "index_1d",
+      "rows": 157,
+      "closed_rows": 156,
+      "first_bar_utc": "2026-05-14T00:00:00+00:00",
+      "last_bar_utc": "2026-10-17T00:00:00+00:00",
+      "gaps_count": 0,
+      "gaps_first_ten": [],
+      "sha256": "d5ba0d5002e62dbc3b3b73df5989e867d135a0f80020066b2e9851415f9862dd",
+      "file_bytes": 19830
+    }
+  },
+  "csv_newline": "LF for stable Git checkouts and checksum reproducibility"
+}
