@@ -10,7 +10,7 @@
     "Source-native categories are preserved before projecting into Ordivon routing classes.",
     "Testing is conditional; verification is mandatory.",
     "Mechanical qualification, behavioral verification and semantic/domain acceptance are distinct.",
-    "Review verdicts bind an exact candidate identity and do not silently transfer across candidate mutation."
+    "Review verdicts bind exact candidate content identity; carrier-only identity changes may preserve a verdict only with exact content-equivalence proof."
   ],
   "engineeringInvariants": [
     "Bind the current target, source cut and natural owner before mutation.",
@@ -19,14 +19,15 @@
     "Preserve baseline/failure-signature and after-state as distinct evidence when practical.",
     "Testing is conditional; verification is mandatory.",
     "Mechanical qualification, behavioral verification and semantic/domain acceptance are distinct evidence layers.",
-    "Review binds current admitted requirement/spec, fixed base, fixed candidate, diff, evidence and review axes.",
+    "Review binds current admitted requirement/spec, fixed base, candidate content identity, carrier identity, diff, evidence and review axes.",
     "A reviewer who changes candidate bytes becomes producer of the repaired candidate.",
     "Repository, Host, Runtime, semantic acceptance and external-effect authorities remain separate."
   ],
   "reviewContract": {
-    "candidateIdentity": "current admitted requirement/spec + base + candidate + diff + evidence + review axes",
-    "directRepairRule": "An authorized reviewer may repair directly, but becomes producer of the repaired candidate.",
-    "strictQualificationRule": "Strict producer-disjoint qualification of repaired bytes requires another independent reviewer or acceptance owner."
+    "candidateIdentity": "current admitted requirement/spec + base + candidate content identity + carrier identity + diff + evidence + review axes",
+    "contentIdentityRule": "Carrier-only commit/ref/workspace changes may preserve a content verdict only when exact reviewed-content equivalence is proved; content mutation creates a new review candidate.",
+    "directRepairRule": "An authorized reviewer may repair directly, but becomes producer of the repaired candidate content when reviewed bytes/data/artifact content changes.",
+    "strictQualificationRule": "Strict producer-disjoint qualification of repaired content requires another independent reviewer or acceptance owner."
   },
   "engineeringLegos": [
     {
@@ -114,9 +115,9 @@
       "name": "Fixed-Point Review / Direct Repair",
       "responsibility": "Challenge one exact candidate against explicit review axes.",
       "owner": "reviewer",
-      "proof": "fixed base/candidate/diff/spec/evidence and requalification after byte change",
-      "forbiddenAuthority": "Review reputation, old PASS or reviewer identity must not follow mutated bytes automatically.",
-      "directRepairConsequence": "A reviewer who changes candidate bytes is producer of the repaired candidate; strict independent qualification must be re-established when required."
+      "proof": "fixed base, candidate content identity, carrier identity, diff/spec/evidence and requalification after content change",
+      "forbiddenAuthority": "Old PASS must not follow mutated content automatically; carrier-only changes preserve it only with exact content-equivalence proof.",
+      "directRepairConsequence": "A reviewer who changes reviewed bytes/data/artifact content is producer of the repaired candidate content; strict independent qualification must be re-established when required."
     },
     {
       "id": "E11",

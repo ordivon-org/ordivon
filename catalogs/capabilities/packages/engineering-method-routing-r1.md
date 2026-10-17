@@ -34,7 +34,7 @@ All routed methods remain below these Ordivon Engineer invariants:
 - use one hypothesis and one minimal intervention rather than speculative-fix stacking;
 - keep testing conditional while verification remains mandatory;
 - separate mechanical qualification, behavioral verification and semantic/domain acceptance;
-- bind review to exact base + candidate + diff + current admitted requirement/spec + evidence;
+- bind review to exact base + candidate content identity + carrier/head identity + diff + current admitted requirement/spec + evidence;
 - treat a reviewer who changes candidate bytes as producer of the new candidate;
 - keep repository, Host, Runtime, semantic acceptance and external-effect authorities separate.
 
@@ -116,11 +116,11 @@ Do not collapse the following:
 
 Default non-trivial review package:
 
-`R = (current admitted requirement/spec, base B, candidate C, diff Δ(B,C), evidence E, review axes A)`
+`R = (current admitted requirement/spec, base B, candidate content K, carrier/head C, diff Δ(B,K), evidence E, review axes A)`
 
 Default axes are **Spec/Intent** and **Engineering Quality/Standards**. Add Security/Performance/Safety/Operations only from workload triggers.
 
-If `C -> C'` because a reviewer or fixer changes bytes, verdicts over `C` do not silently transfer to `C'`. Re-run the warranted qualification; for strict independence use a producer-disjoint reviewer/acceptance owner for `C'`.
+Candidate **content identity K** and **carrier identity C** are separate. A commit/ref/workspace transition `C -> C'` may preserve the content verdict only when exact equality of reviewed content `K` is proved (for example equal Git tree/artifact digest). If content changes `K -> K'`, verdicts over `K` do not silently transfer to `K'`. Re-run the warranted qualification; for strict independence use a producer-disjoint reviewer/acceptance owner for `K'`.
 
 ## Overlap decisions
 

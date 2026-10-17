@@ -78,7 +78,7 @@ def test_engineering_contract_hardens_feedback_verification_and_review_identity(
     assert 'Baseline and after-state are distinct evidence' in text
     assert 'Testing is conditional; **verification is mandatory**' in text
     assert 'V1 PASS != V2 PASS != V3 PASS' in text
-    assert 'Review binds an exact candidate' in text
+    assert 'Review binds exact candidate content' in text
     assert 'A reviewer may directly repair when authorized' in text
     assert 'No Skill activation grants repository, Runtime, credential, provider, merge, release, publication or semantic-acceptance authority.' in text
     assert 'Do **not** create an Engineering OS, global Engineering Controller, Engineering Registry, second task database or mandatory universal lifecycle' in text
@@ -91,7 +91,8 @@ def test_engineering_contract_hardens_feedback_verification_and_review_identity(
     assert any('reviewer' in item.lower() and 'producer' in item.lower() for item in invariants)
 
     review = payload['reviewContract']
-    assert review['candidateIdentity'] == 'current admitted requirement/spec + base + candidate + diff + evidence + review axes'
+    assert review['candidateIdentity'] == 'current admitted requirement/spec + base + candidate content identity + carrier identity + diff + evidence + review axes'
+    assert 'content equivalence' in review['contentIdentityRule']
     assert 'producer' in review['directRepairRule']
     assert 'independent' in review['strictQualificationRule']
 
@@ -124,3 +125,23 @@ def test_engineering_lego_map_is_complete_atomic_and_reenterable():
     assert 'transient decomposition must not create a second durable task truth' in text
     assert 'an old PASS is not immortal' in text
     assert 'repair the first broken LEGO that explains the evidence' in text
+
+
+def test_review_content_identity_is_distinct_from_carrier_identity():
+    text = CARD.read_text()
+    routing = ROUTING_CARD.read_text()
+    payload = load_catalog()
+
+    review = payload['reviewContract']
+    assert 'candidate content identity + carrier identity' in review['candidateIdentity']
+    assert 'Carrier-only commit/ref/workspace changes may preserve a content verdict' in review['contentIdentityRule']
+    assert 'content mutation creates a new review candidate' in review['contentIdentityRule']
+
+    e10 = payload['engineeringLegos'][10]
+    assert 'candidate content identity' in e10['proof']
+    assert 'carrier identity' in e10['proof']
+    assert 'content-equivalence proof' in e10['forbiddenAuthority']
+
+    assert 'Content identity and carrier identity are different.' in text
+    assert 'If only commit metadata/ref changes and exact content equivalence is proved' in text
+    assert 'Candidate **content identity K** and **carrier identity C** are separate.' in routing

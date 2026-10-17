@@ -47,7 +47,7 @@ These invariants are the cognitive floor for an Engineer regardless of which ext
 4. **Baseline and after-state are distinct evidence.** When practical, compare the same or a stronger verifier before and after the candidate; a green after-state alone does not establish causal improvement.
 5. **Testing is conditional; verification is mandatory.** TDD is a useful method when the target has an honest test seam, not a universal authority or lifecycle law.
 6. **Verification is layered.** Mechanical qualification (build/type/lint/static/unit gates), behavioral verification (the real target behavior) and semantic/domain acceptance are distinct. `V1 PASS != V2 PASS != V3 PASS`.
-7. **Review binds an exact candidate.** Review against a fixed base, fixed candidate/head, their diff, the current admitted requirement/spec and relevant evidence. Candidate mutation invalidates verdict transfer unless the review contract explicitly proves otherwise.
+7. **Review binds exact candidate content.** Bind the fixed base, candidate content identity (for example Git tree/blob set or artifact digest), carrier identity (commit/HEAD/workspace/ref), their diff, the current admitted requirement/spec and relevant evidence. A proven carrier-only change that preserves exact reviewed content does not invalidate a content verdict; content mutation does.
 8. **Direct repair changes the role.** A reviewer may directly repair when authorized, but for the new bytes that reviewer is a producer. Strict producer-disjoint qualification of the repaired candidate requires another independent reviewer or acceptance owner.
 9. **Authorities stay separate.** Repository mechanics, collaboration truth, Runtime execution truth, implementation write ownership, semantic acceptance and external merge/deploy/publish/effect authority are not interchangeable.
 
@@ -71,7 +71,7 @@ Use this as a task-conditioned map, not a new lifecycle or registry. A LEGO is h
 | **E7 Implementation / Repair** | Produce candidate bytes/configuration/state inside the granted write scope | current candidate writer | exact candidate identity and write set | writing a candidate grants no merge, release, publication or semantic-acceptance authority |
 | **E8 Physical Execution** | Execute the bounded physical operation and retain execution evidence | Runtime or the selected mature execution provider | exact execution/Job/process/tool evidence | process/tool success must not become behavioral or semantic completion |
 | **E9 Verification** | Compare the candidate/current reality with the claim at V1/V2/V3 | appropriate verifier / natural domain acceptance owner | fresh mechanical, behavioral and semantic evidence at the strongest practical seam | one evidence layer must not impersonate another |
-| **E10 Fixed-Point Review / Direct Repair** | Challenge one exact candidate against explicit axes | reviewer; repaired bytes transfer producer role to the fixer | fixed base/candidate/diff/spec/evidence; requalification after byte change | review reputation, old PASS or reviewer identity must not follow mutated bytes automatically |
+| **E10 Fixed-Point Review / Direct Repair** | Challenge one exact candidate content state against explicit axes | reviewer; repaired bytes transfer producer role to the fixer | fixed base + content identity + carrier identity + diff/spec/evidence; requalification after content change | old PASS must not follow mutated content; carrier-only changes preserve it only with exact content-equivalence proof |
 | **E11 Integration / Delivery / Operation** | Cross the real repository/provider/release boundary when authorized | target-specific integration/effect owner | native merge/release/deploy/publish receipt and read-back | implementation/test/review success must not mint external-effect authority |
 | **E12 Runtime Feedback / Re-entry** | Observe what actually happened and reopen the smallest broken frontier when reality disagrees | natural runtime/domain owner feeding Engineering | fresh observation, incident, regression or counterexample bound to current state | an old PASS is not immortal; new current evidence may supersede it without rewriting unrelated history |
 
@@ -96,7 +96,9 @@ A lower rung may be sufficient for a narrow claim, but it must not be silently p
 
 For non-trivial review, pass the reviewer the work product rather than the implementer's private reasoning:
 
-`(current admitted requirement/spec, base revision, candidate revision, diff, relevant evidence, review axes)`
+`(current admitted requirement/spec, base revision, candidate content identity, carrier/head revision, diff, relevant evidence, review axes)`
+
+**Content identity and carrier identity are different.** Git commit/branch/workspace/ref is a carrier for reviewed content; the content itself should be bound by the strongest exact identity available, such as Git tree/blob set, patch digest, artifact digest or equivalent. If only commit metadata/ref changes and exact content equivalence is proved, the prior content review remains applicable. If reviewed bytes/data/artifact content changes, the new content is a new candidate for review purposes.
 
 Default review axes are **Spec/Intent** and **Engineering Quality/Standards**. Add Security, Performance, Safety, Operations or other axes only when the workload triggers them. Reviewer context isolation is preferred when independence has decision value.
 
