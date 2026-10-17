@@ -59,8 +59,10 @@ if [ -z "$PYTHON_REQUEST" ]; then
 fi
 
 mkdir -p "$PYTHON_INSTALL_DIR"
-"$UV" python install --install-dir "$PYTHON_INSTALL_DIR" --no-bin "$PYTHON_REQUEST"
-PYTHON=$(UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" python find --no-project --managed-python "$PYTHON_REQUEST")
+if ! PYTHON=$(UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" python find --no-project --managed-python "$PYTHON_REQUEST" 2>/dev/null); then
+  "$UV" python install --install-dir "$PYTHON_INSTALL_DIR" --no-bin "$PYTHON_REQUEST"
+  PYTHON=$(UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" python find --no-project --managed-python "$PYTHON_REQUEST")
+fi
 chmod -R a+rX "$PYTHON_INSTALL_DIR"
 
 # The lock file belongs to the immutable Git release. The venv belongs to that release too.

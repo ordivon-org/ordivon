@@ -31,6 +31,9 @@ def _fake_uv(path: Path) -> None:
     path.write_text(
         """#!/bin/sh
 set -eu
+if [ -n "${UV_CALL_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$UV_CALL_LOG"
+fi
 if [ "$1" = "python" ] && [ "$2" = "install" ]; then
   exit 0
 fi
@@ -81,9 +84,13 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     env = os.environ.copy()
     env["ORDIVON_HOST_V2_RELEASE_UV"] = str(fake_uv)
     env["ORDIVON_HOST_V2_PYTHON_INSTALL_DIR"] = str(tmp_path / "python")
+    uv_call_log = tmp_path / "uv-calls.log"
+    env["UV_CALL_LOG"] = str(uv_call_log)
 
     result = _run(str(INSTALL), str(repo), commit, str(prefix), env=env)
     assert result.returncode == 0, result.stderr
+    calls = uv_call_log.read_text(encoding="utf-8").splitlines()
+    assert not any(call.startswith("python install ") for call in calls)
 
     release = prefix / "releases" / commit
     assert (release / ".python-version").read_text(encoding="utf-8") == "3.14.7\n"
