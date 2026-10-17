@@ -108,13 +108,17 @@ Do not patch a FALSE, ALREADY_FIXED, or NEEDS_INFO case merely to produce activi
 
 ## Minimal repair law
 
+This campaign deliberately uses a stricter local repair gate for ordinary reproducible source bugs. It is **not** a universal Ordivon Engineering lifecycle rule.
+
+Within this profile, **RED** means a current, honest failing acceptance signal for the admitted defect, normally a repository-native regression test. **GREEN** means the same signal, or a justified stronger owner-native behavioral verifier, now passes. If no honest executable regression seam exists, do not manufacture a proxy test that does not bridge to the defect: preserve the original behavioral failure signal and either use a Controller-admitted same-or-stronger verifier or HOLD/NEEDS_INFO.
+
 After REPRODUCED:
 
 1. localize root cause before proposing a fix;
-2. encode the missing invariant/behavior in a regression test;
+2. encode the missing invariant/behavior in the strongest honest regression or behavioral verifier available;
 3. observe RED before changing production behavior;
 4. make the smallest repair that satisfies the admitted behavior;
-5. observe GREEN;
+5. observe GREEN with the same or stronger verifier;
 6. if the review-escalation policy is triggered, run an independent falsifier; otherwise do not add one ceremonially;
 7. run all applicable owner-native verification before PR_READY.
 

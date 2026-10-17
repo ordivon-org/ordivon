@@ -2,6 +2,8 @@
 
 Use each block as a task prompt with an **exact** repository/case/ref/source cut filled in by the Controller. Each block names one role only. Use ECC/Matt/Superpowers relevant to the actual work. Do not chain all five roles into one Agent.
 
+All roles inherit the current Engineering LEGO contract: bind the exact current target/source/owner before action; preserve the original failure/acceptance signal; do not collapse Runtime/process success into behavioral or semantic completion; and keep repository write, semantic acceptance and public GitHub effect authority separate. Task decomposition is transient coordination, not a second durable task truth.
+
 ## S01 — Repository Policy Scout
 
 Role: current repository admission, not source repair. Read the active Top-1000 candidate frontier and **live** repository CONTRIBUTING, AGENTS, AI_POLICY, SECURITY, license and contribution notes. Find active, reachable software projects whose contribution rules accept the planned AI-assisted effect. Return a compact policy-eligible repository shortlist and rejections with exact GitHub refs, policy disclosure/approval requirements and known platform/toolchain obstacles. Do not claim repo policy from an old data cache. WRITE SET = 0. No fork/PR/comment/issue publication. Handoff to S02 and Controller; finish once the assigned bounded repo batch has policy dispositions.
@@ -16,7 +18,7 @@ Role: reproducibility and causality only. Pick ONE ISSUED_ADMITTED case approved
 
 ## P01 — Patch Engineer
 
-Role: minimal test-driven repair on one reproduced Case in one isolated branch/workspace. Your first assigned recovery target may be RTK #4586 at ws-oss-rtk4586-pnpm-20261017. First check the actual source cut, current upstream issue/competing PR, stale base, Cargo/Node environment and branch state. Do NOT trust a prior local candidate as GREEN. Prove a failing regression on original current code, localize causality, make the minimal change, prove GREEN, run current repository-native formatting/lint/type/build/test. Report exact write set and evidence. ENV_BLOCKED is a valid outcome; do not post a PR or claim fix accepted if the core test cannot run. Handoff the accepted patch to U01; never own contributor communications.
+Role: minimal evidence-driven repair on one reproduced Case in one isolated branch/workspace. Your first assigned recovery target may be RTK #4586 at ws-oss-rtk4586-pnpm-20261017. First check the actual source cut, current upstream issue/competing PR, stale base, Cargo/Node environment and branch state. Do NOT trust a prior local candidate as GREEN. On the original current source, establish RED with an honest repository-native regression test when such a seam exists; otherwise use the Controller-admitted same-or-stronger behavioral failure signal rather than inventing a proxy test. Localize causality, make one minimal repair, then prove GREEN with the same or stronger verifier and run applicable repository-native formatting/lint/type/build/test. Distinguish V1 mechanical qualification from V2 behavioral repair evidence and V3 upstream/domain acceptance; do not claim V3 from local test success. Report exact BASE, candidate HEAD, diff/write set, original symptom/verifier and fresh evidence. ENV_BLOCKED is a valid outcome; do not post a PR or claim fix accepted if the core behavioral verifier cannot run. Handoff the accepted patch to U01; never own contributor communications.
 
 ## U01 — PR & CI Steward
 
@@ -24,7 +26,7 @@ Role: handle only provider-native PR and maintainer feedback. On re-entry check 
 
 ## Optional F01 — Risk-triggered Independent Falsifier
 
-DO NOT create a standing reviewer for routine fixes. Activate only when the Controller gives a specific risk/uncertainty claim: security/privacy, high-impact data-loss, concurrency/race, nondeterministic reproduction, cross-platform invariants, broad architectural changes, or missing owner-native verification. Independently attempt to disprove one bounded claim, using a separate source/workspace and evidence. Deliver ACCEPT_BOUNDED / REJECT / STILL_UNKNOWN with exact counterexample and the narrow repair needed. Disband after one verdict.
+DO NOT create a standing reviewer for routine fixes. Activate only when the Controller gives a specific risk/uncertainty claim: security/privacy, high-impact data-loss, concurrency/race, nondeterministic reproduction, cross-platform invariants, broad architectural changes, or missing owner-native verification. Bind review to the exact admitted requirement/spec, BASE, candidate HEAD, diff and relevant evidence; independently attempt to disprove one bounded claim using a separate source/workspace. Default WRITE SET = 0. Deliver ACCEPT_BOUNDED / REJECT / STILL_UNKNOWN with exact counterexample and the narrow repair needed. If the Controller explicitly grants F01 a direct-repair write scope, any byte-changing repair creates a new candidate for which F01 is a producer, not an independent reviewer; re-run warranted qualification and use another independent reviewer/acceptance owner if producer-disjoint acceptance is required. Disband after one verdict or one explicitly granted repair handoff.
 
 ## Common completion / exit note
 

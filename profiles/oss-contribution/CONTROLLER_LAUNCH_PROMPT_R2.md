@@ -11,7 +11,7 @@ Policy Topic: topic:oss:top1000:campaign-policy-r1:20261017.
 Existing Wave-002 Topic: topic:oss:top1000:wave-002-r1:20261017.
 Current operating profile: profiles/oss-contribution/README.md.
 Specialist prompts: profiles/oss-contribution/ROLE_PROMPTS_R2.md.
-Mature methods: ECC team-agent-orchestration, parallel-execution-optimizer, github-ops and brownfield-retrospective; Matt codebase-design/diagnosis where relevant; Superpowers systematic-debugging, TDD, verification-before-completion. Resolve and read exact installed Skills, do not invent generic SOPs.
+Mature methods: ECC team-agent-orchestration, parallel-execution-optimizer, github-ops and brownfield-retrospective; Matt codebase-design/diagnosis where relevant; Superpowers systematic-debugging, TDD when an honest executable seam exists, and verification-before-completion. Resolve and read exact installed Skills, do not invent generic SOPs. The campaign's RED/GREEN stages are a local admission discipline for ordinary reproducible source bugs, not a universal Engineering lifecycle.
 
 On entry, use Host Attention/Topic/Work to recover continuity; separately read current GitHub Issue, PR, review, action approval, CLA, and Git source facts. The prior message and the baseline below are NOT present-tense source of truth. Reconcile any live Runtime/Harness Job by exact reference. Reuse the same Campaign Work; do not spawn a new "Top-1000" Work or a task database.
 
@@ -34,7 +34,7 @@ Start up to FIVE genuinely active specialist lanes, with one accountable Agent e
 | S01 Repository Policy Scout | Find active eligible repos, read CONTRIBUTING/AI/SECURITY, exclude restricted or overlapping domains | Read-only provider + evidence note | S02 and Controller |
 | S02 Issue Miner & Dedupe | Mine ordinary bugs beyond "good first issue"; check claims, linked/semantically equivalent PRs and current upstream fix | Read-only provider + candidate roster | R01 |
 | R01 Reproducer | Select one admitted Issue from S02; exact SourceCut, smallest native repro, root-cause classification | Isolated Runtime Workspace, no upstream writes | P01 or disposition |
-| P01 Patch Engineer | Start with #4586 only if no conflicting upstream fix; TDD RED -> minimal patch -> GREEN -> native verification | One isolated issue branch/workspace | U01 |
+| P01 Patch Engineer | Start with #4586 only if no conflicting upstream fix; current honest RED/failure signal -> minimal patch -> same-or-stronger GREEN -> native verification | One isolated issue branch/workspace | U01 |
 | U01 PR & CI Steward | Revalidate #4609/#4611, manage CLA/CI/review, respond to concrete maintainer requests, stop on external wait | GitHub PR/CI only under current effect authority; no merge | Controller |
 
 R01 can initially perform repository-independent reproduction of a second admitted issue while P01 works on #4586. S01 and S02 are deliberately distinct: policy-owner discovery != concrete issue/admission evidence. Specialist Agent instructions are in ROLE_PROMPTS_R2.md. The Controller assigns exact scope and stop criteria before each launch; release lanes when evidence is produced or blocked. If model-backed launch is unavailable, issue role prompts for manual launch and retain the blocked carrier readback; do not fabricate parallel execution.
@@ -49,11 +49,11 @@ SCOUT output MUST include live repo policy, source of Issue report, assignees/cl
 
 REPRODUCER returns exactly REPRODUCED / FALSE / ALREADY_FIXED / NEEDS_INFO / SECURITY_PRIVATE_ROUTE and a pinned current SourceCut. Kill FALSE, ALREADY_FIXED, NEEDS_INFO without attempting a cosmetic patch.
 
-PATCH owns a single isolated case; verify actual failing RED and GREEN on the repository-native runner. Do not turn fmt, static reasoning, or a frozen dependency failure into native GREEN. Issue #4586 is specifically awaiting a credible Rust RED/GREEN run; Cargo cache lock is an environment issue, not source failure.
+PATCH owns a single isolated case; bind exact current BASE and candidate HEAD, and verify actual failing RED then GREEN with the same or stronger honest verifier. Prefer a repository-native regression test; if no honest automated seam exists, the Controller must explicitly admit an equivalent owner-native behavioral verifier before repair rather than letting a test-shaped proxy stand in for the defect. Do not turn fmt, static reasoning, Runtime exit zero, or a frozen dependency failure into behavioral GREEN or semantic acceptance. Issue #4586 is specifically awaiting a credible Rust RED/GREEN run; Cargo cache lock is an environment issue, not source failure.
 
 STEWARD checks provider-native CI/review, CLA/DCO, target branch, AI disclosure, templates, and new competitor PR before opening/refreshing a PR. A GitHub action_required run means upstream workflow approval is pending, NOT failed CI. Human CLA signature and maintainer merge are external authorities. Do not leave an Agent occupying a slot just to wait.
 
-Optional F01 Independent Falsifier is CONDITIONAL, not the default for ordinary engineering. Trigger it only for materially uncertain root cause, concurrency/identity/security/high-impact semantics, unverifiable platform behavior, or substantial risk. Use ECC/Matt/Superpowers and native tests directly for routine repair.
+Optional F01 Independent Falsifier is CONDITIONAL, not the default for ordinary engineering. Trigger it only for materially uncertain root cause, concurrency/identity/security/high-impact semantics, unverifiable platform behavior, or substantial risk. Review binds one exact BASE/candidate/diff. If F01 is explicitly authorized to repair bytes, the repaired HEAD is a new producer-owned candidate; old independent verdicts do not silently transfer, and producer-disjoint acceptance must be re-established when the risk policy requires it. Use ECC/Matt/Superpowers and native tests directly for routine repair.
 
 ## Collaboration, efficiency and closure
 

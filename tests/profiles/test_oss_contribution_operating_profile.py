@@ -126,6 +126,10 @@ def test_independent_review_is_exception_driven_not_default_ceremony():
     assert "If the primary Agent is highly confident" in operating
     assert "Do **not** assign an independent falsifier/reviewer to every ordinary Issue or patch." in profile
     assert "does not need a second Agent merely for ceremony" in profile
+    assert "candidate-specific, not role-name-specific" in package
+    assert "becomes a producer of the new candidate" in package
+    assert "Independent review attaches to an exact candidate and claim" in operating
+    assert "repaired artifact is a new producer-owned candidate" in operating
 
 
 def test_repository_ai_policy_precedes_public_contribution():
@@ -215,3 +219,33 @@ def test_r2_handoff_has_real_evidence_and_next_wave_plan():
     assert "Host snapshot/message" in plan
     assert "Start S01 repo-policy scout" in plan
     assert "new Task, Scheduler, Review Registry or Board service" in plan
+
+
+def test_oss_engineering_prompts_bind_real_failure_signal_and_candidate_identity():
+    profile = read(PROFILE)
+    roles = read(ROLES_R2)
+    launch = read(LAUNCH_R2)
+
+    assert "It is **not** a universal Ordivon Engineering lifecycle rule." in profile
+    assert "do not manufacture a proxy test" in profile
+    assert "same signal, or a justified stronger owner-native behavioral verifier" in profile
+
+    assert "All roles inherit the current Engineering LEGO contract" in roles
+    assert "exact BASE, candidate HEAD" in roles
+    assert "V1 mechanical qualification from V2 behavioral repair evidence and V3 upstream/domain acceptance" in roles
+    assert "Default WRITE SET = 0" in roles
+    assert "any byte-changing repair creates a new candidate" in roles
+
+    assert "TDD when an honest executable seam exists" in launch
+    assert "current honest RED/failure signal -> minimal patch -> same-or-stronger GREEN" in launch
+    assert "Controller must explicitly admit an equivalent owner-native behavioral verifier" in launch
+    assert "repaired HEAD is a new producer-owned candidate" in launch
+
+
+def test_direct_repair_reviewer_independence_is_candidate_specific():
+    prompt = read(ROOT / "docs/superpowers/prompts/finance-soxl-90-r1/E-review-repair.md")
+    assert "Bind the independent review to the exact incoming BASE/candidate(s)" in prompt
+    assert "Independence is candidate-specific" in prompt
+    assert "E is the producer of that new candidate" in prompt
+    assert "do not describe the repaired HEAD as independently reviewed by E" in prompt
+    assert "producer-disjoint V3/domain acceptance" in prompt

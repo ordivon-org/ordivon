@@ -127,6 +127,8 @@ Independent falsification/review is added only when confidence is insufficient o
 
 If the primary Agent is highly confident, the problem is routine, the write surface is bounded, and native verification directly proves the claim, stop after that verification. Do not create reviewer Agents for process symmetry.
 
+Independent review attaches to an exact candidate and claim, not permanently to an actor label. Bind the relevant requirement/spec, base, candidate, diff/artifact, evidence and review axes. If a Reviewer directly repairs the reviewed artifact, the repaired artifact is a new producer-owned candidate; any still-required producer-disjoint acceptance must be re-established rather than inherited from the old review.
+
 ## 9. Parallel organization
 
 Use ECC/Superpowers parallel methods to shape independent lanes, not to create another board.

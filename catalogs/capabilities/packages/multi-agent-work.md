@@ -115,7 +115,11 @@ Independent multi-Agent audit is **exception-driven, not a default ceremony**.
 
 For ordinary bounded engineering work, the default path is:
 
-one competent Agent -> applicable ECC/Matt/Superpowers methods -> owner-native verification -> completion
+one competent Agent -> applicable ECC/Matt/Superpowers methods -> owner-native verification -> bounded completion claim
+
+Domain/upstream semantic acceptance remains with its natural owner; local verification does not mint it.
+
+Review independence is **candidate-specific, not role-name-specific**. When review matters, bind the admitted requirement/spec, fixed base, candidate, diff/artifact, evidence and review axes. If the reviewer changes the reviewed bytes/data/artifact, that actor becomes a producer of the new candidate. When the risk policy still requires producer-disjoint acceptance, re-establish independence on the new candidate rather than transferring the old verdict.
 
 Do not spawn extra reviewers/falsifiers merely because multiple Agents are available.
 
