@@ -37,6 +37,17 @@ def test_gateway_source_surface_is_owned_by_source_manifest() -> None:
         module.validate_source_tool_surface(observed, mutated, service="ordivon-gateway")
 
 
+def test_host_tool_discovery_accepts_multiline_sdk_decorator() -> None:
+    source = """@mcp.tool(
+    name="message.post",
+    description="Append one message.",
+)
+def message_post():
+    pass
+"""
+    assert module.host_tools(source) == {"message.post"}
+
+
 def test_host_source_surface_is_owned_by_server_source_and_manifest() -> None:
     manifest = json.loads(HOST_SURFACE.read_text(encoding="utf-8"))
     observed = module.host_tools(

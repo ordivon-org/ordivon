@@ -190,7 +190,7 @@ def gateway_tools(source: str) -> set[str]:
 def host_tools(*sources: str) -> set[str]:
     observed: set[str] = set()
     for source in sources:
-        observed.update(re.findall(r'@mcp\.tool\(name="([^"]+)"\)', source))
+        observed.update(re.findall(r'@mcp\.tool\(\s*name="([^"]+)"', source))
     return observed
 
 

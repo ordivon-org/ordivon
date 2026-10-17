@@ -53,6 +53,17 @@ def test_host_server_identity_and_exact_social_work_surface() -> None:
             assert set(by_name) == EXPECTED
             assert not any(name.startswith("task.") for name in by_name)
             assert not any(name.startswith("board.") for name in by_name)
+
+            message_post = by_name["message.post"]
+            assert message_post.description is not None
+            assert "existing Ordivon Host Topic" in message_post.description
+            assert "does not publish externally" in message_post.description
+            assert message_post.annotations is not None
+            assert message_post.annotations.read_only_hint is False
+            assert message_post.annotations.destructive_hint is False
+            assert message_post.annotations.idempotent_hint is True
+            assert message_post.annotations.open_world_hint is False
+
             attention = by_name["attention.delta"].input_schema
             assert set(attention["required"]) == {"actorRef", "afterSequence"}
             assert "actorRef" in attention["properties"]

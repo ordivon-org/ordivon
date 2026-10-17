@@ -6,6 +6,7 @@ from typing import Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
 from .canonical import canonical_digest
@@ -385,7 +386,21 @@ def register_social_work_tools(mcp: MCPServer, dsn: str) -> None:
             topicRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
         )
 
-    @mcp.tool(name="message.post")
+    @mcp.tool(
+        name="message.post",
+        description=(
+            "Append or idempotently replay one message to an existing Ordivon Host Topic. "
+            "This is a Host-local closed-world effect: it does not create an Actor, Space, "
+            "or Topic and does not publish externally. Reusing the same messageRef with "
+            "different content is rejected."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
     @_project_domain_errors
     def message_post(
         messageRef: str,
