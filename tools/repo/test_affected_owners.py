@@ -158,6 +158,56 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_unknown_top_level_path_is_not_silently_attributed(self) -> None:
         self.assertEqual(self.names("README.md"), [])
 
+    def test_cli_rejects_unregistered_executable_paths(self) -> None:
+        import subprocess
+
+        for path in (
+            "platform/unknown/new-high-privilege.yml",
+            "services/new-provider/src/main.py",
+            "apps/new-app/package.json",
+        ):
+            with self.subTest(path=path):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(MODULE_PATH),
+                        "--changed-file",
+                        path,
+                        "--format",
+                        "tasks",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, path)
+                self.assertIn("unregistered owner path", proc.stderr)
+
+    def test_cli_rejects_unknown_path_even_with_cross_cutting_change(self) -> None:
+        import subprocess
+
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(MODULE_PATH),
+                "--changed-file",
+                "tools/repo/owners.toml",
+                "--changed-file",
+                "services/unregistered/main.py",
+                "--format",
+                "tasks",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("services/unregistered/main.py", proc.stderr)
+
+    def test_unregistered_paths_are_valid_observations_but_not_verification_admissions(self) -> None:
+        self.assertEqual(self.names("services/unregistered/main.py"), [])
+        self.assertEqual(self.names("meta/next/README.md"), [])
+
     def test_all_owner_names_roots_and_tasks_are_unique(self) -> None:
         names = [owner.name for owner in MODULE.OWNERS]
         roots = [owner.root for owner in MODULE.OWNERS]

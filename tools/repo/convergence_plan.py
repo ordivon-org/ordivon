@@ -107,28 +107,7 @@ def build_plan(
         head_tree = _git("rev-parse", f"{head_revision}^{{tree}}")
         paths = affected_owners.changed_paths(base_revision, head_revision)
 
-    # A new executable owner root must not silently downgrade to repository-only.
-    protected_roots = (
-        "apps/",
-        "services/",
-        "platform/",
-        "capabilities/",
-        "domains/",
-        "packages/",
-        "extensions/",
-    )
-    unregistered = sorted({
-        path
-        for path in paths
-        if any(affected_owners._normalize(path).startswith(prefix) for prefix in protected_roots)
-        and not any(
-            affected_owners._normalize(path).startswith(owner.root)
-            for owner in owners
-        )
-    })
-    if unregistered:
-        raise ValueError(f"unregistered owner path: {', '.join(unregistered)}")
-
+    affected_owners.require_registered_execution_paths(paths, owners=owners)
     direct = affected_owners.owners_for_paths(paths)
     direct_names = tuple(owner.name for owner in direct)
     cross_cutting = _is_cross_cutting(paths)

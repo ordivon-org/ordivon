@@ -4,10 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
-import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterable
+
+import tomllib
 
 MANIFEST_PATH = Path(__file__).with_name("owners.toml")
 
@@ -101,6 +102,36 @@ def _normalize(path: str) -> str:
     return value
 
 
+# Repository verification admission is strict; read-only path projections
+# remain permissive so that missing or future paths can still be inspected.
+EXECUTABLE_OWNER_ROOTS = (
+    "apps/",
+    "services/",
+    "platform/",
+    "capabilities/",
+    "domains/",
+    "packages/",
+    "extensions/",
+)
+
+
+def require_registered_execution_paths(
+    paths: Iterable[str],
+    *,
+    owners: tuple[Owner, ...] = OWNERS,
+) -> None:
+    unregistered = sorted(
+        {
+            path
+            for raw in paths
+            if (path := _normalize(raw)).startswith(EXECUTABLE_OWNER_ROOTS)
+            and not any(path.startswith(owner.root) for owner in owners)
+        }
+    )
+    if unregistered:
+        raise ValueError(f"unregistered owner path: {', '.join(unregistered)}")
+
+
 def owners_for_paths(paths: Iterable[str]) -> tuple[Owner, ...]:
     normalized = tuple(_normalize(path) for path in paths if path.strip())
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
@@ -150,6 +181,7 @@ def main() -> int:
             if not args.base or not args.head:
                 raise SystemExit("--base and --head are required unless --all or --changed-file is used")
             paths = changed_paths(args.base, args.head)
+        require_registered_execution_paths(paths)
         selected = owners_for_paths(paths)
 
     if args.format == "names":
