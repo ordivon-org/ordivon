@@ -650,6 +650,7 @@ tasks:
       - /usr/bin/systemd-analyze verify consumers/windows-real-chrome/systemd/network-v2-windows-real-chrome-proxy.service consumers/windows-real-chrome/systemd/network-v2-windows-real-chrome-relay.service consumers/windows-real-chrome/systemd/network-v2-windows-real-chrome.target
       - /usr/bin/bash -n consumers/windows-real-chrome/ready.sh
       - python -m pytest -q tests/test_windows_real_chrome_consumer.py tests/test_network_capability_router.py
+      - python consumers/acceptance/candidate-neutral-route-fixture.py windows-real-chrome example.com
 
   consumer:windows-real-chrome:materialize:
     desc: Materialize dedicated Windows Real Chrome egress without changing Chrome settings
