@@ -1,7 +1,9 @@
 {
   "schemaVersion": 1,
   "kind": "ordivon.deployed-architecture",
+  "projectionDate": "2026-10-18",
   "observedDate": "2026-09-29",
+  "truthBoundary": "This is a mixed-date non-authoritative projection. projectionDate records when the projection was rebuilt; it does not upgrade older owner observations, deployment receipts, provider readbacks, or their bounded currentness claims.",
   "status": "CURRENT_DEPLOYED_BASELINE",
   "defaultNorthbound": {
     "component": "gateway",

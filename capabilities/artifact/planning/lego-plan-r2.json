@@ -28,24 +28,29 @@
   },
   "observedTopology": {
     "projectPythonPackageCycles": 0,
-    "capabilityVerifyBindings": 20,
+    "capabilityVerifyBindings": 19,
     "shadowProfiles": 20,
     "productionV1ExampleProfiles": 13,
     "deliveryFacadeLines": 0,
     "directPythonProviderLines": 335,
-    "trustVsaLines": 808,
-    "ociPackageStageLines": 362,
+    "trustVsaLines": 225,
+    "ociPackageStageLines": 118,
     "directPythonProviderProjectFanout": 14,
     "productionPythonDeliveryFacadeImports": 0,
     "requiredEvidenceKeysAcrossBoundVerifyProfiles": 102,
     "deliveryCliProviderLines": 0,
     "completeNativeClaimResultProfiles": 20,
-    "boundVerifyProfiles": 20,
+    "boundVerifyProfiles": 19,
     "remainingLiteralClaimAddressabilityGaps": 0,
     "directPythonProviderClassLines": 248,
     "directPythonProviderMethods": 17,
     "directPythonOperationKindBranchCount": 0,
-    "directPythonOperationHandlerCount": 5
+    "directPythonOperationHandlerCount": 5,
+    "trustPolicyLines": 130,
+    "trustSigstoreLines": 73,
+    "trustCosignLines": 333,
+    "ociPackagePluginLines": 746,
+    "ociPackageCliLines": 124
   },
   "nodes": [
     {
@@ -104,12 +109,12 @@
         "artifact_verification/evaluation.py",
         "artifact_verification/plugins.py"
       ],
-      "state": "COMMON_BOUND_EVIDENCE_OBSERVATION_WAIST_CANDIDATE",
+      "state": "FORMAL_BOUND_EVIDENCE_OBSERVATION_WAIST",
       "mustNotOwn": [
         "cryptographic trust requirement",
         "consumer-domain acceptance"
       ],
-      "resolution": "All current bound family verifiers retain verifier-owned exact claimResults; the candidate common EvaluationProjection additionally binds each observation to exact subject identity and capability identity without inferring aliases or aggregate PASS."
+      "resolution": "Production-v1 compatibility and registered-v2 verification both project exact subject/capability-bound observations through the common EvaluationProjection path while retaining native verifier results and exact claim keys."
     },
     {
       "id": "K05",
@@ -123,12 +128,12 @@
         "artifact_core/standing.py",
         "artifact_verification/evaluation.py"
       ],
-      "state": "COMMON_PROFILE_POLICY_STANDING_WAIST_CANDIDATE",
+      "state": "FORMAL_PROFILE_POLICY_STANDING_WAIST",
       "mustNotOwn": [
         "transport success",
         "human preference"
       ],
-      "resolution": "Both production-v1 compatibility results and registered-v2 family results derive standing through artifact_core.standing under one candidate EvaluationProjection contract; provider-native results remain preserved."
+      "resolution": "Both production-v1 compatibility and registered-v2 routes derive bounded standing through artifact_core.standing under the same EvaluationProjection semantics; native verifier aggregate PASS cannot upgrade missing required claims."
     },
     {
       "id": "P01",
@@ -151,15 +156,16 @@
       "responsibility": "Produce bounded evidence observations for one profile/capability over exact subject bytes.",
       "currentEvidence": [
         "artifact-delivery/capability-bindings-v1.json",
-        "scripts/artifact_verify.py",
         "artifact_verification/plugins.py",
+        "artifact_verification/evaluation.py",
         "artifact_operations/providers/verification.py"
       ],
       "observedImplementations": 17,
       "mustNotOwn": [
         "universal artifact ontology"
       ],
-      "state": "FORMAL_REGISTERED_BINDING_PLUGIN_INTERFACE_CANDIDATE"
+      "state": "FORMAL_BINDING_OWNED_PLUGIN_INTERFACE",
+      "resolution": "Current registry contains 19 verify bindings. Every current verify binding resolves through the formal VerifierPlugin interface and preserves its native family implementation/result behind one EvaluationProjection. No additional generic plugin lifecycle/package framework is justified by current pressure."
     },
     {
       "id": "P03",
@@ -167,12 +173,17 @@
       "kind": "plugin",
       "responsibility": "Authenticate or authorize evidence/standing using explicit trust policy and cryptographic material.",
       "currentEvidence": [
+        "artifact_evidence/vsa.py",
+        "artifact_trust/policy.py",
+        "artifact_trust/sigstore.py",
+        "artifact_trust/cosign.py",
         "artifact_trust/vsa.py"
       ],
-      "state": "MULTI_RESPONSIBILITY_OWNER",
+      "state": "SEPARATED_POLICY_SIGSTORE_COSIGN_ORCHESTRATION",
       "mustNotOwn": [
         "base observation existence"
-      ]
+      ],
+      "resolution": "Unsigned VSA evidence semantics live downstream-independent in artifact_evidence.vsa. Trust policy validation, Sigstore bundle-shape semantics, Cosign/tool effects, and VSA trust orchestration are separately owned while artifact_trust.vsa preserves the compatibility surface."
     },
     {
       "id": "P04",
@@ -180,12 +191,14 @@
       "kind": "plugin",
       "responsibility": "Assemble artifact, evidence and trust material into an external package/release representation.",
       "currentEvidence": [
+        "artifact_packages/oci.py",
         "scripts/artifact_oci_package.py"
       ],
-      "state": "ORCHESTRATION_CONCENTRATION",
+      "state": "EXPLICIT_PACKAGE_PLUGIN_NODES",
       "mustNotOwn": [
         "kernel claim semantics"
-      ]
+      ],
+      "resolution": "The CLI is a 124-line adapter over artifact_packages.oci. Package internals expose explicit admission, staging, OCI layout, release-decision, and top-level orchestration nodes; execute_oci_package_stage is 118 lines and no longer contains the 362-line branch forest."
     },
     {
       "id": "A01",
@@ -196,10 +209,11 @@
         "artifact_operations/contract.py",
         "artifact_operations/providers/direct_python.py"
       ],
-      "state": "COMPOSITION_ROOT_HIGH_FANOUT",
+      "state": "REGISTRY_BACKED_COMPOSITION_ROOT",
       "mustNotOwn": [
         "new domain semantics"
-      ]
+      ],
+      "resolution": "DirectPythonOperationProvider remains one composition root over five explicit OperationHandler implementations with zero operation-kind branch forest. Its fan-out is composition-root wiring, not mixed operation ownership."
     },
     {
       "id": "A02",
@@ -258,10 +272,16 @@
       "kind": "externalize",
       "responsibility": "Probe and manage execution-tool availability and environment facts.",
       "currentEvidence": [
-        "scripts/artifact_delivery_toolchain_doctor.py",
-        "scripts/artifact_python_environment.py"
+        "../../platform/workstation/workstation/providers/artifact_toolchain/python_environment.py",
+        "../../platform/workstation/workstation/providers/artifact_toolchain/openxml_environment.py",
+        "../../platform/workstation/workstation/providers/artifact_registry/doctor.py",
+        "scripts/artifact_python_environment.py",
+        "scripts/artifact_openxml_environment.py",
+        "scripts/artifact_registry_doctor.py",
+        "scripts/artifact_delivery_toolchain_doctor.py"
       ],
-      "state": "OPERATIONAL_NOT_KERNEL"
+      "state": "NODE_LOCAL_CARRIERS_EXTERNALIZED_TO_WORKSTATION_ARTIFACT_DIAGNOSTICS_RETAINED",
+      "resolution": "Artifact retains exact toolchain/Zot specifications and Artifact-specific semantic diagnostics. Workstation owns node-local Python/OpenXML materialization plus Zot registry carrier observation (systemd, Podman, materialized config, loopback reachability). Historical Artifact environment/registry-doctor paths are thin compatibility CLIs."
     },
     {
       "id": "X03",
@@ -441,14 +461,18 @@
     {
       "id": "D03",
       "label": "TrustMultiResponsibility",
-      "observation": "artifact_trust/vsa.py combines statement, policy, crypto-tool effect and aggregation responsibilities.",
-      "priority": "P1"
+      "observation": "Historical baseline: artifact_trust/vsa.py combined unsigned VSA statement semantics, trust policy, Sigstore/Cosign effects and gate aggregation.",
+      "priority": "P1",
+      "state": "RESOLVED_CANDIDATE",
+      "resolution": "R2-S2 separates unsigned VSA evidence into artifact_evidence/vsa.py, trust policy into artifact_trust/policy.py, Sigstore bundle semantics into artifact_trust/sigstore.py, Cosign effects into artifact_trust/cosign.py, and retains artifact_trust/vsa.py as a compatibility/orchestration facade. Candidate owner verification passed; mainline integration is pending."
     },
     {
       "id": "D04",
       "label": "OciOrchestrationConcentration",
-      "observation": "execute_oci_package_stage is 362 lines with 30 conditional branches.",
-      "priority": "P1"
+      "observation": "Historical baseline: execute_oci_package_stage was a 362-line orchestration concentration with about 30 conditional branches.",
+      "priority": "P1",
+      "state": "RESOLVED_CANDIDATE",
+      "resolution": "R2-S4 moves OCI package internals into artifact_packages/oci.py with explicit admission, staging, OCI layout/referrer and release-decision nodes; scripts/artifact_oci_package.py is a thin compatibility CLI. Existing ORAS/OPA behavior is preserved by tests. Candidate owner verification passed; mainline integration is pending."
     },
     {
       "id": "D05",
@@ -461,17 +485,18 @@
     {
       "id": "D06",
       "label": "ImplicitVerifierPluginProtocol",
-      "observation": "Twenty current bound family profiles retain explicit native claimResults and stable direct CLI entrypoints. A formal binding-owned VerifierPlugin resolver/interface now exists and is used by the canonical verify operation and compatibility service. Production-v1 remains a compatibility/provider adapter rather than a fabricated capability binding; broader plugin packaging/lifecycle retirement remains open.",
+      "observation": "Current registry has 19 verify bindings. Every current verify binding resolves through the formal binding-owned VerifierPlugin interface; production-v1 remains an explicit compatibility/provider route rather than a fabricated capability binding.",
       "priority": "P1",
-      "state": "FORMAL_REGISTERED_PLUGIN_INTERFACE_IMPLEMENTED_COMPATIBILITY_LIFECYCLE_REMAINS"
+      "state": "FORMAL_BINDING_OWNED_PLUGIN_INTERFACE_RESOLVED_CURRENT_PRESSURE",
+      "resolution": "The current CapabilityBinding -> VerifierPlugin -> EvaluationProjection seam is sufficient for present verifier lifecycles. No plugin package manager, lifecycle service, SDK hierarchy or universal verifier framework is admitted without a genuinely different lifecycle need."
     },
     {
       "id": "D07",
       "label": "ClaimAddressabilityGap",
-      "observation": "Historical planning counted 19 bound profiles with 17 incomplete native claimResults and 29 literal gaps. Fresh 2026-09-26 census found 20 current bound profiles; all 20 now expose exact required claim keys and the dynamic denominator invariant prevents silent future drift.",
+      "observation": "Historical planning counted 19 bound profiles with 17 incomplete native claimResults and 29 literal gaps; the 2026-09-26 execution census temporarily had 20 bound profiles and closed exact-key coverage for all 20. Current registry has 19 verify bindings, and exact required claim-key coverage remains derived dynamically from current bindings/profile requiredEvidence rather than from a magic profile count.",
       "priority": "P0",
       "state": "RESOLVED",
-      "resolution": "R2-S1D implemented explicit verifier-owned claim mappings for every current bound profile. Required claim-key coverage is derived dynamically from current shadow bindings and profile requiredEvidence, not from a magic profile count."
+      "resolution": "R2-S1D implemented explicit verifier-owned claim mappings for every then-current bound profile, and current tests derive the denominator dynamically so later binding removals/additions cannot silently stale the coverage claim."
     }
   ],
   "slices": [
@@ -573,10 +598,14 @@
     {
       "id": "R2-S2",
       "objective": "Separate Trust statement, policy, Sigstore effect and aggregation responsibilities at the design/test boundary.",
-      "status": "PLANNED",
+      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
       "nodeIds": [
         "P03"
-      ]
+      ],
+      "result": "TRUST_RESPONSIBILITIES_SEPARATED_WITH_COMPATIBILITY_FACADE",
+      "evidence": "artifact_trust/{policy.py,sigstore.py,cosign.py,vsa.py}; artifact_evidence/vsa.py; tests/test_artifact_trust_separation_r1.py",
+      "evidenceBoundary": "This separates unsigned evidence semantics, trust policy, Sigstore bundle semantics, Cosign effects and VSA aggregation without changing the public artifact_trust.vsa call surface. It does not introduce additional trust modes or claim external trust beyond existing policy/Sigstore/Cosign checks.",
+      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060"
     },
     {
       "id": "R2-S3",
@@ -594,35 +623,39 @@
     {
       "id": "R2-S4",
       "objective": "Model OCI package plan/admission/staging/layout/release-decision as package-plugin internals without changing bytes.",
-      "status": "PLANNED",
+      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
       "nodeIds": [
         "P04"
-      ]
+      ],
+      "result": "OCI_PACKAGE_PLUGIN_FACTORIZED_WITH_THIN_CLI",
+      "evidence": "artifact_packages/oci.py; scripts/artifact_oci_package.py; tests/test_artifact_oci_package_separation_r1.py; tests/test_artifact_oci_package.py",
+      "evidenceBoundary": "The package path preserves ORAS/OCI 1.1 bytes and OPA release-policy behavior while separating package admission, exact staging, OCI layout/referrer effects and release decision. OCI semantics remain outside the Artifact kernel.",
+      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060"
     },
     {
       "id": "R2-S5",
       "objective": "Classify mailbox, doctor, environment and transport/publication tooling into retain, quarantine or externalize.",
-      "status": "MAILBOX_EXTERNALIZATION_COMPLETE_REMAINDER_PLANNED",
+      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
       "nodeIds": [
         "X01",
         "X02"
       ],
-      "result": "X01 mailbox/provider transport physically retired; X02 toolchain/environment classification and other publication/transport tooling remain separate work.",
-      "evidenceBoundary": "Do not infer R2-S5 complete from mailbox retirement alone; toolchain/environment and publication/provider adapters retain independent ownership review."
+      "result": "EXTERNALIZATION_CLASSIFICATION_COMPLETE",
+      "evidenceBoundary": "X01 generic mailbox/transport remains physically retired. X02 node-local Python/OpenXML materialization and Zot registry carrier observation are Workstation-owned while Artifact retains exact locks/specification and semantic diagnostics. Publication carrier/perceptual/provider adapters remain Artifact capability-local verification, not generic transport. Toolchain Doctor consumes the public Trust contract rather than implementation source text.",
+      "evidence": "platform/workstation/workstation/providers/artifact_toolchain/{python_environment.py,openxml_environment.py}; platform/workstation/workstation/providers/artifact_registry/doctor.py; capabilities/artifact/scripts/{artifact_python_environment.py,artifact_openxml_environment.py,artifact_registry_doctor.py,artifact_delivery_toolchain_doctor.py}; capabilities/artifact/artifact_capabilities/publication/",
+      "candidateVerificationJobId": "job-01a14dc3-37f5-7fa3-9920-1f023e3fd432",
+      "workstationVerificationJobId": "job-01a14dc7-1834-7812-9aa7-88cbffa61e64"
     }
   ],
   "questions": [
-    "Can one EvaluationRequest represent both profile-v1 Office/Web verification and profile-v2 family verification without semantic loss?",
-    "What is the minimum EvidenceObservation schema that works across target render, structural validators, family validators and readback?",
-    "Should StandingDecision be profile/policy-owned rather than verifier-owned?",
-    "Can Trust remain completely downstream of unsigned evidence observations?",
-    "Can profile-v1 Office/Web become a verifier plugin without prematurely promoting profile-v2?",
-    "Should R2 mailbox move to external delivery infrastructure or remain quarantined transport tooling?"
+    "What concrete consumer pressure would justify retiring production profile-v1 rather than preserving the current compatibility adapter?",
+    "If a future transport capability is reintroduced, which external natural owner should provide it without expanding Artifact standing?",
+    "If a genuinely different verifier lifecycle appears, does the current binding-owned VerifierPlugin interface need another adapter, or is one more explicit binding sufficient?"
   ],
   "review": {
-    "updatedAt": "2026-09-20",
-    "standing": "COMPATIBILITY_DEMOLITION_A17",
-    "notes": "Delivery Python/CLI facade and CLI fallback provider are retired. Agent build intent now projects to ArtifactOperation; Temporal defaults exclusively to DirectPythonOperationProvider. Profile-v1 dual-contract debt remains explicit and separate."
+    "updatedAt": "2026-10-18",
+    "standing": "R2_CURRENT_PRESSURE_CLOSED_INTEGRATION_CANDIDATE",
+    "notes": "R2 kernel/evaluation convergence, operation handlers, Trust separation, OCI package factorization, verifier plugin boundary, and externalization classification are implemented and owner-verified on the latest-main integration candidate. Production profile-v1 compatibility remains intentionally active. Mainline merged-tree requalification is still required before integrated standing."
   },
   "executionUpdates": [
     {

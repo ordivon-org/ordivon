@@ -2,11 +2,11 @@
 
 ## Standing
 
-EVIDENCE_GROUNDED_REDECOMPOSITION_PLANNING_ONLY
+IMPLEMENTED_VERIFIED_INTEGRATION_CANDIDATE
 
-This document deliberately restarts architectural decomposition from current repository evidence at source revision 10d0f076c32621f50f7c60ef6f847e19ea2cc9ec.
+This document began as an evidence-grounded redecomposition at historical source revision 10d0f076c32621f50f7c60ef6f847e19ea2cc9ec. It now also records the executed R2 repairs and their current integration-candidate standing; `planning/lego-plan-r2.json` is the current machine-readable projection.
 
-It is not A16 and it does not authorize production code changes.
+The document itself is not an execution, release, Runtime, or domain-acceptance authority. Implementation and integration standing come from the natural owners' source, tests, and recorded verification evidence.
 
 The purpose is to stop optimizing historical file boundaries and ask a more fundamental question:
 
@@ -40,7 +40,7 @@ docs/ARTIFACT_VERIFICATION_SERVICE_R1.md defines a second narrow service: verify
 
 ### 2.2 Current reality
 
-There are now two major Artifact execution backbones.
+Historical R1 evidence exposed two Artifact verification backbones; since R2-S1F they retain distinct provider implementations but enter one canonical `ArtifactOperation` lifecycle and one `EvaluationProjection` semantic waist.
 
 Backbone A — Build/Delivery:
 
@@ -54,7 +54,7 @@ profile-v2 canonical/shadow record + exact subject commitment + optional object 
 
 Current capability-binding registry contains 19 verify bindings, all requiring LOCAL_LIVE_PROVEN.
 
-These two backbones overlap in purpose but do not share one minimal evaluation abstraction.
+The remaining distinction is provider/profile compatibility, not a second canonical evaluation abstraction.
 
 ## 3. New kernel hypothesis
 
@@ -126,14 +126,14 @@ Evidence must remain valid as an observation even before signature/trust overlay
 
 Question: Given the profile and admitted observations, what bounded claims can be made?
 
-Current evidence is split today across:
+Historical standing evidence was split across:
 
 - artifact_verification/stage.py;
 - family-specific verifier result contracts;
 - trust gate aggregation;
 - package/release policy.
 
-R2 should make standing an explicit semantic object rather than infer it from a particular workflow stage.
+R2 now makes standing an explicit profile/policy-owned semantic object through `artifact_core.standing` and the common EvaluationProjection path.
 
 ## 4. Everything else becomes a replaceable shell around the kernel
 
@@ -161,7 +161,7 @@ The current scripts should be treated as plugin implementations, not future Core
 
 Authenticate or authorize evidence statements and standing.
 
-Current artifact_trust/vsa.py contains at least four separable responsibility clusters:
+Historical baseline `artifact_trust/vsa.py` contained four separable responsibility clusters:
 
 1. VSA statement semantics;
 2. trust-policy semantics;
@@ -174,13 +174,13 @@ Trust should overlay evidence/standing. Verification should not require cryptogr
 
 Assemble already-identified artifact/evidence/trust material into a release/package representation.
 
-Current OCI stage is a 362-line orchestration function with 30 branches. That is a packaging plugin concern, not kernel semantics.
+Historical baseline `execute_oci_package_stage` was a 362-line orchestration function with about 30 branches. R2-S4 now places that packaging concern behind the `artifact_packages.oci` package plugin; OCI semantics remain outside the kernel.
 
 ### A1 — Operation Adapter
 
 Map a generic requested operation to kernel/services and providers.
 
-DirectPythonOperationProvider currently has 17 project-module dependencies and is intentionally a composition root.
+Historical post-D01 DirectPythonOperationProvider had 17 project-module dependencies. After R2-S3 it remains intentionally a composition root with five explicit operation handlers, zero operation-kind branch forest, and reduced project fan-out.
 
 Its high fan-out is acceptable only if it remains wiring. Its 513-line class should not become a new semantic owner.
 
@@ -209,6 +209,21 @@ This is not a kernel component.
 ### X2 — Toolchain Environment / Doctoring
 
 Probe/install/check external execution substrates.
+
+2026-10-18 resolution: split by natural owner rather than by filename. Artifact retains exact
+toolchain locks/specifications and Artifact-specific diagnostic checks. Workstation owns the
+node-local Python/OpenXML carrier generation, stable-current publication, and materialization
+readback under `workstation.providers.artifact_toolchain`. Historical
+`artifact_*_environment.py` paths remain only as thin compatibility CLIs.
+
+Toolchain Doctor remains in Artifact as a diagnostic adapter because it evaluates Artifact-specific
+tool/profile capability readiness; it does not install or publish carriers. Its Trust probe now
+reads the public `trust_contract_fact()` instead of scanning implementation source text.
+
+The node-local Zot registry doctor follows the same natural-owner split: Artifact retains the exact
+Zot/OCI source specification, while Workstation owns materialization readback plus systemd, Podman,
+loopback listener, and local OCI Distribution/referrer observation. The historical
+`scripts/artifact_registry_doctor.py` path is a compatibility CLI only.
 
 This is operational infrastructure and diagnostic evidence, not Artifact semantic authority.
 
@@ -255,29 +270,32 @@ Keep one composition root, but make operation handlers individually replaceable 
 
 ### D3 — Trust is internally multi-responsibility
 
-artifact_trust/vsa.py is 808 lines.
+Historical baseline: `artifact_trust/vsa.py` was 808 lines and mixed unsigned VSA semantics,
+policy validation, Sigstore/Cosign effects, signed verification, and gate aggregation.
 
-Observed clusters:
+2026-10-18 standing: implemented and candidate-requalified. Unsigned VSA semantics now live in
+`artifact_evidence/vsa.py`; trust policy in `artifact_trust/policy.py`; Sigstore bundle-shape
+semantics in `artifact_trust/sigstore.py`; Cosign/tool effects in `artifact_trust/cosign.py`;
+and `artifact_trust/vsa.py` is a 225-line compatibility/orchestration module. Evidence no longer
+depends on the Trust implementation. The public `artifact_trust.vsa` call surface remains
+compatible.
 
-- VSA statement construction/verification;
-- policy validation;
-- Sigstore/Cosign selection/provenance;
-- signed VSA verification;
-- gate aggregation.
-
-Target direction:
-
-Separate pure trust semantics from external crypto/tool effects before adding more trust modes.
+Target direction is therefore satisfied for the current trust mode without inventing a generic
+trust-provider framework. New trust modes still require fresh consumer pressure.
 
 ### D4 — OCI package stage is another orchestration concentration
 
-execute_oci_package_stage is 362 lines with 30 conditional branches.
+Historical baseline: `execute_oci_package_stage` was a 362-line orchestration function.
 
-Target direction:
+2026-10-18 standing: implemented and candidate-requalified. `scripts/artifact_oci_package.py`
+is now a 124-line CLI adapter over `artifact_packages/oci.py`. The package plugin has explicit
+`_admit_package_inputs`, `_stage_package_inputs`, `_write_oci_layout`, and
+`_decide_release` nodes; the top-level `execute_oci_package_stage` is 118 lines. Existing
+ORAS OCI 1.1 subject/referrer mechanics and OPA release-policy behavior are preserved by the
+integration tests.
 
-Treat OCI as a package plugin with explicit package input admission, release evidence plan, staging, OCI layout writer/referrer writer, and final release-standing evaluation.
-
-Do not promote OCI-specific layout semantics into Artifact Kernel.
+OCI-specific layout semantics remain package-plugin internals and are not promoted into the
+Artifact Kernel.
 
 ### D5 — Transport implementation is present despite explicit non-ownership
 
@@ -287,15 +305,20 @@ Existing donor evidence already said this belonged to delivery infrastructure ra
 
 2026-09-26 resolution: the implementation and its live Artifact-owned config/schema/test closure were physically retired instead of quarantined. D05 is therefore resolved for the current tree. A future transport capability requires an external natural owner and fresh consumer pressure.
 
-### D6 — Family verifiers are plugins in practice but not yet packaged as plugins
+### D6 — Family verifier plugin boundary
 
-Twenty current bound verifier profiles resolve to explicit verifier implementations with standing fences; S1D also established exact claim-key projection for every bound profile.
+Historical R1 described the family verifiers as "plugins in practice" and counted twenty bound
+profiles.
 
-This is already the core shape of a plugin protocol.
+2026-10-18 current standing: KEEP / RESOLVED FOR CURRENT PRESSURE. The current registry has
+19 verify bindings. Every current binding resolves through the formal
+`artifact_verification.plugins.VerifierPlugin` interface, which is selected by
+`CapabilityBinding`, preserves the family-native verifier implementation/result, and projects
+through the common EvaluationProjection without merging family semantics.
 
-Target direction:
-
-Formalize the verifier plugin contract and common mechanical SDK without merging family semantics.
+No new plugin package manager, lifecycle service, SDK hierarchy, or universal verifier framework is
+admitted. Those would be speculative generality until a real second lifecycle/packaging need
+appears.
 
 ## 7. New LEGO decomposition
 
@@ -332,9 +355,11 @@ Explicitly external/quarantine:
 - X3 ConsumerDomainAcceptance
 - X4 HumanPreferenceAuthority
 
-## 8. New questions are more important than immediate refactors
+## 8. Historical pressure-test questions and current standing
 
 ### Q1 — Can one EvaluationRequest represent both verification backbones?
+
+Current standing: **RESOLVED by R2-S1F** through the shared EvaluationProjection waist while preserving provider-native results.
 
 Pressure test:
 
@@ -347,11 +372,15 @@ Success means no loss of existing gate semantics and no forced workflow sequence
 
 ### Q2 — What is the minimal EvidenceObservation schema?
 
+Current standing: **RESOLVED for current pressure** by the exact subject/capability-bound observation schema used by production-v1 compatibility and registered-v2 projection.
+
 It must express exact subject identity, evaluator/capability identity, method/tool identity where relevant, bounded claim result, evidence references, non-claims, and optional target/environment identity.
 
 It must not become a universal artifact AST.
 
 ### Q3 — Is StandingDecision profile-owned or verifier-owned?
+
+Current standing: **RESOLVED for current pressure**: native verifiers report bounded claim results/observations; profile/policy-owned `artifact_core.standing` derives standing.
 
 The verifier should report observations. The profile/policy should determine what those observations justify.
 
@@ -359,11 +388,15 @@ Current family result contracts sometimes combine both. This boundary needs pres
 
 ### Q4 — Can Trust be completely downstream of untrusted evidence?
 
+Current standing: **RESOLVED by R2-S2 candidate**: unsigned VSA semantics live under Artifact Evidence and Trust consumes them downstream.
+
 Desired property:
 
 The same evidence observation can exist locally unsigned, then later receive an authenticated assertion without rerunning the verifier.
 
 ### Q5 — Can v1 Office/Web verification become a verifier plugin without promoting profile-v2 prematurely?
+
+Current standing: **RESOLVED by compatibility rather than fabrication**: production-v1 remains its explicit compatibility/provider route and converges at EvaluationProjection without pretending to be a registered-v2 binding.
 
 A compatibility adapter may be required.
 
@@ -375,9 +408,11 @@ It must not be treated as Artifact Kernel.
 
 ### Q7 — What is the lifecycle of compatibility surfaces?
 
+Current standing: **OPEN / pressure-dependent**. Compatibility surfaces are retained while real callers depend on them; retirement requires current consumer evidence.
+
 Thirty Delivery wrappers and the legacy CLI provider should have explicit compatibility/version policy rather than indefinite accidental permanence.
 
-## 9. Recommended next execution slices
+## 9. R2 execution slices and standing
 
 Do not begin by splitting files.
 
@@ -399,6 +434,11 @@ Pressure-test the production Office/Web profile-v1 verification lineage through 
 
 Map every artifact_trust/vsa.py function to statement, policy, sigstore-effect, or aggregation; prove whether those groups can be separated without circular dependencies.
 
+2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION. The groups are separated into
+Evidence VSA semantics, Trust policy, Sigstore bundle semantics, Cosign effects, and a compatibility
+VSA orchestration façade with no circular dependency. Full Artifact verification:
+`job-01a14b95-ec97-7aa3-8379-1a85245d1060`.
+
 ### R2-S3 — Operation Composition Audit
 
 Map DirectPythonOperationProvider.prepare_operation() and produce() branches into independent operation handlers and measure whether the provider can become a registry-backed composition root.
@@ -409,11 +449,37 @@ Map DirectPythonOperationProvider.prepare_operation() and produce() branches int
 
 Decompose OCI packaging into package-plan/admission/staging/layout/release-decision nodes without modifying output bytes.
 
+2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION. OCI packaging is now a package
+plugin with explicit admission, staging, layout/referrer, release-decision, and top-level
+orchestration nodes behind a thin CLI adapter. Existing local-unsigned and signed-VSA package
+integration tests pass, and full Artifact verification passed under
+`job-01a14b95-ec97-7aa3-8379-1a85245d1060`.
+
 ### R2-S5 — Externalization Audit
 
 Classify R2 mailbox, toolchain doctor, environment setup, and publication/transport code into retain/quarantine/externalize.
 
-2026-09-26 standing: the X01 R2 mailbox sub-slice is complete by physical retirement. This does **not** close R2-S5 as a whole; X02 toolchain/environment and other publication/provider adapters remain independent classification work.
+2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION.
+
+- generic R2 mailbox/transport: **externalized by physical retirement**; no replacement invented;
+- Python/OpenXML node-local environment materialization: **externalized to Workstation**;
+- Zot node-local registry carrier observation: **externalized to Workstation** while Zot/OCI source
+  specification remains in Artifact;
+- Artifact toolchain/registry lock and specification: **retained in Artifact**;
+- Toolchain Doctor: **retained as Artifact diagnostic adapter**, with no materialization authority;
+- Publication carrier/perceptual/provider adapters: **retained as Artifact capability-local
+  verification**, not generic transport. Current scripts delegate into
+  `artifact_capabilities.publication` and do not own Cloudflare/R2/SigV4/presigned transfer
+  semantics.
+
+The remaining boundary is therefore explicit rather than quarantined.
+
+Candidate closure evidence on 2026-10-18:
+
+- Artifact owner full verify: `job-01a14dc3-37f5-7fa3-9920-1f023e3fd432` — whole-script Ruff gate plus 434 passed, 3 skipped, 40 deselected, 107 subtests.
+- Workstation owner full verify: `job-01a14dc7-1834-7812-9aa7-88cbffa61e64` — Workstation Python suite, Cloudflare provider CI/dry-run, shell checks, and consequence verification passed.
+
+This closes the R2 decomposition frontier at current pressure; it does not claim mainline integration or retire the still-required profile-v1 compatibility layer.
 
 ## 10. Non-goals
 
@@ -427,6 +493,6 @@ R1 explicitly does not:
 - merge all family verifiers into one implementation;
 - move Runtime/Temporal authority into Artifact;
 - make transport or consumer acceptance part of Artifact standing;
-- authorize implementation changes.
+- make this document itself an implementation, release, Runtime, or domain-acceptance authority.
 
-The result of R1 is a new problem decomposition, not another refactor wave.
+R1 supplied the problem decomposition; R2 executed bounded repairs against that decomposition. Further refactoring requires new evidence/pressure rather than extending the wave by default.

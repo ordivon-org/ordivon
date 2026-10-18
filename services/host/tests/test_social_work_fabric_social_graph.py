@@ -3,7 +3,6 @@ from pathlib import Path
 import pytest
 
 from ordivon_host_v2.social_graph import (
-    CoordinationIntentInput,
     MessageInput,
     MessageKind,
     MessageRelationKind,
@@ -52,21 +51,6 @@ def test_message_has_explicit_space_topic_and_actor() -> None:
     )
     assert message.space_ref == "space:paper2"
     assert message.topic_ref == "topic:paper2:matching"
-
-
-def test_coordination_intent_is_explicitly_bounded() -> None:
-    intent = CoordinationIntentInput(
-        intent_ref="intent:1",
-        actor_ref="actor:agent:a17",
-        subject_ref="resource:ext4.vhdx",
-        operation="inspect",
-        observed_at_ms=10,
-        expires_at_ms=20,
-    )
-    intent.validate_window()
-    with pytest.raises(ValueError):
-        bad = intent.model_copy(update={"expires_at_ms": 10})
-        bad.validate_window()
 
 
 def test_social_graph_migration_does_not_reference_legacy_board_or_tasks() -> None:

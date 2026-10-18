@@ -14,7 +14,7 @@ audience:
   - builder
   - operator
   - agent
-updated: 2026-08-29
+updated: 2026-10-18
 summary: Decision identifying the documents and machine sources allowed to define current Harness behavior, compatibility, evidence and operation.
 evidence_status: not_applicable
 readiness: READY
@@ -56,7 +56,7 @@ Harness contains current architecture, extraction history, OH/H/P/R closeouts, P
 | sensitive data, Provider disclosure, retention and deletion | [`DATA_AND_PRIVACY.md`](DATA_AND_PRIVACY.md) |
 | versions, release gates and deprecation | [`RELEASES.md`](RELEASES.md) |
 
-Source code, owner-local codecs, deterministic tests, exact dependency pins, `uv.lock`, Runtime catalog discovery, current Host Journal/CAS inspection, independent Harness Journal/CAS Doctor checks, canonical Traces and digest-bound evidence remain stronger owners for exact fields, transitions and observed results.
+Source code, owner-local codecs, deterministic tests, exact dependency pins, `uv.lock`, Runtime catalog discovery, current Host PostgreSQL Work/Social inspection, independent Harness Journal/CAS Doctor checks, canonical Traces and digest-bound evidence remain stronger owners for exact fields, transitions and observed results.
 
 ### Repository source-integration currentness
 

@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "planning/lego-plan-r2.json"
+REGISTRY = ROOT / "artifact-delivery/capability-bindings-v1.json"
+REDECOMPOSITION_DOC = ROOT / "docs/ARTIFACT_REDECOMPOSITION_R1.md"
 
 
 class ArtifactRedecompositionR1Tests(unittest.TestCase):
@@ -109,13 +111,47 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertEqual(self.plan["observedTopology"]["directPythonOperationHandlerCount"], 5)
         self.assertEqual(
             slices["R2-S5"]["status"],
-            "MAILBOX_EXTERNALIZATION_COMPLETE_REMAINDER_PLANNED",
+            "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
+        )
+
+    def test_current_divergence_standing_matches_completed_r2_slices(self) -> None:
+        divergences = {item["id"]: item for item in self.plan["divergences"]}
+        self.assertEqual(divergences["D03"]["state"], "RESOLVED_CANDIDATE")
+        self.assertIn("artifact_trust/policy.py", divergences["D03"]["resolution"])
+        self.assertEqual(divergences["D04"]["state"], "RESOLVED_CANDIDATE")
+        self.assertIn("artifact_packages/oci.py", divergences["D04"]["resolution"])
+        self.assertEqual(
+            divergences["D06"]["state"],
+            "FORMAL_BINDING_OWNED_PLUGIN_INTERFACE_RESOLVED_CURRENT_PRESSURE",
+        )
+
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        current_count = sum(
+            1 for row in registry["bindings"] if row.get("operation") == "verify"
+        )
+        self.assertIn(
+            f"Current registry has {current_count} verify bindings",
+            divergences["D07"]["observation"],
+        )
+
+    def test_redecomposition_document_is_current_integration_candidate_not_planning_only(self) -> None:
+        document = REDECOMPOSITION_DOC.read_text(encoding="utf-8")
+        self.assertIn("IMPLEMENTED_VERIFIED_INTEGRATION_CANDIDATE", document)
+        self.assertNotIn("EVIDENCE_GROUNDED_REDECOMPOSITION_PLANNING_ONLY", document)
+        self.assertNotIn(
+            "It is not A16 and it does not authorize production code changes.",
+            document,
         )
 
     def test_current_empirical_topology_is_recorded(self) -> None:
         topology = self.plan["observedTopology"]
         self.assertEqual(topology["projectPythonPackageCycles"], 0)
-        self.assertEqual(topology["capabilityVerifyBindings"], 20)
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        expected_verify_bindings = sum(
+            1 for row in registry["bindings"] if row.get("operation") == "verify"
+        )
+        self.assertEqual(topology["capabilityVerifyBindings"], expected_verify_bindings)
+        self.assertEqual(topology["boundVerifyProfiles"], expected_verify_bindings)
         self.assertEqual(topology["deliveryFacadeLines"], 0)
         self.assertEqual(topology["deliveryCliProviderLines"], 0)
         self.assertEqual(topology["directPythonProviderProjectFanout"], 14)
@@ -123,6 +159,10 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertEqual(topology["directPythonProviderClassLines"], 248)
         self.assertEqual(topology["directPythonOperationKindBranchCount"], 0)
         self.assertEqual(topology["directPythonOperationHandlerCount"], 5)
+        nodes = {node["id"]: node for node in self.plan["nodes"]}
+        self.assertEqual(nodes["K04"]["state"], "FORMAL_BOUND_EVIDENCE_OBSERVATION_WAIST")
+        self.assertEqual(nodes["K05"]["state"], "FORMAL_PROFILE_POLICY_STANDING_WAIST")
+        self.assertEqual(nodes["A01"]["state"], "REGISTRY_BACKED_COMPOSITION_ROOT")
 
 
 if __name__ == "__main__":

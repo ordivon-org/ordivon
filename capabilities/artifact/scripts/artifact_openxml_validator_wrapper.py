@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import hashlib,json,os
+
+import hashlib
+import json
+import os
 from pathlib import Path
+
 
 def sha(path:Path)->str:
     h=hashlib.sha256()
@@ -23,7 +27,9 @@ def tree_digest(root:Path)->str:
         h.update(len(payload).to_bytes(8,'big'));h.update(payload)
     return 'sha256:'+h.hexdigest()
 
-import subprocess,sys
+import subprocess
+import sys
+
 
 def main()->int:
     if len(sys.argv)!=2:

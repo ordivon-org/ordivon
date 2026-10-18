@@ -6,12 +6,12 @@ integrity, manufacturability, safety, or board fitness. It proves only the exact
 bytes against one request-bound mechanical contract through the installed KiCad CLI.
 """
 from __future__ import annotations
-import sys
 
 import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 

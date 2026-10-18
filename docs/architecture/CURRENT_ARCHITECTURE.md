@@ -1,6 +1,6 @@
 # Ordivon Current Architecture
 
-Date: 2026-09-29
+Date: 2026-10-18
 Status: **CURRENT DEPLOYED PROJECTION — NON-AUTHORITATIVE**
 
 This document is a **rebuildable projection** of Ordivon's currently deployed architecture. Architecture contracts, execution plans, migration records, research notes, and acceptance reports remain useful evidence, but none of these documents override current physical/source/owner truth.
@@ -56,8 +56,13 @@ The remote Skills MCP remains only an exact compatibility edge for ChatGPT while
 | ChatGPT Skill compatibility | Skills MCP | retained compatibility edge only |
 | portable composition envelope | Agent Plugins 1.0 package | deployed distribution surface |
 | Workstation service/deployment realization | Workstation | deployed platform owner |
+| network path composition/requalification evidence | Network | platform owner; historical acceptance never substitutes for current route requalification |
+| Artifact build/format validation/package workflow | Artifact | capability owner; separate from Runtime Artifact bytes, generic transport, and domain acceptance |
 | long-lived orchestration where explicitly used | Temporal/provider-native workflow owner | deployed only for named consumers |
-| Agent Automation / Browserless carrier | Harness/Workstation automation stack | live separate system; not Agent Service |
+| Agent Automation implementation/release and provider-effect fencing | Harness | live separate system; not Agent Service |
+| Agent Automation durable workflow/retry/timer/recovery | Temporal | named durable workflow substrate |
+| Agent Automation browser lifecycle/queue/concurrency/health | Browserless | provider-native browser substrate |
+| Agent Automation stable node-local carrier/release-admission fence | Workstation | thin node-local realization only |
 | historical Agent Service | none | retired; do not reconstruct |
 | persistent/queryable trace backend | Vector OTLP → Tempo | deployed on demand; currently cold/inactive by default; observability-only |
 | Temporal cross-process trace propagation | none proven | not claimed |
@@ -83,7 +88,7 @@ For Runtime execution, once owner authentication is admitted, the normal Gateway
 
 ### Host normal northbound completion
 
-Host has destructively retired the privileged Task/Board core and fresh 2026-09-29 owner readback reports PostgreSQL Social Work Fabric schema `10` with all integrity checks healthy. Canonical Host source declares package `0.5.0`, MCP surface epoch `3`, and 28 Work/Social/Attention tools; the current Gateway source candidate declares package `0.9.0`, epoch `6`, and 36 total tools including `attention.reentry`, `topic.resume`, `topic.cursor.*`, and `message.relation.*`. Gateway remains projection-only while Host remains semantic owner. There is no `continuity.*` or `collaboration.*` compatibility facade, no dual-write path, and no Gateway-owned work state.
+Host has destructively retired the privileged Task/Board core and fresh 2026-10-18 owner readback still reports deployed PostgreSQL Social Work Fabric schema `10` with all integrity checks healthy. Canonical Host source now declares package `0.6.0`, MCP surface epoch `4`, and 29 Work/Social/Attention tools including durable `message.get`; this source candidate separately expects schema `11` only after the fail-closed retirement of the repeatedly empty internal `WorkRelation` and `CoordinationIntent` tables, which is not a deployment claim. The current Gateway source candidate declares package `0.9.0`, epoch `6`, and 36 total tools including `attention.reentry`, `topic.resume`, `topic.cursor.*`, and `message.relation.*`. Gateway remains projection-only while Host remains semantic owner. There is no `continuity.*` or `collaboration.*` compatibility facade, no dual-write path, and no Gateway-owned work state.
 
 `WorkSnapshot` validation and CAS remain Host-owned. Client catalog currentness is a separate external state: the ChatGPT Gateway connector visible in this review still discovers only the older Attention subset and does not discover `attention.reentry`, while the direct Host connector still exposes legacy Task/Board actions. Those client catalogs are therefore stale even though current owner/source surfaces have advanced. They must be refreshed by the client/connector owner rather than repaired by weakening Host/Gateway boundaries or resurrecting compatibility aliases. Exact deployment commit identity is not guessed from source; where a current receipt has not been requalified, this projection says so explicitly.
 
@@ -234,7 +239,7 @@ Its old implementation remains useful only as historical requirements/research e
 
 There is no "Agent Service 2.0" target in the current architecture. Reintroduction requires a new concrete workload and evidence that mature external ownership plus narrow adapters cannot satisfy it.
 
-Agent Automation + Temporal + Browserless is a separate live automation/carrier system. It must not be renamed or interpreted as the retired Agent Service.
+Agent Automation is a separate live automation/carrier system and must not be renamed or interpreted as the retired Agent Service. Harness owns its implementation/release source and the narrow provider-effect fence; Temporal owns durable workflow execution, retries, timers and recovery; Browserless owns browser lifecycle, queueing, concurrency and health; Workstation owns only the stable node-local entry and release-admission carrier.
 
 ## 10. Deployed vs planned-only
 

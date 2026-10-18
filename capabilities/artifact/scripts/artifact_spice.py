@@ -7,12 +7,12 @@ It does not infer circuit intent, stability outside the selected analysis, safet
 physical-hardware behavior.
 """
 from __future__ import annotations
-import sys
 
 import hashlib
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 

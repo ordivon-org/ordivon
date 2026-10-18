@@ -151,6 +151,12 @@ def build_server(
         offset: int = 0,
         maxBytes: int = 1_048_576,
     ) -> ArtifactChunk:
+        """Read retained Runtime Job Artifact execution evidence.
+
+        This Tool observes bytes registered by the execution owner. It does not query
+        the Artifact semantic owner and does not establish profile, verification,
+        release, consumer, or other Artifact semantic standing.
+        """
         return await _owner_boundary(
             gateway.artifact_read(operationRef, artifactId, offset=offset, max_bytes=maxBytes)
         )

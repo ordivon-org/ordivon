@@ -372,14 +372,21 @@ def surface_projection() -> dict[str, Any]:
     return {
         "schemaVersion": 1,
         "kind": "ordivon.artifact-agent-tool-surface",
-        "truthRole": "artifact-domain-semantic-actions",
+        "truthRole": "artifact-semantic-standing",
+        "semanticOwner": "Artifact",
         "domainId": "domain:ordivon-artifact",
         "revision": "artifact-agent-surface-r1",
         "tools": tool_definitions(),
         "runtimeOwnsPhysicalExecution": True,
         "harnessMayAdmitSubsetOnly": True,
         "mcpRequired": False,
-        "boundary": "Artifact owns format/profile verification and build/delivery semantics. Build and verify intent are expressed as ArtifactOperation; toolchain doctor remains an explicit diagnostic process plan. Runtime remains process authority and mature format/target tools remain format truth authorities."
+        "boundary": (
+            "Artifact owns exact digital-product subject/profile/evidence/standing semantics. "
+            "Build and verify intent are expressed as ArtifactOperation; toolchain doctor "
+            "remains an explicit diagnostic process plan. Runtime owns physical execution "
+            "and Runtime Job Artifact evidence. A Runtime Job Artifact is not the Artifact "
+            "semantic subsystem. Mature format/target tools remain format truth authorities."
+        ),
     }
 
 

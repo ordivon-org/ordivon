@@ -2,13 +2,13 @@
 """Standards-first bounded GLB 2.0 verifier for explicit Design/3D profiles."""
 from __future__ import annotations
 
-import sys
 import argparse
 import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any

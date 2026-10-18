@@ -6,7 +6,6 @@ PyArrow). This code binds a concrete Dataset Contract to their evidence and
 checks only cross-reader/profile/contract invariants.
 """
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -14,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any

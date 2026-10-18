@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Standards-first shadow verifier for a bounded OCI software-release artifact."""
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -9,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from pathlib import Path

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Bounded static-safe SVG verifier using mature XML, SVG and browser implementations."""
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -10,6 +9,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path

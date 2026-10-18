@@ -42,6 +42,14 @@ class ArtifactDeliveryToolchainDoctorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 124)
         self.assertIn("probe timed out", proc.stderr)
 
+    def test_trust_probe_uses_public_contract_instead_of_source_text_scanning(self) -> None:
+        source = (ROOT / "scripts/artifact_delivery_toolchain_doctor.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("source_text =", source)
+        self.assertNotIn('"media_type != SIGSTORE_BUNDLE_V03" in source_text', source)
+        self.assertIn("artifact_trust_vsa.trust_contract_fact()", source)
+
 
 if __name__ == "__main__":
     unittest.main()

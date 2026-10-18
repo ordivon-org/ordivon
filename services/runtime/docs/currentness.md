@@ -59,8 +59,8 @@ For live-node status or diagnosis, use the receipt-bound installed operator arti
 
 ## Identity law
 
-- Host Task / Task Attempt: durable work meaning and outcome.
-- Harness Assignment / Agent Run: bounded cognition, provider/tool loop, checkpoints, completion proposal.
+- Host Work / WorkSnapshot: durable semantic work continuity and revisioned checkpoint evidence.
+- Harness Run Contract / Agent Run: bounded cognition, provider/tool loop, checkpoints, and completion proposal.
 - Runtime Job / Attempt: one admitted physical operation and one bounded execution history.
 
 Correlation does not transfer ownership. Runtime foreign references remain opaque.

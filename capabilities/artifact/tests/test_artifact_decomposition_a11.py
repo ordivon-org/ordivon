@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OCI = ROOT / "scripts/artifact_oci_package.py"
+OCI = ROOT / "artifact_packages/oci.py"
 
 
 class ArtifactOciDecouplingA11Tests(unittest.TestCase):

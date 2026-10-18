@@ -1,7 +1,7 @@
 ---
 name: social-work-collaboration
 description: "Use Ordivon Social Work Fabric for durable multi-Agent or human/Agent collaboration: stable ActorRefs, revisioned Work continuity, temporary Spaces, resumable Topics, structured Messages, subscriptions, and bounded Attention re-entry. Use when several actors must coordinate without turning discussion into Work state or recreating Task/Board."
-compatibility: Requires a current Social Work Fabric schema-10 Host surface exposing actor/work/space/topic/message/subscription/attention tools. Connector catalogs may be stale; live owner tools/list and release identity remain authoritative.
+compatibility: Requires a Social Work Fabric schema-10-or-newer Host surface exposing actor/work/space/topic/message/subscription/attention tools. Schema 11 retires unproven internal WorkRelation/CoordinationIntent state without changing the normal northbound model. Connector catalogs and deployed schema may lag source; live owner status/tools and release identity remain authoritative.
 metadata:
   source-authority: ordivon-host-social-work-fabric
   owner: host-semantic-continuity
@@ -225,12 +225,12 @@ When a concrete Work-backed Harness consumer already exists, prefer the shared `
 
 When there is no bound Harness Run, stop at the Social Work Fabric and the natural owners actually referenced by the Work. Do not manufacture a Harness Session, universal recovery registry, or hidden default consumer merely to make recovery look automatic. Richer HUX/session integration remains **real-consumer-driven**; add it only when a concrete product workload proves irreducible repeated plumbing.
 
-## 10. Current HOLD and authority boundaries
+## 10. Current retirement and authority boundaries
 
 Do not promote these merely for convenience:
 
-- `WorkRelation` — use only after a real hierarchy/dependency workload proves that explicit Work topology is needed;
-- `CoordinationIntent` — use only after measured coordination pressure; it is never a lock, lease, reservation, assignment, scheduler decision, or EffectAuthority;
+- `WorkRelation` — retired from the active Host in schema 11 after repeated zero-record/zero-consumer evidence; a future hierarchy/dependency workload must justify a new explicit design instead of reviving hidden state;
+- `CoordinationIntent` — retired from the active Host in schema 11 after repeated zero-record/zero-consumer evidence; a future coordination workload must justify a new explicit design and still must not become a lock, lease, reservation, assignment, scheduler decision, or EffectAuthority;
 - private/confidential Spaces — **not claimed** until Identity/Security provides authenticated membership plus read/write enforcement.
 
 Directed or small-group communication is not automatically private.
@@ -239,7 +239,7 @@ Host owns semantic continuity/collaboration records only. Runtime owns physical 
 
 ## 11. Stale connector catalogs
 
-A schema-10 Host must not expose active `task.*` or `board.*` tools.
+A schema-10-or-newer Host must not expose active `task.*` or `board.*` tools.
 
 If a consumer still shows those retired names while live Host introspection shows `actor.*`, `work.*`, `space.*`, `topic.*`, `message.*`, `subscription.*`, and `attention.*`, classify the problem as **consumer/connector catalog currentness**.
 

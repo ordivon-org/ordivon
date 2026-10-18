@@ -74,3 +74,14 @@ def test_wsl_requalification_doc_uses_required_services_not_second_control_plane
     text = (ROOT / "docs/WSL_SUBSTRATE_RESILIENCE_R1.md").read_text(encoding="utf-8")
     assert "post-recovery required-service requalification" in text
     assert "control-plane requalification" not in text
+
+def test_temporal_production_docs_do_not_present_retired_blue_as_pre_cutover() -> None:
+    production = (ROOT / "docs/TEMPORAL_PRODUCTION_GREEN.md").read_text(encoding="utf-8")
+    config = (ROOT / "temporal/production.yaml").read_text(encoding="utf-8")
+    retirement = (ROOT / "docs/TEMPORAL_BLUE_RETIREMENT.md").read_text(encoding="utf-8")
+
+    assert "BLUE DEV TEMPORAL RETIRED" in retirement
+    assert "127.0.0.1:17233" in production
+    assert "historical Agent Automation dev cluster on `127.0.0.1:7233` is retired" in production
+    assert "Old dogfood/dev cluster remains on 127.0.0.1:7233 until explicit cutover." not in config
+    assert "historical 127.0.0.1:7233 dev cluster is retired" in config

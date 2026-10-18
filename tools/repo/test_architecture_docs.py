@@ -27,6 +27,88 @@ def test_current_repository_architecture_docs_are_converged() -> None:
     module.validate_repository(ROOT)
 
 
+
+def test_current_owner_entrypoints_use_current_cross_owner_vocabulary() -> None:
+    host = (ROOT / "services/host/README.md").read_text(encoding="utf-8")
+    runtime = (ROOT / "services/runtime/README.md").read_text(encoding="utf-8")
+    runtime_currentness = (ROOT / "services/runtime/docs/currentness.md").read_text(encoding="utf-8")
+    runtime_architecture = (ROOT / "services/runtime/docs/runtime.md").read_text(encoding="utf-8")
+    runtime_agent_ux = (ROOT / "services/runtime/docs/agent-ux.md").read_text(encoding="utf-8")
+    runtime_status = (ROOT / "services/runtime/docs/status.md").read_text(encoding="utf-8")
+    runtime_tools = (ROOT / "services/runtime/docs/reference/tools.md").read_text(encoding="utf-8")
+    harness = (ROOT / "services/harness/README.md").read_text(encoding="utf-8")
+    harness_authority = (ROOT / "services/harness/docs/authority.md").read_text(encoding="utf-8")
+    workstation = (ROOT / "platform/workstation/README.md").read_text(encoding="utf-8")
+    cloudflare = (ROOT / "platform/workstation/providers/cloudflare/README.md").read_text(encoding="utf-8")
+    artifact = (ROOT / "capabilities/artifact/README.md").read_text(encoding="utf-8")
+
+    # Host owns the current vocabulary.
+    assert "Host owns semantic Work continuity and collaboration state." in host
+    assert "Legacy `task.*` and `board.*` tools" in host
+    assert "physically retired" in host
+
+    # Current Runtime prose must follow current Host/Harness identities.
+    assert "durable Task/work continuity and current Host state" not in runtime
+    assert "Host Task / Task Attempt" not in runtime_currentness
+    assert "Harness Assignment / Agent Run" not in runtime_currentness
+    assert "Host Work / WorkSnapshot" in runtime_currentness
+    assert "Harness Run Contract / Agent Run" in runtime_currentness
+    assert "Task Attempt and Assignment semantics" not in runtime_architecture
+    assert "| Host | durable Task continuity" not in runtime_architecture
+    assert "| Host | durable Work/WorkSnapshot continuity" in runtime_architecture
+    assert "Harness-originated execution uses opaque `ordivon.host` foreign references for the Host Task" not in runtime_architecture
+    assert "A Host Harness path uses namespace `ordivon.host` and exact `task`" not in runtime_agent_ux
+    assert "not Task completion or delivery to a recipient" not in runtime_agent_ux
+    assert "Runtime never claims Task/domain semantic completion" not in runtime_tools
+    assert "Task/Goal semantics, Assignment or Run policy" not in runtime_architecture
+    assert "semantic Task completion" not in runtime_status
+
+    # Current Harness prose must not resurrect the retired Host Task/Journal-CAS product.
+    assert "not Host Task completion" not in harness
+    assert "own Host Tasks, Assignments, commitments, `TaskOutcome`" not in harness
+    assert "current Host Journal/CAS inspection" not in harness_authority
+
+    # Platforms/providers hand evidence to semantic owners; they do not implement owner semantics.
+    assert "**Owner semantic verification**" not in workstation
+    assert "**Owner-verification handoff**" in workstation
+    assert "Host Task meaning" not in cloudflare
+
+    assert "This repository was split from the historical Workstation source" not in artifact
+    assert "The repository is the accepted forward Artifact Build & Delivery source authority" not in artifact
+    assert "owner subtree" in artifact
+    assert "Historical 2026-09-12 acceptance" in artifact
+
+
+
+
+def test_current_agent_automation_projection_names_each_natural_owner() -> None:
+    text = (ROOT / "docs/architecture/CURRENT_ARCHITECTURE.md").read_text(encoding="utf-8")
+    assert "Harness/Workstation automation stack" not in text
+    assert "Agent Automation implementation/release and provider-effect fencing | Harness" in text
+    assert "Agent Automation durable workflow/retry/timer/recovery | Temporal" in text
+    assert "Agent Automation browser lifecycle/queue/concurrency/health | Browserless" in text
+    assert "Agent Automation stable node-local carrier/release-admission fence | Workstation" in text
+
+    assert "network path composition/requalification evidence | Network" in text
+    assert "Artifact build/format validation/package workflow | Artifact" in text
+
+
+
+
+def test_current_architecture_separates_projection_date_from_dated_live_evidence() -> None:
+    import datetime as _dt
+    import re as _re
+
+    current = (ROOT / "docs/architecture/CURRENT_ARCHITECTURE.md").read_text(encoding="utf-8")
+    match = _re.search(r"^Date: (\d{4}-\d{2}-\d{2})$", current, _re.MULTILINE)
+    assert match is not None
+    value = graph()
+    assert value["projectionDate"] == match.group(1)
+    assert _dt.date.fromisoformat(value["observedDate"]) <= _dt.date.fromisoformat(value["projectionDate"])
+    assert "does not upgrade older owner observations" in value["truthBoundary"]
+
+
+
 def test_gateway_source_surface_is_owned_by_source_manifest() -> None:
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
     observed = set(manifest["tools"])
