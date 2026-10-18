@@ -6,7 +6,7 @@ Host v1 is a behavioral/source oracle only. Host v2 does not import `ordivon_hos
 
 ## Agent start
 
-- For current Work/Space/Topic/Message semantics, start with `docs/SOCIAL_WORK_FABRIC_R1.md` and the public Host MCP surface; use `host.status` only for Host/schema readiness.
+- For current Work/Space/Topic/Message semantics, start with `docs/SOCIAL_WORK_FABRIC_R2_SPEC.md` and the public Host MCP surface; use `host.status` only for Host/schema readiness.
 - Host owns semantic Work continuity and collaboration state. Runtime owns Workspace/Job/Attempt/process truth, and Git owns source revision/diff truth.
 - Runtime, Git, provider, and domain references carried by Host are navigation/evidence pointers, not transferred authority; revalidate them with the natural owner before acting.
 - Do not infer system-wide health, execution success, source currentness, or domain completion from Host state alone.
@@ -23,14 +23,14 @@ Host v1 is a behavioral/source oracle only. Host v2 does not import `ordivon_hos
 
 ## Current source surface
 
-Canonical source expects Social Work Fabric schema 11 and declares 28 MCP tools. Deployed carrier currentness is separate: verify it with live `host.status` / owner-native tool introspection rather than inferring deployment from Git.
+Canonical source expects Social Work Fabric schema 11; the exact MCP source surface is declared once in `mcp-surface.json`. Deployed carrier currentness is separate: verify it with live `host.status` / owner-native tool introspection rather than inferring deployment from Git.
 
 - `host.status`;
 - `actor.declare`;
 - `work.create`, `work.get`, `work.list`, `work.snapshot.commit`;
 - `space.create`, `space.get`, `space.list`, `space.subject.list`, `space.participation.list`, `space.participation.set`;
 - `topic.create`, `topic.list`, `topic.resume`, `topic.cursor.get`, `topic.cursor.ack`;
-- `message.post`, `message.relation.add`, `message.relation.list`, `message.search`;
+- `message.get`, `message.post`, `message.relation.add`, `message.relation.list`, `message.search`;
 - `subscription.follow`, `subscription.unfollow`, `subscription.list`;
 - `attention.get`, `attention.delta`, `attention.reentry`, `attention.ack`.
 
