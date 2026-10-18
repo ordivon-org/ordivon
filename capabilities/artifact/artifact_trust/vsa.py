@@ -68,10 +68,32 @@ __all__ = (
     "validate_json_document",
     "validate_vsa_trust_policy",
     "verification_summary_statement",
+    "trust_contract_fact",
     "verify_signed_verification_summary",
     "verify_sigstore_vsa_bundle_shape",
     "verify_verification_summary",
 )
+
+
+def trust_contract_fact() -> dict[str, Any]:
+    """Project the current public VSA trust contract for diagnostics and callers."""
+    return {
+        "schemaVersion": 1,
+        "kind": "artifact-vsa-trust-contract",
+        "standardBundleMediaType": SIGSTORE_BUNDLE_V03,
+        "minimumCosignVersion": list(COSIGN_STANDARD_BUNDLE_MIN_VERSION),
+        "legacyBundlePolicy": "REJECT",
+        "verifyBlobClaimsChecked": True,
+        "keylessPolicy": {
+            "certificateIdentityRequired": True,
+            "certificateOidcIssuerRequired": True,
+            "transparencyLogRequired": True,
+        },
+        "boundary": (
+            "This is a diagnostic projection of the currently supported trust contract; "
+            "it is not a cryptographic verification result or release standing."
+        ),
+    }
 
 def verify_signed_verification_summary(
     statement_path: Path,

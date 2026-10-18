@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import sys
 
 import hashlib
 import json
 import math
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 

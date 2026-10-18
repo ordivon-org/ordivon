@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Bounded Linux ELF release verifier: exact bytes, ELF facts, and network-isolated runtime readback."""
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -9,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any

@@ -352,7 +352,7 @@ def main() -> int:
         observed_digest = hashlib.sha256(Path(cosign).read_bytes()).hexdigest()
         expected_cosign = LOCK["cosign"]
         standard_floor = tuple(int(item) for item in expected_cosign["standardizedBundleMinimumVersion"].split("."))
-        source_text = (ROOT / "artifact_trust/vsa.py").read_text()
+        trust_contract = artifact_trust_vsa.trust_contract_fact()
         standard_bundle_policy_ok = (
             proc.returncode == 0
             and bool(version_tuple)
@@ -360,9 +360,11 @@ def main() -> int:
             and observed_version == expected_cosign["observedVersion"]
             and observed_digest == expected_cosign["binarySha256"]
             and expected_cosign.get("legacyBundlePolicy") == "REJECT"
-            and "media_type != SIGSTORE_BUNDLE_V03" in source_text
-            and '"--check-claims=true"' in source_text
-            and "COSIGN_STANDARD_BUNDLE_MIN_VERSION = (3, 0, 6)" in source_text
+            and trust_contract.get("standardBundleMediaType")
+            == artifact_trust_vsa.SIGSTORE_BUNDLE_V03
+            and tuple(trust_contract.get("minimumCosignVersion", ())) == standard_floor
+            and trust_contract.get("legacyBundlePolicy") == "REJECT"
+            and trust_contract.get("verifyBlobClaimsChecked") is True
         )
         record(
             checks,
@@ -386,12 +388,14 @@ def main() -> int:
             selectedVerifierSha256=runtime_cosign.get("sha256"),
             provenance=provenance,
         )
+        keyless_contract = trust_contract.get("keylessPolicy", {})
         keyless_policy_ok = (
             standard_bundle_policy_ok
-            and expected_cosign.get("keylessStandardBundleStanding") == "NOT_EXERCISED_IDENTITY_ISSUER_TLOG_REQUIRED"
-            and "certificateIdentity" in source_text
-            and "certificateOidcIssuer" in source_text
-            and "requireTransparencyLog" in source_text
+            and expected_cosign.get("keylessStandardBundleStanding")
+            == "NOT_EXERCISED_IDENTITY_ISSUER_TLOG_REQUIRED"
+            and keyless_contract.get("certificateIdentityRequired") is True
+            and keyless_contract.get("certificateOidcIssuerRequired") is True
+            and keyless_contract.get("transparencyLogRequired") is True
         )
         record(
             checks,

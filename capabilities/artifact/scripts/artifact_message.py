@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -8,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from datetime import UTC
 from email import policy

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import json,os,sys
+
+import json
+import os
+import sys
 from pathlib import Path
+
 
 def main()->int:
     generation=Path(__file__).resolve().parents[1]

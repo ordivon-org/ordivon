@@ -210,6 +210,21 @@ This is not a kernel component.
 
 Probe/install/check external execution substrates.
 
+2026-10-18 resolution: split by natural owner rather than by filename. Artifact retains exact
+toolchain locks/specifications and Artifact-specific diagnostic checks. Workstation owns the
+node-local Python/OpenXML carrier generation, stable-current publication, and materialization
+readback under `workstation.providers.artifact_toolchain`. Historical
+`artifact_*_environment.py` paths remain only as thin compatibility CLIs.
+
+Toolchain Doctor remains in Artifact as a diagnostic adapter because it evaluates Artifact-specific
+tool/profile capability readiness; it does not install or publish carriers. Its Trust probe now
+reads the public `trust_contract_fact()` instead of scanning implementation source text.
+
+The node-local Zot registry doctor follows the same natural-owner split: Artifact retains the exact
+Zot/OCI source specification, while Workstation owns materialization readback plus systemd, Podman,
+loopback listener, and local OCI Distribution/referrer observation. The historical
+`scripts/artifact_registry_doctor.py` path is a compatibility CLI only.
+
 This is operational infrastructure and diagnostic evidence, not Artifact semantic authority.
 
 ## 5. The new canonical flow is not one pipeline
@@ -290,15 +305,20 @@ Existing donor evidence already said this belonged to delivery infrastructure ra
 
 2026-09-26 resolution: the implementation and its live Artifact-owned config/schema/test closure were physically retired instead of quarantined. D05 is therefore resolved for the current tree. A future transport capability requires an external natural owner and fresh consumer pressure.
 
-### D6 — Family verifiers are plugins in practice but not yet packaged as plugins
+### D6 — Family verifier plugin boundary
 
-Twenty current bound verifier profiles resolve to explicit verifier implementations with standing fences; S1D also established exact claim-key projection for every bound profile.
+Historical R1 described the family verifiers as "plugins in practice" and counted twenty bound
+profiles.
 
-This is already the core shape of a plugin protocol.
+2026-10-18 current standing: KEEP / RESOLVED FOR CURRENT PRESSURE. The current registry has
+19 verify bindings. Every current binding resolves through the formal
+`artifact_verification.plugins.VerifierPlugin` interface, which is selected by
+`CapabilityBinding`, preserves the family-native verifier implementation/result, and projects
+through the common EvaluationProjection without merging family semantics.
 
-Target direction:
-
-Formalize the verifier plugin contract and common mechanical SDK without merging family semantics.
+No new plugin package manager, lifecycle service, SDK hierarchy, or universal verifier framework is
+admitted. Those would be speculative generality until a real second lifecycle/packaging need
+appears.
 
 ## 7. New LEGO decomposition
 
@@ -427,7 +447,27 @@ integration tests pass, and full Artifact verification passed under
 
 Classify R2 mailbox, toolchain doctor, environment setup, and publication/transport code into retain/quarantine/externalize.
 
-2026-09-26 standing: the X01 R2 mailbox sub-slice is complete by physical retirement. This does **not** close R2-S5 as a whole; X02 toolchain/environment and other publication/provider adapters remain independent classification work.
+2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION.
+
+- generic R2 mailbox/transport: **externalized by physical retirement**; no replacement invented;
+- Python/OpenXML node-local environment materialization: **externalized to Workstation**;
+- Zot node-local registry carrier observation: **externalized to Workstation** while Zot/OCI source
+  specification remains in Artifact;
+- Artifact toolchain/registry lock and specification: **retained in Artifact**;
+- Toolchain Doctor: **retained as Artifact diagnostic adapter**, with no materialization authority;
+- Publication carrier/perceptual/provider adapters: **retained as Artifact capability-local
+  verification**, not generic transport. Current scripts delegate into
+  `artifact_capabilities.publication` and do not own Cloudflare/R2/SigV4/presigned transfer
+  semantics.
+
+The remaining boundary is therefore explicit rather than quarantined.
+
+Candidate closure evidence on 2026-10-18:
+
+- Artifact owner full verify: `job-01a14dc3-37f5-7fa3-9920-1f023e3fd432` — whole-script Ruff gate plus 434 passed, 3 skipped, 40 deselected, 107 subtests.
+- Workstation owner full verify: `job-01a14dc7-1834-7812-9aa7-88cbffa61e64` — Workstation Python suite, Cloudflare provider CI/dry-run, shell checks, and consequence verification passed.
+
+This closes the R2 decomposition frontier at current pressure; it does not claim mainline integration or retire the still-required profile-v1 compatibility layer.
 
 ## 10. Non-goals
 

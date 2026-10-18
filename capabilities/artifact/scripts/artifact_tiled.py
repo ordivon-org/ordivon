@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Bounded Tiled TMJ finite orthogonal object-map verifier."""
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any

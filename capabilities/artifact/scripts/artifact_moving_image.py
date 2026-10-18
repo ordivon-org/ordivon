@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Standards-first shadow verifier for bounded Matroska v4 + stable FFV1 v3 video artifacts."""
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -9,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from fractions import Fraction

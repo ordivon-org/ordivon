@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Bounded Aseprite source-to-horizontal-sheet derivative verifier."""
 from __future__ import annotations
-import sys
 
 import argparse
 import hashlib
@@ -10,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any

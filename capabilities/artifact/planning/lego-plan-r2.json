@@ -28,7 +28,7 @@
   },
   "observedTopology": {
     "projectPythonPackageCycles": 0,
-    "capabilityVerifyBindings": 20,
+    "capabilityVerifyBindings": 19,
     "shadowProfiles": 20,
     "productionV1ExampleProfiles": 13,
     "deliveryFacadeLines": 0,
@@ -40,7 +40,7 @@
     "requiredEvidenceKeysAcrossBoundVerifyProfiles": 102,
     "deliveryCliProviderLines": 0,
     "completeNativeClaimResultProfiles": 20,
-    "boundVerifyProfiles": 20,
+    "boundVerifyProfiles": 19,
     "remainingLiteralClaimAddressabilityGaps": 0,
     "directPythonProviderClassLines": 248,
     "directPythonProviderMethods": 17,
@@ -109,12 +109,12 @@
         "artifact_verification/evaluation.py",
         "artifact_verification/plugins.py"
       ],
-      "state": "COMMON_BOUND_EVIDENCE_OBSERVATION_WAIST_CANDIDATE",
+      "state": "FORMAL_BOUND_EVIDENCE_OBSERVATION_WAIST",
       "mustNotOwn": [
         "cryptographic trust requirement",
         "consumer-domain acceptance"
       ],
-      "resolution": "All current bound family verifiers retain verifier-owned exact claimResults; the candidate common EvaluationProjection additionally binds each observation to exact subject identity and capability identity without inferring aliases or aggregate PASS."
+      "resolution": "Production-v1 compatibility and registered-v2 verification both project exact subject/capability-bound observations through the common EvaluationProjection path while retaining native verifier results and exact claim keys."
     },
     {
       "id": "K05",
@@ -128,12 +128,12 @@
         "artifact_core/standing.py",
         "artifact_verification/evaluation.py"
       ],
-      "state": "COMMON_PROFILE_POLICY_STANDING_WAIST_CANDIDATE",
+      "state": "FORMAL_PROFILE_POLICY_STANDING_WAIST",
       "mustNotOwn": [
         "transport success",
         "human preference"
       ],
-      "resolution": "Both production-v1 compatibility results and registered-v2 family results derive standing through artifact_core.standing under one candidate EvaluationProjection contract; provider-native results remain preserved."
+      "resolution": "Both production-v1 compatibility and registered-v2 routes derive bounded standing through artifact_core.standing under the same EvaluationProjection semantics; native verifier aggregate PASS cannot upgrade missing required claims."
     },
     {
       "id": "P01",
@@ -156,15 +156,16 @@
       "responsibility": "Produce bounded evidence observations for one profile/capability over exact subject bytes.",
       "currentEvidence": [
         "artifact-delivery/capability-bindings-v1.json",
-        "scripts/artifact_verify.py",
         "artifact_verification/plugins.py",
+        "artifact_verification/evaluation.py",
         "artifact_operations/providers/verification.py"
       ],
       "observedImplementations": 17,
       "mustNotOwn": [
         "universal artifact ontology"
       ],
-      "state": "FORMAL_REGISTERED_BINDING_PLUGIN_INTERFACE_CANDIDATE"
+      "state": "FORMAL_BINDING_OWNED_PLUGIN_INTERFACE",
+      "resolution": "Current registry contains 19 verify bindings. Every current verify binding resolves through the formal VerifierPlugin interface and preserves its native family implementation/result behind one EvaluationProjection. No additional generic plugin lifecycle/package framework is justified by current pressure."
     },
     {
       "id": "P03",
@@ -208,10 +209,11 @@
         "artifact_operations/contract.py",
         "artifact_operations/providers/direct_python.py"
       ],
-      "state": "COMPOSITION_ROOT_HIGH_FANOUT",
+      "state": "REGISTRY_BACKED_COMPOSITION_ROOT",
       "mustNotOwn": [
         "new domain semantics"
-      ]
+      ],
+      "resolution": "DirectPythonOperationProvider remains one composition root over five explicit OperationHandler implementations with zero operation-kind branch forest. Its fan-out is composition-root wiring, not mixed operation ownership."
     },
     {
       "id": "A02",
@@ -270,10 +272,16 @@
       "kind": "externalize",
       "responsibility": "Probe and manage execution-tool availability and environment facts.",
       "currentEvidence": [
-        "scripts/artifact_delivery_toolchain_doctor.py",
-        "scripts/artifact_python_environment.py"
+        "../../platform/workstation/workstation/providers/artifact_toolchain/python_environment.py",
+        "../../platform/workstation/workstation/providers/artifact_toolchain/openxml_environment.py",
+        "../../platform/workstation/workstation/providers/artifact_registry/doctor.py",
+        "scripts/artifact_python_environment.py",
+        "scripts/artifact_openxml_environment.py",
+        "scripts/artifact_registry_doctor.py",
+        "scripts/artifact_delivery_toolchain_doctor.py"
       ],
-      "state": "OPERATIONAL_NOT_KERNEL"
+      "state": "NODE_LOCAL_CARRIERS_EXTERNALIZED_TO_WORKSTATION_ARTIFACT_DIAGNOSTICS_RETAINED",
+      "resolution": "Artifact retains exact toolchain/Zot specifications and Artifact-specific semantic diagnostics. Workstation owns node-local Python/OpenXML materialization plus Zot registry carrier observation (systemd, Podman, materialized config, loopback reachability). Historical Artifact environment/registry-doctor paths are thin compatibility CLIs."
     },
     {
       "id": "X03",
@@ -622,27 +630,27 @@
     {
       "id": "R2-S5",
       "objective": "Classify mailbox, doctor, environment and transport/publication tooling into retain, quarantine or externalize.",
-      "status": "MAILBOX_EXTERNALIZATION_COMPLETE_REMAINDER_PLANNED",
+      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
       "nodeIds": [
         "X01",
         "X02"
       ],
-      "result": "X01 mailbox/provider transport physically retired; X02 toolchain/environment classification and other publication/transport tooling remain separate work.",
-      "evidenceBoundary": "Do not infer R2-S5 complete from mailbox retirement alone; toolchain/environment and publication/provider adapters retain independent ownership review."
+      "result": "EXTERNALIZATION_CLASSIFICATION_COMPLETE",
+      "evidenceBoundary": "X01 generic mailbox/transport remains physically retired. X02 node-local Python/OpenXML materialization and Zot registry carrier observation are Workstation-owned while Artifact retains exact locks/specification and semantic diagnostics. Publication carrier/perceptual/provider adapters remain Artifact capability-local verification, not generic transport. Toolchain Doctor consumes the public Trust contract rather than implementation source text.",
+      "evidence": "platform/workstation/workstation/providers/artifact_toolchain/{python_environment.py,openxml_environment.py}; platform/workstation/workstation/providers/artifact_registry/doctor.py; capabilities/artifact/scripts/{artifact_python_environment.py,artifact_openxml_environment.py,artifact_registry_doctor.py,artifact_delivery_toolchain_doctor.py}; capabilities/artifact/artifact_capabilities/publication/",
+      "candidateVerificationJobId": "job-01a14dc3-37f5-7fa3-9920-1f023e3fd432",
+      "workstationVerificationJobId": "job-01a14dc7-1834-7812-9aa7-88cbffa61e64"
     }
   ],
   "questions": [
-    "Can one EvaluationRequest represent both profile-v1 Office/Web verification and profile-v2 family verification without semantic loss?",
-    "What is the minimum EvidenceObservation schema that works across target render, structural validators, family validators and readback?",
-    "Should StandingDecision be profile/policy-owned rather than verifier-owned?",
-    "Can Trust remain completely downstream of unsigned evidence observations?",
-    "Can profile-v1 Office/Web become a verifier plugin without prematurely promoting profile-v2?",
-    "Should R2 mailbox move to external delivery infrastructure or remain quarantined transport tooling?"
+    "What concrete consumer pressure would justify retiring production profile-v1 rather than preserving the current compatibility adapter?",
+    "If a future transport capability is reintroduced, which external natural owner should provide it without expanding Artifact standing?",
+    "If a genuinely different verifier lifecycle appears, does the current binding-owned VerifierPlugin interface need another adapter, or is one more explicit binding sufficient?"
   ],
   "review": {
-    "updatedAt": "2026-09-20",
-    "standing": "COMPATIBILITY_DEMOLITION_A17",
-    "notes": "Delivery Python/CLI facade and CLI fallback provider are retired. Agent build intent now projects to ArtifactOperation; Temporal defaults exclusively to DirectPythonOperationProvider. Profile-v1 dual-contract debt remains explicit and separate."
+    "updatedAt": "2026-10-18",
+    "standing": "R2_CURRENT_PRESSURE_CLOSED_AWAITING_INTEGRATION",
+    "notes": "R2 kernel/evaluation convergence, operation handlers, Trust separation, OCI package factorization, and externalization classification are implemented and verified at candidate scope. Production profile-v1 compatibility remains intentionally active. No current evidence justifies another service, plugin lifecycle framework, or generic transport owner inside Artifact."
   },
   "executionUpdates": [
     {

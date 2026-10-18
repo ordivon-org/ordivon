@@ -7,11 +7,15 @@ import unittest
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
+REPO_ROOT=ROOT.parents[1]
+WORKSTATION_ENV=REPO_ROOT/'platform/workstation/workstation/providers/artifact_toolchain/python_environment.py'
 SPEC=importlib.util.spec_from_file_location('artifact_python_environment_test',ROOT/'scripts/artifact_python_environment.py');M=importlib.util.module_from_spec(SPEC);assert SPEC and SPEC.loader;SPEC.loader.exec_module(M)
 WRAP_SPEC=importlib.util.spec_from_file_location('artifact_python_wrapper_test',ROOT/'scripts/artifact_python_wrapper.py');W=importlib.util.module_from_spec(WRAP_SPEC);assert WRAP_SPEC and WRAP_SPEC.loader;WRAP_SPEC.loader.exec_module(W)
 
 class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
-    def test_apply_fence_uses_canonical_monorepo_artifact_owner(self):
+    def test_materialization_owner_is_workstation_with_artifact_spec_authority(self):
+        self.assertEqual(M.NATURAL_OWNER, "Workstation")
+        self.assertEqual(M.SEMANTIC_OWNER, "Artifact")
         self.assertEqual(M.MAIN, Path("/root/projects/ordivon/capabilities/artifact"))
 
     def test_lock_is_uv_owned_complete_python_package_closure(self):
@@ -24,8 +28,8 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
         for name,version in lock['pythonPackages'].items():self.assertIn(f'{name}=={version}'.lower(),text.lower())
         uvlock=(ROOT/'artifact-delivery/python-uv/uv.lock').read_text();self.assertIn('lxml',uvlock);self.assertIn('6.1.3',uvlock)
     def test_environment_has_no_isolated_equipment_or_host_libxslt_authority(self):
-        source=(ROOT/'scripts/artifact_python_environment.py').read_text();wrapper=(ROOT/'scripts/artifact_python_wrapper.py').read_text()
-        self.assertNotIn('isolated-equipment',source);self.assertNotIn('pacman',source);self.assertNotIn('libxslt.so',source);self.assertIn("'--frozen','--offline'",source);self.assertIn('venvTreeDigest',wrapper)
+        source=WORKSTATION_ENV.read_text();wrapper=(ROOT/'scripts/artifact_python_wrapper.py').read_text()
+        self.assertNotIn('isolated-equipment',source);self.assertNotIn('pacman',source);self.assertNotIn('libxslt.so',source);self.assertIn('"--frozen"',source);self.assertIn('"--offline"',source);self.assertIn('venvTreeDigest',wrapper)
     def test_artifact_worker_and_tools_share_one_artifact_python_carrier(self):
         stable='/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python'
         consumers=[

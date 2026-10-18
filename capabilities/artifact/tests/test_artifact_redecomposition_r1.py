@@ -6,6 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "planning/lego-plan-r2.json"
+REGISTRY = ROOT / "artifact-delivery/capability-bindings-v1.json"
 
 
 class ArtifactRedecompositionR1Tests(unittest.TestCase):
@@ -109,13 +110,18 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertEqual(self.plan["observedTopology"]["directPythonOperationHandlerCount"], 5)
         self.assertEqual(
             slices["R2-S5"]["status"],
-            "MAILBOX_EXTERNALIZATION_COMPLETE_REMAINDER_PLANNED",
+            "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
         )
 
     def test_current_empirical_topology_is_recorded(self) -> None:
         topology = self.plan["observedTopology"]
         self.assertEqual(topology["projectPythonPackageCycles"], 0)
-        self.assertEqual(topology["capabilityVerifyBindings"], 20)
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        expected_verify_bindings = sum(
+            1 for row in registry["bindings"] if row.get("operation") == "verify"
+        )
+        self.assertEqual(topology["capabilityVerifyBindings"], expected_verify_bindings)
+        self.assertEqual(topology["boundVerifyProfiles"], expected_verify_bindings)
         self.assertEqual(topology["deliveryFacadeLines"], 0)
         self.assertEqual(topology["deliveryCliProviderLines"], 0)
         self.assertEqual(topology["directPythonProviderProjectFanout"], 14)
@@ -123,6 +129,10 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertEqual(topology["directPythonProviderClassLines"], 248)
         self.assertEqual(topology["directPythonOperationKindBranchCount"], 0)
         self.assertEqual(topology["directPythonOperationHandlerCount"], 5)
+        nodes = {node["id"]: node for node in self.plan["nodes"]}
+        self.assertEqual(nodes["K04"]["state"], "FORMAL_BOUND_EVIDENCE_OBSERVATION_WAIST")
+        self.assertEqual(nodes["K05"]["state"], "FORMAL_PROFILE_POLICY_STANDING_WAIST")
+        self.assertEqual(nodes["A01"]["state"], "REGISTRY_BACKED_COMPOSITION_ROOT")
 
 
 if __name__ == "__main__":
