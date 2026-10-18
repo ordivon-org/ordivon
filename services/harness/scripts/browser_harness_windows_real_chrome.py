@@ -227,7 +227,10 @@ def _probe() -> dict[str, Any]:
         "browserHarnessOwner": "workstation-windows-jev-provider",
         "chromeRunning": chrome_running,
         "chromeVersion": value.get("chromeVersion"),
-        "humanRemoteDebuggingConsentPresent": auto_connect_ready,
+        # Descriptor + Chrome-owned listener prove that a client may request
+        # remote-debugging access. Chrome can still require a per-client Allow
+        # decision, so this probe must not claim that human consent already exists.
+        "humanRemoteDebuggingConsentPresent": False,
         "devToolsDescriptorValid": descriptor_valid,
         "devToolsPortOwnedByChrome": port_owned_by_chrome,
         "devToolsAutoConnectReady": auto_connect_ready,

@@ -59,6 +59,9 @@ def test_ready_when_chrome_consent_and_exact_harness_exist():
     assert got["executionTarget"] == "windows_native"
     assert got["windowsAuthority"] == "active_user"
     assert got["devToolsAutoConnectReady"] is True
+    # A valid auto-connect descriptor proves Chrome can request a client-specific
+    # debugging grant. It does not prove the user already approved this client.
+    assert got["humanRemoteDebuggingConsentPresent"] is False
     assert got["cdpEndpointReady"] is False
 
 
