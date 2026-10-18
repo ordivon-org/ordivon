@@ -33,7 +33,7 @@ per-source candidate counts and an explicit `UNKNOWN` or `missing` when a
 probe cannot determine version standing.
 
 The Arch `checkupdates` exit code **2** means no available updates, while
-other errors mean **UNKNOWN**. Mise uses the already supported JSON format.
+other errors mean **UNKNOWN**. Mise now discovers **all Git-tracked `mise.toml` / `.mise.toml` files** using `git ls-files -z`, then uses the upstream `mise outdated --bump --json --local` per project. Four native probes run concurrently with a 12-second per-scope limit and a maximum of 64 scanned configurations. Failures, invalid paths and scopes outside the bounded limit are explicit `partial` / `unknown` coverage, never treated as `current`. The `bump` flag surfaces new versions even when current exact pins would hide them.
 The Podman result `no_eligible_containers` must not be displayed as
 "every container image is up to date".
 
@@ -55,9 +55,10 @@ Automated tests:
 
 Real node smoke produced typed state:
 `arch=updates_available`,
-`mise=current`,
+`mise=updates_available`,
 `podman=no_eligible_containers`.
-This smoke was read-only; no changes were applied to installed packages.
+
+A subsequent full tracked-configuration smoke on the local node covered **19/19** independent mise configuration directories, with **52 scope-qualified outdated tool declarations** and 0 unchecked scopes. Results are declarations across directories, not 52 distinct products. The earlier root-only `mise=current` was misleading and is superseded. This smoke was read-only; no changes were applied to installed packages.
 
 For first installation after mainline integration:
 

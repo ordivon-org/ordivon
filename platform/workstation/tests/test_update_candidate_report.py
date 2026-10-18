@@ -25,10 +25,10 @@ def test_native_read_only_command_set_and_explicit_unknowns():
             }
         return {"returncode": 0, "stdout": ""}
 
-    result = module.collect("/tmp", probe=probe)
+    result = module.collect("/tmp", probe=probe, mise_scopes=["."])
     assert calls == [
         ["checkupdates", "--nocolor"],
-        ["mise", "outdated", "--json"],
+        ["mise", "outdated", "--bump", "--json", "--local"],
         ["podman", "auto-update", "--dry-run", "--format", "json"],
     ]
     assert result["checks"]["arch"]["items"][0]["package"] == "curl"
@@ -67,3 +67,49 @@ def test_atomic_output_is_private_and_contains_no_automatic_effects(tmp_path):
     assert json.loads(path.read_text()) == report
     assert path.stat().st_mode & 0o777 == 0o600
     assert not list(path.parent.glob(".update-candidates-*"))
+
+
+def test_multiple_scopes_never_claim_current_when_one_fails(tmp_path):
+    (tmp_path / "game").mkdir()
+    (tmp_path / "media").mkdir()
+
+    def probe(command, *, cwd, timeout):
+        if cwd.endswith("media"):
+            return {"state": "unknown", "items": [], "reason": "probe_timeout"}
+        return {
+            "returncode": 0,
+            "stdout": '{"node": {"requested":"26", "current":"26.1", "latest":"27.0", "bump":"27"}}',
+        }
+
+    result = module.check_mise_scopes(
+        str(tmp_path),
+        ["game", "media"],
+        probe=probe,
+    )
+    assert result["state"] == "partial"
+    assert result["scopesChecked"] == result["scopesTotal"] == 2
+    assert result["items"][0]["scope"] == "game"
+    assert result["items"][0]["bump"] == "27"
+    assert result["scopes"][1]["reason"] == "probe_timeout"
+
+
+def test_untracked_or_invalid_scopes_are_visible_as_unknown(tmp_path):
+    result = module.check_mise_scopes(str(tmp_path), ["missing"], probe=lambda **kw: None)
+    assert result["state"] == "unknown"
+    assert result["scopes"][0]["reason"] == "invalid_scope"
+
+
+def test_mise_scope_search_only_uses_git_tracked_files(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "mise.toml").write_text('[tools]\\nnode="26"\\n')
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "mise.toml").write_text('[tools]\\npython="3.14"\\n')
+    (tmp_path / "untracked").mkdir()
+    (tmp_path / "untracked" / "mise.toml").write_text('[tools]\\nnode="24"\\n')
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "mise.toml", "game/mise.toml"],
+        check=True,
+    )
+    assert module.tracked_mise_scopes(str(tmp_path)) == [".", "game"]

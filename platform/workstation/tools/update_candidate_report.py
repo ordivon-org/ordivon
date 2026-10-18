@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,7 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
                     "current": str(info.get("current") or ""),
                     "latest": str(info.get("latest") or ""),
                     "requested": str(info.get("requested") or ""),
+                    "bump": str(info.get("bump") or ""),
                 }
             )
     except json.JSONDecodeError, ValueError, TypeError:
@@ -110,12 +112,102 @@ def normalize_podman(result: dict[str, Any]) -> dict[str, Any]:
     return {"state": "candidates_inspected", "items": rows}
 
 
-def collect(cwd: str, probe=run_probe) -> dict[str, Any]:
+def tracked_mise_scopes(cwd: str) -> list[str]:
+    """Discover *tracked* mise config directories, without walking untracked trees."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", cwd, "ls-files", "-z"],
+            capture_output=True,
+            check=False,
+            timeout=12,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return []
+    if result.returncode:
+        return []
+    paths = result.stdout.decode("utf-8", errors="replace").split("\0")
+    return sorted(
+        {
+            str(Path(p).parent)
+            for p in paths
+            if p == "mise.toml"
+            or p == ".mise.toml"
+            or p.endswith("/mise.toml")
+            or p.endswith("/.mise.toml")
+        }
+    )
+
+
+def check_mise_scopes(
+    cwd: str,
+    scopes: list[str],
+    probe=run_probe,
+) -> dict[str, Any]:
+    if not scopes:
+        return {
+            "state": "unknown",
+            "items": [],
+            "scopes": [],
+            "reason": "no_tracked_mise_configs",
+        }
+    # A hard bound ensures systemd TimeoutStartSec stays effective.
+    # Every excess or failed scope is visible as coverage debt, not "current".
+    checked = scopes[:64]
+
+    def inspect(scope: str) -> dict[str, Any]:
+        path = Path(cwd, scope)
+        # Only repository-relative, pre-existing directories can be probed.
+        if not path.is_dir() or not path.resolve().is_relative_to(Path(cwd).resolve()):
+            return {"scope": scope, "state": "unknown", "items": [], "reason": "invalid_scope"}
+        result = normalize_mise(
+            probe(
+                ["mise", "outdated", "--bump", "--json", "--local"],
+                cwd=str(path),
+                timeout=12,
+            )
+        )
+        return {"scope": scope, **result}
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        details = list(executor.map(inspect, checked))
+
+    items = [
+        {"scope": detail["scope"], **item} for detail in details for item in detail.get("items", [])
+    ]
+    incomplete = len(scopes) > len(checked) or any(
+        d["state"] not in ("current", "updates_available") for d in details
+    )
+    state = (
+        "partial"
+        if incomplete and any(d["state"] in ("current", "updates_available") for d in details)
+        else "unknown"
+        if incomplete
+        else "updates_available"
+        if items
+        else "current"
+    )
+    return {
+        "state": state,
+        "items": items,
+        "scopes": details,
+        "scopesTotal": len(scopes),
+        "scopesChecked": len(checked),
+        "scopesUncovered": max(0, len(scopes) - len(checked)),
+    }
+
+
+def collect(
+    cwd: str,
+    probe=run_probe,
+    *,
+    mise_scopes: list[str] | None = None,
+) -> dict[str, Any]:
+    scopes = tracked_mise_scopes(cwd) if mise_scopes is None else mise_scopes
     checks = {
         "arch": normalize_arch(probe(["checkupdates", "--nocolor"], cwd=cwd, timeout=70)),
-        "mise": normalize_mise(probe(["mise", "outdated", "--json"], cwd=cwd, timeout=75)),
+        "mise": check_mise_scopes(cwd, scopes, probe=probe),
         "podman": normalize_podman(
-            probe(["podman", "auto-update", "--dry-run", "--format", "json"], cwd=cwd, timeout=75)
+            probe(["podman", "auto-update", "--dry-run", "--format", "json"], cwd=cwd, timeout=55)
         ),
     }
     return {
