@@ -19,7 +19,7 @@ CONTROL_PYTHON = Path("/root/.local/share/ordivon-workstation/agent-automation-m
 ADMISSION_ROOT = Path("/root/.local/state/ordivon-workstation/agent-automation/state")
 ADMISSION_LOCK = ADMISSION_ROOT / "release-admission.lock"
 ADMISSION_CLOSED = ADMISSION_ROOT / "release-admission.closed.json"
-READ_ONLY_ACTIONS = frozenset({"census", "human-handoff", "provider-preflight", "doctor"})
+PROVIDER_EFFECT_FREE_ACTIONS = frozenset({"census", "human-handoff", "provider-preflight", "doctor"})
 
 
 def _action(argv: list[str]) -> str | None:
@@ -36,8 +36,9 @@ def _action(argv: list[str]) -> str | None:
 
 
 def _requires_admission_fence(action: str | None) -> bool:
-    # Fail closed: only actions explicitly proven read-only may bypass the stable release fence.
-    return action not in READ_ONLY_ACTIONS
+    # Fail closed: only actions explicitly proven free of provider-side effects may bypass the stable release fence.
+# Some of these actions may still persist local observation metadata.
+    return action not in PROVIDER_EFFECT_FREE_ACTIONS
 
 
 @contextmanager

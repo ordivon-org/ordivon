@@ -1,8 +1,10 @@
-# Workstation v2 canonical repository path cutover — R6
+# Workstation v2 standalone repository path cutover — R6
 
 Date: 2026-09-14
 
-Canonical physical repository: `/root/projects/ordivon-workstation-v2`.
+> Historical record. This document preserves the 2026-09-14 standalone cutover evidence. It must not be used as the current canonical repository locator. The current Workstation source is `/root/projects/ordivon/platform/workstation` inside the canonical monorepo; reread current source/owner metadata for live questions.
+
+Historical canonical physical repository at this cutover: `/root/projects/ordivon-workstation-v2`.
 
 The former path `/root/projects/ordivon-operations-v2` is retained only as a temporary filesystem symlink compatibility alias because older open Ordivon Runtime Git worktrees contain absolute `.git/worktrees/...` references into that path. New source/config/recovery/provider coordinates must use the Workstation v2 path. The alias is not an owner or canonical source and can be removed after the older Runtime workspaces are closed or repaired.
 

@@ -203,3 +203,12 @@ def test_run_r3_suppresses_cross_agent_recovery_during_active_request():
     assert "recoveryTaskSuppressed" in text
     assert text.index("Atomic-Json $request $req") < text.index("Disable-ScheduledTask")
     assert text.index("Enable-ScheduledTask") < text.index("Remove-Item -LiteralPath $request")
+
+
+
+def test_gate_names_required_services_without_claiming_control_plane_ownership():
+    text = GATE.read_text(encoding="utf-8")
+    assert "PRE_MAINTENANCE_REQUIRED_UNITS" in text
+    assert "CONTROL_PLANE_UNITS" not in text
+    # Machine-readable legacy reason code may remain for receipt compatibility.
+    assert '"CONTROL_PLANE_NOT_ACTIVE"' in text

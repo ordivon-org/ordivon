@@ -15,7 +15,7 @@ This package does not own Linux MM, Hyper-V/VMBus allocation, WSL/HCS lifecycle,
 3. **WR03 Failure Classifier** — `classify` emits `HEALTHY`, high-confidence `F1_HIGH_ORDER_FRAGMENTATION`, or `UNKNOWN`. The wider F1-F5 vocabulary is declared, but R1 refuses to guess F2-F5 without stronger evidence.
 4. **WR04 Fragmentation Recovery** — `compact` accepts only an exact digest-bound classification file whose class is high-confidence F1 and whose recommended effect is `compact_memory`. It performs one write of `1` to `/proc/sys/vm/compact_memory` and records before/after evidence. It never writes `drop_caches` or persistent sysctls.
 5. **WR05 Lifecycle Recovery Route** — non-F1 failures are not mutated by this provider. `UNKNOWN` routes to additional Windows/WSL forensics; owner-native WSL lifecycle recovery remains a separate Windows authority/effect.
-6. **WR06 Requalification** — after any recovery, run a new Windows admission probe and pass that receipt to `requalify`; recovery is confirmed only when fresh admission succeeds and Runtime/Host/Gateway are active.
+6. **WR06 Requalification** — after any recovery, run a new Windows admission probe and pass that receipt to `requalify`; recovery is confirmed only when fresh admission succeeds and the bounded post-recovery required-service set (Runtime, Host, Gateway) is active. This is service-presence requalification, not a universal control-plane or semantic-health verdict.
 
 ## Truth separation
 
@@ -23,7 +23,8 @@ This package does not own Linux MM, Hyper-V/VMBus allocation, WSL/HCS lifecycle,
 - an error string such as `accept4 failed 110` is observation, not diagnosis;
 - Linux physiology is evidence, not authority to perform a Windows lifecycle effect;
 - `compact_memory` returning successfully is effect execution, not recovery proof;
-- only a post-effect fresh-session probe plus control-plane requalification can confirm recovery.
+- post-recovery required services being active is not domain semantic health;
+- only a post-effect fresh-session probe plus post-recovery required-service requalification can confirm recovery.
 
 ## Explicitly rejected
 

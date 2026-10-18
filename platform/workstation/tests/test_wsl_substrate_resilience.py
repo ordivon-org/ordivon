@@ -92,3 +92,24 @@ def test_materializer_is_content_addressed_and_does_not_install_a_daemon():
     assert "/usr/local/libexec/ordivon/workstation-v2/wsl-substrate-resilience" in text
     for forbidden in ("systemctl", "cron", "timer", "daemon", "subprocess"):
         assert forbidden not in text
+
+
+
+def test_requalification_names_post_recovery_required_services_not_control_plane():
+    module = load_provider()
+    module.unit_states = lambda: [
+        {"unit": "ordivon-runtime.service", "state": "active", "exitCode": 0},
+        {"unit": "ordivon-host-v2.service", "state": "active", "exitCode": 0},
+        {"unit": "ordivon-gateway.service", "state": "active", "exitCode": 0},
+    ]
+    result = module.requalify({"admissionProbe": {"status": "READY", "verified": True}})
+    assert result["schemaVersion"] == 2
+    assert result["requiredServiceUnits"] == module.unit_states()
+    assert result["requiredServicesReady"] is True
+    assert result["recoveryConfirmed"] is True
+    assert "controlPlaneUnits" not in result
+    assert "controlPlaneReady" not in result
+
+    text = PROVIDER.read_text(encoding="utf-8")
+    assert "POST_RECOVERY_REQUIRED_UNITS" in text
+    assert "CONTROL_PLANE_UNITS" not in text

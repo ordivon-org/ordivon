@@ -62,7 +62,8 @@ consumer census proves they are no longer required.
 ## Legacy implementation identifiers
 
 Lower-case internal identifiers such as `operations_local`, `operations_*`, legacy file names,
-metric labels, datasource UIDs, or durable smoke/workflow identities such as `ordivon.operations.*`
-may remain where renaming would create needless migration risk.
-They are compatibility identifiers only. Human-facing current ownership is Workstation, and those
-identifiers must never be used to infer a separate Operations authority.
+metric labels, datasource UIDs, durable smoke/workflow identities such as `ordivon.operations.*`,
+or **legacy persistent state locators** such as `/var/lib/ordivon/operations-v2/...` may remain where
+renaming would require needless or risky migration. They are compatibility identities/locators only.
+Human-facing current ownership is Workstation, and they must never be used to infer a separate
+Operations authority.

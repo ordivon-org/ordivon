@@ -28,6 +28,8 @@ R3 does not cancel another Agent's active Runtime Job. It holds the same exclusi
 
 The compact Scheduled Task must not inherit default power semantics that can asynchronously hard-kill the transaction. Battery/AC policy is a precondition/observation concern, not an external lifecycle authority over an in-flight VHD effect.
 
+The Linux gate also requires the bounded pre-maintenance service set (Runtime, Host, Gateway) to be active before publishing READY. That is a local service prerequisite only, not a Workstation-owned `control plane` or a semantic-health verdict. The legacy machine-readable reason code `CONTROL_PLANE_NOT_ACTIVE` is retained for receipt compatibility.
+
 ## Retirements after acceptance
 
 After R3 live acceptance, retire the R2 long-lived gate/controller/authorizer runner from active paths. Historical receipts remain immutable evidence. Do not reintroduce custom LSA S4U launchers, process-token duplication, full-Doctor polling, or a long-lived `wsl.exe` gate carrier.

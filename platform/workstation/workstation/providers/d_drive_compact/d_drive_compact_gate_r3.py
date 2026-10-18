@@ -22,7 +22,7 @@ STORE_ROOT = Path("/var/lib/ordivon/runtime")
 ADMISSION_LOCK = Path("/var/lib/ordivon/registry/admission.lock")
 PRESSURE_TIMER = "ordivon-runtime-storage-pressure.timer"
 PRESSURE_SERVICE = "ordivon-runtime-storage-pressure.service"
-CONTROL_PLANE_UNITS = (
+PRE_MAINTENANCE_REQUIRED_UNITS = (
     "ordivon-runtime.service",
     "ordivon-host-v2.service",
     "ordivon-gateway.service",
@@ -409,9 +409,16 @@ def main() -> int:
         ):
             raise GateFailure("RUNTIME_HEALTH_REJECTED", "FINAL_HEALTH", "Runtime health did not bind a zero-holder healthy cut")
 
-        services = {unit: service_state(unit) for unit in CONTROL_PLANE_UNITS}
+        services = {unit: service_state(unit) for unit in PRE_MAINTENANCE_REQUIRED_UNITS}
         if any(state != "active" for state in services.values()):
-            raise GateFailure("CONTROL_PLANE_NOT_ACTIVE", "FINAL_HEALTH", f"control plane states={services}")
+            # Preserve the legacy machine-readable reason code because historical
+            # maintenance receipts may already use it. The checked set is only a
+            # bounded pre-maintenance service prerequisite, not control-plane authority.
+            raise GateFailure(
+                "CONTROL_PLANE_NOT_ACTIVE",
+                "FINAL_HEALTH",
+                f"required service states={services}",
+            )
 
         run(["/usr/bin/sync"], timeout=30, check=True)
         trim_cp = run(["/usr/sbin/fstrim", "-v", "/"], timeout=300)

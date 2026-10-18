@@ -4,7 +4,7 @@ Workstation v2 owns only the node-local realization of the externally maintained
 
 The stable locator is `/opt/ordivon/external/jev-ultrafast/current`. No model credential is stored by this provider materialization. `TYPESAFE_API_KEY` and the optional text-helper credential remain consuming-provider secrets and their absence must be reported as a readiness limitation rather than bypassed.
 
-Workstation does not decide when Jev is suitable, does not interpret `DONE` as semantic success, and does not own browser mutation retries. Harness/Agent Service may consume the exact equipment bindings and retain effect fencing, routing, and independent outcome verification.
+Workstation does not decide when Jev is suitable, does not interpret `DONE` as semantic success, and does not own browser mutation retries. Harness/Agent Automation may consume the exact equipment bindings; Harness retains effect fencing and routing, while the consuming owner retains independent outcome verification.
 
 ## Windows-native execution provider
 

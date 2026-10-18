@@ -21,7 +21,7 @@ SYSCTLS = {
     "extfragThreshold": Path("/proc/sys/vm/extfrag_threshold"),
     "defragMode": Path("/proc/sys/vm/defrag_mode"),
 }
-CONTROL_PLANE_UNITS = (
+POST_RECOVERY_REQUIRED_UNITS = (
     "ordivon-runtime.service",
     "ordivon-host-v2.service",
     "ordivon-gateway.service",
@@ -261,7 +261,7 @@ def compact(classification_path: Path, expected_digest: str) -> dict[str, Any]:
 
 def unit_states() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for unit in CONTROL_PLANE_UNITS:
+    for unit in POST_RECOVERY_REQUIRED_UNITS:
         completed = subprocess.run(
             ["/usr/bin/systemctl", "is-active", unit],
             capture_output=True,
@@ -283,15 +283,18 @@ def requalify(probe: dict[str, Any]) -> dict[str, Any]:
     admission = probe.get("admissionProbe") or {}
     states = unit_states()
     admission_ready = admission.get("status") == "READY" and bool(admission.get("verified"))
-    units_ready = all(row["state"] == "active" and row["exitCode"] == 0 for row in states)
+    required_services_ready = all(
+        row["state"] == "active" and row["exitCode"] == 0 for row in states
+    )
     payload = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "kind": "ordivon.workstation.wsl-substrate-requalification",
         "truthRole": "verification",
+        "requalificationScope": "fresh_session_plus_post_recovery_required_services",
         "freshSessionAdmissionReady": admission_ready,
-        "controlPlaneUnits": states,
-        "controlPlaneReady": units_ready,
-        "recoveryConfirmed": bool(admission_ready and units_ready),
+        "requiredServiceUnits": states,
+        "requiredServicesReady": required_services_ready,
+        "recoveryConfirmed": bool(admission_ready and required_services_ready),
         "probeSha256": object_digest(probe),
     }
     payload["requalificationSha256"] = object_digest(payload)

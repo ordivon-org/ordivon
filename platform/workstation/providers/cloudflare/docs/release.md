@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-id: world.cloudflare.release
+id: cloudflare-provider.release
 title: Release and rollback
 type: release
 profile: engineering
@@ -20,10 +20,9 @@ readiness: READY
 applies_to:
   - providers/cloudflare
 related:
-  - world.cloudflare.capabilities
-  - world.cloudflare.operations
-  - world.cloudflare.reliability
-  - world.authority
+  - cloudflare-provider.capabilities
+  - cloudflare-provider.operations
+  - cloudflare-provider.reliability
 ---
 # Release and rollback
 

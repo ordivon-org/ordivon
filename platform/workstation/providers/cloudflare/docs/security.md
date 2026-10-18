@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-id: world.cloudflare.security
+id: cloudflare-provider.security
 title: Security boundary
 type: security
 profile: provider
@@ -21,10 +21,9 @@ readiness: READY
 applies_to:
   - providers/cloudflare
 related:
-  - world.cloudflare.capabilities
-  - world.cloudflare.operations
-  - world.cloudflare.reliability
-  - world.authority
+  - cloudflare-provider.capabilities
+  - cloudflare-provider.operations
+  - cloudflare-provider.reliability
 ---
 # Security boundary
 

@@ -2,9 +2,9 @@
 
 ## Ownership
 
-- **Operations v2** owns the n8n service desired state: the official OCI image digests, rootless Podman/Quadlet lifecycle, dedicated service identity, PostgreSQL consumer admission, rootless Podman secrets, and local exposure boundary.
-- **Workstation v2** may materialize an n8n CLI for operator convenience, but that host-native package is not the service runtime authority.
-- PostgreSQL cluster and backup ownership remains the shared Operations PostgreSQL substrate. n8n owns only its dedicated role/database contents.
+- **Workstation v2** owns the n8n service desired state: the official OCI image digests, rootless Podman/Quadlet lifecycle, dedicated service identity, PostgreSQL consumer admission, rootless Podman secrets, and local exposure boundary.
+- A Workstation-managed n8n CLI may exist for operator convenience, but that host-native package is not the service runtime authority.
+- PostgreSQL cluster and backup ownership remains the shared Workstation PostgreSQL substrate. n8n owns only its dedicated role/database contents.
 - Temporal remains the durable multi-stage workflow authority. n8n is the external application/API integration plane, not a Temporal or Runtime replacement.
 - Ordivon Runtime remains the authority for local physical execution evidence.
 

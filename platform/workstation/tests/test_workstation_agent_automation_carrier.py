@@ -69,7 +69,10 @@ class AgentAutomationWrapperTests(unittest.TestCase):
     def test_unknown_future_action_is_fenced_fail_closed(self):
         self.assertTrue(w._requires_admission_fence('future-mutating-action'))
 
-    def test_only_explicit_read_only_actions_bypass_release_fence(self):
+    def test_only_provider_effect_free_actions_bypass_release_fence(self):
+        text=(ROOT/'workstation/agent_automation_carrier.py').read_text()
+        self.assertIn('PROVIDER_EFFECT_FREE_ACTIONS', text)
+        self.assertNotIn('READ_ONLY_ACTIONS', text)
         for action in ('census','human-handoff','provider-preflight','doctor'):
             with self.subTest(action=action):
                 self.assertFalse(w._requires_admission_fence(action))
@@ -92,7 +95,7 @@ class AgentAutomationWrapperTests(unittest.TestCase):
                 "import agent_automation_carrier as w; r=Path(sys.argv[2]); "
                 "w.ADMISSION_ROOT=r; w.ADMISSION_LOCK=r/'release.lock'; w.ADMISSION_CLOSED=r/'closed.json'; "
                 "(r/'ready').write_text('ready'); "
-                "cm=w._admission_read_lease('birth'); cm.__enter__(); print('ADMITTED',flush=True); cm.__exit__(None,None,None)"
+                "cm=w._admission_read_lease('launch'); cm.__enter__(); print('ADMITTED',flush=True); cm.__exit__(None,None,None)"
             )
             with lock.open('a+') as handle:
                 fcntl.flock(handle.fileno(),fcntl.LOCK_EX)

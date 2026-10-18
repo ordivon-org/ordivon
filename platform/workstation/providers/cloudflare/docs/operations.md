@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-id: world.cloudflare.operations
+id: cloudflare-provider.operations
 title: Operations
 type: operations
 profile: provider
@@ -20,11 +20,10 @@ readiness: READY
 applies_to:
   - providers/cloudflare
 related:
-  - world.cloudflare.capabilities
-  - world.cloudflare.reliability
-  - world.cloudflare.security
-  - world.cloudflare.release
-  - world.authority
+  - cloudflare-provider.capabilities
+  - cloudflare-provider.reliability
+  - cloudflare-provider.security
+  - cloudflare-provider.release
 ---
 # Operations
 

@@ -15,7 +15,7 @@ noVNC human-verification transports for Browserless carriers 11–13 through Clo
 - The owner identity and IdP choice are derived from the existing exact
   `skills-mcp.ordivon.com` Access application; no email identity is stored in Git.
 - OpenTofu state is local and private under
-  `/var/lib/ordivon/operations-v2/tofu/agent-birth-handoff/`.
+  `/var/lib/ordivon/operations-v2/tofu/agent-birth-handoff/`. The `operations-v2` segment is a **legacy persistent state locator**, not an owner identity. Live state already exists there, so moving it requires an explicit OpenTofu state migration and post-migration no-drift proof rather than a cosmetic rename.
 
 The public names are:
 

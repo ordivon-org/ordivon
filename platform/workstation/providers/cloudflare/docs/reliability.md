@@ -1,6 +1,6 @@
 ---
 schema_version: 1
-id: world.cloudflare.reliability
+id: cloudflare-provider.reliability
 title: Reliability model
 type: reliability
 profile: provider
@@ -20,10 +20,9 @@ readiness: READY
 applies_to:
   - providers/cloudflare
 related:
-  - world.cloudflare.capabilities
-  - world.cloudflare.operations
-  - world.cloudflare.security
-  - world.authority
+  - cloudflare-provider.capabilities
+  - cloudflare-provider.operations
+  - cloudflare-provider.security
 ---
 # Reliability model
 
