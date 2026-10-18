@@ -39,7 +39,7 @@ This document states the stable public maturity, supported environment, known li
 
 ## Errors
 
-This page is not live state. It must not be used to infer active Jobs, installed release-artifact digests and modes, current storage size, service health, or semantic Task completion.
+This page is not live state. It must not be used to infer active Jobs, installed release-artifact digests and modes, current storage size, service health, or semantic caller/domain completion.
 
 ## Compatibility
 
@@ -108,7 +108,7 @@ See [`compatibility.md`](compatibility.md) and [`releases.md`](releases.md).
 | structured Workspace Patch effect | retired; the dedicated Patch control plane duplicated durable effect lifecycle already owned by Runtime Jobs. Text mutation remains `workspace.mutate`; response-loss-safe mutation uses `workspace.exec` with the chosen mature tool under the existing Job/Attempt ledger |
 | `runtime.describe` Agent affordance projection | implemented; projection-only discovery exposes current ceilings, executable roots, named input authorities, target/profile support, provider identity, and current Windows authority availability without selecting or dispatching work |
 | hostile multi-tenant sandboxing | not provided |
-| semantic Task completion | outside Runtime |
+| semantic caller/domain completion | outside Runtime |
 | external-world effect verification | structured adapter dependent; not generic |
 
 ## Known limits

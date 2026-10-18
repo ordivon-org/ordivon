@@ -14,7 +14,7 @@ audience:
   - builder
   - operator
   - agent
-updated: 2026-09-21
+updated: 2026-10-18
 summary: Public entry to the durable cognitive execution substrate for bounded Agent Runs, with explicit cognition, Provider and Tool continuity, recovery, evidence, and caller/domain boundaries.
 evidence_status: verified
 readiness: READY
@@ -35,7 +35,7 @@ related:
 
 An Agent Run is more than one model response.
 
-A Provider call may be interrupted. A Tool may have changed the world before its response is lost. The caller may supply new information. The Agent may decide that some evidence should remain in its current cognition while other history should not be replayed. A model may conclude that its bounded Run is finished while the caller's Task is still unresolved.
+A Provider call may be interrupted. A Tool may have changed the world before its response is lost. The caller may supply new information. The Agent may decide that some evidence should remain in its current cognition while other history should not be replayed. A model may conclude that its bounded Run is finished while the caller's objective or Host Work is still unresolved.
 
 **Ordivon Harness makes that bounded Agent Run durable without taking the Agent's semantic choices away from it.**
 
@@ -85,13 +85,13 @@ Other owners keep their own meaning:
 
 | Fact or responsibility | Owner |
 | --- | --- |
-| caller Task, domain objective, final semantic acceptance | caller / Host / domain |
+| caller objective, Host Work/WorkSnapshot, final semantic acceptance | caller / Host / domain |
 | Agent selection of current evidence and next action | Agent within delegated authority |
 | bounded Run structure, Provider/Tool continuity, current cognition mechanics | Harness |
 | local Workspace/Job/Attempt execution truth | Runtime |
 | external-world/native occurrence truth | the external owner/provider/domain |
 
-A Host may call Harness, but Host is not a Harness dependency and does not store Harness Run state. Harness may return a `CompletionProposal`; that proposal is **not** Host Task completion or domain truth.
+A Host may call Harness, but Host is not a Harness dependency and does not store Harness Run state. Harness may return a `CompletionProposal`; that proposal is **not** Host Work completion, WorkSnapshot acceptance, or domain truth.
 
 ## One normal Run
 
@@ -152,7 +152,7 @@ Detailed API and compatibility contracts are linked below instead of reproduced 
 
 Harness does not:
 
-- own Host Tasks, Assignments, commitments, `TaskOutcome`, or domain completion;
+- own Host Work, WorkSnapshot revisions, collaboration state, or domain completion;
 - import or require `ordivon-host`;
 - own Runtime Workspace/Job/Attempt truth;
 - infer external effect success from local or transport success;

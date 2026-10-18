@@ -53,7 +53,7 @@ A signed provider adapter for bounded remote Fetch and Browser work.
 - private R2 Artifact retrieval with digest and byte verification;
 - versioned release, rollback, lifecycle, and garbage collection.
 
-The provider owns Cloudflare execution state and objects. It does not own Host Task meaning or completion.
+The provider owns Cloudflare execution state and objects. It does not own Host Work, consuming-domain meaning, or semantic completion.
 
 ## Commands
 

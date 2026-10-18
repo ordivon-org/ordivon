@@ -1,6 +1,6 @@
 # enable-template
-# Single-node green Temporal cluster for local productionization acceptance.
-# Old dogfood/dev cluster remains on 127.0.0.1:7233 until explicit cutover.
+# Single-node production Temporal cluster (accepted through the historical green rollout).
+# The historical 127.0.0.1:7233 dev cluster is retired; current Agent Automation worker source targets 127.0.0.1:17233.
 log:
   stdout: true
   level: info

@@ -57,7 +57,7 @@ Only four classes of custom behavior are expected to survive migration:
 
 1. **Evidence binding** — bind an observation/action to exact source, policy, binary/config identity, Runtime Job/Attempt, time, and artifact/evidence digest when that binding matters.
 2. **Node-local realization/binding** — resolve a caller-selected local software/device/provider declaration to the exact current materialization without selecting its domain meaning.
-3. **Owner semantic verification** — an owner decides whether restored bytes or a mechanically healthy service are semantically usable for that owner.
+3. **Owner-verification handoff** — preserve and hand off the exact physical evidence/readback needed by the natural owner; that owner, not Workstation, decides whether restored bytes or a mechanically healthy service are semantically usable.
 4. **Cross-E2E handoff contracts** — explicit transfer between desired state, physical realization, Runtime execution truth, and owner verdict.
 
 See `docs/ARCHITECTURE.md` and `docs/MIGRATION_R1.md`.

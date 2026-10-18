@@ -14,7 +14,7 @@ audience:
   - builder
   - operator
   - agent
-updated: 2026-08-04
+updated: 2026-10-18
 summary: Public entry to Runtime execution, evidence, reconciliation, recovery, and authority boundaries.
 evidence_status: not_applicable
 readiness: READY
@@ -157,8 +157,8 @@ After response loss, reuse the exact `clientRequestId` or reconnect through `wor
 | Concern | Canonical owner | Not owned here |
 | --- | --- | --- |
 | Workspace, Job, Attempt, process tree, Artifact, physical cancellation, execution recovery | `ordivon-runtime` | Task meaning or domain completion |
-| durable Task/work continuity and current Host state | `ordivon-host-v2` | physical process truth |
-| Assignment, Agent Run, Provider adapter, model–Tool loop, Tool-step checkpoint, Run recovery | `ordivon-harness` | another Task database or Runtime supervisor |
+| durable semantic Work continuity, WorkSnapshot checkpoints, and current collaboration state | `ordivon-host-v2` | physical process truth |
+| Harness Run Contract, Agent Run, Provider adapter, model–Tool loop, Tool-step checkpoint, Run recovery | `ordivon-harness` | Host Work state, another database or Runtime supervisor |
 
 The exact architecture and truth owners are defined in [`docs/runtime.md`](docs/runtime.md). The effect-commit contract is [`docs/effect-kernel.md`](docs/effect-kernel.md).
 

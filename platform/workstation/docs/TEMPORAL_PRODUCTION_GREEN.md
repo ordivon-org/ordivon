@@ -1,10 +1,12 @@
-# Temporal production green cluster
+# Temporal production substrate — green cutover complete
 
 Workstation owns the generic node-local lifecycle and PostgreSQL/pgBackRest realization for the production self-hosted Temporal substrate. Temporal owns durable workflow state and semantics; Workstation does not acquire workflow authority by operating the local service.
 
-## Green-cluster rule
+> Currentness: the historical Agent Automation dev cluster on `127.0.0.1:7233` is retired; current Agent Automation worker source targets the PostgreSQL-backed production cluster on `127.0.0.1:17233`. Live availability still requires current Temporal/systemd readback. See `TEMPORAL_BLUE_RETIREMENT.md`.
 
-The existing Agent Automation dogfood cluster on `127.0.0.1:7233` is not modified by this rollout. Production acceptance is first performed on `127.0.0.1:17233` with separate PostgreSQL persistence. Existing Workflow histories are never fabricated or bulk-imported into the green cluster.
+## Current cluster boundary
+
+The historical Agent Automation dev cluster on `127.0.0.1:7233` is retired. New/current Agent Automation worker source targets `127.0.0.1:17233` with PostgreSQL persistence. The completed cutover did not fabricate or bulk-import old Workflow Event History; archived blue/dev history remains historical evidence only.
 
 ## Persistence
 
@@ -29,6 +31,6 @@ All endpoints are loopback-only during green acceptance:
 
 No public ingress, TLS termination, or multi-node membership is claimed by this slice.
 
-## Cutover gate
+## Historical cutover gate
 
-Do not point Agent Birth, Artifact, or Host migration workflows at the green cluster until all of the following are independently true: schema versions exact, service stable, cluster health passes, namespace exists, real Workflow execution passes, PostgreSQL backup/recovery is proven, and the old cluster's active workflows have an explicit drain/bootstrap disposition.
+Before the completed blue→green cutover, new workflow admission was blocked until all of the following were independently true: schema versions exact, service stable, cluster health passes, namespace exists, real Workflow execution passes, PostgreSQL backup/recovery is proven, and the old cluster's active workflows have an explicit drain/bootstrap disposition.
