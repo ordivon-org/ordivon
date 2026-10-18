@@ -176,6 +176,42 @@
       ]
     },
     {
+      "legoId": "capital.markets.binance-usdm-mark-health",
+      "ownerDomain": "markets",
+      "sourceClass": "CANONICAL",
+      "status": "ACTIVE",
+      "functionalRoles": [
+        "Observe",
+        "Validate"
+      ],
+      "implementation": {
+        "path": "src/ordivon_capital/markets/binance_usdm_mark_watch.py",
+        "symbol": "observe_mark_updates"
+      },
+      "authorityRequirement": "PUBLIC_READ",
+      "effectClass": "NONE",
+      "sideEffects": [
+        "NETWORK_READ"
+      ],
+      "replayClass": "OBSERVATION",
+      "currentnessRequirement": "FRESH_PROVIDER",
+      "riskTier": "MEDIUM",
+      "inputContracts": [],
+      "outputContracts": [],
+      "evidenceObligations": [
+        "provider event identity",
+        "freshness and bounded reconnect"
+      ],
+      "permittedUses": [
+        "public read-only mark stream health probe"
+      ],
+      "prohibitedUses": [
+        "trade signal",
+        "Temporal effect admission",
+        "order action"
+      ]
+    },
+    {
       "legoId": "capital.markets.binance-usdm-reference",
       "ownerDomain": "markets",
       "sourceClass": "CANONICAL",
