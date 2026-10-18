@@ -1,6 +1,8 @@
 # Native Windows R6c Remaining LEGO Plan R2
 
-Status: C1/C2/C3 PASS; C4/C5 pending
+> **Historical planning snapshot:** `C4/C5 pending` records the 2026-09-19 planning frontier. It is superseded for current standing by [`RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md`](RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md), which records the later C5 live-topology cutover and WSL-carrier retirement. Do not use this file as current deployment or topology truth.
+
+Status at the recorded planning frontier: C1/C2/C3 PASS; C4/C5 pending
 Date: 2026-09-19
 Candidate service: OrdivonRuntimeR6Candidate
 Candidate node: windows-main-r6-candidate

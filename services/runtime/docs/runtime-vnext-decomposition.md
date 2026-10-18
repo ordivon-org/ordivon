@@ -1,5 +1,7 @@
 # Runtime vNext decomposition and reassembly
 
+> **Currentness note:** this document is a decomposition and measured-observation record, not the authority for current source, live deployment, or caller-visible capabilities. Counts and `current` statements below are scoped to the revisions/observations recorded by this work. Use [`currentness.md`](currentness.md), exact Git state, and receipt-bound live inspection for present-tense claims.
+
 ## Goal
 
 Rebuild Runtime from independently justified parts. A part remains only if removing or externalizing it breaks a measured workload, a physical execution invariant, recovery, or evidence quality.
