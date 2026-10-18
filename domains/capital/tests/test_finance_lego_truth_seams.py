@@ -125,7 +125,8 @@ def test_usdm_valid_empty_lists_are_confirmed_zero_not_unknown():
     assert summary["positionRowCount"] == 0
     assert summary["activePositionCount"] == 0
     assert summary["openOrderCount"] == 0
-    assert summary["standing"] == "READ_ONLY_PRIVATE_REALITY_CAPTURED"
+    # Known zero rows do not establish whole-account completeness.
+    assert summary["standing"] == "READ_ONLY_PRIVATE_REALITY_PARTIAL"
 
 
 def test_usdm_capture_marks_malformed_success_payload_as_failed_observation():
@@ -169,3 +170,26 @@ def test_usdm_partial_account_object_does_not_invent_zero_wallet_or_margin():
     assert snapshot["accountRisk"]["totalWalletBalance"] is None
     assert snapshot["accountRisk"]["availableBalance"] is None
     assert snapshot["accountRisk"]["totalInitialMargin"] is None
+
+
+def test_usdm_summary_complete_requires_all_mandatory_sdk_gets():
+    required = (
+        "account_information_v3", "futures_account_balance_v3",
+        "futures_account_configuration", "get_current_multi_assets_mode",
+        "get_current_position_mode", "position_information_v3",
+        "current_all_open_orders",
+    )
+    calls = {name: {"ok": True, "data": {}} for name in required}
+    calls["account_information_v3"]["data"] = {
+        "total_initial_margin": "0", "total_maint_margin": "0",
+        "total_wallet_balance": "0", "total_unrealized_profit": "0",
+        "total_margin_balance": "0", "available_balance": "0",
+    }
+    for name in ("futures_account_balance_v3", "position_information_v3", "current_all_open_orders"):
+        calls[name]["data"] = []
+    summary = qualification_summary({
+        "symbol": None, "standing": "READ_ONLY_PRIVATE_REALITY_CAPTURED", "calls": calls,
+    })
+    assert summary["positionRowCount"] == 0
+    assert summary["openOrderCount"] == 0
+    assert summary["standing"] == "READ_ONLY_PRIVATE_REALITY_CAPTURED"

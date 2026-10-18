@@ -45,7 +45,10 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     permission_safe = isinstance(account, dict)
     balance_data = account.get('balances') if isinstance(account, dict) else None
     balance_rows_valid = isinstance(balance_data, list) and all(
-        isinstance(row, dict) for row in balance_data
+        isinstance(row, dict)
+        and str(row.get('asset') or '').strip()
+        and all(row.get(field) not in (None, '') for field in ('free', 'locked'))
+        for row in balance_data
     )
     balances: list[dict[str, str]] = []
     if balance_rows_valid:
@@ -282,11 +285,34 @@ def _sdk_data(call: Any) -> Any:
     return call.get('data')
 
 
-def _as_rows(value: Any) -> list[dict[str, Any]] | None:
-    """List-shaped SDK payloads only; malformed success is UNKNOWN, not empty."""
+USDM_ACCOUNT_RISK_FIELDS = (
+    'total_initial_margin', 'total_maint_margin', 'total_wallet_balance',
+    'total_unrealized_profit', 'total_margin_balance', 'available_balance',
+)
+
+USDM_REQUIRED_ROW_FIELDS: dict[str, tuple[str, ...]] = {
+    'futures_account_balance_v3': ('asset', 'balance', 'available_balance'),
+    'position_information_v3': ('symbol', 'position_amt'),
+    'current_all_open_orders': (
+        'order_id', 'symbol', 'orig_qty', 'executed_qty', 'price',
+    ),
+    'account_trade_list': ('id', 'order_id', 'symbol', 'qty', 'price'),
+    'get_income_history': ('income',),
+}
+
+
+def validated_usdm_rows(name: str, value: Any) -> list[dict[str, Any]] | None:
+    """Validate the minimum provider identity/amount fields, without inventing zeroes."""
     if isinstance(value, dict):
         value = value.get('actual_instance')
-    if isinstance(value, list) and all(isinstance(row, dict) for row in value):
+    required = USDM_REQUIRED_ROW_FIELDS.get(name)
+    if required is None or not isinstance(value, list):
+        return None
+    if all(
+        isinstance(row, dict)
+        and all(row.get(field) not in (None, '') for field in required)
+        for row in value
+    ):
         return value
     return None
 
@@ -304,22 +330,19 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     )
 
     account = _sdk_data(calls.get('account_information_v3'))
-    account_fields = (
-        'total_initial_margin', 'total_maint_margin', 'total_wallet_balance',
-        'total_unrealized_profit', 'total_margin_balance', 'available_balance',
-    )
+    account_fields = USDM_ACCOUNT_RISK_FIELDS
     account_complete = isinstance(account, dict) and all(
         field in account and account[field] not in (None, '') for field in account_fields
     )
-    balance_rows = _as_rows(_sdk_data(calls.get('futures_account_balance_v3')))
+    balance_rows = validated_usdm_rows('futures_account_balance_v3', _sdk_data(calls.get('futures_account_balance_v3')))
     config = _sdk_data(calls.get('futures_account_configuration'))
     multi_assets = _sdk_data(calls.get('get_current_multi_assets_mode'))
     position_mode = _sdk_data(calls.get('get_current_position_mode'))
     bracket_data = _sdk_data(calls.get('notional_and_leverage_brackets'))
     adl_data = _sdk_data(calls.get('position_adl_quantile_estimation'))
-    position_rows = _as_rows(_sdk_data(calls.get('position_information_v3')))
-    order_rows = _as_rows(_sdk_data(calls.get('current_all_open_orders')))
-    trade_rows = _as_rows(_sdk_data(calls.get('account_trade_list')))
+    position_rows = validated_usdm_rows('position_information_v3', _sdk_data(calls.get('position_information_v3')))
+    order_rows = validated_usdm_rows('current_all_open_orders', _sdk_data(calls.get('current_all_open_orders')))
+    trade_rows = validated_usdm_rows('account_trade_list', _sdk_data(calls.get('account_trade_list')))
 
     balances: list[dict[str, Any]] = []
     for row in balance_rows or []:

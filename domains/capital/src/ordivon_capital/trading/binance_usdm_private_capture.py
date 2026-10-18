@@ -7,6 +7,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from ordivon_capital.trading.private_reality import (
+    USDM_ACCOUNT_RISK_FIELDS,
+    USDM_REQUIRED_ROW_FIELDS,
+    validated_usdm_rows,
+)
+
 
 class BinanceUsdmPrivateCaptureError(RuntimeError):
     pass
@@ -30,16 +36,16 @@ def _oneof(value: Any) -> Any:
 def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
     try:
         data = _oneof(fn(**kwargs).data())
-        list_calls = {
-            "futures_account_balance_v3",
-            "position_information_v3",
-            "current_all_open_orders",
-            "get_income_history",
-            "account_trade_list",
-        }
-        if name in list_calls and not (
-            isinstance(data, list) and all(isinstance(row, dict) for row in data)
+        if name == "account_information_v3" and not (
+            isinstance(data, dict)
+            and all(data.get(field) not in (None, "") for field in USDM_ACCOUNT_RISK_FIELDS)
         ):
+            return {
+                "ok": False,
+                "errorType": "ProviderPayloadShapeError",
+                "error": "missing provider account risk fields",
+            }
+        if name in USDM_REQUIRED_ROW_FIELDS and validated_usdm_rows(name, data) is None:
             return {
                 "ok": False,
                 "errorType": "ProviderPayloadShapeError",
@@ -200,7 +206,31 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
     trades = observed_rows("account_trade_list")
     income = observed_rows("get_income_history")
     standing = result.get("standing")
-    if positions is None or orders is None:
+    account_call = calls.get("account_information_v3") or {}
+    account_data = account_call.get("data")
+    account_valid = isinstance(account_data, dict) and all(
+        account_data.get(field) not in (None, "") for field in USDM_ACCOUNT_RISK_FIELDS
+    )
+    mandatory = (
+        "account_information_v3",
+        "futures_account_balance_v3",
+        "futures_account_configuration",
+        "get_current_multi_assets_mode",
+        "get_current_position_mode",
+        "position_information_v3",
+        "current_all_open_orders",
+    )
+    if result.get("symbol"):
+        mandatory += ("notional_and_leverage_brackets",)
+    if (
+        positions is None
+        or orders is None
+        or not account_valid
+        or not all(
+            isinstance(calls.get(name), dict) and calls[name].get("ok") is True
+            for name in mandatory
+        )
+    ):
         standing = "READ_ONLY_PRIVATE_REALITY_PARTIAL"
 
     config = (calls.get("futures_account_configuration") or {}).get("data")
