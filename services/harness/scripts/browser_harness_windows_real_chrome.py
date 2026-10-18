@@ -79,6 +79,20 @@ def _workstation_status(command: Path = DEFAULT_WORKSTATION_STATUS) -> dict[str,
     except OSError:
         return {"healthy": False, "standing": "WORKSTATION_STATUS_UNAVAILABLE"}
     if proc.returncode != 0:
+        try:
+            failed = json.loads(proc.stdout.lstrip("\ufeff").strip())
+        except json.JSONDecodeError:
+            failed = None
+        if (
+            isinstance(failed, dict)
+            and failed.get("error") == "cannot resolve Windows LOCALAPPDATA"
+        ):
+            return {
+                "healthy": False,
+                "standing": "WINDOWS_NATIVE_STATUS_REQUIRED",
+                "readinessAuthority": "windows_runtime.active_user",
+                "detail": failed["error"],
+            }
         return {"healthy": False, "standing": "WORKSTATION_STATUS_FAILED"}
     try:
         value = json.loads(proc.stdout)

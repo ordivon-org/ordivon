@@ -108,6 +108,41 @@ def test_stale_devtools_active_port_is_not_ready():
     assert got["cdpEndpointReady"] is False
 
 
+def test_wsl_owner_probe_failure_requires_windows_native_status():
+    command = mock.Mock()
+    command.is_file.return_value = True
+    failed = {
+        "schemaVersion": 1,
+        "standing": "FAILED",
+        "error": "cannot resolve Windows LOCALAPPDATA",
+    }
+    with mock.patch.object(W.subprocess, "run", return_value=_proc(failed, rc=2)):
+        status = W._workstation_status(command)
+    assert status == {
+        "healthy": False,
+        "standing": "WINDOWS_NATIVE_STATUS_REQUIRED",
+        "readinessAuthority": "windows_runtime.active_user",
+        "detail": "cannot resolve Windows LOCALAPPDATA",
+    }
+
+
+def test_probe_preserves_windows_native_status_required():
+    with mock.patch.object(
+        W,
+        "_workstation_status",
+        return_value={
+            "healthy": False,
+            "standing": "WINDOWS_NATIVE_STATUS_REQUIRED",
+            "readinessAuthority": "windows_runtime.active_user",
+        },
+    ):
+        got = W._probe()
+    assert got["ready"] is False
+    assert got["standing"] == "WINDOWS_NATIVE_STATUS_REQUIRED"
+    assert got["executionTarget"] == "windows_native"
+    assert got["windowsAuthority"] == "active_user"
+
+
 def test_workstation_status_timeout_is_typed_hold():
     command = mock.Mock()
     command.is_file.return_value = True

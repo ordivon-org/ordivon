@@ -47,6 +47,13 @@ The route may report READY only when:
 - the human-owned DevToolsActivePort consent state is present;
 - the corresponding loopback DevTools /json/version endpoint is currently reachable as Chrome.
 
+Fresh Windows session observation belongs to `windows_runtime.active_user`. If the local WSL
+observer cannot resolve the active Windows user, the local probe reports
+`WINDOWS_NATIVE_STATUS_REQUIRED`; it must not convert observer failure into provider absence.
+A caller that already owns fresh Windows Runtime evidence may supply the existing Browser
+Capability Router readiness override. That override is readiness evidence only: it grants
+neither BrowserControlAuthority nor ProviderEffectAuthority.
+
 A live Browser Harness daemon is current state, not a prerequisite for bootstrap readiness.
 
 ## Recovery
