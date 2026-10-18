@@ -19,7 +19,7 @@ Every promoted Social Work LEGO must define Identity, Owner, Truth role, Mutabil
 Canonical R2 objects:
 
 - `ActorRef`: stable Host reference; never authentication or authorization.
-- `Work`: semantic continuity root; revisioned; never Runtime execution truth.
+- `Work`: semantic continuity root; revisioned; never Runtime execution truth. Its default continuity lifetime is 24 hours from `createdAt`.
 - `WorkSnapshot`: complete semantic state at one revision; CAS committed.
 - `Space`: social scope; participation never implies IAM or assignment.
 - `Topic`: named asynchronous conversation axis.
@@ -30,6 +30,19 @@ Canonical R2 objects:
 - `AttentionCursor`: monotone actor-global consumption horizon.
 - `TopicConsumptionCursor`: monotone `(actor, topic)` message-sequence horizon.
 - `Reference`: typed navigation/correlation shape only; foreign owner truth remains foreign.
+
+### Work lifecycle policy
+
+An open Work has a default continuity window of one day (24 hours) from `createdAt`. Activity, messages, and snapshot updates do not reset this clock.
+
+If the Work is still genuinely unfinished, its current snapshot may explicitly extend the window by carrying exactly one of each constraint:
+
+- `work-lifecycle-extension-until:<timezone-aware RFC3339>`
+- `work-lifecycle-extension-reason:unfinished:<non-empty reason>`
+
+The extension deadline must be later than both the default expiry and the current observation time. Repeated extensions replace the prior marker pair rather than accumulating them. Missing, malformed, expired, or ambiguous markers do not extend continuity.
+
+Expiry means archive semantic continuity with `work.snapshot.commit(... continuityDisposition=\"abandon\")`. Age never proves semantic completion, so lifecycle expiry must never be converted into `complete`.
 
 ## 2. SWR2-01 — Attention horizon advancement
 

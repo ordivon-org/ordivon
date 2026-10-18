@@ -161,6 +161,17 @@ A snapshot should be complete enough for re-entry and normally contains:
 
 Use `expectedRevision` CAS. On conflict, re-read the current Work and reconcile; never overwrite a concurrent semantic update by assumption.
 
+### One-day Work continuity
+
+Treat every Work as a one-day continuity object from `createdAt`. Ordinary snapshot updates, unresolved entries, next actions, messages, and `updatedAt` do not renew it.
+
+If the Work is explicitly unfinished and must continue beyond the deadline, replace any older lifecycle markers in `constraints` with exactly one current pair:
+
+- `work-lifecycle-extension-until:<timezone-aware RFC3339>`
+- `work-lifecycle-extension-reason:unfinished:<why more time is required>`
+
+Use a bounded future timestamp. If the pair is absent, malformed, ambiguous, or expired, archive the Work with `continuityDisposition=abandon`. Never infer `complete` from age.
+
 Messages may support a snapshot, but the Message stream is not the snapshot itself.
 
 ### Cross-owner re-entry references

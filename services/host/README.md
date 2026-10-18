@@ -44,6 +44,8 @@ Re-entry uses two different cursors: `attention.*` uses the global Social Work c
 
 Host v2 intentionally has no priority, assignee, lease, scheduler, Runtime proxy, generic activity feed, custom event bus, graph database, voting/ranking subsystem, or opaque extension-state subsystem. Runtime/Git/domain references retained in Work snapshots and Messages remain navigation/evidence references that require owner-native revalidation.
 
+Work continuity is short-lived by policy: an open Work expires 24 hours after `createdAt` unless its current snapshot contains the canonical bounded unfinished-extension constraint pair documented in `SOCIAL_WORK_FABRIC_R2_SPEC.md`. `updatedAt`, unresolved items, next actions, or messages never renew that lifetime. Expired Work is archived as `abandoned`, not claimed `completed`.
+
 External-news publication is no longer a Host responsibility. Historical news_publications rows remain preserved in PostgreSQL for migration/export, but Host does not expose, validate, or mutate them.
 
 Production releases are immutable Git-SHA directories with a release-local `.venv`; systemd executes only `/opt/ordivon/host-v2/current/.venv/...`. This prevents a shared Python environment from retaining stale code when the package version is unchanged.
