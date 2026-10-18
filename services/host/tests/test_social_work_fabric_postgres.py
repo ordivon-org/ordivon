@@ -9,7 +9,6 @@ import pytest
 from ordivon_host_v2.errors import ConflictError
 from ordivon_host_v2.social_attention import AttentionStore
 from ordivon_host_v2.social_graph import (
-    CoordinationIntentInput,
     MessageInput,
     MessageKind,
     MessageRelationInput,
@@ -23,8 +22,6 @@ from ordivon_host_v2.social_work import (
     ActorKind,
     ActorRefInput,
     WorkCreateInput,
-    WorkRelationInput,
-    WorkRelationKind,
     WorkSnapshotInput,
 )
 from ordivon_host_v2.work_store import WorkStore
@@ -90,43 +87,6 @@ def test_work_snapshot_cas_race_has_one_winner() -> None:
         outcomes = sorted(pool.map(write, ("r2-a", "r2-b")))
     assert outcomes == ["committed", "conflict"]
     assert store.get_work(work_ref)["revision"] == 2
-
-
-def test_work_parent_cycle_fails_closed() -> None:
-    assert DSN is not None
-    store = WorkStore(DSN)
-    actor_ref, first_ref = refs("cycle-a")
-    _, second_ref = refs("cycle-b")
-    declare_actor(store, actor_ref)
-    for work_ref in (first_ref, second_ref):
-        store.create_work(
-            WorkCreateInput(
-                work_ref=work_ref,
-                kind="task",
-                actor_ref=actor_ref,
-                initial_snapshot=snapshot("open"),
-            ),
-            client_request_id=f"create:{work_ref}",
-        )
-    store.add_relation(
-        WorkRelationInput(
-            source_work_ref=first_ref,
-            relation=WorkRelationKind.PARENT_OF,
-            target_work_ref=second_ref,
-            actor_ref=actor_ref,
-        ),
-        client_request_id=f"rel:{first_ref}:{second_ref}",
-    )
-    with pytest.raises(ConflictError, match="cycle"):
-        store.add_relation(
-            WorkRelationInput(
-                source_work_ref=second_ref,
-                relation=WorkRelationKind.PARENT_OF,
-                target_work_ref=first_ref,
-                actor_ref=actor_ref,
-            ),
-            client_request_id=f"rel:{second_ref}:{first_ref}",
-        )
 
 
 def test_space_can_link_multiple_works_without_becoming_work_container() -> None:
@@ -326,40 +286,6 @@ def test_attention_routes_follow_mention_reply_and_cursor_without_ranking() -> N
             cursor=max(0, delta["nextAfterSequence"] - 1),
             client_request_id=f"ack-back:{actor_a}",
         )
-
-
-def test_coordination_intent_is_visible_but_not_exclusive() -> None:
-    assert DSN is not None
-    work = WorkStore(DSN)
-    social = SocialStore(DSN)
-    actor_a, work_ref = refs("intent-a")
-    actor_b, _ = refs("intent-b")
-    declare_actor(work, actor_a)
-    declare_actor(work, actor_b)
-    work.create_work(
-        WorkCreateInput(
-            work_ref=work_ref,
-            kind="maintenance",
-            actor_ref=actor_a,
-            initial_snapshot=snapshot("open"),
-        ),
-        client_request_id=f"create:{work_ref}",
-    )
-    subject = f"resource:test:{uuid4().hex}"
-    for index, actor_ref in enumerate((actor_a, actor_b)):
-        social.declare_intent(
-            CoordinationIntentInput(
-                intent_ref=f"intent:{uuid4().hex}",
-                actor_ref=actor_ref,
-                subject_ref=subject,
-                operation="inspect",
-                work_ref=work_ref,
-                observed_at_ms=10 + index,
-                expires_at_ms=100 + index,
-            ),
-            client_request_id=f"intent-request:{uuid4().hex}",
-        )
-    # Both declarations succeed: an intent is intentionally not a lock or lease.
 
 
 def test_100_actor_dynamic_regrouping_smoke() -> None:
@@ -897,8 +823,6 @@ def test_r2_schema_indexes_and_cursor_table_exist() -> None:
 
     expected_indexes = {
         "work_snapshot_target_change_idx",
-        "work_relation_source_change_idx",
-        "work_relation_target_change_idx",
         "participation_actor_change_idx",
         "topic_space_change_idx",
         "message_topic_change_idx",
@@ -917,7 +841,82 @@ def test_r2_schema_indexes_and_cursor_table_exist() -> None:
         assert conn.execute(
             "SELECT to_regclass('topic_consumption_cursors') IS NOT NULL"
         ).fetchone()[0]
+        assert conn.execute("SELECT to_regclass('work_relations') IS NULL").fetchone()[0]
+        assert conn.execute("SELECT to_regclass('coordination_intents') IS NULL").fetchone()[0]
         assert (
             conn.execute("SELECT schema_version FROM host_v2_schema WHERE singleton").fetchone()[0]
-            == 10
+            == 11
         )
+
+
+def test_schema_11_retirement_guard_refuses_nonempty_optional_lego() -> None:
+    """0011 must fail closed instead of silently deleting newly appeared evidence."""
+    assert DSN is not None
+    import importlib.util
+    from pathlib import Path
+
+    import psycopg
+    from psycopg import sql
+
+    migration_path = (
+        Path(__file__).parents[1]
+        / "migrations"
+        / "versions"
+        / "0011_retire_unproven_optional_legos.py"
+    )
+    spec = importlib.util.spec_from_file_location("host_migration_0011_guard_test", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    schema = f"swf11_guard_{uuid4().hex}"
+    qualified_relation = sql.SQL("{}.{}").format(
+        sql.Identifier(schema), sql.Identifier("work_relations")
+    )
+    try:
+        with psycopg.connect(DSN) as setup:
+            setup.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            setup.execute(
+                sql.SQL("CREATE TABLE {}.work_relations(marker integer NOT NULL)").format(
+                    sql.Identifier(schema)
+                )
+            )
+            setup.execute(
+                sql.SQL("CREATE TABLE {}.coordination_intents(marker integer NOT NULL)").format(
+                    sql.Identifier(schema)
+                )
+            )
+            setup.execute(
+                sql.SQL(
+                    "CREATE TABLE {}.host_v2_schema("
+                    "singleton boolean PRIMARY KEY, schema_version integer NOT NULL)"
+                ).format(sql.Identifier(schema))
+            )
+            setup.execute(
+                sql.SQL("INSERT INTO {}.host_v2_schema VALUES (true, 10)").format(
+                    sql.Identifier(schema)
+                )
+            )
+            setup.execute(sql.SQL("INSERT INTO {} VALUES (1)").format(qualified_relation))
+            setup.commit()
+
+        with psycopg.connect(DSN) as attempt:
+            attempt.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            with pytest.raises(psycopg.errors.RaiseException, match="non-empty work_relations"):
+                attempt.execute(migration._GUARD_AND_DROP)
+            attempt.rollback()
+
+        with psycopg.connect(DSN) as verify:
+            assert verify.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(qualified_relation)
+            ).fetchone()[0] == 1
+            assert verify.execute(
+                sql.SQL("SELECT schema_version FROM {}.host_v2_schema WHERE singleton").format(
+                    sql.Identifier(schema)
+                )
+            ).fetchone()[0] == 10
+    finally:
+        with psycopg.connect(DSN, autocommit=True) as cleanup:
+            cleanup.execute(
+                sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema))
+            )

@@ -11,7 +11,7 @@ def test_attention_uses_owner_rows_not_attention_event_bus() -> None:
     assert "create table attention_events" not in migration
     assert "from work_snapshots" in source
     assert "from messages" in source
-    assert "from coordination_intents" in source
+    assert "from coordination_intents" not in source
 
 
 def test_attention_is_actor_scoped_and_subscription_bounded() -> None:

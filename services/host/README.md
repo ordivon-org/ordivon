@@ -6,7 +6,7 @@ Host v1 is a behavioral/source oracle only. Host v2 does not import `ordivon_hos
 
 ## Agent start
 
-- For current Work/Space/Topic/Message semantics, start with `docs/SOCIAL_WORK_FABRIC_R1.md` and the public Host MCP surface; use `host.status` only for Host/schema readiness.
+- For current Work/Space/Topic/Message semantics, start with `docs/SOCIAL_WORK_FABRIC_R2_SPEC.md` and the public Host MCP surface; use `host.status` only for Host/schema readiness.
 - Host owns semantic Work continuity and collaboration state. Runtime owns Workspace/Job/Attempt/process truth, and Git owns source revision/diff truth.
 - Runtime, Git, provider, and domain references carried by Host are navigation/evidence pointers, not transferred authority; revalidate them with the natural owner before acting.
 - Do not infer system-wide health, execution success, source currentness, or domain completion from Host state alone.
@@ -21,18 +21,20 @@ Host v1 is a behavioral/source oracle only. Host v2 does not import `ordivon_hos
 - Alembic exclusively owns schema creation and migration; the running Host only verifies schema readiness.
 - pytest/Hypothesis remain the executable verification layer.
 
-## Current product surface
+## Current source surface
 
-Host v2 runs Social Work Fabric schema 9 and exposes 21 MCP tools:
+Canonical source expects Social Work Fabric schema 11; the exact MCP source surface is declared once in `mcp-surface.json`. Deployed carrier currentness is separate: verify it with live `host.status` / owner-native tool introspection rather than inferring deployment from Git.
 
 - `host.status`;
 - `actor.declare`;
 - `work.create`, `work.get`, `work.list`, `work.snapshot.commit`;
-- `space.create`, `space.get`, `space.list`, `space.participation.set`;
-- `topic.create`, `topic.resume`;
-- `message.post`, `message.relation.add`, `message.search`;
+- `space.create`, `space.get`, `space.list`, `space.subject.list`, `space.participation.list`, `space.participation.set`;
+- `topic.create`, `topic.list`, `topic.resume`, `topic.cursor.get`, `topic.cursor.ack`;
+- `message.get`, `message.post`, `message.relation.add`, `message.relation.list`, `message.search`;
 - `subscription.follow`, `subscription.unfollow`, `subscription.list`;
-- `attention.get`, `attention.delta`, `attention.ack`.
+- `attention.get`, `attention.delta`, `attention.reentry`, `attention.ack`.
+
+Schema 11 physically retires the never-promoted, repeatedly empty `WorkRelation` and `CoordinationIntent` tables. The normal northbound collaboration model remains ActorRef / Work / Space / Topic / Message / Subscription / Attention.
 
 Legacy `task.*` and `board.*` tools and their active PostgreSQL storage are physically retired. Historical recovery evidence is retained separately and does not constrain the active model.
 
@@ -48,4 +50,4 @@ Production releases are immutable Git-SHA directories with a release-local `.ven
 
 Host v2 intentionally does not restore v1's SQLite Journal/WAL/file-lock machinery, filesystem CAS for normal JSON payloads, separate SQLite Board FTS sidecar, Runtime/Harness/provider proxying, historical cognition execution stack, or a separate ContinuityLens subsystem.
 
-See `docs/SOCIAL_WORK_FABRIC_R1.md` for the current schema-9 collaboration boundary. `docs/HOST_V2_R5_PRODUCTION_CUTOVER.md` and `docs/HOST_V2_R6_CLEANUP.md` remain historical v1→v2/Task-Board-era cutover evidence.
+See `docs/SOCIAL_WORK_FABRIC_R2_SPEC.md` for the current source contract. `docs/SOCIAL_WORK_FABRIC_R1.md`, `docs/HOST_V2_R5_PRODUCTION_CUTOVER.md`, and `docs/HOST_V2_R6_CLEANUP.md` remain historical cutover evidence.

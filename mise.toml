@@ -91,6 +91,7 @@ python3 tools/repo/test_convergence_plan.py
 python3 tools/repo/test_living_view.py
 python3 tools/repo/test_information_census.py
 python3 tools/repo/test_owner_boundaries.py
+python3 tools/repo/test_agent_bootstrap.py
 python3 tools/repo/check_owner_boundaries.py
 python3 tools/repo/check_composition_architecture.py
 python3 tools/repo/check_structure_r2.py

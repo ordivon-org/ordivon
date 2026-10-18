@@ -74,7 +74,7 @@ Tool: `message.relation.list(messageRef, direction, relation?, afterChangeSequen
 
 Every Attention event exposes sorted/deduplicated `reasons[]` derived from the same repeatable-read snapshot.
 
-Vocabulary: `followed_work`, `followed_space`, `followed_topic`, `mentioned`, `replied_to_me`, `own_participation`, `own_coordination_intent`.
+Vocabulary: `followed_work`, `followed_space`, `followed_topic`, `mentioned`, `replied_to_me`, `own_participation`.
 
 Every event also exposes deterministic `navigationKind` (`work | space | topic | subject`) and `navigationRef`. Reasons explain routing only; they are not importance, ranking, assignment, acceptance or authorization.
 
@@ -91,7 +91,6 @@ Output groups raw Attention events by `(navigationKind,navigationRef)`, retainin
 PostgreSQL stays canonical. R2 adds only dominant-query indexes:
 
 - `work_snapshots(work_ref, change_sequence)`
-- source/target Work relation + change sequence
 - `participations(actor_ref, change_sequence)`
 - `topics(space_ref, change_sequence)`
 - `messages(topic_ref, change_sequence)`
@@ -112,6 +111,10 @@ A future physical migration requires at least two Host northbound consumers that
 ## 10. Schema 0010
 
 Add only `topic_consumption_cursors` and the SWR2-07 indexes. No inbox/event/cache table. Host schema version becomes 10.
+
+### Schema 0011 contraction
+
+`WorkRelation` and `CoordinationIntent` are physically retired after a fresh production census again observed zero rows in both tables and no production consumer outside Host. Migration `0011` fails closed if either table is non-empty, then drops only those two unproven optional tables and advances Host to schema 11. Reintroduction requires a new workload-backed design decision; hidden dormant state is not retained for hypothetical future use.
 
 ## 11. Northbound surface
 

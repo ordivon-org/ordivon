@@ -32,26 +32,6 @@ class WorkResponse(TypedDict):
     truthBoundary: str
 
 
-class WorkRelationResponse(TypedDict):
-    schemaVersion: int
-    kind: Literal["ordivon.host-work-relation"]
-    admission: AdmissionWire
-    sourceWorkRef: str
-    relation: Literal["parent_of", "depends_on", "blocks", "relates_to"]
-    targetWorkRef: str
-    createdByActorRef: str
-    createdAt: str
-    truthBoundary: str
-
-
-class WorkRelationsResponse(TypedDict):
-    schemaVersion: int
-    kind: Literal["ordivon.host-work-relations"]
-    workRef: str
-    relations: list[dict[str, Any]]
-    truthBoundary: str
-
-
 class SpaceResponse(TypedDict):
     schemaVersion: int
     kind: Literal["ordivon.host-space"]
@@ -204,23 +184,6 @@ class MessageRelationsResponse(TypedDict):
     hasMore: bool
     nextAfterChangeSequence: int
     rankingApplied: Literal[False]
-    truthBoundary: str
-
-
-class CoordinationIntentResponse(TypedDict):
-    schemaVersion: int
-    kind: Literal["ordivon.host-coordination-intent"]
-    admission: AdmissionWire
-    intentRef: str
-    actorRef: str
-    subjectRef: str
-    workRef: str | None
-    spaceRef: str | None
-    operation: str
-    standing: Literal["active", "released"]
-    observedAtMs: int
-    expiresAtMs: int | None
-    updatedAt: str
     truthBoundary: str
 
 
