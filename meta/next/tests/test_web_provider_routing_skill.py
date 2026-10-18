@@ -22,4 +22,7 @@ def test_web_provider_routing_skill_uses_canonical_monorepo_owner() -> None:
     assert text.count(canonical) == 6
     assert "--requires-existing-user-session" in text
     assert "windows_real_chrome" in text
+    assert "browser.route.plan" in text
+    assert "ordivon.browser-route-readiness-receipt" in text
+    assert "receiptProvenanceVerified" in text
     assert retired not in text

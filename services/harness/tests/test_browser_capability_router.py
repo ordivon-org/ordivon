@@ -217,6 +217,50 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
                 readiness_overrides=self.ready(),
             )
 
+    def test_typed_readiness_receipt_overrides_only_matching_route(self):
+        route_id = "browser-harness-windows-real-chrome-v1"
+        receipt = {
+            "schemaVersion": 1,
+            "kind": "ordivon.browser-route-readiness-receipt",
+            "routeId": route_id,
+            "observerAuthority": "windows_runtime.active_user",
+            "readiness": {"ready": True, "standing": "READY"},
+            "browserEffectAttempted": False,
+            "providerEffectAttempted": False,
+        }
+        value = R.plan_route_with_receipts(
+            self.req(
+                requiredFeatures=["observe-structured", "existing-user-session"],
+                explicitRouteId=route_id,
+            ),
+            [receipt],
+            policy=self.policy(),
+        )
+        self.assertEqual(value["standing"], "SELECTED")
+        row = value["candidates"][0]
+        self.assertEqual(row["readiness"]["observerAuthority"], "windows_runtime.active_user")
+        self.assertTrue(row["readiness"]["externalReceipt"])
+        self.assertFalse(value["authorityGranted"])
+        self.assertFalse(value["executionDispatched"])
+
+    def test_typed_readiness_receipt_rejects_effectful_or_duplicate_evidence(self):
+        route_id = "browser-harness-windows-real-chrome-v1"
+        base = {
+            "schemaVersion": 1,
+            "kind": "ordivon.browser-route-readiness-receipt",
+            "routeId": route_id,
+            "observerAuthority": "windows_runtime.active_user",
+            "readiness": {"ready": False, "standing": "DEVTOOLS_ENDPOINT_UNAVAILABLE"},
+            "browserEffectAttempted": False,
+            "providerEffectAttempted": False,
+        }
+        effectful = dict(base)
+        effectful["browserEffectAttempted"] = True
+        with self.assertRaisesRegex(ValueError, "effect-free"):
+            R.plan_route_with_receipts(self.req(), [effectful], policy=self.policy())
+        with self.assertRaisesRegex(ValueError, "duplicate readiness receipt"):
+            R.plan_route_with_receipts(self.req(), [base, dict(base)], policy=self.policy())
+
     def test_plan_is_digest_stable_for_same_inputs(self):
         a = R.plan_route(
             self.req(),

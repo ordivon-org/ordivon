@@ -59,6 +59,6 @@ Bridge output is **a proposal**, not a Temporal admission receipt. Existing `ser
 
 - RED→GREEN tests: `domains/capital/tests/test_price_plan_events_r1.py`; `services/harness/tests/test_finance_price_plan_wakeup_r1.py`.
 - Official real GET smoke: one SOXLUSDT 4h plan using a **demonstration** threshold returned `NO_EVENT` without a financial effect.
-- Production gaps: refreshable signed account reality when awoken; SOXLUSD-M WebSocket receive and reconnect (last test connected but timed out before mark event); one durable Agent campaign/session binding; Temporal exactly-once wake admission; operator notification delivery; a live Finance Executor **not yet proven ready**. No service is declared SHIPPED until those pass.
+- Production gaps: refreshable signed account reality when awoken; SOXLUSDT USD-M WebSocket **continuous reconnect and 24h unattended health** (2026-10-18 new `/market/ws/` and `/market/stream` routes DID return mark events in a bounded live read-only probe; old `/ws/` timed out); one durable Agent campaign/session binding; Temporal exactly-once wake admission; operator notification delivery; a live Finance Executor **not yet proven ready**. No service is declared SHIPPED until those pass.
 - If the feed is stale, a candle is incomplete/noncontiguous, or provider/client truth conflicts, emit no wake / no order, surface UNKNOWN.
 - Temporal's durable workflow ID plus the exchange's authoritative execution reconciliation must remain distinct. This read-only market event ID cannot serve as order authorization.

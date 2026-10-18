@@ -38,7 +38,10 @@
   "networkV2": {
     "directFallback": false,
     "restAuthority": "binanceUsdmRest",
-    "wsAuthority": "binanceUsdmWs"
+    "wsAuthority": "binanceUsdmWs",
+    "wsMarketRawStreamBase": "wss://fstream.binance.com/market/ws/",
+    "wsMarketCombinedStreamBase": "wss://fstream.binance.com/market/stream?streams=",
+    "legacyWsRootForbidden": true
   },
   "officialClient": {
     "credentialLoadedByPreflight": false,

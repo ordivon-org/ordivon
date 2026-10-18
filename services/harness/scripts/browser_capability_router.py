@@ -535,6 +535,79 @@ def probe_route(route: Mapping[str, Any], required_features: set[str]) -> dict[s
     return {"ready": False, "standing": "UNKNOWN_READINESS_KIND"}
 
 
+def validate_readiness_receipts(
+    raw_receipts: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
+    policy: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    if not isinstance(raw_receipts, (list, tuple)):
+        raise ValueError("readinessReceipts must be a list")
+    if len(raw_receipts) > 32:
+        raise ValueError("readinessReceipts may contain at most 32 items")
+
+    route_by_id = {route["routeId"]: route for route in policy["routes"]}
+    required_fields = {
+        "schemaVersion",
+        "kind",
+        "routeId",
+        "observerAuthority",
+        "readiness",
+        "browserEffectAttempted",
+        "providerEffectAttempted",
+    }
+    overrides: dict[str, dict[str, Any]] = {}
+    for raw in raw_receipts:
+        if not isinstance(raw, Mapping) or set(raw) != required_fields:
+            raise ValueError("invalid browser readiness receipt fields")
+        if raw.get("schemaVersion") != 1 or raw.get("kind") != "ordivon.browser-route-readiness-receipt":
+            raise ValueError("browser readiness receipt identity mismatch")
+        route_id = raw.get("routeId")
+        observer = raw.get("observerAuthority")
+        readiness = raw.get("readiness")
+        if not isinstance(route_id, str) or not route_id or route_id != route_id.strip():
+            raise ValueError("readiness receipt routeId must be non-empty trimmed text")
+        if route_id not in route_by_id:
+            raise ValueError(f"readiness receipt names unknown route: {route_id}")
+        if route_id in overrides:
+            raise ValueError(f"duplicate readiness receipt for route: {route_id}")
+        if not isinstance(observer, str) or not observer or observer != observer.strip():
+            raise ValueError("readiness receipt observerAuthority must be non-empty trimmed text")
+        if raw.get("browserEffectAttempted") is not False or raw.get("providerEffectAttempted") is not False:
+            raise ValueError("browser readiness receipts must be effect-free")
+        if not isinstance(readiness, Mapping) or set(readiness) != {"ready", "standing"}:
+            raise ValueError("readiness receipt readiness must contain only ready and standing")
+        ready = readiness.get("ready")
+        standing = readiness.get("standing")
+        if type(ready) is not bool or not isinstance(standing, str) or not standing or standing != standing.strip():
+            raise ValueError("readiness receipt requires boolean ready and non-empty standing")
+
+        route = route_by_id[route_id]
+        execution = route.get("execution")
+        if observer == "windows_runtime.active_user":
+            if not isinstance(execution, Mapping) or execution.get("target") != "windows_native" or execution.get("windowsAuthority") != "active_user":
+                raise ValueError(
+                    "windows_runtime.active_user receipt may bind only a windows_native active_user route"
+                )
+
+        normalized = {"ready": ready, "standing": standing}
+        normalized["observerAuthority"] = observer
+        normalized["externalReceipt"] = True
+        normalized["receiptProvenanceVerified"] = False
+        normalized["receiptDigest"] = canonical_digest(dict(raw))
+        overrides[route_id] = normalized
+    return overrides
+
+
+def plan_route_with_receipts(
+    raw_request: Mapping[str, Any],
+    raw_receipts: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
+    *,
+    policy: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    policy = policy or load_policy()
+    overrides = validate_readiness_receipts(raw_receipts, policy)
+    return plan_route(raw_request, policy=policy, readiness_overrides=overrides)
+
+
 def plan_route(
     raw_request: Mapping[str, Any],
     *,
@@ -668,6 +741,10 @@ def plan_route(
         "standing": standing,
         "selectedRoute": selected_route,
         "candidates": rows,
+        "authorityGranted": False,
+        "executionDispatched": False,
+        "browserEffectAttempted": False,
+        "providerEffectAttempted": False,
         "nonClaims": [
             "task_authorization",
             "website_compatibility",

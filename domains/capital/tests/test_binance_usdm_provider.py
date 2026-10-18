@@ -223,3 +223,12 @@ def test_private_readonly_preflight_is_credential_free():
     )
     assert "credentialsLoaded=false" in p.stdout
     assert "GET-only" in p.stdout
+
+
+def test_binance_usdm_ws_market_endpoint_uses_2026_supported_paths():
+    network = _config()["networkV2"]
+    assert network["wsAuthority"] == "binanceUsdmWs"
+    assert network["wsMarketRawStreamBase"] == "wss://fstream.binance.com/market/ws/"
+    assert network["wsMarketCombinedStreamBase"] == "wss://fstream.binance.com/market/stream?streams="
+    assert network["legacyWsRootForbidden"] is True
+    assert "wss://fstream.binance.com/ws/" not in network.values()
