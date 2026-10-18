@@ -124,6 +124,21 @@ def _continuation_prompt(value: str) -> str:
     return value
 
 
+def conversation_turn_output_markers(wake_intent_id: str) -> tuple[str, str]:
+    if (
+        not isinstance(wake_intent_id, str)
+        or not wake_intent_id
+        or wake_intent_id != wake_intent_id.strip()
+        or len(wake_intent_id.encode("utf-8")) > 4096
+    ):
+        raise ValueError("wakeIntentId must be non-empty, trimmed, and <= 4096 UTF-8 bytes")
+    suffix = hashlib.sha256(wake_intent_id.encode("utf-8")).hexdigest()[:24]
+    return (
+        f"ORDIVON_AGENT_OUTPUT_BEGIN_{suffix}",
+        f"ORDIVON_AGENT_OUTPUT_END_{suffix}",
+    )
+
+
 def _prompt_file_text(path: Path) -> str:
     value = Path(path).read_text(encoding="utf-8")
     if value.endswith("\r\n"):
@@ -646,6 +661,76 @@ class BrowserlessAutomationService:
             "agentId": agent_id,
             "effectId": request.request_id,
             "providerResource": target_resource,
+            "observation": observation,
+        }
+
+    def conversation_turn_output(
+        self,
+        spec_path: Path,
+        campaign_ref: str,
+        agent_id: str,
+        *,
+        wake_intent_id: str,
+    ) -> dict:
+        """Observe the assistant output for one exact wake/continuation turn."""
+        if self.config.materialization_carrier != "windows-user-browser":
+            raise BrowserlessAutomationHold(
+                "conversation.turnOutput current production surface requires windows-user-browser carrier"
+            )
+        mapping = SQLiteWakeTurnMap(self.config.turn_ledger).get(wake_intent_id)
+        if mapping is None:
+            raise BrowserlessAutomationHold("conversation turn has no durable wake mapping")
+        if (
+            mapping.get("campaignRef") != campaign_ref
+            or mapping.get("agentId") != agent_id
+        ):
+            raise BrowserlessAutomationConflict(
+                "conversation turn wake identity changed campaign or agent"
+            )
+        turn_request_id = mapping.get("turnRequestId")
+        prompt_digest = mapping.get("promptDigest")
+        if not isinstance(turn_request_id, str) or not isinstance(prompt_digest, str):
+            raise BrowserlessAutomationConflict(
+                "conversation turn wake mapping is incomplete"
+            )
+        turn_effect = self._turn_effect_row(turn_request_id)
+        if turn_effect is not None and turn_effect.get("promptDigest") != prompt_digest:
+            raise BrowserlessAutomationConflict(
+                "conversation turn effect prompt digest differs from wake mapping"
+            )
+
+        spec = self.load_spec(spec_path)
+        request = self._materialization(spec, agent_id)
+        census = campaign_census(spec, self.config.ledger)
+        row = next(item for item in census["materializations"] if item["agentId"] == agent_id)
+        if row.get("materializationStanding") != "bound" or not row.get("providerResource"):
+            raise BrowserlessAutomationHold(
+                "conversation turn output requires one provider-bound materialization"
+            )
+        target_resource = str(row["providerResource"])
+        output_begin_marker, output_end_marker = conversation_turn_output_markers(
+            wake_intent_id
+        )
+        with _user_browser_carrier_lease(self.config, blocking=True):
+            observation = self._user_browser_controller().observe_output(
+                effect_id=request.request_id,
+                request_digest=request.request_digest,
+                prompt_digest=prompt_digest,
+                target_resource=target_resource,
+                output_begin_marker=output_begin_marker,
+                output_end_marker=output_end_marker,
+            )
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.conversation-turn-output-observation",
+            "campaignRef": campaign_ref,
+            "agentId": agent_id,
+            "wakeIntentId": wake_intent_id,
+            "turnRequestId": turn_request_id,
+            "effectId": request.request_id,
+            "providerResource": target_resource,
+            "outputBeginMarker": output_begin_marker,
+            "outputEndMarker": output_end_marker,
             "observation": observation,
         }
 

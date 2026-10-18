@@ -1,5 +1,12 @@
 """Product-side composition for bounded Ordivon Agent Runs."""
 
+from .chat_conversation_carrier_r1 import (
+    CHAT_CONVERSATION_AGENT_CATALOG,
+    ChatConversationCarrierBinding,
+    ChatConversationCarrierBridge,
+    ChatConversationMcpPort,
+    ChatConversationSlot,
+)
 from .cognitive_delta_r1 import (
     AgentCognitiveDeltaError,
     project_agent_cognitive_delta,
@@ -57,6 +64,11 @@ from .work_reattachment_r1 import (
 )
 
 __all__ = [
+    "CHAT_CONVERSATION_AGENT_CATALOG",
+    "ChatConversationCarrierBinding",
+    "ChatConversationCarrierBridge",
+    "ChatConversationMcpPort",
+    "ChatConversationSlot",
     "AgentOrientationViewError",
     "project_agent_orientation_view",
     "AgentCognitiveDeltaError",

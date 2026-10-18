@@ -80,6 +80,7 @@ class McpCatalogTests(unittest.TestCase):
                 "conversation.continue",
                 "conversation.wake",
                 "conversation.output",
+                "conversation.turnOutput",
                 "conversation.release",
                 "provider.preflight",
                 "sessionContinuity.repair",

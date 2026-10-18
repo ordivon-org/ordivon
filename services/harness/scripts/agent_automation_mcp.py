@@ -575,6 +575,29 @@ def build_server(settings: McpSettings) -> MCPServer:
         return await _invoke(current_service().conversation_output, path, agentId)
 
     @server.tool(
+        name="conversation.turnOutput",
+        title="Observe exact continuation turn output",
+        description="Read the assistant output for one exact wakeIntentId using its durable wake-to-turn mapping and turn-unique output markers. Read-only; never fills the composer or sends.",
+        annotations=ToolAnnotations(
+            readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+        ),
+    )
+    async def conversation_turn_output(
+        campaignRef: str, agentId: str, wakeIntentId: str
+    ) -> CallToolResult:
+        try:
+            path = current_registry().resolve(campaignRef)
+        except Exception as error:
+            return _tool_error(str(error))
+        return await _invoke(
+            current_service().conversation_turn_output,
+            path,
+            campaignRef,
+            agentId,
+            wake_intent_id=wakeIntentId,
+        )
+
+    @server.tool(
         name="conversation.release",
         title="Release completed user-browser carrier",
         description="Release the exact Windows user-browser carrier only after the bound conversation shows the completed output marker. This performs no provider SEND and does not modify conversation content.",
