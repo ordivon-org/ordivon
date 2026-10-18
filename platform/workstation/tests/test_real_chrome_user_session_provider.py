@@ -56,3 +56,23 @@ def test_materializer_is_content_addressed_and_does_not_activate():
     assert '"activationattempted": false' in text
     for forbidden in ("register-scheduledtask", "start-scheduledtask", "stop-scheduledtask", "unregister-scheduledtask"):
         assert forbidden not in text
+
+def test_real_chrome_routes_loopback_and_webrtc_through_bounded_network():
+    text = PROVIDER.read_text(encoding="utf-8")
+    # Chrome otherwise implicitly bypasses manual proxies for localhost.
+    assert "--proxy-bypass-list=<-loopback>" in text
+    # QUIC suppression alone does not constrain WebRTC non-proxied UDP.
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in text
+    assert "loopbackBypassDisabled" in text
+    assert "nonProxiedWebRtcUdpDisabled" in text
+    assert "$bound -and $quic -and $loopbackBound -and $webrtcBound" in text
+
+def test_chrome_flag_readback_requires_whole_arguments_not_substrings():
+    text = PROVIDER.read_text(encoding="utf-8")
+    assert "function Test-ArgPresent" in text
+    assert "(?<!\\S)" in text
+    assert "(?!\\S)" in text
+    assert "Test-ArgPresent $cmdline" in text
+    assert "($cmdline -match ('--proxy-server='" not in text
+    assert "($cmdline -match [regex]::Escape($LoopbackProxyFlag))" not in text
+    assert "($cmdline -match [regex]::Escape($WebRtcPolicyFlag))" not in text

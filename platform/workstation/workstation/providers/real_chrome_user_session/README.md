@@ -7,6 +7,9 @@ task owns the browser process lifetime after the finite Runtime Job ends.
 The provider does not grant BrowserControlAuthority or ProviderEffectAuthority. Chrome remote
 debugging consent remains an explicit human gate. The default browser network binding is the
 dedicated Network v2 Windows Real Chrome proxy at http://127.0.0.1:19781.
+Chrome's implicit loopback bypass is disabled so localhost requests reach Network's
+private-address rejection boundary, and non-proxied WebRTC UDP is disabled;
+the source/Task action is not proof of live browser egress or a global OS firewall.
 
 The persistent user-data profile may contain site-specific authenticated state owned by the
 interactive user. This provider does not export cookies or transform a browser session into API
