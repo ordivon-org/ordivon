@@ -159,3 +159,55 @@ source_glob = "platform/network/tests/test_gluetun_cold_replacement.py"
 allowed_fragment = 'assert "services/harness" not in src'
 kind = "TEST_ONLY_NEGATIVE_BOUNDARY_ASSERTION"
 contract_ref = "platform/network/docs/UPSTREAM_FIRST_CONVERGENCE_R1.md"
+
+
+# Artifact owns exact locks/specifications and capability semantics; Workstation owns
+# node-local carrier materialization/readback. These seams bind only those explicit
+# source locators/contracts and do not transfer Artifact standing to Workstation.
+[[seams]]
+from_owner = "artifact"
+to_owner = "workstation"
+source_glob = "capabilities/artifact/scripts/artifact_*_environment.py"
+allowed_fragment = "platform/workstation"
+kind = "PUBLIC_OWNER_LOCATOR"
+contract_ref = "capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md"
+
+[[seams]]
+from_owner = "artifact"
+to_owner = "workstation"
+source_glob = "capabilities/artifact/scripts/artifact_registry_doctor.py"
+allowed_fragment = "platform/workstation"
+kind = "PUBLIC_OWNER_LOCATOR"
+contract_ref = "capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md"
+
+[[seams]]
+from_owner = "artifact"
+to_owner = "workstation"
+source_glob = "capabilities/artifact/tests/test_artifact_*_environment.py"
+allowed_fragment = "platform/workstation"
+kind = "TEST_ONLY_OWNER_LOCATOR"
+contract_ref = "capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md"
+
+[[seams]]
+from_owner = "artifact"
+to_owner = "workstation"
+source_glob = "capabilities/artifact/tests/test_artifact_remaining_boundaries_r1.py"
+allowed_fragment = "platform/workstation"
+kind = "TEST_ONLY_OWNER_LOCATOR"
+contract_ref = "capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md"
+
+[[seams]]
+from_owner = "workstation"
+to_owner = "artifact"
+source_glob = "platform/workstation/workstation/providers/artifact_*/*.py"
+allowed_fragment = "capabilities/artifact"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md"
+
+[[seams]]
+from_owner = "workstation"
+to_owner = "artifact"
+source_glob = "platform/workstation/tests/test_artifact_toolchain_materialization_owner.py"
+allowed_fragment = "capabilities/artifact"
+kind = "TEST_ONLY_OWNER_LOCATOR"
+contract_ref = "capabilities/artifact/docs/ARTIFACT_REDECOMPOSITION_R1.md"
