@@ -41,11 +41,18 @@
       "--no-sandbox",
       "--no-first-run",
       "--disable-component-update",
+      "--proxy-server=http://10.252.246.2:19680",
+      "--proxy-bypass-list=<-loopback>;0.0.0.0;0.0.0.0",
+      "--disable-quic",
       "--user-data-dir=/data"
     ],
     "endpointId": "chatgpt-carrier-13",
     "headless": false,
-    "launchArgs": [],
+    "launchArgs": [
+      "--proxy-server=http://10.252.246.2:19680",
+      "--proxy-bypass-list=<-loopback>",
+      "--disable-quic"
+    ],
     "launchOwner": "browserless-puppeteer",
     "networkNamespace": "nv2-browserless-prod",
     "routeFamily": "browserless/chromium",
@@ -182,9 +189,9 @@
           "Segoe UI": "Selawik"
         },
         "network": {
-          "colo": "ICN",
+          "colo": "SIN",
           "http": "http/1.1",
-          "loc": "KR",
+          "loc": "SG",
           "observer": "python-urllib",
           "tls": "TLSv1.3",
           "warp": "off"
@@ -203,5 +210,5 @@
     }
   ],
   "schemaVersion": 1,
-  "witnessId": "browserless-prod-carrier13-live-r2-lkg-20260918"
+  "witnessId": "chatgpt-carrier-13-reseal-6219-d59e-20261019"
 }

@@ -3,56 +3,56 @@
     {
       "browserBinaryDigest": "sha256:8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
       "bundle": "fixtures/browser-security/harness-r2-live-lkg-carrier11-bundle.json",
-      "bundleSha256": "sha256:a5edb47e67570cee733e18db7371d671fcd28fe4a7a44b38ad6d3e6b8fb0dc80",
+      "bundleSha256": "sha256:07b1cecd46c49167f90e800bea164ee5b73641380895cec3cce574a998e1e67b",
       "carrierId": "chatgpt-carrier-11",
       "challengeStanding": null,
       "controlLayerEndpointId": "chatgpt-carrier-11",
       "detectorVersion": "harness-browser-security-r2",
       "manifest": "fixtures/browser-security/harness-r2-live-lkg-carrier11-manifest.json",
-      "manifestSha256": "sha256:24ed74939bd9e529a4b6d79688e70d79576478203193c698cf14f77a3f2bfbc7",
+      "manifestSha256": "sha256:0eff123fbb4b9131b87c8d3c1302c316092b01275ee298cec7422d6947976bd5",
       "networkAuthority": {
         "generationDigest": "sha256:643ae566ae3343f869c25e43920aa9ef741e8f0fa2a4f031767ef9f1853425be",
         "kind": "network-v2",
         "name": "browserless-prod",
         "serviceUnit": "network-v2-browserless.target"
       },
-      "witnessId": "browserless-prod-carrier11-live-r2-run1-20260918"
+      "witnessId": "chatgpt-carrier-11-reseal-6219-d59e-20261019"
     },
     {
       "browserBinaryDigest": "sha256:8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
       "bundle": "fixtures/browser-security/harness-r2-live-lkg-carrier12-bundle.json",
-      "bundleSha256": "sha256:da7b9496da7b7430a733e48a3dd12f0026a4d555ba0308a5deaa8d358f5957a2",
+      "bundleSha256": "sha256:ac45e4a843eb97ddffa47dd5d0ed6c2ff419fec2fbe581e335fa802f98d49e60",
       "carrierId": "chatgpt-carrier-12",
       "challengeStanding": null,
       "controlLayerEndpointId": "chatgpt-carrier-12",
       "detectorVersion": "harness-browser-security-r2",
       "manifest": "fixtures/browser-security/harness-r2-live-lkg-carrier12-manifest.json",
-      "manifestSha256": "sha256:083a1f82e8160360b2a8eb40869c176893b347889b97c43d63929f345783721e",
+      "manifestSha256": "sha256:c860baf3d74c926400855a039a370d1f2b482fec080fa94c089d1609f0c8ecb8",
       "networkAuthority": {
         "generationDigest": "sha256:643ae566ae3343f869c25e43920aa9ef741e8f0fa2a4f031767ef9f1853425be",
         "kind": "network-v2",
         "name": "browserless-prod",
         "serviceUnit": "network-v2-browserless.target"
       },
-      "witnessId": "browserless-prod-carrier12-live-r2-lkg-20260918"
+      "witnessId": "chatgpt-carrier-12-reseal-6219-d59e-20261019"
     },
     {
       "browserBinaryDigest": "sha256:8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
       "bundle": "fixtures/browser-security/harness-r2-live-lkg-carrier13-bundle.json",
-      "bundleSha256": "sha256:daf798c3b7f84172aff765c444b9c9ccd31522fac16f103d6a05b197da2687a3",
+      "bundleSha256": "sha256:0a6b88ab68c180f3e8817c883a707a7b948ee49055e3642b5344d7583141ce1f",
       "carrierId": "chatgpt-carrier-13",
       "challengeStanding": null,
       "controlLayerEndpointId": "chatgpt-carrier-13",
       "detectorVersion": "harness-browser-security-r2",
       "manifest": "fixtures/browser-security/harness-r2-live-lkg-carrier13-manifest.json",
-      "manifestSha256": "sha256:c8ae3904f1edb4552f4a2a117bd5cb51adf4c368becad251c8ba6db31886b444",
+      "manifestSha256": "sha256:2c870b4fe18a8d559aaee9e29c4090fed02839e2ab49f260c556e99daa8d6ad6",
       "networkAuthority": {
         "generationDigest": "sha256:643ae566ae3343f869c25e43920aa9ef741e8f0fa2a4f031767ef9f1853425be",
         "kind": "network-v2",
         "name": "browserless-prod",
         "serviceUnit": "network-v2-browserless.target"
       },
-      "witnessId": "browserless-prod-carrier13-live-r2-lkg-20260918"
+      "witnessId": "chatgpt-carrier-13-reseal-6219-d59e-20261019"
     }
   ],
   "comparisonLaw": {
@@ -62,6 +62,31 @@
   },
   "kind": "ordivon.browser-security-pool-lkg-index",
   "poolId": "browserless-prod-r2-20260918",
+  "reseal": {
+    "allowedEnvironmentalObservationPaths": [
+      "$.network.colo",
+      "$.network.loc"
+    ],
+    "allowedSharedInfrastructureChanges": [
+      "browserBinary",
+      "controlLayer"
+    ],
+    "observedSharedChangedFamilies": [
+      "CF06"
+    ],
+    "observedSharedInfrastructureChanges": [
+      "controlLayer"
+    ],
+    "observedStanding": "GLOBAL_DRIFT",
+    "previousPoolIndexSha256": "sha256:16e7fd96547591c046d9962b0593e2b265ead8ac480c4cc3e41ecff24c89f417",
+    "providerChallengeVisited": false,
+    "providerSendAttempted": false,
+    "rootCauseEstablished": false,
+    "schemaVersion": 1,
+    "sourceHarnessRevision": "6219f5445c3328c2721ec3d99a70d092b3c3c410",
+    "sourcePoolRunReceiptSha256": "sha256:98569110db7c88755c2cc31c315fcc0c3fea4771114cabd9d03553aaa98b25b7",
+    "sourceSecurityRevision": "d59e3375097a35b9bcf9520e44cb0e06c8ac5cc6"
+  },
   "schemaVersion": 1,
   "standing": "LKG_PER_CARRIER"
 }
