@@ -177,7 +177,7 @@ def test_usdm_summary_complete_requires_all_mandatory_sdk_gets():
         "account_information_v3", "futures_account_balance_v3",
         "futures_account_configuration", "get_current_multi_assets_mode",
         "get_current_position_mode", "position_information_v3",
-        "current_all_open_orders",
+        "current_all_open_orders", "current_all_algo_open_orders",
     )
     calls = {name: {"ok": True, "data": {}} for name in required}
     calls["account_information_v3"]["data"] = {
@@ -185,7 +185,7 @@ def test_usdm_summary_complete_requires_all_mandatory_sdk_gets():
         "total_wallet_balance": "0", "total_unrealized_profit": "0",
         "total_margin_balance": "0", "available_balance": "0",
     }
-    for name in ("futures_account_balance_v3", "position_information_v3", "current_all_open_orders"):
+    for name in ("futures_account_balance_v3", "position_information_v3", "current_all_open_orders", "current_all_algo_open_orders"):
         calls[name]["data"] = []
     summary = qualification_summary({
         "symbol": None, "standing": "READ_ONLY_PRIVATE_REALITY_CAPTURED", "calls": calls,

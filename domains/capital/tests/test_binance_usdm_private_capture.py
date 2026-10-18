@@ -122,3 +122,48 @@ def test_legacy_permission_metadata_cannot_claim_success_without_provider_get():
         }
     )
     assert snapshot["permissionStanding"] == "NOT_VERIFIED"
+
+
+
+def test_algo_orders_are_required_separately_from_regular_open_orders():
+    snapshot = {
+        "symbol": "SOXLUSDT",
+        "standing": "READ_ONLY_PRIVATE_REALITY_CAPTURED",
+        "privateAccountDataUsed": True,
+        "calls": {
+            "account_information_v3": {"ok": True, "data": {
+                "total_wallet_balance": "100", "total_unrealized_profit": "0",
+                "total_maint_margin": "0",
+                "total_margin_balance": "100", "total_initial_margin": "0",
+                "available_balance": "100",
+            }},
+            "futures_account_balance_v3": {"ok": True, "data": []},
+            "futures_account_configuration": {"ok": True, "data": {"can_trade": True}},
+            "get_current_multi_assets_mode": {"ok": True, "data": {"multi_assets_margin": True}},
+            "get_current_position_mode": {"ok": True, "data": {"dual_side_position": True}},
+            "position_information_v3": {"ok": True, "data": []},
+            "current_all_open_orders": {"ok": True, "data": []},
+            "notional_and_leverage_brackets": {"ok": True, "data": []},
+        },
+        "externalFinancialWriteAttempted": False,
+    }
+    partial = qualification_summary(snapshot)
+    assert partial["standing"] == "READ_ONLY_PRIVATE_REALITY_PARTIAL"
+    assert partial["algoOrdersObserved"] is False
+    assert partial["algoOpenOrderCount"] is None
+    snapshot["calls"]["current_all_algo_open_orders"] = {"ok": True, "data": [
+        {"symbol": "SOXLUSDT", "algo_id": 88, "trigger_price": "123.45"},
+    ]}
+    complete = qualification_summary(snapshot)
+    assert complete["algoOrdersObserved"] is True
+    assert complete["algoOpenOrderCount"] == 1
+    assert complete["openOrderCount"] == 0
+    assert "123.45" not in str(complete)
+    snapshot["calls"]["current_all_algo_open_orders"] = {"ok": True, "data": {"orders": []}}
+    assert qualification_summary(snapshot)["standing"] == "READ_ONLY_PRIVATE_REALITY_PARTIAL"
+
+
+def test_private_capture_must_query_independent_open_algo_orders_with_official_sdk():
+    source = (ROOT / "src/ordivon_capital/trading/binance_usdm_private_capture.py").read_text()
+    assert "usdm.current_all_algo_open_orders" in source
+    assert '"current_all_algo_open_orders"' in source
