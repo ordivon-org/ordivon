@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from browserless_substrate import BrowserlessPool
+from browserless_substrate import BrowserlessPool, BrowserlessUnavailable
 
 DEFAULT_CONFIG = Path("/etc/ordivon/browser-use-browserless.json")
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -400,9 +400,17 @@ def doctor(executable: str, endpoint, session_id: str) -> dict:
         [executable, "--version"], capture_output=True, text=True, timeout=10, check=False
     )
     health = endpoint.health()
+    session_observation_standing = "NOT_ATTEMPTED"
+    session_observation_detail = None
     if health.get("healthy") is True:
         browserless_standing = "READY"
-        active_sessions = len(endpoint.sessions())
+        try:
+            active_sessions = len(endpoint.sessions())
+            session_observation_standing = "OBSERVED"
+        except BrowserlessUnavailable as error:
+            active_sessions = None
+            session_observation_standing = "UNAVAILABLE"
+            session_observation_detail = str(error)[:500]
     elif _doctor_ready_on_demand(endpoint):
         browserless_standing = "READY_ON_DEMAND"
         active_sessions = None
@@ -417,6 +425,8 @@ def doctor(executable: str, endpoint, session_id: str) -> dict:
         "browserlessHealth": health,
         "browserlessStanding": browserless_standing,
         "activeBrowserlessSessions": active_sessions,
+        "sessionObservationStanding": session_observation_standing,
+        "sessionObservationDetail": session_observation_detail,
         "sessionNameDigest": "sha256:"
         + hashlib.sha256(session_name(session_id).encode()).hexdigest(),
         "credentialsExposed": False,

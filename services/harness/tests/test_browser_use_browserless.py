@@ -226,6 +226,44 @@ class BrowserUseBrowserlessTests(unittest.TestCase):
         self.assertIsNone(value["activeBrowserlessSessions"])
         self.assertFalse(value["browserlessHealth"]["healthy"])
 
+    def test_doctor_preserves_browserless_health_when_session_observation_fails(self):
+        import browser_use_browserless as launcher
+
+        class Endpoint:
+            endpoint_id = "browser-agent-22"
+
+            def health(self):
+                return {"id": self.endpoint_id, "healthy": True, "status": 204}
+
+            def sessions(self):
+                from browserless_substrate import BrowserlessUnavailable
+
+                raise BrowserlessUnavailable(
+                    "Browserless sessions observation failed: curl-rc-7"
+                )
+
+        with mock.patch.object(
+            launcher.subprocess,
+            "run",
+            return_value=__import__("subprocess").CompletedProcess(
+                ["/bin/browser-use", "--version"],
+                0,
+                stdout="browser-use 0.test\n",
+                stderr="",
+            ),
+        ):
+            value = launcher.doctor("/bin/browser-use", Endpoint(), "task:session-race")
+
+        self.assertEqual(value["browserlessStanding"], "READY")
+        self.assertIsNone(value["activeBrowserlessSessions"])
+        self.assertEqual(value["sessionObservationStanding"], "UNAVAILABLE")
+        self.assertEqual(
+            value["sessionObservationDetail"],
+            "Browserless sessions observation failed: curl-rc-7",
+        )
+        self.assertTrue(value["browserlessHealth"]["healthy"])
+
+
     def test_public_surface_is_structured_not_arbitrary_python(self):
         import browser_use_browserless as launcher
 
