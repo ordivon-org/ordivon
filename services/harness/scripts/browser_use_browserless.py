@@ -369,17 +369,54 @@ def close_session(
     }
 
 
+def _doctor_ready_on_demand(endpoint) -> bool:
+    activation_unit = getattr(endpoint, "activation_unit", None)
+    if not isinstance(activation_unit, str) or not activation_unit:
+        return False
+    for unit in (getattr(endpoint, "service_unit", None), activation_unit):
+        if not isinstance(unit, str) or not unit:
+            continue
+        enabled = subprocess.run(
+            ["/usr/bin/systemctl", "is-enabled", unit],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if enabled.stdout.strip() == "masked":
+            return False
+    load = subprocess.run(
+        ["/usr/bin/systemctl", "show", "-p", "LoadState", "--value", activation_unit],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    return load.returncode == 0 and load.stdout.strip() == "loaded"
+
+
 def doctor(executable: str, endpoint, session_id: str) -> dict:
     version = subprocess.run(
         [executable, "--version"], capture_output=True, text=True, timeout=10, check=False
     )
+    health = endpoint.health()
+    if health.get("healthy") is True:
+        browserless_standing = "READY"
+        active_sessions = len(endpoint.sessions())
+    elif _doctor_ready_on_demand(endpoint):
+        browserless_standing = "READY_ON_DEMAND"
+        active_sessions = None
+    else:
+        browserless_standing = "UNAVAILABLE"
+        active_sessions = None
     return {
         "schemaVersion": 1,
         "kind": "ordivon.browser-use-browserless-doctor",
         "browserUseCliVersion": version.stdout.strip() if version.returncode == 0 else None,
         "browserlessEndpointId": endpoint.endpoint_id,
-        "browserlessHealth": endpoint.health(),
-        "activeBrowserlessSessions": len(endpoint.sessions()),
+        "browserlessHealth": health,
+        "browserlessStanding": browserless_standing,
+        "activeBrowserlessSessions": active_sessions,
         "sessionNameDigest": "sha256:"
         + hashlib.sha256(session_name(session_id).encode()).hexdigest(),
         "credentialsExposed": False,

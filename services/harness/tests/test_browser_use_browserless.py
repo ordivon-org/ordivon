@@ -190,6 +190,42 @@ class BrowserUseBrowserlessTests(unittest.TestCase):
         self.assertEqual(value["standing"], "CLOSED")
         self.assertEqual(value["lifecycle"]["standing"], "COLD")
 
+    def test_doctor_reports_cold_lane_ready_on_demand_without_session_probe(self):
+        import browser_use_browserless as launcher
+
+        class Endpoint:
+            endpoint_id = "browser-agent-22"
+            service_unit = "ordivon-browserless@22.service"
+            activation_unit = "ordivon-browser-agent.target"
+
+            def health(self):
+                return {"id": self.endpoint_id, "healthy": False, "detail": "curl-rc-7"}
+
+            def sessions(self):
+                raise AssertionError("cold doctor must not query sessions")
+
+        def run(args, **_kwargs):
+            if args == ["/bin/browser-use", "--version"]:
+                return __import__("subprocess").CompletedProcess(
+                    args, 0, stdout="browser-use 0.test\n", stderr=""
+                )
+            if args[:2] == ["/usr/bin/systemctl", "is-enabled"]:
+                return __import__("subprocess").CompletedProcess(
+                    args, 0, stdout="disabled\n", stderr=""
+                )
+            if args[:4] == ["/usr/bin/systemctl", "show", "-p", "LoadState"]:
+                return __import__("subprocess").CompletedProcess(
+                    args, 0, stdout="loaded\n", stderr=""
+                )
+            raise AssertionError(args)
+
+        with mock.patch.object(launcher.subprocess, "run", side_effect=run):
+            value = launcher.doctor("/bin/browser-use", Endpoint(), "task:cold")
+
+        self.assertEqual(value["browserlessStanding"], "READY_ON_DEMAND")
+        self.assertIsNone(value["activeBrowserlessSessions"])
+        self.assertFalse(value["browserlessHealth"]["healthy"])
+
     def test_public_surface_is_structured_not_arbitrary_python(self):
         import browser_use_browserless as launcher
 

@@ -34,6 +34,11 @@ def test_readiness_has_no_credential_surface():
     assert 'userContextProven":false' in r
     lowered = (X / "README.md").read_text().lower()
     assert "does not read" in lowered
+    assert "must not be used to infer absence of a browser session" in lowered
+    assert "live domain readback" in lowered
+    assert "never extract, copy, or repurpose" in lowered
+    assert "auth_token" in lowered
+    assert "ct0" in lowered
 
 
 def test_fault_acceptance_is_consumer_scoped_and_never_stops_shared_provider():

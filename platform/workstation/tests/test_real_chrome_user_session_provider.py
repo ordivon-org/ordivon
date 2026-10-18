@@ -3,6 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER = ROOT / "workstation" / "providers" / "real_chrome_user_session" / "RealChromeUserSessionProvider.ps1"
 MAT = ROOT / "workstation" / "providers" / "real_chrome_user_session" / "materialize.py"
+README = ROOT / "workstation" / "providers" / "real_chrome_user_session" / "README.md"
 
 
 def test_provider_uses_interactive_task_scheduler_without_credentials():
@@ -36,6 +37,16 @@ def test_provider_refuses_ambiguous_start_and_running_task_replacement():
     assert "refusing start while Chrome is already running" in text
     assert "refusing to replace a running real-Chrome carrier task" in text
     assert "refusing to remove a running real-Chrome carrier task" in text
+
+
+def test_provider_keeps_browser_session_state_separate_from_api_credentials():
+    text = README.read_text(encoding="utf-8").lower()
+    normalized = " ".join(text.split())
+    assert "site-specific authenticated state" in normalized
+    assert "does not export cookies" in normalized
+    assert "live domain readback" in normalized
+    assert "api credentials" in normalized
+    assert "does not grant" in normalized
 
 
 def test_materializer_is_content_addressed_and_does_not_activate():

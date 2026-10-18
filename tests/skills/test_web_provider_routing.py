@@ -108,6 +108,38 @@ class WebInteractionRouteTests(unittest.TestCase):
         self.assertEqual(value["state"], "available")
         self.assertEqual(value["bindingTool"], str(tool))
 
+    def test_browser_use_health_accepts_cold_on_demand_doctor(self):
+        import json
+        import tempfile
+
+        doctor = {
+            "browserlessEndpointId": "browser-agent-22",
+            "browserlessHealth": {"healthy": False, "detail": "curl-rc-7"},
+            "browserlessStanding": "READY_ON_DEMAND",
+            "activeBrowserlessSessions": None,
+            "credentialsExposed": False,
+            "arbitraryPythonExposed": False,
+        }
+        proc = mock.Mock(returncode=0, stdout=json.dumps(doctor) + "\n", stderr="")
+        config = {
+            "browserSubstrate": {
+                "endpoints": [{"id": "browser-agent-22"}]
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            config_path = Path(td) / "browser-use.json"
+            action_path = Path(td) / "browser_use_browserless.py"
+            config_path.write_text(json.dumps(config))
+            action_path.write_text("#!/usr/bin/env python3\n")
+            with (
+                mock.patch.object(R, "BROWSER_USE_CONFIG", config_path),
+                mock.patch.object(R, "BROWSER_USE_ACTION", action_path),
+                mock.patch.object(R.subprocess, "run", return_value=proc),
+            ):
+                value = R._browser_use_health()
+        self.assertEqual(value["state"], "available")
+        self.assertEqual(value["lifecycleStanding"], "READY_ON_DEMAND")
+
     def test_invalid_mixed_browser_semantics_rejected(self):
         with self.assertRaises(ValueError):
             R.TaskNeeds(
