@@ -30,7 +30,16 @@ def _missing(value: Any) -> bool:
     return str(value).strip().lower() in {"", "nan", "none", "nat"}
 
 
-def build_fix_intent(*, client_order_id: str, quantity: str, side: str = "BUY") -> dict[str, Any]:
+def _binance_venue_symbol(instrument: str) -> str:
+    if not isinstance(instrument, str) or not instrument.endswith(".BINANCE"):
+        raise NonLiveQualificationError("Nautilus Binance instrument identity required")
+    base = instrument.removesuffix(".BINANCE").removesuffix("-PERP")
+    if not base or not base.isascii() or not base.isalnum() or base != base.upper():
+        raise NonLiveQualificationError("invalid Binance venue instrument identity")
+    return base
+
+
+def build_fix_intent(*, client_order_id: str, quantity: str, side: str = "BUY", symbol: str = "BTCUSDT") -> dict[str, Any]:
     if not client_order_id:
         raise NonLiveQualificationError("client_order_id required")
     q = Decimal(str(quantity))
@@ -41,7 +50,7 @@ def build_fix_intent(*, client_order_id: str, quantity: str, side: str = "BUY") 
         "msgType": "D",
         "clOrdId": client_order_id,
         "exDestination": "BINANCE",
-        "symbol": "BTCUSDT",
+        "symbol": symbol,
         "side": "1" if side.upper() == "BUY" else "2",
         "ordType": "1",
         "orderQty": format(q, "f"),
@@ -69,7 +78,7 @@ def nautilus_episode_to_reality(episode: dict[str, Any]) -> dict[str, Any]:
         normalized_orders.append({
             "venueOrderId": str(venue_order_id),
             "clientOrderId": str(row.get("client_order_id")),
-            "instrumentId": str(row.get("instrument_id") or "BTCUSDT.BINANCE"),
+            "instrumentId": _binance_venue_symbol(row.get("instrument_id")),
             "side": str(row.get("side") or "BUY"),
             "orderType": str(row.get("type") or "MARKET"),
             "timeInForce": str(row.get("time_in_force") or "GTC"),
@@ -135,6 +144,7 @@ def reconcile_nautilus_episode(episode: dict[str, Any]) -> dict[str, Any]:
         client_order_id=str(order.get("client_order_id")),
         quantity=str(order.get("quantity") or "0"),
         side=str(order.get("side") or "BUY"),
+        symbol=_binance_venue_symbol(order.get("instrument_id")),
     )
     reality = nautilus_episode_to_reality(episode)
     result = reconcile_fix_intent(intent=intent, reality=reality)

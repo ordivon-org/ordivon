@@ -56,3 +56,12 @@ def test_unknown_after_submission_retains():
     x = reconcile_unknown_after_submission(client_order_id="C1", quantity="1")
     assert x["reconciliation"]["standing"] == "UNKNOWN"
     assert x["reconciliation"]["reservationResolution"] == "NO_MUTATION"
+
+
+def test_soxl_equity_perp_nautilus_identity_matches_venue_order():
+ x=episode('FILLED',filled='1',fills=[{'client_order_id':'C1','venue_order_id':'V1','trade_id':'T1','instrument_id':'SOXLUSDT-PERP.BINANCE','last_qty':'1','last_px':'90'}])
+ x['orders'][0]['instrument_id']='SOXLUSDT-PERP.BINANCE'
+ out=reconcile_nautilus_episode(x)
+ assert out['intent']['symbol']=='SOXLUSDT'
+ assert out['reality']['orderHistory'][0]['instrumentId']=='SOXLUSDT'
+ assert out['reconciliation']['standing']=='POSITIVE_EXECUTION'

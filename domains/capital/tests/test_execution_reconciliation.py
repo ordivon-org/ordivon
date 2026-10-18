@@ -32,7 +32,7 @@ def test_absence_from_snapshot_is_unknown_not_no_effect():
  assert x['standing']=='UNKNOWN'; assert x['reservationResolution']=='NO_MUTATION'
 
 def test_exact_authoritative_negative_lookup_can_release():
- exact={'venue':'BINANCE','clientOrderId':'C-1','authoritative':True,'querySucceeded':True,'orderFound':False,'fillFound':False}
+ exact={'venue':'BINANCE','instrumentId':'BTCUSDT','clientOrderId':'C-1','authoritative':True,'querySucceeded':True,'orderFound':False,'fillFound':False}
  x=reconcile_fix_intent(intent=INTENT,reality=reality(),exact_lookup=exact)
  assert x['standing']=='PROVEN_NO_EFFECT'; assert x['reservationResolution']=='VOID_PENDING_TRANSFER'
 
@@ -54,5 +54,21 @@ def test_partial_or_wrong_product_binance_snapshot_never_admits_execution():
   provider=reality(orders=[order('FILLED','0.1')],permission='USER_DATA_GET_VERIFIED')
   provider.update({'product':product,'sourceStatus':status})
   result=reconcile_fix_intent(intent=INTENT,reality=provider)
+  assert result['standing']=='UNKNOWN'
+  assert result['reservationResolution']=='NO_MUTATION'
+
+
+def test_duplicate_client_id_on_different_instrument_never_proves_target_fill():
+ mismatched = {**order('FILLED','0.1'),'instrumentId':'SOXLUSDT'}
+ result=reconcile_fix_intent(intent=INTENT,reality=reality(history=[mismatched],fills=[fill()]))
+ assert result['standing']=='UNKNOWN'
+ assert result['reservationResolution']=='NO_MUTATION'
+
+
+def test_missing_executed_quantity_cannot_be_interpreted_as_terminal_zero_fill():
+ for removed in ('executedQty','originalQty'):
+  malformed = order('CANCELED','0')
+  malformed.pop(removed)
+  result=reconcile_fix_intent(intent=INTENT,reality=reality(history=[malformed],fills_complete=True))
   assert result['standing']=='UNKNOWN'
   assert result['reservationResolution']=='NO_MUTATION'

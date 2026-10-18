@@ -123,6 +123,7 @@ def simulate_exchange_episode(
         exact_lookup = {
             "venue": venue,
             "clientOrderId": clid,
+            "instrumentId": intent.get("symbol"),
             "authoritative": True,
             "querySucceeded": True,
             "orderFound": False,
