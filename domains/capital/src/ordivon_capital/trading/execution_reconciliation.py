@@ -64,11 +64,11 @@ def _status_to_fix(venue: str, status: str | None) -> tuple[str | None, str | No
     raise ReconciliationError(f'unsupported venue: {venue}')
 
 
-def _find_orders(snapshot: dict[str, Any], client_order_id: str) -> list[dict[str, Any]]:
+def _find_orders(snapshot: dict[str, Any], client_order_id: str, instrument_id: str) -> list[dict[str, Any]]:
     rows=[]
     for bucket in ('openOrders','orderHistory'):
         for row in snapshot.get(bucket) or []:
-            if isinstance(row,dict) and row.get('clientOrderId') == client_order_id:
+            if isinstance(row,dict) and row.get('clientOrderId') == client_order_id and row.get('instrumentId') == instrument_id:
                 rows.append(row)
     return rows
 
@@ -107,7 +107,10 @@ def reconcile_fix_intent(
     clid=str(intent.get('clOrdId') or '')
     if not clid:
         raise ReconciliationError('FIX ClOrdID required')
-    orders=_find_orders(reality,clid)
+    instrument_id=str(intent.get('symbol') or '').strip()
+    if not instrument_id:
+        raise ReconciliationError('FIX Symbol required')
+    orders=_find_orders(reality,clid,instrument_id)
     fills=_matched_fills(reality,orders)
 
     if fills:
@@ -118,7 +121,12 @@ def reconcile_fix_intent(
 
     if orders:
         order=orders[-1]
-        executed=_dec(order.get('executedQty','0'))
+        if not all(order.get(k) not in (None,'') for k in ('originalQty','executedQty')):
+            return _result(intent,venue,'UNKNOWN',None,[], 'order quantity missing')
+        original=_dec(order['originalQty'])
+        executed=_dec(order['executedQty'])
+        if not original.is_finite() or not executed.is_finite() or original <= 0 or executed < 0 or executed > original:
+            return _result(intent,venue,'UNKNOWN',None,[], 'inconsistent order quantity')
         exec_type,ord_status=_status_to_fix(venue,order.get('status'))
         lifecycle=_lifecycle(order,exec_type,ord_status)
         if executed > 0 or ord_status in {'1','2'}:
@@ -131,7 +139,7 @@ def reconcile_fix_intent(
         return _result(intent,venue,'PARTIAL_OPEN',lifecycle,[], 'order exists but effect is not terminal zero-fill or positive execution')
 
     if exact_lookup is not None:
-        if exact_lookup.get('venue') != venue or exact_lookup.get('clientOrderId') != clid:
+        if exact_lookup.get('venue') != venue or exact_lookup.get('clientOrderId') != clid or exact_lookup.get('instrumentId') != instrument_id:
             raise ReconciliationError('exact lookup identity mismatch')
         if exact_lookup.get('authoritative') is not True or exact_lookup.get('querySucceeded') is not True:
             return _result(intent,venue,'UNKNOWN',None,[], 'exact lookup not authoritative/current')

@@ -126,3 +126,16 @@ One existing real Binance **USD-M SOXLUSDT TRADIFI_PERPETUAL** position, one sim
 - **REUSE / COMPOSE:** The existing FIX reconciliation engine now additionally recognizes venue BINANCE + product USDⓈ-M_FUTURES + sourceStatus READ_ONLY_PRIVATE_REALITY_CAPTURED + permissionStanding USER_DATA_GET_VERIFIED. A partial snapshot or wrong product stays UNKNOWN / NO_MUTATION.
 - **TDD evidence:** Two additional tests reproduced the old false UNKNOWN and defended the negative paths; after minimal implementation, eight reconciliation tests and Ruff passed.
 - **Boundary:** This is a fact-interpretation fix, not live order admission. It does not add trades, cancellation, capital transfers or leverage/account changes. Exact order IDs, uncertain HTTP 503 and exchange reconciliation after dispatch remain to be qualified.
+
+
+### R5 — Strict order identity and amount gate (2026-10-19)
+
+- The existing FIX reconciler matched clientOrderId but not instrumentId. It now requires both to identify an exchange order; exact provider negative lookup also requires the same instrument.
+- Previously an order with status CANCELED and missing originalQty or executedQty could be treated as a terminal zero-fill. Missing, nonfinite, negative or inconsistent amounts now yield UNKNOWN with NO_MUTATION, not false release of the pending order-effect reservation.
+- Both defects were reproduced by RED tests. The repaired reconciler passes all ten focused tests and Ruff; the change has no exchange order, margin or account write effect.
+- This does not qualify real Binance order submission or unattended event monitoring.
+
+
+### R6 — nonlive adapter compatibility after strict order matching
+
+The complete Capital suite exposed missing instrumentId in simulated DENY exact lookup and a Nautilus .BINANCE name versus the FIX exchange symbol. Neither warranted weakening identity checks. The existing simulated-effect envelope now binds exact Symbol; the Nautilus adapter converts validated Binance venue instrument identifiers, including SOXLUSDT-PERP.BINANCE, at the adapter boundary. A new SOXL nonlive fill test and the full Capital non-provider suite pass. No production execution authorization was changed.
