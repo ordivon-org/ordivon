@@ -296,6 +296,7 @@ USDM_REQUIRED_ROW_FIELDS: dict[str, tuple[str, ...]] = {
     'current_all_open_orders': (
         'order_id', 'symbol', 'orig_qty', 'executed_qty', 'price',
     ),
+    'current_all_algo_open_orders': ('algo_id', 'symbol'),
     'account_trade_list': ('id', 'order_id', 'symbol', 'qty', 'price'),
     'get_income_history': ('income',),
 }
@@ -342,6 +343,7 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     adl_data = _sdk_data(calls.get('position_adl_quantile_estimation'))
     position_rows = validated_usdm_rows('position_information_v3', _sdk_data(calls.get('position_information_v3')))
     order_rows = validated_usdm_rows('current_all_open_orders', _sdk_data(calls.get('current_all_open_orders')))
+    algo_rows = validated_usdm_rows('current_all_algo_open_orders', _sdk_data(calls.get('current_all_algo_open_orders')))
     trade_rows = validated_usdm_rows('account_trade_list', _sdk_data(calls.get('account_trade_list')))
 
     balances: list[dict[str, Any]] = []
@@ -407,6 +409,21 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
             'venueTimestampMs': row.get('update_time') or row.get('time'),
         })
 
+    # Binance native Algo conditional orders live outside the ordinary open-orders list.
+    # Keep them distinct; do not silently claim ordinary-order coverage is complete.
+    algo_orders = [{
+        'venueAlgoId': str(row.get('algo_id')),
+        'clientAlgoId': row.get('client_algo_id'),
+        'instrumentId': row.get('symbol'),
+        'side': row.get('side'),
+        'positionSide': row.get('position_side'),
+        'orderType': row.get('order_type'),
+        'status': row.get('algo_status'),
+        'closePosition': row.get('close_position'),
+        'quantity': _optional_d(row.get('quantity'), 'binance_usdm.algo.quantity'),
+        'triggerPrice': _optional_d(row.get('trigger_price'), 'binance_usdm.algo.trigger_price'),
+    } for row in algo_rows or []]
+
     fills = []
     for row in trade_rows or []:
         fills.append({
@@ -434,13 +451,17 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': positions,
         'openOrders': open_orders,
+        'algoOpenOrders': algo_orders,
         'orderHistory': [],
         'fills': fills,
         'coverage': {
             'accountComplete': account_complete,
             'balancesComplete': balance_rows is not None,
             'positionsComplete': position_rows is not None,
-            'openOrdersComplete': order_rows is not None,
+            'openOrdersComplete': order_rows is not None and algo_rows is not None and not envelope.get('symbol'),
+            'standardOpenOrdersComplete': order_rows is not None,
+            'algoOpenOrdersComplete': algo_rows is not None,
+            'algoOpenOrdersScope': 'SYMBOL' if envelope.get('symbol') else 'ACCOUNT',
             'fillsComplete': trade_rows is not None,
             'leverageBracketComplete': bracket_data is not None,
             'adlComplete': adl_data is not None,

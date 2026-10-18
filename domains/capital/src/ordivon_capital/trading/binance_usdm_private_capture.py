@@ -135,6 +135,12 @@ def capture(
             usdm.current_all_open_orders,
             recv_window=5000,
         ),
+        "current_all_algo_open_orders": _call(
+            "current_all_algo_open_orders",
+            usdm.current_all_algo_open_orders,
+            symbol=symbol,
+            recv_window=5000,
+        ),
         "get_income_history": _call(
             "get_income_history",
             usdm.get_income_history,
@@ -175,6 +181,7 @@ def capture(
         "get_current_position_mode",
         "position_information_v3",
         "current_all_open_orders",
+        "current_all_algo_open_orders",
     )
     if symbol:
         required = (*required, "notional_and_leverage_brackets")
@@ -203,6 +210,7 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
 
     positions = observed_rows("position_information_v3")
     orders = observed_rows("current_all_open_orders")
+    algo_orders = observed_rows("current_all_algo_open_orders")
     trades = observed_rows("account_trade_list")
     income = observed_rows("get_income_history")
     standing = result.get("standing")
@@ -225,6 +233,7 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
     if (
         positions is None
         or orders is None
+        or algo_orders is None
         or not account_valid
         or not all(
             isinstance(calls.get(name), dict) and calls[name].get("ok") is True
@@ -281,6 +290,9 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
             else None
         ),
         "openOrderCount": len(orders) if orders is not None else None,
+        "algoOrdersObserved": algo_orders is not None,
+        "algoOrdersScope": "SYMBOL" if result.get("symbol") else "ACCOUNT",
+        "algoOpenOrderCount": len(algo_orders) if algo_orders is not None else None,
         "tradeRowCount": len(trades) if trades is not None else None,
         "incomeSampleRowCount": len(income) if income is not None else None,
         "incomeHistoryComplete": False,

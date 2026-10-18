@@ -79,6 +79,11 @@ def test_binance_usdm_observer_preserves_provider_risk_truth_without_execution_a
           'notional':'178','margin_asset':'USDT','initial_margin':'35.6','maint_margin':'1.78',
           'position_initial_margin':'35.6','open_order_initial_margin':'0','adl':1,'update_time':20}]},
         'current_all_open_orders':{'ok':True,'data':[]},
+        'current_all_algo_open_orders':{'ok':True,'data':[{
+          'algo_id':301,'client_algo_id':'test-existing','symbol':'SNDKUSDT',
+          'position_side':'LONG','side':'SELL','order_type':'STOP_MARKET',
+          'algo_status':'NEW','quantity':'0.1','trigger_price':'1200',
+          'close_position':False}]},
         'account_trade_list':{'ok':True,'data':[{
           'id':1,'order_id':2,'symbol':'SNDKUSDT','side':'BUY','position_side':'BOTH',
           'qty':'0.1','price':'1500','commission':'0.05','commission_asset':'USDT',
@@ -89,6 +94,16 @@ def test_binance_usdm_observer_preserves_provider_risk_truth_without_execution_a
     assert x['permissionStanding']=='USER_DATA_GET_VERIFIED'
     assert x['product']=='USDⓈ-M_FUTURES'
     assert x['balances'][0]['total']=='100'
+    assert x['coverage']['openOrdersComplete'] is True
+    assert x['coverage']['algoOpenOrdersComplete'] is True
+    assert x['algoOpenOrders'][0]['venueAlgoId'] == '301'
+    assert x['algoOpenOrders'][0]['triggerPrice'] == '1200'
+    env['symbol'] = 'SNDKUSDT'
+    scoped = normalize_binance_usdm_observer(env)
+    assert scoped['coverage']['standardOpenOrdersComplete'] is True
+    assert scoped['coverage']['algoOpenOrdersComplete'] is True
+    assert scoped['coverage']['algoOpenOrdersScope'] == 'SYMBOL'
+    assert scoped['coverage']['openOrdersComplete'] is False
     assert x['positions'][0]['liquidationPx']=='1200'
     assert x['positions'][0]['maintenanceMargin']=='1.78'
     assert x['leverageBracket']['actual_instance'][0]['brackets'][0]['initial_leverage']==75
@@ -106,4 +121,6 @@ def test_binance_usdm_observer_never_upgrades_unverified_permission():
     }
     x=normalize_binance_usdm_observer(env)
     assert x['permissionStanding']=='NOT_VERIFIED'
+    assert x['coverage']['algoOpenOrdersComplete'] is False
+    assert x['coverage']['openOrdersComplete'] is False
     assert x['executionAdmitted'] is False

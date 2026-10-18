@@ -108,6 +108,7 @@
       "position_adl_quantile_estimation",
       "position_information_v3",
       "current_all_open_orders",
+      "current_all_algo_open_orders",
       "account_trade_list"
     ],
     "securityType": "USER_DATA",
