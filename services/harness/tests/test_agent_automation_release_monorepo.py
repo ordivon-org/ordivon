@@ -215,6 +215,12 @@ def test_temporal_worker_dependency_contract_includes_official_mcp_client():
     assert 'LoadCredential=gateway-local-bearer:/etc/ordivon/gateway/local-client-bearer' in unit
     assert 'ORDIVON_AGENT_GATEWAY_BEARER_TOKEN_FILE=%d/gateway-local-bearer' in unit
 
+def test_mcp_user_browser_tools_receive_gateway_service_identity():
+    unit = (ROOT / "systemd" / "ordivon-agent-automation-mcp.service").read_text()
+    assert "LoadCredential=gateway-local-bearer:/etc/ordivon/gateway/local-client-bearer" in unit
+    assert "ORDIVON_AGENT_GATEWAY_BEARER_TOKEN_FILE=%d/gateway-local-bearer" in unit
+
+
 def test_runtime_contract_persists_windows_user_browser_binding():
     contract = tomllib.loads((ROOT / 'config' / 'agent-automation.toml').read_text())
     binding = contract['agent_automation']['windows_user_browser']
