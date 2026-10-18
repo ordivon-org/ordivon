@@ -1,4 +1,10 @@
 { config, pkgs, ... }:
+let
+  # Dependabot tracks the exact upstream CLI package in codex-cli/package.json.
+  # Do not duplicate a manually maintained version in this Nix configuration.
+  codexManifest = builtins.fromJSON (builtins.readFile ../codex-cli/package.json);
+  codexVersion = codexManifest.dependencies."@openai/codex";
+in
 {
   home.username = "root";
   home.homeDirectory = "/root";
@@ -115,7 +121,7 @@
   # rather than introducing a second package manager or CLI wrapper.
   home.file."tools/bin/codex".source =
     config.lib.file.mkOutOfStoreSymlink
-      "/root/tools/share/codex-npm-0.163.0/node_modules/@openai/codex/bin/codex.js";
+      "/root/tools/share/codex-npm-${codexVersion}/node_modules/@openai/codex/bin/codex.js";
 
   # n8n package/materialization authority is Nixpkgs. Workstation owns only the
   # first-PATH command materialization; n8n owns its workflow/integration behavior.
