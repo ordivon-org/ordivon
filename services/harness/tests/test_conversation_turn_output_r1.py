@@ -10,9 +10,10 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from agent_automation_browserless import (  # noqa: E402
-    BrowserlessAutomationService,
-    conversation_turn_output_markers,
+from agent_automation_browserless import BrowserlessAutomationService  # noqa: E402
+from agent_automation_mcp import (  # noqa: E402
+    _conversation_turn_output,
+    _conversation_turn_output_markers,
 )
 from sqlite_wake_turn_map import SQLiteWakeTurnMap  # noqa: E402
 
@@ -68,9 +69,9 @@ def test_observation_request_binds_turn_unique_markers():
 
 
 def test_turn_output_markers_are_stable_and_distinct():
-    first = conversation_turn_output_markers("wake:child:a")
-    assert first == conversation_turn_output_markers("wake:child:a")
-    assert first != conversation_turn_output_markers("wake:child:b")
+    first = _conversation_turn_output_markers("wake:child:a")
+    assert first == _conversation_turn_output_markers("wake:child:a")
+    assert first != _conversation_turn_output_markers("wake:child:b")
     assert first[0].startswith("ORDIVON_AGENT_OUTPUT_BEGIN_")
     assert first[1].startswith("ORDIVON_AGENT_OUTPUT_END_")
 
@@ -109,7 +110,11 @@ def test_conversation_turn_output_reuses_wake_mapping_and_unique_markers(tmp_pat
     }
     svc._materialization = mock.Mock(return_value=request)
     svc._turn_effect_row = mock.Mock(
-        return_value={"promptDigest": prompt_digest, "state": "COMPLETED"}
+        return_value={
+            "promptDigest": prompt_digest,
+            "targetCoordinate": "https://chatgpt.com/c/abcdefghi",
+            "state": "COMPLETED",
+        }
     )
     svc._user_browser_controller = mock.Mock(return_value=controller)
     svc.load_spec = mock.Mock(return_value=object())
@@ -123,18 +128,19 @@ def test_conversation_turn_output_reuses_wake_mapping_and_unique_markers(tmp_pat
             }
         ]
     }
-    with (
-        mock.patch("agent_automation_browserless.campaign_census", return_value=census),
-        mock.patch("agent_automation_browserless._user_browser_carrier_lease", return_value=nullcontext()),
+    svc.census = mock.Mock(return_value=census)
+    with mock.patch(
+        "agent_automation_mcp._user_browser_carrier_lease", return_value=nullcontext()
     ):
-        value = svc.conversation_turn_output(
+        value = _conversation_turn_output(
+            svc,
             tmp_path / "spec.json",
             "sha256:" + "a" * 64,
             "A01",
-            wake_intent_id=wake,
+            wake,
         )
 
-    begin, end = conversation_turn_output_markers(wake)
+    begin, end = _conversation_turn_output_markers(wake)
     controller.observe_output.assert_called_once_with(
         effect_id="effect-1",
         request_digest="sha256:" + "b" * 64,

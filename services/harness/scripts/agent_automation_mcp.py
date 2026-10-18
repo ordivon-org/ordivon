@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hmac
+import hashlib
 import json
 import os
 import stat
@@ -34,9 +35,11 @@ from agent_automation_browserless import (  # noqa: E402
     BrowserlessAutomationHold,
     BrowserlessAutomationService,
     _read_json,
+    _user_browser_carrier_lease,
 )
 from agent_automation_registry import AgentAutomationRegistryError, CampaignRegistry  # noqa: E402
 import browser_capability_router as browser_router  # noqa: E402
+from sqlite_wake_turn_map import SQLiteWakeTurnMap  # noqa: E402
 from standard_identifiers import UUID7_PATTERN  # noqa: E402
 
 DEFAULT_BIND = "127.0.0.1"
@@ -261,6 +264,91 @@ async def _invoke(fn, *args, **kwargs) -> CallToolResult:
             f"{type(error).__name__}: operation failed", effect_commit_state="unknown"
         )
 
+
+
+def _conversation_turn_output_markers(wake_intent_id: str) -> tuple[str, str]:
+    if (
+        not isinstance(wake_intent_id, str)
+        or not wake_intent_id
+        or wake_intent_id != wake_intent_id.strip()
+        or len(wake_intent_id.encode()) > 4096
+    ):
+        raise ValueError("wakeIntentId must be non-empty, trimmed, and <= 4096 UTF-8 bytes")
+    suffix = hashlib.sha256(wake_intent_id.encode()).hexdigest()[:24]
+    return (
+        f"ORDIVON_AGENT_OUTPUT_BEGIN_{suffix}",
+        f"ORDIVON_AGENT_OUTPUT_END_{suffix}",
+    )
+
+
+def _conversation_turn_output(
+    service: BrowserlessAutomationService,
+    spec_path: Path,
+    campaign_ref: str,
+    agent_id: str,
+    wake_intent_id: str,
+) -> dict[str, Any]:
+    """Compose existing user-browser primitives into one exact-turn read."""
+    if service.config.materialization_carrier != "windows-user-browser":
+        raise BrowserlessAutomationHold(
+            "conversation.turnOutput current production surface requires windows-user-browser carrier"
+        )
+    mapping = SQLiteWakeTurnMap(service.config.turn_ledger).get(wake_intent_id)
+    if mapping is None:
+        raise BrowserlessAutomationHold("conversation turn has no durable wake mapping")
+    if mapping.get("campaignRef") != campaign_ref or mapping.get("agentId") != agent_id:
+        raise BrowserlessAutomationConflict(
+            "conversation turn wake identity changed campaign or agent"
+        )
+    turn_request_id = mapping.get("turnRequestId")
+    prompt_digest = mapping.get("promptDigest")
+    if not isinstance(turn_request_id, str) or not isinstance(prompt_digest, str):
+        raise BrowserlessAutomationConflict("conversation turn wake mapping is incomplete")
+
+    spec = service.load_spec(spec_path)
+    request = service._materialization(spec, agent_id)
+    census = service.census(spec_path)
+    row = next(item for item in census["materializations"] if item["agentId"] == agent_id)
+    if row.get("materializationStanding") != "bound" or not row.get("providerResource"):
+        raise BrowserlessAutomationHold(
+            "conversation turn output requires one provider-bound materialization"
+        )
+    target_resource = str(row["providerResource"])
+
+    turn_effect = service._turn_effect_row(turn_request_id)
+    if turn_effect is not None:
+        if turn_effect.get("promptDigest") != prompt_digest:
+            raise BrowserlessAutomationConflict(
+                "conversation turn effect prompt digest differs from wake mapping"
+            )
+        if turn_effect.get("targetCoordinate") != target_resource:
+            raise BrowserlessAutomationConflict(
+                "conversation turn effect target differs from current provider binding"
+            )
+
+    output_begin_marker, output_end_marker = _conversation_turn_output_markers(wake_intent_id)
+    with _user_browser_carrier_lease(service.config, blocking=True):
+        observation = service._user_browser_controller().observe_output(
+            effect_id=request.request_id,
+            request_digest=request.request_digest,
+            prompt_digest=prompt_digest,
+            target_resource=target_resource,
+            output_begin_marker=output_begin_marker,
+            output_end_marker=output_end_marker,
+        )
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.conversation-turn-output-observation",
+        "campaignRef": campaign_ref,
+        "agentId": agent_id,
+        "wakeIntentId": wake_intent_id,
+        "turnRequestId": turn_request_id,
+        "effectId": request.request_id,
+        "providerResource": target_resource,
+        "outputBeginMarker": output_begin_marker,
+        "outputEndMarker": output_end_marker,
+        "observation": observation,
+    }
 
 
 
@@ -590,11 +678,12 @@ def build_server(settings: McpSettings) -> MCPServer:
         except Exception as error:
             return _tool_error(str(error))
         return await _invoke(
-            current_service().conversation_turn_output,
+            _conversation_turn_output,
+            current_service(),
             path,
             campaignRef,
             agentId,
-            wake_intent_id=wakeIntentId,
+            wakeIntentId,
         )
 
     @server.tool(
