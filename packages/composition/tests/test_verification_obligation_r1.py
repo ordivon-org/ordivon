@@ -234,3 +234,24 @@ def test_native_specification_reference_is_bound_but_not_interpreted() -> None:
     assert native is not None
     assert native["id"] == "spec:producer-contract-r1"
     assert resolution["executionAuthorityGranted"] is False
+
+
+@pytest.mark.parametrize("changed_ref", ["set", "obligation"])
+def test_obligation_must_bind_same_circuit_as_its_set(changed_ref: str) -> None:
+    """Self-consistent hashes must not hide a cross-circuit verification graft."""
+    obligation_set = compile_verification_obligations(_manifest())
+    foreign = {"id": "circuit:unrelated", "digest": _digest("unrelated-circuit")}
+    if changed_ref == "set":
+        obligation_set["circuitRef"] = foreign
+    else:
+        obligation = obligation_set["obligations"][0]
+        obligation["circuitRef"] = foreign
+        obligation["obligationDigest"] = canonical_digest(
+            {key: value for key, value in obligation.items() if key != "obligationDigest"}
+        )
+    obligation_set["obligationSetDigest"] = canonical_digest(
+        {key: value for key, value in obligation_set.items() if key != "obligationSetDigest"}
+    )
+
+    with pytest.raises(CircuitContractError, match="circuitRef mismatch"):
+        validate_obligation_set(obligation_set)
