@@ -61,12 +61,14 @@ When Agent Automation MCP is available, prefer its read-only `browser.route.plan
   "observerAuthority": "windows_runtime.active_user",
   "readiness": {
     "ready": false,
-    "standing": "DEVTOOLS_ENDPOINT_UNAVAILABLE"
+    "standing": "DEVTOOLS_DESCRIPTOR_STALE"
   },
   "browserEffectAttempted": false,
   "providerEffectAttempted": false
 }
 ```
+
+For Chrome 147+/155 default-profile auto-connect, do not require the legacy `/json/version` discovery endpoint. Treat a structurally valid `DevToolsActivePort` whose loopback port is currently owned by Chrome as the transport-readiness witness; keep the WebSocket path out of route receipts/logs. Per-connection Chrome approval remains a separate human/browser-control gate and is never implied by route selection.
 
 The receipt deliberately carries only `ready` and `standing`; keep detailed Windows observations in Runtime evidence rather than turning Browser Router into a general data transport. `browser.route.plan` validates the route/authority shape, rejects duplicate or effectful receipts, and returns `authorityGranted=false` plus `executionDispatched=false`. Its output marks externally supplied evidence with `receiptProvenanceVerified=false`: route planning may consume the observation, but it does not certify the caller's provenance and it never grants BrowserControl or ProviderEffect authority.
 

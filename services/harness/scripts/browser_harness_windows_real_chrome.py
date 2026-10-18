@@ -23,17 +23,30 @@ WINDOWS_PROBE = r"""
 $ErrorActionPreference='SilentlyContinue'
 $browserHarness='__BROWSER_HARNESS__'
 $chromeExe='C:\Program Files\Google\Chrome\Application\chrome.exe'
-$chrome=@(Get-Process chrome -ErrorAction SilentlyContinue)
+$chrome=@(Get-CimInstance Win32_Process -Filter "name='chrome.exe'" -ErrorAction SilentlyContinue)
+$chromeIds=@($chrome | ForEach-Object { [int]$_.ProcessId })
 $chromeVersion=$null
 if(Test-Path $chromeExe){$chromeVersion=(Get-Item $chromeExe).VersionInfo.ProductVersion}
 $devTools=Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data\DevToolsActivePort'
 $port=$null
+$descriptorValid=$false
+$portOwnedByChrome=$false
 $endpointReady=$false
 if(Test-Path $devTools){
   $lines=@(Get-Content -LiteralPath $devTools -ErrorAction SilentlyContinue)
   $parsed=0
+  $wsPath=if($lines.Count -ge 2){[string]$lines[1]}else{''}
   if($lines.Count -ge 1 -and [int]::TryParse([string]$lines[0],[ref]$parsed)){
     $port=$parsed
+    $descriptorValid=($wsPath -match '^/devtools/browser/[A-Za-z0-9._-]+$')
+    if($descriptorValid -and $chromeIds.Count -gt 0){
+      $listeners=@(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {
+        ([int]$_.LocalPort -eq $port) -and
+        ($_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '::1') -and
+        ($chromeIds -contains [int]$_.OwningProcess)
+      })
+      $portOwnedByChrome=($listeners.Count -gt 0)
+    }
     try{
       $response=Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:{0}/json/version" -f $port) -TimeoutSec 2
       $reply=([string]$response.Content) | ConvertFrom-Json
@@ -50,9 +63,11 @@ if(Test-Path $browserHarness){
 }
 [pscustomobject]@{
   browserHarnessPresent=(Test-Path $browserHarness)
-  chromeRunning=($chrome.Count -gt 0)
+  chromeRunning=($chromeIds.Count -gt 0)
   chromeVersion=$chromeVersion
   devToolsActivePortPresent=(Test-Path $devTools)
+  devToolsDescriptorValid=$descriptorValid
+  devToolsPortOwnedByChrome=$portOwnedByChrome
   cdpPort=$port
   cdpEndpointReady=$endpointReady
   doctorExitCode=$doctorExit
@@ -180,7 +195,10 @@ def _probe() -> dict[str, Any]:
     version = doctor.get("version")
     executable_present = value.get("browserHarnessPresent") is True
     chrome_running = value.get("chromeRunning") is True
-    consent_present = value.get("devToolsActivePortPresent") is True
+    devtools_present = value.get("devToolsActivePortPresent") is True
+    descriptor_valid = value.get("devToolsDescriptorValid") is True
+    port_owned_by_chrome = value.get("devToolsPortOwnedByChrome") is True
+    auto_connect_ready = devtools_present and descriptor_valid and port_owned_by_chrome
     endpoint_ready = value.get("cdpEndpointReady") is True
     version_exact = version == EXPECTED_BROWSER_HARNESS_VERSION
 
@@ -190,10 +208,12 @@ def _probe() -> dict[str, Any]:
         standing = "BROWSER_HARNESS_VERSION_MISMATCH"
     elif not chrome_running:
         standing = "WINDOWS_CHROME_UNAVAILABLE"
-    elif not consent_present:
+    elif not devtools_present:
         standing = "HUMAN_REMOTE_DEBUGGING_REQUIRED"
-    elif not endpoint_ready:
-        standing = "DEVTOOLS_ENDPOINT_UNAVAILABLE"
+    elif not descriptor_valid:
+        standing = "DEVTOOLS_DESCRIPTOR_INVALID"
+    elif not port_owned_by_chrome:
+        standing = "DEVTOOLS_DESCRIPTOR_STALE"
     else:
         standing = "READY"
 
@@ -207,9 +227,14 @@ def _probe() -> dict[str, Any]:
         "browserHarnessOwner": "workstation-windows-jev-provider",
         "chromeRunning": chrome_running,
         "chromeVersion": value.get("chromeVersion"),
-        "humanRemoteDebuggingConsentPresent": consent_present,
+        "humanRemoteDebuggingConsentPresent": auto_connect_ready,
+        "devToolsDescriptorValid": descriptor_valid,
+        "devToolsPortOwnedByChrome": port_owned_by_chrome,
+        "devToolsAutoConnectReady": auto_connect_ready,
+        # Legacy diagnostic only: Chrome 147+/155 default-profile auto-connect
+        # can intentionally leave /json/version unavailable.
         "cdpEndpointReady": endpoint_ready,
-        "cdpPort": value.get("cdpPort") if endpoint_ready else None,
+        "cdpPort": value.get("cdpPort") if auto_connect_ready else None,
         "daemonAlive": daemon.get("alive") is True,
         "browserReadyNow": daemon.get("browser_ready") is True,
         "bootstrapAvailable": ready,

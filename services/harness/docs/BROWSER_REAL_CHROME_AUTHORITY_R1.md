@@ -44,8 +44,13 @@ The route may report READY only when:
 
 - Workstation reports an exact Browser Harness 0.1.13 realization and its managed Windows path exists;
 - Windows Chrome is running;
-- the human-owned DevToolsActivePort consent state is present;
-- the corresponding loopback DevTools /json/version endpoint is currently reachable as Chrome.
+- the human-owned `DevToolsActivePort` consent state is present and structurally valid;
+- the descriptor's loopback port is currently owned by a running Chrome process.
+
+Chrome 147+/155 default-profile auto-connect may intentionally leave the legacy `/json/version`
+discovery endpoint unavailable. That endpoint is diagnostic only for this route; readiness must not
+depend on it. The WebSocket path inside `DevToolsActivePort` is capability material and must not be
+projected into route receipts or logs.
 
 Fresh Windows session observation belongs to `windows_runtime.active_user`. If the local WSL
 observer cannot resolve the active Windows user, the local probe reports

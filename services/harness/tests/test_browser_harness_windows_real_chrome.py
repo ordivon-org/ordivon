@@ -35,8 +35,12 @@ def test_ready_when_chrome_consent_and_exact_harness_exist():
         "chromeRunning": True,
         "chromeVersion": "154.0.8037.58",
         "devToolsActivePortPresent": True,
+        "devToolsDescriptorValid": True,
+        "devToolsPortOwnedByChrome": True,
         "cdpPort": 9222,
-        "cdpEndpointReady": True,
+        # Chrome 147+/155 default-profile auto-connect intentionally need not
+        # expose the legacy /json/version HTTP discovery endpoint.
+        "cdpEndpointReady": False,
         "doctorExitCode": 0,
         "doctor": {
             "version": "0.1.13",
@@ -54,6 +58,8 @@ def test_ready_when_chrome_consent_and_exact_harness_exist():
     assert got["standing"] == "READY"
     assert got["executionTarget"] == "windows_native"
     assert got["windowsAuthority"] == "active_user"
+    assert got["devToolsAutoConnectReady"] is True
+    assert got["cdpEndpointReady"] is False
 
 
 def test_consent_missing_is_human_gate_not_auto_mutation():
@@ -62,6 +68,8 @@ def test_consent_missing_is_human_gate_not_auto_mutation():
         "chromeRunning": True,
         "chromeVersion": "154.0.8037.58",
         "devToolsActivePortPresent": False,
+        "devToolsDescriptorValid": False,
+        "devToolsPortOwnedByChrome": False,
         "cdpPort": None,
         "cdpEndpointReady": False,
         "doctorExitCode": 1,
@@ -87,6 +95,8 @@ def test_stale_devtools_active_port_is_not_ready():
         "chromeRunning": True,
         "chromeVersion": "154.0.8037.58",
         "devToolsActivePortPresent": True,
+        "devToolsDescriptorValid": True,
+        "devToolsPortOwnedByChrome": False,
         "cdpPort": 9222,
         "cdpEndpointReady": False,
         "doctorExitCode": 1,
@@ -103,9 +113,38 @@ def test_stale_devtools_active_port_is_not_ready():
     ):
         got = W._probe()
     assert got["ready"] is False
-    assert got["standing"] == "DEVTOOLS_ENDPOINT_UNAVAILABLE"
-    assert got["humanRemoteDebuggingConsentPresent"] is True
+    assert got["standing"] == "DEVTOOLS_DESCRIPTOR_STALE"
+    assert got["humanRemoteDebuggingConsentPresent"] is False
+    assert got["devToolsAutoConnectReady"] is False
     assert got["cdpEndpointReady"] is False
+
+
+def test_invalid_devtools_descriptor_is_not_treated_as_consent():
+    value = {
+        "browserHarnessPresent": True,
+        "chromeRunning": True,
+        "chromeVersion": "155.0.8059.84",
+        "devToolsActivePortPresent": True,
+        "devToolsDescriptorValid": False,
+        "devToolsPortOwnedByChrome": False,
+        "cdpPort": 9222,
+        "cdpEndpointReady": False,
+        "doctorExitCode": 1,
+        "doctor": {
+            "version": "0.1.13",
+            "healthy": False,
+            "daemon": {"alive": False, "browser_ready": False},
+        },
+    }
+    with (
+        mock.patch.object(W, "_workstation_status", return_value=_owner_status()),
+        mock.patch.object(W, "WINDOWS_POWERSHELL", mock.Mock(is_file=mock.Mock(return_value=True))),
+        mock.patch.object(W.subprocess, "run", return_value=_proc(value)),
+    ):
+        got = W._probe()
+    assert got["ready"] is False
+    assert got["standing"] == "DEVTOOLS_DESCRIPTOR_INVALID"
+    assert got["cdpPort"] is None
 
 
 def test_wsl_owner_probe_failure_requires_windows_native_status():
@@ -181,6 +220,8 @@ def test_exact_version_is_fenced():
         "chromeRunning": True,
         "chromeVersion": "154",
         "devToolsActivePortPresent": True,
+        "devToolsDescriptorValid": True,
+        "devToolsPortOwnedByChrome": True,
         "cdpPort": 9222,
         "cdpEndpointReady": True,
         "doctorExitCode": 0,
