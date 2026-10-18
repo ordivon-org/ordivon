@@ -18,10 +18,16 @@ ops = [
   "psycopg[binary]>=3.3,<4",
   "temporalio>=1.32,<2",
 ]
+discord = [
+  "discord-py-self==2.1.0",
+]
 
 [tool.uv]
 package = false
 default-groups = ["dev", "test", "ops"]
+
+[tool.uv.sources]
+discord-py-self = { git = "https://github.com/dolfies/discord.py-self", rev = "2ba64a9a997e151a9c259984e0a179b1fdf4aff4" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "providers/cloudflare/test"]

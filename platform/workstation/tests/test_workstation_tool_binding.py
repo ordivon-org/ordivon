@@ -151,3 +151,9 @@ def test_catalog_declares_exact_mobilecli_runtime_native_tool() -> None:
     assert mobilecli["sha256"] == (
         "018dcec38ee4f39ef24fd0987d85e04914294651b8da770c647f21ca04029aa4"
     )
+
+def test_windows_provider_vpn_clients_are_retired_from_workstation_catalog() -> None:
+    catalog = MODULE.read_catalog(ROOT / "workstation" / "software.toml")
+    declared = catalog["professional_software"]
+    assert "surfshark" not in declared
+    assert "wireguard-windows" not in declared

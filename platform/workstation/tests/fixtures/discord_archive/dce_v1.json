@@ -1,0 +1,76 @@
+{
+  "guild": {"id": "100000000000000001", "name": "Synthetic Guild"},
+  "channel": {
+    "id": "100000000000000010",
+    "type": "GuildTextChat",
+    "name": "archive",
+    "categoryId": "100000000000000009",
+    "category": "Research"
+  },
+  "dateRange": {"after": null, "before": null},
+  "exportedAt": "2026-10-09T08:00:00+00:00",
+  "messageCount": 2,
+  "messages": [
+    {
+      "id": "100000000000000101",
+      "type": "Default",
+      "timestamp": "2026-10-09T07:00:00+00:00",
+      "timestampEdited": null,
+      "isPinned": false,
+      "content": "old release gate alpha",
+      "author": {
+        "id": "100000000000000201",
+        "name": "alice",
+        "nickname": "Alice",
+        "isBot": false
+      },
+      "attachments": [
+        {
+          "id": "100000000000000301",
+          "url": "https://cdn.discordapp.com/attachments/100/301/file.txt?ex=synthetic&sig=not-a-secret",
+          "fileName": "file.txt",
+          "fileSizeBytes": 5,
+          "contentType": "text/plain"
+        }
+      ],
+      "reactions": [{"emoji": {"name": "✅"}, "count": 2, "users": []}],
+      "mentions": [],
+      "reference": null,
+      "embeds": [],
+      "stickers": []
+    },
+    {
+      "id": "100000000000000102",
+      "type": "Reply",
+      "timestamp": "2026-10-09T07:01:00+00:00",
+      "timestampEdited": null,
+      "isPinned": false,
+      "content": "context child beta",
+      "author": {
+        "id": "100000000000000202",
+        "name": "bob",
+        "nickname": "Bob",
+        "isBot": false
+      },
+      "attachments": [
+        {
+          "id": "100000000000000302",
+          "url": "https://cdn.discordapp.com/attachments/100/302/other.txt",
+          "fileName": "other.txt",
+          "fileSizeBytes": 5,
+          "contentType": "text/plain"
+        }
+      ],
+      "reactions": [],
+      "mentions": [{"id": "100000000000000201", "name": "alice"}],
+      "reference": {
+        "type": "Reply",
+        "messageId": "100000000000000101",
+        "channelId": "100000000000000010",
+        "guildId": "100000000000000001"
+      },
+      "embeds": [],
+      "stickers": []
+    }
+  ]
+}

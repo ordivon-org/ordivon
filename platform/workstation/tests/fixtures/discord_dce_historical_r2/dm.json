@@ -1,0 +1,44 @@
+{
+  "guild": {
+    "id": "0",
+    "name": "Direct Messages",
+    "iconUrl": "https://cdn.discordapp.com/embed/avatars/0.png"
+  },
+  "channel": {
+    "id": "1600000000000000001",
+    "type": "DirectTextChat",
+    "categoryId": null,
+    "category": null,
+    "name": "alice",
+    "topic": null,
+    "iconUrl": null
+  },
+  "dateRange": {
+    "after": null,
+    "before": null
+  },
+  "exportedAt": "2026-10-09T12:00:00+00:00",
+  "messages": [
+    {
+      "id": "1600000000000000101",
+      "type": "Default",
+      "timestamp": "2026-10-08T12:00:00+00:00",
+      "timestampEdited": null,
+      "callEndedTimestamp": null,
+      "isPinned": false,
+      "content": "private hello",
+      "author": {
+        "id": "900000000000000001",
+        "name": "alice",
+        "isBot": false
+      },
+      "attachments": [],
+      "embeds": [],
+      "stickers": [],
+      "reactions": [],
+      "mentions": [],
+      "inlineEmojis": []
+    }
+  ],
+  "messageCount": 1
+}

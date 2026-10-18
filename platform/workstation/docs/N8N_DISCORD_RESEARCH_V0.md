@@ -1,6 +1,6 @@
 # n8n Discord Research V0
 
-Status: SOURCE CANDIDATE / LIVE AUTHORITY NOT YET BOUND
+Status: HISTORICAL BOT-ONLY TEMPLATE / NOT CURRENT USER-READ AUTHORITY
 
 ## Purpose
 
@@ -17,6 +17,8 @@ Research route / bounded caller
 ```
 
 It is not a Discord account controller, archive service, RAG system, workflow authority, or research-validity owner.
+
+> Currentness: this bot-only V0 is retained as a bounded historical integration template. The current Agent-facing Discord user-read implementation is documented by `DISCORD_USER_PROVIDER_R1.md`, `DISCORD_PROVIDER_OPERATIONS_R1.md`, and `DISCORD_AGENT_API_R1.md`. Do not infer current user-token/session state from this n8n workflow.
 
 ## Authority boundary
 

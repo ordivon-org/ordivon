@@ -29,6 +29,11 @@ Use mature upstream systems for generic operations capability. Keep Ordivon code
 - load testing: k6 when admitted
 - deterministic network fault injection: Toxiproxy
 - maintained Cloudflare Edge provider: `providers/cloudflare/` (provider source/install/service realization only; remote Cloudflare state and consumer semantics remain externally owned)
+- Discord Agent read surface: `workstation/discord_user_provider.py` + `discord_agent_api.py`; operations/currentness start at `docs/DISCORD_PROVIDER_OPERATIONS_R1.md` and `docs/DISCORD_AGENT_API_R1.md`
+
+## Discord Agent read currentness
+
+For user-account Discord reads, start from [`docs/DISCORD_PROVIDER_OPERATIONS_R1.md`](docs/DISCORD_PROVIDER_OPERATIONS_R1.md), then use [`docs/DISCORD_AGENT_API_R1.md`](docs/DISCORD_AGENT_API_R1.md) for DIRECT / INDEXED / AUTO access and [`docs/DISCORD_CANONICAL_ARCHIVE_R1.md`](docs/DISCORD_CANONICAL_ARCHIVE_R1.md) for archive semantics. The older [`docs/N8N_DISCORD_RESEARCH_V0.md`](docs/N8N_DISCORD_RESEARCH_V0.md) is bot-only historical continuity, not the current user-read authority.
 
 ## Non-goals
 

@@ -90,7 +90,7 @@ tasks:
 
   all:validate:
     desc: Validate core plus optional provider and consumer profiles without changing live state
-    deps: [core:validate, network-router:validate, provider-egress:validate, provider:surfshark:identity-contract:validate, provider:surfshark:validate, consumer:browserless:provider-carrier:validate, capability:gluetun:m4:validate, consumer:windows-real-chrome:validate, consumer:finance:validate, consumer:supply-chain:validate, consumer:x-reality:validate, consumer:model-provider:validate]
+    deps: [core:validate, network-router:validate, provider-egress:validate, provider:surfshark:identity-contract:validate, provider:surfshark:validate, consumer:browserless:provider-carrier:validate, capability:gluetun:m4:validate, consumer:windows-real-chrome:validate, consumer:finance:validate, consumer:supply-chain:validate, consumer:x-reality:validate, consumer:model-provider:validate, consumer:discord:validate]
 
   core:install:
     desc: Materialize the exact validated R0 source generation into the live host under one systemd composition root
@@ -909,6 +909,63 @@ tasks:
     desc: Stop only model Provider semantic transport; leave the shared physical carrier untouched
     cmds:
       - systemctl stop network-v2-model-provider.target
+
+
+  consumer:discord:validate:
+    desc: Validate Discord HTTPS/Gateway scoped transport over semantic provider-egress
+    deps: [provider-egress:validate]
+    cmds:
+      - /usr/bin/sing-box check -c consumers/discord/config/egress.json
+      - /usr/bin/systemd-analyze verify consumers/discord/systemd/network-v2-discord-egress.service consumers/discord/systemd/network-v2-discord.target
+      - /usr/bin/bash -n consumers/discord/ready.sh
+      - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.discord-egress" and .listen=={"host":"127.0.0.1","port":19981,"protocol":"http"} and .directFallback==false and .networkAuthority=={"kind":"network-v2","name":"provider-egress","providerProfileId":"surfshark:th-bkk"} and .authenticationAuthority.separate==true and .authenticationAuthority.transportConsumerOwnsCredential==false' consumers/discord/config/authority.json >/dev/null
+      - jq -e '.inbounds==[{"type":"http","tag":"discord-api","listen":"127.0.0.1","listen_port":19981}] and .outbounds==[{"type":"http","tag":"provider-carrier","server":"10.252.246.2","server_port":19680}] and .route.rules[-1].action=="reject"' consumers/discord/config/egress.json >/dev/null
+
+  consumer:discord:materialize:
+    desc: Materialize bounded Discord transport without provider or credential mutation
+    deps: [provider-egress:validate, consumer:discord:validate]
+    cmds:
+      - install -d -m 0755 /etc/network-v2/discord /usr/local/libexec/network-v2
+      - install -m 0644 consumers/discord/config/authority.json /etc/network-v2/discord/authority.json
+      - install -m 0644 consumers/discord/config/egress.json /etc/network-v2/discord/egress.json
+      - install -m 0644 consumers/discord/systemd/network-v2-discord-egress.service /etc/systemd/system/network-v2-discord-egress.service
+      - install -m 0644 consumers/discord/systemd/network-v2-discord.target /etc/systemd/system/network-v2-discord.target
+      - install -m 0755 consumers/discord/ready.sh /usr/local/libexec/network-v2/discord-ready
+      - systemctl daemon-reload
+      - systemctl enable network-v2-discord.target
+
+  consumer:discord:start:
+    desc: Start only the Discord scoped transport authority
+    deps: [consumer:discord:materialize]
+    cmds:
+      - systemctl start network-v2-discord.target
+
+  consumer:discord:ready:
+    desc: Prove Discord Gateway discovery and fail-closed destination fencing without credentials
+    cmds:
+      - /usr/local/libexec/network-v2/discord-ready
+
+  consumer:discord:converge:
+    desc: Materialize, restart and prove Discord transport without changing provider-egress realization
+    cmds:
+      - task: consumer:discord:materialize
+      - systemctl restart network-v2-discord-egress.service
+      - task: consumer:discord:ready
+
+  consumer:discord:verify:
+    desc: Verify deployed Discord authority bytes and live transport consequence
+    cmds:
+      - cmp -s consumers/discord/config/authority.json /etc/network-v2/discord/authority.json
+      - cmp -s consumers/discord/config/egress.json /etc/network-v2/discord/egress.json
+      - cmp -s consumers/discord/systemd/network-v2-discord-egress.service /etc/systemd/system/network-v2-discord-egress.service
+      - cmp -s consumers/discord/systemd/network-v2-discord.target /etc/systemd/system/network-v2-discord.target
+      - systemctl is-enabled --quiet network-v2-discord.target
+      - /usr/local/libexec/network-v2/discord-ready
+
+  consumer:discord:stop:
+    desc: Stop only Discord transport; leave the shared provider carrier untouched
+    cmds:
+      - systemctl stop network-v2-discord.target
 
 
 vars:
