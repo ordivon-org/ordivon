@@ -198,11 +198,17 @@ def _font_resolution(container: str, family: str) -> str:
     return first[0] if first else "unresolved"
 
 
-def _cloudflare_trace() -> dict[str, str]:
+def _cloudflare_trace(proxy_server: str) -> dict[str, str]:
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler(
+            {
+                "http": proxy_server,
+                "https": proxy_server,
+            }
+        )
+    )
     try:
-        with urllib.request.urlopen(
-            "https://www.cloudflare.com/cdn-cgi/trace", timeout=10
-        ) as response:
+        with opener.open("https://www.cloudflare.com/cdn-cgi/trace", timeout=10) as response:
             text = response.read().decode("utf-8", errors="replace")
     except Exception as error:
         return {"standing": "UNAVAILABLE", "detail": type(error).__name__}
@@ -250,6 +256,36 @@ class _ProbeServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _ProbeHandler)
         self.header_order: list[str] = []
         self.captured = threading.Event()
+
+
+def _loopback_probe_proxy(launch_args: tuple[str, ...] | list[str]) -> dict[str, str]:
+    servers = [
+        arg.split("=", 1)[1]
+        for arg in launch_args
+        if isinstance(arg, str) and arg.startswith("--proxy-server=") and "=" in arg
+    ]
+    if len(servers) != 1 or not servers[0]:
+        raise RuntimeError("neutral header probe requires exactly one --proxy-server launch arg")
+    return {
+        "server": servers[0],
+        "bypass": "127.0.0.1,localhost",
+    }
+
+
+def _collect_neutral_header_order(browser, server, launch_args) -> list[str]:
+    probe_context = browser.new_context(proxy=_loopback_probe_proxy(launch_args))
+    try:
+        probe_page = probe_context.new_page()
+        probe_page.goto(
+            f"http://127.0.0.1:{server.server_port}/probe",
+            wait_until="domcontentloaded",
+            timeout=30_000,
+        )
+        if not server.captured.wait(5):
+            raise RuntimeError("neutral header probe was not captured")
+        return list(server.header_order)
+    finally:
+        probe_context.close()
 
 
 def _tls_probe(page) -> dict[str, Any]:
@@ -362,16 +398,18 @@ def _collect_inside_namespace(
                 context = browser.contexts[0]
                 pages = context.pages
                 page = pages[0] if pages else context.new_page()
-                page.goto(
-                    f"http://127.0.0.1:{server.server_port}/probe",
-                    wait_until="domcontentloaded",
-                    timeout=30_000,
+                header_order = _collect_neutral_header_order(
+                    browser, server, endpoint.launch_args
                 )
-                if not server.captured.wait(5):
-                    raise RuntimeError("neutral header probe was not captured")
-                browser_js = _browser_js_witness(page)
-                execution_contexts = _execution_context_witness(context, page)
                 tls = _tls_probe(page)
+                browser_js = _browser_js_witness(page)
+                page.set_content(
+                    "<!doctype html><html><body>neutral-probe"
+                    "<iframe srcdoc='<html><body>child</body></html>'></iframe>"
+                    "</body></html>",
+                    wait_until="load",
+                )
+                execution_contexts = _execution_context_witness(context, page)
                 browser_version = browser.version
             finally:
                 browser.close()
@@ -380,7 +418,7 @@ def _collect_inside_namespace(
         server.server_close()
         thread.join(timeout=2)
 
-    cloudflare = _cloudflare_trace()
+    cloudflare = _cloudflare_trace(_loopback_probe_proxy(endpoint.launch_args)["server"])
     control_layer = {
         "routeFamily": "browserless/chromium",
         "endpointId": endpoint.endpoint_id,
@@ -406,7 +444,7 @@ def _collect_inside_namespace(
             "family": "CF03",
             "detectorVersion": DETECTOR_VERSION,
             "coverage": "main-document request header set/order against local neutral HTTP probe",
-            "publicObservation": {"headerOrder": server.header_order},
+            "publicObservation": {"headerOrder": header_order},
         },
         {
             "detectorId": "cf04-browser-js-presentation",

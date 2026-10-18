@@ -7,7 +7,10 @@ from pathlib import Path
 
 from scripts.browser_security_witness_source import (
     _browser_binary_digest,
+    _cloudflare_trace,
     _collect_host_facts,
+    _collect_neutral_header_order,
+    _loopback_probe_proxy,
     assemble_manifest,
     browserless_container_name,
     normalize_effective_launch_argv,
@@ -66,6 +69,74 @@ class BrowserSecurityWitnessSourceTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "exactly one Chromium"):
             _browser_binary_digest("ordivon-browserless-91")
+
+    def test_loopback_probe_proxy_reuses_production_proxy_with_narrow_bypass(self) -> None:
+        self.assertEqual(
+            _loopback_probe_proxy(
+                (
+                    "--proxy-server=http://10.252.246.2:19680",
+                    "--proxy-bypass-list=<-loopback>",
+                    "--disable-quic",
+                )
+            ),
+            {
+                "server": "http://10.252.246.2:19680",
+                "bypass": "127.0.0.1,localhost",
+            },
+        )
+        with self.assertRaisesRegex(RuntimeError, "exactly one --proxy-server"):
+            _loopback_probe_proxy(("--disable-quic",))
+
+    def test_neutral_header_probe_uses_temporary_loopback_bypass_context(self) -> None:
+        browser = Mock()
+        probe_context = browser.new_context.return_value
+        probe_page = probe_context.new_page.return_value
+        server = Mock(server_port=32123, header_order=["Host", "Connection"])
+        server.captured.wait.return_value = True
+
+        value = _collect_neutral_header_order(
+            browser,
+            server,
+            ("--proxy-server=http://10.252.246.2:19680",),
+        )
+
+        self.assertEqual(value, ["Host", "Connection"])
+        browser.new_context.assert_called_once_with(
+            proxy={
+                "server": "http://10.252.246.2:19680",
+                "bypass": "127.0.0.1,localhost",
+            }
+        )
+        probe_page.goto.assert_called_once_with(
+            "http://127.0.0.1:32123/probe",
+            wait_until="domcontentloaded",
+            timeout=30_000,
+        )
+        probe_context.close.assert_called_once_with()
+
+    @patch("scripts.browser_security_witness_source.urllib.request.build_opener")
+    def test_cloudflare_trace_uses_production_proxy(self, build_opener) -> None:
+        response = build_opener.return_value.open.return_value
+        response.__enter__.return_value.read.return_value = (
+            b"loc=SG\ncolo=SIN\nhttp=http/1.1\ntls=TLSv1.3\nwarp=off\n"
+        )
+
+        value = _cloudflare_trace("http://10.252.246.2:19680")
+
+        handler = build_opener.call_args.args[0]
+        self.assertEqual(
+            handler.proxies,
+            {
+                "http": "http://10.252.246.2:19680",
+                "https": "http://10.252.246.2:19680",
+            },
+        )
+        build_opener.return_value.open.assert_called_once_with(
+            "https://www.cloudflare.com/cdn-cgi/trace", timeout=10
+        )
+        self.assertEqual(value["loc"], "SG")
+        self.assertEqual(value["colo"], "SIN")
+        self.assertEqual(value["observer"], "python-urllib")
 
     def test_profile_cookie_metadata_reads_counts_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -49,6 +49,8 @@ The Playwright/network child is then executed inside the endpoint's configured N
 - CDP Runtime execution-context shape;
 - coarse network trace.
 
+Production Chromium intentionally removes the implicit loopback proxy bypass. CF03 therefore uses a short-lived Playwright browser context that reuses the exact configured production `--proxy-server` while bypassing only `127.0.0.1,localhost` for the local neutral HTTP probe. That context is closed immediately after header-order capture. CF02 and CF04 remain on the production main context through the configured Network-v2 proxy; CF05 then restores the same neutral HTML/iframe shape in that main context without a network navigation. CF06's Python Cloudflare trace observer also uses that exact production proxy instead of a retired direct path. This preserves valid observations under the current no-direct-fallback network topology without widening the production browser's proxy bypass or changing detector version/coverage.
+
 `podman` remains on the host side. The Network-v2 namespace is not treated as a Podman/cgroup control-plane authority.
 
 While the child Browserless session is live, the host parent observes the actual Browserless Chromium process command line. The collector records `effectiveLaunchArgvNormalized` in `controlLayer`; only transient `--remote-debugging-port=<number>` is normalized to `--remote-debugging-port=<ephemeral>`. This makes Browserless/Puppeteer default launch-argument drift part of `controlLayerDigest` without binding a random port into every witness.
