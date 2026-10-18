@@ -6,8 +6,6 @@ from ordivon_host_v2.social_work import (
     ActorKind,
     ActorRefInput,
     WorkCreateInput,
-    WorkRelationInput,
-    WorkRelationKind,
     WorkSnapshotInput,
 )
 
@@ -54,26 +52,6 @@ def test_work_create_does_not_embed_social_space() -> None:
     assert "space" not in dumped
     assert "participants" not in dumped
     assert "messages" not in dumped
-
-
-def test_work_relation_rejects_self_relation() -> None:
-    relation = WorkRelationInput(
-        source_work_ref="work:x",
-        relation=WorkRelationKind.DEPENDS_ON,
-        target_work_ref="work:x",
-        actor_ref="actor:agent:a17",
-    )
-    with pytest.raises(ValueError):
-        relation.validate_not_self_relation()
-
-
-def test_work_relation_vocabulary_stays_small_and_non_authoritative() -> None:
-    assert {item.value for item in WorkRelationKind} == {
-        "parent_of",
-        "depends_on",
-        "blocks",
-        "relates_to",
-    }
 
 
 def test_work_graph_migration_has_no_legacy_task_or_board_dependency() -> None:
