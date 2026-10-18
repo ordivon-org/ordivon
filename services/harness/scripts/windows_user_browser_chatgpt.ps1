@@ -162,10 +162,14 @@ function Export-PrivateChatSession([string]$ChromeExecutable,[string]$BundlePath
             '--no-first-run',
             '--no-default-browser-check',
             '--disable-background-networking',
+            '--disable-quic',
             '--remote-debugging-address=127.0.0.1',
             '--remote-debugging-port=0',
             ('--user-data-dir='+$clone),
             ('--profile-directory='+$profile),
+            ('--proxy-server='+$ProxyUrl),
+            '--proxy-bypass-list=<-loopback>',
+            '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
             'about:blank'
         )
         $browser=Start-Process -FilePath $ChromeExecutable -ArgumentList $args -PassThru -WindowStyle Hidden
@@ -743,7 +747,7 @@ if($Mode -eq 'classify'){
         exit 0
     }
     try {
-        $args=@('--new-window','--force-renderer-accessibility','--disable-session-crashed-bubble','--no-first-run','--disable-quic',('--proxy-server='+$ProxyUrl),'about:blank')
+        $args=@('--new-window','--force-renderer-accessibility','--disable-session-crashed-bubble','--no-first-run','--disable-quic',('--proxy-server='+$ProxyUrl),'--proxy-bypass-list=<-loopback>','--force-webrtc-ip-handling-policy=disable_non_proxied_udp','about:blank')
         Start-Process -FilePath $ChromePath -ArgumentList $args | Out-Null
         $deadline=(Get-Date).AddSeconds(12)
         $browser=$null
@@ -855,6 +859,8 @@ try {
         '--no-first-run',
         '--disable-quic',
         ('--proxy-server='+$ProxyUrl),
+        '--proxy-bypass-list=<-loopback>',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         'about:blank'
     )
     Start-Process -FilePath $ChromePath -ArgumentList $args | Out-Null

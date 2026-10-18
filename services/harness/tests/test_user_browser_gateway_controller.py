@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -562,3 +563,20 @@ def test_user_browser_gateway_passes_explicit_existing_browser_policy():
     assert '-ExistingBrowserPolicy' in req.args
     idx = req.args.index('-ExistingBrowserPolicy')
     assert req.args[idx + 1] == 'new-window'
+
+
+def test_windows_user_browser_three_chrome_launches_share_scoped_network_fence():
+    source = (Path(__file__).resolve().parents[1] / "scripts" /
+              "windows_user_browser_chatgpt.ps1").read_text()
+    launches = re.findall(
+        r"\$args=@\((.*?)\)\s*(?:\$browser=)?Start-Process -FilePath "
+        r"\$(?:ChromePath|ChromeExecutable)",
+        source,
+        flags=re.DOTALL,
+    )
+    assert len(launches) == 3
+    for args in launches:
+        assert "'--disable-quic'" in args
+        assert "('--proxy-server='+$ProxyUrl)" in args
+        assert "'--proxy-bypass-list=<-loopback>'" in args
+        assert "'--force-webrtc-ip-handling-policy=disable_non_proxied_udp'" in args
