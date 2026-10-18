@@ -163,3 +163,11 @@ def test_malformed_unresolved_inputs_fail_with_typed_error(unresolved) -> None:
     with pytest.raises(AgentRunBindingError) as error:
         _compile(unresolved_inputs=unresolved)
     assert error.value.code == "INVALID_UNRESOLVED_INPUT"
+
+
+@pytest.mark.parametrize("unresolved", ["", "provider-currentness", {}, None, 7])
+def test_unresolved_scalar_or_mapping_cannot_become_ready(unresolved) -> None:
+    """A malformed collection must not silently mean zero outstanding obligations."""
+    with pytest.raises(AgentRunBindingError) as error:
+        _compile(unresolved_inputs=unresolved)
+    assert error.value.code == "INVALID_UNRESOLVED_INPUT"
