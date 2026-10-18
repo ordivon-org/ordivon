@@ -93,7 +93,14 @@ def reconcile_fix_intent(
         raise ReconciliationError('intent venue and reality venue differ')
     if reality.get('externalFinancialWriteAttempted') is not False:
         raise ReconciliationError('reality snapshot is not read-only evidence')
-    if reality.get('permissionStanding') != 'READ_ONLY_VERIFIED':
+    permission = reality.get('permissionStanding')
+    usd_m_get_verified = (
+        venue == 'BINANCE'
+        and permission == 'USER_DATA_GET_VERIFIED'
+        and reality.get('product') == 'USDⓈ-M_FUTURES'
+        and reality.get('sourceStatus') == 'READ_ONLY_PRIVATE_REALITY_CAPTURED'
+    )
+    if permission != 'READ_ONLY_VERIFIED' and not usd_m_get_verified:
         standing='UNKNOWN'
         return _result(intent, venue, standing, None, [], 'private read permission not verified')
 

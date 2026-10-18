@@ -39,3 +39,20 @@ def test_exact_authoritative_negative_lookup_can_release():
 def test_unverified_private_read_permission_retains():
  x=reconcile_fix_intent(intent=INTENT,reality=reality(permission='NOT_VERIFIED'))
  assert x['standing']=='UNKNOWN'; assert x['reservationResolution']=='NO_MUTATION'
+
+
+def test_authoritative_binance_usdm_snapshot_can_reconcile_without_false_permission_rejection():
+ provider = reality(orders=[order('NEW','0')],permission='USER_DATA_GET_VERIFIED')
+ provider.update({'product':'USDⓈ-M_FUTURES','sourceStatus':'READ_ONLY_PRIVATE_REALITY_CAPTURED'})
+ result=reconcile_fix_intent(intent=INTENT,reality=provider)
+ assert result['standing']=='PARTIAL_OPEN'
+ assert result['reservationResolution']=='NO_MUTATION'
+
+
+def test_partial_or_wrong_product_binance_snapshot_never_admits_execution():
+ for product, status in [('USDⓈ-M_FUTURES','READ_ONLY_PRIVATE_REALITY_PARTIAL'),('SPOT','READ_ONLY_PRIVATE_REALITY_CAPTURED')]:
+  provider=reality(orders=[order('FILLED','0.1')],permission='USER_DATA_GET_VERIFIED')
+  provider.update({'product':product,'sourceStatus':status})
+  result=reconcile_fix_intent(intent=INTENT,reality=provider)
+  assert result['standing']=='UNKNOWN'
+  assert result['reservationResolution']=='NO_MUTATION'
