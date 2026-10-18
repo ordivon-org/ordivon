@@ -51,9 +51,30 @@ python /root/projects/ordivon/.agents/skills/web-provider-routing/scripts/route.
 
 `caller-available` is evidence supplied by the current application/carrier. It cannot be used to invent local Browser Use or HTTP availability. For `windows_real_chrome`, caller proof must come from fresh Workstation/Windows Runtime observation of the active interactive-user browser lane; cookie-file presence alone is not session-validity proof.
 
+When Agent Automation MCP is available, prefer its read-only `browser.route.plan` interface over manually collapsing browser-domain readiness into `--caller-available`. For a Windows active-user route, first obtain a fresh owner-native Windows Runtime observation, reduce it to this minimal effect-free receipt, and pass the receipt with the explicit route requirements:
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "ordivon.browser-route-readiness-receipt",
+  "routeId": "browser-harness-windows-real-chrome-v1",
+  "observerAuthority": "windows_runtime.active_user",
+  "readiness": {
+    "ready": false,
+    "standing": "DEVTOOLS_ENDPOINT_UNAVAILABLE"
+  },
+  "browserEffectAttempted": false,
+  "providerEffectAttempted": false
+}
+```
+
+The receipt deliberately carries only `ready` and `standing`; keep detailed Windows observations in Runtime evidence rather than turning Browser Router into a general data transport. `browser.route.plan` validates the route/authority shape, rejects duplicate or effectful receipts, and returns `authorityGranted=false` plus `executionDispatched=false`. Its output marks externally supplied evidence with `receiptProvenanceVerified=false`: route planning may consume the observation, but it does not certify the caller's provenance and it never grants BrowserControl or ProviderEffect authority.
+
+Use the local route CLI as the thin fallback when the Harness MCP planning surface is unavailable.
+
 ## Existing authenticated user-session path
 
-Use `windows_real_chrome` only when the task must reuse the interactive Windows user's persistent browser profile. Keep authentication inside that profile: do not decrypt, export, duplicate, or materialize its cookies into Browserless or a generic credential store. Network transport remains the dedicated Windows Real Chrome projection; authenticated domain acceptance must still be verified from the target page.
+Use `windows_real_chrome` only when the task must reuse the interactive Windows user's persistent browser profile. Keep authentication inside that profile: do not decrypt, export, duplicate, or materialize its cookies into Browserless or a generic credential store. Network transport remains the dedicated Windows Real Chrome projection; authenticated domain acceptance must still be verified from the target page. A `browser.route.plan` SELECTED result proves route readiness only; it does not prove site login, task success, or permission for a write effect.
 
 ## Local Playwright path
 
