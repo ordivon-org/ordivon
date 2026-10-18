@@ -43,9 +43,13 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     calls = envelope.get('calls') or {}
     account = _call_data(calls.get('account_get_account'))
     permission_safe = isinstance(account, dict)
+    balance_data = account.get('balances') if isinstance(account, dict) else None
+    balance_rows_valid = isinstance(balance_data, list) and all(
+        isinstance(row, dict) for row in balance_data
+    )
     balances: list[dict[str, str]] = []
-    if isinstance(account, dict):
-        for row in account.get('balances') or []:
+    if balance_rows_valid:
+        for row in balance_data:
             if not isinstance(row, dict):
                 continue
             asset = str(row.get('asset') or '').strip()
@@ -86,10 +90,26 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'orderHistory': order_history,
         'fills': fills,
         'coverage': {
-            'accountComplete': _call_data(calls.get('account_get_account')) is not None,
-            'openOrdersComplete': any(isinstance(k,str) and k.endswith(':account_open_orders') and isinstance(v,dict) and v.get('ok') is True for k,v in calls.items()),
-            'orderHistoryComplete': any(isinstance(k,str) and k.endswith(':account_all_orders') and isinstance(v,dict) and v.get('ok') is True for k,v in calls.items()),
-            'fillsComplete': any(isinstance(k,str) and k.endswith(':account_my_trades') and isinstance(v,dict) and v.get('ok') is True for k,v in calls.items()),
+            'accountComplete': balance_rows_valid,
+            # Instrument-scoped reads cannot prove whole-account order coverage.
+            'openOrdersComplete': False,
+            'openOrdersScope': (
+                'SYMBOL_SCOPED'
+                if any(isinstance(k, str) and k.endswith(':account_open_orders') for k in calls)
+                else 'UNKNOWN'
+            ),
+            'orderHistoryComplete': False,
+            'fillsComplete': False,
+            'orderHistoryScope': (
+                'SYMBOL_SCOPED'
+                if any(isinstance(k, str) and k.endswith(':account_all_orders') for k in calls)
+                else 'UNKNOWN'
+            ),
+            'fillsScope': (
+                'SYMBOL_SCOPED'
+                if any(isinstance(k, str) and k.endswith(':account_my_trades') for k in calls)
+                else 'UNKNOWN'
+            ),
         },
         'externalFinancialWriteAttempted': False,
     }
@@ -262,14 +282,13 @@ def _sdk_data(call: Any) -> Any:
     return call.get('data')
 
 
-def _as_rows(value: Any) -> list[dict[str, Any]]:
-    if isinstance(value, list):
-        return [r for r in value if isinstance(r, dict)]
+def _as_rows(value: Any) -> list[dict[str, Any]] | None:
+    """List-shaped SDK payloads only; malformed success is UNKNOWN, not empty."""
     if isinstance(value, dict):
-        if isinstance(value.get('actual_instance'), list):
-            return [r for r in value['actual_instance'] if isinstance(r, dict)]
-        return [value]
-    return []
+        value = value.get('actual_instance')
+    if isinstance(value, list) and all(isinstance(row, dict) for row in value):
+        return value
+    return None
 
 
 def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
@@ -285,6 +304,13 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     )
 
     account = _sdk_data(calls.get('account_information_v3'))
+    account_fields = (
+        'total_initial_margin', 'total_maint_margin', 'total_wallet_balance',
+        'total_unrealized_profit', 'total_margin_balance', 'available_balance',
+    )
+    account_complete = isinstance(account, dict) and all(
+        field in account and account[field] not in (None, '') for field in account_fields
+    )
     balance_rows = _as_rows(_sdk_data(calls.get('futures_account_balance_v3')))
     config = _sdk_data(calls.get('futures_account_configuration'))
     multi_assets = _sdk_data(calls.get('get_current_multi_assets_mode'))
@@ -296,7 +322,7 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     trade_rows = _as_rows(_sdk_data(calls.get('account_trade_list')))
 
     balances: list[dict[str, Any]] = []
-    for row in balance_rows:
+    for row in balance_rows or []:
         asset = str(row.get('asset') or '').strip()
         if not asset:
             continue
@@ -315,7 +341,7 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         })
 
     positions: list[dict[str, Any]] = []
-    for row in position_rows:
+    for row in position_rows or []:
         symbol = str(row.get('symbol') or '').strip()
         if not symbol:
             continue
@@ -340,7 +366,7 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         })
 
     open_orders = []
-    for row in order_rows:
+    for row in order_rows or []:
         open_orders.append({
             'venueOrderId': str(row.get('order_id')) if row.get('order_id') is not None else None,
             'clientOrderId': row.get('client_order_id'),
@@ -359,7 +385,7 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         })
 
     fills = []
-    for row in trade_rows:
+    for row in trade_rows or []:
         fills.append({
             'venueTradeId': str(row.get('id')) if row.get('id') is not None else None,
             'venueOrderId': str(row.get('order_id')) if row.get('order_id') is not None else None,
@@ -388,21 +414,21 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'orderHistory': [],
         'fills': fills,
         'coverage': {
-            'accountComplete': isinstance(account, dict),
-            'balancesComplete': _sdk_data(calls.get('futures_account_balance_v3')) is not None,
-            'positionsComplete': _sdk_data(calls.get('position_information_v3')) is not None,
-            'openOrdersComplete': _sdk_data(calls.get('current_all_open_orders')) is not None,
-            'fillsComplete': _sdk_data(calls.get('account_trade_list')) is not None,
+            'accountComplete': account_complete,
+            'balancesComplete': balance_rows is not None,
+            'positionsComplete': position_rows is not None,
+            'openOrdersComplete': order_rows is not None,
+            'fillsComplete': trade_rows is not None,
             'leverageBracketComplete': bracket_data is not None,
             'adlComplete': adl_data is not None,
         },
         'accountRisk': {
-            'totalInitialMargin': _d((account or {}).get('total_initial_margin', '0'), 'account.total_initial_margin') if isinstance(account, dict) else None,
-            'totalMaintenanceMargin': _d((account or {}).get('total_maint_margin', '0'), 'account.total_maint_margin') if isinstance(account, dict) else None,
-            'totalWalletBalance': _d((account or {}).get('total_wallet_balance', '0'), 'account.total_wallet_balance') if isinstance(account, dict) else None,
-            'totalUnrealizedPnl': _d((account or {}).get('total_unrealized_profit', '0'), 'account.total_unrealized_profit') if isinstance(account, dict) else None,
-            'totalMarginBalance': _d((account or {}).get('total_margin_balance', '0'), 'account.total_margin_balance') if isinstance(account, dict) else None,
-            'availableBalance': _d((account or {}).get('available_balance', '0'), 'account.available_balance') if isinstance(account, dict) else None,
+            'totalInitialMargin': _optional_d(account.get('total_initial_margin'), 'account.total_initial_margin') if isinstance(account, dict) else None,
+            'totalMaintenanceMargin': _optional_d(account.get('total_maint_margin'), 'account.total_maint_margin') if isinstance(account, dict) else None,
+            'totalWalletBalance': _optional_d(account.get('total_wallet_balance'), 'account.total_wallet_balance') if isinstance(account, dict) else None,
+            'totalUnrealizedPnl': _optional_d(account.get('total_unrealized_profit'), 'account.total_unrealized_profit') if isinstance(account, dict) else None,
+            'totalMarginBalance': _optional_d(account.get('total_margin_balance'), 'account.total_margin_balance') if isinstance(account, dict) else None,
+            'availableBalance': _optional_d(account.get('available_balance'), 'account.available_balance') if isinstance(account, dict) else None,
         },
         'accountConfiguration': config,
         'multiAssetsMode': multi_assets,

@@ -29,7 +29,23 @@ def _oneof(value: Any) -> Any:
 
 def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
     try:
-        return {"ok": True, "data": _oneof(fn(**kwargs).data())}
+        data = _oneof(fn(**kwargs).data())
+        list_calls = {
+            "futures_account_balance_v3",
+            "position_information_v3",
+            "current_all_open_orders",
+            "get_income_history",
+            "account_trade_list",
+        }
+        if name in list_calls and not (
+            isinstance(data, list) and all(isinstance(row, dict) for row in data)
+        ):
+            return {
+                "ok": False,
+                "errorType": "ProviderPayloadShapeError",
+                "error": "unexpected provider record-list shape",
+            }
+        return {"ok": True, "data": data}
     except Exception as exc:
         return {
             "ok": False,
@@ -167,16 +183,25 @@ def capture(
 
 def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
     calls = result.get("calls") or {}
-    position_data = (calls.get("position_information_v3") or {}).get("data")
-    if isinstance(position_data, dict) and isinstance(position_data.get("actual_instance"), list):
-        position_data = position_data["actual_instance"]
-    positions = position_data if isinstance(position_data, list) else []
-    orders_data = (calls.get("current_all_open_orders") or {}).get("data")
-    orders = orders_data if isinstance(orders_data, list) else []
-    trades_data = (calls.get("account_trade_list") or {}).get("data")
-    trades = trades_data if isinstance(trades_data, list) else []
-    income_data = (calls.get("get_income_history") or {}).get("data")
-    income = income_data if isinstance(income_data, list) else []
+
+    def observed_rows(name: str) -> list[dict[str, Any]] | None:
+        call = calls.get(name)
+        if not isinstance(call, dict) or call.get("ok") is not True:
+            return None
+        data = call.get("data")
+        if isinstance(data, dict):
+            data = data.get("actual_instance")
+        if isinstance(data, list) and all(isinstance(row, dict) for row in data):
+            return data
+        return None
+
+    positions = observed_rows("position_information_v3")
+    orders = observed_rows("current_all_open_orders")
+    trades = observed_rows("account_trade_list")
+    income = observed_rows("get_income_history")
+    standing = result.get("standing")
+    if positions is None or orders is None:
+        standing = "READ_ONLY_PRIVATE_REALITY_PARTIAL"
 
     config = (calls.get("futures_account_configuration") or {}).get("data")
     multi = (calls.get("get_current_multi_assets_mode") or {}).get("data")
@@ -188,7 +213,7 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         "provider": "BINANCE",
         "product": "USDⓈ-M_FUTURES",
         "symbol": result.get("symbol"),
-        "standing": result.get("standing"),
+        "standing": standing,
         "callStatus": {
             name: {
                 "ok": call.get("ok") is True,
@@ -210,25 +235,24 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         is True,
         "positionAdlObserved": (calls.get("position_adl_quantile_estimation") or {}).get("ok")
         is True,
-        "sndkPositionPresent": any(
-            isinstance(row, dict)
-            and row.get("symbol") == result.get("symbol")
-            and str(row.get("position_amt", "0")) not in ("0", "0.0", "0.00")
-            for row in positions
-        ),
-        "positionRowCount": len(positions),
-        "activePositionCount": (
-            sum(
-                Decimal(str(row.get("position_amt", "0"))) != 0
+        "sndkPositionPresent": (
+            any(
+                row.get("symbol") == result.get("symbol")
+                and Decimal(str(row.get("position_amt", "0"))) != 0
                 for row in positions
-                if isinstance(row, dict)
             )
-            if (calls.get("position_information_v3") or {}).get("ok") is True
+            if positions is not None
             else None
         ),
-        "openOrderCount": len(orders),
-        "tradeRowCount": len(trades),
-        "incomeSampleRowCount": len(income),
+        "positionRowCount": len(positions) if positions is not None else None,
+        "activePositionCount": (
+            sum(Decimal(str(row.get("position_amt", "0"))) != 0 for row in positions)
+            if positions is not None
+            else None
+        ),
+        "openOrderCount": len(orders) if orders is not None else None,
+        "tradeRowCount": len(trades) if trades is not None else None,
+        "incomeSampleRowCount": len(income) if income is not None else None,
         "incomeHistoryComplete": False,
         "tradFiAgreementStanding": "UNKNOWN_NO_READ_ONLY_STATUS_API",
         "tradeEligibilityStanding": "NOT_INFERRED_FROM_READ_SURFACE",

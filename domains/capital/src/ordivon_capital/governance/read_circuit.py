@@ -77,6 +77,16 @@ def _portfolio_input(value: Mapping[str, Any]) -> dict[str, Any]:
     missing = [key for key in required if key not in value]
     if missing:
         raise ReadCircuitError(f"portfolio missing required fields: {missing}")
+    # Positions-only risk must not silently ignore contingent order exposure.
+    if "openOrders" in value:
+        orders = value["openOrders"]
+        if not isinstance(orders, list):
+            raise ReadCircuitError("portfolio openOrders must be an array")
+        if orders:
+            raise ReadCircuitError(
+                "portfolio openOrders require an explicit filled-order scenario; "
+                "positions-only risk cannot include pending-order commitments"
+            )
     return {
         "equity_usd": value["equityUsd"],
         "available_equity_usd": value["availableEquityUsd"],
