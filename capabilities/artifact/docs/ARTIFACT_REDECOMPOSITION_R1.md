@@ -2,11 +2,11 @@
 
 ## Standing
 
-EVIDENCE_GROUNDED_REDECOMPOSITION_PLANNING_ONLY
+IMPLEMENTED_VERIFIED_INTEGRATION_CANDIDATE
 
-This document deliberately restarts architectural decomposition from current repository evidence at source revision 10d0f076c32621f50f7c60ef6f847e19ea2cc9ec.
+This document began as an evidence-grounded redecomposition at historical source revision 10d0f076c32621f50f7c60ef6f847e19ea2cc9ec. It now also records the executed R2 repairs and their current integration-candidate standing; `planning/lego-plan-r2.json` is the current machine-readable projection.
 
-It is not A16 and it does not authorize production code changes.
+The document itself is not an execution, release, Runtime, or domain-acceptance authority. Implementation and integration standing come from the natural owners' source, tests, and recorded verification evidence.
 
 The purpose is to stop optimizing historical file boundaries and ask a more fundamental question:
 
@@ -40,7 +40,7 @@ docs/ARTIFACT_VERIFICATION_SERVICE_R1.md defines a second narrow service: verify
 
 ### 2.2 Current reality
 
-There are now two major Artifact execution backbones.
+Historical R1 evidence exposed two Artifact verification backbones; since R2-S1F they retain distinct provider implementations but enter one canonical `ArtifactOperation` lifecycle and one `EvaluationProjection` semantic waist.
 
 Backbone A — Build/Delivery:
 
@@ -54,7 +54,7 @@ profile-v2 canonical/shadow record + exact subject commitment + optional object 
 
 Current capability-binding registry contains 19 verify bindings, all requiring LOCAL_LIVE_PROVEN.
 
-These two backbones overlap in purpose but do not share one minimal evaluation abstraction.
+The remaining distinction is provider/profile compatibility, not a second canonical evaluation abstraction.
 
 ## 3. New kernel hypothesis
 
@@ -126,14 +126,14 @@ Evidence must remain valid as an observation even before signature/trust overlay
 
 Question: Given the profile and admitted observations, what bounded claims can be made?
 
-Current evidence is split today across:
+Historical standing evidence was split across:
 
 - artifact_verification/stage.py;
 - family-specific verifier result contracts;
 - trust gate aggregation;
 - package/release policy.
 
-R2 should make standing an explicit semantic object rather than infer it from a particular workflow stage.
+R2 now makes standing an explicit profile/policy-owned semantic object through `artifact_core.standing` and the common EvaluationProjection path.
 
 ## 4. Everything else becomes a replaceable shell around the kernel
 
@@ -161,7 +161,7 @@ The current scripts should be treated as plugin implementations, not future Core
 
 Authenticate or authorize evidence statements and standing.
 
-Current artifact_trust/vsa.py contains at least four separable responsibility clusters:
+Historical baseline `artifact_trust/vsa.py` contained four separable responsibility clusters:
 
 1. VSA statement semantics;
 2. trust-policy semantics;
@@ -174,13 +174,13 @@ Trust should overlay evidence/standing. Verification should not require cryptogr
 
 Assemble already-identified artifact/evidence/trust material into a release/package representation.
 
-Current OCI stage is a 362-line orchestration function with 30 branches. That is a packaging plugin concern, not kernel semantics.
+Historical baseline `execute_oci_package_stage` was a 362-line orchestration function with about 30 branches. R2-S4 now places that packaging concern behind the `artifact_packages.oci` package plugin; OCI semantics remain outside the kernel.
 
 ### A1 — Operation Adapter
 
 Map a generic requested operation to kernel/services and providers.
 
-DirectPythonOperationProvider currently has 17 project-module dependencies and is intentionally a composition root.
+Historical post-D01 DirectPythonOperationProvider had 17 project-module dependencies. After R2-S3 it remains intentionally a composition root with five explicit operation handlers, zero operation-kind branch forest, and reduced project fan-out.
 
 Its high fan-out is acceptable only if it remains wiring. Its 513-line class should not become a new semantic owner.
 
@@ -355,9 +355,11 @@ Explicitly external/quarantine:
 - X3 ConsumerDomainAcceptance
 - X4 HumanPreferenceAuthority
 
-## 8. New questions are more important than immediate refactors
+## 8. Historical pressure-test questions and current standing
 
 ### Q1 — Can one EvaluationRequest represent both verification backbones?
+
+Current standing: **RESOLVED by R2-S1F** through the shared EvaluationProjection waist while preserving provider-native results.
 
 Pressure test:
 
@@ -370,11 +372,15 @@ Success means no loss of existing gate semantics and no forced workflow sequence
 
 ### Q2 — What is the minimal EvidenceObservation schema?
 
+Current standing: **RESOLVED for current pressure** by the exact subject/capability-bound observation schema used by production-v1 compatibility and registered-v2 projection.
+
 It must express exact subject identity, evaluator/capability identity, method/tool identity where relevant, bounded claim result, evidence references, non-claims, and optional target/environment identity.
 
 It must not become a universal artifact AST.
 
 ### Q3 — Is StandingDecision profile-owned or verifier-owned?
+
+Current standing: **RESOLVED for current pressure**: native verifiers report bounded claim results/observations; profile/policy-owned `artifact_core.standing` derives standing.
 
 The verifier should report observations. The profile/policy should determine what those observations justify.
 
@@ -382,11 +388,15 @@ Current family result contracts sometimes combine both. This boundary needs pres
 
 ### Q4 — Can Trust be completely downstream of untrusted evidence?
 
+Current standing: **RESOLVED by R2-S2 candidate**: unsigned VSA semantics live under Artifact Evidence and Trust consumes them downstream.
+
 Desired property:
 
 The same evidence observation can exist locally unsigned, then later receive an authenticated assertion without rerunning the verifier.
 
 ### Q5 — Can v1 Office/Web verification become a verifier plugin without promoting profile-v2 prematurely?
+
+Current standing: **RESOLVED by compatibility rather than fabrication**: production-v1 remains its explicit compatibility/provider route and converges at EvaluationProjection without pretending to be a registered-v2 binding.
 
 A compatibility adapter may be required.
 
@@ -398,9 +408,11 @@ It must not be treated as Artifact Kernel.
 
 ### Q7 — What is the lifecycle of compatibility surfaces?
 
+Current standing: **OPEN / pressure-dependent**. Compatibility surfaces are retained while real callers depend on them; retirement requires current consumer evidence.
+
 Thirty Delivery wrappers and the legacy CLI provider should have explicit compatibility/version policy rather than indefinite accidental permanence.
 
-## 9. Recommended next execution slices
+## 9. R2 execution slices and standing
 
 Do not begin by splitting files.
 
@@ -481,6 +493,6 @@ R1 explicitly does not:
 - merge all family verifiers into one implementation;
 - move Runtime/Temporal authority into Artifact;
 - make transport or consumer acceptance part of Artifact standing;
-- authorize implementation changes.
+- make this document itself an implementation, release, Runtime, or domain-acceptance authority.
 
-The result of R1 is a new problem decomposition, not another refactor wave.
+R1 supplied the problem decomposition; R2 executed bounded repairs against that decomposition. Further refactoring requires new evidence/pressure rather than extending the wave by default.

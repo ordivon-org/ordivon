@@ -461,14 +461,18 @@
     {
       "id": "D03",
       "label": "TrustMultiResponsibility",
-      "observation": "artifact_trust/vsa.py combines statement, policy, crypto-tool effect and aggregation responsibilities.",
-      "priority": "P1"
+      "observation": "Historical baseline: artifact_trust/vsa.py combined unsigned VSA statement semantics, trust policy, Sigstore/Cosign effects and gate aggregation.",
+      "priority": "P1",
+      "state": "RESOLVED_CANDIDATE",
+      "resolution": "R2-S2 separates unsigned VSA evidence into artifact_evidence/vsa.py, trust policy into artifact_trust/policy.py, Sigstore bundle semantics into artifact_trust/sigstore.py, Cosign effects into artifact_trust/cosign.py, and retains artifact_trust/vsa.py as a compatibility/orchestration facade. Candidate owner verification passed; mainline integration is pending."
     },
     {
       "id": "D04",
       "label": "OciOrchestrationConcentration",
-      "observation": "execute_oci_package_stage is 362 lines with 30 conditional branches.",
-      "priority": "P1"
+      "observation": "Historical baseline: execute_oci_package_stage was a 362-line orchestration concentration with about 30 conditional branches.",
+      "priority": "P1",
+      "state": "RESOLVED_CANDIDATE",
+      "resolution": "R2-S4 moves OCI package internals into artifact_packages/oci.py with explicit admission, staging, OCI layout/referrer and release-decision nodes; scripts/artifact_oci_package.py is a thin compatibility CLI. Existing ORAS/OPA behavior is preserved by tests. Candidate owner verification passed; mainline integration is pending."
     },
     {
       "id": "D05",
@@ -481,17 +485,18 @@
     {
       "id": "D06",
       "label": "ImplicitVerifierPluginProtocol",
-      "observation": "Twenty current bound family profiles retain explicit native claimResults and stable direct CLI entrypoints. A formal binding-owned VerifierPlugin resolver/interface now exists and is used by the canonical verify operation and compatibility service. Production-v1 remains a compatibility/provider adapter rather than a fabricated capability binding; broader plugin packaging/lifecycle retirement remains open.",
+      "observation": "Current registry has 19 verify bindings. Every current verify binding resolves through the formal binding-owned VerifierPlugin interface; production-v1 remains an explicit compatibility/provider route rather than a fabricated capability binding.",
       "priority": "P1",
-      "state": "FORMAL_REGISTERED_PLUGIN_INTERFACE_IMPLEMENTED_COMPATIBILITY_LIFECYCLE_REMAINS"
+      "state": "FORMAL_BINDING_OWNED_PLUGIN_INTERFACE_RESOLVED_CURRENT_PRESSURE",
+      "resolution": "The current CapabilityBinding -> VerifierPlugin -> EvaluationProjection seam is sufficient for present verifier lifecycles. No plugin package manager, lifecycle service, SDK hierarchy or universal verifier framework is admitted without a genuinely different lifecycle need."
     },
     {
       "id": "D07",
       "label": "ClaimAddressabilityGap",
-      "observation": "Historical planning counted 19 bound profiles with 17 incomplete native claimResults and 29 literal gaps. Fresh 2026-09-26 census found 20 current bound profiles; all 20 now expose exact required claim keys and the dynamic denominator invariant prevents silent future drift.",
+      "observation": "Historical planning counted 19 bound profiles with 17 incomplete native claimResults and 29 literal gaps; the 2026-09-26 execution census temporarily had 20 bound profiles and closed exact-key coverage for all 20. Current registry has 19 verify bindings, and exact required claim-key coverage remains derived dynamically from current bindings/profile requiredEvidence rather than from a magic profile count.",
       "priority": "P0",
       "state": "RESOLVED",
-      "resolution": "R2-S1D implemented explicit verifier-owned claim mappings for every current bound profile. Required claim-key coverage is derived dynamically from current shadow bindings and profile requiredEvidence, not from a magic profile count."
+      "resolution": "R2-S1D implemented explicit verifier-owned claim mappings for every then-current bound profile, and current tests derive the denominator dynamically so later binding removals/additions cannot silently stale the coverage claim."
     }
   ],
   "slices": [
@@ -649,8 +654,8 @@
   ],
   "review": {
     "updatedAt": "2026-10-18",
-    "standing": "R2_CURRENT_PRESSURE_CLOSED_AWAITING_INTEGRATION",
-    "notes": "R2 kernel/evaluation convergence, operation handlers, Trust separation, OCI package factorization, and externalization classification are implemented and verified at candidate scope. Production profile-v1 compatibility remains intentionally active. No current evidence justifies another service, plugin lifecycle framework, or generic transport owner inside Artifact."
+    "standing": "R2_CURRENT_PRESSURE_CLOSED_INTEGRATION_CANDIDATE",
+    "notes": "R2 kernel/evaluation convergence, operation handlers, Trust separation, OCI package factorization, verifier plugin boundary, and externalization classification are implemented and owner-verified on the latest-main integration candidate. Production profile-v1 compatibility remains intentionally active. Mainline merged-tree requalification is still required before integrated standing."
   },
   "executionUpdates": [
     {
