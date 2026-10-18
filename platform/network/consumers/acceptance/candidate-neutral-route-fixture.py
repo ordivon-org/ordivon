@@ -7,15 +7,15 @@ Neither mode touches Gluetun, Legacy WireGuard, live consumers, secrets, or exte
 """
 from __future__ import annotations
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONSUMER_FILES = {
@@ -53,12 +53,53 @@ def wait_listener(process: subprocess.Popen, port: int) -> None:
 def request(port: int, url: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
-            "/usr/bin/curl", "-4", "--fail", "--noproxy", "",
+            "/usr/bin/curl", "-q", "-4", "--fail", "--noproxy", "",
             "--proxy", f"http://127.0.0.1:{port}",
             "--connect-timeout", "2", "--max-time", "5",
             "--silent", "--show-error", url,
         ], text=True, capture_output=True, check=False, timeout=8,
     )
+
+
+
+def raw_connect_effect(port: int, host: str) -> tuple[str, bytes]:
+    """Send an exact CONNECT authority and inspect the resulting tunnel effect.
+
+    sing-box may optimistically return HTTP 200 before denying a route. A 200
+    handshake is therefore not proof that any upstream connect occurred.
+    """
+    target = f"{host}:49123"
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as peer:
+        peer.settimeout(3)
+        peer.sendall(
+            (f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")
+            .encode("ascii")
+        )
+        received = b""
+        while b"\r\n\r\n" not in received and len(received) < 8192:
+            chunk = peer.recv(4096)
+            if not chunk:
+                break
+            received += chunk
+        if not received.startswith(b"HTTP/1.1 ") or b"\r\n" not in received:
+            raise AssertionError(f"proxy gave no HTTP CONNECT response for {host}")
+        status = received.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+        if not status.startswith("HTTP/1.1 200"):
+            return status, received
+        try:
+            peer.sendall(
+                (f"GET /private-rejected HTTP/1.1\r\nHost: {target}\r\n"
+                 "Connection: close\r\n\r\n").encode("ascii")
+            )
+            body = received
+            while len(body) < 8192:
+                chunk = peer.recv(4096)
+                if not chunk:
+                    break
+                body += chunk
+            return status, body
+        except (BrokenPipeError, ConnectionResetError):
+            return status, received
 
 
 def main() -> int:
@@ -192,6 +233,17 @@ def main() -> int:
             invalid = request(listener, invalid_url)
             if invalid.returncode == 0 or invalid.stdout.encode() == EXPECTED or len(seen) != 1:
                 raise AssertionError("forbidden destination reached provider fixture or returned success")
+            if is_chrome:
+                for host in ("localhost", "localhost.", "foo.localhost", "localhost.localdomain", "127.1", "127.0.1", "0x7f000001", "2130706433", "metadata.google.internal"):
+                    before = len(seen)
+                    status, payload = raw_connect_effect(listener, host)
+                    if EXPECTED in payload or len(seen) != before:
+                        raise AssertionError(
+                            "Chrome private-host alias escaped through provider: "
+                            + host + " status=" + repr(status)
+                            + " upstream=" + repr(seen[before:])
+                        )
+                    wait_listener(process, listener)
             host_confusable_rejected = False
             if name == "supply-chain":
                 before = len(seen)
@@ -231,6 +283,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:
+    except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"candidate-neutral fixture FAIL: {exc}", file=sys.stderr)
         sys.exit(1)

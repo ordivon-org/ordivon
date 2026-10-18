@@ -36,3 +36,29 @@ def test_systemd_relay_is_host_loopback_to_provider_namespace():
     assert "127.0.0.1:19780" in relay
     assert "NetworkNamespacePath=/run/netns/nv2-browserless-prod" in proxy
     assert "BrowserControl" not in relay + proxy
+
+
+def test_proxy_rejects_localhost_hostnames_and_short_numeric_loopback_aliases():
+    value = json.loads((C / "config" / "sing-box.json").read_text())
+    rules = value["route"]["rules"]
+    assert rules[0]["action"] == "reject"
+    assert rules[0]["domain_regex"] == [
+        r"(?i)(^|\.)localhost(?:\.localdomain)?\.?$",
+        r"(?i)(^|\.)internal\.?$",
+        r"(?i)^127(?:\.[0-9]{1,3}){1,3}\.?$",
+        r"(?i)^0x[0-9a-f]+\.?$",
+        r"^[0-9]{7,10}\.?$",
+    ]
+    assert rules[1] == {"ip_is_private": True, "action": "reject"}
+
+
+
+def test_native_consumer_validate_runs_real_policy_fixture():
+    taskfile = (ROOT / "Taskfile.yml").read_text()
+    block = taskfile.split("  consumer:windows-real-chrome:validate:", 1)[1].split(
+        "  consumer:windows-real-chrome:materialize:", 1
+    )[0]
+    assert (
+        "python consumers/acceptance/candidate-neutral-route-fixture.py "
+        "windows-real-chrome example.com"
+    ) in block

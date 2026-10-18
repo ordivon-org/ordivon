@@ -8,7 +8,10 @@ Current realization:
 - namespace-local mixed proxy: 127.0.0.1:19780 inside nv2-browserless-prod;
 - Windows-visible host relay: 127.0.0.1:19781;
 - public IPv4 web egress only;
-- private-address destinations rejected;
+- numeric private IP destinations and tested local hostname/ambiguous loopback aliases rejected;
+- existing source-local sing-box fixture also checks local aliases never reach the upstream proxy;
+- ambiguous hexadecimal and single-integer host authorities are conservatively rejected even when an encoding could represent a public IPv4 address; standard public hostnames remain admitted;
+- DNS rebinding and arbitrary publicly named hosts resolving privately are not proven impossible by this local-hostname rule; verify those at the resolving owner before a stronger claim;
 - IPv6 egress rejected for the current qualification envelope;
 - no direct fallback.
 
