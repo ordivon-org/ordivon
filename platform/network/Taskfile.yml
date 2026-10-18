@@ -39,7 +39,7 @@ tasks:
       - sing-box check -c providers/surfshark/config/carrier.json
 
   consumer:browserless:provider-carrier:validate:
-    desc: Validate the currently active legacy provider carrier without changing live state
+    desc: Validate Browserless compatibility substrate, mechanism-neutral readiness, and retained Legacy rollback source without changing live state
     cmds:
       - /usr/bin/sing-box check -c consumers/browserless/config/provider-carrier.json
       - /usr/bin/systemd-analyze verify consumers/browserless/systemd/network-v2-browserless-netns.service consumers/browserless/systemd/network-v2-browserless-forward.service consumers/browserless/systemd/network-v2-browserless-wireguard.service consumers/browserless/systemd/network-v2-browserless-dns.service consumers/browserless/systemd/network-v2-browserless-provider-carrier.service consumers/browserless/systemd/network-v2-browserless.target
@@ -193,7 +193,7 @@ tasks:
       - ./capabilities/wireguard/acceptance/userspace-lifecycle.sh
 
   capability:gluetun:m4:validate:
-    desc: Validate the explicit disabled-by-default M4 owned-mode source without touching installed units
+    desc: Validate the current Gluetun owned-mode source and rollback fences without touching installed units
     cmds:
       - /usr/bin/sing-box check -c consumers/browserless/config/provider-carrier-gluetun-candidate.json
       - QUADLET_UNIT_DIRS="$PWD/capabilities/gluetun/m4-source" /usr/lib/systemd/system-generators/podman-system-generator --dryrun | grep -F -- '--publish 10.252.246.1:19682:8888/tcp' >/dev/null
@@ -341,13 +341,13 @@ tasks:
         done <"$manifest"
 
   consumer:browserless:provider-carrier:materialize:
-    desc: Materialize the internal shared carrier bytes without changing the current WireGuard endpoint
+    desc: Materialize the Browserless compatibility substrate plus retained Legacy rollback carrier bytes without changing provider mode
     deps: [consumer:browserless:provider-carrier:validate]
     cmds:
       - install -d -m 0755 /etc/network-v2/browserless /usr/local/libexec/network-v2
       - install -m 0644 consumers/browserless/config/provider-carrier.json /etc/network-v2/browserless/provider-carrier.json
       - install -m 0644 consumers/browserless/systemd/network-v2-browserless-provider-carrier.service /etc/systemd/system/network-v2-browserless-provider-carrier.service
-      - install -m 0644 consumers/browserless/systemd/network-v2-browserless.target /etc/systemd/system/network-v2-browserless.target
+      - install -m 0644 capabilities/gluetun/m4-source/network-v2-browserless.target /etc/systemd/system/network-v2-browserless.target
       - install -m 0755 consumers/browserless/provider-carrier-ready.sh /usr/local/libexec/network-v2/browserless-provider-carrier-ready
       - install -m 0755 consumers/browserless/provider-switch.sh /usr/local/libexec/network-v2/browserless-provider-switch
       - install -m 0755 consumers/browserless/acceptance/production-path.sh /usr/local/libexec/network-v2/browserless-production-path
@@ -355,29 +355,33 @@ tasks:
       - systemctl enable network-v2-browserless.target
 
   consumer:browserless:provider-carrier:ready:
-    desc: Prove the selected one-identity provider carrier across OpenAI, OKX, OCI and Anthropic consequences
+    desc: Prove the current provider-egress seam across OpenAI, OKX, OCI and Anthropic consequences
     cmds:
       - /usr/local/libexec/network-v2/browserless-provider-carrier-ready
 
   consumer:browserless:provider-carrier:converge:
-    desc: Materialize and restart only the internal carrier over the already-selected Browserless WireGuard session
+    desc: Legacy rollback-only carrier convergence; fail closed while an owned provider mode is selected
     cmds:
+      - |
+        test ! -e /etc/network-v2/gluetun/m4-owned-mode.selected || { echo "legacy carrier converge blocked while owned provider mode is selected" >&2; exit 42; }
       - task: consumer:browserless:provider-carrier:materialize
       - systemctl restart network-v2-browserless-provider-carrier.service
       - task: consumer:browserless:provider-carrier:ready
 
   consumer:browserless:provider-carrier:select:
-    desc: Switch the sole shared WireGuard identity to one catalog provider without recreating the Browserless namespace
+    desc: Legacy rollback-only provider selection; fail closed while an owned provider mode is selected
     deps: [consumer:browserless:provider-carrier:materialize, provider:surfshark:verify-local]
     cmds:
+      - |
+        test ! -e /etc/network-v2/gluetun/m4-owned-mode.selected || { echo "legacy provider selection blocked while owned provider mode is selected" >&2; exit 42; }
       - /usr/local/libexec/network-v2/browserless-provider-switch th-bkk
 
   consumer:browserless:provider-carrier:verify:
-    desc: Verify exact shared-carrier deployed bytes and live cross-consumer consequence readiness
+    desc: Verify compatibility substrate and retained rollback bytes plus live provider-egress consequence readiness
     cmds:
       - cmp -s consumers/browserless/config/provider-carrier.json /etc/network-v2/browserless/provider-carrier.json
       - cmp -s consumers/browserless/systemd/network-v2-browserless-provider-carrier.service /etc/systemd/system/network-v2-browserless-provider-carrier.service
-      - cmp -s consumers/browserless/systemd/network-v2-browserless.target /etc/systemd/system/network-v2-browserless.target
+      - cmp -s capabilities/gluetun/m4-source/network-v2-browserless.target /etc/systemd/system/network-v2-browserless.target
       - cmp -s consumers/browserless/provider-carrier-ready.sh /usr/local/libexec/network-v2/browserless-provider-carrier-ready
       - cmp -s consumers/browserless/provider-switch.sh /usr/local/libexec/network-v2/browserless-provider-switch
       - cmp -s consumers/browserless/acceptance/production-path.sh /usr/local/libexec/network-v2/browserless-production-path
@@ -621,7 +625,7 @@ tasks:
       - task: reference:linux:wireguard-differential
 
   consumer:browserless:validate:
-    desc: Validate the current Browserless Network-v2 steady-state carrier without changing production
+    desc: Validate Browserless compatibility substrate and readiness helpers without changing provider ownership
     deps: [provider:surfshark:identity-contract:validate, provider:surfshark:validate, consumer:browserless:provider-carrier:validate]
     cmds:
       - /usr/bin/bash -n consumers/browserless/provider-carrier-ready.sh consumers/browserless/provider-switch.sh consumers/browserless/acceptance/production-path.sh
@@ -690,7 +694,7 @@ tasks:
       - systemctl stop network-v2-windows-real-chrome.target
 
   consumer:chat-ingress:validate:
-    desc: Validate the scoped ChatIngress proxy over the existing Browserless Network v2 authority
+    desc: Validate the scoped ChatIngress proxy over semantic provider-egress
     cmds:
       - jq -e '.schemaVersion==1 and .kind=="ordivon.network-v2.chat-ingress-egress" and .listen.host=="127.0.0.1" and .listen.port==19081 and .networkAuthority=={"kind":"network-v2","name":"provider-egress","providerProfileId":"surfshark:th-bkk"} and .directFallback==false' consumers/chat-ingress/config/egress.json >/dev/null
       - /usr/bin/sing-box check -c consumers/chat-ingress/config/sing-box.json
@@ -723,7 +727,7 @@ tasks:
       - /usr/local/libexec/network-v2/chat-ingress-ready
 
   consumer:chat-ingress:stop:
-    desc: Stop the scoped ChatIngress proxy without touching the shared Browserless Network v2 authority
+    desc: Stop the scoped ChatIngress proxy without touching the shared provider-egress realization
     cmds:
       - systemctl stop network-v2-chat-ingress.target
 
@@ -742,7 +746,7 @@ tasks:
         jq -e '.route.rules[-1].action=="reject" and (.route.rules[] | select(.action=="route") | .port)==[443] and (.route.rules[] | select(.action=="route") | .network)==["tcp"]' consumers/claude/config/sing-box.json >/dev/null
 
   consumer:claude:materialize:
-    desc: Materialize the Claude scoped egress and no-direct-route client namespace without restarting the shared Browserless VPN carrier
+    desc: Materialize the Claude scoped egress and no-direct-route client namespace without restarting provider-egress
     deps: [consumer:claude:validate]
     cmds:
       - install -d -m 0755 /etc/network-v2/claude
@@ -793,7 +797,7 @@ tasks:
       - /usr/local/libexec/network-v2/claude-ready
 
   consumer:claude:stop:
-    desc: Stop only Claude-owned network units; the shared Browserless VPN carrier remains untouched
+    desc: Stop only Claude-owned network units; the shared provider-egress realization remains untouched
     cmds:
       - systemctl stop network-v2-claude-client.target network-v2-claude.target
 

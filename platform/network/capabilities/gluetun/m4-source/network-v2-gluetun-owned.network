@@ -1,4 +1,4 @@
-# M4 SOURCE CANDIDATE ONLY. No install/enable/production effect.
+# Current production Gluetun private-network source; source edits alone do not install or mutate live state.
 [Network]
 NetworkName=network-v2-gluetun-owned-private-r1
 Driver=bridge

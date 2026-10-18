@@ -77,3 +77,28 @@ def test_provider_bound_consumer_docs_do_not_promote_compatibility_names_to_auth
         for phrase in forbidden:
             assert phrase not in text, (path, phrase)
         assert "provider-egress" in text, path
+
+
+def test_task_entrypoints_do_not_promote_legacy_browserless_carrier_to_current_authority():
+    taskfile = (ROOT / "Taskfile.yml").read_text()
+    forbidden = (
+        "currently active legacy provider carrier",
+        "current Browserless Network-v2 steady-state carrier",
+        "existing Browserless Network v2 authority",
+        "shared Browserless Network v2 authority",
+        "shared Browserless VPN carrier",
+        "already-selected Browserless WireGuard session",
+    )
+    for phrase in forbidden:
+        assert phrase not in taskfile
+    assert "provider-egress" in taskfile
+
+
+def test_current_m4_source_labels_are_post_adoption_not_candidate_state():
+    network = (ROOT / "capabilities/gluetun/m4-source/network-v2-gluetun-owned.network").read_text()
+    restore = (ROOT / "capabilities/gluetun/m4-source/network-v2-gluetun-legacy-restore.service").read_text()
+    taskfile = (ROOT / "Taskfile.yml").read_text()
+
+    assert "SOURCE CANDIDATE ONLY" not in network
+    assert "candidate failure" not in restore.lower()
+    assert "disabled-by-default M4 owned-mode source" not in taskfile

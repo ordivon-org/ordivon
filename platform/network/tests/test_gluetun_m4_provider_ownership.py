@@ -7,14 +7,16 @@ M4=ROOT/"capabilities/gluetun/m4-source"
 def ini_text(name): return (M4/name).read_text()
 def load(rel): return json.loads((ROOT/rel).read_text())
 
-def test_legacy_boot_target_remains_current_and_never_wants_gluetun():
+def test_browserless_boot_target_is_compatibility_only_and_never_selects_a_provider():
     current=(ROOT/"consumers/browserless/systemd/network-v2-browserless.target").read_text()
-    assert "network-v2-browserless-dns.service" in current
-    assert "network-v2-browserless-forward.service" in current
-    assert "network-v2-browserless-provider-carrier.service" in current
-    assert "gluetun" not in current.lower()
-    dns=(ROOT/"consumers/browserless/systemd/network-v2-browserless-dns.service").read_text()
-    assert "Requires=network-v2-browserless-wireguard.service" in dns
+    for token in ("network-v2-browserless-netns.service","network-v2-browserless-forward.service"):
+        assert token in current
+    for token in ("wireguard.service","browserless-dns.service","provider-carrier.service","gluetun"):
+        assert token not in current.lower()
+
+    legacy=ini_text("network-v2-browserless-legacy-provider.target")
+    for token in ("network-v2-browserless-wireguard.service","network-v2-browserless-dns.service","network-v2-browserless-provider-carrier.service"):
+        assert token in legacy
 
 def test_owned_mode_is_explicit_staged_and_cannot_implicitly_stop_legacy():
     ctr=ini_text("network-v2-gluetun-owned.container")

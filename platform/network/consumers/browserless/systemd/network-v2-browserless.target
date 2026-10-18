@@ -1,7 +1,9 @@
+# Compatibility substrate shared by the active provider realization and Legacy rollback.
+# Provider realization is selected by exactly one explicit provider-mode target.
 [Unit]
-Description=Network v2 Browserless production data plane
-Wants=network-v2-browserless-dns.service network-v2-browserless-forward.service network-v2-browserless-provider-carrier.service
-After=network-v2-browserless-dns.service network-v2-browserless-forward.service network-v2-browserless-provider-carrier.service
+Description=Network v2 Browserless compatibility substrate
+Wants=network-v2-browserless-netns.service network-v2-browserless-forward.service
+After=network-v2-browserless-netns.service network-v2-browserless-forward.service
 
 [Install]
 WantedBy=multi-user.target

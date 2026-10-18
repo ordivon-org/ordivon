@@ -32,8 +32,16 @@ def test_browserless_owns_one_internal_provider_carrier():
     assert "NetworkNamespacePath=/run/netns/nv2-browserless-prod" in unit
     assert "Requires=network-v2-browserless-dns.service network-v2-browserless-forward.service" in unit
     assert "provider-carrier.json" in unit
+    assert "ConditionPathExists=!/etc/network-v2/gluetun/m4-owned-mode.selected" in unit
+    assert "PartOf=network-v2-browserless-legacy-provider.target" in unit
+
+    wg_unit = (BROWSERLESS / "systemd" / "network-v2-browserless-wireguard.service").read_text()
+    assert "ConditionPathExists=!/etc/network-v2/gluetun/m4-owned-mode.selected" in wg_unit
+    assert "ExecStartPre=/usr/local/libexec/network-v2/provider-identity-exclusive legacy" in wg_unit
+    assert "PartOf=network-v2-browserless-legacy-provider.target" in wg_unit
     target = (BROWSERLESS / "systemd" / "network-v2-browserless.target").read_text()
-    assert "network-v2-browserless-provider-carrier.service" in target
+    assert "Description=Network v2 Browserless compatibility substrate" in target
+    assert "network-v2-browserless-provider-carrier.service" not in target
     assert "gluetun" not in target.lower()
 
 
@@ -108,3 +116,34 @@ def test_production_path_uses_application_consequence_not_30s_handshake_age():
     assert 'test "${hs:-0}" -gt 0' in script
     assert 'openai_http' in script and 'chatgpt_http' in script
     assert 'Current liveness is proven' in script
+
+
+def _task_block(taskfile: str, name: str) -> str:
+    marker = f"  {name}:\n"
+    start = taskfile.index(marker)
+    lines = taskfile[start:].splitlines()
+    block = [lines[0]]
+    for line in lines[1:]:
+        if line.startswith("  ") and not line.startswith("    ") and line.endswith(":"):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def test_legacy_provider_mutation_entrypoints_fail_closed_under_owned_mode():
+    taskfile = (ROOT / "Taskfile.yml").read_text()
+    materialize = _task_block(taskfile, "consumer:browserless:provider-carrier:materialize")
+    assert "capabilities/gluetun/m4-source/network-v2-browserless.target" in materialize
+    assert "consumers/browserless/systemd/network-v2-browserless.target /etc/systemd/system/network-v2-browserless.target" not in materialize
+
+    for name in (
+        "consumer:browserless:provider-carrier:converge",
+        "consumer:browserless:provider-carrier:select",
+    ):
+        block = _task_block(taskfile, name)
+        assert "/etc/network-v2/gluetun/m4-owned-mode.selected" in block
+        assert "exit 42" in block
+
+    switch = (BROWSERLESS / "provider-switch.sh").read_text()
+    assert 'MODE_MARKER=${NETWORK_V2_PROVIDER_MODE_MARKER:-/etc/network-v2/gluetun/m4-owned-mode.selected}' in switch
+    assert 'test ! -e "$MODE_MARKER"' in switch

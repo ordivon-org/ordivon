@@ -14,6 +14,8 @@ STATE=$STATE_DIR/current-state.json
 READY=${NETWORK_V2_PROVIDER_READY:-/usr/local/libexec/network-v2/browserless-provider-carrier-ready}
 PRODUCTION_PATH=${NETWORK_V2_BROWSERLESS_PRODUCTION_PATH:-/usr/local/libexec/network-v2/browserless-production-path}
 TEMPORAL=${TEMPORAL:-/opt/ordivon/external/temporal-cli/1.8.3/temporal}
+MODE_MARKER=${NETWORK_V2_PROVIDER_MODE_MARKER:-/etc/network-v2/gluetun/m4-owned-mode.selected}
+test ! -e "$MODE_MARKER" || { echo "legacy provider switch blocked while owned provider mode is selected" >&2; exit 42; }
 mkdir -p "$STATE_DIR"
 
 [ -e "/run/netns/$NS" ]

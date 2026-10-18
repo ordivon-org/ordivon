@@ -1,7 +1,7 @@
 # SOURCE ONLY. Requires an installed read-only guarded helper to be reviewed
 # with exact recovery authority. Never install as a blind auto-rollback.
 [Unit]
-Description=Network-v2 Gluetun candidate failure -> fenced legacy restore
+Description=Network-v2 explicit Gluetun owned-mode -> fenced Legacy rollback
 After=network-v2-gluetun-owned.service
 ConditionPathExists=/etc/network-v2/gluetun/m4-owned-mode.selected
 

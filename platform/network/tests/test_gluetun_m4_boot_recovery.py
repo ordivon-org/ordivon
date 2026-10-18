@@ -40,9 +40,13 @@ def test_fallback_changes_durable_mode_only_after_candidate_absence():
     enable_legacy=helper.index('systemctl enable "$LEGACY_TARGET"')
     assert absent < enable_legacy < remove
 
-def test_no_source_task_creates_or_enables_owned_mode():
+def test_source_tasks_may_read_but_never_create_or_enable_owned_mode():
     task=(Path(__file__).resolve().parents[1]/"Taskfile.yml").read_text()
-    assert MODE not in task
+    mode_lines=[line.strip() for line in task.splitlines() if MODE in line]
+    assert mode_lines
+    assert all("test ! -e" in line for line in mode_lines)
+    assert f"touch {MODE}" not in task
+    assert f"install -m 0644 /dev/null {MODE}" not in task
     assert "systemctl enable network-v2-gluetun-owned.target" not in task
     assert "systemctl start network-v2-gluetun-owned.target" not in task
 
