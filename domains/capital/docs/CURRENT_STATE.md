@@ -14,7 +14,7 @@ Canonical source owner is `domains/capital`. Active source-owner domains: Market
 | Execution lane | `NON_LIVE` |
 | Production external financial write | `BLOCK_NOT_GRANTED` / allowed=false |
 | Portfolio risk budget | `UNSET` / owner `OWNER_PRINCIPAL` |
-| Private account data | `NOT_ADMITTED` / allowed=false |
+| Private account data | `VENUE_SCOPED_ADMITTED` / allowed=true |
 | Local accounting mechanics | `PASS_BOUNDED_SQLITE_WAL_ACCOUNTING` |
 | U.S. Treasury nominal/real observation | `ACTIVE_OFFICIAL_PUBLIC_OWNER` / `ACTIVE_OFFICIAL_PUBLIC_OWNER` |
 | Brent/WTI observation | `ACTIVE_EIA_ORIGIN_FRED_PUBLIC_MIRROR` |

@@ -28,7 +28,7 @@ def test_generated_current_state_is_rebuildable_and_authority_preserving():
         "externalFinancialWriteAllowed": False,
         "authority": "contracts/production-authorization.json",
     }
-    assert doc["privateReality"]["privateAccountDataAdmission"] == "NOT_ADMITTED"
+    assert doc["privateReality"]["privateAccountDataAdmission"] == "VENUE_SCOPED_ADMITTED"
     assert doc["portfolioRiskBudget"]["standing"] == "UNSET"
     assert doc["execution"]["currentLane"] == "NON_LIVE"
     assert doc["inventory"] == {

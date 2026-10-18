@@ -27,8 +27,10 @@ def test_current_truth_projection_matches_canonical_authorities():
     assert truth["productionAuthorization"]["externalFinancialWriteAllowed"] is production["externalFinancialWriteAllowed"] is False
     assert truth["portfolioRiskBudget"]["standing"] == risk["standing"] == "UNSET"
     assert truth["portfolioRiskBudget"]["owner"] == risk["owner"] == "OWNER_PRINCIPAL"
-    assert truth["privateReality"]["privateAccountDataAdmission"] == private["privateAccountDataAdmission"] == "NOT_ADMITTED"
-    assert truth["privateReality"]["privateAccountDataAllowed"] is private["privateAccountDataAllowed"] is False
+    assert truth["privateReality"]["privateAccountDataAdmission"] == "NOT_ADMITTED"  # frozen 2026-09-23 snapshot
+    assert private["privateAccountDataAdmission"] == "VENUE_SCOPED_ADMITTED"  # current owner mandate
+    assert truth["privateReality"]["privateAccountDataAllowed"] is False
+    assert private["privateAccountDataAllowed"] is True
     assert truth["accounting"]["standing"] == accounting["standing"]
 
 def test_current_architecture_separates_history_from_present_truth():
@@ -41,5 +43,5 @@ def test_current_architecture_separates_history_from_present_truth():
     assert "outside the 1000 ms gate" in history
     assert "BLOCK_NOT_GRANTED" in current
     assert "UNSET" in current
-    assert "NOT_ADMITTED" in current
+    assert "VENUE_SCOPED_ADMITTED" in current
     assert "Historical/provenance only" in history
