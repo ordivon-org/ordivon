@@ -311,3 +311,165 @@ def merge_market_observations(
         result["maxSpreadBps"] = microstructure.get("maxSpreadBps")
 
     return result
+
+def detect_price_plan_event(
+    plan: Mapping[str, Any],
+    candles: Sequence[Mapping[str, Any]],
+    *,
+    observed_at_ms: int,
+) -> dict[str, Any]:
+    """Detect a *closed* two-candle level crossing; return a review wake event only.
+
+    A deterministic event ID is a proposal identity, not proof that Temporal
+    accepted it or that a real exchange order has been submitted.
+    """
+    import hashlib
+    import json
+
+    if not isinstance(plan, Mapping):
+        raise MarketSensorError("plan must be a mapping")
+    required = {
+        "planId", "symbol", "interval", "direction", "level", "action", "maxAgeMs"
+    }
+    if set(plan) != required:
+        raise MarketSensorError("plan keys must be exact and complete")
+    plan_id = plan["planId"]
+    symbol = plan["symbol"]
+    if not isinstance(plan_id, str) or not (4 <= len(plan_id) <= 80):
+        raise MarketSensorError("planId must be a stable 4-80 character string")
+    if not isinstance(symbol, str) or not symbol.isupper() or not symbol.isalnum():
+        raise MarketSensorError("symbol must be a canonical uppercase identifier")
+    interval = plan["interval"]
+    intervals = {"4h": 14_400_000, "1d": 86_400_000}
+    if interval not in intervals:
+        raise MarketSensorError("only supported closed 4h / 1d Binance intervals")
+    span = intervals[interval]
+    direction = plan["direction"]
+    if direction not in {"ABOVE", "BELOW"}:
+        raise MarketSensorError("direction must be ABOVE or BELOW")
+    if plan["action"] != "WAKE_REVIEW":
+        raise MarketSensorError("only WAKE_REVIEW admitted; no live financial action")
+    age_limit = _validate_timestamp(plan["maxAgeMs"], "maxAgeMs")
+    if age_limit <= 0 or age_limit > span:
+        raise MarketSensorError("maxAgeMs must be positive and at most one interval")
+    level = _d(plan["level"], "level")
+    if level <= 0:
+        raise MarketSensorError("level must be positive")
+    observed = _validate_timestamp(observed_at_ms, "observed_at_ms")
+    if len(candles) != 2:
+        raise MarketSensorError("exactly two adjacent, completed candles are required")
+
+    rows: list[tuple[int, int, Decimal]] = []
+    for i, candle in enumerate(candles):
+        if not isinstance(candle, Mapping):
+            raise MarketSensorError("candle must be a mapping")
+        if candle.get("symbol") != symbol or candle.get("interval") != interval:
+            raise MarketSensorError("candle instrument / interval source mismatch")
+        start = _validate_timestamp(candle.get("openTime"), "openTime")
+        end = _validate_timestamp(candle.get("closeTime"), "closeTime")
+        if end != start + span - 1 or start % span != 0:
+            raise MarketSensorError("invalid closed candle time boundary")
+        if end >= observed:
+            raise MarketSensorError("candle is not closed at observation time")
+        price = _d(candle.get("close"), f"candles[{i}].close")
+        if price <= 0:
+            raise MarketSensorError("candle close must be positive")
+        low = _d(candle.get("low"), "low")
+        high = _d(candle.get("high"), "high")
+        if low <= 0 or high < low or not (low <= price <= high):
+            raise MarketSensorError("candle OHLC values inconsistent")
+        rows.append((start, end, price))
+
+    if rows[0][0] + span != rows[1][0]:
+        raise MarketSensorError("candles must be adjacent without a gap")
+    closed_age = observed - (rows[1][1] + 1)
+    if closed_age > age_limit:
+        raise MarketSensorError("stale closed candle: do not wake an Agent")
+    before, after = rows[0][2], rows[1][2]
+    crossed = (
+        before < level <= after
+        if direction == "ABOVE"
+        else before > level >= after
+    )
+    canonical_plan = {
+        **plan,
+        "level": format(level, "f"),
+    }
+    plan_bytes = json.dumps(
+        canonical_plan, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ).encode()
+    digest = "sha256:" + hashlib.sha256(plan_bytes).hexdigest()
+    event = None
+    if crossed:
+        identity = f"{digest}|{symbol}|{interval}|{rows[1][1]}".encode()
+        event = "sha256:" + hashlib.sha256(identity).hexdigest()
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.capital.markets.closed-price-plan-event",
+        "standing": "WAKE_REVIEW" if crossed else "NO_EVENT",
+        "eventId": event,
+        "planDigest": digest,
+        "planId": plan_id,
+        "instrumentId": symbol,
+        "interval": interval,
+        "direction": direction,
+        "level": format(level, "f"),
+        "priorClose": format(before, "f"),
+        "currentClose": format(after, "f"),
+        "triggerCloseTimeMs": rows[1][1],
+        "observedAtMs": observed,
+        "action": "WAKE_REVIEW",
+        "effectAllowed": False,
+        "privateAccountDataUsed": False,
+    }
+
+def normalize_binance_usdm_klines(
+    raw_rows: Sequence[Sequence[Any]],
+    *,
+    symbol: str,
+    interval: str,
+    observed_at_ms: int,
+) -> list[dict[str, Any]]:
+    """Keep the last two closed, contiguous Binance USD-M trade Klines.
+
+    The official response has 12 tuple entries: [open time, open, high, low,
+    close, volume, close time, ...]. The current running candle is never used.
+    """
+    spans = {"4h": 14_400_000, "1d": 86_400_000}
+    if interval not in spans:
+        raise MarketSensorError("only 4h / 1d supported")
+    if not isinstance(symbol, str) or not symbol.isalnum() or not symbol.isupper():
+        raise MarketSensorError("invalid symbol")
+    now = _validate_timestamp(observed_at_ms, "observed_at_ms")
+    if not isinstance(raw_rows, Sequence) or len(raw_rows) < 2:
+        raise MarketSensorError("at least two Binance klines required")
+    candles: list[dict[str, Any]] = []
+    previous_start = -1
+    for row in raw_rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 7:
+            raise MarketSensorError("invalid Binance kline row shape")
+        start = _validate_timestamp(row[0], "openTime")
+        end = _validate_timestamp(row[6], "closeTime")
+        if start % spans[interval] or end != start + spans[interval] - 1:
+            raise MarketSensorError("unexpected Binance kline boundary")
+        if previous_start >= 0 and start != previous_start + spans[interval]:
+            raise MarketSensorError("missing or out-of-order Binance kline")
+        previous_start = start
+        high = _d(row[2], "high")
+        low = _d(row[3], "low")
+        close = _d(row[4], "close")
+        if low <= 0 or not (low <= close <= high):
+            raise MarketSensorError("invalid source OHLC")
+        if end < now:
+            candles.append({
+                "openTime": start,
+                "closeTime": end,
+                "close": format(close, "f"),
+                "high": format(high, "f"),
+                "low": format(low, "f"),
+                "symbol": symbol,
+                "interval": interval,
+            })
+    if len(candles) < 2:
+        raise MarketSensorError("insufficient completed Binance klines")
+    return candles[-2:]

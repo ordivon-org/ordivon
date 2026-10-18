@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""One bounded read-only Kline observation -> deterministic review-only event.
+
+This runner never submits orders or launches agents. A downstream authorized
+Temporal consumer may claim the eventId after its own exact-source admission.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from ordivon_capital.markets.market_sensors import (
+    detect_price_plan_event,
+    normalize_binance_usdm_klines,
+)
+
+
+def _official_klines(symbol: str, interval: str) -> list[Any]:
+    from binance_common.configuration import ConfigurationRestAPI
+    from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
+        DerivativesTradingUsdsFutures,
+    )
+
+    cfg = ConfigurationRestAPI(
+        api_key="",
+        api_secret="",
+        timeout=10_000,
+        proxy={"protocol": "http", "host": "127.0.0.1", "port": 19287},
+    )
+    api = DerivativesTradingUsdsFutures(config_rest_api=cfg).rest_api
+    result = api.kline_candlestick_data(symbol=symbol, interval=interval, limit=5).data()
+    if hasattr(result, "model_dump"):
+        result = result.model_dump()
+    if isinstance(result, dict) and "actual_instance" in result:
+        result = result["actual_instance"]
+    if not isinstance(result, list):
+        raise RuntimeError("unexpected official Binance Kline response")
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--fixture-rows", type=Path)
+    parser.add_argument("--now-ms", type=int)
+    a = parser.parse_args()
+    if (a.fixture_rows is None) != (a.now_ms is None):
+        parser.error("--fixture-rows and --now-ms must be supplied together")
+    if a.now_ms is not None and a.now_ms < 0:
+        parser.error("--now-ms must be positive")
+    plan = json.loads(a.plan.read_text(encoding="utf-8"))
+    if a.fixture_rows is not None:
+        rows = json.loads(a.fixture_rows.read_text(encoding="utf-8"))
+        observed = a.now_ms
+        source = "OFFLINE_FIXTURE"
+    else:
+        rows = _official_klines(plan["symbol"], plan["interval"])
+        observed = time.time_ns() // 1_000_000
+        source = "BINANCE_OFFICIAL_USDM_TRADE_KLINE_GET"
+    candles = normalize_binance_usdm_klines(
+        rows, symbol=plan["symbol"], interval=plan["interval"], observed_at_ms=observed
+    )
+    event = detect_price_plan_event(plan, candles, observed_at_ms=observed)
+    print(json.dumps(
+        {**event, "sourceClass": source, "orderSubmissionAttempted": False},
+        sort_keys=True,
+    ))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
