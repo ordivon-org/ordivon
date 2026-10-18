@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hmac
-import hashlib
 import json
 import os
 import stat
@@ -266,21 +265,6 @@ async def _invoke(fn, *args, **kwargs) -> CallToolResult:
 
 
 
-def _conversation_turn_output_markers(wake_intent_id: str) -> tuple[str, str]:
-    if (
-        not isinstance(wake_intent_id, str)
-        or not wake_intent_id
-        or wake_intent_id != wake_intent_id.strip()
-        or len(wake_intent_id.encode()) > 4096
-    ):
-        raise ValueError("wakeIntentId must be non-empty, trimmed, and <= 4096 UTF-8 bytes")
-    suffix = hashlib.sha256(wake_intent_id.encode()).hexdigest()[:24]
-    return (
-        f"ORDIVON_AGENT_OUTPUT_BEGIN_{suffix}",
-        f"ORDIVON_AGENT_OUTPUT_END_{suffix}",
-    )
-
-
 def _conversation_turn_output(
     service: BrowserlessAutomationService,
     spec_path: Path,
@@ -326,15 +310,12 @@ def _conversation_turn_output(
                 "conversation turn effect target differs from current provider binding"
             )
 
-    output_begin_marker, output_end_marker = _conversation_turn_output_markers(wake_intent_id)
     with _user_browser_carrier_lease(service.config, blocking=True):
         observation = service._user_browser_controller().observe_output(
             effect_id=request.request_id,
             request_digest=request.request_digest,
             prompt_digest=prompt_digest,
             target_resource=target_resource,
-            output_begin_marker=output_begin_marker,
-            output_end_marker=output_end_marker,
         )
     return {
         "schemaVersion": 1,
@@ -345,8 +326,6 @@ def _conversation_turn_output(
         "turnRequestId": turn_request_id,
         "effectId": request.request_id,
         "providerResource": target_resource,
-        "outputBeginMarker": output_begin_marker,
-        "outputEndMarker": output_end_marker,
         "observation": observation,
     }
 

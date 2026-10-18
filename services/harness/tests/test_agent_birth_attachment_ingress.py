@@ -337,8 +337,9 @@ def test_windows_driver_supports_bounded_multi_attachment_and_output_release_mod
     assert "foreach($attachment in $manifestAttachments)" in text
     assert "foreach($attachment in $attachments)" in text
     assert "ordivon.windows-user-browser-output-observation" in text
-    assert "ORDIVON_AGENT_OUTPUT_BEGIN" in text
-    assert "ORDIVON_AGENT_OUTPUT_END" in text
+    assert "Get-FirstPartyTurnObservation" in text
+    assert "ORDIVON_AGENT_OUTPUT_BEGIN" not in text
+    assert "ORDIVON_AGENT_OUTPUT_END" not in text
     assert "ordivon.windows-user-browser-release" in text
     assert "OUTPUT_NOT_COMPLETE" in text
 

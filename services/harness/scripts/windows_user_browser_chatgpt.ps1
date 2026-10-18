@@ -10,8 +10,6 @@ param(
     [string]$StageRoot,
     [string]$SessionBundlePath,
     [string]$TargetResource,
-    [string]$OutputBeginMarker='ORDIVON_AGENT_OUTPUT_BEGIN',
-    [string]$OutputEndMarker='ORDIVON_AGENT_OUTPUT_END',
     [Parameter(Mandatory=$true)][string]$ProxyUrl,
     [ValidateSet('refuse','new-window')][string]$ExistingBrowserPolicy='refuse',
     [string]$ChromePath='C:\Program Files\Google\Chrome\Application\chrome.exe'
@@ -104,6 +102,13 @@ function Emit-SessionExport([string]$Standing,[string]$BundleDigest,[int]$Cookie
     } | ConvertTo-Json -Compress
 }
 
+function New-CdpCancellation([int]$TimeoutMs=12000) {
+    if($TimeoutMs -lt 1){throw 'CDP timeout must be positive'}
+    $cts=[Threading.CancellationTokenSource]::new()
+    $cts.CancelAfter($TimeoutMs)
+    return $cts
+}
+
 function Read-CdpMessage([System.Net.WebSockets.ClientWebSocket]$Socket,[Threading.CancellationToken]$Token) {
     $stream=[IO.MemoryStream]::new()
     try {
@@ -118,25 +123,68 @@ function Read-CdpMessage([System.Net.WebSockets.ClientWebSocket]$Socket,[Threadi
     } finally {$stream.Dispose()}
 }
 
-function Invoke-CdpCommand([string]$WebSocketUrl,[string]$Method) {
+function Invoke-CdpSocketCommand(
+    [System.Net.WebSockets.ClientWebSocket]$Socket,[Threading.CancellationToken]$Token,
+    [int]$Id,[string]$Method,[object]$Params=$null,[string]$SessionId=$null
+) {
+    if($null -eq $Params){$Params=@{}}
+    $request=[ordered]@{id=$Id;method=$Method;params=$Params}
+    if(-not [string]::IsNullOrWhiteSpace($SessionId)){$request['sessionId']=$SessionId}
+    $payload=$request | ConvertTo-Json -Compress -Depth 16
+    $bytes=[Text.Encoding]::UTF8.GetBytes($payload)
+    $segment=[ArraySegment[byte]]::new($bytes)
+    $Socket.SendAsync($segment,[System.Net.WebSockets.WebSocketMessageType]::Text,$true,$Token).GetAwaiter().GetResult()
+    for($i=0;$i -lt 100;$i++){
+        $raw=Read-CdpMessage $Socket $Token
+        $value=$raw | ConvertFrom-Json
+        if($value.id -eq $Id){
+            if($null -ne $value.error){throw ('CDP command failed: '+[string]$value.error.code)}
+            return $value.result
+        }
+    }
+    throw 'CDP response deadline exceeded'
+}
+
+function Invoke-CdpCommand([string]$WebSocketUrl,[string]$Method,[object]$Params=$null) {
     $socket=[System.Net.WebSockets.ClientWebSocket]::new()
-    $token=[Threading.CancellationToken]::None
+    $socket.Options.SetRequestHeader('Origin','http://localhost')
+    $cts=New-CdpCancellation
+    $token=$cts.Token
     try {
         $socket.ConnectAsync([Uri]$WebSocketUrl,$token).GetAwaiter().GetResult()
-        $request=[ordered]@{id=1;method=$Method;params=@{}} | ConvertTo-Json -Compress -Depth 8
-        $bytes=[Text.Encoding]::UTF8.GetBytes($request)
-        $segment=[ArraySegment[byte]]::new($bytes)
-        $socket.SendAsync($segment,[System.Net.WebSockets.WebSocketMessageType]::Text,$true,$token).GetAwaiter().GetResult()
-        for($i=0;$i -lt 50;$i++){
-            $raw=Read-CdpMessage $socket $token
-            $value=$raw | ConvertFrom-Json
-            if($value.id -eq 1){
-                if($null -ne $value.error){throw ('CDP command failed: '+[string]$value.error.code)}
-                return $value.result
-            }
-        }
-        throw 'CDP response deadline exceeded'
+        return Invoke-CdpSocketCommand $socket $token 1 $Method $Params
     } finally {
+        try{$cts.Dispose()}catch{}
+        try{$socket.Dispose()}catch{}
+    }
+}
+
+function Invoke-CdpBrowserTargetEvaluation(
+    [string]$BrowserWebSocketUrl,[string]$TargetId,[string]$Expression
+) {
+    $socket=[System.Net.WebSockets.ClientWebSocket]::new()
+    $socket.Options.SetRequestHeader('Origin','http://localhost')
+    $cts=New-CdpCancellation
+    $token=$cts.Token
+    $sessionId=$null
+    try {
+        $socket.ConnectAsync([Uri]$BrowserWebSocketUrl,$token).GetAwaiter().GetResult()
+        $attached=Invoke-CdpSocketCommand $socket $token 1 'Target.attachToTarget' @{
+            targetId=$TargetId
+            flatten=$true
+        }
+        $sessionId=[string]$attached.sessionId
+        if([string]::IsNullOrWhiteSpace($sessionId)){throw 'CDP target attach returned no sessionId'}
+        return Invoke-CdpSocketCommand $socket $token 2 'Runtime.evaluate' @{
+            expression=$Expression
+            awaitPromise=$true
+            returnByValue=$true
+        } $sessionId
+    } finally {
+        if(-not [string]::IsNullOrWhiteSpace($sessionId)){
+            try{[void](Invoke-CdpSocketCommand $socket $token 3 'Target.detachFromTarget' @{sessionId=$sessionId})}catch{}
+        }
+        try{$cts.Dispose()}catch{}
         try{$socket.Dispose()}catch{}
     }
 }
@@ -251,11 +299,27 @@ function Export-PrivateChatSession([string]$ChromeExecutable,[string]$BundlePath
     }
 }
 
-function Emit-OutputObservation([string]$Standing,[string]$ProviderResource,[string]$Detail,[string]$AssistantOutput) {
+function Emit-OutputObservation(
+    [string]$Standing,[string]$ProviderResource,[string]$Detail,[string]$AssistantOutput,
+    [object]$TurnObservation=$null
+) {
     $output=$null
     $outputDigest=$null
     if(-not [string]::IsNullOrEmpty($AssistantOutput)){$output=$AssistantOutput;$outputDigest=Get-Sha256Text $AssistantOutput}
-    $evidence=Get-Sha256Text ($EffectId+'|'+$RequestDigest+'|'+$PromptDigest+'|'+$TargetResource+'|'+$Standing+'|'+$outputDigest)
+    $userMessageId=$null
+    $assistantMessageId=$null
+    $requestId=$null
+    $turnTraceId=$null
+    $conversationId=$null
+    if($null -ne $TurnObservation){
+        $userMessageId=[string]$TurnObservation.userMessageId
+        $assistantMessageId=[string]$TurnObservation.assistantMessageId
+        $requestId=[string]$TurnObservation.requestId
+        $turnTraceId=[string]$TurnObservation.turnTraceId
+        $conversationId=[string]$TurnObservation.conversationId
+    }
+    $turnSeed=($conversationId+'|'+$userMessageId+'|'+$assistantMessageId+'|'+$requestId+'|'+$turnTraceId)
+    $evidence=Get-Sha256Text ($EffectId+'|'+$RequestDigest+'|'+$PromptDigest+'|'+$TargetResource+'|'+$Standing+'|'+$outputDigest+'|'+$turnSeed)
     [ordered]@{
         schemaVersion=1
         kind='ordivon.windows-user-browser-output-observation'
@@ -267,6 +331,12 @@ function Emit-OutputObservation([string]$Standing,[string]$ProviderResource,[str
         expectedPromptDigest=$PromptDigest
         assistantOutput=$output
         assistantOutputDigest=$outputDigest
+        observationSource=if($null -ne $TurnObservation){'first-party-conversation-api'}else{$null}
+        providerConversationId=if([string]::IsNullOrWhiteSpace($conversationId)){$null}else{$conversationId}
+        userMessageId=if([string]::IsNullOrWhiteSpace($userMessageId)){$null}else{$userMessageId}
+        assistantMessageId=if([string]::IsNullOrWhiteSpace($assistantMessageId)){$null}else{$assistantMessageId}
+        requestId=if([string]::IsNullOrWhiteSpace($requestId)){$null}else{$requestId}
+        turnTraceId=if([string]::IsNullOrWhiteSpace($turnTraceId)){$null}else{$turnTraceId}
         evidenceDigest=$evidence
         providerEffectAttempted=$false
         composerFilled=$false
@@ -666,6 +736,228 @@ function Find-BrowserForResource([string]$Resource) {
     return @($matches)
 }
 
+function Get-DevToolsBrowserEndpoint {
+    $activePort=Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data\DevToolsActivePort'
+    if(-not (Test-Path -LiteralPath $activePort -PathType Leaf)){return $null}
+    $lines=@(Get-Content -LiteralPath $activePort -Encoding ASCII -ErrorAction SilentlyContinue)
+    if($lines.Count -lt 2){return $null}
+    $port=0
+    if(-not [int]::TryParse([string]$lines[0],[ref]$port) -or $port -lt 1){return $null}
+    $wsPath=[string]$lines[1]
+    if($wsPath -notmatch '^/devtools/browser/[A-Za-z0-9._-]+$'){return $null}
+    try {
+        $chromeIds=@(Get-CimInstance Win32_Process -Filter "name='chrome.exe'" -ErrorAction Stop | ForEach-Object {[int]$_.ProcessId})
+        if($chromeIds.Count -eq 0){return $null}
+        $listeners=@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Where-Object {
+            ($_.LocalAddress -eq '127.0.0.1' -or $_.LocalAddress -eq '::1') -and
+            $chromeIds -contains [int]$_.OwningProcess
+        })
+        if($listeners.Count -eq 0){return $null}
+    } catch {
+        return $null
+    }
+    return ('ws://127.0.0.1:'+$port+$wsPath)
+}
+
+function Get-DevToolsPageTargets {
+    $activePort=Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data\DevToolsActivePort'
+    if(-not (Test-Path -LiteralPath $activePort -PathType Leaf)){return @()}
+    $lines=@(Get-Content -LiteralPath $activePort -Encoding ASCII -ErrorAction SilentlyContinue)
+    if($lines.Count -lt 1){return @()}
+    $port=0
+    if(-not [int]::TryParse([string]$lines[0],[ref]$port) -or $port -lt 1){return @()}
+
+    try {
+        $httpTargets=@(Invoke-RestMethod -Uri ('http://127.0.0.1:'+$port+'/json/list') -TimeoutSec 3)
+        $usable=@($httpTargets | Where-Object {
+            [string]$_.type -eq 'page' -and
+            -not [string]::IsNullOrWhiteSpace([string]$_.webSocketDebuggerUrl)
+        })
+        if($usable.Count -gt 0){return $usable}
+    } catch {}
+
+    $browserWs=Get-DevToolsBrowserEndpoint
+    if([string]::IsNullOrWhiteSpace($browserWs)){return @()}
+    try {
+        $result=Invoke-CdpCommand $browserWs 'Target.getTargets'
+    } catch {
+        return @()
+    }
+    $targets=New-Object System.Collections.Generic.List[object]
+    foreach($target in @($result.targetInfos)){
+        if([string]$target.type -ne 'page' -or [string]::IsNullOrWhiteSpace([string]$target.targetId)){continue}
+        $targets.Add([pscustomobject]@{
+            type=[string]$target.type
+            url=[string]$target.url
+            targetId=[string]$target.targetId
+            webSocketDebuggerUrl=$null
+            browserWebSocketUrl=$browserWs
+        })
+    }
+    return @($targets)
+}
+
+function Get-FirstPartyDevToolsTargets([string]$Resource) {
+    $matches=New-Object System.Collections.Generic.List[object]
+    foreach($target in @(Get-DevToolsPageTargets)){
+        $candidate=Get-CanonicalChatResource ([string]$target.url)
+        if($candidate -eq $Resource){$matches.Add($target)}
+    }
+    return @($matches)
+}
+
+function Test-FirstPartyTurnObserverAvailable {
+    return @((Get-DevToolsPageTargets) | Where-Object {
+        [string]$_.url -match '^https://chatgpt\.com(?:/|$)'
+    }).Count -gt 0
+}
+
+function Get-FirstPartyTurnObservation([string]$Resource,[string]$ExpectedEffectId) {
+    if($Resource -notmatch '^https://chatgpt\.com/c/([^/?#\s]+)$'){
+        return [pscustomobject]@{
+            standing='TARGET_RESOURCE_MISMATCH';detail='target provider resource is not one canonical ChatGPT conversation'
+            assistantOutput=$null;conversationId=$null;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
+        }
+    }
+    $conversationId=$Matches[1]
+    $targets=@(Get-FirstPartyDevToolsTargets $Resource)
+    if($targets.Count -eq 0){
+        return [pscustomobject]@{
+            standing='FIRST_PARTY_OBSERVER_UNAVAILABLE';detail='no DevTools page is bound to the exact ChatGPT conversation'
+            assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
+        }
+    }
+    if($targets.Count -ne 1){
+        return [pscustomobject]@{
+            standing='AMBIGUOUS_CARRIER';detail='multiple DevTools pages are bound to the exact ChatGPT conversation'
+            assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
+        }
+    }
+    $cidJson=ConvertTo-Json $conversationId -Compress
+    $effectMarkerJson=ConvertTo-Json ('EFFECT_ID='+$ExpectedEffectId) -Compress
+    $expression=@"
+(async () => {
+  const conversationId = $cidJson;
+  const effectMarker = $effectMarkerJson;
+  const empty = (standing, detail) => ({
+    standing, detail, assistantOutput: null, conversationId,
+    userMessageId: null, assistantMessageId: null, requestId: null, turnTraceId: null
+  });
+  const messageText = (message) => {
+    if (!message || !message.content) return "";
+    const parts = Array.isArray(message.content.parts) ? message.content.parts : [];
+    return parts.filter((value) => typeof value === "string").join("\n").trim();
+  };
+  try {
+    const response = await fetch(
+      "/backend-api/conversation/" + encodeURIComponent(conversationId),
+      {method: "GET", credentials: "same-origin", cache: "no-store"}
+    );
+    if (!response.ok) return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-read-http-" + response.status);
+    const conversation = await response.json();
+    const mapping = conversation && conversation.mapping;
+    if (!mapping || typeof mapping !== "object") {
+      return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-mapping-unavailable");
+    }
+    const entries = Object.entries(mapping);
+    const users = entries.filter(([id, node]) => {
+      const message = node && node.message;
+      return message && message.author && message.author.role === "user" &&
+        messageText(message).split(/\r?\n/).some((line) => line.trim() === effectMarker);
+    });
+    if (users.length === 0) return empty("EXPECTED_USER_TURN_NOT_VISIBLE", "exact effect user turn is absent from first-party conversation data");
+    if (users.length !== 1) return empty("EXPECTED_USER_TURN_AMBIGUOUS", "exact effect user turn is duplicated in first-party conversation data");
+    const userMessageId = users[0][0];
+    const descendsFrom = (candidateId, ancestorId) => {
+      const seen = new Set();
+      let currentId = candidateId;
+      for (let depth = 0; depth < 512; depth += 1) {
+        if (!currentId || seen.has(currentId)) return false;
+        if (currentId === ancestorId) return true;
+        seen.add(currentId);
+        const current = mapping[currentId];
+        currentId = current && typeof current.parent === "string" ? current.parent : null;
+      }
+      return false;
+    };
+    const activeNodeId = typeof conversation.current_node === "string" ? conversation.current_node : null;
+    const assistants = entries
+      .filter(([id, node]) => {
+        const message = node && node.message;
+        return id !== userMessageId &&
+          message && message.author && message.author.role === "assistant" &&
+          descendsFrom(id, userMessageId) &&
+          (!activeNodeId || descendsFrom(activeNodeId, id));
+      })
+      .map(([id, node]) => ({id, message: node.message, text: messageText(node.message)}))
+      .sort((a, b) => {
+        const ac = Number(a.message.create_time || 0);
+        const bc = Number(b.message.create_time || 0);
+        if (ac !== bc) return ac - bc;
+        return String(a.id).localeCompare(String(b.id));
+      });
+    if (assistants.length === 0) {
+      const value = empty("ASSISTANT_OUTPUT_NOT_COMPLETE", "causal assistant turn has not appeared in first-party conversation data");
+      value.userMessageId = userMessageId;
+      return value;
+    }
+    // Message status can finish before the complete assistant turn ends.
+    // Only the most recent causal assistant with end_turn=true closes the turn.
+    const candidate = assistants[assistants.length - 1];
+    const metadata = candidate.message && candidate.message.metadata && typeof candidate.message.metadata === "object"
+      ? candidate.message.metadata : {};
+    const base = {
+      conversationId,
+      userMessageId,
+      assistantMessageId: candidate.id,
+      requestId: typeof metadata.request_id === "string" ? metadata.request_id : null,
+      turnTraceId: typeof metadata.turn_trace_id === "string" ? metadata.turn_trace_id :
+        (typeof metadata.turnTraceId === "string" ? metadata.turnTraceId : null)
+    };
+    if (candidate.message.end_turn !== true) {
+      return {...base, standing: "ASSISTANT_OUTPUT_NOT_COMPLETE", detail: "causal assistant turn is not terminal", assistantOutput: null};
+    }
+    if (!candidate.text) {
+      return {...base, standing: "ASSISTANT_OUTPUT_EMPTY", detail: "causal assistant turn is complete but text is empty", assistantOutput: null};
+    }
+    return {...base, standing: "CAPTURED", detail: "causal assistant turn captured from first-party conversation data", assistantOutput: candidate.text};
+  } catch (error) {
+    return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-read-exception-" + (error && error.name ? error.name : "Error"));
+  }
+})()
+"@
+    try {
+        $target=$targets[0]
+        if(-not [string]::IsNullOrWhiteSpace([string]$target.webSocketDebuggerUrl)){
+            $evaluation=Invoke-CdpCommand ([string]$target.webSocketDebuggerUrl) 'Runtime.evaluate' @{
+                expression=$expression
+                awaitPromise=$true
+                returnByValue=$true
+            }
+        } elseif(
+            -not [string]::IsNullOrWhiteSpace([string]$target.browserWebSocketUrl) -and
+            -not [string]::IsNullOrWhiteSpace([string]$target.targetId)
+        ){
+            $evaluation=Invoke-CdpBrowserTargetEvaluation (
+                [string]$target.browserWebSocketUrl
+            ) ([string]$target.targetId) $expression
+        } else {
+            throw 'DevTools target has no usable command transport'
+        }
+        if($null -ne $evaluation.exceptionDetails -or $null -eq $evaluation.result){
+            throw 'Runtime.evaluate returned exception'
+        }
+        $value=$evaluation.result.value
+        if($null -eq $value){throw 'Runtime.evaluate returned no value'}
+        return $value
+    } catch {
+        return [pscustomobject]@{
+            standing='FIRST_PARTY_OBSERVER_UNAVAILABLE';detail='first-party observer CDP evaluation failed'
+            assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
+        }
+    }
+}
+
 function Close-ExactBrowserWindow([object]$Browser) {
     $root=Get-Root $Browser
     $pattern=$root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
@@ -710,35 +1002,35 @@ if(-not (Test-Path -LiteralPath $ChromePath -PathType Leaf)){
     if($Mode -eq 'observe'){
         if([string]::IsNullOrWhiteSpace($PromptDigest)){throw 'PromptDigest is required for observe'}
         $deadline=(Get-Date).AddSeconds(180)
-        $names=''
+        $observation=$null
         while((Get-Date) -lt $deadline){
-            $root=Get-Root $browser
-            $names=Read-AllNames $root
-            if($names.Contains('EFFECT_ID='+$EffectId) -and $names.Contains($OutputBeginMarker) -and $names.Contains($OutputEndMarker)){break}
+            $observation=Get-FirstPartyTurnObservation $observedResource $EffectId
+            if([string]$observation.standing -eq 'CAPTURED'){break}
+            if([string]$observation.standing -notin @('EXPECTED_USER_TURN_NOT_VISIBLE','ASSISTANT_OUTPUT_NOT_COMPLETE')){
+                break
+            }
             Start-Sleep -Milliseconds 750
         }
-        if(-not $names.Contains('EFFECT_ID='+$EffectId)){
-            Emit-OutputObservation 'EXPECTED_USER_TURN_NOT_VISIBLE' $observedResource 'exact effect marker is not visible in the target conversation' $null
+        if($null -eq $observation){
+            Emit-OutputObservation 'FIRST_PARTY_OBSERVER_UNAVAILABLE' $observedResource 'first-party turn observer returned no evidence' $null
             exit 0
         }
-        $begin=$names.LastIndexOf($OutputBeginMarker,[StringComparison]::Ordinal)
-        $end=$names.IndexOf($OutputEndMarker,$begin+[Math]::Max(1,$OutputBeginMarker.Length),[StringComparison]::Ordinal)
-        if($begin -lt 0 -or $end -lt 0){
-            Emit-OutputObservation 'ASSISTANT_OUTPUT_NOT_COMPLETE' $observedResource 'output markers are not both visible before observation deadline' $null
+        $standing=[string]$observation.standing
+        if($standing -eq 'CAPTURED'){
+            Emit-OutputObservation 'CAPTURED' $observedResource ([string]$observation.detail) ([string]$observation.assistantOutput) $observation
             exit 0
         }
-        $start=$begin+$OutputBeginMarker.Length
-        $assistant=$names.Substring($start,$end-$start).Trim()
-        if([string]::IsNullOrWhiteSpace($assistant)){
-            Emit-OutputObservation 'ASSISTANT_OUTPUT_EMPTY' $observedResource 'output markers are visible but payload is empty' $null
-            exit 0
-        }
-        Emit-OutputObservation 'CAPTURED' $observedResource 'exact marked assistant output captured read-only' $assistant
+        if($standing -notin @(
+            'FIRST_PARTY_OBSERVER_UNAVAILABLE','AMBIGUOUS_CARRIER','TARGET_RESOURCE_MISMATCH',
+            'EXPECTED_USER_TURN_NOT_VISIBLE','EXPECTED_USER_TURN_AMBIGUOUS',
+            'ASSISTANT_OUTPUT_NOT_COMPLETE','ASSISTANT_OUTPUT_EMPTY'
+        )){$standing='FIRST_PARTY_OBSERVER_UNAVAILABLE'}
+        Emit-OutputObservation $standing $observedResource ([string]$observation.detail) $null $observation
         exit 0
     }
-    $names=Read-AllNames $root
-    if(-not $names.Contains($OutputEndMarker)){
-        Emit-ReleaseReceipt 'OUTPUT_NOT_COMPLETE' $observedResource 'refusing carrier release before marked assistant output is complete'
+    $releaseObservation=Get-FirstPartyTurnObservation $observedResource $EffectId
+    if([string]$releaseObservation.standing -ne 'CAPTURED'){
+        Emit-ReleaseReceipt 'OUTPUT_NOT_COMPLETE' $observedResource ('refusing carrier release before first-party assistant turn completes: '+[string]$releaseObservation.standing)
         exit 0
     }
     try {
@@ -948,6 +1240,10 @@ try {
     if(-not (Test-CanonicalChatGptComposeAddress $composeAddress)){
         Emit-Receipt 'pre-effect-failed' $null 'user-browser:temporary-or-nondurable-compose-route-before-effect' $false 'noncanonical-compose-route';exit 0
     }
+    if(-not (Test-FirstPartyTurnObserverAvailable)){
+        Emit-Receipt 'pre-effect-failed' $null 'user-browser:first-party-turn-observer-unavailable-before-send' $false 'first-party-observer-unavailable'
+        exit 0
+    }
     if($null -ne $attachments){
         foreach($attachment in $attachments){
             Upload-ExactAttachment $browser $root ([string]$attachment.resolvedPath) ([string]$attachment.presentationName)
@@ -998,7 +1294,21 @@ try {
         if($resource){break}
     }
     if($resource){
-        Emit-Receipt 'bound' $resource 'normal Chrome submit observed and provider-bound' $true $resource
+        $turnDeadline=(Get-Date).AddSeconds(30)
+        $turnObservation=$null
+        while((Get-Date) -lt $turnDeadline){
+            $turnObservation=Get-FirstPartyTurnObservation $resource $EffectId
+            if([string]$turnObservation.standing -in @('CAPTURED','ASSISTANT_OUTPUT_NOT_COMPLETE','ASSISTANT_OUTPUT_EMPTY')){break}
+            if([string]$turnObservation.standing -notin @('EXPECTED_USER_TURN_NOT_VISIBLE')){break}
+            Start-Sleep -Milliseconds 500
+        }
+        if($null -ne $turnObservation -and [string]$turnObservation.standing -in @('CAPTURED','ASSISTANT_OUTPUT_NOT_COMPLETE','ASSISTANT_OUTPUT_EMPTY')){
+            Emit-Receipt 'bound' $resource 'first-party conversation data observed exact effect user turn' $true (
+                $resource+'|'+[string]$turnObservation.userMessageId
+            )
+        } else {
+            Emit-Receipt 'unknown' $null 'normal Chrome SEND crossed but first-party turn binding was not proven' $true 'first-party-binding-unknown'
+        }
     } elseif($composerCleared){
         Emit-Receipt 'submit-observed' $null 'normal Chrome submit observed without stable provider coordinate' $true 'composer-cleared'
     } else {

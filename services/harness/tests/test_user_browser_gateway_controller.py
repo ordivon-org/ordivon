@@ -619,3 +619,137 @@ def test_whole_chrome_arg_regex_has_exact_powershell_escapes():
     assert "(?<!" + slash * 2 + "S)" not in script
     assert "(?!" + slash * 2 + "S)" not in script
     assert "('--proxy-server='+$ExpectedProxy)" in script
+
+
+def test_windows_user_browser_observe_uses_first_party_turn_data_not_dom_markers():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
+    assert "function Get-FirstPartyTurnObservation" in script
+    assert "/backend-api/conversation/" in script
+    observe_block = script.split("if($Mode -eq 'observe'){", 1)[1].split(
+        "Close-ExactBrowserWindow $browser", 1
+    )[0]
+    assert "Get-FirstPartyTurnObservation" in observe_block
+    assert "OutputBeginMarker" not in observe_block
+    assert "OutputEndMarker" not in observe_block
+
+
+def test_windows_user_browser_requires_first_party_observer_before_send():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
+    send = "$providerEffectAttempted=$true"
+    gate = "Test-FirstPartyTurnObserverAvailable"
+    assert gate in script
+    assert script.index(gate, script.index("$page=Wait-ForChatGptPage")) < script.index(send)
+
+
+def test_windows_user_browser_first_party_observer_handles_exact_identity_terminal_and_active_branch():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed to evaluate the embedded first-party observer")
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
+    expression = source.split('$expression=@"', 1)[1].split('\n"@', 1)[0].strip()
+    expression = expression.replace("$cidJson", json.dumps("conversation-1"))
+    expression = expression.replace("$effectMarkerJson", json.dumps("EFFECT_ID=effect-1"))
+
+    def message(role, part, *, end_turn=None, status=None, time=0):
+        return {
+            "author": {"role": role},
+            "content": {"parts": [part]},
+            "end_turn": end_turn,
+            "status": status,
+            "create_time": time,
+        }
+
+    cases = [
+        {
+            "name": "prefix-must-not-bind",
+            "mapping": {
+                "u": {"parent": None, "message": message("user", "EFFECT_ID=effect-1-extra")},
+                "a": {"parent": "u", "message": message("assistant", "wrong", end_turn=True, status="finished_successfully")},
+            },
+            "expected": "EXPECTED_USER_TURN_NOT_VISIBLE",
+        },
+        {
+            "name": "nonterminal-must-not-capture",
+            "mapping": {
+                "u": {"parent": None, "message": message("user", "EFFECT_ID=effect-1")},
+                "a": {"parent": "u", "message": message("assistant", "partial", end_turn=False, status="finished_successfully")},
+            },
+            "expected": "ASSISTANT_OUTPUT_NOT_COMPLETE",
+        },
+        {
+            "name": "inactive-regenerated-branch-must-not-win",
+            "current_node": "a_active",
+            "mapping": {
+                "u": {"parent": None, "message": message("user", "EFFECT_ID=effect-1")},
+                "a_old": {"parent": "u", "message": message("assistant", "old final", end_turn=True, status="finished_successfully", time=99)},
+                "a_active": {"parent": "u", "message": message("assistant", "pending", end_turn=False, status="in_progress", time=1)},
+            },
+            "expected": "ASSISTANT_OUTPUT_NOT_COMPLETE",
+        },
+        {
+            "name": "exact-terminal-active-assistant-captures",
+            "current_node": "a",
+            "mapping": {
+                "u": {"parent": None, "message": message("user", "EFFECT_ID=effect-1")},
+                "a": {"parent": "u", "message": message("assistant", "complete", end_turn=True, status="finished_successfully")},
+            },
+            "expected": "CAPTURED",
+        },
+    ]
+    runner = """
+const expression = %s;
+const cases = %s;
+(async () => {
+  const results = [];
+  for (const c of cases) {
+    global.fetch = async () => ({ok: true, json: async () => ({mapping: c.mapping, current_node: c.current_node})});
+    const result = await eval(expression);
+    results.push({name: c.name, actual: result.standing, expected: c.expected});
+  }
+  console.log(JSON.stringify(results));
+})().catch(error => {console.error(String(error));process.exit(1)});
+""" % (json.dumps(expression), json.dumps(cases))
+    completed = subprocess.run([node], input=runner, text=True, capture_output=True, timeout=20)
+    assert completed.returncode == 0, completed.stderr
+    rows = json.loads(completed.stdout)
+    assert [row for row in rows if row["actual"] != row["expected"]] == []
+
+
+def test_windows_user_browser_observer_supports_websocket_only_devtools_and_bounded_consent():
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
+    assert "function Get-DevToolsBrowserEndpoint" in script
+    assert "function Get-DevToolsPageTargets" in script
+    assert "'Target.getTargets'" in script
+    assert "'Target.attachToTarget'" in script
+    assert "browserWebSocketUrl" in script
+    assert "SetRequestHeader('Origin','http://localhost')" in script
+    assert "function New-CdpCancellation" in script
+    assert ".CancelAfter(" in script
+
+
+def test_output_parser_accepts_first_party_observer_hold():
+    payload = {
+        "schemaVersion": 1,
+        "kind": "ordivon.windows-user-browser-output-observation",
+        "effectId": "effect-1",
+        "targetResource": "https://chatgpt.com/c/abcdefghi",
+        "observedResource": "https://chatgpt.com/c/abcdefghi",
+        "standing": "FIRST_PARTY_OBSERVER_UNAVAILABLE",
+        "detail": "permission not yet granted",
+        "expectedPromptDigest": "sha256:" + "1" * 64,
+        "assistantOutput": None,
+        "assistantOutputDigest": None,
+        "evidenceDigest": "sha256:" + "2" * 64,
+        "providerEffectAttempted": False,
+        "composerFilled": False,
+        "sendAttempted": False,
+    }
+    parsed = UserBrowserGatewayController._parse_output_observation(
+        json.dumps(payload),
+        effect_id="effect-1",
+        target_resource="https://chatgpt.com/c/abcdefghi",
+    )
+    assert parsed["standing"] == "FIRST_PARTY_OBSERVER_UNAVAILABLE"

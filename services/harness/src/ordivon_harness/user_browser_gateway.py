@@ -475,7 +475,8 @@ class UserBrowserGatewayController:
         standing = payload.get('standing')
         if standing not in {
             'CAPTURED','CARRIER_UNAVAILABLE','AMBIGUOUS_CARRIER','TARGET_RESOURCE_MISMATCH',
-            'EXPECTED_USER_TURN_NOT_VISIBLE','ASSISTANT_OUTPUT_NOT_COMPLETE','ASSISTANT_OUTPUT_EMPTY',
+            'FIRST_PARTY_OBSERVER_UNAVAILABLE','EXPECTED_USER_TURN_NOT_VISIBLE',
+            'EXPECTED_USER_TURN_AMBIGUOUS','ASSISTANT_OUTPUT_NOT_COMPLETE','ASSISTANT_OUTPUT_EMPTY',
             'CONTEXT_UNAVAILABLE'
         }:
             raise RuntimeError('Windows user-browser output observation standing is invalid')
@@ -515,68 +516,28 @@ class UserBrowserGatewayController:
         return payload
 
     def _observation_request(
-        self,
-        mode: str,
-        *,
-        effect_id: str,
-        request_digest: str,
-        prompt_digest: str,
+        self, mode: str, *, effect_id: str, request_digest: str, prompt_digest: str,
         target_resource: str,
-        output_begin_marker: str | None = None,
-        output_end_marker: str | None = None,
     ) -> GatewayExecutionRequest:
         if mode not in {'observe','release'}:
             raise ValueError('observation request mode must be observe or release')
-        if (output_begin_marker is None) != (output_end_marker is None):
-            raise ValueError('output markers must be provided together')
-        for marker in (output_begin_marker, output_end_marker):
-            if marker is not None and (
-                not marker or marker != marker.strip() or len(marker.encode('utf-8')) > 160
-            ):
-                raise ValueError('output markers must be non-empty trimmed strings <= 160 bytes')
         request_id = 'user-browser:' + mode + ':' + _digest_text(
-            '|'.join(
-                (
-                    effect_id,
-                    request_digest,
-                    prompt_digest,
-                    target_resource,
-                    output_begin_marker or '',
-                    output_end_marker or '',
-                )
-            )
+            '|'.join((effect_id, request_digest, prompt_digest, target_resource))
         )[7:39]
-        args = [
-            '-NoProfile','-NonInteractive','-File',self.config.driver_path,
-            '-Mode',mode,'-EffectId',effect_id,'-RequestDigest',request_digest,
-            '-PromptDigest',prompt_digest,'-TargetResource',target_resource,
-            '-ProxyUrl',self.config.proxy_url,
-        ]
-        if output_begin_marker is not None:
-            args.extend(
-                (
-                    '-OutputBeginMarker',
-                    output_begin_marker,
-                    '-OutputEndMarker',
-                    output_end_marker,
-                )
-            )
         return GatewayExecutionRequest(
             capability='execution.windows', request_id=request_id,
             workspace_id=self.config.workspace_id, executable=self.config.powershell_path,
-            args=tuple(args),
+            args=(
+                '-NoProfile','-NonInteractive','-File',self.config.driver_path,
+                '-Mode',mode,'-EffectId',effect_id,'-RequestDigest',request_digest,
+                '-PromptDigest',prompt_digest,'-TargetResource',target_resource,
+                '-ProxyUrl',self.config.proxy_url,
+            ),
             cwd_relative='.', context='active_user', timeout_ms=max(self.config.timeout_ms, 210_000),
         )
 
     def observe_output(
-        self,
-        *,
-        effect_id: str,
-        request_digest: str,
-        prompt_digest: str,
-        target_resource: str,
-        output_begin_marker: str | None = None,
-        output_end_marker: str | None = None,
+        self, *, effect_id: str, request_digest: str, prompt_digest: str, target_resource: str
     ) -> dict:
         admitted, evidence, detail, contexts = self._active_user_admission()
         if not admitted:
@@ -592,8 +553,6 @@ class UserBrowserGatewayController:
         request = self._observation_request(
             'observe', effect_id=effect_id, request_digest=request_digest,
             prompt_digest=prompt_digest, target_resource=target_resource,
-            output_begin_marker=output_begin_marker,
-            output_end_marker=output_end_marker,
         )
         result = self.port.execute(request)
         if result.recovery_required:
