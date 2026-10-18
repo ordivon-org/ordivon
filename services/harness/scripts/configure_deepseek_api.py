@@ -15,6 +15,7 @@ from typing import Any
 
 DEFAULT_SECRET_PATH = Path.home() / ".config" / "ordivon" / "secrets" / "deepseek.json"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
+# Official DeepSeek V4.1 Flash API ID. Old aliases remain readable for frozen historical runs.
 DEFAULT_MODEL = "deepseek-flash"
 SUPPORTED_MODELS = ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro")
 
@@ -36,7 +37,7 @@ def parse_args() -> argparse.Namespace:
         "--model",
         choices=SUPPORTED_MODELS,
         default=DEFAULT_MODEL,
-        help=f"default model (default: {DEFAULT_MODEL})",
+        help=f"model for new credentials (default: {DEFAULT_MODEL}, DeepSeek V4.1 Flash)",
     )
     parser.add_argument(
         "--force",
@@ -71,12 +72,15 @@ def _validate_key(api_key: str) -> str:
 def _secret_payload(api_key: str, model: str) -> dict[str, Any]:
     if model not in SUPPORTED_MODELS:
         raise ValueError(f"unsupported DeepSeek model: {model}")
+    # New credential files use the current official name. Historic secret files
+    # and frozen Run Contracts that still contain the old alias remain readable.
+    canonical_model = DEFAULT_MODEL if model == "deepseek-v4-flash" else model
     return {
         "schemaVersion": 1,
         "provider": "deepseek",
         "apiKey": _validate_key(api_key),
         "baseUrl": DEFAULT_BASE_URL,
-        "model": model,
+        "model": canonical_model,
     }
 
 

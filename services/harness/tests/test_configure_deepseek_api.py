@@ -49,12 +49,13 @@ class ConfigureDeepSeekApiTests(unittest.TestCase):
         for model in ("deepseek-v4-flash", "deepseek-v4-pro"):
             with self.subTest(model=model):
                 payload = _MODULE._secret_payload("sk-" + "d" * 40, model)
-                self.assertEqual(payload["model"], model)
+                self.assertEqual(payload["model"], "deepseek-flash" if model == "deepseek-v4-flash" else model)
 
     def test_legacy_flash_alias_loads_with_private_permissions(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "deepseek.json"
-            payload = _MODULE._secret_payload("sk-" + "e" * 40, "deepseek-v4-flash")
+            payload = _MODULE._secret_payload("sk-" + "e" * 40, "deepseek-flash")
+            payload["model"] = "deepseek-v4-flash"  # historical, already persisted
             _MODULE._write_secret(path, payload)
             self.assertEqual(_MODULE._load_secret(path)["model"], "deepseek-v4-flash")
 

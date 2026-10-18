@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from finance_price_plan_wakeup import prepare_finance_review_wakeup
+from finance_price_plan_wakeup import prepare_finance_review_wakeup  # noqa: E402
 
 
 def _event(event_ts=1792310399999):
