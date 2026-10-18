@@ -53,6 +53,42 @@ class TaskNeeds:
             )
 
 
+def _cold_browser_use_ready_on_demand(endpoints: list[dict[str, Any]]) -> str | None:
+    for endpoint in endpoints:
+        activation_unit = endpoint.get("activationUnit")
+        service_unit = endpoint.get("serviceUnit")
+        endpoint_id = endpoint.get("id")
+        if not all(
+            isinstance(value, str) and value
+            for value in (activation_unit, service_unit, endpoint_id)
+        ):
+            continue
+        masked = False
+        for unit in (service_unit, activation_unit):
+            enabled = subprocess.run(
+                ["/usr/bin/systemctl", "is-enabled", unit],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if enabled.stdout.strip() == "masked":
+                masked = True
+                break
+        if masked:
+            continue
+        load = subprocess.run(
+            ["/usr/bin/systemctl", "show", "-p", "LoadState", "--value", activation_unit],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if load.returncode == 0 and load.stdout.strip() == "loaded":
+            return endpoint_id
+    return None
+
+
 def _browser_use_health() -> dict[str, Any]:
     if not BROWSER_USE_CONFIG.is_file() or not BROWSER_USE_ACTION.is_file():
         return {
@@ -88,6 +124,15 @@ def _browser_use_health() -> dict[str, Any]:
             check=False,
         )
         if proc.returncode != 0:
+            cold_endpoint = _cold_browser_use_ready_on_demand(endpoints)
+            if cold_endpoint is not None:
+                return {
+                    "state": "available",
+                    "reason": "legacy Browser Use doctor failed on cold lane; activation unit is ready on demand",
+                    "lifecycleStanding": "READY_ON_DEMAND",
+                    "actionAdapter": str(BROWSER_USE_ACTION),
+                    "endpointId": cold_endpoint,
+                }
             return {"state": "unavailable", "reason": "Browser Use doctor failed"}
         lines = [
             line for line in proc.stdout.splitlines() if line.strip().startswith("{")
