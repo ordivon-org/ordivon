@@ -18,6 +18,36 @@ param(
 )
 
 $ErrorActionPreference='Stop'
+
+function Test-WholeChromeArg([string]$CommandLine,[string]$Flag) {
+    if([string]::IsNullOrWhiteSpace($CommandLine)){return $false}
+    $boundary='(?<!\S)'+[regex]::Escape($Flag)+'(?!\S)'
+    return [regex]::IsMatch($CommandLine,$boundary)
+}
+
+function Test-ExistingChromeNetworkFence([string]$ExpectedProxy) {
+    # A new window can reuse an existing Chrome root process and ignore our
+    # fresh launch flags; inspect live process arguments before any provider effect.
+    try {
+        $roots=@(Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" -ErrorAction Stop |
+            Where-Object { ([string]$_.CommandLine) -notmatch '(?<!\S)--type=' })
+    } catch { return $false }
+    if($roots.Count -eq 0){return $false}
+    $flags=@(
+        ('--proxy-server='+$ExpectedProxy),
+        '--disable-quic',
+        '--proxy-bypass-list=<-loopback>',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
+    )
+    foreach($root in $roots){
+        $line=[string]$root.CommandLine
+        foreach($flag in $flags){
+            if(-not (Test-WholeChromeArg $line $flag)){return $false}
+        }
+    }
+    return $true
+}
+
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
@@ -162,10 +192,14 @@ function Export-PrivateChatSession([string]$ChromeExecutable,[string]$BundlePath
             '--no-first-run',
             '--no-default-browser-check',
             '--disable-background-networking',
+            '--disable-quic',
             '--remote-debugging-address=127.0.0.1',
             '--remote-debugging-port=0',
             ('--user-data-dir='+$clone),
             ('--profile-directory='+$profile),
+            ('--proxy-server='+$ProxyUrl),
+            '--proxy-bypass-list=<-loopback>',
+            '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
             'about:blank'
         )
         $browser=Start-Process -FilePath $ChromeExecutable -ArgumentList $args -PassThru -WindowStyle Hidden
@@ -742,8 +776,12 @@ if($Mode -eq 'classify'){
         Emit-Classification 'BUSY' 'normal Chrome already running and host policy refuses shared-profile carrier windows'
         exit 0
     }
+    if($existing.Count -gt 0 -and $ExistingBrowserPolicy -eq 'new-window' -and -not (Test-ExistingChromeNetworkFence $ProxyUrl)){
+        Emit-Classification 'BUSY' 'existing Chrome network fence unverified'
+        exit 0
+    }
     try {
-        $args=@('--new-window','--force-renderer-accessibility','--disable-session-crashed-bubble','--no-first-run','--disable-quic',('--proxy-server='+$ProxyUrl),'about:blank')
+        $args=@('--new-window','--force-renderer-accessibility','--disable-session-crashed-bubble','--no-first-run','--disable-quic',('--proxy-server='+$ProxyUrl),'--proxy-bypass-list=<-loopback>','--force-webrtc-ip-handling-policy=disable_non_proxied_udp','about:blank')
         Start-Process -FilePath $ChromePath -ArgumentList $args | Out-Null
         $deadline=(Get-Date).AddSeconds(12)
         $browser=$null
@@ -845,6 +883,10 @@ if($existing.Count -gt 0 -and $ExistingBrowserPolicy -eq 'refuse'){
     Emit-Receipt 'pre-effect-failed' $null 'user-browser:chrome-already-running; host-policy-refuses-shared-profile-window' $false 'chrome-busy'
     exit 0
 }
+if($existing.Count -gt 0 -and $ExistingBrowserPolicy -eq 'new-window' -and -not (Test-ExistingChromeNetworkFence $ProxyUrl)){
+    Emit-Receipt 'pre-effect-failed' $null 'user-browser:existing-chrome-network-fence-unverified' $false 'network-fence'
+    exit 0
+}
 
 $providerEffectAttempted=$false
 try {
@@ -855,6 +897,8 @@ try {
         '--no-first-run',
         '--disable-quic',
         ('--proxy-server='+$ProxyUrl),
+        '--proxy-bypass-list=<-loopback>',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
         'about:blank'
     )
     Start-Process -FilePath $ChromePath -ArgumentList $args | Out-Null

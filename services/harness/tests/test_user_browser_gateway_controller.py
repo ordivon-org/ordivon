@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -562,3 +563,59 @@ def test_user_browser_gateway_passes_explicit_existing_browser_policy():
     assert '-ExistingBrowserPolicy' in req.args
     idx = req.args.index('-ExistingBrowserPolicy')
     assert req.args[idx + 1] == 'new-window'
+
+
+def test_windows_user_browser_three_chrome_launches_share_scoped_network_fence():
+    source = (Path(__file__).resolve().parents[1] / "scripts" /
+              "windows_user_browser_chatgpt.ps1").read_text()
+    launches = re.findall(
+        r"\$args=@\((.*?)\)\s*(?:\$browser=)?Start-Process -FilePath "
+        r"\$(?:ChromePath|ChromeExecutable)",
+        source,
+        flags=re.DOTALL,
+    )
+    assert len(launches) == 3
+    for args in launches:
+        assert "'--disable-quic'" in args
+        assert "('--proxy-server='+$ProxyUrl)" in args
+        assert "'--proxy-bypass-list=<-loopback>'" in args
+        assert "'--force-webrtc-ip-handling-policy=disable_non_proxied_udp'" in args
+
+
+
+def test_existing_chrome_new_window_must_fence_real_root_process_flags():
+    script = (Path(__file__).resolve().parents[1] / "scripts" /
+              "windows_user_browser_chatgpt.ps1").read_text()
+    assert "function Test-WholeChromeArg" in script
+    assert "function Test-ExistingChromeNetworkFence" in script
+    assert "Get-CimInstance Win32_Process" in script
+    assert "('--proxy-server='+$ProxyUrl)" in script
+    assert "'--proxy-bypass-list=<-loopback>'" in script
+    assert "'--force-webrtc-ip-handling-policy=disable_non_proxied_udp'" in script
+    assert script.count(
+        "$ExistingBrowserPolicy -eq 'new-window' -and "
+        "-not (Test-ExistingChromeNetworkFence $ProxyUrl)"
+    ) == 2
+    assert "user-browser:existing-chrome-network-fence-unverified" in script
+    assert "existing Chrome network fence unverified" in script
+    for mode in ("classify", "materialize"):
+        part = (
+            script.split("if($Mode -eq 'classify'){", 1)[1]
+            if mode == "classify"
+            else script.rsplit("$existing=@(Get-Process chrome -ErrorAction SilentlyContinue)", 1)[1]
+        )
+        gate = part.find("Test-ExistingChromeNetworkFence $ProxyUrl")
+        started = part.find("Start-Process -FilePath $ChromePath")
+        assert 0 <= gate < started
+
+
+
+def test_whole_chrome_arg_regex_has_exact_powershell_escapes():
+    script = (Path(__file__).resolve().parents[1] / "scripts" /
+              "windows_user_browser_chatgpt.ps1").read_text()
+    slash = chr(92)
+    assert "(?<!" + slash + "S)" in script
+    assert "(?!" + slash + "S)" in script
+    assert "(?<!" + slash * 2 + "S)" not in script
+    assert "(?!" + slash * 2 + "S)" not in script
+    assert "('--proxy-server='+$ExpectedProxy)" in script
