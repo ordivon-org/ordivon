@@ -463,16 +463,16 @@
       "label": "TrustMultiResponsibility",
       "observation": "Historical baseline: artifact_trust/vsa.py combined unsigned VSA statement semantics, trust policy, Sigstore/Cosign effects and gate aggregation.",
       "priority": "P1",
-      "state": "RESOLVED_CANDIDATE",
-      "resolution": "R2-S2 separates unsigned VSA evidence into artifact_evidence/vsa.py, trust policy into artifact_trust/policy.py, Sigstore bundle semantics into artifact_trust/sigstore.py, Cosign effects into artifact_trust/cosign.py, and retains artifact_trust/vsa.py as a compatibility/orchestration facade. Candidate owner verification passed; mainline integration is pending."
+      "state": "RESOLVED",
+      "resolution": "R2-S2 separates unsigned VSA evidence into artifact_evidence/vsa.py, trust policy into artifact_trust/policy.py, Sigstore bundle semantics into artifact_trust/sigstore.py, Cosign effects into artifact_trust/cosign.py, and retains artifact_trust/vsa.py as a compatibility/orchestration facade. Integrated at main revision 8abcaec5584f3c9d560e795a442d3e4ad761eb97 and merged-tree requalified by job-01a14dfd-2a62-7cb3-b855-1aea4b97b835."
     },
     {
       "id": "D04",
       "label": "OciOrchestrationConcentration",
       "observation": "Historical baseline: execute_oci_package_stage was a 362-line orchestration concentration with about 30 conditional branches.",
       "priority": "P1",
-      "state": "RESOLVED_CANDIDATE",
-      "resolution": "R2-S4 moves OCI package internals into artifact_packages/oci.py with explicit admission, staging, OCI layout/referrer and release-decision nodes; scripts/artifact_oci_package.py is a thin compatibility CLI. Existing ORAS/OPA behavior is preserved by tests. Candidate owner verification passed; mainline integration is pending."
+      "state": "RESOLVED",
+      "resolution": "R2-S4 moves OCI package internals into artifact_packages/oci.py with explicit admission, staging, OCI layout/referrer and release-decision nodes; scripts/artifact_oci_package.py is a thin compatibility CLI. Existing ORAS/OPA behavior is preserved by tests. Integrated at main revision 8abcaec5584f3c9d560e795a442d3e4ad761eb97 and merged-tree requalified by job-01a14dfd-2a62-7cb3-b855-1aea4b97b835."
     },
     {
       "id": "D05",
@@ -488,7 +488,9 @@
       "observation": "Current registry has 19 verify bindings. Every current verify binding resolves through the formal binding-owned VerifierPlugin interface; production-v1 remains an explicit compatibility/provider route rather than a fabricated capability binding.",
       "priority": "P1",
       "state": "FORMAL_BINDING_OWNED_PLUGIN_INTERFACE_RESOLVED_CURRENT_PRESSURE",
-      "resolution": "The current CapabilityBinding -> VerifierPlugin -> EvaluationProjection seam is sufficient for present verifier lifecycles. No plugin package manager, lifecycle service, SDK hierarchy or universal verifier framework is admitted without a genuinely different lifecycle need."
+      "resolution": "The current CapabilityBinding -> VerifierPlugin -> EvaluationProjection seam is sufficient for present verifier lifecycles. No plugin package manager, lifecycle service, SDK hierarchy or universal verifier framework is admitted without a genuinely different lifecycle need.",
+      "integrationRevision": "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+      "mergedTreeRequalificationJobId": "job-01a14dfd-2a62-7cb3-b855-1aea4b97b835"
     },
     {
       "id": "D07",
@@ -598,14 +600,16 @@
     {
       "id": "R2-S2",
       "objective": "Separate Trust statement, policy, Sigstore effect and aggregation responsibilities at the design/test boundary.",
-      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
+      "status": "IMPLEMENTED_VERIFIED_INTEGRATED",
       "nodeIds": [
         "P03"
       ],
       "result": "TRUST_RESPONSIBILITIES_SEPARATED_WITH_COMPATIBILITY_FACADE",
       "evidence": "artifact_trust/{policy.py,sigstore.py,cosign.py,vsa.py}; artifact_evidence/vsa.py; tests/test_artifact_trust_separation_r1.py",
       "evidenceBoundary": "This separates unsigned evidence semantics, trust policy, Sigstore bundle semantics, Cosign effects and VSA aggregation without changing the public artifact_trust.vsa call surface. It does not introduce additional trust modes or claim external trust beyond existing policy/Sigstore/Cosign checks.",
-      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060"
+      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060",
+      "integrationRevision": "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+      "mergedTreeRequalificationJobId": "job-01a14dfd-2a62-7cb3-b855-1aea4b97b835"
     },
     {
       "id": "R2-S3",
@@ -623,19 +627,21 @@
     {
       "id": "R2-S4",
       "objective": "Model OCI package plan/admission/staging/layout/release-decision as package-plugin internals without changing bytes.",
-      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
+      "status": "IMPLEMENTED_VERIFIED_INTEGRATED",
       "nodeIds": [
         "P04"
       ],
       "result": "OCI_PACKAGE_PLUGIN_FACTORIZED_WITH_THIN_CLI",
       "evidence": "artifact_packages/oci.py; scripts/artifact_oci_package.py; tests/test_artifact_oci_package_separation_r1.py; tests/test_artifact_oci_package.py",
       "evidenceBoundary": "The package path preserves ORAS/OCI 1.1 bytes and OPA release-policy behavior while separating package admission, exact staging, OCI layout/referrer effects and release decision. OCI semantics remain outside the Artifact kernel.",
-      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060"
+      "candidateVerificationJobId": "job-01a14b95-ec97-7aa3-8379-1a85245d1060",
+      "integrationRevision": "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+      "mergedTreeRequalificationJobId": "job-01a14dfd-2a62-7cb3-b855-1aea4b97b835"
     },
     {
       "id": "R2-S5",
       "objective": "Classify mailbox, doctor, environment and transport/publication tooling into retain, quarantine or externalize.",
-      "status": "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
+      "status": "IMPLEMENTED_VERIFIED_INTEGRATED",
       "nodeIds": [
         "X01",
         "X02"
@@ -644,7 +650,10 @@
       "evidenceBoundary": "X01 generic mailbox/transport remains physically retired. X02 node-local Python/OpenXML materialization and Zot registry carrier observation are Workstation-owned while Artifact retains exact locks/specification and semantic diagnostics. Publication carrier/perceptual/provider adapters remain Artifact capability-local verification, not generic transport. Toolchain Doctor consumes the public Trust contract rather than implementation source text.",
       "evidence": "platform/workstation/workstation/providers/artifact_toolchain/{python_environment.py,openxml_environment.py}; platform/workstation/workstation/providers/artifact_registry/doctor.py; capabilities/artifact/scripts/{artifact_python_environment.py,artifact_openxml_environment.py,artifact_registry_doctor.py,artifact_delivery_toolchain_doctor.py}; capabilities/artifact/artifact_capabilities/publication/",
       "candidateVerificationJobId": "job-01a14dc3-37f5-7fa3-9920-1f023e3fd432",
-      "workstationVerificationJobId": "job-01a14dc7-1834-7812-9aa7-88cbffa61e64"
+      "workstationVerificationJobId": "job-01a14dc7-1834-7812-9aa7-88cbffa61e64",
+      "integrationRevision": "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+      "mergedTreeRequalificationJobId": "job-01a14dfd-2a62-7cb3-b855-1aea4b97b835",
+      "workstationMergedTreeRequalificationJobId": "job-01a14e00-2790-7330-b6fa-c00b9ef89d7f"
     }
   ],
   "questions": [
@@ -654,8 +663,17 @@
   ],
   "review": {
     "updatedAt": "2026-10-18",
-    "standing": "R2_CURRENT_PRESSURE_CLOSED_INTEGRATION_CANDIDATE",
-    "notes": "R2 kernel/evaluation convergence, operation handlers, Trust separation, OCI package factorization, verifier plugin boundary, and externalization classification are implemented and owner-verified on the latest-main integration candidate. Production profile-v1 compatibility remains intentionally active. Mainline merged-tree requalification is still required before integrated standing."
+    "standing": "R2_CURRENT_PRESSURE_CLOSED_INTEGRATED_VERIFIED",
+    "notes": "R2 kernel/evaluation convergence, operation handlers, Trust separation, OCI package factorization, verifier plugin boundary, and externalization classification are integrated on main and owner-native merged-tree requalified. Production profile-v1 compatibility remains intentionally active; no current evidence justifies another service, plugin lifecycle framework, or generic transport owner inside Artifact.",
+    "integrationRevision": "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+    "artifactMergedTreeRequalificationJobId": "job-01a14dfd-2a62-7cb3-b855-1aea4b97b835",
+    "workstationMergedTreeRequalificationJobId": "job-01a14e00-2790-7330-b6fa-c00b9ef89d7f",
+    "gatewayMergedTreeRequalificationJobIds": [
+      "job-01a14e01-25e8-7231-b829-2d9fcfe1ef8e",
+      "job-01a14e01-8638-7013-b0b2-29eb52cf2afb",
+      "job-01a14e01-989f-7541-8cd7-0022cc080dfe",
+      "job-01a14e01-a916-7412-85ab-4d76caa05a11"
+    ]
   },
   "executionUpdates": [
     {
@@ -719,6 +737,21 @@
       "candidateCommit": "244c2bfbcc0320c6258cf4ab531461420fa3a3d3",
       "mergeCommit": "6509618fbe1b32be5876cfaa671f3f1af91fe12d",
       "mergedTreeRequalificationJobId": "job-01a0e286-ec49-7363-8e5b-48b85756d4d0"
+    },
+    {
+      "date": "2026-10-18",
+      "scope": "R2-S2/R2-S4/R2-S5 final integration",
+      "standing": "INTEGRATED_VERIFIED_CURRENT_PRESSURE_CLOSED",
+      "integrationRevision": "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+      "artifactMergedTreeRequalificationJobId": "job-01a14dfd-2a62-7cb3-b855-1aea4b97b835",
+      "workstationMergedTreeRequalificationJobId": "job-01a14e00-2790-7330-b6fa-c00b9ef89d7f",
+      "gatewayMergedTreeRequalificationJobIds": [
+        "job-01a14e01-25e8-7231-b829-2d9fcfe1ef8e",
+        "job-01a14e01-8638-7013-b0b2-29eb52cf2afb",
+        "job-01a14e01-989f-7541-8cd7-0022cc080dfe",
+        "job-01a14e01-a916-7412-85ab-4d76caa05a11"
+      ],
+      "evidenceBoundary": "Source integration and owner-native requalification only; no deployment/restart and no retirement of production profile-v1 compatibility are implied."
     }
   ]
 }

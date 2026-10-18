@@ -109,16 +109,19 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         )
         self.assertEqual(self.plan["observedTopology"]["directPythonOperationKindBranchCount"], 0)
         self.assertEqual(self.plan["observedTopology"]["directPythonOperationHandlerCount"], 5)
-        self.assertEqual(
-            slices["R2-S5"]["status"],
-            "IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION",
-        )
+        for slice_id in ("R2-S2", "R2-S4", "R2-S5"):
+            self.assertEqual(slices[slice_id]["status"], "IMPLEMENTED_VERIFIED_INTEGRATED")
+            self.assertEqual(
+                slices[slice_id]["integrationRevision"],
+                "8abcaec5584f3c9d560e795a442d3e4ad761eb97",
+            )
+            self.assertTrue(slices[slice_id]["mergedTreeRequalificationJobId"])
 
     def test_current_divergence_standing_matches_completed_r2_slices(self) -> None:
         divergences = {item["id"]: item for item in self.plan["divergences"]}
-        self.assertEqual(divergences["D03"]["state"], "RESOLVED_CANDIDATE")
+        self.assertEqual(divergences["D03"]["state"], "RESOLVED")
         self.assertIn("artifact_trust/policy.py", divergences["D03"]["resolution"])
-        self.assertEqual(divergences["D04"]["state"], "RESOLVED_CANDIDATE")
+        self.assertEqual(divergences["D04"]["state"], "RESOLVED")
         self.assertIn("artifact_packages/oci.py", divergences["D04"]["resolution"])
         self.assertEqual(
             divergences["D06"]["state"],
@@ -136,7 +139,7 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
 
     def test_redecomposition_document_is_current_integration_candidate_not_planning_only(self) -> None:
         document = REDECOMPOSITION_DOC.read_text(encoding="utf-8")
-        self.assertIn("IMPLEMENTED_VERIFIED_INTEGRATION_CANDIDATE", document)
+        self.assertIn("IMPLEMENTED_VERIFIED_INTEGRATED", document)
         self.assertNotIn("EVIDENCE_GROUNDED_REDECOMPOSITION_PLANNING_ONLY", document)
         self.assertNotIn(
             "It is not A16 and it does not authorize production code changes.",
@@ -163,6 +166,10 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertEqual(nodes["K04"]["state"], "FORMAL_BOUND_EVIDENCE_OBSERVATION_WAIST")
         self.assertEqual(nodes["K05"]["state"], "FORMAL_PROFILE_POLICY_STANDING_WAIST")
         self.assertEqual(nodes["A01"]["state"], "REGISTRY_BACKED_COMPOSITION_ROOT")
+        self.assertEqual(
+            self.plan["review"]["standing"],
+            "R2_CURRENT_PRESSURE_CLOSED_INTEGRATED_VERIFIED",
+        )
 
 
 if __name__ == "__main__":

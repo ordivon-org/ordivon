@@ -2,7 +2,7 @@
 
 ## Standing
 
-IMPLEMENTED_VERIFIED_INTEGRATION_CANDIDATE
+IMPLEMENTED_VERIFIED_INTEGRATED
 
 This document began as an evidence-grounded redecomposition at historical source revision 10d0f076c32621f50f7c60ef6f847e19ea2cc9ec. It now also records the executed R2 repairs and their current integration-candidate standing; `planning/lego-plan-r2.json` is the current machine-readable projection.
 
@@ -273,7 +273,7 @@ Keep one composition root, but make operation handlers individually replaceable 
 Historical baseline: `artifact_trust/vsa.py` was 808 lines and mixed unsigned VSA semantics,
 policy validation, Sigstore/Cosign effects, signed verification, and gate aggregation.
 
-2026-10-18 standing: implemented and candidate-requalified. Unsigned VSA semantics now live in
+2026-10-18 standing: implemented, integrated and merged-tree requalified. Unsigned VSA semantics now live in
 `artifact_evidence/vsa.py`; trust policy in `artifact_trust/policy.py`; Sigstore bundle-shape
 semantics in `artifact_trust/sigstore.py`; Cosign/tool effects in `artifact_trust/cosign.py`;
 and `artifact_trust/vsa.py` is a 225-line compatibility/orchestration module. Evidence no longer
@@ -287,7 +287,7 @@ trust-provider framework. New trust modes still require fresh consumer pressure.
 
 Historical baseline: `execute_oci_package_stage` was a 362-line orchestration function.
 
-2026-10-18 standing: implemented and candidate-requalified. `scripts/artifact_oci_package.py`
+2026-10-18 standing: implemented, integrated and merged-tree requalified. `scripts/artifact_oci_package.py`
 is now a 124-line CLI adapter over `artifact_packages/oci.py`. The package plugin has explicit
 `_admit_package_inputs`, `_stage_package_inputs`, `_write_oci_layout`, and
 `_decide_release` nodes; the top-level `execute_oci_package_stage` is 118 lines. Existing
@@ -434,7 +434,7 @@ Pressure-test the production Office/Web profile-v1 verification lineage through 
 
 Map every artifact_trust/vsa.py function to statement, policy, sigstore-effect, or aggregation; prove whether those groups can be separated without circular dependencies.
 
-2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION. The groups are separated into
+2026-10-18 standing: IMPLEMENTED_VERIFIED_INTEGRATED. The groups are separated into
 Evidence VSA semantics, Trust policy, Sigstore bundle semantics, Cosign effects, and a compatibility
 VSA orchestration façade with no circular dependency. Full Artifact verification:
 `job-01a14b95-ec97-7aa3-8379-1a85245d1060`.
@@ -449,7 +449,7 @@ Map DirectPythonOperationProvider.prepare_operation() and produce() branches int
 
 Decompose OCI packaging into package-plan/admission/staging/layout/release-decision nodes without modifying output bytes.
 
-2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION. OCI packaging is now a package
+2026-10-18 standing: IMPLEMENTED_VERIFIED_INTEGRATED. OCI packaging is now a package
 plugin with explicit admission, staging, layout/referrer, release-decision, and top-level
 orchestration nodes behind a thin CLI adapter. Existing local-unsigned and signed-VSA package
 integration tests pass, and full Artifact verification passed under
@@ -459,7 +459,7 @@ integration tests pass, and full Artifact verification passed under
 
 Classify R2 mailbox, toolchain doctor, environment setup, and publication/transport code into retain/quarantine/externalize.
 
-2026-10-18 standing: IMPLEMENTED_VERIFIED_AWAITING_INTEGRATION.
+2026-10-18 standing: IMPLEMENTED_VERIFIED_INTEGRATED.
 
 - generic R2 mailbox/transport: **externalized by physical retirement**; no replacement invented;
 - Python/OpenXML node-local environment materialization: **externalized to Workstation**;
@@ -474,12 +474,19 @@ Classify R2 mailbox, toolchain doctor, environment setup, and publication/transp
 
 The remaining boundary is therefore explicit rather than quarantined.
 
+Merged-tree integration evidence on 2026-10-18:
+
+- main integration revision: `8abcaec5584f3c9d560e795a442d3e4ad761eb97`;
+- Artifact owner requalification: `job-01a14dfd-2a62-7cb3-b855-1aea4b97b835` — 436 passed, 3 skipped, 40 deselected, 107 subtests;
+- Workstation owner requalification: `job-01a14e00-2790-7330-b6fa-c00b9ef89d7f` — 232 passed, 11 subtests plus Cloudflare provider CI/dry-run;
+- Gateway owner requalification: `job-01a14e01-a916-7412-85ab-4d76caa05a11` (lock/sync/Ruff gates: `job-01a14e01-25e8-7231-b829-2d9fcfe1ef8e`, `job-01a14e01-8638-7013-b0b2-29eb52cf2afb`, `job-01a14e01-989f-7541-8cd7-0022cc080dfe`).
+
 Candidate closure evidence on 2026-10-18:
 
 - Artifact owner full verify: `job-01a14dc3-37f5-7fa3-9920-1f023e3fd432` — whole-script Ruff gate plus 434 passed, 3 skipped, 40 deselected, 107 subtests.
 - Workstation owner full verify: `job-01a14dc7-1834-7812-9aa7-88cbffa61e64` — Workstation Python suite, Cloudflare provider CI/dry-run, shell checks, and consequence verification passed.
 
-This closes the R2 decomposition frontier at current pressure; it does not claim mainline integration or retire the still-required profile-v1 compatibility layer.
+This closes the R2 decomposition frontier at current pressure. The implementation is integrated on main and owner-native merged-tree requalified; production profile-v1 compatibility remains intentionally active and no deployment/restart is implied.
 
 ## 10. Non-goals
 
