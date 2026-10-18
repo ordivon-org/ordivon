@@ -74,6 +74,39 @@ class ConversationMarkerProofInput(BaseModel):
     markerDigest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
 
+
+class BrowserRouteReadinessStateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ready: bool
+    standing: str = Field(min_length=1, max_length=128)
+
+
+class BrowserRouteReadinessReceiptInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    schemaVersion: int = Field(default=1, ge=1, le=1)
+    kind: str = Field(
+        default="ordivon.browser-route-readiness-receipt",
+        pattern=r"^ordivon\.browser-route-readiness-receipt$",
+    )
+    routeId: str = Field(min_length=1, max_length=128)
+    observerAuthority: str = Field(min_length=1, max_length=128)
+    readiness: BrowserRouteReadinessStateInput
+    browserEffectAttempted: bool = False
+    providerEffectAttempted: bool = False
+
+
+class BrowserRoutePlanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    requestId: str = Field(min_length=1, max_length=256)
+    providerFlow: str = Field(min_length=1, max_length=128)
+    requiredFeatures: list[str] = Field(default_factory=list, max_length=64)
+    preferredFeatures: list[str] = Field(default_factory=list, max_length=64)
+    explicitRouteId: str | None = Field(default=None, max_length=128)
+    readinessReceipts: list[BrowserRouteReadinessReceiptInput] = Field(
+        default_factory=list, max_length=32
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class McpSettings:
     config_file: Path
@@ -230,6 +263,16 @@ async def _invoke(fn, *args, **kwargs) -> CallToolResult:
 
 
 
+
+def _browser_route_plan(request: BrowserRoutePlanInput | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(request, dict):
+        request = BrowserRoutePlanInput.model_validate(request)
+    value = request.model_dump()
+    receipts = value.pop("readinessReceipts")
+    value["schemaVersion"] = 1
+    return browser_router.plan_route_with_receipts(value, receipts)
+
+
 def _browser_route_readiness(route_id: str) -> dict[str, Any]:
     if not route_id or route_id != route_id.strip() or len(route_id) > 128:
         raise ValueError("routeId must be non-empty trimmed text up to 128 characters")
@@ -281,6 +324,22 @@ def build_server(settings: McpSettings) -> MCPServer:
         log_level=settings.log_level,
     )
 
+
+    @server.tool(
+        name="browser.route.plan",
+        title="Plan browser route",
+        description=(
+            "Select one Browser Capability Router route from explicit feature requirements. "
+            "Optional typed readiness receipts may come from an external owner-native observer "
+            "such as Windows Runtime active_user. Planning is read-only and never dispatches "
+            "browser/runtime work or grants BrowserControl/ProviderEffect authority."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+        ),
+    )
+    async def browser_route_plan(request: BrowserRoutePlanInput) -> CallToolResult:
+        return await _invoke(_browser_route_plan, request)
 
     @server.tool(
         name="browser.route.readiness",

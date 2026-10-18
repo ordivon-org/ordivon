@@ -66,6 +66,7 @@ class McpCatalogTests(unittest.TestCase):
             tools = {t.name: t for t in s._tool_manager.list_tools()}
             expected = {
                 "automation.doctor",
+                "browser.route.plan",
                 "browser.route.readiness",
                 "campaign.register",
                 "campaign.inspect",
@@ -125,6 +126,53 @@ class McpCatalogTests(unittest.TestCase):
             self.assertTrue(tools["provider.preflight"].annotations.open_world_hint)
             self.assertTrue(tools["materialization.humanHandoff"].annotations.read_only_hint)
             self.assertFalse(tools["materialization.humanResume"].annotations.read_only_hint)
+
+    def test_browser_route_plan_consumes_typed_external_readiness_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            cp = r / "config.json"
+            cp.write_text(json.dumps(config(r)))
+            tp = r / "token"
+            tp.write_text("x" * 48)
+            tp.chmod(0o600)
+            server = build_server(McpSettings(config_file=cp, token_file=tp))
+            tools = {t.name: t for t in server._tool_manager.list_tools()}
+            result = asyncio.run(
+                tools["browser.route.plan"].fn(
+                    request={
+                        "requestId": "route:mcp:windows-real-chrome",
+                        "providerFlow": "generic",
+                        "requiredFeatures": ["observe-structured", "existing-user-session"],
+                        "preferredFeatures": [],
+                        "explicitRouteId": "browser-harness-windows-real-chrome-v1",
+                        "readinessReceipts": [
+                            {
+                                "schemaVersion": 1,
+                                "kind": "ordivon.browser-route-readiness-receipt",
+                                "routeId": "browser-harness-windows-real-chrome-v1",
+                                "observerAuthority": "windows_runtime.active_user",
+                                "readiness": {
+                                    "ready": True,
+                                    "standing": "READY",
+                                },
+                                "browserEffectAttempted": False,
+                                "providerEffectAttempted": False,
+                            }
+                        ],
+                    }
+                )
+            )
+            self.assertFalse(result.is_error)
+            value = result.structured_content
+            self.assertEqual(value["kind"], "ordivon.browser-route-plan")
+            self.assertEqual(value["standing"], "SELECTED")
+            self.assertEqual(
+                value["selectedRoute"]["routeId"],
+                "browser-harness-windows-real-chrome-v1",
+            )
+            self.assertFalse(value["authorityGranted"])
+            self.assertFalse(value["executionDispatched"])
+            self.assertTrue(tools["browser.route.plan"].annotations.read_only_hint)
 
     def test_browser_route_readiness_is_read_only_owner_projection(self):
         import agent_automation_mcp as module
