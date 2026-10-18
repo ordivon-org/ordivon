@@ -60,7 +60,7 @@ task accept:live
 task accept:local
 ```
 
-Optional provider and consumer surfaces use their own namespaces, for example `provider:surfshark:*` and `consumer:finance:*`. They are not generic Network graduation prerequisites.
+Optional provider and consumer surfaces use their own namespaces, for example `provider:surfshark:*`, `consumer:finance:*`, and `consumer:discord:*`. The Discord consumer lives under `consumers/discord/` and provides scoped provider egress without owning Discord credentials. These surfaces are not generic Network graduation prerequisites.
 
 ## Current standing
 

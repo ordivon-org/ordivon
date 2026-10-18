@@ -1,0 +1,98 @@
+{
+  "guild": {
+    "id": "1134557553011998840",
+    "name": "Fixture Guild",
+    "iconUrl": "https://cdn.discordapp.com/icons/guild/icon.png"
+  },
+  "channel": {
+    "id": "1505183172474699827",
+    "type": "GuildTextChat",
+    "categoryId": "1400000000000000000",
+    "category": "research",
+    "name": "history",
+    "topic": "fixture",
+    "iconUrl": null
+  },
+  "dateRange": {
+    "after": "2026-10-01T00:00:00+00:00",
+    "before": "2026-10-10T00:00:00+00:00"
+  },
+  "exportedAt": "2026-10-09T12:00:00+00:00",
+  "messages": [
+    {
+      "id": "1505183172474699901",
+      "type": "Default",
+      "timestamp": "2026-10-08T10:00:00+00:00",
+      "timestampEdited": null,
+      "callEndedTimestamp": null,
+      "isPinned": false,
+      "content": "hello **world**",
+      "author": {
+        "id": "900000000000000001",
+        "name": "alice",
+        "discriminator": "0000",
+        "nickname": "Alice",
+        "color": "#ff00ff",
+        "isBot": false,
+        "roles": [],
+        "avatarUrl": "https://cdn.discordapp.com/avatars/a.png"
+      },
+      "attachments": [
+        {
+          "id": "800000000000000001",
+          "url": "https://cdn.discordapp.com/attachments/x/file.txt?ex=1&is=2&hm=fixture",
+          "fileName": "file.txt",
+          "fileSizeBytes": 12
+        }
+      ],
+      "embeds": [],
+      "stickers": [],
+      "reactions": [
+        {
+          "emoji": {"id": null, "name": "✅", "isAnimated": false, "imageUrl": null},
+          "count": 1,
+          "users": [{"id": "900000000000000002", "name": "bob", "isBot": false}]
+        }
+      ],
+      "mentions": [{"id": "900000000000000002", "name": "bob", "isBot": false}],
+      "reference": {
+        "type": "Default",
+        "messageId": "1505183172474699800",
+        "channelId": "1505183172474699827",
+        "guildId": "1134557553011998840"
+      },
+      "inlineEmojis": []
+    },
+    {
+      "id": "1505183172474699902",
+      "type": "Reply",
+      "timestamp": "2026-10-08T10:01:00+00:00",
+      "timestampEdited": "2026-10-08T10:02:00+00:00",
+      "callEndedTimestamp": null,
+      "isPinned": true,
+      "content": "edited reply",
+      "author": {
+        "id": "900000000000000002",
+        "name": "bob",
+        "discriminator": "0000",
+        "nickname": null,
+        "color": null,
+        "isBot": false,
+        "roles": [],
+        "avatarUrl": "https://cdn.discordapp.com/avatars/b.png"
+      },
+      "attachments": [],
+      "embeds": [{"title": "Example", "url": "https://example.com"}],
+      "stickers": [],
+      "reactions": [],
+      "mentions": [],
+      "interaction": {
+        "id": "700000000000000001",
+        "name": "fixture",
+        "user": {"id": "900000000000000001", "name": "alice", "isBot": false}
+      },
+      "inlineEmojis": []
+    }
+  ],
+  "messageCount": 2
+}

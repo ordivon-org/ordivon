@@ -1,0 +1,16 @@
+{
+  "jobId": "guild-history-with-threads",
+  "targetKind": "guild",
+  "targetId": "1134557553011998840",
+  "format": "Json",
+  "after": null,
+  "before": null,
+  "includeThreads": "All",
+  "includeVoice": false,
+  "media": false,
+  "reuseMedia": false,
+  "parallel": 4,
+  "reverse": false,
+  "markdown": false,
+  "utc": true
+}

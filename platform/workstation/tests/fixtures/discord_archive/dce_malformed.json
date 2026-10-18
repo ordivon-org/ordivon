@@ -1,0 +1,5 @@
+{
+  "guild": {"id": "100000000000000001", "name": "Synthetic Guild"},
+  "channel": {"id": "100000000000000010", "type": "GuildTextChat", "name": "archive"},
+  "exportedAt": "2026-10-09T10:00:00+00:00"
+}
