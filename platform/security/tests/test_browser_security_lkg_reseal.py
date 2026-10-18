@@ -22,7 +22,16 @@ def sha(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def manifest(carrier: str, *, browser=BROWSER_OLD, public_value="stable", control_version="old"):
+def manifest(
+    carrier: str,
+    *,
+    browser=BROWSER_OLD,
+    public_value="stable",
+    control_version="old",
+    cf06_network=None,
+):
+    if cf06_network is None:
+        cf06_network = {"loc": "KR", "colo": "ICN", "http": "http/1.1"}
     return {
         "schemaVersion": 1,
         "witnessId": f"{carrier}-{control_version}",
@@ -45,7 +54,14 @@ def manifest(carrier: str, *, browser=BROWSER_OLD, public_value="stable", contro
                 "detectorVersion": "harness-browser-security-r2",
                 "coverage": "test browser presentation",
                 "publicObservation": {"value": public_value},
-            }
+            },
+            {
+                "detectorId": "cf06-cross-layer-consistency",
+                "family": "CF06",
+                "detectorVersion": "harness-browser-security-r2",
+                "coverage": "test coarse network geography",
+                "publicObservation": {"network": cf06_network},
+            },
         ],
         "challengeStanding": None,
     }
@@ -128,7 +144,14 @@ class BrowserSecurityLkgResealTests(unittest.TestCase):
             patcher.stop()
         self.tmp.cleanup()
 
-    def write_run(self, *, browser=BROWSER_NEW, public_value="stable", control_version="new"):
+    def write_run(
+        self,
+        *,
+        browser=BROWSER_NEW,
+        public_value="stable",
+        control_version="new",
+        cf06_network=None,
+    ):
         evidence = []
         pairs = {}
         for carrier in self.carriers:
@@ -137,6 +160,7 @@ class BrowserSecurityLkgResealTests(unittest.TestCase):
                 browser=browser,
                 public_value=public_value,
                 control_version=control_version,
+                cf06_network=cf06_network,
             )
             mp = self.run_root / f"{carrier}-candidate-manifest.json"
             bp = self.run_root / f"{carrier}-candidate-bundle.json"
@@ -207,6 +231,49 @@ class BrowserSecurityLkgResealTests(unittest.TestCase):
         self.assertEqual(new_index["reseal"]["observedStanding"], "GLOBAL_DRIFT")
         self.assertEqual(len(new_index["carriers"]), 3)
         self.assertTrue(all(row["browserBinaryDigest"] == BROWSER_NEW for row in new_index["carriers"]))
+
+    def test_reseal_accepts_shared_infrastructure_with_environment_only_cf06_drift(self):
+        classification = self.write_run(
+            cf06_network={"loc": "SG", "colo": "SIN", "http": "http/1.1"}
+        )
+        self.assertEqual(classification["standing"], "GLOBAL_DRIFT")
+        self.assertEqual(classification["sharedChangedFamilies"], ["CF06"])
+        self.assertEqual(
+            classification["sharedInfrastructureChanges"], ["browserBinary", "controlLayer"]
+        )
+        for row in classification["perCarrier"].values():
+            self.assertEqual(
+                row["publicObservationChanges"],
+                [
+                    {
+                        "detectorId": "cf06-cross-layer-consistency",
+                        "changedPaths": ["$.network.colo", "$.network.loc"],
+                    }
+                ],
+            )
+
+        result = reseal.reseal(
+            self.run_root,
+            expected_harness_revision=HARNESS,
+            expected_old_index_sha256=sha(self.index),
+            fixture_root=self.fixture,
+            index_path=self.index,
+        )
+        self.assertEqual(result["standing"], "LKG_RESEALED_PENDING_COMMIT")
+
+    def test_reseal_rejects_non_environment_cf06_drift(self):
+        classification = self.write_run(
+            cf06_network={"loc": "KR", "colo": "ICN", "http": "h2"}
+        )
+        self.assertEqual(classification["sharedChangedFamilies"], ["CF06"])
+        with self.assertRaisesRegex(reseal.ResealError, "subject drift"):
+            reseal.reseal(
+                self.run_root,
+                expected_harness_revision=HARNESS,
+                expected_old_index_sha256=sha(self.index),
+                fixture_root=self.fixture,
+                index_path=self.index,
+            )
 
     def test_reseal_accepts_no_observed_drift_refresh(self):
         classification = self.write_run(

@@ -35,6 +35,7 @@ COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 CARRIER_RE = re.compile(r"^chatgpt-carrier-(11|12|13)$")
 ALLOWED_SHARED_INFRASTRUCTURE = frozenset({"browserBinary", "controlLayer"})
+ALLOWED_ENVIRONMENT_OBSERVATION_PATHS = frozenset({"$.network.colo", "$.network.loc"})
 MANIFEST_FIELDS = {
     "schemaVersion",
     "witnessId",
@@ -146,12 +147,45 @@ def _load_index(index_path: Path, fixture_root: Path) -> dict[str, Any]:
     return {**value, "carrierMap": carriers, "fixtureRoot": fixture_root}
 
 
+def _environment_only_cf06_drift(value: dict[str, Any]) -> bool:
+    if value.get("sharedChangedFamilies") != ["CF06"]:
+        return False
+    if value.get("carrierLocalChangedFamilies"):
+        return False
+    per_carrier = value.get("perCarrier")
+    if not isinstance(per_carrier, dict) or not per_carrier:
+        return False
+    for row in per_carrier.values():
+        if not isinstance(row, dict) or row.get("changedFamilies") != ["CF06"]:
+            return False
+        changes = row.get("publicObservationChanges")
+        if not isinstance(changes, list) or not changes:
+            return False
+        for change in changes:
+            if (
+                not isinstance(change, dict)
+                or change.get("detectorId") != "cf06-cross-layer-consistency"
+            ):
+                return False
+            paths = change.get("changedPaths")
+            if (
+                not isinstance(paths, list)
+                or not paths
+                or any(path not in ALLOWED_ENVIRONMENT_OBSERVATION_PATHS for path in paths)
+            ):
+                return False
+    return True
+
+
 def _validate_reseal_classification(value: dict[str, Any]) -> None:
     if value.get("rootCauseEstablished") is not False:
         raise ResealError("pool classification must preserve rootCauseEstablished=false")
     if value.get("detectorDriftCarriers"):
         raise ResealError("detector drift cannot be promoted into an LKG")
-    if value.get("sharedChangedFamilies") or value.get("carrierLocalChangedFamilies"):
+    if value.get("carrierLocalChangedFamilies"):
+        raise ResealError("CF02-CF07 subject drift cannot be promoted into an LKG")
+    shared_families = value.get("sharedChangedFamilies") or []
+    if shared_families and not _environment_only_cf06_drift(value):
         raise ResealError("CF02-CF07 subject drift cannot be promoted into an LKG")
     if value.get("carrierLocalInfrastructureChanges"):
         raise ResealError("carrier-local infrastructure drift cannot be promoted into an LKG")
@@ -160,6 +194,10 @@ def _validate_reseal_classification(value: dict[str, Any]) -> None:
     shared = set(value.get("sharedInfrastructureChanges") or [])
     if not shared.issubset(ALLOWED_SHARED_INFRASTRUCTURE):
         raise ResealError("only shared browserBinary/controlLayer infrastructure drift is reseal-eligible")
+    if shared_families and not shared:
+        raise ResealError(
+            "environment-only CF06 drift is reseal-eligible only with shared infrastructure change"
+        )
     expected_standing = "GLOBAL_DRIFT" if shared else "NO_OBSERVED_DRIFT"
     if value.get("standing") != expected_standing:
         raise ResealError("pool standing is inconsistent with reseal-eligible drift")
@@ -380,7 +418,9 @@ def reseal(
             "sourceHarnessRevision": expected_harness_revision,
             "sourceSecurityRevision": security_revision,
             "allowedSharedInfrastructureChanges": sorted(ALLOWED_SHARED_INFRASTRUCTURE),
+            "allowedEnvironmentalObservationPaths": sorted(ALLOWED_ENVIRONMENT_OBSERVATION_PATHS),
             "observedStanding": recomputed["standing"],
+            "observedSharedChangedFamilies": recomputed["sharedChangedFamilies"],
             "observedSharedInfrastructureChanges": recomputed[
                 "sharedInfrastructureChanges"
             ],
@@ -407,6 +447,7 @@ def reseal(
         "newPoolIndexSha256": new_index_digest,
         "carrierIds": sorted(candidates),
         "observedStanding": recomputed["standing"],
+        "observedSharedChangedFamilies": recomputed["sharedChangedFamilies"],
         "observedSharedInfrastructureChanges": recomputed[
             "sharedInfrastructureChanges"
         ],
