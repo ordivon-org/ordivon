@@ -45,6 +45,20 @@
       "availabilityAuthority": "actual connected/installed Firecrawl provider state"
     },
     {
+      "id": "windows_real_chrome",
+      "rank": 35,
+      "semanticObject": "persistent authenticated interactive-user browser session",
+      "useWhen": [
+        "the task requires an existing user-owned login/profile rather than a fresh automation browser",
+        "session state must remain inside the interactive Windows user's real Chrome profile"
+      ],
+      "escalateWhen": [
+        "fresh Workstation/Windows Runtime evidence cannot prove the real-Chrome lane",
+        "the task does not actually require the existing authenticated profile"
+      ],
+      "availabilityAuthority": "fresh caller plus Workstation/Windows Runtime provider evidence; cookie-file presence alone is insufficient"
+    },
+    {
       "id": "playwright",
       "rank": 40,
       "semanticObject": "deterministic browser flow",
@@ -86,6 +100,7 @@
     "Do not infer provider availability from documentation or installed libraries alone.",
     "Do not route a simple readable HTTP task through a browser.",
     "Do not route a known deterministic browser regression through Browser Use merely because Browser Use is available.",
+    "Do not decrypt, export, or copy persistent user-profile cookies merely to make a generic automation provider authenticated.",
     "Browser Use current-state element indexes are ephemeral; re-observe after meaningful state change.",
     "A provider action succeeding is not semantic completion; verify the relevant provider/domain state.",
     "Do not automatically retry an ambiguous consequential external effect without owner-native idempotency or authoritative absence evidence."

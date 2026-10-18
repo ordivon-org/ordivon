@@ -19,5 +19,7 @@ def test_web_provider_routing_skill_uses_canonical_monorepo_owner() -> None:
     )
     retired = "/root/projects/ordivon-next/scripts/web_interaction_route.py"
     assert SCRIPT.is_file()
-    assert text.count(canonical) == 5
+    assert text.count(canonical) == 6
+    assert "--requires-existing-user-session" in text
+    assert "windows_real_chrome" in text
     assert retired not in text

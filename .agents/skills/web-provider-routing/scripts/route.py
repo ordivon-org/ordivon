@@ -36,6 +36,7 @@ class TaskNeeds:
     deterministic_browser_flow: bool = False
     site_scale_web_acquisition: bool = False
     adaptive_browser_reasoning: bool = False
+    requires_existing_user_session: bool = False
     requires_desktop_gui: bool = False
 
     def __post_init__(self) -> None:
@@ -45,6 +46,8 @@ class TaskNeeds:
             raise ValueError("deterministic browser flow implies interaction")
         if self.adaptive_browser_reasoning and not self.requires_interaction:
             raise ValueError("adaptive browser reasoning implies interaction")
+        if self.requires_existing_user_session and not self.requires_interaction:
+            raise ValueError("existing user session implies interaction")
         if self.deterministic_browser_flow and self.adaptive_browser_reasoning:
             raise ValueError("browser flow cannot be both deterministic and adaptive")
         if self.site_scale_web_acquisition and self.requires_interaction:
@@ -242,6 +245,10 @@ def census() -> dict[str, dict[str, Any]]:
             else "studied provider only; no local executable/service admitted",
             **({"executable": firecrawl} if firecrawl else {}),
         },
+        "windows_real_chrome": {
+            "state": "caller_bound",
+            "reason": "persistent interactive-user Chrome session availability requires fresh Workstation/Windows Runtime proof",
+        },
         "playwright": _playwright_health(),
         "browser_use": _browser_use_health(),
         "computer_use": {
@@ -264,7 +271,14 @@ def resolve(
     availability = census()
     caller_bound = set(caller_available)
     unknown = sorted(
-        caller_bound - {"native_connector", "playwright", "computer_use", "firecrawl"}
+        caller_bound
+        - {
+            "native_connector",
+            "windows_real_chrome",
+            "playwright",
+            "computer_use",
+            "firecrawl",
+        }
     )
     if unknown:
         raise ValueError(
@@ -305,6 +319,12 @@ def resolve(
             "computer_use",
             True,
             "task requires desktop/native GUI beyond browser semantics",
+        )
+    elif selected is None and needs.requires_existing_user_session:
+        selected = consider(
+            "windows_real_chrome",
+            True,
+            "task requires an existing persistent interactive-user browser session",
         )
     elif selected is None and not needs.requires_interaction:
         if needs.site_scale_web_acquisition:
@@ -361,6 +381,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--deterministic-browser-flow", action="store_true")
     p.add_argument("--site-scale-web-acquisition", action="store_true")
     p.add_argument("--adaptive-browser-reasoning", action="store_true")
+    p.add_argument("--requires-existing-user-session", action="store_true")
     p.add_argument("--requires-desktop-gui", action="store_true")
     p.add_argument("--caller-available", action="append", default=[])
     return p
@@ -387,6 +408,7 @@ def main() -> int:
             deterministic_browser_flow=args.deterministic_browser_flow,
             site_scale_web_acquisition=args.site_scale_web_acquisition,
             adaptive_browser_reasoning=args.adaptive_browser_reasoning,
+            requires_existing_user_session=args.requires_existing_user_session,
             requires_desktop_gui=args.requires_desktop_gui,
         ),
         caller_available=tuple(args.caller_available),

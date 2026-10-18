@@ -14,9 +14,10 @@ Do not classify by keywords alone. Infer the task's actual interaction needs, th
 1. If an already-connected native connector/API/MCP tool directly satisfies the task, prefer it.
 2. If the task only needs readable public content, prefer direct HTTP/fetch.
 3. If the primary workload is web search/scrape/map/crawl/normalization at site scale, prefer Firecrawl **only when a real Firecrawl provider is currently available**.
-4. If browser interaction is required and the flow/selectors/assertions are known, prefer an admitted Playwright/deterministic browser adapter.
-5. If current page state must determine the next action, use Browser Use.
-6. Use Computer Use only when required interaction crosses outside browser semantics.
+4. If the task specifically requires an existing persistent user login/profile, prefer caller-proven `windows_real_chrome`; do not export, decrypt, or copy browser cookies into Browserless.
+5. If browser interaction is required and the flow/selectors/assertions are known, prefer an admitted Playwright/deterministic browser adapter.
+6. If current page state must determine the next action, use Browser Use.
+7. Use Computer Use only when required interaction crosses outside browser semantics.
 
 Run the current local census before relying on a local provider:
 
@@ -34,6 +35,11 @@ python /root/projects/ordivon/.agents/skills/web-provider-routing/scripts/route.
 python /root/projects/ordivon/.agents/skills/web-provider-routing/scripts/route.py \
   --requires-interaction --adaptive-browser-reasoning
 
+# Existing authenticated user profile; caller must freshly prove the Windows real-Chrome lane
+python /root/projects/ordivon/.agents/skills/web-provider-routing/scripts/route.py \
+  --requires-interaction --requires-existing-user-session \
+  --caller-available windows_real_chrome
+
 # Known deterministic browser flow; current-node Playwright availability is discovered from Workstation v2
 python /root/projects/ordivon/.agents/skills/web-provider-routing/scripts/route.py \
   --requires-interaction --deterministic-browser-flow
@@ -43,7 +49,11 @@ python /root/projects/ordivon/.agents/skills/web-provider-routing/scripts/route.
   --requires-interaction --requires-desktop-gui --caller-available computer_use
 ```
 
-`caller-available` is evidence supplied by the current application/carrier. It cannot be used to invent local Browser Use or HTTP availability.
+`caller-available` is evidence supplied by the current application/carrier. It cannot be used to invent local Browser Use or HTTP availability. For `windows_real_chrome`, caller proof must come from fresh Workstation/Windows Runtime observation of the active interactive-user browser lane; cookie-file presence alone is not session-validity proof.
+
+## Existing authenticated user-session path
+
+Use `windows_real_chrome` only when the task must reuse the interactive Windows user's persistent browser profile. Keep authentication inside that profile: do not decrypt, export, duplicate, or materialize its cookies into Browserless or a generic credential store. Network transport remains the dedicated Windows Real Chrome projection; authenticated domain acceptance must still be verified from the target page.
 
 ## Local Playwright path
 

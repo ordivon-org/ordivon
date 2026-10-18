@@ -18,6 +18,7 @@ AVAILABLE = {
     "native_connector": {"state": "caller_bound", "reason": "x"},
     "direct_http": {"state": "available", "reason": "x"},
     "firecrawl": {"state": "unavailable", "reason": "x"},
+    "windows_real_chrome": {"state": "caller_bound", "reason": "x"},
     "playwright": {"state": "available", "reason": "x"},
     "browser_use": {"state": "available", "reason": "x"},
     "computer_use": {"state": "caller_bound", "reason": "x"},
@@ -54,6 +55,20 @@ class WebInteractionRouteTests(unittest.TestCase):
         self.assertEqual(d["standing"], "NO_ADMITTED_PROVIDER")
         self.assertEqual(d["considered"][0]["route"], "firecrawl")
         self.assertEqual(d["considered"][0]["standing"], "not_available")
+
+    def test_existing_user_session_requires_interaction(self):
+        with self.assertRaises(ValueError):
+            R.TaskNeeds(requires_existing_user_session=True)
+
+    def test_existing_user_session_requires_fresh_caller_proof(self):
+        needs = R.TaskNeeds(
+            requires_interaction=True, requires_existing_user_session=True
+        )
+        d = self.resolve(needs)
+        self.assertEqual(d["standing"], "NO_ADMITTED_PROVIDER")
+        self.assertIsNone(d["selectedRoute"])
+        d = self.resolve(needs, ("windows_real_chrome",))
+        self.assertEqual(d["selectedRoute"], "windows_real_chrome")
 
     def test_known_browser_flow_uses_available_playwright(self):
         d = self.resolve(
