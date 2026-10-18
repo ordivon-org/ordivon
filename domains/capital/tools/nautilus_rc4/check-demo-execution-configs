@@ -4,7 +4,7 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 "$repo/tools/nautilus_rc4/check-candidate" >/dev/null
 /root/external/nautilus-trader/2.0.0rc4/.venv/bin/python - <<'PY'
 import json
-from nautilus_trader.model import AccountId
+from nautilus_trader.model import AccountId, OmsType
 from nautilus_trader.adapters.okx import OKXExecutionClientConfig, OKXExecutionClientFactory, OKXEnvironment
 from nautilus_trader.adapters.binance import BinanceDataClientConfig, BinanceInstrumentProviderConfig, BinanceExecutionClientConfig, BinanceExecutionClientFactory, BinanceEnvironment, BinanceProductType
 okx=OKXExecutionClientConfig(account_id=AccountId('OKX-DEMO-QUALIFICATION'),environment=OKXEnvironment.DEMO,api_key=None,api_secret=None,api_passphrase=None)
@@ -22,6 +22,9 @@ assert str(usd_m_data.product_type).upper() == 'USD_M'
 assert list(usd_m_data.instrument_provider.load_ids) == [usd_m_symbol]
 assert str(usd_m_demo.environment).upper() == 'DEMO'
 assert str(usd_m_demo.product_type).upper() == 'USD_M'
-assert all(getattr(cfg, key, None) is None for cfg in (usd_m_data, usd_m_demo) for key in ('api_key', 'api_secret'))
-print(json.dumps({'standing':'NAUTILUS_RC4_DEMO_CONFIG_QUALIFIED_CANDIDATE_ONLY','okxConfigConstructed':True,'binanceConfigConstructed':True,'binanceUsdmEquityDataConfigConstructed':True,'binanceUsdmDemoExecutionConfigConstructed':True,'binanceUsdmInstrumentId':usd_m_symbol,'credentialsPassed':False,'networkCalled':False,'externalFinancialWritesAttempted':False},sort_keys=True))
+usd_m_hedge_demo = BinanceExecutionClientConfig(account_id=AccountId('BINANCE-USD-M-HEDGE-DEMO-QUALIFICATION'), product_type=BinanceProductType.USD_M, environment=BinanceEnvironment.DEMO, oms_type=OmsType.HEDGING, use_position_ids=True, api_key=None, api_secret=None)
+assert str(usd_m_hedge_demo.oms_type).upper() == 'HEDGING'
+assert usd_m_hedge_demo.use_position_ids is True
+assert all(getattr(cfg, key, None) is None for cfg in (usd_m_data, usd_m_demo, usd_m_hedge_demo) for key in ('api_key', 'api_secret'))
+print(json.dumps({'standing':'NAUTILUS_RC4_DEMO_CONFIG_QUALIFIED_CANDIDATE_ONLY','okxConfigConstructed':True,'binanceConfigConstructed':True,'binanceUsdmEquityDataConfigConstructed':True,'binanceUsdmDemoExecutionConfigConstructed':True,'binanceUsdmHedgeDemoConfigConstructed':True,'binanceUsdmHedgeOms':str(usd_m_hedge_demo.oms_type),'binanceUsdmInstrumentId':usd_m_symbol,'credentialsPassed':False,'networkCalled':False,'externalFinancialWritesAttempted':False},sort_keys=True))
 PY

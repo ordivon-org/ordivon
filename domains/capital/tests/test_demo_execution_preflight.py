@@ -32,3 +32,6 @@ def test_nautilus_candidate_execution_configs_construct_without_credentials_or_n
     assert '"binanceUsdmEquityDataConfigConstructed": true' in p.stdout
     assert '"binanceUsdmDemoExecutionConfigConstructed": true' in p.stdout
     assert '"binanceUsdmInstrumentId": "SOXLUSDT-PERP.BINANCE"' in p.stdout
+
+    assert '"binanceUsdmHedgeDemoConfigConstructed": true' in p.stdout
+    assert '"binanceUsdmHedgeOms": "HEDGING"' in p.stdout
