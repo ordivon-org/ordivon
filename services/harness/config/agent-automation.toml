@@ -22,7 +22,7 @@ receipt = "/var/lib/network-v2/browserless-cutover/production-cutover.json"
 
 [agent_automation.windows_user_browser]
 gateway_url = "http://127.0.0.1:8899/mcp"
-workspace_id = "ws-user-browser-prod-r1-20260922"
+workspace_id = "ws-user-browser-prod-r2-20261018"
 powershell_path = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
 driver_path = "C:\\ProgramData\\Ordivon\\chat-ingress\\windows_user_browser_chatgpt.ps1"
 proxy_url = "http://127.0.0.1:19781"
