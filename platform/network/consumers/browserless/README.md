@@ -9,8 +9,9 @@ The active physical provider realization is Gluetun. Provider-bound consumers us
 Browserless retains several historical physical identifiers as a **compatibility implementation**:
 
 - namespace `nv2-browserless-prod`;
-- legacy units such as `network-v2-browserless-provider-carrier.service` and `network-v2-browserless.target`;
-- the provider-switch helper used by legacy/rollback material.
+- compatibility substrate target `network-v2-browserless.target`;
+- rollback-only units such as `network-v2-browserless-wireguard.service`, `network-v2-browserless-dns.service`, and `network-v2-browserless-provider-carrier.service`;
+- the provider-switch helper used only by legacy/rollback material.
 
 Those names do not grant Browserless provider authority and must not appear in new consumer semantic authority metadata. The provider-egress definition and realization registry own the semantic-to-physical binding.
 

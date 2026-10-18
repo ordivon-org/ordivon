@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=$(/usr/bin/git -C "$SCRIPT_DIR" rev-parse --show-toplevel)
+ROOT="$REPO_ROOT/platform/network"
 TARGET=network-v2-finance.target
 EGRESS=network-v2-finance-egress.service
-CARRIER=network-v2-browserless-provider-carrier.service
-BROWSERLESS_TARGET=network-v2-browserless.target
-SUPPLY_TARGET=network-v2-supply-chain.target
-SUPPLY_EGRESS=network-v2-supply-chain-egress.service
-CONTROL_UNITS=(ordivon-runtime.service ordivon-cloudflare-production-a.service ordivon-cloudflare-production-b.service ordivon-cloudflare-canary.service ordivon-cloudflare-direct-route.service)
-control_state_snapshot(){ local u; for u in "${CONTROL_UNITS[@]}"; do printf '%s=%s\n' "$u" "$(systemctl is-active "$u" 2>/dev/null || true)"; done; }
-CONTROL_PLANE_BEFORE=$(control_state_snapshot)
-BROWSERLESS_WAS_ACTIVE=$(systemctl is-active "$BROWSERLESS_TARGET" 2>/dev/null || true)
-SUPPLY_WAS_ACTIVE=$(systemctl is-active "$SUPPLY_TARGET" 2>/dev/null || true)
+FIXTURE="$ROOT/consumers/acceptance/candidate-neutral-route-fixture.py"
+
 wait_state(){ local u=$1 expected=$2 s; for _ in $(seq 1 80); do s=$(systemctl is-active "$u" 2>/dev/null || true); [ "$s" = "$expected" ] && return 0; sleep .25; done; echo "$u expected=$expected got=$s" >&2; return 1; }
 probe_okx(){ curl -4 -fsS --proxy http://127.0.0.1:19283 --connect-timeout 3 --max-time 12 https://openapi.okx.com/api/v5/public/time | jq -e '.code=="0" and (.data|length>=1)' >/dev/null; }
 probe_binance_spot(){ curl -4 -fsS --proxy http://127.0.0.1:19284 --connect-timeout 3 --max-time 12 https://data-api.binance.vision/api/v3/time | jq -e '(.serverTime|type)=="number"' >/dev/null; }
@@ -23,22 +20,18 @@ probe_provider_all(){ probe_okx && probe_binance_spot && probe_binance_usdm && p
 probe_all(){ probe_provider_all && probe_treasury && probe_fred; }
 wait_all(){ for _ in $(seq 1 30); do probe_all >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 blocked(){ local p=$1 u=$2 rc; set +e; curl -4 -sS --proxy "http://127.0.0.1:$p" --connect-timeout 2 --max-time 5 "$u" >/dev/null 2>&1; rc=$?; set -e; test "$rc" -ne 0; }
-cleanup(){
-  systemctl start "$CARRIER" >/dev/null 2>&1 || true
-  if [ "$BROWSERLESS_WAS_ACTIVE" = active ]; then systemctl start "$BROWSERLESS_TARGET" >/dev/null 2>&1 || true; fi
-  systemctl start "$TARGET" >/dev/null 2>&1 || true
-  if [ "$SUPPLY_WAS_ACTIVE" = active ]; then systemctl start "$SUPPLY_TARGET" >/dev/null 2>&1 || true; fi
-}
-trap cleanup EXIT
-wait_state "$TARGET" active; wait_state "$EGRESS" active; wait_state "$CARRIER" active
-# There must be no Finance-owned WireGuard material/session in the current design.
+
+wait_state "$TARGET" active
+wait_state "$EGRESS" active
+
 test ! -e /etc/network-v2/finance/provider-endpoints.json
 if pgrep -af '/usr/bin/sing-box run -c /etc/network-v2/finance/provider-endpoints.json' >/dev/null; then
   echo 'duplicate Finance WireGuard provider process is still running' >&2
   exit 1
 fi
+
 wait_all
-# Exact authority fencing remains independent of the shared physical carrier.
+
 blocked 19283 https://fapi.binance.com/fapi/v1/time
 blocked 19283 https://home.treasury.gov/
 blocked 19284 https://openapi.okx.com/api/v5/public/time
@@ -46,33 +39,24 @@ blocked 19287 https://api.binance.com/api/v3/time
 blocked 19291 https://openapi.okx.com/api/v5/public/time
 blocked 19292 https://home.treasury.gov/
 blocked 19283 https://example.com/
-# Shared carrier loss must fail provider-bound venue lanes closed while explicit direct macro lanes survive.
-systemctl stop "$CARRIER"
-wait_state "$CARRIER" inactive
-# Physical-carrier loss must not remove semantic authorities. Provider lanes fail inside the proxy; direct lanes remain usable.
-wait_state "$TARGET" active
-wait_state "$EGRESS" active
-if [ "$SUPPLY_WAS_ACTIVE" = active ]; then
-  wait_state "$SUPPLY_TARGET" active
-  wait_state "$SUPPLY_EGRESS" active
-fi
-blocked 19283 https://openapi.okx.com/api/v5/public/time
-blocked 19284 https://data-api.binance.vision/api/v3/time
-blocked 19287 https://fapi.binance.com/fapi/v1/time
-blocked 19290 https://api.binance.com/api/v3/time
+
+for domain in \
+  openapi.okx.com \
+  fapi.binance.com \
+  ws.okx.com \
+  fstream.binance.com \
+  data-api.binance.vision \
+  data-stream.binance.vision \
+  api.binance.com
+do
+  /usr/bin/python3 "$FIXTURE" finance "$domain" --provider-loss >/dev/null
+done
+
 probe_treasury
 probe_fred
-systemctl start "$CARRIER"
-if [ "$BROWSERLESS_WAS_ACTIVE" = active ]; then systemctl start "$BROWSERLESS_TARGET"; fi
-wait_state "$CARRIER" active
+wait_state "$TARGET" active
 wait_state "$EGRESS" active
-if [ "$SUPPLY_WAS_ACTIVE" = active ]; then
-  wait_state "$SUPPLY_EGRESS" active
-fi
-wait_all
-test "$(systemctl is-active ordivon-runtime.service)" = active
-CONTROL_PLANE_AFTER=$(control_state_snapshot)
-test "$CONTROL_PLANE_AFTER" = "$CONTROL_PLANE_BEFORE"
+
 echo finance-network-v2-nine-authority-fencing=PASS
-echo finance-network-v2-shared-carrier-failclosed=PASS
+echo finance-network-v2-provider-loss-fixture=PASS
 echo finance-network-v2-direct-macro-independence=PASS

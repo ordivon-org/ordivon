@@ -198,7 +198,13 @@ tasks:
       - /usr/bin/sing-box check -c consumers/browserless/config/provider-carrier-gluetun-candidate.json
       - QUADLET_UNIT_DIRS="$PWD/capabilities/gluetun/m4-source" /usr/lib/systemd/system-generators/podman-system-generator --dryrun | grep -F -- '--publish 10.252.246.1:19682:8888/tcp' >/dev/null
       - /usr/bin/bash -n capabilities/gluetun/m4-source/m4-owned-restore-legacy capabilities/gluetun/m4-source/provider-identity-exclusive
+      - python scripts/legacy_retirement_preflight.py --source-only
       - python -m pytest -q tests/test_gluetun_m4_provider_ownership.py tests/test_gluetun_m4_lifecycle_source.py tests/test_gluetun_m4_boot_recovery.py tests/test_gluetun_cold_replacement.py
+
+  capability:gluetun:legacy-retirement:preflight:
+    desc: Read-only structural preflight for eventual Legacy rollback retirement; never deletes, disables, restarts or authorizes retirement
+    cmds:
+      - python scripts/legacy_retirement_preflight.py
 
   capability:gluetun:m4:materialize:
     desc: Stage exact M4 bytes under /var/lib only; never install/reload/start provider units
@@ -419,7 +425,7 @@ tasks:
       - task: consumer:finance:ready
 
   consumer:finance:verify:
-    desc: Prove exact authority fencing, shared-carrier fail-closed behavior, direct macro independence and recovery
+    desc: Prove exact authority fencing, consumer-scoped provider-loss fail-closed behavior and direct macro independence
     cmds:
       - cmp -s consumers/finance/config/egress.json /etc/network-v2/finance/egress.json
       - test ! -e /etc/network-v2/finance/provider-endpoints.json
@@ -821,7 +827,7 @@ tasks:
       - install -m 0644 consumers/x-reality/systemd/network-v2-x-reality-egress.service /etc/systemd/system/network-v2-x-reality-egress.service
       - install -m 0644 consumers/x-reality/systemd/network-v2-x-reality.target /etc/systemd/system/network-v2-x-reality.target
       - install -m 0755 consumers/x-reality/ready.sh /usr/local/libexec/network-v2/x-reality-ready
-      - install -m 0755 consumers/x-reality/acceptance/fault-smoke.sh /usr/local/libexec/network-v2/x-reality-fault-smoke
+      - rm -f /usr/local/libexec/network-v2/x-reality-fault-smoke
       - systemctl daemon-reload
       - systemctl enable network-v2-x-reality.target
 
@@ -844,14 +850,14 @@ tasks:
       - task: consumer:x-reality:ready
 
   consumer:x-reality:verify:
-    desc: Verify deployed X authority bytes, live transport consequence and carrier fail-closed semantics
+    desc: Verify deployed X authority bytes, live transport consequence and source-local provider-loss fail-closed semantics
     cmds:
       - cmp -s consumers/x-reality/config/authority.json /etc/network-v2/x-reality/authority.json
       - cmp -s consumers/x-reality/config/egress.json /etc/network-v2/x-reality/egress.json
       - cmp -s consumers/x-reality/systemd/network-v2-x-reality-egress.service /etc/systemd/system/network-v2-x-reality-egress.service
       - cmp -s consumers/x-reality/systemd/network-v2-x-reality.target /etc/systemd/system/network-v2-x-reality.target
       - /usr/local/libexec/network-v2/x-reality-ready
-      - /usr/local/libexec/network-v2/x-reality-fault-smoke
+      - ./consumers/x-reality/acceptance/fault-smoke.sh
 
   consumer:x-reality:stop:
     desc: Stop only X semantic transport; leave the shared physical carrier untouched

@@ -102,3 +102,12 @@ def test_current_m4_source_labels_are_post_adoption_not_candidate_state():
     assert "SOURCE CANDIDATE ONLY" not in network
     assert "candidate failure" not in restore.lower()
     assert "disabled-by-default M4 owned-mode source" not in taskfile
+
+
+def test_provider_docs_do_not_claim_inactive_legacy_carrier_is_current_realization():
+    surfshark = (ROOT / "providers/surfshark/README.md").read_text()
+    browserless = (ROOT / "consumers/browserless/README.md").read_text()
+    assert "network-v2-browserless-provider-carrier.service projects that session as an internal carrier only" not in surfshark
+    assert "legacy units such as `network-v2-browserless-provider-carrier.service` and `network-v2-browserless.target`" not in browserless
+    assert "network-v2-gluetun-owned-adapter.service" in surfshark
+    assert "compatibility substrate" in browserless.lower()

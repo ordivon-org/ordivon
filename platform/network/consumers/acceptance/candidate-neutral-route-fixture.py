@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Source consumer policy acceptance through real sing-box and local CONNECT fixture.
+"""Source consumer policy acceptance through real sing-box and local fixtures.
 
-No Gluetun process, legacy WG unit, live consumer, secrets or external requests.
-Only tests the existing allowlist/rejection routing seam for the named consumer.
+Normal mode proves allowlist/rejection routing through a local CONNECT upstream.
+--provider-loss reserves an unreachable local upstream and proves fail-closed behavior.
+Neither mode touches Gluetun, Legacy WireGuard, live consumers, secrets, or external state.
 """
 from __future__ import annotations
 
@@ -61,8 +62,9 @@ def request(port: int, url: str) -> subprocess.CompletedProcess[str]:
 
 
 def main() -> int:
-    if len(sys.argv) != 3 or sys.argv[1] not in CONSUMER_FILES:
-        raise ValueError("usage: candidate-neutral-route-fixture.py [model-provider|supply-chain|x-reality|finance|windows-real-chrome] DOMAIN")
+    provider_loss = len(sys.argv) == 4 and sys.argv[3] == "--provider-loss"
+    if len(sys.argv) not in (3, 4) or sys.argv[1] not in CONSUMER_FILES or (len(sys.argv) == 4 and not provider_loss):
+        raise ValueError("usage: candidate-neutral-route-fixture.py [model-provider|supply-chain|x-reality|finance|windows-real-chrome] DOMAIN [--provider-loss]")
     name, domain = sys.argv[1:3]
     allowed, relative = CONSUMER_FILES[name]
     if domain not in allowed:
@@ -131,16 +133,26 @@ def main() -> int:
         def log_message(self, *args: object) -> None:
             return
 
-    proxy = ThreadingHTTPServer(("127.0.0.1", 0), ProxyFixture)
-    server_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
-    server_thread.start()
+    proxy = None
+    server_thread = None
+    dead_socket = None
+    if provider_loss:
+        dead_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        dead_socket.bind(("127.0.0.1", 0))
+        upstream_port = dead_socket.getsockname()[1]
+    else:
+        proxy = ThreadingHTTPServer(("127.0.0.1", 0), ProxyFixture)
+        upstream_port = proxy.server_port
+        server_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        server_thread.start()
+
     process = None
     try:
         config = json.loads(json.dumps(source))
         if is_finance:
             config["inbounds"] = [i for i in config["inbounds"] if i["tag"] == finance_inbound]
         config["outbounds"] = [
-            dict(outbound, server="127.0.0.1", server_port=proxy.server_port)
+            dict(outbound, server="127.0.0.1", server_port=upstream_port)
             if outbound.get("tag") == "provider-carrier" else outbound
             for outbound in config["outbounds"]
         ]
@@ -157,6 +169,21 @@ def main() -> int:
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             wait_listener(process, listener)
             valid = request(listener, f"http://{domain}:{allowed_port}/allowed-test")
+            if provider_loss:
+                if valid.returncode == 0:
+                    raise AssertionError("provider-loss fixture unexpectedly returned success")
+                if seen:
+                    raise AssertionError(f"provider-loss fixture reached an upstream proxy unexpectedly: {seen!r}")
+                print(json.dumps({
+                    "schemaVersion":1,"kind":"ordivon.network-v2.consumer-provider-loss-fixture",
+                    "standing":"CONSUMER_PROVIDER_LOSS_FIXTURE_PASS",
+                    "consumer":name,"allowedDomain":domain,"allowedPort":allowed_port,
+                    "providerConnectionFailedClosed":True,
+                    "usesLegacyWireguard":False,
+                    "productionNetworkMutation":False,"gluetunRuntimeProven":False,
+                },separators=(",",":")))
+                return 0
+
             if valid.returncode or valid.stdout.encode() != EXPECTED:
                 raise AssertionError(f"whitelist through upstream failed: rc={valid.returncode} stderr={valid.stderr[-300:]}")
             if seen != [f"{domain}:{allowed_port}"]:
@@ -192,9 +219,13 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate(timeout=2)
-        proxy.shutdown()
-        proxy.server_close()
-        server_thread.join(timeout=2)
+        if proxy is not None:
+            proxy.shutdown()
+            proxy.server_close()
+        if server_thread is not None:
+            server_thread.join(timeout=2)
+        if dead_socket is not None:
+            dead_socket.close()
 
 
 if __name__ == "__main__":

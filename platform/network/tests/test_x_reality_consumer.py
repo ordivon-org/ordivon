@@ -34,3 +34,15 @@ def test_readiness_has_no_credential_surface():
     assert 'userContextProven":false' in r
     lowered = (X / "README.md").read_text().lower()
     assert "does not read" in lowered
+
+
+def test_fault_acceptance_is_consumer_scoped_and_never_stops_shared_provider():
+    fault = (X / "acceptance" / "fault-smoke.sh").read_text()
+    assert "network-v2-browserless-provider-carrier.service" not in fault
+    assert "systemctl stop" not in fault
+    assert "systemctl start" not in fault
+    assert "--provider-loss" in fault
+
+    task = (ROOT / "Taskfile.yml").read_text()
+    assert "install -m 0755 consumers/x-reality/acceptance/fault-smoke.sh /usr/local/libexec/network-v2/x-reality-fault-smoke" not in task
+    assert "./consumers/x-reality/acceptance/fault-smoke.sh" in task
