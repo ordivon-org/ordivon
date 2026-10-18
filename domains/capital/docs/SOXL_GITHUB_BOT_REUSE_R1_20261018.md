@@ -118,3 +118,11 @@ One existing real Binance **USD-M SOXLUSDT TRADIFI_PERPETUAL** position, one sim
 6. **Remaining F-2**: qualified Binance USD-M order execution owner and exact exchange reconciliation including Binance Algo family, hedge/multi-asset compatible; production order authorization remains blocked. No model may turn `WAKE_REVIEW` directly into an exchange effect.
 
 **Operator choice remains open:** direct Binance SDK + existing Ordivon remains the minimum component set for a single position. Nautilus/Hummingbot/Freqtrade still not selected; this R3 patch is provider-neutral and can be reused regardless of choice.
+
+
+## R4 — Binance USD-M verified-read reconciliation adapter (2026-10-19)
+
+- **Minimal broken LEGO:** Existing reconcile_fix_intent() accepted only READ_ONLY_VERIFIED permission, while Binance's official signed USD-M observer emitted USER_DATA_GET_VERIFIED. A complete USD-M snapshot could carry authoritative order facts but still be wrongly classified UNKNOWN.
+- **REUSE / COMPOSE:** The existing FIX reconciliation engine now additionally recognizes venue BINANCE + product USDⓈ-M_FUTURES + sourceStatus READ_ONLY_PRIVATE_REALITY_CAPTURED + permissionStanding USER_DATA_GET_VERIFIED. A partial snapshot or wrong product stays UNKNOWN / NO_MUTATION.
+- **TDD evidence:** Two additional tests reproduced the old false UNKNOWN and defended the negative paths; after minimal implementation, eight reconciliation tests and Ruff passed.
+- **Boundary:** This is a fact-interpretation fix, not live order admission. It does not add trades, cancellation, capital transfers or leverage/account changes. Exact order IDs, uncertain HTTP 503 and exchange reconciliation after dispatch remain to be qualified.
