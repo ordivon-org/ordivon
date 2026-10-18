@@ -21,6 +21,15 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 
+$LoopbackProxyFlag='--proxy-bypass-list=<-loopback>'
+$WebRtcPolicyFlag='--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
+
+function Test-ArgPresent([string]$CommandLine,[string]$Flag) {
+  # Negative non-whitespace on both sides means a whole CLI token, not a prefix.
+  $pattern='(?<!\S)'+[regex]::Escape($Flag)+'(?!\S)'
+  return [regex]::IsMatch($CommandLine,$pattern)
+}
+
 function Get-InteractiveUser {
   $user=[string](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName
   if([string]::IsNullOrWhiteSpace($user)){throw 'no interactive Windows user is logged on'}
@@ -78,8 +87,10 @@ switch($Command){
       interactiveUser=Get-InteractiveUser
       taskState=Get-TaskState $TaskName
       chromeRunning=($null -ne $browser)
-      proxyBindingPresent=($cmdline -match ('--proxy-server='+[regex]::Escape($ProxyUrl)))
-      disableQuicPresent=($cmdline -match '--disable-quic')
+      proxyBindingPresent=(Test-ArgPresent $cmdline ('--proxy-server='+$ProxyUrl))
+      disableQuicPresent=(Test-ArgPresent $cmdline '--disable-quic')
+      loopbackBypassDisabled=(Test-ArgPresent $cmdline $LoopbackProxyFlag)
+      nonProxiedWebRtcUdpDisabled=(Test-ArgPresent $cmdline $WebRtcPolicyFlag)
     }
     exit 0
   }
@@ -89,7 +100,7 @@ switch($Command){
     $old=Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if($null -ne $old -and [string]$old.State -eq 'Running'){throw 'refusing to replace a running real-Chrome carrier task'}
     if($null -ne $old){Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop}
-    $args='--new-window --force-renderer-accessibility --disable-session-crashed-bubble --no-first-run --disable-quic --proxy-server='+$ProxyUrl+' chrome://inspect/#remote-debugging'
+    $args='--new-window --force-renderer-accessibility --disable-session-crashed-bubble --no-first-run --disable-quic --proxy-server='+$ProxyUrl+' '+$LoopbackProxyFlag+' '+$WebRtcPolicyFlag+' chrome://inspect/#remote-debugging'
     $action=New-ScheduledTaskAction -Execute $ChromePath -Argument $args
     $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
@@ -118,14 +129,18 @@ switch($Command){
       exit 2
     }
     $cmdline=[string]$browser.CommandLine
-    $bound=($cmdline -match ('--proxy-server='+[regex]::Escape($ProxyUrl)))
-    $quic=($cmdline -match '--disable-quic')
-    $standing=if($bound -and $quic){'RUNNING'}else{'BINDING_MISMATCH'}
+    $bound=(Test-ArgPresent $cmdline ('--proxy-server='+$ProxyUrl))
+    $quic=(Test-ArgPresent $cmdline '--disable-quic')
+    $loopbackBound=(Test-ArgPresent $cmdline $LoopbackProxyFlag)
+    $webrtcBound=(Test-ArgPresent $cmdline $WebRtcPolicyFlag)
+    $standing=if($bound -and $quic -and $loopbackBound -and $webrtcBound){'RUNNING'}else{'BINDING_MISMATCH'}
     Emit $standing $true @{
       taskState=Get-TaskState $TaskName
       chromeRunning=$true
       proxyBindingPresent=$bound
       disableQuicPresent=$quic
+      loopbackBypassDisabled=$loopbackBound
+      nonProxiedWebRtcUdpDisabled=$webrtcBound
     }
     if($standing -ne 'RUNNING'){exit 3}
     exit 0
