@@ -94,14 +94,21 @@ def _browser_use_health() -> dict[str, Any]:
         ]
         doctor = json.loads(lines[-1]) if lines else {}
         healthy = bool(doctor.get("browserlessHealth", {}).get("healthy"))
-        if not healthy:
+        lifecycle_standing = doctor.get("browserlessStanding")
+        ready = healthy or lifecycle_standing == "READY_ON_DEMAND"
+        if not ready:
             return {
                 "state": "unavailable",
                 "reason": "isolated Browserless lane unhealthy",
             }
         return {
             "state": "available",
-            "reason": "isolated Browser Use lane healthy",
+            "reason": (
+                "isolated Browser Use lane healthy"
+                if healthy
+                else "isolated Browser Use lane ready on demand"
+            ),
+            "lifecycleStanding": lifecycle_standing or "READY",
             "actionAdapter": str(BROWSER_USE_ACTION),
             "endpointId": doctor.get("browserlessEndpointId"),
             "credentialsExposed": bool(doctor.get("credentialsExposed", True)),
