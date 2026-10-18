@@ -52,9 +52,16 @@ TOOL_PATTERN = re.compile(
     re.DOTALL,
 )
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+COMMIT_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+PLANNING_REVISION_KEYS = {
+    "sourceRevision",
+    "baseRevision",
+    "canonicalMainObserved",
+    "sourceHeadBeforeClosure",
+}
 CURRENTNESS_CLAUSES = (
     "## Four currentness scopes",
-    "Every planning JSON must declare a non-authoritative `truthRole`.",
+    "Every planning JSON must declare a non-authoritative `truthRole` and at least one exact source revision binding.",
     "The Runtime server Tool catalog and an external client's visible Tool set are separate compatibility gates.",
     "For live-node status or diagnosis, use the receipt-bound installed operator artifact set unless validating one exact candidate bundle.",
 )
@@ -278,6 +285,19 @@ def validate_links() -> list[str]:
     return errors
 
 
+def planning_revision_bindings(value: object) -> list[tuple[str, object]]:
+    bindings: list[tuple[str, object]] = []
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            if key in PLANNING_REVISION_KEYS:
+                bindings.append((key, nested))
+            bindings.extend(planning_revision_bindings(nested))
+    elif isinstance(value, list):
+        for nested in value:
+            bindings.extend(planning_revision_bindings(nested))
+    return bindings
+
+
 def validate_planning_metadata() -> list[str]:
     errors: list[str] = []
     for path in sorted(PLANNING_ROOT.glob("*.json")):
@@ -291,6 +311,23 @@ def validate_planning_metadata() -> list[str]:
             errors.append(
                 f"{path.relative_to(ROOT)} lacks truthRole; planning artifacts must declare "
                 "that they are revision-bound analysis/evidence rather than current Runtime truth"
+            )
+        bindings = planning_revision_bindings(value)
+        if not bindings:
+            errors.append(
+                f"{path.relative_to(ROOT)} lacks a recognized source revision binding; planning artifacts "
+                "must name the exact source revision that scopes their claims"
+            )
+            continue
+        invalid_bindings = [
+            key
+            for key, revision in bindings
+            if not isinstance(revision, str) or not COMMIT_PATTERN.fullmatch(revision)
+        ]
+        if invalid_bindings:
+            errors.append(
+                f"{path.relative_to(ROOT)} has invalid source revision binding(s): "
+                + ", ".join(sorted(set(invalid_bindings)))
             )
     return errors
 

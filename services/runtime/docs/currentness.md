@@ -89,7 +89,7 @@ Information visibility, execution authority, provider permission, and domain acc
 
 ## Planning law
 
-Files under `planning/` are analysis, refactor fences, evidence, or historical plans. Every planning JSON must declare a non-authoritative `truthRole`. Their recorded source revision scopes their claims; age alone does not make them invalid evidence, and age never promotes them to current truth.
+Files under `planning/` are analysis, refactor fences, evidence, or historical plans. Every planning JSON must declare a non-authoritative `truthRole` and at least one exact source revision binding. Their recorded source revision scopes their claims; age alone does not make them invalid evidence, and age never promotes them to current truth.
 
 When a planning projection conflicts with current source, the source/test contract answers implementation questions and the planning projection remains historical rationale unless explicitly refreshed.
 
