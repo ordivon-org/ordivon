@@ -6,7 +6,7 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 import json
 from nautilus_trader.model import AccountId
 from nautilus_trader.adapters.okx import OKXExecutionClientConfig, OKXExecutionClientFactory, OKXEnvironment
-from nautilus_trader.adapters.binance import BinanceExecutionClientConfig, BinanceExecutionClientFactory, BinanceEnvironment, BinanceProductType
+from nautilus_trader.adapters.binance import BinanceDataClientConfig, BinanceInstrumentProviderConfig, BinanceExecutionClientConfig, BinanceExecutionClientFactory, BinanceEnvironment, BinanceProductType
 okx=OKXExecutionClientConfig(account_id=AccountId('OKX-DEMO-QUALIFICATION'),environment=OKXEnvironment.DEMO,api_key=None,api_secret=None,api_passphrase=None)
 bn=BinanceExecutionClientConfig(account_id=AccountId('BINANCE-TESTNET-QUALIFICATION'),product_type=BinanceProductType.SPOT,environment=BinanceEnvironment.TESTNET,api_key=None,api_secret=None,use_ws_trading=True)
 assert type(okx).__name__=='OKXExecutionClientConfig'
@@ -14,5 +14,14 @@ assert type(bn).__name__=='BinanceExecutionClientConfig'
 assert str(okx.environment).lower()=='demo'
 assert str(bn.environment).upper()=='TESTNET'
 assert str(bn.product_type).upper()=='SPOT'
-print(json.dumps({'standing':'NAUTILUS_RC4_DEMO_CONFIG_QUALIFIED_CANDIDATE_ONLY','okxConfigConstructed':True,'binanceConfigConstructed':True,'credentialsPassed':False,'networkCalled':False,'externalFinancialWritesAttempted':False},sort_keys=True))
+usd_m_symbol = "SOXLUSDT-PERP.BINANCE"
+usd_m_instruments = BinanceInstrumentProviderConfig(load_all=False, load_ids=[usd_m_symbol])
+usd_m_data = BinanceDataClientConfig(product_type=BinanceProductType.USD_M, environment=BinanceEnvironment.LIVE, instrument_provider=usd_m_instruments, api_key=None, api_secret=None)
+usd_m_demo = BinanceExecutionClientConfig(account_id=AccountId('BINANCE-USDM-TRADIFI-DEMO-CANDIDATE'), product_type=BinanceProductType.USD_M, environment=BinanceEnvironment.DEMO, api_key=None, api_secret=None)
+assert str(usd_m_data.product_type).upper() == 'USD_M'
+assert list(usd_m_data.instrument_provider.load_ids) == [usd_m_symbol]
+assert str(usd_m_demo.environment).upper() == 'DEMO'
+assert str(usd_m_demo.product_type).upper() == 'USD_M'
+assert all(getattr(cfg, key, None) is None for cfg in (usd_m_data, usd_m_demo) for key in ('api_key', 'api_secret'))
+print(json.dumps({'standing':'NAUTILUS_RC4_DEMO_CONFIG_QUALIFIED_CANDIDATE_ONLY','okxConfigConstructed':True,'binanceConfigConstructed':True,'binanceUsdmEquityDataConfigConstructed':True,'binanceUsdmDemoExecutionConfigConstructed':True,'binanceUsdmInstrumentId':usd_m_symbol,'credentialsPassed':False,'networkCalled':False,'externalFinancialWritesAttempted':False},sort_keys=True))
 PY

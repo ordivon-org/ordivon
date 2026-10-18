@@ -29,3 +29,6 @@ def test_nautilus_candidate_execution_configs_construct_without_credentials_or_n
     assert 'binanceConfigConstructed": true' in p.stdout
     assert 'credentialsPassed": false' in p.stdout
     assert 'networkCalled": false' in p.stdout
+    assert '"binanceUsdmEquityDataConfigConstructed": true' in p.stdout
+    assert '"binanceUsdmDemoExecutionConfigConstructed": true' in p.stdout
+    assert '"binanceUsdmInstrumentId": "SOXLUSDT-PERP.BINANCE"' in p.stdout
