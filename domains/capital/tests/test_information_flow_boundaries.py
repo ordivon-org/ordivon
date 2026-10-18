@@ -13,9 +13,11 @@ def load(rel: str):
 def test_private_reality_keeps_observer_and_effect_authority_separate():
     policy = load("config/private_reality_policy.json")
     assert policy["secretDiscoveryAllowed"] is False
-    assert policy["orderCapableCredentialsAllowed"] is False
+    assert policy["orderCapableCredentialsAllowed"] is True
     assert policy["withdrawalCredentialsAllowed"] is False
-    assert policy["privateAccountDataAdmission"] == "NOT_ADMITTED"
+    assert policy["privateAccountDataAdmission"] == "VENUE_SCOPED_ADMITTED"
+    assert policy["transferCredentialsAllowed"] is False
+    assert policy["ownerOperations"]["automaticallyExecutesOrders"] is False
     assert policy["externalFinancialWritesAllowed"] is False
     for row in policy["credentialBindings"].values():
         assert row["copyIntoRepository"] is False

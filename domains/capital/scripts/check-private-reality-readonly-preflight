@@ -5,19 +5,21 @@ python3 - "$repo/config/private_reality_policy.json" <<'PY'
 import json,sys
 x=json.load(open(sys.argv[1]))
 assert x['kind']=='ordivon.capital.governance.private-reality-policy'
-assert x['standing']=='OWNER_MANDATE_PRESENT_PERMISSION_NOT_CURRENT'
-assert x['ownerCredentialUseMandate']=='AUTHORIZED_READ_ONLY_PRIVATE_REALITY_OBSERVATION'
-assert x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'
-assert x['privateAccountDataAdmission']=='NOT_ADMITTED'
-for k in ('privateAccountDataAllowed','orderCapableCredentialsAllowed','withdrawalCredentialsAllowed','externalFinancialWritesAllowed','secretDiscoveryAllowed'):
+assert x['standing']=='OWNER_MANDATE_ACTIVE_VENUE_SCOPED'
+assert x['ownerCredentialUseMandate']=='AUTHORIZED_ACCOUNT_READ_AND_NON_DISBURSEMENT_TRADING'
+assert x['credentialPermissionStanding']=='FRESH_PROVIDER_VERIFICATION_PER_CAPTURE'
+assert x['privateAccountDataAdmission']=='VENUE_SCOPED_ADMITTED'
+for k in ('privateAccountDataAllowed','orderCapableCredentialsAllowed'):
+    assert x[k] is True, k
+for k in ('withdrawalCredentialsAllowed','transferCredentialsAllowed','externalFinancialWritesAllowed','secretDiscoveryAllowed'):
     assert x[k] is False, k
 assert x['venues']['OKX']['requiredPermission']=='Read'
-assert set(x['venues']['OKX']['forbiddenPermissions'])=={'Trade','Withdraw'}
+assert set(x['venues']['OKX']['forbiddenPermissions'])=={'Withdraw','Transfer'}
 assert x['venues']['BINANCE']['requiredSecurityType']=='USER_DATA'
 assert x['venues']['BINANCE']['tradePermissionRequired'] is False
 assert x['venues']['BINANCE_USDM']['requiredSecurityType']=='USER_DATA'
 assert x['venues']['BINANCE_USDM']['tradePermissionRequired'] is False
-assert x['venues']['BINANCE_USDM']['permissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'
+assert x['venues']['BINANCE_USDM']['permissionStanding']=='PROVIDER_READ_VERIFIED_20261017_RECHECK_EACH_CAPTURE'
 assert x['venues']['BINANCE_USDM']['tradFiAgreementAutomationAllowed'] is False
 print(json.dumps({'policyStanding':x['standing'],'ownerCredentialUseMandate':x['ownerCredentialUseMandate'],'credentialPermissionStanding':x['credentialPermissionStanding'],'privateAccountDataAdmission':x['privateAccountDataAdmission'],'secretDiscoveryAllowed':False},sort_keys=True))
 PY

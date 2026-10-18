@@ -1,7 +1,14 @@
 {
   "externalFinancialWriteAllowed": false,
   "kind": "ordivon.capital.governance.production-authorization",
-  "reason": "canonical Ordivon Capital Governance/Trading production/live external financial writes are not admitted",
+  "reason": "owner allows non-disbursement trading intent; production external-write implementation is not yet provider-qualified",
   "schemaVersion": 2,
-  "state": "BLOCK_NOT_GRANTED"
+  "state": "BLOCK_NOT_GRANTED",
+  "ownerTradingIntentAuthorized": true,
+  "ownerForbiddenExternalEffects": [
+    "WITHDRAW",
+    "TRANSFER",
+    "INTERNAL_TRANSFER",
+    "UNIVERSAL_TRANSFER"
+  ]
 }

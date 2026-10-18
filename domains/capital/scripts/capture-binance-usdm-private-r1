@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
+python3 - "$repo/config/private_reality_policy.json" <<'PY'
+import json
+import sys
+policy = json.load(open(sys.argv[1], encoding="utf-8"))
+if (
+    policy.get("privateAccountDataAdmission") != "VENUE_SCOPED_ADMITTED"
+    or policy.get("privateAccountDataAllowed") is not True
+    or policy.get("venues", {}).get("BINANCE_USDM", {}).get("currentDataAdmission")
+    != "GET_ONLY_ADMITTED"
+):
+    raise SystemExit("USD-M private GET is not currently admitted by Finance policy")
+PY
 py=/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python
 /usr/local/libexec/network-v2/finance-ready binance-usdm 30 >/dev/null
 export PYTHONPATH="$repo/src"

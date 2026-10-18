@@ -15,7 +15,7 @@ def test_observer_bindings_are_external_and_executor_is_excluded():
     assert x['credentialBindings']['OKX']['copyIntoRepository'] is False
     assert x['credentialBindings']['BINANCE']['copyIntoRepository'] is False
     assert x['credentialBindings']['BINANCE']['executorBindingExplicitlyExcluded'].endswith('/binance/executor')
-    assert x['privateAccountDataAllowed'] is False
+    assert x['privateAccountDataAllowed'] is True
     assert x['externalFinancialWritesAllowed'] is False
 
 @pytest.mark.provider_qualification

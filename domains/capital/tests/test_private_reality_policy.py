@@ -6,14 +6,15 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[1]
 
-def test_private_reality_credentials_may_be_located_but_private_data_stays_not_admitted():
+def test_owner_permissions_admit_scoped_private_reads_without_disbursements():
     x=json.loads((ROOT/'config/private_reality_policy.json').read_text())
-    assert x['standing']=='OWNER_MANDATE_PRESENT_PERMISSION_NOT_CURRENT'
-    assert x['ownerCredentialUseMandate']=='AUTHORIZED_READ_ONLY_PRIVATE_REALITY_OBSERVATION'
-    assert x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'
-    assert x['privateAccountDataAdmission']=='NOT_ADMITTED'
-    assert not x['privateAccountDataAllowed']
-    assert not x['orderCapableCredentialsAllowed']
+    assert x['standing']=='OWNER_MANDATE_ACTIVE_VENUE_SCOPED'
+    assert x['ownerCredentialUseMandate']=='AUTHORIZED_ACCOUNT_READ_AND_NON_DISBURSEMENT_TRADING'
+    assert x['credentialPermissionStanding']=='FRESH_PROVIDER_VERIFICATION_PER_CAPTURE'
+    assert x['privateAccountDataAdmission']=='VENUE_SCOPED_ADMITTED'
+    assert x['privateAccountDataAllowed'] is True
+    assert x['orderCapableCredentialsAllowed'] is True
+    assert x['transferCredentialsAllowed'] is False
     assert not x['withdrawalCredentialsAllowed']
     assert not x['externalFinancialWritesAllowed']
     assert not x['secretDiscoveryAllowed']
@@ -24,7 +25,7 @@ def test_private_reality_credentials_may_be_located_but_private_data_stays_not_a
     assert x['venues']['OKX']['currentDataAdmission']=='READ_ONLY_ADMITTED'
     assert {'account positions --instType SWAP','swap orders','swap fills'} <= set(x['venues']['OKX']['requiredQueries'])
     assert x['venues']['OKX']['candidateReference']['standing']=='HISTORICAL_CANDIDATE_EVIDENCE_ONLY'
-    assert set(x['venues']['OKX']['forbiddenPermissions'])=={'Trade','Withdraw'}
+    assert set(x['venues']['OKX']['forbiddenPermissions'])=={'Withdraw','Transfer'}
     assert x['venues']['BINANCE']['requiredSecurityType']=='USER_DATA'
     assert not x['venues']['BINANCE']['tradePermissionRequired']
     assert x['venues']['BINANCE_USDM']['requiredSecurityType']=='USER_DATA'
