@@ -87,7 +87,7 @@ def compile_agent_run_binding(
             "cognition binding references must have unique ids",
         )
 
-    if any(
+    if not isinstance(unresolved_inputs, (tuple, list)) or any(
         not isinstance(value, str) or not value or value != value.strip()
         for value in unresolved_inputs
     ):
