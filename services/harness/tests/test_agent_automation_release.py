@@ -598,6 +598,7 @@ class ReleaseTests(unittest.TestCase):
             (candidate / "systemd" / r.WORKER_UNIT).write_bytes(b"new-worker")
             (candidate / "scripts" / "agent_automation_mcp_deploy.py").write_text("x")
             (candidate / "scripts" / "windows_user_browser_chatgpt.ps1").write_text("driver")
+            (candidate / "scripts" / "windows_real_chrome_browser_harness_carrier.ps1").write_text("carrier")
             calls = []
 
             def fake_run(argv, **kwargs):
@@ -654,6 +655,7 @@ class ReleaseTests(unittest.TestCase):
             (candidate / "systemd" / r.WORKER_UNIT).write_bytes(b"new-worker")
             (candidate / "scripts" / "agent_automation_mcp_deploy.py").write_text("x")
             (candidate / "scripts" / "windows_user_browser_chatgpt.ps1").write_text("driver")
+            (candidate / "scripts" / "windows_real_chrome_browser_harness_carrier.ps1").write_text("carrier")
 
             def fake_run(argv, **kwargs):
                 if any("agent_automation_mcp_deploy.py" in str(x) for x in argv):
@@ -720,6 +722,7 @@ class ReleaseTests(unittest.TestCase):
                 (candidate / "systemd" / r.WORKER_UNIT).write_bytes(b"new-worker")
                 (candidate / "scripts" / "agent_automation_mcp_deploy.py").write_text("x")
                 (candidate / "scripts" / "windows_user_browser_chatgpt.ps1").write_text("driver")
+                (candidate / "scripts" / "windows_real_chrome_browser_harness_carrier.ps1").write_text("carrier")
                 calls = []
                 workflow_calls = 0
                 active_calls = 0
@@ -1376,3 +1379,68 @@ def provider_boundary_policy():
         post = line("require_current_provider_policy_source_current")
         self.assertLess(pre, operator)
         self.assertLess(switch, post)
+
+
+
+class WindowsRealChromeBrowserHarnessCarrierReleaseTests(unittest.TestCase):
+    def test_release_tracks_and_stages_harness_owned_real_chrome_connection_carrier(self):
+        source = (ROOT / "scripts/agent_automation_release.py").read_text()
+        self.assertIn('"scripts/windows_real_chrome_browser_harness_carrier.ps1"', source)
+        self.assertIn("WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER", source)
+        self.assertIn("WINDOWS_REAL_CHROME_BROWSER_HARNESS_RELEASE_CARRIER", source)
+        self.assertIn("sync_windows_real_chrome_browser_harness_carrier", source)
+
+    def test_real_chrome_connection_carrier_sync_is_byte_exact(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            release = root / "release"
+            source = release / r.WINDOWS_REAL_CHROME_BROWSER_HARNESS_RELEASE_CARRIER
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"new-carrier")
+            stage = root / "windows" / "windows_real_chrome_browser_harness_carrier.ps1"
+            stage.parent.mkdir(parents=True)
+            stage.write_bytes(b"old-carrier")
+            row = r.sync_windows_real_chrome_browser_harness_carrier(release, stage)
+            self.assertEqual(stage.read_bytes(), b"new-carrier")
+            self.assertEqual(row["standing"], "CURRENT")
+            self.assertEqual(row["sourceDigest"], row["stageDigest"])
+            self.assertNotEqual(row["previousStageDigest"], row["stageDigest"])
+
+    def test_activation_syncs_real_chrome_connection_carrier_and_rolls_it_back(self):
+        source = (ROOT / "scripts/agent_automation_release.py").read_text()
+        tree = ast.parse(source)
+        fn = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "activate"
+        )
+        calls = [node for node in ast.walk(fn) if isinstance(node, ast.Call)]
+        switch = next(
+            node.lineno for node in calls
+            if isinstance(node.func, ast.Name) and node.func.id == "atomic_link"
+        )
+        sync = next(
+            node.lineno for node in calls
+            if isinstance(node.func, ast.Name)
+            and node.func.id == "sync_windows_real_chrome_browser_harness_carrier"
+        )
+        worker_start = next(
+            node.lineno for node in calls
+            if isinstance(node.func, ast.Name)
+            and node.func.id == "run"
+            and node.args and isinstance(node.args[0], ast.List)
+            and any(
+                isinstance(elt, ast.Constant) and elt.value == "start"
+                for elt in node.args[0].elts
+            )
+            and any(
+                isinstance(elt, ast.Name) and elt.id == "WORKER_UNIT"
+                for elt in node.args[0].elts
+            )
+        )
+        self.assertLess(switch, sync)
+        self.assertLess(sync, worker_start)
+        self.assertIn(
+            "restore_optional_file(\n                WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER",
+            source,
+        )
+        self.assertIn('"windowsRealChromeBrowserHarnessCarrierCurrentness"', source)

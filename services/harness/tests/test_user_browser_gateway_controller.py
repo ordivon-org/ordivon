@@ -762,6 +762,63 @@ def test_output_parser_accepts_first_party_observer_hold():
     assert parsed["standing"] == "FIRST_PARTY_OBSERVER_UNAVAILABLE"
 
 
+def test_windows_user_browser_first_party_observer_reuses_persistent_browser_harness_daemon():
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    assert "function Get-PersistentBrowserHarnessBinding" in script
+    assert "function Invoke-PersistentBrowserHarnessEvaluation" in script
+    assert "Ordivon-RealChrome-BrowserHarness" in script
+    assert "SetEnvironmentVariable('BH_REQUIRE_EXISTING_DAEMON','1','Process')" in script
+    assert "browser-harness.exe" in script
+
+    availability = script.split(
+        "function Test-FirstPartyTurnObserverAvailable", 1
+    )[1].split("\nfunction ", 1)[0]
+    assert "Test-PersistentBrowserHarnessReady" in availability
+    assert "Get-DevToolsPageTargets" not in availability
+
+    observer = script.split("function Get-FirstPartyTurnObservation", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "Invoke-PersistentBrowserHarnessEvaluation" in observer
+    assert "Get-FirstPartyDevToolsTargets" not in observer
+
+
+def test_windows_user_browser_persistent_binding_is_fail_closed_and_never_starts_replacement_client():
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    binding = script.split("function Get-PersistentBrowserHarnessBinding", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "Get-ScheduledTask" in binding
+    assert "$PersistentBrowserHarnessTaskName" in binding
+    assert "Interactive" in binding
+    assert "Limited" in binding
+    assert "Running" in binding
+    assert "Start-ScheduledTask" not in binding
+    assert "Register-ScheduledTask" not in binding
+
+    environment = script.split(
+        "function Invoke-WithPersistentBrowserHarnessEnvironment", 1
+    )[1].split("\nfunction ", 1)[0]
+    assert "BH_REQUIRE_EXISTING_DAEMON" in environment
+    assert "SetEnvironmentVariable('BH_REQUIRE_EXISTING_DAEMON','1','Process')" in environment
+
+    evaluate = script.split("function Invoke-PersistentBrowserHarnessEvaluation", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "Invoke-WithPersistentBrowserHarnessEnvironment" in evaluate
+    assert "BU_CDP_WS" not in evaluate
+    assert "BU_CDP_URL" not in evaluate
+    assert "ClientWebSocket" not in evaluate
+
+
 def test_windows_user_browser_object_lists_are_materialized_with_toarray_for_windows_powershell_51():
     script = (
         Path(__file__).resolve().parents[1]

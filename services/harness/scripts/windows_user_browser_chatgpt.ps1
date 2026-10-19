@@ -49,6 +49,156 @@ function Test-ExistingChromeNetworkFence([string]$ExpectedProxy) {
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
+$PersistentBrowserHarnessTaskName='Ordivon-RealChrome-BrowserHarness'
+
+function Get-PersistentBrowserHarnessBinding {
+    try {
+        $task=Get-ScheduledTask -TaskName $PersistentBrowserHarnessTaskName -ErrorAction Stop
+    } catch {
+        return $null
+    }
+    if([string]$task.State -ne 'Running'){return $null}
+    if([string]$task.Principal.LogonType -ne 'Interactive'){return $null}
+    if([string]$task.Principal.RunLevel -ne 'Limited'){return $null}
+    $actions=@($task.Actions)
+    if($actions.Count -ne 1){return $null}
+    $action=$actions[0]
+    if([string]$action.Execute -ne 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'){return $null}
+    $arguments=[string]$action.Arguments
+    $encoded=[regex]::Match($arguments,'-EncodedCommand\s+([A-Za-z0-9+/=]+)')
+    if(-not $encoded.Success){return $null}
+    try {
+        $decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded.Groups[1].Value))
+    } catch {
+        return $null
+    }
+    $daemonName=$null
+    $pythonPath=$null
+    foreach($rawLine in @($decoded -split '[\r\n]+')){
+        $line=([string]$rawLine).Trim()
+        if($null -eq $daemonName -and $line -match '^\$env:BU_NAME=''([A-Za-z0-9._-]+)''$'){
+            $daemonName=[string]$Matches[1]
+            continue
+        }
+        if($null -eq $pythonPath -and $line -match '^& ''([^'']+\\Scripts\\python\.exe)'' -m browser_harness\.daemon$'){
+            $pythonPath=[string]$Matches[1]
+        }
+    }
+    if([string]::IsNullOrWhiteSpace($daemonName) -or [string]::IsNullOrWhiteSpace($pythonPath)){return $null}
+    if(-not (Test-Path -LiteralPath $pythonPath -PathType Leaf)){return $null}
+    $browserHarnessExe=Join-Path (Split-Path -Parent $pythonPath) 'browser-harness.exe'
+    if(-not (Test-Path -LiteralPath $browserHarnessExe -PathType Leaf)){return $null}
+    return [pscustomobject]@{
+        TaskName=$PersistentBrowserHarnessTaskName
+        DaemonName=$daemonName
+        PythonPath=$pythonPath
+        BrowserHarnessExe=$browserHarnessExe
+    }
+}
+
+function Invoke-WithPersistentBrowserHarnessEnvironment($Binding,[scriptblock]$Action) {
+    $names=@('BU_NAME','BH_REQUIRE_EXISTING_DAEMON','BH_OPEN_LIVE_URL','BH_TAB_MARKER')
+    $previous=@{}
+    foreach($name in $names){
+        $previous[$name]=[Environment]::GetEnvironmentVariable($name,'Process')
+    }
+    try {
+        [Environment]::SetEnvironmentVariable('BU_NAME',[string]$Binding.DaemonName,'Process')
+        [Environment]::SetEnvironmentVariable('BH_REQUIRE_EXISTING_DAEMON','1','Process')
+        [Environment]::SetEnvironmentVariable('BH_OPEN_LIVE_URL','0','Process')
+        [Environment]::SetEnvironmentVariable('BH_TAB_MARKER','0','Process')
+        return & $Action
+    } finally {
+        foreach($name in $names){
+            [Environment]::SetEnvironmentVariable($name,$previous[$name],'Process')
+        }
+    }
+}
+
+function Test-PersistentBrowserHarnessReady {
+    $binding=Get-PersistentBrowserHarnessBinding
+    if($null -eq $binding){return $false}
+    try {
+        $raw=Invoke-WithPersistentBrowserHarnessEnvironment $binding {
+            @(& $binding.BrowserHarnessExe doctor --json --require-existing-daemon 2>$null)
+        }
+        if($LASTEXITCODE -ne 0 -or @($raw).Count -eq 0){return $false}
+        $value=(@($raw)[-1] | ConvertFrom-Json -ErrorAction Stop)
+        return (
+            $value.healthy -eq $true -and
+            $null -ne $value.daemon -and
+            $value.daemon.alive -eq $true -and
+            $value.daemon.browser_ready -eq $true
+        )
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-PersistentBrowserHarnessEvaluation([string]$Resource,[string]$Expression) {
+    $binding=Get-PersistentBrowserHarnessBinding
+    if($null -eq $binding){throw 'persistent Browser Harness binding unavailable'}
+    $resourceB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Resource))
+    $expressionB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Expression))
+    $oldResource=[Environment]::GetEnvironmentVariable('ORDIVON_BH_RESOURCE_B64','Process')
+    $oldExpression=[Environment]::GetEnvironmentVariable('ORDIVON_BH_EXPRESSION_B64','Process')
+    try {
+        [Environment]::SetEnvironmentVariable('ORDIVON_BH_RESOURCE_B64',$resourceB64,'Process')
+        [Environment]::SetEnvironmentVariable('ORDIVON_BH_EXPRESSION_B64',$expressionB64,'Process')
+        $code=@'
+import base64
+import json
+import os
+
+resource = base64.b64decode(os.environ["ORDIVON_BH_RESOURCE_B64"]).decode("utf-8")
+expression = base64.b64decode(os.environ["ORDIVON_BH_EXPRESSION_B64"]).decode("utf-8")
+
+def tab_url(tab):
+    if isinstance(tab, dict):
+        return str(tab.get("url") or "")
+    return str(getattr(tab, "url", "") or "")
+
+matches = [tab for tab in list_tabs() if tab_url(tab).rstrip("/") == resource.rstrip("/")]
+if len(matches) != 1:
+    print(json.dumps({
+        "kind": "ordivon.browser-harness-existing-daemon-evaluation",
+        "targetCount": len(matches),
+        "exceptionDetails": False,
+        "value": None,
+    }, sort_keys=True))
+else:
+    switch_tab(matches[0])
+    result = cdp(
+        "Runtime.evaluate",
+        expression=expression,
+        awaitPromise=True,
+        returnByValue=True,
+    )
+    payload = result.get("result") if isinstance(result, dict) else None
+    print(json.dumps({
+        "kind": "ordivon.browser-harness-existing-daemon-evaluation",
+        "targetCount": 1,
+        "exceptionDetails": bool(result.get("exceptionDetails")) if isinstance(result, dict) else True,
+        "value": payload.get("value") if isinstance(payload, dict) else None,
+    }, sort_keys=True))
+'@
+        $raw=Invoke-WithPersistentBrowserHarnessEnvironment $binding {
+            @($code | & $binding.BrowserHarnessExe 2>$null)
+        }
+        if($LASTEXITCODE -ne 0 -or @($raw).Count -eq 0){
+            throw 'persistent Browser Harness evaluation failed'
+        }
+        $value=(@($raw)[-1] | ConvertFrom-Json -ErrorAction Stop)
+        if([string]$value.kind -ne 'ordivon.browser-harness-existing-daemon-evaluation'){
+            throw 'persistent Browser Harness evaluation receipt kind mismatch'
+        }
+        return $value
+    } finally {
+        [Environment]::SetEnvironmentVariable('ORDIVON_BH_RESOURCE_B64',$oldResource,'Process')
+        [Environment]::SetEnvironmentVariable('ORDIVON_BH_EXPRESSION_B64',$oldExpression,'Process')
+    }
+}
+
 function Get-Sha256Text([string]$Text) {
     $sha=[System.Security.Cryptography.SHA256]::Create()
     try {
@@ -807,9 +957,7 @@ function Get-FirstPartyDevToolsTargets([string]$Resource) {
 }
 
 function Test-FirstPartyTurnObserverAvailable {
-    return @((Get-DevToolsPageTargets) | Where-Object {
-        [string]$_.url -match '^https://chatgpt\.com(?:/|$)'
-    }).Count -gt 0
+    return (Test-PersistentBrowserHarnessReady)
 }
 
 function Get-FirstPartyTurnObservation([string]$Resource,[string]$ExpectedEffectId) {
@@ -820,19 +968,6 @@ function Get-FirstPartyTurnObservation([string]$Resource,[string]$ExpectedEffect
         }
     }
     $conversationId=$Matches[1]
-    $targets=@(Get-FirstPartyDevToolsTargets $Resource)
-    if($targets.Count -eq 0){
-        return [pscustomobject]@{
-            standing='FIRST_PARTY_OBSERVER_UNAVAILABLE';detail='no DevTools page is bound to the exact ChatGPT conversation'
-            assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
-        }
-    }
-    if($targets.Count -ne 1){
-        return [pscustomobject]@{
-            standing='AMBIGUOUS_CARRIER';detail='multiple DevTools pages are bound to the exact ChatGPT conversation'
-            assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
-        }
-    }
     $cidJson=ConvertTo-Json $conversationId -Compress
     $effectMarkerJson=ConvertTo-Json ('EFFECT_ID='+$ExpectedEffectId) -Compress
     $expression=@"
@@ -1020,32 +1155,27 @@ function Get-FirstPartyTurnObservation([string]$Resource,[string]$ExpectedEffect
 })()
 "@
     try {
-        $target=$targets[0]
-        if(-not [string]::IsNullOrWhiteSpace([string]$target.webSocketDebuggerUrl)){
-            $evaluation=Invoke-CdpCommand ([string]$target.webSocketDebuggerUrl) 'Runtime.evaluate' @{
-                expression=$expression
-                awaitPromise=$true
-                returnByValue=$true
+        $evaluation=Invoke-PersistentBrowserHarnessEvaluation $Resource $expression
+        $targetCount=[int]$evaluation.targetCount
+        if($targetCount -eq 0){
+            return [pscustomobject]@{
+                standing='FIRST_PARTY_OBSERVER_UNAVAILABLE';detail='persistent Browser Harness daemon has no exact ChatGPT conversation target'
+                assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
             }
-        } elseif(
-            -not [string]::IsNullOrWhiteSpace([string]$target.browserWebSocketUrl) -and
-            -not [string]::IsNullOrWhiteSpace([string]$target.targetId)
-        ){
-            $evaluation=Invoke-CdpBrowserTargetEvaluation (
-                [string]$target.browserWebSocketUrl
-            ) ([string]$target.targetId) $expression
-        } else {
-            throw 'DevTools target has no usable command transport'
         }
-        if($null -ne $evaluation.exceptionDetails -or $null -eq $evaluation.result){
-            throw 'Runtime.evaluate returned exception'
+        if($targetCount -ne 1){
+            return [pscustomobject]@{
+                standing='AMBIGUOUS_CARRIER';detail='persistent Browser Harness daemon has multiple exact ChatGPT conversation targets'
+                assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
+            }
         }
-        $value=$evaluation.result.value
-        if($null -eq $value){throw 'Runtime.evaluate returned no value'}
-        return $value
+        if($evaluation.exceptionDetails -eq $true -or $null -eq $evaluation.value){
+            throw 'persistent Browser Harness Runtime.evaluate returned no value'
+        }
+        return $evaluation.value
     } catch {
         return [pscustomobject]@{
-            standing='FIRST_PARTY_OBSERVER_UNAVAILABLE';detail='first-party observer CDP evaluation failed'
+            standing='FIRST_PARTY_OBSERVER_UNAVAILABLE';detail='persistent Browser Harness observer evaluation failed'
             assistantOutput=$null;conversationId=$conversationId;userMessageId=$null;assistantMessageId=$null;requestId=$null;turnTraceId=$null
         }
     }
