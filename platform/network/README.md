@@ -80,7 +80,8 @@ The last accepted local evidence proved:
 - Blackbox + Prometheus evidence;
 - Toxiproxy L4 faults;
 - netns/veth topology;
-- process recovery, whole-platform cold start, and real WSL reboot recovery;
+- process recovery and whole-platform cold start;
+- a real 2026-09-12 WSL instance reboot recovery witness, retained as historical evidence rather than requalified by every `accept:local` run;
 - control-plane independence while the generic R0 data plane is stopped.
 
 Standard-Linux reference fidelity is also graduated independently of WSL:
@@ -99,6 +100,6 @@ See `docs/ARCHITECTURE.md`, `docs/DECISION_MATRIX.md`, `docs/ACCEPTANCE_MATRIX.m
 
 ## Evidence and reference fidelity
 
-A full `task accept:local` run now refreshes `evidence/current-capabilities.json` only after all local acceptance gates pass. `task evidence:verify-local` detects source/platform drift against that generated projection.
+A full `task accept:local` run now refreshes `evidence/current-capabilities.json` only after all local acceptance gates pass. `task evidence:verify-local` detects source/platform drift and semantic report-projection drift against that generated projection. Historical one-off evidence is preserved separately and is not silently promoted by a later refresh.
 
 Cross-platform kernel fidelity is expressed separately under `reference/linux/`. The standard-Linux reference lane has now passed on an isolated KVM guest. Future CI can replay the same `task reference:linux:accept` contract on a dedicated non-WSL self-hosted runner labelled `network-e2e`; the checked-in GitHub Actions workflow remains a replay contract until this repository is attached to an appropriate Git remote/runner.

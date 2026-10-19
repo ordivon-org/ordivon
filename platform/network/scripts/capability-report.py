@@ -81,6 +81,7 @@ def build_local_report():
         },
         "platformEvidence": plat,
         "generic": local["capabilities"],
+        "historicalEvidence": local.get("historicalEvidence", {}),
         "externalFidelity": local["externalFidelity"],
         "outsideNetworkBoundary": {
             "windowsHostRebootWslAutolaunch": "WORKSTATION_BOOTSTRAP",
@@ -99,11 +100,22 @@ def verify_local(path: Path):
     _, plat_digest = platform_info()
     failures = []
     expected_source = source_fingerprint()
+    expected = build_local_report()
     if report.get("schemaVersion") != 2: failures.append("schemaVersion")
     if report.get("authority", {}).get("sourceFingerprint") != expected_source: failures.append("sourceFingerprint")
     if report.get("authority", {}).get("platformFingerprint") != plat_digest: failures.append("platformFingerprint")
     if report.get("authority", {}).get("entryPoint") != "task accept:local": failures.append("entryPoint")
     if report.get("standing") != "LOCAL_WSL_GRADUATED": failures.append("standing")
+    stable_fields = (
+        "platform",
+        "platformEvidence",
+        "generic",
+        "historicalEvidence",
+        "externalFidelity",
+        "outsideNetworkBoundary",
+    )
+    if any(report.get(field) != expected.get(field) for field in stable_fields):
+        failures.append("reportProjection")
     if failures:
         raise SystemExit("stale/invalid capability report: " + ",".join(failures))
     print("evidence-local-current=PASS")

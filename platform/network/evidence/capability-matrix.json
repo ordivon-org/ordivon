@@ -23,13 +23,21 @@
       "netnsTopology": "PASS",
       "coldStart": "PASS",
       "processRecovery": "PASS",
-      "wslRebootRecovery": "PASS",
       "controlPlaneIndependence": "PASS"
     },
     "externalFidelity": {
       "tcNetem": "REQUIRES_STANDARD_LINUX",
       "containerlab": "REQUIRES_STANDARD_LINUX",
       "kernelWireguardDifferential": "REQUIRES_STANDARD_LINUX"
+    },
+    "historicalEvidence": {
+      "wslRebootRecovery": {
+        "standing": "HISTORICAL_PASS_NOT_CURRENTLY_REQUALIFIED",
+        "evidenceRef": "history/evidence/network-r12-20260912.json",
+        "observedDate": "2026-09-12",
+        "scope": "wsl-instance-reboot-recovery",
+        "notClaimed": "windows-host-reboot-plus-wsl-autolaunch"
+      }
     }
   },
   "standardLinux": {

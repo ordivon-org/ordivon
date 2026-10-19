@@ -22,7 +22,7 @@ Acceptance is capability-based rather than round-based.
 | Local topology | netns + veth | PASS |
 | Whole-platform cold start | stop/start target + functional readiness | PASS |
 | Process recovery | kill live sing-box and observe systemd recovery | PASS |
-| WSL reboot recovery | real WSL boot boundary + post-boot live verify | PASS |
+| WSL reboot recovery | historical real WSL boot boundary + post-boot live verify (2026-09-12) | HISTORICAL PASS — not refreshed by accept:local |
 | Control-plane independence | R0 stopped while Runtime/Cloudflare remain healthy | PASS |
 | Packet delay/loss/reorder | tc/netem on standard-Linux KVM reference | PASS on reference Linux |
 | Full topology fidelity | containerlab two-node Linux topology + data-link reachability | PASS on reference Linux |
@@ -45,6 +45,8 @@ Provider and consumer acceptance use their own namespaces and are not generic gr
 ## Evidence projection
 
 `evidence/current-capabilities.json` is a generated acceptance projection, not hand-authored authority.
+
+The `generic` section contains only capabilities re-established by the current `accept:local` path. One-off observations that are not replayed by that entry point, such as the 2026-09-12 real WSL instance reboot witness, remain under `historicalEvidence` and are never promoted to present-tense PASS by report regeneration.
 
 The local authority path is:
 
