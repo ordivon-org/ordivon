@@ -78,6 +78,26 @@ Use the local route CLI as the thin fallback when the Harness MCP planning surfa
 
 Use `windows_real_chrome` only when the task must reuse the interactive Windows user's persistent browser profile. Keep authentication inside that profile: do not decrypt, export, duplicate, or materialize its cookies into Browserless or a generic credential store. Network transport remains the dedicated Windows Real Chrome projection; authenticated domain acceptance must still be verified from the target page. A `browser.route.plan` SELECTED result proves route readiness only; it does not prove site login, task success, or permission for a write effect.
 
+
+### Windows Real Chrome attach handoff
+
+For the default Windows user profile, execute the Workstation-pinned Browser Harness through
+`windows_runtime.active_user` and let Browser Harness use its **local** Chrome discovery path.
+Keep `BU_CDP_WS` and `BU_CDP_URL` unset for this first-party path: supplying either variable
+reclassifies the connection as explicit/remote CDP and loses the local patient-handshake semantics
+that keep Chrome's per-connection approval request alive.
+
+Chrome's instance-level remote-debugging toggle and a live Chrome-owned `DevToolsActivePort`
+listener make the route bootstrap-ready; they do **not** prove that the current controller has been
+approved. If Browser Harness reports that Chrome is asking to allow remote debugging, keep that
+exact connection pending and satisfy the normal Chrome permission UI in the same interactive
+Windows session. Do not retry the connection before approval, do not edit Chrome preference files,
+and do not treat an approval as BrowserControlAuthority or ProviderEffectAuthority.
+
+For admitted read-only control, prefer Browser Harness's domain helpers such as `list_tabs()` and
+`page_info()`; project only the information the task needs. Do not print or persist the
+`DevToolsActivePort` WebSocket path, cookies, saved credentials, or unrelated tab contents.
+
 ## Local Playwright path
 
 When the decision selects `playwright`, do not invent a custom runner. Materialize the current upstream CLI config from Workstation v2:

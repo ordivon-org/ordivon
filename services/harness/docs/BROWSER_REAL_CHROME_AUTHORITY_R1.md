@@ -61,6 +61,25 @@ neither BrowserControlAuthority nor ProviderEffectAuthority.
 
 A live Browser Harness daemon is current state, not a prerequisite for bootstrap readiness.
 
+
+### Per-connection attach handoff
+
+Bootstrap readiness and attach approval are distinct. For the default interactive Windows profile,
+Browser Harness must run in its local-Chrome mode under `windows_runtime.active_user`; do not turn
+that first-party path into explicit `BU_CDP_WS`/`BU_CDP_URL` remote mode merely because
+`DevToolsActivePort` exposes a WebSocket descriptor.
+
+Chrome may require a fresh **Allow remote debugging?** decision for each controller connection.
+The pending Browser Harness local connection is the capability being approved: keep it alive while
+the normal Chrome permission UI is satisfied in the same active-user session. Dropping that
+connection and retrying creates a different approval attempt. The instance toggle, descriptor,
+loopback listener, route readiness, and even one previous approval never imply that a later
+connection is approved.
+
+Read-only BrowserControl qualification may use helpers such as `list_tabs()` and `page_info()`
+after that exact connection is ready. Output must remain task-bounded; the WebSocket capability,
+cookies, saved credentials, and unrelated page contents stay unprojected.
+
 ## Recovery
 
 Before an external effect, loss of Chrome, consent, Browser Harness daemon, Windows Runtime, or
