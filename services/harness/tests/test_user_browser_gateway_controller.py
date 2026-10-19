@@ -643,9 +643,13 @@ def test_windows_user_browser_observe_uses_first_party_api_with_rendered_turn_fa
 def test_windows_user_browser_requires_first_party_observer_before_send():
     script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
     send = "$providerEffectAttempted=$true"
-    gate = "Test-FirstPartyTurnObserverAvailable"
+    gate = "$observerGate=Ensure-FirstPartyTurnObserverReadyBeforeSend"
     assert gate in script
     assert script.index(gate, script.index("$page=Wait-ForChatGptPage")) < script.index(send)
+    pre_send = script[script.index(gate):script.index(send)]
+    assert "HUMAN_APPROVAL_REQUIRED" in pre_send
+    assert "Emit-Receipt 'human-required'" in pre_send
+    assert "Emit-Receipt 'pre-effect-failed'" in pre_send
 
 
 def test_windows_user_browser_first_party_observer_handles_exact_identity_terminal_and_active_branch():
@@ -987,3 +991,57 @@ def test_windows_user_browser_first_party_observer_declares_current_dom_turn_con
     assert "data-content-search-unit-key" in script
     assert "data-talvt-turn-state" in script
     assert 'data-markdown-text-style="assistant-message"' in script
+
+
+def test_windows_user_browser_presend_gate_starts_one_installed_stopped_persistent_client_without_postsend_rebind():
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    assert "function Ensure-FirstPartyTurnObserverReadyBeforeSend" in script
+    ensure = script.split(
+        "function Ensure-FirstPartyTurnObserverReadyBeforeSend", 1
+    )[1].split("\nfunction ", 1)[0]
+    assert "Get-PersistentBrowserHarnessBinding $false" in ensure
+    assert "Invoke-PersistentBrowserHarnessCarrier" in ensure
+    assert "'start'" in ensure
+    assert "HUMAN_APPROVAL_REQUIRED" in ensure
+    assert "Register-ScheduledTask" not in ensure
+    assert "Stop-ScheduledTask" not in ensure
+    assert "Unregister-ScheduledTask" not in ensure
+
+    send = "$providerEffectAttempted=$true"
+    call = "$observerGate=Ensure-FirstPartyTurnObserverReadyBeforeSend"
+    assert script.count("Ensure-FirstPartyTurnObserverReadyBeforeSend") == 2
+    assert script.index(call) < script.index(send)
+    gate = script[script.index(call):script.index(send)]
+    assert "'HUMAN_APPROVAL_REQUIRED'" in gate
+    assert "Emit-Receipt 'human-required'" in gate
+
+    observe_release = script.split("if($Mode -eq 'observe' -or $Mode -eq 'release'){", 1)[1].split(
+        "if(-not (Test-Path -LiteralPath $ChromePath", 1
+    )[0]
+    assert "Ensure-FirstPartyTurnObserverReadyBeforeSend" not in observe_release
+
+
+def test_windows_user_browser_persistent_binding_requires_current_interactive_user_and_exact_harness_version():
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    binding = script.split("function Get-PersistentBrowserHarnessBinding", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "Get-CimInstance Win32_ComputerSystem" in binding
+    assert "Principal.UserId" in binding
+    assert "System.Security.Principal.NTAccount" in binding
+    assert "System.Security.Principal.SecurityIdentifier" in binding
+    assert ".Translate(" in binding
+    assert "$PersistentBrowserHarnessExpectedVersion='0.1.13'" in script
+    ready = script.split("function Test-PersistentBrowserHarnessReady", 1)[1].split(
+        "\nfunction ", 1
+    )[0]
+    assert "$PersistentBrowserHarnessExpectedVersion" in ready
+    assert ".version" in ready

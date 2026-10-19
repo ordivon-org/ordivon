@@ -50,16 +50,41 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
 $PersistentBrowserHarnessTaskName='Ordivon-RealChrome-BrowserHarness'
+$PersistentBrowserHarnessCarrierPath='C:\\ProgramData\\Ordivon\\chat-ingress\\windows_real_chrome_browser_harness_carrier.ps1'
+$PersistentBrowserHarnessExpectedVersion='0.1.13'
+$PersistentBrowserHarnessPowerShell='C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 
-function Get-PersistentBrowserHarnessBinding {
+function Get-PersistentBrowserHarnessBinding([bool]$RequireRunning=$true) {
     try {
         $task=Get-ScheduledTask -TaskName $PersistentBrowserHarnessTaskName -ErrorAction Stop
     } catch {
         return $null
     }
-    if([string]$task.State -ne 'Running'){return $null}
+    $taskState=[string]$task.State
+    if($RequireRunning -and $taskState -ne 'Running'){return $null}
     if([string]$task.Principal.LogonType -ne 'Interactive'){return $null}
     if([string]$task.Principal.RunLevel -ne 'Limited'){return $null}
+    try {
+        $interactiveUser=[string](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName
+    } catch {
+        return $null
+    }
+    if([string]::IsNullOrWhiteSpace($interactiveUser)){return $null}
+    try {
+        $principalSid=([System.Security.Principal.NTAccount]::new(
+            [string]$task.Principal.UserId
+        )).Translate([System.Security.Principal.SecurityIdentifier]).Value
+        $interactiveSid=([System.Security.Principal.NTAccount]::new(
+            $interactiveUser
+        )).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        return $null
+    }
+    if(
+        [string]::IsNullOrWhiteSpace([string]$principalSid) -or
+        [string]::IsNullOrWhiteSpace([string]$interactiveSid) -or
+        [string]$principalSid -ne [string]$interactiveSid
+    ){return $null}
     $actions=@($task.Actions)
     if($actions.Count -ne 1){return $null}
     $action=$actions[0]
@@ -93,6 +118,8 @@ function Get-PersistentBrowserHarnessBinding {
         DaemonName=$daemonName
         PythonPath=$pythonPath
         BrowserHarnessExe=$browserHarnessExe
+        TaskState=$taskState
+        InteractiveUser=$interactiveUser
     }
 }
 
@@ -126,12 +153,66 @@ function Test-PersistentBrowserHarnessReady {
         $value=(@($raw)[-1] | ConvertFrom-Json -ErrorAction Stop)
         return (
             $value.healthy -eq $true -and
+            [string]$value.version -eq $PersistentBrowserHarnessExpectedVersion -and
             $null -ne $value.daemon -and
             $value.daemon.alive -eq $true -and
             $value.daemon.browser_ready -eq $true
         )
     } catch {
         return $false
+    }
+}
+
+
+function Invoke-PersistentBrowserHarnessCarrier($Binding,[string]$Command) {
+    if($Command -notin @('status','start')){throw 'unsupported persistent Browser Harness carrier command'}
+    if($null -eq $Binding){throw 'persistent Browser Harness task binding unavailable'}
+    if(-not (Test-Path -LiteralPath $PersistentBrowserHarnessCarrierPath -PathType Leaf)){
+        throw 'persistent Browser Harness carrier script unavailable'
+    }
+    $args=@(
+        '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass',
+        '-File',$PersistentBrowserHarnessCarrierPath,
+        '-Command',$Command,
+        '-BrowserHarnessPython',[string]$Binding.PythonPath,
+        '-TaskName',[string]$Binding.TaskName,
+        '-DaemonName',[string]$Binding.DaemonName,
+        '-StartTimeoutSeconds','15'
+    )
+    $raw=@(& $PersistentBrowserHarnessPowerShell @args 2>$null)
+    $exitCode=$LASTEXITCODE
+    if(@($raw).Count -eq 0){throw 'persistent Browser Harness carrier returned no receipt'}
+    $receipt=(@($raw)[-1] | ConvertFrom-Json -ErrorAction Stop)
+    if([string]$receipt.kind -ne 'ordivon.agent-automation.real-chrome-browser-harness-carrier'){
+        throw 'persistent Browser Harness carrier receipt kind mismatch'
+    }
+    return [pscustomobject]@{ExitCode=[int]$exitCode;Receipt=$receipt}
+}
+
+function Ensure-FirstPartyTurnObserverReadyBeforeSend {
+    if(Test-PersistentBrowserHarnessReady){
+        return [pscustomobject]@{Standing='READY';Detail='existing approved persistent Browser Harness client is ready';MutationAttempted=$false}
+    }
+    $binding=Get-PersistentBrowserHarnessBinding $false
+    if($null -eq $binding){
+        return [pscustomobject]@{Standing='UNAVAILABLE';Detail='installed persistent Browser Harness task binding is unavailable';MutationAttempted=$false}
+    }
+    try {
+        $command=if([string]$binding.TaskState -eq 'Running'){'status'}else{'start'}
+        $result=Invoke-PersistentBrowserHarnessCarrier $binding $command
+        $standing=[string]$result.Receipt.standing
+        if($standing -eq 'READY'){
+            if(Test-PersistentBrowserHarnessReady){
+                return [pscustomobject]@{Standing='READY';Detail='persistent Browser Harness client is ready';MutationAttempted=($command -eq 'start')}
+            }
+            return [pscustomobject]@{Standing='UNAVAILABLE';Detail='carrier reported READY but exact Browser Harness doctor did not';MutationAttempted=($command -eq 'start')}
+        }
+        if($standing -eq 'HUMAN_APPROVAL_REQUIRED'){
+            return [pscustomobject]@{Standing='HUMAN_APPROVAL_REQUIRED';Detail='Chrome approval is required for the exact persistent Browser Harness client';MutationAttempted=($command -eq 'start')}
+        }
+        return [pscustomobject]@{Standing='UNAVAILABLE';Detail=('persistent Browser Harness carrier standing: '+$standing);MutationAttempted=($command -eq 'start')}
+    } catch {
+        return [pscustomobject]@{Standing='UNAVAILABLE';Detail=('persistent Browser Harness carrier '+$_.Exception.GetType().Name+': '+$_.Exception.Message);MutationAttempted=$false}
     }
 }
 
@@ -1463,8 +1544,13 @@ try {
     if(-not (Test-CanonicalChatGptComposeAddress $composeAddress)){
         Emit-Receipt 'pre-effect-failed' $null 'user-browser:temporary-or-nondurable-compose-route-before-effect' $false 'noncanonical-compose-route';exit 0
     }
-    if(-not (Test-FirstPartyTurnObserverAvailable)){
-        Emit-Receipt 'pre-effect-failed' $null 'user-browser:first-party-turn-observer-unavailable-before-send' $false 'first-party-observer-unavailable'
+    $observerGate=Ensure-FirstPartyTurnObserverReadyBeforeSend
+    if([string]$observerGate.Standing -eq 'HUMAN_APPROVAL_REQUIRED'){
+        Emit-Receipt 'human-required' $null 'browser-control:HUMAN_REMOTE_DEBUGGING_REQUIRED' $false 'first-party-observer-human-approval-required'
+        exit 0
+    }
+    if([string]$observerGate.Standing -ne 'READY'){
+        Emit-Receipt 'pre-effect-failed' $null ('user-browser:first-party-turn-observer-unavailable-before-send; '+[string]$observerGate.Detail) $false 'first-party-observer-unavailable'
         exit 0
     }
     if($null -ne $attachments){
