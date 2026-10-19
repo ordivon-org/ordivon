@@ -103,7 +103,7 @@ def capture(
         "officialSdk": {
             "usdm": "binance-sdk-derivatives-trading-usds-futures==17.4.0",
         },
-        "credentialBinding": "RUNTIME_DIGEST_BOUND_INPUT_AUTHORITY",
+        "credentialBinding": "CALLER_BOUND_OBSERVER_FILES",
         "calls": {},
         "privateAccountDataUsed": False,
         "externalFinancialWriteAttempted": False,

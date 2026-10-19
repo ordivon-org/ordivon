@@ -70,9 +70,8 @@
     "BINANCE_USDM": {
       "authoritativeReality": "Binance USDⓈ-M Futures USER_DATA API + User Data Stream",
       "client": "binance-sdk-derivatives-trading-usds-futures 17.4.0",
-      "credentialCarrier": "finance-binance-observer-materials Runtime InputAuthority",
-      "credentialCarrierStanding": "ACTIVE_RUNTIME_INPUT_AUTHORITY",
-      "expectedDigestStanding": "CALLER_COMMITMENT_MISSING",
+      "credentialCarrier": "finance-binance-observer Runtime CredentialAuthority",
+      "credentialCarrierStanding": "CONFIGURED_PROVIDER_GET_UNVERIFIED",
       "normalizer": "src/ordivon_capital/trading/private_reality.py::normalize_binance_usdm_observer",
       "permissionStanding": "PROVIDER_READ_VERIFIED_20261017_RECHECK_EACH_CAPTURE",
       "privateCaptureImplementation": "src/ordivon_capital/trading/binance_usdm_private_capture.py",
@@ -87,6 +86,7 @@
         "position_adl_quantile_estimation",
         "position_information_v3",
         "current_all_open_orders",
+        "current_all_algo_open_orders",
         "account_trade_list",
         "get_income_history"
       ],

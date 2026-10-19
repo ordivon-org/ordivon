@@ -92,11 +92,10 @@
     ]
   },
   "privateReadOnlyTruth": {
-    "credentialCarrierPreferred": "Runtime digest-bound InputAuthority finance-binance-observer-materials",
-    "credentialCarrierQualificationBridge": "systemd LoadCredential may be used only when platform policy permits; no ambient secret discovery",
-    "credentialCarrierStanding": "ACTIVE_RUNTIME_INPUT_AUTHORITY",
+    "credentialCarrierPreferred": "finance-binance-observer Runtime CredentialAuthority",
+    "credentialCarrierQualificationBridge": "workspace.execCredentialBoundTrusted + systemd LoadCredentialEncrypted; official signed USER_DATA GET required; no ambient secret discovery",
+    "credentialCarrierStanding": "CONFIGURED_PROVIDER_GET_UNVERIFIED",
     "executionAdmitted": false,
-    "expectedDigestStanding": "CALLER_COMMITMENT_MISSING",
     "privateUsdMRealityQueried": false,
     "requiredMethods": [
       "account_information_v3",
@@ -109,10 +108,11 @@
       "position_information_v3",
       "current_all_open_orders",
       "current_all_algo_open_orders",
-      "account_trade_list"
+      "account_trade_list",
+      "get_income_history"
     ],
     "securityType": "USER_DATA",
-    "standing": "PENDING_EXPECTED_DIGEST_COMMITMENT",
+    "standing": "CREDENTIAL_AUTHORITY_CONFIGURED_PROVIDER_GET_UNVERIFIED",
     "timelinessRule": "combine Position Information V3 with USER_DATA ACCOUNT_UPDATE stream",
     "tradFiAgreementStanding": "UNKNOWN_NO_READ_ONLY_STATUS_API",
     "usdmNetworkAuthority": "binanceUsdmRest"
