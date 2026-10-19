@@ -24,7 +24,7 @@ Set-StrictMode -Version Latest
 $LoopbackProxyFlag='--proxy-bypass-list=<-loopback>'
 $WebRtcPolicyFlag='--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
 $RemoteDebugOriginFlag='--remote-allow-origins=http://localhost'
-$DefaultProfileFlag='--profile-directory=Default'
+$DefaultProfileFlag='--profile-directory="Default"'
 
 function Test-ArgPresent([string]$CommandLine,[string]$Flag) {
   # Negative non-whitespace on both sides means a whole CLI token, not a prefix.
