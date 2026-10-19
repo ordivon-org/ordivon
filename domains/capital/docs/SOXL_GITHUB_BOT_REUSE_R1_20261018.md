@@ -186,3 +186,43 @@ The existing read-only market health command is now available as systemd desired
 Status is recorded via systemd/journald. This is **periodic public feed health sampling**, not a continuous subscription, user-delivered notification, price-triggered order, closed 4h Kline trading signal or native Finance Temporal workflow. The service/timer source passing tests does not prove it is installed and active; check deployment separately. Failed checks return nonzero without financial effects. Existing production trading authorization remains BLOCK_NOT_GRANTED.
 
 TDD: tests for missing unit files first failed; after adding two unit files, 6 unit+watcher tests and `systemd-analyze verify` passed. Maintain these checks with Capital owner regression suite.
+
+
+---
+
+## R10 — Finance knowledge Skill gap and GitHub reuse candidates (2026-10-19)
+
+**User-facing discovery only; no external Skill installed or assigned external account authority.** GitHub Stars are approximate observations, not correctness/admission evidence. Upstream sources must be pinned, read as untrusted content and individually vetted before any install.
+
+### What actually exists on this node
+
+Exact Ordivon Skill registry and on-disk `.agents/skills` show three domain-specific Capital skills: `capital-observe` (read-only provider truth), `capital-risk` (risk analysis/counterfactuals with user budget UNSET), and `capital-reconcile` (known effect identity and fail-closed order recovery). ECC `llm-trading-agent-security` covers transaction-authority boundaries and `market-research` covers sourced industry/financial due diligence. Matt `research` is general primary-source research. This is **not** a broad domain curriculum covering financial statements, valuation, fixed income, portfolio theory, asset classes, derivatives mathematics, tax and compliance. Do not conflate existing executable finance mechanics with general financial knowledge.
+
+### Candidate shortlist — open source
+
+| Repo | Stars approximate Oct 2026 | Best fit | Not an execution owner |
+| --- | ---: | --- | --- |
+| [himself65/finance-skills](https://github.com/himself65/finance-skills) | ~3.4k | Independently installable market skills: valuation, earnings, analyst estimates, ETF NAV, liquidity, correlation, options payoff, and SEPA. Highest-star **finance-specific Skill collection** found. | Many workflows use unofficial yfinance or provider-specific tools; never replace Binance USD-M venue data. |
+| [JoelLewis/finance_skills](https://github.com/JoelLewis/finance_skills) | ~211 | Broad financial-domain knowledge in core, wealth-management, trading-operations, data-integration, compliance. README 91 vs GitHub subtitle 81; count individual skill directories before importing. | Reference/guidance + Python math; not credentials, broker, or licensed investment advice. |
+| [himself65/trade-skills](https://github.com/himself65/trade-skills) | ~457 | Specialized options pitfalls, case studies, regime/structure selection. | Not required for present Binance SOXL equity perpetual; do not load by default. |
+| [GAJETOso/financeskills](https://github.com/GAJETOso/financeskills) | ~31 | Accounting/audit/compliance; lower-priority alternative. | IFRS/GAAP assertions still require authoritative references and date-specific verification. |
+| [notEhEnG/finance-skills](https://github.com/notEhEnG/finance-skills) | ~2 | Explicit fail-closed financial metrics, deterministic calculation, structured source periods and missing-data rules. **Interesting architecture despite low Stars.** | Uses yfinance and file-writing/cache behavior; require provenance and sandbox review before local invocation. |
+
+### Adjacent high-star platforms — **NOT Skill packs or direct installs**
+
+- [TauricResearch/TradingAgents](https://github.com/TauricResearch/TradingAgents) ~109k: multi-agent investment reasoning; overlaps Ordivon Harness and has no proof of Binance SOXL live order authority.
+- [OpenBB-finance/OpenBB](https://github.com/OpenBB-finance/OpenBB) ~73.7k: financial data platform, potentially useful as a provider, not a knowledge-Skill corpus.
+- [virattt/ai-hedge-fund](https://github.com/virattt/ai-hedge-fund) ~64k: educational/simulated AI investment team; README explicitly **does not actually make trades**.
+- [microsoft/qlib](https://github.com/microsoft/qlib) ~49k: ML quant research and backtesting platform; would duplicate existing research architecture.
+- [AI4Finance-Foundation/FinGPT](https://github.com/AI4Finance-Foundation/FinGPT) ~21.3k: financial NLP/LLM research.
+- [AI4Finance-Foundation/FinRL](https://github.com/AI4Finance-Foundation/FinRL) ~16.4k: reinforcement-learning quant research.
+- [AI4Finance-Foundation/FinRobot](https://github.com/AI4Finance-Foundation/FinRobot) ~8.2k: a financial agent framework, another complete control plane.
+
+### Minimal next action; no premature vendor choice
+
+1. **KEEP** current Capital official Binance SDK, risk math, fixed Kline plan, execution reconciliation as sole domain/effect authorities.
+2. **EVALUATE BEFORE ANY INSTALL:** one `return-calculations` / `financial-statements` skill from JoelLewis and one `company-valuation` / `stock-liquidity` skill from himself65, each with exact Git revision, license/dependencies, SKILL.md instructions, script effects, primary-data authority, determinism, missing-data cases, and a non-live task-level comparison to existing registered LEGO. The `notEhEnG` fail-closed numerical/evidence rule is a useful comparator.
+3. **ADOPT INDIVIDUAL SKILLS ONLY when nonduplicative**; do not run GitHub installation shell scripts, import entire marketplaces, add another Finance Bot, or enable outbound authentication/trading permissions in the discovery step.
+4. **Future Finance execution work remains independent:** true owner-bound native Temporal/Harness event routing, actual notification receipt and exchange effect are not proven by a finance Skill being present.
+
+Sources: first-party GitHub repositories linked in the tables; local Ordivon Skill Registry `skills.search/read`; R9 source and Host acceptance. This is a **research/selection report**, not a vetted installation.
