@@ -1476,7 +1476,12 @@ class BrowserlessAutomationServiceTests(unittest.TestCase):
             self.assertFalse(diagnosis["automaticInfrastructureMutationAllowed"])
             command = run.call_args.args[0]
             self.assertIn("--endpoint-id", command)
-            self.assertNotIn("send", " ".join(command).lower())
+            # Workspace and token-file paths may contain words such as "presend".
+            # Validate executable operation and CLI flags, not unrelated path text.
+            scripts = [Path(part).name.lower() for part in command if part.endswith((".py", ".ps1"))]
+            self.assertEqual(scripts, ["playwright_browserless_provider_preflight.py"])
+            self.assertNotIn("--send", command)
+            self.assertNotIn("--submit", command)
 
     def test_public_facade_has_no_derived_compilation_writer(self):
         text = (ROOT / "scripts/agent_automation_browserless.py").read_text()
@@ -2542,3 +2547,17 @@ class WorkCurrentnessAdmissionTests(unittest.TestCase):
                         prompt="wake",
                     )
             allocate.assert_not_called()
+def test_windows_user_browser_config_fallback_reuses_existing_chrome_and_explicit_refuse_remains():
+    from agent_automation_browserless import WindowsUserBrowserAutomationConfig
+
+    data = {
+        "gatewayUrl": "http://127.0.0.1:8896/mcp",
+        "workspaceId": "ws-browser-default-policy-test",
+        "powershellPath": r"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "driverPath": r"C:\\ProgramData\\Ordivon\\chat-ingress\\driver.ps1",
+        "proxyUrl": "http://127.0.0.1:19781",
+        "linuxStageRoot": "/tmp/ordivon-test-stage",
+        "windowsStageRoot": r"C:\\ProgramData\\Ordivon\\chat-ingress",
+    }
+    assert WindowsUserBrowserAutomationConfig.from_dict(data).existing_browser_policy == "new-window"
+    assert WindowsUserBrowserAutomationConfig.from_dict({**data, "existingBrowserPolicy": "refuse"}).existing_browser_policy == "refuse"

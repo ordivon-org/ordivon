@@ -11,7 +11,7 @@ param(
     [string]$SessionBundlePath,
     [string]$TargetResource,
     [Parameter(Mandatory=$true)][string]$ProxyUrl,
-    [ValidateSet('refuse','new-window')][string]$ExistingBrowserPolicy='refuse',
+    [ValidateSet('refuse','new-window')][string]$ExistingBrowserPolicy='new-window',
     [string]$ChromePath='C:\Program Files\Google\Chrome\Application\chrome.exe'
 )
 

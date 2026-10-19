@@ -179,7 +179,7 @@ class WindowsUserBrowserAutomationConfig:
     proxy_url: str
     linux_stage_root: Path
     windows_stage_root: str
-    existing_browser_policy: str = "refuse"
+    existing_browser_policy: str = "new-window"
     timeout_ms: int = 150_000
 
     def __post_init__(self) -> None:
@@ -235,7 +235,7 @@ class WindowsUserBrowserAutomationConfig:
             proxy_url=str(value["proxyUrl"]),
             linux_stage_root=_abs(value["linuxStageRoot"]),
             windows_stage_root=str(value["windowsStageRoot"]),
-            existing_browser_policy=str(value.get("existingBrowserPolicy", "refuse")),
+            existing_browser_policy=str(value.get("existingBrowserPolicy", "new-window")),
             timeout_ms=int(value.get("timeoutMs", 150_000)),
         )
 

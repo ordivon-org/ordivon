@@ -90,6 +90,20 @@ current route binding is PRE_EFFECT_HOLD and requires reacquire/rebind/reverify.
 After an ambiguous external effect, do not redispatch. Reconcile using the provider/domain natural
 owner before retry.
 
+## Existing-browser reuse
+
+For ordinary user-directed browser work, reuse the already-running, user-owned Chrome
+with the supported `new-window` policy by default. This is the production configuration
+and the fallback at the driver, controller, carrier config and MCP projection. Do not
+launch a substitute browser or require a separate Ordivon approval merely because
+Chrome is already open. Before opening a new window into the shared Chrome process,
+keep the existing root-process proxy/QUIC/WebRTC network-fence verification.
+`refuse` remains an explicit operator choice when isolation is preferred. Chrome
+remote-debugging consent, when requested by Chrome itself, is still handled by Chrome.
+Routine browser navigation and observation do not need a second custom permission
+workflow; external provider commits remain tied to the caller's concrete instruction
+and provider read-back.
+
 ## Network binding
 
 Browser network identity is orthogonal to browser control. VPN/split-tunnel policy belongs to the

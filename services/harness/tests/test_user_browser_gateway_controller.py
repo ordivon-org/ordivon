@@ -521,7 +521,7 @@ def test_session_export_rejects_undeclared_payload_fields():
 
 def test_windows_user_browser_new_window_policy_reuses_existing_chrome_without_process_takeover():
     script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
-    assert "[ValidateSet('refuse','new-window')][string]$ExistingBrowserPolicy='refuse'" in script
+    assert "[ValidateSet('refuse','new-window')][string]$ExistingBrowserPolicy='new-window'" in script
     assert "$existing.Count -gt 0 -and $ExistingBrowserPolicy -eq 'refuse'" in script
     assert "carrier-will-not-take-over-existing-browser" not in script
     assert "host-policy-refuses-shared-profile-window" in script
@@ -541,7 +541,7 @@ def test_windows_user_browser_release_closes_exact_window_without_killing_shared
 
 def test_user_browser_gateway_passes_explicit_existing_browser_policy():
     cfg = config()
-    assert cfg.existing_browser_policy == 'refuse'
+    assert cfg.existing_browser_policy == 'new-window'
     controller = UserBrowserGatewayController(FakePort({
         'schemaVersion': 1,
         'kind': 'ordivon.windows-user-browser-classification',
@@ -1045,3 +1045,22 @@ def test_windows_user_browser_persistent_binding_requires_current_interactive_us
     )[0]
     assert "$PersistentBrowserHarnessExpectedVersion" in ready
     assert ".version" in ready
+
+
+def test_existing_chrome_is_reused_by_default_through_mature_new_window_policy():
+    root = Path(__file__).resolve().parents[1]
+    carrier_source = (root / "scripts" / "agent_automation_browserless.py").read_text()
+    deploy_source = (root / "scripts" / "agent_automation_mcp_deploy.py").read_text()
+    gateway_source = (root / "src" / "ordivon_harness" / "user_browser_gateway.py").read_text()
+
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
+    assert config().existing_browser_policy == "new-window"
+    assert 'existing_browser_policy: str = "new-window"' in carrier_source
+    assert 'value.get("existingBrowserPolicy", "new-window")' in carrier_source
+    assert 'existing_browser_policy: str = \'new-window\'' in gateway_source
+    assert 'user_browser.get("existing_browser_policy", "new-window")' in deploy_source
+    assert "[ValidateSet('refuse','new-window')][string]$ExistingBrowserPolicy='new-window'" in script
+    # A matching existing real Chrome process must retain the configured proxy fence.
+    assert "$ExistingBrowserPolicy -eq 'new-window' -and -not (Test-ExistingChromeNetworkFence $ProxyUrl)" in script
+    # The strict policy remains available when a caller explicitly selects it.
+    assert "$ExistingBrowserPolicy -eq 'refuse'" in script
