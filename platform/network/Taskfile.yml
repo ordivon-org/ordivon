@@ -8,6 +8,7 @@ tasks:
       - prometheus-blackbox-exporter --config.file=config/blackbox/blackbox.yml --config.check
       - promtool check config config/prometheus/prometheus.yml
       - /usr/bin/systemd-analyze verify systemd/network-v2-r0.target systemd/network-v2-dnsproxy.service systemd/network-v2-singbox.service systemd/network-v2-blackbox.service systemd/network-v2-prometheus.service
+      - /usr/bin/bash -n scripts/direct-linux-ready.sh
 
   network-router:validate:
     desc: Validate read-only Network Capability Router and stale-evidence fail-closed semantics
@@ -96,7 +97,8 @@ tasks:
     desc: Materialize the exact validated R0 source generation into the live host under one systemd composition root
     cmds:
       - task: core:validate
-      - install -d -m 0755 /etc/network-v2/sing-box /etc/network-v2/blackbox /etc/network-v2/prometheus
+      - install -d -m 0755 /etc/network-v2/sing-box /etc/network-v2/blackbox /etc/network-v2/prometheus /usr/local/libexec/network-v2
+      - install -m 0755 scripts/direct-linux-ready.sh /usr/local/libexec/network-v2/direct-linux-ready
       - install -m 0644 config/sing-box/direct.json /etc/network-v2/sing-box/direct.json
       - install -m 0644 config/blackbox/blackbox.yml /etc/network-v2/blackbox/blackbox.yml
       - install -m 0644 config/prometheus/prometheus.yml /etc/network-v2/prometheus/prometheus.yml
@@ -124,6 +126,7 @@ tasks:
       - cmp -s config/blackbox/blackbox.yml /etc/network-v2/blackbox/blackbox.yml
       - cmp -s config/prometheus/prometheus.yml /etc/network-v2/prometheus/prometheus.yml
       - cmp -s config/sysctl/90-network-v2-forwarding.conf /etc/sysctl.d/90-network-v2-forwarding.conf
+      - cmp -s scripts/direct-linux-ready.sh /usr/local/libexec/network-v2/direct-linux-ready
       - test "$(sysctl -n net.ipv4.ip_forward)" = 1
       - systemctl is-active --quiet network-v2-r0.target
       - systemctl is-enabled --quiet network-v2-r0.target

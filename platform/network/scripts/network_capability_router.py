@@ -155,6 +155,18 @@ def probe_route(route: Mapping[str, Any], *, current_kernel: str | None = None) 
         command=readiness.get("command")
         if not isinstance(command, str) or not command.startswith("/") or not Path(command).is_file():
             return {"ready":False,"standing":"READINESS_COMMAND_UNAVAILABLE"}
+        source_path=readiness.get("sourcePath")
+        if source_path is not None:
+            if not isinstance(source_path, str) or not source_path or source_path.startswith("/"):
+                return {"ready":False,"standing":"READINESS_SOURCE_INVALID"}
+            source=NETWORK_ROOT / source_path
+            if not source.is_file():
+                return {"ready":False,"standing":"READINESS_SOURCE_UNAVAILABLE"}
+            try:
+                if source.read_bytes() != Path(command).read_bytes():
+                    return {"ready":False,"standing":"READINESS_SOURCE_DRIFT"}
+            except OSError:
+                return {"ready":False,"standing":"READINESS_SOURCE_UNAVAILABLE"}
         proc=subprocess.run(
             [command], text=True, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, check=False,
