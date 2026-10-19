@@ -209,3 +209,32 @@ def test_self_referential_contract_is_descriptive_not_externally_grounded() -> N
     compiled = compile_successor_contract(contract)
     assert compiled["evaluationGroundingMode"] == "SELF_REFERENTIAL"
     assert compiled["externallyGrounded"] is False
+
+
+def test_compiled_successor_refs_do_not_alias_caller_input() -> None:
+    """Exact compiled identities must stay frozen after the caller mutates its input object."""
+    contract = valid_contract()
+    compiled = compile_successor_contract(contract)
+    expected = {
+        name: copy.deepcopy(compiled[name])
+        for name in (
+            "selfBoundaryRef",
+            "predecessorRef",
+            "candidateRef",
+            "objectiveRef",
+            "improvementProcessRef",
+            "promotionPolicyRef",
+        )
+    }
+    embedded_digest = compiled["compiledDigest"]
+
+    for name in expected:
+        contract[name]["id"] = contract[name]["id"] + "-mutated"
+        contract[name]["digest"] = _digest(name + "-mutated")
+
+    assert {name: compiled[name] for name in expected} == expected
+    assert compiled["compiledDigest"] == embedded_digest
+    assert (
+        canonical_digest({key: value for key, value in compiled.items() if key != "compiledDigest"})
+        == embedded_digest
+    )
