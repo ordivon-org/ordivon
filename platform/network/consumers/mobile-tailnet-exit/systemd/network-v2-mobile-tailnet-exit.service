@@ -19,6 +19,7 @@ KillMode=control-group
 TimeoutStopSec=15s
 NoNewPrivileges=true
 PrivateTmp=true
+BindReadOnlyPaths=/etc/network-v2/mobile-tailnet-exit/resolv.conf:/etc/resolv.conf
 
 [Install]
 WantedBy=multi-user.target

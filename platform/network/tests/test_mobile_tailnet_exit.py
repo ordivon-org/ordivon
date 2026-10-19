@@ -37,3 +37,9 @@ def test_mobile_tailnet_exit_does_not_claim_second_provider_identity():
     runner = (MOBILE / "mobile-tailnet-exit-run").read_text()
     assert "/etc/network-v2/providers" not in runner
     assert "wireguard" not in runner.lower()
+
+def test_mobile_tailnet_exit_uses_gluetun_local_dns_view():
+    unit = (MOBILE / "systemd" / "network-v2-mobile-tailnet-exit.service").read_text()
+    resolv = (MOBILE / "config" / "resolv.conf").read_text()
+    assert "BindReadOnlyPaths=/etc/network-v2/mobile-tailnet-exit/resolv.conf:/etc/resolv.conf" in unit
+    assert resolv.strip().splitlines()[0] == "nameserver 127.0.0.1"
