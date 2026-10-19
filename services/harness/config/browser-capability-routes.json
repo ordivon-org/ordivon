@@ -149,8 +149,7 @@
         "provider-send-fence",
         "human-handoff",
         "authenticated-profile",
-        "persistent-profile",
-        "browserless-isolation"
+        "persistent-profile"
       ],
       "readiness": {
         "kind": "agent_automation_browserless",
