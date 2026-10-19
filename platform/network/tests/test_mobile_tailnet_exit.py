@@ -19,7 +19,7 @@ def test_mobile_tailnet_exit_is_thin_shared_provider_consumer():
     assert "network-v2-gluetun-owned-r1" in runner
     assert "nsenter -t" in runner
     assert "--tun=userspace-networking" in runner
-    assert "set --advertise-exit-node" in runner
+    assert "set --advertise-exit-node --accept-dns=true" in runner
     assert "current_provider_pid" in runner
     assert "provider_pid" in runner
     assert "wg-quick" not in runner

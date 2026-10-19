@@ -64,7 +64,7 @@ for _ in $(seq 1 100); do
     exit $?
   fi
   if test -S "$SOCKET" && "$TAILSCALE" --socket="$SOCKET" status --json >/dev/null 2>&1; then
-    "$TAILSCALE" --socket="$SOCKET" set --advertise-exit-node
+    "$TAILSCALE" --socket="$SOCKET" set --advertise-exit-node --accept-dns=true
     ready=1
     break
   fi
