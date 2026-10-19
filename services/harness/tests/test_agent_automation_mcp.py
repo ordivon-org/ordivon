@@ -68,6 +68,7 @@ class McpCatalogTests(unittest.TestCase):
                 "automation.doctor",
                 "browser.route.plan",
                 "browser.route.readiness",
+                "browser.control.check",
                 "campaign.register",
                 "campaign.inspect",
                 "campaign.launch",
@@ -123,6 +124,7 @@ class McpCatalogTests(unittest.TestCase):
             self.assertTrue(tools["campaign.launch"].annotations.idempotent_hint)
             self.assertTrue(tools["campaign.launch"].annotations.open_world_hint)
             self.assertTrue(tools["browser.route.readiness"].annotations.read_only_hint)
+            self.assertTrue(tools["browser.control.check"].annotations.read_only_hint)
             self.assertTrue(tools["provider.preflight"].annotations.read_only_hint)
             self.assertTrue(tools["provider.preflight"].annotations.open_world_hint)
             self.assertTrue(tools["materialization.humanHandoff"].annotations.read_only_hint)
@@ -206,6 +208,32 @@ class McpCatalogTests(unittest.TestCase):
             self.assertFalse(value["browserEffectAttempted"])
             self.assertFalse(value["providerEffectAttempted"])
             self.assertIn("authenticated-profile", value["provides"])
+
+    def test_browser_control_check_projects_qualification_without_authority_or_dispatch(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            cp = r / "config.json"
+            cp.write_text(json.dumps(config(r)))
+            tp = r / "token"
+            tp.write_text("x" * 48)
+            tp.chmod(0o600)
+            server = build_server(McpSettings(config_file=cp, token_file=tp))
+            tools = {t.name: t for t in server._tool_manager.list_tools()}
+            result = asyncio.run(
+                tools["browser.control.check"].fn(
+                    routeId="browser-use-browserless-v1",
+                    operation="page.click",
+                )
+            )
+            self.assertFalse(result.is_error)
+            value = result.structured_content
+            self.assertEqual(value["kind"], "ordivon.browser-control-port-binding")
+            self.assertEqual(value["standing"], "QUALIFIED_OPERATION")
+            self.assertTrue(value["operationQualified"])
+            self.assertFalse(value["authorityGranted"])
+            self.assertFalse(value["browserEffectAuthorized"])
+            self.assertFalse(value["providerEffectAuthorized"])
+            self.assertFalse(value["executionDispatched"])
 
     def test_register_then_census_through_registered_tool_functions(self):
         with tempfile.TemporaryDirectory() as d:

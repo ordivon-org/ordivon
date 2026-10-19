@@ -148,6 +148,10 @@ class ReleaseTests(unittest.TestCase):
                 installed.chmod(0o644)
                 self.assertFalse(r.operator_carrier_available())
 
+    def test_release_archive_includes_browser_control_qualification_projection(self):
+        self.assertIn("config/browser-control-port.json", r.RELEASE_PATHS)
+        self.assertIn("scripts/browser_control_port.py", r.RELEASE_PATHS)
+
     def test_release_archive_does_not_duplicate_workstation_operator_carrier(self):
         self.assertNotIn("scripts/agent_automation_wrapper.py", r.RELEASE_PATHS)
         self.assertFalse((ROOT / "scripts/agent_automation_wrapper.py").exists())

@@ -38,6 +38,7 @@ from agent_automation_browserless import (  # noqa: E402
 )
 from agent_automation_registry import AgentAutomationRegistryError, CampaignRegistry  # noqa: E402
 import browser_capability_router as browser_router  # noqa: E402
+import browser_control_port as browser_control  # noqa: E402
 from sqlite_wake_turn_map import SQLiteWakeTurnMap  # noqa: E402
 from standard_identifiers import UUID7_PATTERN  # noqa: E402
 
@@ -362,6 +363,15 @@ def _browser_route_readiness(route_id: str) -> dict[str, Any]:
         "providerEffectAttempted": False,
     }
 
+
+
+def _browser_control_check(route_id: str, operation: str) -> dict[str, Any]:
+    if not route_id or route_id != route_id.strip() or len(route_id) > 128:
+        raise ValueError("routeId must be non-empty trimmed text up to 128 characters")
+    if not operation or operation != operation.strip() or len(operation) > 160:
+        raise ValueError("operation must be non-empty trimmed text up to 160 characters")
+    return browser_control.check_route_binding(route_id, operation=operation)
+
 def build_server(settings: McpSettings) -> MCPServer:
     # Validate once at startup, but never retain mutable provider/network binding for the
     # lifetime of the MCP process. Every tool call re-enters the current config authority.
@@ -422,6 +432,22 @@ def build_server(settings: McpSettings) -> MCPServer:
     )
     async def browser_route_readiness(routeId: str) -> CallToolResult:
         return await _invoke(_browser_route_readiness, routeId)
+
+
+    @server.tool(
+        name="browser.control.check",
+        title="Check browser control qualification",
+        description=(
+            "Project BrowserControlPort support and independent qualification for one exact route "
+            "and operation. This tool is read-only: it never executes browser/runtime work and "
+            "never grants BrowserControlAuthority or ProviderEffectAuthority."
+        ),
+        annotations=ToolAnnotations(
+            readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
+        ),
+    )
+    async def browser_control_check(routeId: str, operation: str) -> CallToolResult:
+        return await _invoke(_browser_control_check, routeId, operation)
 
     @server.tool(
         name="automation.doctor",
