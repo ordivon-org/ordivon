@@ -4,9 +4,9 @@
   "standing": "LOCAL_WSL_GRADUATED",
   "authority": {
     "entryPoint": "task accept:local",
-    "acceptedAt": "2026-10-19T01:49:16+00:00",
-    "sourceRevision": "0fd23a9063e7c101fdacbe511681b4d387d6c443",
-    "sourceFingerprint": "sha256:797374895698361e5e4142e52fee33707ac3b39cf1d49f4294eef77ab44de9b0",
+    "acceptedAt": "2026-10-19T02:25:38+00:00",
+    "sourceRevision": "ff45055c071f48b48da97db3204f5cabce729e49",
+    "sourceFingerprint": "sha256:2e6ab29ac9e84c779ab9f5d607318f135551b16095a4de0a4e66e1ed9153e2c8",
     "platformFingerprint": "sha256:e78740eb04c1d7c740a08336c463841b360756affa3f1c56ac17f68c7f2bf6af"
   },
   "platformEvidence": {
@@ -39,8 +39,16 @@
     "netnsTopology": "PASS",
     "coldStart": "PASS",
     "processRecovery": "PASS",
-    "wslRebootRecovery": "PASS",
     "controlPlaneIndependence": "PASS"
+  },
+  "historicalEvidence": {
+    "wslRebootRecovery": {
+      "standing": "HISTORICAL_PASS_NOT_CURRENTLY_REQUALIFIED",
+      "evidenceRef": "history/evidence/network-r12-20260912.json",
+      "observedDate": "2026-09-12",
+      "scope": "wsl-instance-reboot-recovery",
+      "notClaimed": "windows-host-reboot-plus-wsl-autolaunch"
+    }
   },
   "externalFidelity": {
     "tcNetem": "REQUIRES_STANDARD_LINUX",
