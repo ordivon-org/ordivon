@@ -590,9 +590,44 @@ def _conversation_session_lease(
 
 
 class BrowserlessAutomationService:
-    def __init__(self, config: BrowserlessAutomationConfig) -> None:
+    def __init__(self, config: BrowserlessAutomationConfig, *, work_currentness=None) -> None:
         self.config = config
+        self.work_currentness = work_currentness
         self.config.state_root.mkdir(parents=True, exist_ok=True)
+
+    def _require_current_work(self, spec: CampaignLaunchSpec) -> None:
+        binding = getattr(spec, "work_binding", None)
+        if binding is None:
+            return
+        if self.work_currentness is None:
+            raise BrowserlessAutomationHold(
+                "Work-bound NEW progress requires current Host Work verification"
+            )
+        try:
+            current = self.work_currentness(binding.work_ref)
+        except BrowserlessAutomationHold:
+            raise
+        except Exception as error:
+            raise BrowserlessAutomationHold(
+                f"Host Work currentness is unavailable: {type(error).__name__}"
+            ) from error
+        if not isinstance(current, dict):
+            raise BrowserlessAutomationHold("Host Work currentness returned an invalid observation")
+        expected = (
+            binding.work_ref,
+            binding.work_revision,
+            binding.work_snapshot_digest,
+        )
+        observed = (
+            current.get("workRef"),
+            current.get("revision"),
+            current.get("snapshotDigest"),
+        )
+        if observed != expected:
+            raise BrowserlessAutomationHold(
+                "Work binding is stale; NEW progress is held until exact "
+                "workRef/workRevision/workSnapshotDigest currentness is restored"
+            )
 
     def _user_browser_controller(self) -> UserBrowserGatewayController:
         cfg = self.config.windows_user_browser
@@ -1090,13 +1125,15 @@ class BrowserlessAutomationService:
 
     def launch_campaign(self, spec_path: Path) -> dict:
         spec = self.load_spec(spec_path)
-        census = self._gate_unrecorded_materializations(spec)
+        census = campaign_census(spec, self.config.ledger)
         unrecorded = tuple(
             row["agentId"]
             for row in census["materializations"]
             if row.get("materializationStanding") is None
         )
         if unrecorded:
+            self._require_current_work(spec)
+            self._gate_unrecorded_materializations(spec)
             temporal = self._temporal_admit(
                 spec_path,
                 "campaign-materialize",
@@ -1126,6 +1163,7 @@ class BrowserlessAutomationService:
         standing = row.get("materializationStanding")
 
         if standing in {None, "pre-effect-failed"}:
+            self._require_current_work(spec)
             self._require_materialization_substrate_available(materialization)
             operation = "pre-effect-retry" if standing == "pre-effect-failed" else "materialize"
             temporal = self._temporal_admit(spec_path, operation, agent_id=agent_id)
@@ -1432,6 +1470,7 @@ class BrowserlessAutomationService:
             raise BrowserlessAutomationConflict(
                 "agentId does not identify exactly one campaign role"
             )
+        self._require_current_work(spec)
         if not isinstance(marker_proof, dict) or set(marker_proof) != {
             "sessionId",
             "markerDigest",
@@ -1544,6 +1583,8 @@ class BrowserlessAutomationService:
         prompt = _continuation_prompt(prompt)
         census = campaign_census(spec, self.config.ledger)
         ledger_before = self._turn_effect_row(turn_request_id)
+        if ledger_before is None:
+            self._require_current_work(spec)
         affinity: dict | None = None
         endpoint = None
         if ledger_before is None:
@@ -1642,6 +1683,8 @@ class BrowserlessAutomationService:
         wake_intent_id: str,
         prompt: str,
     ) -> dict:
+        spec = self.load_spec(spec_path)
+        self._require_current_work(spec)
         prompt = _continuation_prompt(prompt)
         prompt_digest = "sha256:" + hashlib.sha256(prompt.encode("utf-8")).hexdigest()
         try:

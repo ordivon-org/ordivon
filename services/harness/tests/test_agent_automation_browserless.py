@@ -2236,3 +2236,309 @@ def test_user_browser_effect_adapter_uses_client_side_gateway_polling_contract()
     source = (ROOT / "scripts" / "agent_automation_browserless_effects.py").read_text()
     assert 'wait_ms=' not in source
     assert 'poll_interval_seconds=0.25' in source
+
+
+class WorkCurrentnessAdmissionTests(unittest.TestCase):
+    @staticmethod
+    def _binding(*, revision=7, digest_char="a"):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            work_ref="work:test:currentness",
+            work_revision=revision,
+            work_snapshot_digest="sha256:" + digest_char * 64,
+        )
+
+    @staticmethod
+    def _spec(binding):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            campaign_id="campaign:test-work-currentness",
+            roster=(SimpleNamespace(agent_id="A01"),),
+            work_binding=binding,
+        )
+
+    def test_stale_work_bound_new_continue_holds_before_temporal(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as d:
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(Path(d)))
+            )
+            service.work_currentness = lambda work_ref: {
+                "workRef": work_ref,
+                "revision": 8,
+                "snapshotDigest": "sha256:" + "b" * 64,
+            }
+            spec_value = self._spec(self._binding())
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch.object(
+                    service, "_materialization", return_value=SimpleNamespace()
+                ),
+                mock.patch(
+                    "agent_automation_browserless.campaign_census",
+                    return_value={"materializations": []},
+                ),
+                mock.patch.object(
+                    service,
+                    "conversation_affinity",
+                    return_value={
+                        "placementAction": "CONTINUE",
+                        "affinityKind": "DURABLE_CFT_SESSION",
+                    },
+                ),
+                mock.patch.object(service, "_turn_effect_row", return_value=None),
+                mock.patch.object(
+                    service,
+                    "_temporal_admit",
+                    return_value={"disposition": "admitted", "workflowId": "wf-new"},
+                ) as temporal,
+            ):
+                with self.assertRaisesRegex(BrowserlessAutomationHold, "Work"):
+                    service.launch_continue(
+                        Path(d) / "spec.json",
+                        "A01",
+                        prompt="new progress",
+                        turn_request_id="019a9af0-7b00-7000-8000-000000000021",
+                        campaign_ref="sha256:" + "c" * 64,
+                    )
+            temporal.assert_not_called()
+
+
+    def test_current_work_bound_new_continue_is_admitted(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as d:
+            binding = self._binding()
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(Path(d))),
+                work_currentness=lambda work_ref: {
+                    "workRef": work_ref,
+                    "revision": binding.work_revision,
+                    "snapshotDigest": binding.work_snapshot_digest,
+                },
+            )
+            spec_value = self._spec(binding)
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch.object(service, "_materialization", return_value=SimpleNamespace()),
+                mock.patch(
+                    "agent_automation_browserless.campaign_census",
+                    return_value={"materializations": []},
+                ),
+                mock.patch.object(
+                    service,
+                    "conversation_affinity",
+                    return_value={
+                        "placementAction": "CONTINUE",
+                        "affinityKind": "DURABLE_CFT_SESSION",
+                    },
+                ),
+                mock.patch.object(service, "_turn_effect_row", return_value=None),
+                mock.patch.object(
+                    service,
+                    "_temporal_admit",
+                    return_value={"disposition": "admitted", "workflowId": "wf-new"},
+                ) as temporal,
+            ):
+                result = service.launch_continue(
+                    Path(d) / "spec.json",
+                    "A01",
+                    prompt="new progress",
+                    turn_request_id="019a9af0-7b00-7000-8000-000000000022",
+                    campaign_ref="sha256:" + "c" * 64,
+                )
+            self.assertEqual(result["temporal"]["disposition"], "admitted")
+            temporal.assert_called_once()
+
+    def test_direct_l0_new_continue_does_not_require_host_work(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as d:
+            def forbidden(_):
+                raise AssertionError("Direct/L0 must not owner-read Host Work")
+
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(Path(d))),
+                work_currentness=forbidden,
+            )
+            spec_value = self._spec(None)
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch.object(service, "_materialization", return_value=SimpleNamespace()),
+                mock.patch(
+                    "agent_automation_browserless.campaign_census",
+                    return_value={"materializations": []},
+                ),
+                mock.patch.object(
+                    service,
+                    "conversation_affinity",
+                    return_value={
+                        "placementAction": "CONTINUE",
+                        "affinityKind": "DURABLE_CFT_SESSION",
+                    },
+                ),
+                mock.patch.object(service, "_turn_effect_row", return_value=None),
+                mock.patch.object(
+                    service,
+                    "_temporal_admit",
+                    return_value={"disposition": "admitted", "workflowId": "wf-direct"},
+                ) as temporal,
+            ):
+                result = service.launch_continue(
+                    Path(d) / "spec.json",
+                    "A01",
+                    prompt="direct progress",
+                    turn_request_id="019a9af0-7b00-7000-8000-000000000023",
+                    campaign_ref="sha256:" + "c" * 64,
+                )
+            self.assertEqual(result["temporal"]["workflowId"], "wf-direct")
+            temporal.assert_called_once()
+
+    def test_stale_work_same_effect_reconcile_remains_allowed(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as d:
+            def forbidden(_):
+                raise AssertionError("SAME-effect reconcile must not require current Work")
+
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(Path(d))),
+                work_currentness=forbidden,
+            )
+            spec_value = self._spec(self._binding())
+            materialization = SimpleNamespace(request_id="sha256:" + "d" * 64)
+            census = {
+                "materializations": [
+                    {
+                        "agentId": "A01",
+                        "materializationStanding": "unknown",
+                        "providerResource": None,
+                    }
+                ]
+            }
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch.object(service, "_materialization", return_value=materialization),
+                mock.patch(
+                    "agent_automation_browserless.campaign_census", return_value=census
+                ),
+                mock.patch.object(
+                    service,
+                    "_temporal_admit",
+                    return_value={
+                        "disposition": "existing",
+                        "workflowId": materialization.request_id,
+                    },
+                ) as temporal,
+            ):
+                result = service.launch_reconcile(Path(d) / "spec.json", "A01")
+            self.assertFalse(result["safeToResend"])
+            temporal.assert_called_once_with(
+                Path(d) / "spec.json", "reconcile", agent_id="A01"
+            )
+
+    def test_stale_work_new_materialization_holds_before_substrate_or_temporal(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as d:
+            binding = self._binding()
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(Path(d))),
+                work_currentness=lambda work_ref: {
+                    "workRef": work_ref,
+                    "revision": binding.work_revision + 1,
+                    "snapshotDigest": binding.work_snapshot_digest,
+                },
+            )
+            spec_value = self._spec(binding)
+            materialization = SimpleNamespace(request_id="sha256:" + "d" * 64)
+            census = {
+                "materializations": [
+                    {
+                        "agentId": "A01",
+                        "materializationStanding": None,
+                        "providerResource": None,
+                    }
+                ]
+            }
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch.object(service, "_materialization", return_value=materialization),
+                mock.patch(
+                    "agent_automation_browserless.campaign_census", return_value=census
+                ),
+                mock.patch.object(
+                    service, "_require_materialization_substrate_available"
+                ) as substrate,
+                mock.patch.object(service, "_temporal_admit") as temporal,
+            ):
+                with self.assertRaisesRegex(BrowserlessAutomationHold, "Work binding is stale"):
+                    service.launch_reconcile(Path(d) / "spec.json", "A01")
+            substrate.assert_not_called()
+            temporal.assert_not_called()
+
+    def test_stale_work_campaign_adoption_and_wake_hold_before_mutation(self):
+        binding = self._binding()
+        with tempfile.TemporaryDirectory() as d:
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(Path(d))),
+                work_currentness=lambda work_ref: {
+                    "workRef": work_ref,
+                    "revision": binding.work_revision,
+                    "snapshotDigest": "sha256:" + "f" * 64,
+                },
+            )
+            spec_value = self._spec(binding)
+            unrecorded = {
+                "materializations": [
+                    {"agentId": "A01", "materializationStanding": None}
+                ]
+            }
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch(
+                    "agent_automation_browserless.campaign_census", return_value=unrecorded
+                ),
+                mock.patch.object(service, "_gate_unrecorded_materializations") as gate,
+                mock.patch.object(service, "_temporal_admit") as temporal,
+            ):
+                with self.assertRaisesRegex(BrowserlessAutomationHold, "Work binding is stale"):
+                    service.launch_campaign(Path(d) / "spec.json")
+            gate.assert_not_called()
+            temporal.assert_not_called()
+
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch("agent_automation_browserless.resolve_session") as resolve,
+            ):
+                with self.assertRaisesRegex(BrowserlessAutomationHold, "Work binding is stale"):
+                    service.adopt_conversation(
+                        Path(d) / "spec.json",
+                        "sha256:" + "c" * 64,
+                        "A01",
+                        adoption_request_id="adopt-1",
+                        marker_proof={
+                            "sessionId": "019a9af0-7b00-7000-8000-000000000024",
+                            "markerDigest": "sha256:" + "e" * 64,
+                        },
+                    )
+            resolve.assert_not_called()
+
+            with (
+                mock.patch.object(service, "load_spec", return_value=spec_value),
+                mock.patch(
+                    "agent_automation_browserless.SQLiteWakeTurnMap.allocate"
+                ) as allocate,
+            ):
+                with self.assertRaisesRegex(BrowserlessAutomationHold, "Work binding is stale"):
+                    service.launch_wake(
+                        Path(d) / "spec.json",
+                        "sha256:" + "c" * 64,
+                        "A01",
+                        wake_intent_id="wake-1",
+                        prompt="wake",
+                    )
+            allocate.assert_not_called()

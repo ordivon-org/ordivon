@@ -172,6 +172,173 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+class FailedContinueRetryInputIdentityTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def _retry_function():
+        from dataclasses import dataclass
+        from types import SimpleNamespace
+        import uuid
+
+        path = ROOT / "scripts/temporal_agent_automation_launch.py"
+        source = path.read_text()
+        tree = ast.parse(source)
+        retry_fn = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "_admit_failed_continue_retry"
+        )
+
+        @dataclass(frozen=True)
+        class ContinueInput:
+            spec_path: str
+            agent_id: str
+            turn_request_id: str
+            prompt: str
+            campaign_ref: str | None = None
+
+        admissions = []
+
+        async def admit_workflow(client, workflow, value, *, workflow_id, task_queue):
+            admissions.append(
+                {
+                    "workflow": workflow,
+                    "value": value,
+                    "workflowId": workflow_id,
+                    "taskQueue": task_queue,
+                }
+            )
+            return {"workflowId": workflow_id, "disposition": "admitted"}
+
+        namespace = {
+            "Client": object,
+            "AgentContinueInput": ContinueInput,
+            "WorkflowExecutionStatus": SimpleNamespace(FAILED="FAILED"),
+            "AGENT_CONTINUE_WORKFLOW": "ordivon.agent.continue",
+            "_admit_workflow": admit_workflow,
+            "uuid": uuid,
+        }
+        exec(
+            compile(ast.Module(body=[retry_fn], type_ignores=[]), str(path), "exec"),
+            namespace,
+        )
+        return namespace["_admit_failed_continue_retry"], ContinueInput, admissions
+
+    @staticmethod
+    def _client(original):
+        from types import SimpleNamespace
+
+        class Handle:
+            async def describe(self):
+                return SimpleNamespace(status="FAILED", run_id="prior-run")
+
+            async def fetch_history(self):
+                started = SimpleNamespace(
+                    input=SimpleNamespace(payloads=("frozen-input",))
+                )
+                event = SimpleNamespace(
+                    workflow_execution_started_event_attributes=started
+                )
+                return SimpleNamespace(events=[event])
+
+        class Converter:
+            async def decode(self, payloads, type_hints=None):
+                assert tuple(payloads) == ("frozen-input",)
+                return [original]
+
+        class Client:
+            data_converter = Converter()
+
+            def get_workflow_handle(self, workflow_id):
+                return Handle()
+
+        return Client()
+
+    async def test_failed_retry_changed_frozen_input_holds_without_new_workflow(self):
+        retry, ContinueInput, admissions = self._retry_function()
+        original = ContinueInput(
+            spec_path="/spec.json",
+            agent_id="A01",
+            turn_request_id="019a9af0-7b00-7000-8000-000000000011",
+            prompt="original",
+            campaign_ref="sha256:" + "a" * 64,
+        )
+        changed = ContinueInput(
+            spec_path=original.spec_path,
+            agent_id=original.agent_id,
+            turn_request_id=original.turn_request_id,
+            prompt="changed",
+            campaign_ref=original.campaign_ref,
+        )
+        result = await retry(
+            self._client(original),
+            changed,
+            logical_workflow_id=original.turn_request_id,
+            task_queue="ordivon-agent-automation",
+        )
+        self.assertEqual(result["retryStanding"], "hold-input-conflict")
+        self.assertEqual(result["disposition"], "existing")
+        self.assertEqual(admissions, [])
+
+    async def test_failed_retry_missing_frozen_input_holds_unknown(self):
+        from types import SimpleNamespace
+
+        retry, ContinueInput, admissions = self._retry_function()
+        current = ContinueInput(
+            spec_path="/spec.json",
+            agent_id="A01",
+            turn_request_id="019a9af0-7b00-7000-8000-000000000011",
+            prompt="current",
+            campaign_ref="sha256:" + "a" * 64,
+        )
+
+        class Handle:
+            async def describe(self):
+                return SimpleNamespace(status="FAILED", run_id="prior-run")
+
+            async def fetch_history(self):
+                started = SimpleNamespace(input=SimpleNamespace(payloads=()))
+                return SimpleNamespace(
+                    events=[SimpleNamespace(workflow_execution_started_event_attributes=started)]
+                )
+
+        class Client:
+            def get_workflow_handle(self, workflow_id):
+                return Handle()
+
+        result = await retry(
+            Client(),
+            current,
+            logical_workflow_id=current.turn_request_id,
+            task_queue="ordivon-agent-automation",
+        )
+        self.assertEqual(result["retryStanding"], "hold-original-input-unknown")
+        self.assertEqual(result["disposition"], "existing")
+        self.assertEqual(admissions, [])
+
+    async def test_failed_retry_exact_frozen_input_uses_new_physical_identity(self):
+        retry, ContinueInput, admissions = self._retry_function()
+        original = ContinueInput(
+            spec_path="/spec.json",
+            agent_id="A01",
+            turn_request_id="019a9af0-7b00-7000-8000-000000000011",
+            prompt="original",
+            campaign_ref="sha256:" + "a" * 64,
+        )
+        result = await retry(
+            self._client(original),
+            original,
+            logical_workflow_id=original.turn_request_id,
+            task_queue="ordivon-agent-automation",
+        )
+        self.assertEqual(result["retryStanding"], "admitted-after-failed")
+        self.assertEqual(result["logicalWorkflowId"], original.turn_request_id)
+        self.assertNotEqual(result["retryId"], original.turn_request_id)
+        self.assertEqual(len(admissions), 1)
+        self.assertEqual(admissions[0]["value"], original)
+
+
 class TemporalCampaignParentStandardTests(unittest.TestCase):
     def test_campaign_fanout_is_owned_by_temporal_parent_child_workflows(self):
         worker = (ROOT / "scripts/temporal_agent_automation.py").read_text()

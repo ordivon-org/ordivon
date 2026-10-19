@@ -63,7 +63,8 @@ async def _admit_workflow(
 async def _admit_failed_continue_retry(
     client: Client, value: AgentContinueInput, *, logical_workflow_id: str, task_queue: str
 ) -> dict[str, str]:
-    prior = await client.get_workflow_handle(logical_workflow_id).describe()
+    handle = client.get_workflow_handle(logical_workflow_id)
+    prior = await handle.describe()
     if prior.status != WorkflowExecutionStatus.FAILED:
         return {
             "workflowId": logical_workflow_id,
@@ -71,6 +72,38 @@ async def _admit_failed_continue_retry(
             "retryStanding": f"not-admitted-prior-{prior.status.name.lower()}",
             "priorRunId": prior.run_id,
         }
+
+    # The failed logical Workflow is the existing durable request substrate. Its
+    # WorkflowExecutionStarted event freezes the original AgentContinueInput.
+    # A physical retry may use a fresh Workflow ID only for that exact input.
+    history = await handle.fetch_history()
+    frozen_input = None
+    for event in history.events:
+        started = getattr(event, "workflow_execution_started_event_attributes", None)
+        input_payloads = getattr(getattr(started, "input", None), "payloads", ())
+        if not input_payloads:
+            continue
+        decoded = await client.data_converter.decode(
+            input_payloads, [AgentContinueInput]
+        )
+        if len(decoded) == 1 and isinstance(decoded[0], AgentContinueInput):
+            frozen_input = decoded[0]
+        break
+    if frozen_input is None:
+        return {
+            "workflowId": logical_workflow_id,
+            "disposition": "existing",
+            "retryStanding": "hold-original-input-unknown",
+            "priorRunId": prior.run_id,
+        }
+    if frozen_input != value:
+        return {
+            "workflowId": logical_workflow_id,
+            "disposition": "existing",
+            "retryStanding": "hold-input-conflict",
+            "priorRunId": prior.run_id,
+        }
+
     retry_id = str(uuid.uuid7())
     admission = await _admit_workflow(
         client,

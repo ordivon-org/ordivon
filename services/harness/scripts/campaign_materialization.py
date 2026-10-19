@@ -54,6 +54,33 @@ CURRENT_ATTACHMENT_LIMIT = 4
 
 
 @dataclass(frozen=True, slots=True)
+class WorkBinding:
+    work_ref: str
+    work_revision: int
+    work_snapshot_digest: str
+
+    def __post_init__(self) -> None:
+        _text(self.work_ref, "workBinding.workRef", max_bytes=1024)
+        if type(self.work_revision) is not int or self.work_revision < 1:
+            raise ValueError("workBinding.workRevision must be a positive integer")
+        digest = self.work_snapshot_digest
+        if (
+            not isinstance(digest, str)
+            or len(digest) != 71
+            or not digest.startswith("sha256:")
+        ):
+            raise ValueError("workBinding.workSnapshotDigest must be sha256:<64 lowercase hex>")
+        try:
+            int(digest.removeprefix("sha256:"), 16)
+        except ValueError as error:
+            raise ValueError(
+                "workBinding.workSnapshotDigest must be sha256:<64 lowercase hex>"
+            ) from error
+        if digest != digest.lower():
+            raise ValueError("workBinding.workSnapshotDigest must be lowercase")
+
+
+@dataclass(frozen=True, slots=True)
 class RoleCard:
     agent_id: str
     role_card: str
@@ -69,6 +96,7 @@ class CampaignLaunchSpec:
     shared_prompt: str
     roster: tuple[RoleCard, ...]
     shared_attachments: tuple[CarrierAttachment, ...] = ()
+    work_binding: WorkBinding | None = None
 
     def __post_init__(self) -> None:
         _text(self.campaign_id, "campaignId", max_bytes=512)
@@ -100,7 +128,7 @@ class CampaignLaunchSpec:
         if not isinstance(value, dict):
             raise ValueError("campaign launch spec must be an object")
         required = {"campaignId", "sharedPrompt", "roster"}
-        allowed = required | {"sharedAttachments"}
+        allowed = required | {"sharedAttachments", "workBinding"}
         extra = set(value) - allowed
         missing = required - set(value)
         if extra:
@@ -135,11 +163,28 @@ class CampaignLaunchSpec:
                     presentation_name=row["presentationName"],
                 )
             )
+        work_binding_raw = value.get("workBinding")
+        work_binding = None
+        if work_binding_raw is not None:
+            if not isinstance(work_binding_raw, dict) or set(work_binding_raw) != {
+                "workRef",
+                "workRevision",
+                "workSnapshotDigest",
+            }:
+                raise ValueError(
+                    "workBinding requires exactly workRef/workRevision/workSnapshotDigest"
+                )
+            work_binding = WorkBinding(
+                work_ref=work_binding_raw["workRef"],
+                work_revision=work_binding_raw["workRevision"],
+                work_snapshot_digest=work_binding_raw["workSnapshotDigest"],
+            )
         return cls(
             campaign_id=value["campaignId"],
             shared_prompt=value["sharedPrompt"],
             roster=tuple(roster),
             shared_attachments=tuple(attachments),
+            work_binding=work_binding,
         )
 
 

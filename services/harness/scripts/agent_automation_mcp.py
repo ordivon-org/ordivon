@@ -41,12 +41,15 @@ import browser_capability_router as browser_router  # noqa: E402
 import browser_control_port as browser_control  # noqa: E402
 from sqlite_wake_turn_map import SQLiteWakeTurnMap  # noqa: E402
 from standard_identifiers import UUID7_PATTERN  # noqa: E402
+from ordivon_harness.mcp_http_client import LoopbackMcpEndpoint, OfficialMcpClient  # noqa: E402
 
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_PORT = 8896
 DEFAULT_TOKEN_FILE = Path("/etc/ordivon/agent-automation-mcp.token")
 DEFAULT_CONFIG_FILE = Path("/etc/ordivon/agent-automation-browserless.json")
 DEFAULT_BODY_LIMIT = 1_048_576
+DEFAULT_GATEWAY_URL = "http://127.0.0.1:8899/mcp"
+GATEWAY_BEARER_ENV = "ORDIVON_AGENT_GATEWAY_BEARER_TOKEN_FILE"
 
 
 class RoleCardInput(BaseModel):
@@ -63,12 +66,20 @@ class AttachmentInput(BaseModel):
     presentationName: str = Field(min_length=1, max_length=255)
 
 
+class WorkBindingInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    workRef: str = Field(min_length=1, max_length=1024)
+    workRevision: int = Field(ge=1)
+    workSnapshotDigest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
 class CampaignSpecInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     campaignId: str = Field(min_length=1, max_length=512)
     sharedPrompt: str = Field(min_length=1, max_length=32768)
     roster: list[RoleCardInput] = Field(min_length=1, max_length=256)
     sharedAttachments: list[AttachmentInput] = Field(default_factory=list, max_length=4)
+    workBinding: WorkBindingInput | None = None
 
 
 class ConversationMarkerProofInput(BaseModel):
@@ -380,8 +391,22 @@ def build_server(settings: McpSettings) -> MCPServer:
     def current_config() -> BrowserlessAutomationConfig:
         return BrowserlessAutomationConfig.from_dict(_read_json(settings.config_file))
 
+    def current_work(work_ref: str) -> dict[str, Any]:
+        # Use the existing local Gateway/Host work.get, not a second Work mirror.
+        bearer_path = os.environ.get(GATEWAY_BEARER_ENV, "").strip()
+        if not bearer_path:
+            raise BrowserlessAutomationHold("Work-bound NEW progress requires existing Gateway credential")
+        client = OfficialMcpClient(
+            LoopbackMcpEndpoint(DEFAULT_GATEWAY_URL),
+            bearer_token_file=Path(bearer_path),
+        )
+        is_error, result = client.call_tool("work.get", {"workRef": work_ref})
+        if is_error:
+            raise BrowserlessAutomationHold("Host work.get cannot confirm the current Work")
+        return result
+
     def current_service() -> BrowserlessAutomationService:
-        return BrowserlessAutomationService(current_config())
+        return BrowserlessAutomationService(current_config(), work_currentness=current_work)
 
     def current_registry() -> CampaignRegistry:
         return CampaignRegistry(current_config().state_root)
@@ -391,7 +416,7 @@ def build_server(settings: McpSettings) -> MCPServer:
         title="Ordivon Agent Automation",
         description="Temporal-controlled, Browserless-backed campaign materialization and continuation facade.",
         instructions=(
-            "Use campaign.register only for controller-classified L0 Direct work. L1/L2 campaign registration is intentionally unavailable until authoritative current Host Inquiry standing can be verified; L1/L2 work MUST NOT fall back to campaign.register. "
+            "Use direct campaigns immediately without Host Work. When the caller explicitly supplies workBinding, verify current Work through existing Host work.get only for NEW progress; stale Work never blocks observation of an existing same effect. "
             "campaign.launch and materialization.reconcile admit deterministic Temporal workflows; Browserless owns browser lifecycle. "
             "AUTH_REQUIRED/CHALLENGE_GATED first use authorized session continuity repair when the active-user source is configured; repair is probe-first, no-SEND, and only a final READY preflight may continue materialization. If no usable authorized session state exists, AUTH_REQUIRED may still become HUMAN_REQUIRED. "
             "The SQLite effect fence remains authoritative at ChatGPT SEND, so UNKNOWN/ambiguous never authorizes blind resend. "
@@ -463,7 +488,7 @@ def build_server(settings: McpSettings) -> MCPServer:
     @server.tool(
         name="campaign.register",
         title="Register direct campaign spec",
-        description="Freeze one controller-classified L0 Direct CampaignSpec into immutable local registry bytes and return a stable campaignRef. No provider effect. L1/L2 registration is unavailable and MUST NOT fall back to this L0 surface.",
+        description="Freeze Direct or explicitly Work-bound CampaignSpec into immutable local registry bytes. No provider effect. Work-bound currentness is checked only when NEW progress is admitted.",
         annotations=ToolAnnotations(
             readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
         ),

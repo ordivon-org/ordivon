@@ -128,6 +128,14 @@ class DeployTests(unittest.TestCase):
         self.assertIn("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", unit)
         self.assertNotIn("ordivon-host-mcp.service", unit)
         self.assertNotIn("ordivon-runtime.service", unit)
+        self.assertIn(
+            "LoadCredential=gateway-local-bearer:/etc/ordivon/gateway/local-client-bearer",
+            unit,
+        )
+        self.assertIn(
+            "Environment=ORDIVON_AGENT_GATEWAY_BEARER_TOKEN_FILE=%d/gateway-local-bearer",
+            unit,
+        )
 
     def test_declared_path_tool_bootstraps_repo_scripts_when_materialized(self):
         import subprocess

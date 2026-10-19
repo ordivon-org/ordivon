@@ -80,6 +80,30 @@
           }
         }
       }
+    },
+    "workBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workRef",
+        "workRevision",
+        "workSnapshotDigest"
+      ],
+      "properties": {
+        "workRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "workRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "workSnapshotDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
     }
   }
 }

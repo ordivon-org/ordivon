@@ -58,6 +58,23 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(descriptor["digest"], "sha256:" + hashlib.sha256(raw).hexdigest())
             self.assertEqual(r.inspect(a["campaignRef"])["descriptor"], descriptor)
 
+    def test_work_binding_is_frozen_into_campaign_identity(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = CampaignRegistry(Path(d))
+            bound = spec()
+            bound["workBinding"] = {
+                "workRef": "work:test:binding",
+                "workRevision": 7,
+                "workSnapshotDigest": "sha256:" + "a" * 64,
+            }
+            a = r.register(bound)
+            stored = json.loads(r.resolve(a["campaignRef"]).read_text())
+            self.assertEqual(stored["workBinding"], bound["workBinding"])
+            changed = json.loads(json.dumps(bound))
+            changed["workBinding"]["workRevision"] = 8
+            b = r.register(changed)
+            self.assertNotEqual(a["campaignRef"], b["campaignRef"])
+
     def test_semantic_change_changes_content_ref(self):
         with tempfile.TemporaryDirectory() as d:
             r = CampaignRegistry(Path(d))

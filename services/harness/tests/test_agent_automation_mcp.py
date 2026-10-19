@@ -100,9 +100,8 @@ class McpCatalogTests(unittest.TestCase):
                 )
             ]
             self.assertNotIn("campaign.registerInquiry", tools)
-            self.assertIn(
-                "L1/L2 registration is unavailable", tools["campaign.register"].description
-            )
+            self.assertIn("Work-bound", tools["campaign.register"].description)
+            self.assertIn("workBinding", reg)
             adopt = json.dumps(tools["conversation.adopt"].parameters, sort_keys=True)
             self.assertIn("adoptionRequestId", adopt)
             self.assertIn("markerProof", adopt)
@@ -263,6 +262,75 @@ class McpCatalogTests(unittest.TestCase):
             replay = asyncio.run(tools["campaign.register"].fn(spec=semantic))
             self.assertEqual(replay.structured_content["campaignRef"], ref)
             self.assertEqual(replay.structured_content["disposition"], "existing")
+
+    def test_work_bound_launch_owner_reads_gateway_work_get(self):
+        import agent_automation_mcp as module
+
+        with tempfile.TemporaryDirectory() as d:
+            r = Path(d)
+            cp = r / "config.json"
+            cp.write_text(json.dumps(config(r)))
+            tp = r / "token"
+            tp.write_text("x" * 48)
+            tp.chmod(0o600)
+            gateway_credential = r / "gateway-bearer"
+            gateway_credential.write_text("g" * 48)
+            gateway_credential.chmod(0o600)
+            server = build_server(McpSettings(config_file=cp, token_file=tp))
+            tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+            from agent_automation_mcp import CampaignSpecInput  # noqa: E402
+
+            work_binding = {
+                "workRef": "work:test:mcp-currentness",
+                "workRevision": 9,
+                "workSnapshotDigest": "sha256:" + "a" * 64,
+            }
+            semantic = CampaignSpecInput(
+                campaignId="campaign:work-bound",
+                sharedPrompt="Do one bounded task.",
+                roster=[{"agentId": "A01", "roleCard": "Verifier."}],
+                workBinding=work_binding,
+            )
+            registered = asyncio.run(tools["campaign.register"].fn(spec=semantic))
+            ref = registered.structured_content["campaignRef"]
+
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        module.GATEWAY_BEARER_ENV: str(gateway_credential),
+                    },
+                ),
+                mock.patch.object(
+                    module.OfficialMcpClient,
+                    "call_tool",
+                    return_value=(
+                        False,
+                        {
+                            "workRef": work_binding["workRef"],
+                            "revision": work_binding["workRevision"],
+                            "snapshotDigest": work_binding["workSnapshotDigest"],
+                        },
+                    ),
+                ) as work_get,
+                mock.patch.object(
+                    module.BrowserlessAutomationService,
+                    "_gate_unrecorded_materializations",
+                ) as provider_gate,
+                mock.patch.object(
+                    module.BrowserlessAutomationService,
+                    "_temporal_admit",
+                    return_value={"disposition": "admitted", "workflowId": "wf-current"},
+                ) as temporal,
+            ):
+                launched = asyncio.run(tools["campaign.launch"].fn(campaignRef=ref))
+
+            self.assertFalse(launched.is_error, launched.structured_content)
+            work_get.assert_called_once_with(
+                "work.get", {"workRef": work_binding["workRef"]}
+            )
+            provider_gate.assert_called_once()
+            temporal.assert_called_once()
 
     def test_reconcile_tool_admits_temporal_instead_of_direct_raw_reconcile(self):
         text = (ROOT / "scripts/agent_automation_mcp.py").read_text()

@@ -105,6 +105,12 @@ def current_spec_dict(spec: CampaignLaunchSpec) -> dict[str, Any]:
     }
     if spec.shared_attachments:
         value["sharedAttachments"] = [item.canonical() for item in spec.shared_attachments]
+    if spec.work_binding is not None:
+        value["workBinding"] = {
+            "workRef": spec.work_binding.work_ref,
+            "workRevision": spec.work_binding.work_revision,
+            "workSnapshotDigest": spec.work_binding.work_snapshot_digest,
+        }
     return value
 
 
