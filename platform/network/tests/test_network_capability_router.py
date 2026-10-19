@@ -75,6 +75,11 @@ def test_stale_kernel_qualification_is_not_promoted_to_ready(tmp_path, monkeypat
     p = tmp_path / "evidence.json"
     p.write_text(json.dumps(evidence))
     monkeypatch.setattr(mod, "NETWORK_ROOT", tmp_path)
+    monkeypatch.setattr(
+        mod,
+        "_verify_local_evidence",
+        lambda _path: {"valid": True, "standing": "CURRENT_COMMITTED"},
+    )
     route = {
         "readiness": {
             "kind": "evidence-current-kernel",
@@ -116,3 +121,62 @@ def test_windows_real_chrome_projection_is_catalogued_as_network_only_route():
     assert route["providerProfileId"] == "surfshark:th-bkk"
     assert set(["windows", "cross-os", "browser-egress", "provider-egress", "fail-closed"]).issubset(route["provides"])
     assert "browser-control" not in route["provides"]
+
+
+def test_matching_kernel_and_claims_cannot_override_invalid_evidence(tmp_path, monkeypatch):
+    evidence = {
+        "platformEvidence": {"kernelRelease": "same-kernel"},
+        "generic": {"udpQuicIsolatedTun": "PASS", "netnsTopology": "PASS"},
+    }
+    p = tmp_path / "evidence.json"
+    p.write_text(json.dumps(evidence))
+    monkeypatch.setattr(mod, "NETWORK_ROOT", tmp_path)
+    monkeypatch.setattr(
+        mod,
+        "_verify_local_evidence",
+        lambda _path: {"valid": False, "standing": "EVIDENCE_NOT_COMMITTED"},
+        raising=False,
+    )
+    route = {
+        "readiness": {
+            "kind": "evidence-current-kernel",
+            "evidencePath": "evidence.json",
+            "requiredClaims": {
+                "generic.udpQuicIsolatedTun": "PASS",
+                "generic.netnsTopology": "PASS",
+            },
+        }
+    }
+    result = mod.probe_route(route, current_kernel="same-kernel")
+    assert result["ready"] is False
+    assert result["standing"] == "QUALIFICATION_EVIDENCE_INVALID"
+
+
+def test_matching_kernel_and_claims_require_verified_evidence(tmp_path, monkeypatch):
+    evidence = {
+        "platformEvidence": {"kernelRelease": "same-kernel"},
+        "generic": {"udpQuicIsolatedTun": "PASS", "netnsTopology": "PASS"},
+    }
+    p = tmp_path / "evidence.json"
+    p.write_text(json.dumps(evidence))
+    monkeypatch.setattr(mod, "NETWORK_ROOT", tmp_path)
+    monkeypatch.setattr(
+        mod,
+        "_verify_local_evidence",
+        lambda _path: {"valid": True, "standing": "CURRENT_COMMITTED"},
+        raising=False,
+    )
+    route = {
+        "readiness": {
+            "kind": "evidence-current-kernel",
+            "evidencePath": "evidence.json",
+            "requiredClaims": {
+                "generic.udpQuicIsolatedTun": "PASS",
+                "generic.netnsTopology": "PASS",
+            },
+        }
+    }
+    result = mod.probe_route(route, current_kernel="same-kernel")
+    assert result["ready"] is True
+    assert result["standing"] == "READY"
+    assert result["evidenceStanding"] == "CURRENT_COMMITTED"

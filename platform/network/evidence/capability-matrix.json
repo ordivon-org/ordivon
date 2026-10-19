@@ -41,10 +41,17 @@
     }
   },
   "standardLinux": {
-    "standing": "STANDARD_LINUX_REFERENCE_GRADUATED",
+    "standing": "HISTORICAL_REFERENCE_PASS_REQUALIFICATION_REQUIRED",
+    "historicalStanding": "STANDARD_LINUX_REFERENCE_GRADUATED",
     "entryPoint": "task reference:linux:accept",
     "evidence": "evidence/reference-linux-20260912.json",
-    "capabilities": {
+    "currentness": {
+      "standing": "UNBOUND_HISTORICAL_EVIDENCE",
+      "reason": "2026-09-12 reference evidence predates current source-fingerprint binding and cannot establish present source equivalence",
+      "requalifyWith": "task reference:linux:accept",
+      "sourceScopeOwner": ".github/workflows/network-reference-linux.yml"
+    },
+    "historicalCapabilities": {
       "tcNetem": "PASS",
       "containerlab": "PASS",
       "kernelWireguard": "PASS",

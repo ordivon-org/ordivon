@@ -28,6 +28,6 @@ Reference acceptance covers:
 3. kernel-WireGuard lifecycle;
 4. direct pinned `wireguard-go` userspace TUN/UAPI lifecycle as a differential counterpart to kernel WireGuard.
 
-## Current standing
+## Evidence standing
 
-`STANDARD_LINUX_REFERENCE_GRADUATED` on a clean Arch Linux KVM guest. The authority evidence is `../../evidence/reference-linux-20260912.json`. The acceptance run used an immutable qcow2 base plus a disposable overlay and local OCI/tool fixtures so registry or module-proxy availability was not part of network correctness.
+The 2026-09-12 clean Arch Linux KVM run remains a valid historical `STANDARD_LINUX_REFERENCE_GRADUATED` witness in `../../evidence/reference-linux-20260912.json`. It is **not present-source qualification** because that evidence predates source-fingerprint binding. Current standing is `HISTORICAL_REFERENCE_PASS_REQUALIFICATION_REQUIRED`; rerun `task reference:linux:accept` on an eligible standard-Linux runner before promoting the current source. The historical run used an immutable qcow2 base plus a disposable overlay and local OCI/tool fixtures so registry or module-proxy availability was not part of network correctness.

@@ -52,7 +52,7 @@ def test_verify_local_rejects_semantic_report_drift(tmp_path):
     report["generic"]["fabricatedCurrentCapability"] = "PASS"
     out.write_text(json.dumps(report, indent=2) + "\n")
 
-    proc = run_report("verify-local", out)
+    proc = run_report("verify-local-candidate", out)
     assert proc.returncode != 0
     assert "reportProjection" in (proc.stdout + proc.stderr)
 
@@ -62,6 +62,18 @@ def test_verify_local_rejects_forged_source_revision(tmp_path):
     report["authority"]["sourceRevision"] = "0" * 40
     out.write_text(json.dumps(report, indent=2) + "\n")
 
-    proc = run_report("verify-local", out)
+    proc = run_report("verify-local-candidate", out)
     assert proc.returncode != 0
     assert "sourceRevision" in (proc.stdout + proc.stderr)
+
+
+def test_verify_local_candidate_is_distinct_from_committed_currentness(tmp_path):
+    out, _ = generate_report(tmp_path)
+
+    candidate = run_report("verify-local-candidate", out)
+    assert candidate.returncode == 0
+    assert "evidence-local-candidate=PASS" in candidate.stdout
+
+    committed = run_report("verify-local", out)
+    assert committed.returncode != 0
+    assert "canonicalEvidencePath" in (committed.stdout + committed.stderr)

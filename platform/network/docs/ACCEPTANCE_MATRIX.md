@@ -71,4 +71,4 @@ The report records:
 
 ## Standard-Linux reference authority
 
-The current reference standing is **STANDARD_LINUX_REFERENCE_GRADUATED**. The authority record is `evidence/reference-linux-20260912.json`. Local WSL evidence and standard-Linux reference evidence are intentionally separate projections: WSL proves the real workstation path; KVM reference Linux proves kernel capabilities unavailable to WSL.
+The last accepted standard-Linux authority record is `evidence/reference-linux-20260912.json`, but its currentness is **UNBOUND_HISTORICAL_EVIDENCE** because it predates source-fingerprint binding. The matrix therefore records `HISTORICAL_REFERENCE_PASS_REQUALIFICATION_REQUIRED` until `task reference:linux:accept` is replayed on an eligible standard-Linux runner. Local WSL evidence and standard-Linux reference evidence remain intentionally separate projections.

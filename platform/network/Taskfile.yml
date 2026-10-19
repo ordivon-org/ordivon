@@ -579,16 +579,21 @@ tasks:
       - task: accept:live
       - python3 scripts/capability-report.py write-local
 
+  evidence:verify-local-candidate:
+    desc: Verify a freshly generated local capability candidate against current source/platform semantics without granting committed-current standing
+    cmds:
+      - python3 scripts/capability-report.py verify-local-candidate
+
   evidence:verify-local:
-    desc: Fail if the checked-in local capability report no longer matches the generic source or current platform fingerprint
+    desc: Fail unless the canonical local capability report is current, committed, source-bound, and carried by a dedicated evidence commit
     cmds:
       - python3 scripts/capability-report.py verify-local
 
   evidence:refresh-local:
-    desc: Re-run full local graduation and regenerate the current capability report
+    desc: Re-run full local graduation and generate a verified candidate report; committed-current standing requires a later dedicated evidence commit
     cmds:
       - task: accept:local
-      - task: evidence:verify-local
+      - task: evidence:verify-local-candidate
 
   reference:linux:preflight:
     desc: Require a non-WSL Linux runner with netem, Docker, containerlab, and kernel WireGuard
