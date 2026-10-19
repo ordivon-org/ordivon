@@ -59,7 +59,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(value["materializationCarrier"], "windows-user-browser")
         self.assertEqual(
             value["windowsUserBrowser"]["workspaceId"],
-            "ws-user-browser-prod-r1-20260922",
+            "ws-user-browser-prod-r2-20261018",
         )
         self.assertEqual(
             value["browserSubstrate"]["endpoints"][0]["networkNamespace"], "nv2-browserless-prod"

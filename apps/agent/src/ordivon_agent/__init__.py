@@ -6,6 +6,7 @@ from .chat_conversation_carrier_r1 import (
     ChatConversationCarrierBridge,
     ChatConversationMcpPort,
     ChatConversationSlot,
+    create_live_chat_conversation_bridge,
 )
 from .cognitive_delta_r1 import (
     AgentCognitiveDeltaError,
@@ -69,6 +70,7 @@ __all__ = [
     "ChatConversationCarrierBridge",
     "ChatConversationMcpPort",
     "ChatConversationSlot",
+    "create_live_chat_conversation_bridge",
     "AgentOrientationViewError",
     "project_agent_orientation_view",
     "AgentCognitiveDeltaError",

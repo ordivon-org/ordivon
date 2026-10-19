@@ -10,11 +10,13 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 from anc_canonical import JsonValue, canonical_digest
 from ordivon_harness.agent_tool_observation import HarnessToolObservation
 from ordivon_harness.domain_tools import DomainToolCatalog
+from ordivon_harness.mcp_http_client import LoopbackMcpEndpoint, OfficialMcpClient
 from ordivon_harness.ordivon.model import AgentToolCall, AgentToolDefinition
 from ordivon_harness.ordivon.tool_errors import ToolBridgeError, ToolBridgeErrorKind
 
@@ -90,9 +92,7 @@ class ChatConversationCarrierBinding:
                 "kind": "ordivon.chat-conversation-carrier-binding",
                 "parentHarnessRunId": self.parent_harness_run_id,
                 "campaignRef": self.campaign_ref,
-                "slots": [
-                    {"role": item.role, "agentId": item.agent_id} for item in self.slots
-                ],
+                "slots": [{"role": item.role, "agentId": item.agent_id} for item in self.slots],
             }
         )
 
@@ -117,9 +117,7 @@ class ChatConversationCarrierBinding:
                 kind=ToolBridgeErrorKind.AUTHORITY_DENIED,
             )
         agent_id = parts[2]
-        expected_suffix = hashlib.sha256(
-            f"{self.digest}|{agent_id}".encode()
-        ).hexdigest()[:24]
+        expected_suffix = hashlib.sha256(f"{self.digest}|{agent_id}".encode()).hexdigest()[:24]
         if parts[3] != expected_suffix:
             raise ToolBridgeError(
                 "Chat childRef identity digest differs",
@@ -134,17 +132,13 @@ class ChatConversationCarrierBinding:
         )
 
     def child_ref(self, slot: ChatConversationSlot) -> str:
-        suffix = hashlib.sha256(
-            f"{self.digest}|{slot.agent_id}".encode()
-        ).hexdigest()[:24]
+        suffix = hashlib.sha256(f"{self.digest}|{slot.agent_id}".encode()).hexdigest()[:24]
         return f"chat-child:{self.parent_key}:{slot.agent_id}:{suffix}"
 
     def turn_ref(self, child_ref: str, delegation_key: str) -> str:
         self.slot_for_child(child_ref)
         key = _text(delegation_key, "Chat delegation key", max_bytes=200)
-        suffix = hashlib.sha256(
-            f"{self.digest}|{child_ref}|{key}".encode()
-        ).hexdigest()[:32]
+        suffix = hashlib.sha256(f"{self.digest}|{child_ref}|{key}".encode()).hexdigest()[:32]
         slot = self.slot_for_child(child_ref)
         return f"chat-turn:{self.parent_key}:{slot.agent_id}:{suffix}"
 
@@ -226,9 +220,7 @@ _AGENT_RELEASE = AgentToolDefinition(
         "type": "object",
         "additionalProperties": False,
         "required": ["childRef"],
-        "properties": {
-            "childRef": {"type": "string", "minLength": 1, "maxLength": 256}
-        },
+        "properties": {"childRef": {"type": "string", "minLength": 1, "maxLength": 256}},
     },
 )
 
@@ -250,6 +242,9 @@ class ChatConversationCarrierBridge:
         self.binding = binding
         self.client = client
         self.catalog_digest = self.catalog.digest
+        self.grant_digest = self.catalog._granted_digest(
+            tuple(tool.name for tool in self.catalog.tools)
+        )
         self.bridge_identity: dict[str, JsonValue] = {
             "schemaVersion": 1,
             "kind": "ordivon.chat-conversation-agent-carrier",
@@ -365,6 +360,10 @@ class ChatConversationCarrierBridge:
                 },
                 reconciled=True,
             )
+        prompt_sent = payload.get("promptSent")
+        delivery_standing = (
+            "SENT" if prompt_sent is True else "PREPARING" if prompt_sent is False else "UNKNOWN"
+        )
         return HarnessToolObservation(
             tool_call_id=call.tool_call_id,
             tool_name=call.name,
@@ -377,7 +376,8 @@ class ChatConversationCarrierBridge:
                 "campaignRef": self.binding.campaign_ref,
                 "agentId": slot.agent_id,
                 "placementAction": payload.get("placementAction"),
-                "promptSent": payload.get("promptSent"),
+                "promptSent": prompt_sent,
+                "deliveryStanding": delivery_standing,
                 "turnRequestId": payload.get("turnRequestId"),
                 "providerAdmission": payload,
             },
@@ -393,9 +393,7 @@ class ChatConversationCarrierBridge:
             )
             role = _text(args["role"], "Chat child role", max_bytes=200)
             objective = _text(args["objective"], "Chat child objective", max_bytes=24576)
-            delegation_key = _text(
-                args["delegationKey"], "Chat delegation key", max_bytes=200
-            )
+            delegation_key = _text(args["delegationKey"], "Chat delegation key", max_bytes=200)
             refs_raw = args.get("contextRefs", [])
             if not isinstance(refs_raw, list) or any(not isinstance(v, str) for v in refs_raw):
                 raise ToolBridgeError(
@@ -426,12 +424,8 @@ class ChatConversationCarrierBridge:
                 call,
                 slot=slot,
                 child_ref=child_ref,
-                delegation_key=_text(
-                    args["delegationKey"], "Chat delegation key", max_bytes=200
-                ),
-                objective=_text(
-                    args["objective"], "Chat follow-up objective", max_bytes=24576
-                ),
+                delegation_key=_text(args["delegationKey"], "Chat delegation key", max_bytes=200),
+                objective=_text(args["objective"], "Chat follow-up objective", max_bytes=24576),
             )
 
         if call.name == "agent.observe":
@@ -515,9 +509,7 @@ class ChatConversationCarrierBridge:
                 },
             )
             status = (
-                "unknown"
-                if payload.get("kind") == "ordivon.chat-agent-unknown"
-                else "observed"
+                "unknown" if payload.get("kind") == "ordivon.chat-agent-unknown" else "observed"
             )
             return HarnessToolObservation(
                 tool_call_id=call.tool_call_id,
@@ -541,10 +533,27 @@ class ChatConversationCarrierBridge:
         )
 
 
+def create_live_chat_conversation_bridge(
+    binding: ChatConversationCarrierBinding,
+    *,
+    endpoint_url: str = "http://127.0.0.1:8896/mcp",
+    bearer_token_file: Path = Path("/etc/ordivon/agent-automation-mcp.token"),
+    timeout_seconds: float = 30.0,
+) -> ChatConversationCarrierBridge:
+    """Compose the existing Agent Automation MCP into the Chat carrier."""
+    client = OfficialMcpClient(
+        LoopbackMcpEndpoint(endpoint_url),
+        bearer_token_file=Path(bearer_token_file),
+        timeout_seconds=timeout_seconds,
+    )
+    return ChatConversationCarrierBridge(binding, client)
+
+
 __all__ = [
     "CHAT_CONVERSATION_AGENT_CATALOG",
     "ChatConversationCarrierBinding",
     "ChatConversationCarrierBridge",
     "ChatConversationMcpPort",
     "ChatConversationSlot",
+    "create_live_chat_conversation_bridge",
 ]
