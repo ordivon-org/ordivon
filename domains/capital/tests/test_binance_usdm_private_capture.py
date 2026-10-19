@@ -20,10 +20,48 @@ def test_private_capture_source_has_no_trade_or_mutation_calls():
     assert all(token not in source for token in forbidden)
 
 
-def test_private_runner_defaults_to_runtime_bound_credential_path():
+def test_private_runner_defaults_to_systemd_bound_credential_path():
     source = (ROOT / "src/ordivon_capital/trading/binance_usdm_private_capture.py").read_text()
-    assert "/run/ordivon/inputs/binance-observer" in source
+    assert 'os.environ.get("CREDENTIALS_DIRECTORY")' in source
+    assert "/run/ordivon/inputs/binance-observer" not in source
     assert "/root/.config/ordivon/secrets/binance" not in source
+
+
+def test_cli_prefers_systemd_bound_credential_directory(monkeypatch, capsys):
+    import sys
+
+    from ordivon_capital.trading import binance_usdm_private_capture as module
+
+    observed = {}
+
+    def fake_capture(**kwargs):
+        observed.update(kwargs)
+        return {"standing": "READ_ONLY_PRIVATE_REALITY_CAPTURED"}
+
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/capture-bound-test")
+    monkeypatch.setattr(module, "capture", fake_capture)
+    monkeypatch.setattr(module, "qualification_summary", lambda result: {
+        "standing": result["standing"]
+    })
+    monkeypatch.setattr(sys, "argv", ["capture-binance-usdm-private-r1", "--symbol", "SOXLUSDT"])
+    assert module.main() == 0
+    assert observed["credential_dir"] == Path("/run/credentials/capture-bound-test")
+    assert "READ_ONLY_PRIVATE_REALITY_CAPTURED" in capsys.readouterr().out
+
+
+def test_cli_rejects_missing_credential_binding(monkeypatch):
+    import sys
+
+    import pytest
+
+    from ordivon_capital.trading import binance_usdm_private_capture as module
+
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["capture-binance-usdm-private-r1"])
+    monkeypatch.setattr(module, "capture", lambda **kwargs: pytest.fail("unbound capture"))
+    with pytest.raises(SystemExit) as error:
+        module.main()
+    assert error.value.code == 2
 
 
 def test_qualification_summary_omits_account_values_and_order_trade_details():
@@ -188,6 +226,7 @@ def test_cli_stdout_never_contains_raw_private_account_payload(monkeypatch, caps
             }
         },
     })
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/run/credentials/fake-observer")
     monkeypatch.setattr(sys, "argv", ["capture-binance-usdm-private-r1", "--symbol", "SOXLUSDT"])
     assert m.main() == 3
     output = capsys.readouterr().out

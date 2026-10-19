@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
@@ -306,13 +307,16 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", default=None)
+    bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     parser.add_argument(
         "--credential-dir",
         type=Path,
-        default=Path("/run/ordivon/inputs/binance-observer"),
+        default=Path(bound_dir) if bound_dir else None,
     )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.credential_dir is None:
+        parser.error("requires a systemd CREDENTIALS_DIRECTORY or explicit --credential-dir")
     result = capture(symbol=args.symbol, credential_dir=args.credential_dir)
     rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
     if args.output:
