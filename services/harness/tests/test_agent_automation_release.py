@@ -155,6 +155,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("scripts/browser_security_pool_runner.py", r.RELEASE_PATHS)
         self.assertIn("scripts/browser_security_browserless_canary.py", r.RELEASE_PATHS)
         self.assertIn("scripts/browserless_image_promotion.py", r.RELEASE_PATHS)
+        self.assertNotIn("scripts/browser_use_windows_cdp.py", r.RELEASE_PATHS)
+        self.assertFalse((ROOT / "scripts/browser_use_windows_cdp.py").exists())
 
     def test_worker_runtime_import_preflight_uses_exact_temporal_worker_python(self):
         with tempfile.TemporaryDirectory() as td:

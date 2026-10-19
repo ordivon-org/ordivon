@@ -189,6 +189,18 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
             ["browser-use-browserless-v1"],
         )
 
+    def test_retired_windows_cdp_readiness_kind_is_not_dispatchable(self):
+        value = R.probe_route(
+            {
+                "readiness": {
+                    "kind": "browser_use_windows_cdp",
+                    "scriptPath": "scripts/browser_use_windows_cdp.py",
+                }
+            },
+            set(),
+        )
+        self.assertEqual(value, {"ready": False, "standing": "UNKNOWN_READINESS_KIND"})
+
     def test_static_incompatible_exact_route_is_not_readiness_probed(self):
         with mock.patch.object(
             R,
