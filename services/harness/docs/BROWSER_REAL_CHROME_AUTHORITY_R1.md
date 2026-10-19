@@ -10,8 +10,6 @@ launch a substitute browser, or bypass browser/provider security controls.
 
 - Chrome owns the user profile, authenticated web state, and explicit remote-debugging consent.
 - Workstation owns the pinned Browser Harness 0.1.13 realization; Windows Runtime admits PowerShell under active_user and the provider binding resolves the exact Workstation-managed Browser Harness path.
-- Agent Automation owns the persistent connection carrier required to keep one exact local-Chrome Browser Harness client alive across materialize/observe/release jobs; the carrier source is shipped with the immutable Harness release and projected into Windows by the Agent Automation release owner.
-- Windows Task Scheduler owns that carrier process lifetime under the logged-in Interactive/Limited user. The carrier consumes Workstation-realized Browser Harness bytes; it does not become a second package/materialization owner.
 - Windows Runtime active_user owns physical Browser Harness execution.
 - Browser Capability Router owns only pre-execution route selection.
 - The caller/domain owner remains responsible for browser-control and external-effect authority.

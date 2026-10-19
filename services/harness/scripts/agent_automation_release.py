@@ -43,12 +43,6 @@ WINDOWS_USER_BROWSER_DRIVER = Path(
     "/mnt/c/ProgramData/Ordivon/chat-ingress/windows_user_browser_chatgpt.ps1"
 )
 WINDOWS_USER_BROWSER_RELEASE_DRIVER = Path("scripts/windows_user_browser_chatgpt.ps1")
-WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER = Path(
-    "/mnt/c/ProgramData/Ordivon/chat-ingress/windows_real_chrome_browser_harness_carrier.ps1"
-)
-WINDOWS_REAL_CHROME_BROWSER_HARNESS_RELEASE_CARRIER = Path(
-    "scripts/windows_real_chrome_browser_harness_carrier.ps1"
-)
 MARKER = ".ordivon-agent-automation-release.json"
 PROVIDER_POLICY_REL = Path("scripts/provider_boundary_diagnosis.py")
 ADMISSION_ROOT = Path("/root/.local/state/ordivon-workstation/agent-automation/state")
@@ -112,7 +106,6 @@ RELEASE_PATHS = (
     "scripts/standard_identifiers.py",
     "scripts/windows_user_browser_materialization_target.py",
     "scripts/windows_user_browser_chatgpt.ps1",
-    "scripts/windows_real_chrome_browser_harness_carrier.ps1",
     "src/anc_canonical",
     "src/ordivon_harness/__init__.py",
     "src/ordivon_harness/version.py",
@@ -729,34 +722,6 @@ def sync_windows_user_browser_driver(
     observed = sha(stage_path.read_bytes())
     if observed != source_digest:
         raise ReleaseError("Windows user-browser staged driver differs from active release")
-    return {
-        "schemaVersion": 1,
-        "standing": "CURRENT",
-        "sourcePath": str(source),
-        "stagePath": str(stage_path),
-        "sourceDigest": source_digest,
-        "stageDigest": observed,
-        "previousStageDigest": previous_digest,
-    }
-
-
-def sync_windows_real_chrome_browser_harness_carrier(
-    release: Path,
-    stage_path: Path = WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER,
-) -> dict:
-    """Project the exact Harness-owned persistent real-Chrome carrier into Windows."""
-    source = Path(release) / WINDOWS_REAL_CHROME_BROWSER_HARNESS_RELEASE_CARRIER
-    stage_path = Path(stage_path)
-    if not source.is_file():
-        raise ReleaseError(f"candidate lacks real-Chrome Browser Harness carrier: {source}")
-    raw = source.read_bytes()
-    source_digest = sha(raw)
-    previous_digest = sha(stage_path.read_bytes()) if stage_path.is_file() else None
-    stage_path.parent.mkdir(parents=True, exist_ok=True)
-    write_atomic(stage_path, raw, 0o600)
-    observed = sha(stage_path.read_bytes())
-    if observed != source_digest:
-        raise ReleaseError("real-Chrome Browser Harness staged carrier differs from active release")
     return {
         "schemaVersion": 1,
         "standing": "CURRENT",
@@ -1440,11 +1405,6 @@ def activate(repo: Path, revision: str) -> dict:
             if WINDOWS_USER_BROWSER_DRIVER.is_file()
             else None
         )
-        old_real_chrome_browser_harness_carrier = (
-            WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER.read_bytes()
-            if WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER.is_file()
-            else None
-        )
         old_worker = (
             (SYSTEMD / WORKER_UNIT).read_bytes() if (SYSTEMD / WORKER_UNIT).is_file() else None
         )
@@ -1477,9 +1437,6 @@ def activate(repo: Path, revision: str) -> dict:
             switched = True
             provider_policy_postswitch = require_current_provider_policy_source_current(repo, commit)
             user_browser_driver = sync_windows_user_browser_driver(release)
-            real_chrome_browser_harness_carrier = (
-                sync_windows_real_chrome_browser_harness_carrier(release)
-            )
             worker_source = release / "systemd" / WORKER_UNIT
             if not worker_source.is_file():
                 raise ReleaseError("candidate lacks production worker unit")
@@ -1522,7 +1479,6 @@ def activate(repo: Path, revision: str) -> dict:
                 "providerPolicyPrecheck": provider_policy_precheck,
                 "providerPolicyCurrentness": provider_policy_postswitch,
                 "windowsUserBrowserDriverCurrentness": user_browser_driver,
-                "windowsRealChromeBrowserHarnessCarrierCurrentness": real_chrome_browser_harness_carrier,
                 "materializationLedgerMigration": ledger_migration,
                 "materializationStateMigration": state_migration,
                 "cliAdmissionClosed": False,
@@ -1542,11 +1498,6 @@ def activate(repo: Path, revision: str) -> dict:
             restore_optional_file(CONFIG, old_config, 0o600)
             restore_optional_file(
                 WINDOWS_USER_BROWSER_DRIVER, old_user_browser_driver, 0o600
-            )
-            restore_optional_file(
-                WINDOWS_REAL_CHROME_BROWSER_HARNESS_CARRIER,
-                old_real_chrome_browser_harness_carrier,
-                0o600,
             )
             restore_optional_file(SYSTEMD / WORKER_UNIT, old_worker, 0o644)
             restore_optional_file(SYSTEMD / MCP_UNIT, old_mcp, 0o644)
