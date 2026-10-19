@@ -621,7 +621,7 @@ def test_whole_chrome_arg_regex_has_exact_powershell_escapes():
     assert "('--proxy-server='+$ExpectedProxy)" in script
 
 
-def test_windows_user_browser_observe_uses_first_party_turn_data_not_dom_markers():
+def test_windows_user_browser_observe_uses_first_party_api_with_rendered_turn_fallback_not_custom_markers():
     script = (Path(__file__).resolve().parents[1] / "scripts" / "windows_user_browser_chatgpt.ps1").read_text()
     assert "function Get-FirstPartyTurnObservation" in script
     assert "/backend-api/conversation/" in script
@@ -634,8 +634,10 @@ def test_windows_user_browser_observe_uses_first_party_turn_data_not_dom_markers
     observer = script.split("function Get-FirstPartyTurnObservation", 1)[1].split(
         "\nfunction ", 1
     )[0]
-    assert "data-content-search-turn-key" not in observer
-    assert 'return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-read-http-" + response.status)' in observer
+    assert "data-content-search-turn-key" in observer
+    assert "data-content-search-unit-key" in observer
+    assert "data-talvt-turn-state" in observer
+    assert 'return observeDom("conversation-read-http-" + response.status)' in observer
 
 
 def test_windows_user_browser_requires_first_party_observer_before_send():
@@ -815,3 +817,173 @@ def test_windows_user_browser_persistent_binding_is_fail_closed_and_never_starts
     assert "BU_CDP_WS" not in evaluate
     assert "BU_CDP_URL" not in evaluate
     assert "ClientWebSocket" not in evaluate
+
+
+def test_windows_user_browser_object_lists_are_materialized_with_toarray_for_windows_powershell_51():
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    for function_name, variable in (
+        ("Find-BrowserForResource", "matches"),
+        ("Get-DevToolsPageTargets", "targets"),
+        ("Get-FirstPartyDevToolsTargets", "matches"),
+    ):
+        block = script.split("function " + function_name, 1)[1].split("\nfunction ", 1)[0]
+        assert "return $" + variable + ".ToArray()" in block
+        assert "return @($" + variable + ")" not in block
+
+def test_windows_user_browser_first_party_observer_falls_back_to_rendered_turn_dom_when_api_unavailable():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is needed to evaluate the embedded first-party observer")
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    expression = source.split('$expression=@"', 1)[1].split('\n"@', 1)[0].strip()
+    expression = expression.replace("$cidJson", json.dumps("conversation-1"))
+    expression = expression.replace("$effectMarkerJson", json.dumps("EFFECT_ID=effect-1"))
+
+    cases = [
+        {
+            "name": "exact-complete-dom-turn-captures",
+            "turns": [
+                {
+                    "key": "fallback-turn-1",
+                    "state": "complete",
+                    "units": [
+                        {"key": "fallback-turn-1:0:user", "text": "hello\nEFFECT_ID=effect-1"},
+                        {"key": "fallback-turn-1:2:assistant", "text": "done"},
+                    ],
+                }
+            ],
+            "expected": "CAPTURED",
+        },
+        {
+            "name": "prefix-must-not-bind-in-dom",
+            "turns": [
+                {
+                    "key": "fallback-turn-1",
+                    "state": "complete",
+                    "units": [
+                        {"key": "fallback-turn-1:0:user", "text": "EFFECT_ID=effect-1-extra"},
+                        {"key": "fallback-turn-1:2:assistant", "text": "wrong"},
+                    ],
+                }
+            ],
+            "expected": "EXPECTED_USER_TURN_NOT_VISIBLE",
+        },
+        {
+            "name": "user-only-dom-turn-is-not-complete",
+            "turns": [
+                {
+                    "key": "fallback-turn-1",
+                    "state": "complete",
+                    "units": [
+                        {"key": "fallback-turn-1:0:user", "text": "EFFECT_ID=effect-1"},
+                    ],
+                }
+            ],
+            "expected": "ASSISTANT_OUTPUT_NOT_COMPLETE",
+        },
+        {
+            "name": "noncomplete-state-does-not-capture",
+            "turns": [
+                {
+                    "key": "fallback-turn-1",
+                    "state": "streaming",
+                    "units": [
+                        {"key": "fallback-turn-1:0:user", "text": "EFFECT_ID=effect-1"},
+                        {"key": "fallback-turn-1:2:assistant", "text": "partial"},
+                    ],
+                }
+            ],
+            "expected": "ASSISTANT_OUTPUT_NOT_COMPLETE",
+        },
+    ]
+    runner = """
+const expression = %s;
+const cases = %s;
+
+function makeUnit(row) {
+  return {
+    innerText: row.text,
+    textContent: row.text,
+    getAttribute(name) {
+      if (name === 'data-content-search-unit-key') return row.key;
+      if (name === 'data-chatgpt-search-message-ids') return null;
+      return null;
+    },
+    querySelector(selector) {
+      if (selector === '[data-markdown-text-style="assistant-message"]' && row.key.endsWith(':assistant')) {
+        return {innerText: row.text, textContent: row.text};
+      }
+      return null;
+    },
+  };
+}
+
+function makeTurn(row) {
+  const units = row.units.map(makeUnit);
+  return {
+    getAttribute(name) {
+      if (name === 'data-content-search-turn-key') return row.key;
+      if (name === 'data-talvt-turn-state') return row.state;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-content-search-unit-key]') return units;
+      return [];
+    },
+    querySelector() { return null; },
+    closest() { return null; },
+  };
+}
+
+(async () => {
+  const results = [];
+  for (const c of cases) {
+    global.fetch = async () => ({ok: false, status: 404});
+    global.document = {
+      querySelectorAll(selector) {
+        if (selector === '[data-content-search-turn-key]') return c.turns.map(makeTurn);
+        return [];
+      },
+    };
+    const result = await eval(expression);
+    results.push({
+      name: c.name,
+      actual: result.standing,
+      expected: c.expected,
+      detail: result.detail,
+      output: result.assistantOutput,
+    });
+  }
+  console.log(JSON.stringify(results));
+})().catch(error => {console.error(String(error));process.exit(1)});
+""" % (json.dumps(expression), json.dumps(cases))
+    completed = subprocess.run(
+        [node], input=runner, text=True, capture_output=True, timeout=20
+    )
+    assert completed.returncode == 0, completed.stderr
+    rows = json.loads(completed.stdout)
+    assert [row for row in rows if row["actual"] != row["expected"]] == []
+    captured = next(row for row in rows if row["name"] == "exact-complete-dom-turn-captures")
+    assert captured["output"] == "done"
+
+def test_windows_user_browser_first_party_observer_declares_current_dom_turn_contract():
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "scripts"
+        / "windows_user_browser_chatgpt.ps1"
+    ).read_text()
+    assert "data-content-search-turn-key" in script
+    assert "data-content-search-unit-key" in script
+    assert "data-talvt-turn-state" in script
+    assert 'data-markdown-text-style="assistant-message"' in script
