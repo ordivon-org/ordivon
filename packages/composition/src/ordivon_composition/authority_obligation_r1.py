@@ -170,6 +170,11 @@ def validate_authority_obligation_set(value: dict[str, Any]) -> None:
                 f"duplicate authority obligation id: {obligation_id}",
             )
         seen.add(obligation_id)
+        if obligation["circuitRef"] != value["circuitRef"]:
+            raise AuthorityObligationError(
+                "CIRCUIT_REF_MISMATCH",
+                f"authority obligation {obligation_id} circuitRef mismatch with set",
+            )
         if obligation["required"]:
             expected_required.append(obligation_id)
         embedded = obligation["obligationDigest"]

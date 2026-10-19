@@ -200,3 +200,27 @@ def test_module_does_not_import_owner_internals() -> None:
         "ordivon_host",
     ):
         assert forbidden not in source
+
+
+@pytest.mark.parametrize("changed_ref", ["set", "obligation"])
+def test_authority_obligation_rejects_cross_circuit_graft_even_with_valid_digests(
+    changed_ref: str,
+) -> None:
+    """Content-addressed validity must not hide a cross-Circuit authority binding."""
+    value = compile_authority_obligations(_manifest(), _requirements())
+    foreign = {"id": "circuit:foreign", "digest": _digest("foreign-circuit")}
+    if changed_ref == "set":
+        value["circuitRef"] = foreign
+    else:
+        obligation = value["obligations"][0]
+        obligation["circuitRef"] = foreign
+        obligation["obligationDigest"] = canonical_digest(
+            {key: item for key, item in obligation.items() if key != "obligationDigest"}
+        )
+    value["obligationSetDigest"] = canonical_digest(
+        {key: item for key, item in value.items() if key != "obligationSetDigest"}
+    )
+
+    with pytest.raises(AuthorityObligationError) as error:
+        validate_authority_obligation_set(value)
+    assert error.value.code == "CIRCUIT_REF_MISMATCH"
