@@ -135,3 +135,19 @@ def test_module_does_not_import_browser_or_network_owner_internals():
         "ordivon_gateway",
     ):
         assert forbidden not in source
+
+
+@pytest.mark.parametrize("invalid", ["", "windows", {}, None, 7])
+def test_required_network_features_must_be_an_explicit_sequence(invalid):
+    """Malformed requirement collections must not collapse to zero requirements."""
+    with pytest.raises(BrowserNetworkBindingError) as exc:
+        compile(required_network_features=invalid)
+    assert exc.value.code == "INVALID_NETWORK_REQUIREMENT"
+
+
+@pytest.mark.parametrize("invalid", ["", "provider-currentness", {}, None, 7])
+def test_unresolved_inputs_must_be_an_explicit_sequence(invalid):
+    """Malformed unresolved-input collections must never become execution-ready."""
+    with pytest.raises(BrowserNetworkBindingError) as exc:
+        compile(unresolved_inputs=invalid)
+    assert exc.value.code == "INVALID_UNRESOLVED_INPUT"

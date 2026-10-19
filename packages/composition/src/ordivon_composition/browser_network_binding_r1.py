@@ -134,17 +134,24 @@ def compile_browser_network_binding(
     browser = _copy_browser_route(browser_route)
     network = _copy_network_route(network_route)
 
+    if not isinstance(required_network_features, (tuple, list)) or any(
+        not isinstance(item, str) or not item or item != item.strip()
+        for item in required_network_features
+    ):
+        raise BrowserNetworkBindingError(
+            "INVALID_NETWORK_REQUIREMENT",
+            "required network features must be an explicit sequence of trimmed strings",
+        )
     required = sorted(set(required_network_features))
-    if any(not isinstance(item, str) or not item or item != item.strip() for item in required):
-        raise BrowserNetworkBindingError(
-            "INVALID_NETWORK_REQUIREMENT", "required network features must be trimmed strings"
-        )
 
-    unresolved = sorted(set(unresolved_inputs))
-    if any(not isinstance(item, str) or not item or item != item.strip() for item in unresolved):
+    if not isinstance(unresolved_inputs, (tuple, list)) or any(
+        not isinstance(item, str) or not item or item != item.strip() for item in unresolved_inputs
+    ):
         raise BrowserNetworkBindingError(
-            "INVALID_UNRESOLVED_INPUT", "unresolved inputs must be trimmed strings"
+            "INVALID_UNRESOLVED_INPUT",
+            "unresolved inputs must be an explicit sequence of trimmed strings",
         )
+    unresolved = sorted(set(unresolved_inputs))
 
     missing = sorted(set(required) - set(network["provides"]))
     projection: dict[str, Any] = {
