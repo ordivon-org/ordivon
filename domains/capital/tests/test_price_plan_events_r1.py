@@ -185,3 +185,17 @@ def test_price_plan_cli_is_read_only_and_accepts_offline_kline_fixtures(tmp_path
     assert result["sourceClass"] == "OFFLINE_FIXTURE"
     assert result["effectAllowed"] is False
     assert result["orderSubmissionAttempted"] is False
+
+
+def test_event_carries_immutable_original_age_limit_for_downstream_wake():
+    event = detect_price_plan_event(_plan(), [_bar(0,"99"),_bar(FOUR_HOURS,"101")], observed_at_ms=2*FOUR_HOURS)
+    assert event["maxAgeMs"] == 600_000
+    assert event["kind"] == "ordivon.capital.markets.closed-price-plan-event"
+
+
+def test_bool_is_not_a_valid_plan_age_or_timestamp():
+    bars = [_bar(0, "99"), _bar(FOUR_HOURS, "101")]
+    with pytest.raises(MarketSensorError):
+        detect_price_plan_event({**_plan(), "maxAgeMs": True}, bars, observed_at_ms=2*FOUR_HOURS)
+    with pytest.raises(MarketSensorError):
+        detect_price_plan_event(_plan(), bars, observed_at_ms=True)

@@ -25,7 +25,7 @@ def _fmt(value: Decimal, places: str = "0.000001") -> str:
 
 
 def _validate_timestamp(value: Any, label: str) -> int:
-    if not isinstance(value, int) or value < 0:
+    if type(value) is not int or value < 0:
         raise MarketSensorError(f"{label} must be a non-negative integer")
     return value
 
@@ -414,6 +414,7 @@ def detect_price_plan_event(
         "interval": interval,
         "direction": direction,
         "level": format(level, "f"),
+        "maxAgeMs": age_limit,
         "priorClose": format(before, "f"),
         "currentClose": format(after, "f"),
         "triggerCloseTimeMs": rows[1][1],

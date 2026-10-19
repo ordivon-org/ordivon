@@ -1,6 +1,6 @@
 # SOXLUSDT — closed-Kline review event R1
 
-**Owner:** Capital Markets (observation and trigger) → Harness Agent Automation (wake proposal) → existing Temporal `ordivon.agent.continue` (future dispatch). **No live order effects.**
+**Owner:** Capital Markets (observation and trigger) → Harness (review-only proposal). The existing Temporal `ordivon.agent.continue` is Browserless Agent Automation-owned, **not a qualified native Finance worker**. Native Finance Agent binding, dispatch and notification remain HOLD. **No live order effects.**
 
 ## Currentness / SEE
 
@@ -62,3 +62,12 @@ Bridge output is **a proposal**, not a Temporal admission receipt. Existing `ser
 - Production gaps: refreshable signed account reality when awoken; SOXLUSDT USD-M WebSocket **continuous reconnect and 24h unattended health** (2026-10-18 new `/market/ws/` and `/market/stream` routes DID return mark events in a bounded live read-only probe; old `/ws/` timed out); one durable Agent campaign/session binding; Temporal exactly-once wake admission; operator notification delivery; a live Finance Executor **not yet proven ready**. No service is declared SHIPPED until those pass.
 - If the feed is stale, a candle is incomplete/noncontiguous, or provider/client truth conflicts, emit no wake / no order, surface UNKNOWN.
 - Temporal's durable workflow ID plus the exchange's authoritative execution reconciliation must remain distinct. This read-only market event ID cannot serve as order authorization.
+
+
+## R14 — exact frozen-plan review boundary (2026-10-19)
+
+The Capital event carries the frozen `maxAgeMs`, and Harness independently verifies the canonical plan digest, exact event kind/schema, aligned closed 4h/1d bar, positive finite prior/current closing prices, actual directional crossing and expiration **against the owner's plan age**. Boolean JSON timestamps/ages are rejected. A stale or tampered event cannot become a review proposal by merely claiming `standing=WAKE_REVIEW`.
+
+**Evidence:** Red counterexamples covered stale (but not yet 4h-old) events, changed direction/price/plan values, wrong event kind and boolean timestamps. Following repair, Capital full non-Provider regression, Harness 1240-test non-node suite, Ruff, Capital registry and source projection all passed. A synthetic cross-module smoke proved offline fixture rejection and returned `dispatchEligible=false` for a deliberately source-labelled shape; such a label does not itself authenticate the live Binance provider.
+
+**Still required:** Exact source-attested event provenance, owner-bound Finance Temporal worker/campaign, reviewed frozen numeric plan, verified user notification destination/receipt and exchange-specific post-wake read must each qualify independently. Neither the WebSocket health timer nor this proposal can place, amend, cancel or close an order.
