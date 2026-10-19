@@ -18,6 +18,7 @@
   "nonClaims": [
     "does-not-contain-client-private-key",
     "does-not-contain-client-assigned-address",
-    "does-not-grant-network-or-provider-effect-authority"
+    "does-not-grant-network-or-provider-effect-authority",
+    "provider-site-is-catalog-advertised-not-independent-physical-geolocation"
   ]
 }

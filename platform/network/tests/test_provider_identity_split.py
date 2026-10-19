@@ -18,6 +18,7 @@ def test_provider_profile_contains_only_provider_side_projection():
     assert "private_key" not in raw
     assert "assignedaddress" not in raw
     assert set(value["projectedMaterial"]) == {"endpoint", "server-public-key", "provider-site"}
+    assert "provider-site-is-catalog-advertised-not-independent-physical-geolocation" in value["nonClaims"]
 
 
 def test_client_identity_is_opaque_and_single_session():
