@@ -5,10 +5,13 @@ NetworkRequirement features; the router does not infer requirements from natural
 
 Current routes:
 
-- direct-linux-v1: current Network v2 core/direct Linux path.
-- provider-egress-v1: semantic shared provider-egress through the current compatibility carrier.
-- isolated-tun-v1: full-IP/UDP/QUIC isolated TUN route, admitted only when its qualification evidence
-  is bound to the current kernel.
+- direct-linux-v1: current Network v2 core/direct Linux path, admitted only when the source-bound
+  direct readiness owner proves the target plus core services, DNS A/AAAA, real HTTPS proxy traffic,
+  and live IPv4/IPv6 probes. Target-active alone is not readiness.
+- provider-egress-v1: semantic shared provider-egress through the current compatibility carrier; the
+  installed readiness owner must be byte-identical to its declared source helper before live READY is consumed.
+- isolated-tun-v1: full-IP/UDP/QUIC isolated TUN route, admitted only when its committed qualification
+  evidence is bound to the current kernel.
 
 The router grants no Network authority and no ProviderEffect authority. A selected route is only a
 current compatibility/readiness projection. Historical PASS evidence is not current readiness: an

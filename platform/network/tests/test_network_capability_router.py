@@ -180,3 +180,50 @@ def test_matching_kernel_and_claims_require_verified_evidence(tmp_path, monkeypa
     assert result["ready"] is True
     assert result["standing"] == "READY"
     assert result["evidenceStanding"] == "CURRENT_COMMITTED"
+
+
+def test_direct_route_uses_source_bound_owner_readiness():
+    policy = mod.load_policy()
+    route = next(r for r in policy["routes"] if r["routeId"] == "direct-linux-v1")
+    readiness = route["readiness"]
+
+    assert readiness["kind"] == "command-json"
+    assert readiness["command"] == "/usr/local/libexec/network-v2/direct-linux-ready"
+    assert readiness["sourcePath"] == "scripts/direct-linux-ready.sh"
+    assert readiness["expectedKind"] == "ordivon.network-v2.direct-linux-readiness"
+    assert readiness["expectedStanding"] == "READY"
+
+
+def test_command_json_rejects_installed_source_drift(tmp_path, monkeypatch):
+    source = tmp_path / "scripts" / "ready.sh"
+    source.parent.mkdir(parents=True)
+    source.write_text("#!/bin/sh\necho source\n")
+    installed = tmp_path / "installed-ready"
+    installed.write_text("#!/bin/sh\necho installed\n")
+    installed.chmod(0o755)
+
+    monkeypatch.setattr(mod, "NETWORK_ROOT", tmp_path)
+    route = {
+        "readiness": {
+            "kind": "command-json",
+            "command": str(installed),
+            "sourcePath": "scripts/ready.sh",
+            "expectedKind": "example.readiness",
+            "expectedStanding": "READY",
+        }
+    }
+    result = mod.probe_route(route)
+    assert result["ready"] is False
+    assert result["standing"] == "READINESS_SOURCE_DRIFT"
+
+
+def test_provider_route_uses_source_bound_owner_readiness():
+    policy = mod.load_policy()
+    route = next(r for r in policy["routes"] if r["routeId"] == "provider-egress-v1")
+    readiness = route["readiness"]
+
+    assert readiness["kind"] == "command-json"
+    assert readiness["command"] == "/usr/local/libexec/network-v2/browserless-provider-carrier-ready"
+    assert readiness["sourcePath"] == "consumers/browserless/provider-carrier-ready.sh"
+    assert readiness["expectedKind"] == "ordivon.network-v2.shared-provider-readiness"
+    assert readiness["expectedStanding"] == "READY"
