@@ -70,6 +70,22 @@ class WebInteractionRouteTests(unittest.TestCase):
         d = self.resolve(needs, ("windows_real_chrome",))
         self.assertEqual(d["selectedRoute"], "windows_real_chrome")
 
+    def test_existing_user_session_skill_exposes_bounded_real_chrome_control(self):
+        skill = (
+            ROOT / ".agents" / "skills" / "web-provider-routing" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        for helper in (
+            "click_at_xy",
+            "type_text",
+            "goto_url",
+            "window.scrollBy",
+            "page.back",
+        ):
+            self.assertIn(helper, skill)
+        self.assertIn("re-observe", skill.lower())
+        self.assertIn("provider.commit", skill)
+        self.assertIn("not", skill[skill.index("provider.commit") - 120 : skill.index("provider.commit") + 160].lower())
+
     def test_known_browser_flow_uses_available_playwright(self):
         d = self.resolve(
             R.TaskNeeds(requires_interaction=True, deterministic_browser_flow=True)

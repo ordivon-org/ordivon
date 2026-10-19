@@ -17,20 +17,26 @@ def test_contract_has_no_raw_cdp_domain_operations():
     assert "raw-cdp-is-not-the-browser-domain-api" in contract["nonClaims"]
 
 
-def test_real_chrome_adapter_qualifies_read_only_baseline_only():
+def test_real_chrome_adapter_qualifies_bounded_browser_control_baseline():
     contract = mod.load_contract()
     adapter = next(
         item
         for item in contract["adapters"]
         if item["adapterId"] == "browser-harness-real-chrome-v1"
     )
+    assert adapter["qualificationStanding"] == "QUALIFIED_BROWSER_CONTROL_BASELINE"
     assert set(adapter["qualifiedOperations"]) == {
         "readiness",
         "tabs.list",
         "page.observe-structured",
+        "page.navigate",
+        "page.click",
+        "page.text-entry",
+        "page.scroll",
+        "page.back",
     }
-    effect_by_op = {item["operationId"]: item["effectClass"] for item in contract["operations"]}
-    assert all(effect_by_op[item] == "observation" for item in adapter["qualifiedOperations"])
+    assert "provider.commit" not in adapter["implementationSupports"]
+    assert "provider.commit" not in adapter["qualifiedOperations"]
 
 
 def test_real_chrome_route_binds_to_control_port_adapter():
@@ -52,13 +58,31 @@ def test_real_chrome_observation_is_qualified_but_authority_remains_false():
     assert value["executionDispatched"] is False
 
 
-def test_real_chrome_click_is_not_promoted_from_upstream_capability():
-    value = mod.check_route_binding(
+def test_real_chrome_bounded_interactions_are_qualified_but_not_authorized():
+    for operation in (
+        "page.navigate",
+        "page.click",
+        "page.text-entry",
+        "page.scroll",
+        "page.back",
+    ):
+        value = mod.check_route_binding(
+            "browser-harness-windows-real-chrome-v1",
+            operation=operation,
+        )
+        assert value["standing"] == "QUALIFIED_OPERATION"
+        assert value["operationQualified"] is True
+        assert value["authorityGranted"] is False
+        assert value["browserEffectAuthorized"] is False
+        assert value["providerEffectAuthorized"] is False
+        assert value["executionDispatched"] is False
+
+    commit = mod.check_route_binding(
         "browser-harness-windows-real-chrome-v1",
-        operation="page.click",
+        operation="provider.commit",
     )
-    assert value["standing"] == "HOLD_OPERATION_UNSUPPORTED"
-    assert value["operationQualified"] is False
+    assert commit["standing"] == "HOLD_OPERATION_UNSUPPORTED"
+    assert commit["operationQualified"] is False
 
 
 def test_browserless_bounded_browser_control_baseline_is_qualified_but_not_authorized():

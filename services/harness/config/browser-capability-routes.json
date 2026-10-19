@@ -43,10 +43,15 @@
       "providerFlow": "generic",
       "executor": "browser_harness_windows_real_chrome",
       "substrate": "windows_real_chrome",
-      "priority": 15,
+      "priority": 22,
       "provides": [
         "observe-structured",
         "tabs",
+        "navigate",
+        "click",
+        "text-entry",
+        "scroll",
+        "back",
         "persistent-profile",
         "authenticated-profile",
         "caller-directed",
@@ -76,7 +81,9 @@
       "evidence": [
         "scripts/browser_harness_windows_real_chrome.py",
         "docs/BROWSER_REAL_CHROME_AUTHORITY_R1.md",
-        "catalogs/capabilities/providers/browser-use.md"
+        "catalogs/capabilities/providers/browser-use.md",
+        "runtime-job:job-01a153f0-d76f-7013-bc93-440250733dda",
+        "runtime-job:job-01a15404-f61d-7c32-8ae3-0218d4b7f6c5"
       ],
       "controlPortAdapter": "browser-harness-real-chrome-v1"
     },

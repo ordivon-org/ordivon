@@ -68,20 +68,32 @@
       "implementationSupports": [
         "readiness",
         "tabs.list",
-        "page.observe-structured"
+        "page.observe-structured",
+        "page.navigate",
+        "page.click",
+        "page.text-entry",
+        "page.scroll",
+        "page.back"
       ],
       "qualifiedOperations": [
         "readiness",
         "tabs.list",
-        "page.observe-structured"
+        "page.observe-structured",
+        "page.navigate",
+        "page.click",
+        "page.text-entry",
+        "page.scroll",
+        "page.back"
       ],
-      "qualificationStanding": "QUALIFIED_READ_ONLY_BASELINE",
+      "qualificationStanding": "QUALIFIED_BROWSER_CONTROL_BASELINE",
       "currentnessOwner": "browser-route-readiness",
       "rawProtocolEscapesDomainApi": false,
       "evidence": [
         "runtime-job:job-01a0f76c-f3cd-7c52-9a24-824b53a9edb6",
         "runtime-job:job-01a0f76d-04c2-7ef0-b2d4-f1f0591255a3",
-        "runtime-job:job-01a0f7d7-a038-7352-b2e5-42a429975782"
+        "runtime-job:job-01a0f7d7-a038-7352-b2e5-42a429975782",
+        "runtime-job:job-01a153f0-d76f-7013-bc93-440250733dda",
+        "runtime-job:job-01a15404-f61d-7c32-8ae3-0218d4b7f6c5"
       ]
     },
     {

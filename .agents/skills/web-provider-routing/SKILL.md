@@ -123,9 +123,29 @@ exact connection pending and satisfy the normal Chrome permission UI in the same
 Windows session. Do not retry the connection before approval, do not edit Chrome preference files,
 and do not treat an approval as BrowserControlAuthority or ProviderEffectAuthority.
 
-For admitted read-only control, prefer Browser Harness's domain helpers such as `list_tabs()` and
-`page_info()`; project only the information the task needs. Do not print or persist the
-`DevToolsActivePort` WebSocket path, cookies, saved credentials, or unrelated tab contents.
+For an admitted task that actually requires the existing authenticated user session, reuse the
+Workstation-pinned Browser Harness helper surface through `windows_runtime.active_user`; do not
+invent a second click/type/navigation implementation. Start from a fresh `list_tabs()` /
+`page_info()` or accessibility observation, bind the exact target before effect, then use the
+smallest native helper that matches the task:
+
+- `goto_url(...)` for bounded navigation;
+- accessibility/backend-DOM identity plus `click_at_xy(...)` for click;
+- focus the exact observed textbox then `type_text(...)` for text entry;
+- the existing Browser Use pattern `js("window.scrollBy(...)")` with before/after
+  `window.scrollY` readback for scrolling; do not prefer the raw wheel `scroll(x,y,...)`
+  helper on the current pinned Browser Harness/Chrome pair because that path has timed out;
+- browser navigation history for the BrowserControlPort `page.back` operation.
+
+Re-observe after every meaningful state change and verify the resulting page/domain state. These
+helpers are qualified BrowserControl mechanics only: they are **not** `provider.commit` and do
+not by themselves authorize SEND, POST, purchase, delete, publish, or another consequential
+provider effect. A specifically requested provider commit must keep its existing effect identity,
+domain/provider readback, and UNKNOWN/no-blind-retry semantics.
+
+Keep Browser Harness in local-Chrome mode against the already-approved persistent daemon. Do not
+publish a raw-CDP interface to the Agent, and do not print or persist the `DevToolsActivePort`
+WebSocket path, cookies, saved credentials, or unrelated tab contents.
 
 ## Local Playwright path
 

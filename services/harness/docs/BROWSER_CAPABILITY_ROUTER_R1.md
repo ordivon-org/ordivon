@@ -54,6 +54,13 @@ Admission rules:
 
 A route plan is not provider authorization and is not browser-effect authority. For Windows Real Chrome, Chrome remote-debugging consent, BrowserControlAuthority, and ProviderEffectAuthority remain distinct; see `BROWSER_REAL_CHROME_AUTHORITY_R1.md`.
 
+A generic interactive task still prefers the isolated Browser Use/Browserless route over the
+operator's real Chrome when both satisfy the same BrowserControl features. The real-Chrome route is
+ranked after Browserless for generic control and wins when the task requires or prefers
+`authenticated-profile` / `existing-user-session`. This keeps user session reuse task-driven
+instead of making it the default browser substrate.
+
+
 ## Readiness
 
 R1 reads existing owner-native surfaces:

@@ -28,6 +28,33 @@ submission, message SEND, purchase, deletion, or other external effect.
 A route plan is discovery/composition evidence only. It never grants BrowserControlAuthority or
 ProviderEffectAuthority.
 
+## Qualified bounded BrowserControl baseline
+
+The installed Workstation-pinned Browser Harness 0.1.13 is not observation-only. A fresh
+Windows Runtime active-user qualification on 2026-10-19 reused the already-approved persistent
+daemon and an isolated background data: fixture tab to prove:
+
+- page.navigate;
+- page.click using an accessibility node's exact backend DOM identity and box center;
+- page.text-entry using real key events with exact DOM/input-event readback;
+- page.scroll with before/after scroll readback;
+- page.back through browser navigation history.
+
+Evidence: fresh final safe acceptance runtime-job:job-01a15404-f61d-7c32-8ae3-0218d4b7f6c5; earlier qualification runtime-job:job-01a153f0-d76f-7013-bc93-440250733dda.
+
+Current-node implementation note: the pinned Browser Harness 0.1.13 wheel-style
+`scroll(x,y,dy=...)` helper timed out waiting for the persistent daemon on Chrome 155
+(runtime job job-01a15403-65fa-7a70-9e4b-3baefce228f5). The qualified
+`page.scroll` binding therefore reuses the already-qualified Browser Use pattern
+`js("window.scrollBy(...)")` plus before/after `window.scrollY` readback rather than
+adding a new scrolling implementation or claiming the wheel helper is reliable.
+
+This promotes the real-Chrome adapter only to QUALIFIED_BROWSER_CONTROL_BASELINE. It does not
+qualify provider.commit, grant BrowserControlAuthority, grant ProviderEffectAuthority, authorize
+SEND/POST/purchase/delete, or allow blind retries. Generic browser work continues to prefer the
+isolated Browserless route; the real-Chrome route is ordered after Browserless and is selected when
+the task requires or prefers authenticated-profile / existing-user-session semantics.
+
 ## Action classes
 
 | class | examples | minimum authority / verifier |

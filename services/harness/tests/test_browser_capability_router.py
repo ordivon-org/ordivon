@@ -51,7 +51,7 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
         self.assertEqual(value["selectedRoute"]["substrate"], "windows_chrome")
 
 
-    def test_windows_real_chrome_route_is_between_jev_and_browserless(self):
+    def test_windows_real_chrome_route_is_after_browserless_for_generic_control(self):
         policy = json.loads((ROOT / "config/browser-capability-routes.json").read_text())
         rows = {r["routeId"]: r for r in policy["routes"]}
         real = rows["browser-harness-windows-real-chrome-v1"]
@@ -63,11 +63,10 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
         self.assertFalse(real["authorityBoundary"]["routeSelectionGrantsAuthority"])
         self.assertIn("observe-structured", real["provides"])
         self.assertIn("authenticated-profile", real["provides"])
-        self.assertNotIn("navigate", real["provides"])
-        self.assertNotIn("click", real["provides"])
-        self.assertNotIn("text-entry", real["provides"])
-        self.assertLess(rows["jev-fast-windows-v1"]["priority"], real["priority"])
-        self.assertLess(real["priority"], rows["browser-use-browserless-v1"]["priority"])
+        for feature in ("navigate", "click", "text-entry", "scroll", "back"):
+            self.assertIn(feature, real["provides"])
+        self.assertLess(rows["browser-use-browserless-v1"]["priority"], real["priority"])
+        self.assertLess(real["priority"], rows["cft-human-session-v1"]["priority"])
 
     def test_explicit_windows_real_chrome_holds_until_human_remote_debugging(self):
         route_id = "browser-harness-windows-real-chrome-v1"
@@ -87,7 +86,7 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
     def test_authenticated_profile_selects_real_chrome_not_jev(self):
         route_id = "browser-harness-windows-real-chrome-v1"
         value = R.plan_route(
-            self.req(requiredFeatures=["authenticated-profile"]),
+            self.req(requiredFeatures=["authenticated-profile", "click"]),
             policy=self.policy(),
             readiness_overrides=self.ready("jev-fast-windows-v1", route_id),
         )
@@ -100,6 +99,18 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
         self.assertFalse(
             value["selectedRoute"]["authorityBoundary"]["routeSelectionGrantsAuthority"]
         )
+
+    def test_generic_click_prefers_browserless_over_real_chrome(self):
+        value = R.plan_route(
+            self.req(requiredFeatures=["click"]),
+            policy=self.policy(),
+            readiness_overrides=self.ready(
+                "browser-harness-windows-real-chrome-v1",
+                "browser-use-browserless-v1",
+            ),
+        )
+        self.assertEqual(value["standing"], "SELECTED")
+        self.assertEqual(value["selectedRoute"]["routeId"], "browser-use-browserless-v1")
 
     def test_browser_use_is_fallback_when_jev_is_not_ready(self):
         value = R.plan_route(

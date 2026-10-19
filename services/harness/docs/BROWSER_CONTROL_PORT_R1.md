@@ -4,16 +4,29 @@ BrowserControlPort is a stable operation vocabulary and adapter-binding boundary
 Capability Router. The Router still selects Browser routes. BrowserControlPort does not rerank
 routes and does not execute operations.
 
-R1 deliberately qualifies only the read-only Windows Real Chrome baseline:
+Windows Real Chrome now has a bounded BrowserControl qualification baseline over the existing
+Browser Harness 0.1.13 carrier:
 
 - readiness
 - tabs.list
 - page.observe-structured
+- page.navigate
+- page.click
+- page.text-entry
+- page.scroll
+- page.back
+
+The qualification is grounded in a fresh Windows Runtime safe-fixture journey on the already-running
+persistent Browser Harness daemon (fresh final acceptance job-01a15404-f61d-7c32-8ae3-0218d4b7f6c5; earlier qualification job-01a153f0-d76f-7013-bc93-440250733dda): an isolated
+background data: tab proved accessibility-targeted click with causal DOM readback, real key-event
+text entry with input-event readback, scroll position transition, navigation, and navigation-history
+back; the temporary tab was closed and tab count returned to its pre-test value. No provider SEND,
+account mutation, credential access, foreground tab activation, or external site effect occurred.
 
 The current Browser Harness transport may internally use Chrome DevTools Protocol, but raw CDP
-methods are not the Browser-domain API. Existing Jev, Browser Use/Browserless and CFT routes are
-catalogued as implementation support only; F6 does not independently re-certify their effectful
-operations. WebDriver BiDi is represented only as a future, not-materialized adapter.
+methods are not the Browser-domain API. Qualification reuses Browser Harness's mature helper surface
+rather than introducing a second click/type/navigation implementation. WebDriver BiDi is represented
+only as a future, not-materialized adapter.
 
 
 Browser Use / Browserless now also has a bounded BrowserControl qualification baseline for:
