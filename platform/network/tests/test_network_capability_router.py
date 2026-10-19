@@ -283,3 +283,15 @@ def test_explicit_route_probe_exception_becomes_hold_not_router_exception():
         "standing": "READINESS_PROBE_ERROR",
         "errorType": "TimeoutError",
     }
+
+
+def test_windows_projected_route_uses_source_bound_owner_readiness():
+    policy = mod.load_policy()
+    route = next(r for r in policy["routes"] if r["routeId"] == "windows-real-chrome-projected-v1")
+    readiness = route["readiness"]
+
+    assert readiness["kind"] == "command-json"
+    assert readiness["command"] == "/usr/local/libexec/network-v2/windows-real-chrome-ready"
+    assert readiness["sourcePath"] == "consumers/windows-real-chrome/ready.sh"
+    assert readiness["expectedKind"] == "ordivon.network-v2.windows-real-chrome-readiness"
+    assert readiness["expectedStanding"] == "READY"

@@ -91,6 +91,7 @@
       "readiness": {
         "kind": "command-json",
         "command": "/usr/local/libexec/network-v2/windows-real-chrome-ready",
+        "sourcePath": "consumers/windows-real-chrome/ready.sh",
         "expectedKind": "ordivon.network-v2.windows-real-chrome-readiness",
         "expectedStanding": "READY"
       }
