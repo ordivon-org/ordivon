@@ -15,6 +15,8 @@ Current production therefore has one semantic shared provider egress (provider-e
 
 Cross-consumer recovery qualification on 2026-09-26 selected the current `th-bkk` catalog profile for the shared carrier because one serialized session carried OpenAI/ChatGPT network consequences, Anthropic, Docker/Google/Elastic registries, OKX and Binance in the same observation window. This is a current deployment choice, not a claim that one site is universally superior. Destination consequence remains separate from provider-carrier liveness.
 
+`th-bkk` is the provider/catalog-advertised site identity from the pinned Surfshark metadata. It is not an independently verified physical geolocation claim; external IP geolocation databases may disagree and belong to observation evidence rather than ProviderProfile identity.
+
 The former live Gluetun updater + custom qualification lane was retired after consumer census showed that no current production authority consumed `latest.json` or `qualified-*.json`. Reusable WireGuard implementation/lifecycle support lives under `capabilities/wireguard/`; consumer destination/fail-closed policy belongs under `consumers/`.
 
 OpenAI/ChatGPT reachability and Chromium navigation remain Browserless consumer acceptance. Finance venue semantics and OCI registry semantics remain their consumer owners.

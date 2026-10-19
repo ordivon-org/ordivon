@@ -4,15 +4,15 @@
   "standing": "LOCAL_WSL_GRADUATED",
   "authority": {
     "entryPoint": "task accept:local",
-    "acceptedAt": "2026-09-12T15:23:44+00:00",
-    "sourceRevision": "da5f541cfabc96845d71471f90b30659c3926e0d",
-    "sourceFingerprint": "sha256:02efa3cb5ea3fe10b96ec8f79c42fcafc69edbe4033348ef8875271d3df25897",
-    "platformFingerprint": "sha256:6725d1a575be2c3787e385cd27bd3c8ce1fc14f8ea966bf7b051ad75f6c63301"
+    "acceptedAt": "2026-10-19T01:49:16+00:00",
+    "sourceRevision": "0fd23a9063e7c101fdacbe511681b4d387d6c443",
+    "sourceFingerprint": "sha256:797374895698361e5e4142e52fee33707ac3b39cf1d49f4294eef77ab44de9b0",
+    "platformFingerprint": "sha256:e78740eb04c1d7c740a08336c463841b360756affa3f1c56ac17f68c7f2bf6af"
   },
   "platformEvidence": {
     "system": "Linux",
     "architecture": "x86_64",
-    "kernelRelease": "6.6.123.2-microsoft-standard-WSL2",
+    "kernelRelease": "6.18.54.1-microsoft-standard-WSL2",
     "os": {
       "id": "arch",
       "versionId": "unknown"
