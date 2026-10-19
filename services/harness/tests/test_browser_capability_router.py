@@ -131,6 +131,23 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
         self.assertEqual(value["standing"], "HOLD_NO_READY_ROUTE")
         self.assertIsNone(value["selectedRoute"])
 
+    def test_chatgpt_windows_user_browser_carrier_does_not_claim_browserless_isolation(self):
+        value = R.plan_route(
+            self.req(
+                providerFlow="chatgpt_agent_automation",
+                requiredFeatures=["browserless-isolation"],
+            ),
+            policy=self.policy(),
+            readiness_overrides=self.ready("chatgpt-agent-automation-browserless-v1"),
+        )
+        self.assertEqual(value["standing"], "HOLD_NO_COMPATIBLE_ROUTE")
+        self.assertIsNone(value["selectedRoute"])
+        self.assertEqual(len(value["candidates"]), 1)
+        self.assertEqual(
+            value["candidates"][0]["readiness"]["standing"],
+            "NOT_PROBED_STATIC_INCOMPATIBLE",
+        )
+
     def test_chatgpt_flow_does_not_mix_with_generic_routes(self):
         request = self.req(
             providerFlow="chatgpt_agent_automation",
