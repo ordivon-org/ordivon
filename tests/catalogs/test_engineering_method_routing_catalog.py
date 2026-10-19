@@ -20,6 +20,13 @@ EXPECTED_SOURCE_COUNTS = {
 def load_catalog():
     return json.loads(CATALOG.read_text())
 
+def test_rea_native_revision_matches_installed_rea_skill_generation():
+    payload = load_catalog()
+    assert payload['sources']['rea-native']['revision'] == (
+        'rea-agents-6.5.0 bundled skill v42; REA CLI 6.5.0'
+    )
+
+
 def test_catalog_shape_and_complete_native_supply():
     payload = load_catalog()
     inventory = payload['inventory']

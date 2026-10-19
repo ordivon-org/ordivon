@@ -180,7 +180,7 @@
     "rea-native": {
       "role": "shipped-artifact/runtime reverse engineering",
       "count": 1,
-      "revision": "rea-agents-6.4.0 skill; REA CLI 6.5.0",
+      "revision": "rea-agents-6.5.0 bundled skill v42; REA CLI 6.5.0",
       "defaultUse": "Use for binaries, packaged apps, firmware, managed/browser/runtime evidence. Do not use for ordinary source-repository architecture analysis."
     },
     "ordivon-native-tools": {
