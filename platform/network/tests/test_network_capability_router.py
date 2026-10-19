@@ -227,3 +227,59 @@ def test_provider_route_uses_source_bound_owner_readiness():
     assert readiness["sourcePath"] == "consumers/browserless/provider-carrier-ready.sh"
     assert readiness["expectedKind"] == "ordivon.network-v2.shared-provider-readiness"
     assert readiness["expectedStanding"] == "READY"
+
+
+def test_readiness_probe_exception_isolated_to_candidate_and_healthy_route_can_win():
+    policy = {
+        "schemaVersion": 1,
+        "policyDigest": "sha256:test",
+        "features": ["linux"],
+        "routes": [
+            {"routeId": "bad", "priority": 1, "provides": ["linux"], "providerProfileId": None, "readiness": {"kind": "x"}},
+            {"routeId": "good", "priority": 2, "provides": ["linux"], "providerProfileId": None, "readiness": {"kind": "x"}},
+        ],
+    }
+
+    def probe(route):
+        if route["routeId"] == "bad":
+            raise PermissionError("bounded test failure")
+        return {"ready": True, "standing": "READY"}
+
+    result = mod.plan(request(requiredFeatures=["linux"]), policy=policy, readiness_provider=probe)
+
+    assert result["standing"] == "SELECTED_ROUTE"
+    assert result["selectedRoute"]["routeId"] == "good"
+    bad = next(c for c in result["candidates"] if c["routeId"] == "bad")
+    assert bad["readiness"] == {
+        "ready": False,
+        "standing": "READINESS_PROBE_ERROR",
+        "errorType": "PermissionError",
+    }
+
+
+def test_explicit_route_probe_exception_becomes_hold_not_router_exception():
+    policy = {
+        "schemaVersion": 1,
+        "policyDigest": "sha256:test",
+        "features": ["linux"],
+        "routes": [
+            {"routeId": "bad", "priority": 1, "provides": ["linux"], "providerProfileId": None, "readiness": {"kind": "x"}},
+        ],
+    }
+
+    def probe(_route):
+        raise TimeoutError("bounded test failure")
+
+    result = mod.plan(
+        request(requiredFeatures=["linux"], explicitRouteId="bad"),
+        policy=policy,
+        readiness_provider=probe,
+    )
+
+    assert result["standing"] == "HOLD_NO_READY_ROUTE"
+    assert result["selectedRoute"] is None
+    assert result["candidates"][0]["readiness"] == {
+        "ready": False,
+        "standing": "READINESS_PROBE_ERROR",
+        "errorType": "TimeoutError",
+    }

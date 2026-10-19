@@ -20,3 +20,8 @@ the observed kernel.
 
 This is intentionally not a network controller, network DSL, credential materializer, or effect
 dispatcher.
+
+A readiness owner failure is isolated to that candidate. Launch errors, timeouts, or other route-local
+probe exceptions become `READINESS_PROBE_ERROR` for that route; the planner still evaluates other
+eligible candidates. If an explicitly requested route is the failing route, the result is
+`HOLD_NO_READY_ROUTE`, not an unhandled planner exception.
