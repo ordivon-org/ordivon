@@ -1,6 +1,46 @@
 # Provider: Browser Use
 
-Status: **AVAILABLE / PROTOTYPE-READY / USE WHEN AGENTIC BROWSER CONTROL IS REQUIRED**
+## Canonical operational identity (2026-10-19)
+
+Browser Use is an **ecosystem**, not three alternative browser engines. Use the following
+precise names when making an Ordivon routing decision:
+
+| Layer / product | Concrete local implementation | Owns | When to use |
+|---|---|---|---|
+| **Browser Use CLI** | `browser-use` distribution 0.13.10, CLI version output `0.1.13`, delegates to **Browser Harness 0.1.13** | Agent-facing command entry point | An Agent needs browser helpers, not a new controller |
+| **Browser Harness** | `browser_harness` daemon + `page_info`, `list_tabs`, navigation, input/CDP primitives | Connection to an already-running browser and browser effects | User's existing authenticated Windows Real Chrome (e.g. X), preferably the already-approved default connection |
+| **Browserless** | Ordivon `browser-agent-22` isolated on-demand pool | Browser process, isolation, queue, health and cold/idle lifecycle | Public/adaptive browsing, many tasks, repeatable isolation, no requirement for user's private Chrome login |
+| **Browser Use Python Agent** | Installed `browser_use.Agent` and `Browser` imports; **not currently dispatched by Ordivon's `browser-use-browserless-v1` route** | Optional independent LLM reasoning loop and action selection | Only when a separately admitted task genuinely needs the upstream Agent loop and its model/browser bindings are verified |
+
+**Actual production composition** is `caller Agent -> browser_use_browserless.py ->
+Browser Use CLI -> Browser Harness daemon -> Browserless/Chromium`. The caller Agent
+selects each action from a fresh observation; the structured adapter does not autonomously
+run the upstream Python Agent. Do not infer high-level Python Agent dispatch from
+`browserUseExecutable` or the route ID. Browser Use CLI can reuse Browser Harness in both
+local and remote browser configurations.
+
+**X authenticated proof:** existing Windows user Chrome with the already-approved
+Browser Harness default daemon has fetched the authenticated X home and latest search
+results. Do not route that requirement through isolated `browser-agent-22`: its profile
+is independent and cannot inherit X login. Do not export Chrome cookies or create a
+second CDP client merely to make the naming uniform.
+
+**Isolated proof:** `browser-agent-22` was tested end-to-end with `doctor -> open
+https://example.com -> observe -> close`; the final Browserless lifecycle was `COLD`.
+Generic Browserless route and ChatGPT dedicated `chatgpt-carrier-11/12/13` remain distinct.
+
+**Selection order:** direct native API/HTTP for public readable material; existing
+Windows Chrome + Browser Harness for a specific logged-in account; Playwright for a
+known deterministic web flow; Browser Use CLI + Browser Harness on Browserless for an
+unknown/interactively explored public page; Browser Use Python Agent only when its own
+LLM-driven execution is intentionally selected and verified; Computer Use for genuine
+non-browser GUI. Keep the chosen browser/profile and actual provider read-back explicit.
+
+The remaining paragraphs describe general upstream Browser Use Python capabilities and
+historical local experiments. They are **not evidence** that Ordivon's current
+Browserless structured adapter invokes the upstream autonomous Python Agent.
+
+Status: **AVAILABLE; real-Chrome harness and isolated CLI/Browserless routes verified; upstream Python Agent not a current production executor**
 Role: agent-facing browser interaction provider built on browser/CDP primitives.
 
 ## Observed local installation — 2026-09-14

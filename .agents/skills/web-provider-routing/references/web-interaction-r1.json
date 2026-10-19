@@ -73,13 +73,15 @@
     {
       "id": "browser_use",
       "rank": 50,
-      "semanticObject": "adaptive browser interaction",
+      "semanticObject": "caller-directed browser interaction via Browser Use CLI / Browser Harness on isolated Browserless",
       "useWhen": [
         "browser interaction is required and the exact path/affordances are not known in advance",
-        "logged-in or stateful UI requires observe-act-reobserve reasoning"
+        "isolated stateful UI requires the caller Agent to observe, act and re-observe, without the user's existing Chrome login"
       ],
       "escalateWhen": [
-        "the task crosses outside browser semantics into desktop/native GUI"
+        "the task specifically requires the interactive user's existing authenticated Chrome profile",
+        "the task crosses outside browser semantics into desktop/native GUI",
+        "autonomous Browser Use Python Agent execution is required but is not bound to this structured route"
       ],
       "availabilityAuthority": "isolated Browser Use provider lane health"
     },
@@ -103,6 +105,8 @@
     "Do not decrypt, export, or copy persistent user-profile cookies merely to make a generic automation provider authenticated.",
     "Browser Use current-state element indexes are ephemeral; re-observe after meaningful state change.",
     "A provider action succeeding is not semantic completion; verify the relevant provider/domain state.",
-    "Do not automatically retry an ambiguous consequential external effect without owner-native idempotency or authoritative absence evidence."
+    "Do not automatically retry an ambiguous consequential external effect without owner-native idempotency or authoritative absence evidence.",
+    "The Browser Use isolated CLI adapter delegates browser mechanics to Browser Harness and Chrome lifecycle to Browserless; the calling Agent owns action reasoning, not the upstream Browser Use Python Agent loop.",
+    "Do not treat isolated Browserless profile state as the authenticated Windows real-Chrome user session."
   ]
 }

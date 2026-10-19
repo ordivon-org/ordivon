@@ -159,6 +159,11 @@ def _browser_use_health() -> dict[str, Any]:
             "lifecycleStanding": lifecycle_standing or "READY",
             "actionAdapter": str(BROWSER_USE_ACTION),
             "endpointId": doctor.get("browserlessEndpointId"),
+            "controlImplementation": doctor.get("controlImplementation"),
+            "browserInstanceOwner": doctor.get("browserInstanceOwner"),
+            "nextActionDecisionOwner": doctor.get("nextActionDecisionOwner"),
+            "autonomousPythonAgentDispatched": doctor.get("autonomousPythonAgentDispatched"),
+            "browserHarnessVersion": doctor.get("browserHarnessVersion"),
             "credentialsExposed": bool(doctor.get("credentialsExposed", True)),
             "arbitraryPythonExposed": bool(doctor.get("arbitraryPythonExposed", True)),
         }

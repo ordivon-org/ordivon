@@ -134,6 +134,11 @@ class WebInteractionRouteTests(unittest.TestCase):
             "activeBrowserlessSessions": None,
             "credentialsExposed": False,
             "arbitraryPythonExposed": False,
+            "controlImplementation": "browser-use-cli/browser-harness",
+            "browserInstanceOwner": "browserless",
+            "nextActionDecisionOwner": "caller-agent",
+            "autonomousPythonAgentDispatched": False,
+            "browserHarnessVersion": "0.1.13",
         }
         proc = mock.Mock(returncode=0, stdout=json.dumps(doctor) + "\n", stderr="")
         config = {
@@ -154,6 +159,11 @@ class WebInteractionRouteTests(unittest.TestCase):
                 value = R._browser_use_health()
         self.assertEqual(value["state"], "available")
         self.assertEqual(value["lifecycleStanding"], "READY_ON_DEMAND")
+        self.assertEqual(value["controlImplementation"], "browser-use-cli/browser-harness")
+        self.assertEqual(value["browserInstanceOwner"], "browserless")
+        self.assertEqual(value["nextActionDecisionOwner"], "caller-agent")
+        self.assertFalse(value["autonomousPythonAgentDispatched"])
+        self.assertEqual(value["browserHarnessVersion"], "0.1.13")
 
     def test_browser_use_health_falls_back_to_cold_activation_when_legacy_doctor_fails(self):
         import json
@@ -211,3 +221,39 @@ class WebInteractionRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_canonical_browser_route_skill_distinguishes_cli_harness_from_python_agent():
+    skill = (ROOT / '.agents/skills/web-provider-routing/SKILL.md').read_text()
+    assert 'Browser Use CLI' in skill
+    assert 'Browser Harness' in skill
+    assert 'Browserless' in skill
+    assert 'Python Agent' in skill
+    assert 'browser-agent-22' in skill
+    assert 'windows_real_chrome' in skill
+    assert 'caller' in skill.lower()
+    assert 'authenticated' in skill.lower()
+    assert 'catalogs/capabilities/providers/browser-use.md' in skill
+
+
+def test_catalog_identifies_installed_execution_layers_without_equating_lanes():
+    catalog = (ROOT / 'catalogs/capabilities/providers/browser-use.md').read_text()
+    assert 'Browser Use CLI' in catalog
+    assert 'Browser Harness 0.1.13' in catalog
+    assert 'Browserless' in catalog
+    assert 'Python Agent' in catalog
+    assert 'browser-agent-22' in catalog
+    assert 'chatgpt-carrier-11/12/13' in catalog
+
+
+def test_structured_browser_use_profile_never_claims_logged_in_real_chrome_or_autonomous_python_agent():
+    import json
+    data = json.loads((ROOT / '.agents/skills/web-provider-routing/references/web-interaction-r1.json').read_text())
+    routes = {r['id']: r for r in data['routes']}
+    isolated = routes['browser_use']
+    real = routes['windows_real_chrome']
+    assert 'Browser Harness' in isolated['semanticObject']
+    assert 'Browserless' in isolated['semanticObject']
+    assert any('existing authenticated Chrome profile' in x for x in isolated['escalateWhen'])
+    assert any('Python Agent' in x for x in isolated['escalateWhen'])
+    assert any('existing user-owned login/profile' in x for x in real['useWhen'])

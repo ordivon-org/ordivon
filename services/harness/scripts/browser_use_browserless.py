@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Structured Browser Use actions on Ordivon's isolated Browserless pool.
+"""Structured Browser Use CLI (Browser Harness) on an isolated Browserless pool.
 
-Browser Use owns browser perception/action helpers and its daemon. Browserless owns Chromium
-lifecycle. This adapter exposes a bounded action surface instead of arbitrary Browser Use Python,
-and constructs token-bearing CDP URLs only inside a controlled daemon-bootstrap child process.
+The installed `browser-use` executable delegates browser control to Browser Harness helpers
+and its daemon. Browserless owns remote Chromium lifecycle, while the calling Agent chooses
+which bounded action to execute next. This is NOT an invocation of the separate high-level
+`browser_use.Agent` Python reasoning loop. The adapter constructs token-bearing CDP endpoints
+only inside the controlled daemon-bootstrap process and does not transfer real-Chrome logins.
 """
 
 from __future__ import annotations
@@ -425,7 +427,12 @@ def doctor(executable: str, endpoint, session_id: str) -> dict:
     return {
         "schemaVersion": 1,
         "kind": "ordivon.browser-use-browserless-doctor",
+        "controlImplementation": "browser-use-cli/browser-harness",
+        "browserInstanceOwner": "browserless",
+        "nextActionDecisionOwner": "caller-agent",
+        "autonomousPythonAgentDispatched": False,
         "browserUseCliVersion": version.stdout.strip() if version.returncode == 0 else None,
+        "browserHarnessVersion": version.stdout.strip() if version.returncode == 0 else None,
         "browserlessEndpointId": endpoint.endpoint_id,
         "browserlessHealth": health,
         "browserlessStanding": browserless_standing,

@@ -223,6 +223,11 @@ class BrowserUseBrowserlessTests(unittest.TestCase):
             value = launcher.doctor("/bin/browser-use", Endpoint(), "task:cold")
 
         self.assertEqual(value["browserlessStanding"], "READY_ON_DEMAND")
+        self.assertEqual(value["controlImplementation"], "browser-use-cli/browser-harness")
+        self.assertEqual(value["browserInstanceOwner"], "browserless")
+        self.assertEqual(value["nextActionDecisionOwner"], "caller-agent")
+        self.assertFalse(value["autonomousPythonAgentDispatched"])
+        self.assertEqual(value["browserHarnessVersion"], "browser-use 0.test")
         self.assertIsNone(value["activeBrowserlessSessions"])
         self.assertFalse(value["browserlessHealth"]["healthy"])
 

@@ -7,6 +7,33 @@ description: "Choose the thinnest currently admitted web/browser/desktop provide
 
 Use this skill when a task may require a connector/API, public-web acquisition, browser automation, adaptive browser control, or desktop GUI interaction.
 
+## Stable browser vocabulary (one engine, separate owners)
+
+- **Browser Use CLI** (`browser-use` executable): locally the `browser-use` package
+  0.13.10 delegates browser commands to **Browser Harness 0.1.13**. The CLI's
+  reported version `0.1.13` is the Harness control version, not the high-level
+  `browser-use` Python package version. Browser Harness owns the daemon, CDP
+  connection, tab/page helpers and browser effects.
+- **Browserless**: remote/isolated Chromium process, lifecycle, health and concurrency;
+  it is **not** the Agent's browser reasoning engine and does not inherit cookies
+  from the user's Windows Chrome. Ordivon's `browser-agent-22` is the generic cold
+  lane; never confuse it with authenticated `chatgpt-carrier-11/12/13`.
+- **Browser Use Python Agent** (`from browser_use import Agent, Browser`): an
+  upstream LLM-driven autonomous loop, importable locally but **not** launched by
+  current `browser_use_browserless.py`. The structured adapter is an Agent-directed
+  `open/observe/act/reobserve/close` interface using the CLI/Harness beneath.
+- **Windows Real Chrome**: the existing logged-in user's actual browser. Use the
+  existing approved Browser Harness connection through `windows_runtime.active_user`
+  when access to an authenticated X or other logged-in account is essential. Do
+  not silently replace it with Browserless, re-export cookies, or start another
+  competing Chrome debug connection.
+
+Do not select based on the text `browser-use` alone. Choose the **session owner**
+(first-party login vs isolated), then the **action interface** (HTTP, deterministic
+Playwright, Harness/CLI, optional Python Agent) and verify the real domain outcome.
+See `catalogs/capabilities/providers/browser-use.md` for the canonical relationship
+and local proof.
+
 ## Selection law
 
 Do not classify by keywords alone. Infer the task's actual interaction needs, then ask the local route profile for the thinnest admitted provider.
@@ -16,7 +43,9 @@ Do not classify by keywords alone. Infer the task's actual interaction needs, th
 3. If the primary workload is web search/scrape/map/crawl/normalization at site scale, prefer Firecrawl **only when a real Firecrawl provider is currently available**.
 4. If the task specifically requires an existing persistent user login/profile, prefer caller-proven `windows_real_chrome`; do not export, decrypt, or copy browser cookies into Browserless.
 5. If browser interaction is required and the flow/selectors/assertions are known, prefer an admitted Playwright/deterministic browser adapter.
-6. If current page state must determine the next action, use Browser Use.
+6. If current page state must determine the next action, let the calling Agent
+   re-observe and select actions using Browser Use CLI/Harness on Browserless.
+   This does not imply the separate Python Agent is running.
 7. Use Computer Use only when required interaction crosses outside browser semantics.
 
 Run the current local census before relying on a local provider:
@@ -112,7 +141,7 @@ Playwright is the default for **known deterministic browser flows**. It is not t
 
 ## Local Browser Use path
 
-When the decision selects `browser_use` on this node, use the structured isolated adapter rather than arbitrary Browser Use Python:
+When the decision selects `browser_use` on this node, use the structured isolated adapter rather than arbitrary Browser Use Python. This route invokes the **Browser Use CLI / Browser Harness**, not the autonomous Python Agent, and does not possess existing Windows Chrome logins:
 
 ```text
 /opt/ordivon/agent-automation/current/scripts/browser_use_browserless.py
