@@ -76,3 +76,12 @@ def test_chrome_flag_readback_requires_whole_arguments_not_substrings():
     assert "($cmdline -match ('--proxy-server='" not in text
     assert "($cmdline -match [regex]::Escape($LoopbackProxyFlag))" not in text
     assert "($cmdline -match [regex]::Escape($WebRtcPolicyFlag))" not in text
+
+
+def test_provider_combines_remote_debugging_and_network_fences():
+    text = PROVIDER.read_text(encoding="utf-8")
+    assert "--remote-allow-origins=http://localhost" in text
+    assert "--profile-directory=Default" in text
+    assert "remoteDebugOriginAllowed" in text
+    assert "defaultProfileBound" in text
+    assert "$bound -and $quic -and $loopbackBound -and $webrtcBound -and $originAllowed -and $defaultProfileBound" in text
