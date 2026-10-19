@@ -215,3 +215,15 @@ def test_command_json_rejects_installed_source_drift(tmp_path, monkeypatch):
     result = mod.probe_route(route)
     assert result["ready"] is False
     assert result["standing"] == "READINESS_SOURCE_DRIFT"
+
+
+def test_provider_route_uses_source_bound_owner_readiness():
+    policy = mod.load_policy()
+    route = next(r for r in policy["routes"] if r["routeId"] == "provider-egress-v1")
+    readiness = route["readiness"]
+
+    assert readiness["kind"] == "command-json"
+    assert readiness["command"] == "/usr/local/libexec/network-v2/browserless-provider-carrier-ready"
+    assert readiness["sourcePath"] == "consumers/browserless/provider-carrier-ready.sh"
+    assert readiness["expectedKind"] == "ordivon.network-v2.shared-provider-readiness"
+    assert readiness["expectedStanding"] == "READY"

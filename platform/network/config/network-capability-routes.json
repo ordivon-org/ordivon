@@ -42,6 +42,7 @@
       "readiness": {
         "kind": "command-json",
         "command": "/usr/local/libexec/network-v2/browserless-provider-carrier-ready",
+        "sourcePath": "consumers/browserless/provider-carrier-ready.sh",
         "expectedKind": "ordivon.network-v2.shared-provider-readiness",
         "expectedStanding": "READY"
       }
