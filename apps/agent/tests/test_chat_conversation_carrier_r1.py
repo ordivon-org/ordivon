@@ -1,6 +1,18 @@
 from __future__ import annotations
 
-from ordivon_harness.ordivon.model import AgentToolCall
+from anc_canonical import canonical_digest
+from ordivon_harness.api import (
+    HarnessAgentRun,
+    HarnessBoundReference,
+    HarnessPrivacyPolicy,
+    HarnessRunContract,
+)
+from ordivon_harness.ordivon.model import (
+    AgentRunConclusion,
+    AgentToolCall,
+    AgentTurnResult,
+    ScriptedTurnAdapter,
+)
 
 from ordivon_agent.chat_conversation_carrier_r1 import (
     ChatConversationCarrierBinding,
@@ -13,6 +25,7 @@ class FakeChatPort:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
         self.error_tools: set[str] = set()
+        self.prompt_sent = True
 
     def call_tool(self, name: str, arguments: dict):
         self.calls.append((name, dict(arguments)))
@@ -27,7 +40,7 @@ class FakeChatPort:
                 "wakeIntentId": arguments["wakeIntentId"],
                 "turnRequestId": "019a9af0-7b00-7000-8000-000000000011",
                 "placementAction": "CONTINUE",
-                "promptSent": True,
+                "promptSent": self.prompt_sent,
             }
         if name == "conversation.turnOutput":
             return False, {
@@ -212,3 +225,148 @@ def test_provider_mcp_error_fails_closed_without_blind_retry():
 
     assert observed.status == "unknown"
     assert observed.structured_content["retryAuthorized"] is False
+
+
+def test_chat_carrier_is_directly_consumable_by_harness_agent_run(tmp_path):
+    port = FakeChatPort()
+    bridge = ChatConversationCarrierBridge(binding(), port)
+
+    contract = HarnessRunContract(
+        harness_run_id="harness-run:chat-parent-r1",
+        harness_implementation_id="ordivon-harness@chat-carrier-r1",
+        caller_id="caller:chat-carrier-test",
+        caller_run_ref="chat-carrier-test:r1",
+        objective_ref=HarnessBoundReference(
+            "objective:chat-carrier",
+            "objective",
+            canonical_digest({"objective": "delegate through Chat pool"}),
+        ),
+        context_refs=(
+            HarnessBoundReference(
+                "context:chat-carrier",
+                "context",
+                canonical_digest({"context": "bounded Chat delegation"}),
+            ),
+        ),
+        provider_id="provider:scripted",
+        adapter_id=ScriptedTurnAdapter.adapter_id,
+        requested_model_id=ScriptedTurnAdapter.model_id,
+        tool_catalog_digest=bridge.catalog_digest,
+        tool_grant_digest=bridge.grant_digest,
+        budget={
+            "maxModelCalls": 2,
+            "maxToolCalls": 1,
+            "maxObservationBytes": 65536,
+            "maxWallTimeMs": 30000,
+            "maxTotalTokens": 4096,
+            "maxModelRetries": 0,
+            "maxToolCorrections": 1,
+            "maxConclusionCorrections": 1,
+            "maxObservationOnlyTurns": 2,
+            "maxNoProgressTurns": 2,
+        },
+        completion_contract={"mode": "record"},
+        system_manifest_ref=HarnessBoundReference(
+            "manifest:chat-carrier",
+            "system-manifest",
+            canonical_digest({"manifest": "chat carrier"}),
+        ),
+        created_at_ms=10000,
+        privacy=HarnessPrivacyPolicy(
+            content_policy="bounded-private-content",
+            allow_model_content=True,
+            allow_tool_content=True,
+        ),
+    )
+    tool_turn = AgentTurnResult(
+        model_call_id="model-call:chat-spawn",
+        model_id=ScriptedTurnAdapter.model_id,
+        content="delegate",
+        tool_calls=(
+            call(
+                "harness-spawn",
+                "agent.spawn",
+                {
+                    "delegationKey": "case-harness",
+                    "role": "producer",
+                    "objective": "Inspect the bounded Case.",
+                },
+            ),
+        ),
+        conclusion=None,
+        usage={"inputTokens": 1, "outputTokens": 1},
+        finish_reason="tool_calls",
+        raw_response_digest=canonical_digest({"turn": "spawn"}),
+    )
+    done_turn = AgentTurnResult(
+        model_call_id="model-call:chat-done",
+        model_id=ScriptedTurnAdapter.model_id,
+        content="done",
+        tool_calls=(),
+        conclusion=AgentRunConclusion(
+            status="candidate_completed",
+            summary="Chat child admitted through Harness.",
+        ),
+        usage={"inputTokens": 1, "outputTokens": 1},
+        finish_reason="stop",
+        raw_response_digest=canonical_digest({"turn": "done"}),
+    )
+    adapter = ScriptedTurnAdapter((tool_turn, done_turn))
+    run = HarnessAgentRun.create(
+        tmp_path / "state",
+        contract,
+        lambda _contract: adapter,
+        tool_bridge=bridge,
+    )
+    result = run.run(({"role": "user", "content": "Delegate this Case."},))
+
+    assert result.loop_result.stop_code.value == "candidate_completed"
+    assert port.calls[0][0] == "conversation.wake"
+
+
+def test_live_bridge_factory_reuses_official_loopback_mcp_client(tmp_path):
+    from ordivon_harness.mcp_http_client import OfficialMcpClient
+
+    from ordivon_agent.chat_conversation_carrier_r1 import (
+        create_live_chat_conversation_bridge,
+    )
+
+    token = tmp_path / "agent-automation.token"
+    token.write_text("z" * 64)
+    token.chmod(0o600)
+
+    bridge = create_live_chat_conversation_bridge(
+        binding(),
+        endpoint_url="http://127.0.0.1:18896/mcp",
+        bearer_token_file=token,
+        timeout_seconds=7.5,
+    )
+
+    assert isinstance(bridge.client, OfficialMcpClient)
+    assert bridge.client.component.url == "http://127.0.0.1:18896/mcp"
+    assert bridge.client.bearer_token_file == token
+    assert bridge.client.timeout_seconds == 7.5
+    assert bridge.client._request_headers() == {"Authorization": "Bearer " + "z" * 64}
+
+
+def test_spawn_reports_preparing_when_wake_only_materializes_without_sending():
+    port = FakeChatPort()
+    port.prompt_sent = False
+    bridge = ChatConversationCarrierBridge(binding(), port)
+
+    observed = bridge.execute(
+        call(
+            "spawn-preparing",
+            "agent.spawn",
+            {
+                "delegationKey": "case-preparing",
+                "role": "producer",
+                "objective": "Do one bounded task after the Chat slot is ready.",
+            },
+        ),
+        step_id="step:spawn-preparing",
+    )
+
+    assert observed.status == "observed"
+    assert observed.structured_content["promptSent"] is False
+    assert observed.structured_content["deliveryStanding"] == "PREPARING"

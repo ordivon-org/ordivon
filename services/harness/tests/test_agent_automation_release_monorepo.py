@@ -225,7 +225,7 @@ def test_runtime_contract_persists_windows_user_browser_binding():
     contract = tomllib.loads((ROOT / 'config' / 'agent-automation.toml').read_text())
     binding = contract['agent_automation']['windows_user_browser']
     assert binding['gateway_url'] == 'http://127.0.0.1:8899/mcp'
-    assert binding['workspace_id'] == 'ws-user-browser-prod-r1-20260922'
+    assert binding['workspace_id'] == 'ws-user-browser-prod-r2-20261018'
     assert binding['timeout_ms'] == 150000
     assert contract['agent_automation']['materialization_carrier'] == 'windows-user-browser'
     deploy = (ROOT / 'scripts' / 'agent_automation_mcp_deploy.py').read_text()
