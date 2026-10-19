@@ -149,13 +149,16 @@ def provider_inventory() -> dict[str, object]:
 
 
 def main() -> int:
+    providers = provider_inventory()
+    missing_required = [
+        name for name in ("z3", "unified_planning")
+        if providers.get(name, {}).get("available") is not True
+    ]
     report = {
         "schemaVersion": 3,
         "kind": "ordivon.recursive-lego-calculus.r2_1-formal-conformance",
         "scope": "bounded local formal obligations only",
-        "providers": provider_inventory(),
-        "z3": z3_checks(),
-        "unifiedPlanning": unified_planning_checks(),
+        "providers": providers,
         "nonClaims": [
             "does not prove the whole Recursive LEGO Calculus",
             "does not prove representation adequacy or implementation refinement",
@@ -164,6 +167,17 @@ def main() -> int:
             "does not require optional Pacti availability",
         ],
     }
+    if missing_required:
+        report["z3"] = None
+        report["unifiedPlanning"] = None
+        report["requiredProviders"] = ["z3", "unified_planning"]
+        report["missingRequiredProviders"] = missing_required
+        report["verdict"] = "HOLD_DEPENDENCY"
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 2
+
+    report["z3"] = z3_checks()
+    report["unifiedPlanning"] = unified_planning_checks()
     required_keys = [
         "local_soundness_rejects_false_encoded_pass",
         "local_soundness_without_bridge_allows_false_problem_claim",

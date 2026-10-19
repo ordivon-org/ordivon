@@ -124,3 +124,17 @@ Formal details, cases and local conformance harness:
 - `references/formal-model.md`
 - `references/conformance-cases.md`
 - `references/formal-conformance-r2.py`
+
+Run the harness directly to inventory provider readiness. If required providers are absent it fails closed with `verdict=HOLD_DEPENDENCY` and exit code 2 rather than conflating missing tooling with a failed formal obligation:
+
+```bash
+python3 references/formal-conformance-r2.py
+```
+
+For the complete bounded conformance check without installing solver packages into the global Python environment, compose the two required mature providers ephemerally:
+
+```bash
+uv run --with 'z3-solver>=4.13' --with 'unified-planning>=1.2'   python references/formal-conformance-r2.py
+```
+
+The other inventoried providers are optional for this R2.1 harness and must not be treated as required merely because they are absent.
