@@ -17,7 +17,7 @@
     "config/execution_policy.json": "sha256:c0fa32dbc48fb8240a90ebf1410d80b3238ededac17184af8832d9994f80d981",
     "contracts/production-authorization.json": "sha256:51e408c3641424122459df6670dea046b824e344d0ac7856ac0be8c71ed4f07f",
     "config/portfolio_risk_budget.json": "sha256:56c835107bfb68f10d8c021f07b8de90c1aed8152c5462256d25e062be5c7dd4",
-    "config/private_reality_policy.json": "sha256:f1a0986b590687a19cfc2fd699f97a7cb1d44d40c76435969f6c4952d645bc4a",
+    "config/private_reality_policy.json": "sha256:9077e9c477e01aa0b8c4fb7ed75b8dad4f77c4b5d4b6ead6c35f3f14ac15fbac",
     "config/accounting_substrate.json": "sha256:2a153fa5a8e42c4430e7467241bfd63d71c16143d8e069b02e25835e5a1f6d0c",
     "config/capital_lego_registry.json": "sha256:d4893eacf7d7ef7a86086f1c0417911dbd07fe46d99205a97f3d1286157da19c",
     "config/investment_model_atlas.json": "sha256:2b4059364e6dd32f157a0b7746ac4ea8515297ddbeacecdd300a4aeefa5d6e7f",
@@ -104,5 +104,5 @@
     "decision state is projected from explicit time-bounded evidence claims; read circuits do not accept caller-authored state tags",
     "frozen decision records preserve context and authority digests without claiming causal attribution or skill"
   ],
-  "projectionDigest": "sha256:7d7a3f12202eb6fb4849c758744e00ad8b69d2267b9f2ff7b7920b5836c72284"
+  "projectionDigest": "sha256:f3fba157e2c2cc242ee4df4a5442661adc7aa8dc781191d152912e4b70686ef9"
 }
