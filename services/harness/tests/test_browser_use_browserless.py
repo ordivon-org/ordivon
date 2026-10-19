@@ -292,6 +292,18 @@ class BrowserUseBrowserlessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "permits only"):
             launcher.program_open("file:///etc/passwd")
 
+    def test_target_program_scrolls_exact_affordance_into_view_and_recomputes_box_before_effect(self):
+        import browser_use_browserless as launcher
+
+        click = launcher.program_click(0, "link", "Learn more")
+        scroll = 'cdp("DOM.scrollIntoViewIfNeeded", backendNodeId=row["backendDOMNodeId"])'
+        recompute = 'cdp("DOM.getBoxModel", backendNodeId=row["backendDOMNodeId"])'
+        effect = 'click_at_xy(row["x"],row["y"])'
+        self.assertIn(scroll, click)
+        self.assertGreaterEqual(click.count(recompute), 1)
+        self.assertLess(click.index(scroll), click.index(effect))
+        self.assertLess(click.rindex(recompute), click.index(effect))
+
     def test_session_name_is_deterministic_and_safe(self):
         import browser_use_browserless as launcher
 

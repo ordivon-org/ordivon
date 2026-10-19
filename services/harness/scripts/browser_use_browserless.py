@@ -275,6 +275,9 @@ def _target_program(
         "row=rows[idx]\n"
         f"assert row['role']=={json.dumps(expect_role)} and row['name']=={json.dumps(expect_name)}, "
         "{'error':'affordance-changed','observed':{'role':row['role'],'name':row['name']}}\n"
+        'cdp("DOM.scrollIntoViewIfNeeded", backendNodeId=row["backendDOMNodeId"])\n'
+        'q=cdp("DOM.getBoxModel", backendNodeId=row["backendDOMNodeId"])["model"]["content"]\n'
+        'row["x"]=sum(q[0::2])/4; row["y"]=sum(q[1::2])/4\n'
         "assert row['x'] is not None and row['y'] is not None, {'error':'affordance-has-no-box'}\n"
         + action_code
         + f'print(json.dumps({{"standing":{json.dumps(standing)},"target":{{"index":idx,"role":row["role"],"name":row["name"]}},"pageAfter":_ordivon_page_info()}},sort_keys=True,ensure_ascii=False))\n'
