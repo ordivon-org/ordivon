@@ -1,0 +1,13 @@
+{
+  "commit": "cedadc4b9f0f25c072576331a151863c8632a2d6",
+  "files": {
+    "references/dcf.md": "71b4fb10de0cdddf8ada7170ad37b50db2262a853fd4afd5de60dfefee7331d2",
+    "references/relative_valuation.md": "7fd32e31223d2a03bb404bcb390256d325d41e31f70e564141d0a2203581db7b",
+    "references/sotp.md": "6d7f0a8e36c503639c0ead9f99d4b92da79f96e76f3fce62ce5a929ffa25353d",
+    "references/wacc_erp_rates.md": "7a77f82bdf6460485ab371c58a0cf411638b78d0617029bd905861e2e4a68037"
+  },
+  "installedSourceMode": "KNOWLEDGE_ONLY_NO_UPSTREAM_EXECUTABLE",
+  "license": "MIT",
+  "schemaVersion": 1,
+  "upstream": "himself65/finance-skills"
+}

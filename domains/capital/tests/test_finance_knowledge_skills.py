@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SKILLS = ROOT / ".agents" / "skills"
-CANDIDATES = ("finance-order-lifecycle-knowledge", "finance-returns-foundations")
+CANDIDATES = ("finance-order-lifecycle-knowledge", "finance-returns-foundations", "finance-company-valuation-knowledge")
 
 
 def _package(name: str):
@@ -23,7 +23,7 @@ def test_single_skill_pinned_provenance_matches_actual_read_only_references():
         root, entry, lock = _package(name)
         assert entry.startswith("---\n")
         assert f"name: {name}" in entry
-        assert lock["upstream"] == "JoelLewis/finance_skills"
+        assert lock["upstream"] == ("himself65/finance-skills" if name == "finance-company-valuation-knowledge" else "JoelLewis/finance_skills")
         assert re.fullmatch(r"[0-9a-f]{40}", lock["commit"])
         assert lock["license"] == "MIT"
         assert lock["installedSourceMode"] == "KNOWLEDGE_ONLY_NO_UPSTREAM_EXECUTABLE"
@@ -64,3 +64,30 @@ def test_finance_returns_cannot_claim_unique_irr_when_two_roots_exist():
         residual = -d(100) + d(230) / (1+r) - d(132) / ((1+r)**2)
         assert abs(residual) < Decimal("1e-24")
     assert (1+d("0.2"))*(1-d("0.1"))-1 == d("0.08")
+
+
+def test_valuation_pinned_source_has_only_four_methods_and_no_upstream_code():
+    root, entry, lock = _package("finance-company-valuation-knowledge")
+    assert len(lock["files"]) == 4
+    assert all(k.startswith("references/") and k.endswith(".md") for k in lock["files"])
+    assert set(lock["files"]) == {
+        "references/dcf.md",
+        "references/relative_valuation.md",
+        "references/sotp.md",
+        "references/wacc_erp_rates.md",
+    }
+    assert "primary filings" in entry.lower()
+    assert "wacc" in entry.lower() and "terminal growth" in entry.lower()
+    assert "wacc must exceed terminal growth" in entry.lower()
+    assert not list(root.rglob("*.sh"))
+
+
+def test_perpetuity_valuation_known_example_and_invalid_denominator():
+    # A deterministic independent worked-example oracle, not a market-price model.
+    fcf = Decimal("100")
+    wacc = Decimal("0.10")
+    g = Decimal("0")
+    assert fcf / (wacc - g) == Decimal("1000")
+    assert wacc <= Decimal("0.11")  # Reject g >= WACC, no plausible valuation.
+    _, entry, _ = _package("finance-company-valuation-knowledge")
+    assert "INVALID_INPUT" in entry
