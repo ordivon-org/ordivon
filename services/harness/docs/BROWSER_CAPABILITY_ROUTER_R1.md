@@ -103,3 +103,11 @@ R1 does not establish:
 - task authorization;
 - browser semantic success;
 - Runtime physical completion.
+
+## Task authorization is upstream of route planning
+
+The admitted user task supplies the scope for its ordinary browser actions and
+specifically requested ChatGPT continuation. A route plan merely finds a usable
+implementation; it does not demand a second approval for each action. Chrome's
+own connection consent and Harness's same-effect SEND reconciliation remain in
+force. A route alone never expands the task to unrelated accounts or actions.

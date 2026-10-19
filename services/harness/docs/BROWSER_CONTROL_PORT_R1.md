@@ -37,3 +37,12 @@ implementation support != qualification != BrowserControlAuthority != ProviderEf
 
 A QUALIFIED_OPERATION projection therefore still has authorityGranted=false,
 browserEffectAuthorized=false, providerEffectAuthorized=false and executionDispatched=false.
+
+## Task-scoped operations
+
+Qualification describes which operations an adapter can perform; it is not
+another user-approval ceremony. The caller supplies an already-admitted task
+and target for routine navigation, observation, click and text entry. When the
+user specifically requests a provider submission, its effect identity and
+outcome reconciliation belong to the existing domain owner rather than a new
+BrowserControl approval workflow. Qualification alone does not expand scope.

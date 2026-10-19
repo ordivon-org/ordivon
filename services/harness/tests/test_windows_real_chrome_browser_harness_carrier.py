@@ -72,3 +72,12 @@ def test_real_chrome_authority_places_connection_carrier_with_agent_automation_n
     assert "chrome owns" in text
     assert "browsercontrolauthority" in text
     assert "providereffectauthority" in text
+
+
+def test_existing_user_task_is_the_single_authorization_scope_for_routine_browser_steps():
+    text = AUTHORITY.read_text(encoding='utf-8')
+    assert 'admitted task' in text
+    assert 'per-action reapproval' in text
+    assert 'ChromeRemoteDebuggingConsent' in text
+    assert 'ProviderEffectAuthority' in text
+    assert 'ambiguous external effect' in text

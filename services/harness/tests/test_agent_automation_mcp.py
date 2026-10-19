@@ -496,3 +496,10 @@ class McpCatalogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_agent_automation_mcp_uses_existing_task_authorization_without_duplicate_approvals():
+    source = (ROOT / 'scripts' / 'agent_automation_mcp.py').read_text()
+    assert 'An admitted user task already defines the scope for its routine ChatGPT turns' in source
+    assert 'Do not create a second per-turn approval workflow' in source
+    assert 'UNKNOWN/ambiguous never authorizes blind resend' in source

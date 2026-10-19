@@ -419,6 +419,7 @@ def build_server(settings: McpSettings) -> MCPServer:
             "Use direct campaigns immediately without Host Work. When the caller explicitly supplies workBinding, verify current Work through existing Host work.get only for NEW progress; stale Work never blocks observation of an existing same effect. "
             "campaign.launch and materialization.reconcile admit deterministic Temporal workflows; Browserless owns browser lifecycle. "
             "AUTH_REQUIRED/CHALLENGE_GATED first use authorized session continuity repair when the active-user source is configured; repair is probe-first, no-SEND, and only a final READY preflight may continue materialization. If no usable authorized session state exists, AUTH_REQUIRED may still become HUMAN_REQUIRED. "
+            "An admitted user task already defines the scope for its routine ChatGPT turns. Do not create a second per-turn approval workflow; reuse the existing provider-effect identity and terminal-turn readback. High-impact or unrelated actions still require a task-specific user instruction. "
             "The SQLite effect fence remains authoritative at ChatGPT SEND, so UNKNOWN/ambiguous never authorizes blind resend. "
             "Use provider.preflight for one explicit read-only endpoint admission observation."
         ),

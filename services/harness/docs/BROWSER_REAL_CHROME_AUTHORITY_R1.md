@@ -109,3 +109,23 @@ and provider read-back.
 Browser network identity is orthogonal to browser control. VPN/split-tunnel policy belongs to the
 Windows network/VPN owner, not Browser Harness. A VPN binding must be independently observed and
 must not be inferred from Browser Harness readiness.
+
+## Task-scoped execution (no duplicate approvals)
+
+The operator's **admitted task** is the source of scope for ordinary browser work.
+Once a concrete user request is admitted, its normal observation, navigation,
+selection, text-entry, and specifically requested ChatGPT continuation can be
+executed through the existing owners without **per-action reapproval** by Ordivon.
+Reuse the existing caller/domain authorization and execution binding instead of
+adding a second permission token, approval queue, or browser authority service.
+
+This is not a change to the independent technical checks above:
+ChromeRemoteDebuggingConsent is still honored by Chrome, BrowserControlAuthority
+still binds browser actions to that task and target, and ProviderEffectAuthority
+still binds an explicitly requested provider effect to that task. None is created
+by a route plan. For a high-impact action outside the admitted task, obtain the
+user's specific direction; never infer it from browser readiness.
+
+An **ambiguous external effect** still requires same-identity provider/domain
+readback and reconciliation before retrying. This is duplicate-effect prevention,
+not a second approval requirement.
