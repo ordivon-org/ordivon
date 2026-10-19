@@ -129,7 +129,55 @@ def write_local(path: Path):
     path.write_text(json.dumps(report, indent=2, sort_keys=False) + "\n")
     print(path)
 
-def verify_local(path: Path):
+def git_top() -> Path:
+    return Path(subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "--show-toplevel"], text=True
+    ).strip())
+
+
+def committed_evidence_failures(path: Path, report: dict) -> list[str]:
+    failures = []
+    if path.resolve() != CURRENT.resolve():
+        return ["canonicalEvidencePath"]
+
+    top = git_top()
+    rel = str(CURRENT.resolve().relative_to(top.resolve()))
+    status = subprocess.check_output(
+        ["git", "-C", str(top), "status", "--porcelain=v1", "--untracked-files=all", "--", rel],
+        text=True,
+    ).strip()
+    if status:
+        failures.append("evidenceWorktreeDirty")
+        return failures
+
+    evidence_commit = subprocess.check_output(
+        ["git", "-C", str(top), "log", "-1", "--format=%H", "--", rel], text=True
+    ).strip()
+    if not evidence_commit:
+        return failures + ["evidenceCommitMissing"]
+
+    lineage = subprocess.check_output(
+        ["git", "-C", str(top), "rev-list", "--parents", "-n", "1", evidence_commit],
+        text=True,
+    ).split()
+    if len(lineage) != 2:
+        failures.append("evidenceCommitParents")
+        return failures
+
+    changed = subprocess.check_output(
+        ["git", "-C", str(top), "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", evidence_commit],
+        text=True,
+    ).splitlines()
+    if changed != [rel]:
+        failures.append("evidenceCommitScope")
+
+    source_revision = report.get("authority", {}).get("sourceRevision")
+    if lineage[1] != source_revision:
+        failures.append("evidenceCommitParent")
+    return failures
+
+
+def verify_local(path: Path, *, require_committed: bool):
     report = json.loads(path.read_text())
     _, plat_digest = platform_info()
     failures = []
@@ -142,18 +190,27 @@ def verify_local(path: Path):
     if authority.get("entryPoint") != "task accept:local": failures.append("entryPoint")
     source_revision = authority.get("sourceRevision")
     try:
-        revision_fingerprint = source_fingerprint_at_revision(source_revision)
-    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError):
+        subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "--verify", f"{source_revision}^{{commit}}"],
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError, TypeError):
         failures.append("sourceRevision")
     else:
-        if revision_fingerprint != authority.get("sourceFingerprint"):
-            failures.append("sourceRevisionBinding")
         ancestor = subprocess.run(
             ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", source_revision, "HEAD"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
         )
         if ancestor.returncode != 0:
             failures.append("sourceRevisionAncestry")
+        if require_committed:
+            try:
+                revision_fingerprint = source_fingerprint_at_revision(source_revision)
+            except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError):
+                failures.append("sourceRevision")
+            else:
+                if revision_fingerprint != authority.get("sourceFingerprint"):
+                    failures.append("sourceRevisionBinding")
     if report.get("standing") != "LOCAL_WSL_GRADUATED": failures.append("standing")
     stable_fields = (
         "platform",
@@ -165,14 +222,20 @@ def verify_local(path: Path):
     )
     if any(report.get(field) != expected.get(field) for field in stable_fields):
         failures.append("reportProjection")
+    if require_committed:
+        failures.extend(committed_evidence_failures(path, report))
     if failures:
-        raise SystemExit("stale/invalid capability report: " + ",".join(failures))
-    print("evidence-local-current=PASS")
+        raise SystemExit("stale/invalid capability report: " + ",".join(dict.fromkeys(failures)))
+    print("evidence-local-current=PASS" if require_committed else "evidence-local-candidate=PASS")
 
 ap = argparse.ArgumentParser()
-ap.add_argument("command", choices=["write-local", "verify-local"])
+ap.add_argument("command", choices=["write-local", "verify-local-candidate", "verify-local"])
 ap.add_argument("--output", default=str(CURRENT))
 a = ap.parse_args()
 out = Path(a.output)
-if a.command == "write-local": write_local(out)
-else: verify_local(out)
+if a.command == "write-local":
+    write_local(out)
+elif a.command == "verify-local-candidate":
+    verify_local(out, require_committed=False)
+else:
+    verify_local(out, require_committed=True)

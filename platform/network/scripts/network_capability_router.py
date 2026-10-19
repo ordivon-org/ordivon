@@ -14,6 +14,7 @@ import json
 import platform
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any, Callable, Mapping
 
 NETWORK_ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +123,24 @@ def _nested_get(value: Mapping[str, Any], dotted: str) -> Any:
     return cur
 
 
+def _verify_local_evidence(path: Path) -> dict[str, Any]:
+    script = NETWORK_ROOT / "scripts" / "capability-report.py"
+    if not script.is_file():
+        return {"valid": False, "standing": "VERIFIER_UNAVAILABLE"}
+    proc = subprocess.run(
+        [sys.executable, str(script), "verify-local", "--output", str(path)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=20,
+        check=False,
+    )
+    return {
+        "valid": proc.returncode == 0,
+        "standing": "CURRENT_COMMITTED" if proc.returncode == 0 else "EVIDENCE_NOT_CURRENT_COMMITTED",
+        "returnCode": proc.returncode,
+    }
+
+
 def probe_route(route: Mapping[str, Any], *, current_kernel: str | None = None) -> dict[str, Any]:
     readiness=route["readiness"]
     kind=readiness["kind"]
@@ -164,6 +183,14 @@ def probe_route(route: Mapping[str, Any], *, current_kernel: str | None = None) 
         path=NETWORK_ROOT / str(readiness.get("evidencePath") or "")
         if not path.is_file():
             return {"ready":False,"standing":"QUALIFICATION_EVIDENCE_UNAVAILABLE"}
+        verification=_verify_local_evidence(path)
+        if verification.get("valid") is not True:
+            return {
+                "ready":False,
+                "standing":"QUALIFICATION_EVIDENCE_INVALID",
+                "evidenceStanding":verification.get("standing"),
+                "evidenceVerifierReturnCode":verification.get("returnCode"),
+            }
         evidence=_read_json(path)
         evidence_kernel=_nested_get(evidence,"platformEvidence.kernelRelease")
         actual=current_kernel or platform.release()
@@ -173,6 +200,7 @@ def probe_route(route: Mapping[str, Any], *, current_kernel: str | None = None) 
             return {
                 "ready":False,
                 "standing":"QUALIFICATION_STALE",
+                "evidenceStanding":verification.get("standing"),
                 "evidenceKernel":evidence_kernel,
                 "currentKernel":actual,
                 "claimsSatisfied":claims_ok,
@@ -180,6 +208,7 @@ def probe_route(route: Mapping[str, Any], *, current_kernel: str | None = None) 
         return {
             "ready":bool(claims_ok),
             "standing":"READY" if claims_ok else "QUALIFICATION_CLAIM_MISSING",
+            "evidenceStanding":verification.get("standing"),
             "evidenceKernel":evidence_kernel,
             "currentKernel":actual,
             "claimsSatisfied":claims_ok,

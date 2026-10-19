@@ -84,15 +84,15 @@ The last accepted local evidence proved:
 - a real 2026-09-12 WSL instance reboot recovery witness, retained as historical evidence rather than requalified by every `accept:local` run;
 - control-plane independence while the generic R0 data plane is stopped.
 
-Standard-Linux reference fidelity is also graduated independently of WSL:
+The last accepted Standard-Linux reference run is retained as historical evidence, not present-source qualification:
 
-- `tc/netem` packet loss plus delay/reorder: PASS;
-- containerlab two-node data topology: PASS;
-- kernel WireGuard initial/failure/recovery: PASS;
-- direct userspace `wireguard-go` initial/failure/recovery: PASS;
-- kernel-vs-userspace WireGuard differential: PASS.
+- 2026-09-12 `tc/netem` packet loss plus delay/reorder: historical PASS;
+- containerlab two-node data topology: historical PASS;
+- kernel WireGuard initial/failure/recovery: historical PASS;
+- direct userspace `wireguard-go` initial/failure/recovery: historical PASS;
+- kernel-vs-userspace WireGuard differential: historical PASS.
 
-The reference authority uses a clean Arch Linux KVM base plus a disposable qcow2 overlay; the base remains immutable across acceptance.
+That run used a clean Arch Linux KVM base plus a disposable qcow2 overlay. Its evidence predates current source-fingerprint binding, so present source requires a fresh `task reference:linux:accept` on an eligible standard-Linux runner before the reference lane may be called current again.
 
 Windows-host reboot plus WSL auto-launch belongs to Workstation/bootstrap. Consumer cutover and legacy retirement belong to consumer migration.
 
@@ -100,6 +100,6 @@ See `docs/ARCHITECTURE.md`, `docs/DECISION_MATRIX.md`, `docs/ACCEPTANCE_MATRIX.m
 
 ## Evidence and reference fidelity
 
-A full `task accept:local` run now refreshes `evidence/current-capabilities.json` only after all local acceptance gates pass. `task evidence:verify-local` detects source/platform drift and semantic report-projection drift against that generated projection. Historical one-off evidence is preserved separately and is not silently promoted by a later refresh.
+A full `task accept:local` run now generates a local capability candidate only after all local acceptance gates pass. `task evidence:verify-local-candidate` checks that uncommitted candidate against current source/platform semantics. `task evidence:verify-local` is stricter: it accepts only the canonical checked-in report carried by a dedicated evidence-only commit whose parent is the report's exact `sourceRevision`. The Network router consumes only that committed-current verification path. Historical one-off evidence is preserved separately and is not silently promoted by a later refresh.
 
-Cross-platform kernel fidelity is expressed separately under `reference/linux/`. The standard-Linux reference lane has now passed on an isolated KVM guest. Future CI can replay the same `task reference:linux:accept` contract on a dedicated non-WSL self-hosted runner labelled `network-e2e`; the checked-in GitHub Actions workflow remains a replay contract until this repository is attached to an appropriate Git remote/runner.
+Cross-platform kernel fidelity is expressed separately under `reference/linux/`. A 2026-09-12 isolated KVM run remains historical evidence; current source is not reference-qualified until `task reference:linux:accept` is replayed on a dedicated non-WSL self-hosted runner labelled `network-e2e`. The checked-in GitHub Actions workflow remains a replay contract until this repository is attached to an appropriate Git remote/runner.
