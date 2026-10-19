@@ -19,13 +19,13 @@
     "config/portfolio_risk_budget.json": "sha256:56c835107bfb68f10d8c021f07b8de90c1aed8152c5462256d25e062be5c7dd4",
     "config/private_reality_policy.json": "sha256:f1a0986b590687a19cfc2fd699f97a7cb1d44d40c76435969f6c4952d645bc4a",
     "config/accounting_substrate.json": "sha256:2a153fa5a8e42c4430e7467241bfd63d71c16143d8e069b02e25835e5a1f6d0c",
-    "config/capital_lego_registry.json": "sha256:d8618fc73bd57b2025bba4ae73c5b5b06d9c1f0dc55d5e085ab85dde0e9552e9",
+    "config/capital_lego_registry.json": "sha256:d4893eacf7d7ef7a86086f1c0417911dbd07fe46d99205a97f3d1286157da19c",
     "config/investment_model_atlas.json": "sha256:2b4059364e6dd32f157a0b7746ac4ea8515297ddbeacecdd300a4aeefa5d6e7f",
     "config/decision_state_claim_registry.json": "sha256:d2f3b32926adfc60c42023b78d604c0697fbb13af7265f2cd05ba8cbb3111127",
     "config/macro_observation_owners.json": "sha256:3780239554e8fa5dceb25906b7717a04cf0c90b96a58c7e29b2c0ce095e55559",
     "config/soxl_instrument_identity.json": "sha256:e4a94620cb878c3fb4ae8830412b90398647f6a5def79ff8265ec00b3978c0fc",
     "config/research_data_aggregators.json": "sha256:1d998d71f49b36be4a07cc97cc0065303f5d9068612f4a709fb55ba08716dc15",
-    "planning/functional-lego-map-r1.json": "sha256:0bfd19f8b7fd5037ac275be218d7cf7285ade6f6273167b2177a88dc410d602d"
+    "planning/functional-lego-map-r1.json": "sha256:daef16a9fb1fae773221a776a8e8b2a77957abebc7807079b7a9a7fb86a703f0"
   },
   "protocol": {
     "schemaVersion": 2,
@@ -91,8 +91,8 @@
     "externalFinancialEffectAllowed": false
   },
   "inventory": {
-    "registryEntries": 50,
-    "canonicalEntries": 45,
+    "registryEntries": 51,
+    "canonicalEntries": 46,
     "functionalLegos": 12
   },
   "architectureLaws": [
@@ -104,5 +104,5 @@
     "decision state is projected from explicit time-bounded evidence claims; read circuits do not accept caller-authored state tags",
     "frozen decision records preserve context and authority digests without claiming causal attribution or skill"
   ],
-  "projectionDigest": "sha256:631ff8047531064fa728b811e8203e17e493413b5306ced46e6fc3ecd3136f28"
+  "projectionDigest": "sha256:7d7a3f12202eb6fb4849c758744e00ad8b69d2267b9f2ff7b7920b5836c72284"
 }

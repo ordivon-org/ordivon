@@ -40,6 +40,9 @@ class FinancePricePlanWakeTests(unittest.TestCase):
         import uuid
         self.assertEqual(uuid.UUID(a["turnRequestId"]).version, 7)
         self.assertEqual(a["workflowType"], "ordivon.agent.continue")
+        self.assertEqual(a["workflowOwner"], "BROWSERLESS_AGENT_AUTOMATION_ONLY")
+        self.assertEqual(a["financeDispatchStanding"], "HOLD_OWNER_AGENT_BINDING_UNQUALIFIED")
+        self.assertFalse(a["dispatchEligible"])
         self.assertFalse(a["executionAuthorized"])
         self.assertIn("仅做只读复核", a["prompt"])
 
@@ -47,6 +50,7 @@ class FinancePricePlanWakeTests(unittest.TestCase):
         for variant in [
             {"standing": "NO_EVENT"},
             {"sourceClass": "OFFLINE_FIXTURE"},
+            {"sourceClass": "BINANCE_USDM_MARK_HEALTH_ONLY"},
             {"effectAllowed": True},
             {"orderSubmissionAttempted": True},
             {"action": "ORDER_CREATE"},

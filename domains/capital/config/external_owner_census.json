@@ -323,7 +323,8 @@
       "id": "markets-binance-usdm-public",
       "sourcePatterns": [
         "src/ordivon_capital/markets/binance_usdm_public_capture.py",
-        "src/ordivon_capital/markets/binance_usdm_reference.py"
+        "src/ordivon_capital/markets/binance_usdm_reference.py",
+        "src/ordivon_capital/markets/binance_usdm_mark_watch.py"
       ],
       "ownerClasses": [
         "PROVIDER_OWNER",
