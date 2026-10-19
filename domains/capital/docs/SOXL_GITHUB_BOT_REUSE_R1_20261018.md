@@ -177,3 +177,12 @@ The complete Capital suite exposed missing instrumentId in simulated DENY exact 
 **Current source verification:** The R7 pinned `fe8b253dde1c0713ed0c463416edc3199dec8a99` had no overlapping files with Main changes since base `1b8b4cd6a8d01efdbf398f31c136270e52d19016`; it merged cleanly *in an isolated candidate* at `b6a7b3d226502b51419be90504964993225290e5`. Full Capital non-provider tests, Ruff, lock and source projection + registry PASS; Harness Finance wake 3 tests/7 subtests PASS. This does **not** bypass the failed natural owner primary-index gate or claim Main integration.
 
 **Cut:** No additional bot platform, supervisor, data cache, package install, duplicate Skill, new Host Work, source-rewrite or production financial effect. Promote to Main only through owner-native `check-primary-main.sh` and `integrate-main.sh`, after staged unrelated source is resolved naturally.
+
+
+## R9 — reuse systemd for read-only SOXL public feed health (2026-10-19)
+
+The existing read-only market health command is now available as systemd desired-state service and timer in `domains/capital/infra/systemd`. A oneshot service uses the registered Network-v2 finance readiness check and existing Python environment to sample 3 fresh mark events in up to 2 WebSocket connections. A timer repeats the bounded check 5 minutes after each completed run. No new Bot, database, workflow, credential, order, trading authority or custom daemon is introduced.
+
+Status is recorded via systemd/journald. This is **periodic public feed health sampling**, not a continuous subscription, user-delivered notification, price-triggered order, closed 4h Kline trading signal or native Finance Temporal workflow. The service/timer source passing tests does not prove it is installed and active; check deployment separately. Failed checks return nonzero without financial effects. Existing production trading authorization remains BLOCK_NOT_GRANTED.
+
+TDD: tests for missing unit files first failed; after adding two unit files, 6 unit+watcher tests and `systemd-analyze verify` passed. Maintain these checks with Capital owner regression suite.

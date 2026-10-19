@@ -1,0 +1,21 @@
+[Unit]
+Description=Ordivon Capital SOXLUSDT public mark feed health (read-only)
+Documentation=https://github.com/binance/binance-futures-connector-python
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/root/projects/ordivon/domains/capital/src/ordivon_capital/markets/binance_usdm_mark_watch.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/root/projects/ordivon/domains/capital
+Environment=PYTHONPATH=/root/projects/ordivon/domains/capital/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+UMask=0077
+TimeoutStartSec=60s
+ExecStartPre=/usr/local/libexec/network-v2/finance-ready binance-usdm 30
+ExecStart=/root/projects/ordivon/domains/capital/.venv/bin/python -m ordivon_capital.markets.binance_usdm_mark_watch --count 3 --max-connections 2

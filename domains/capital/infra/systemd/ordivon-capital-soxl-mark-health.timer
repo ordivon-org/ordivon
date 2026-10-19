@@ -1,0 +1,11 @@
+[Unit]
+Description=Recurring read-only SOXLUSDT public mark feed health
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+Unit=ordivon-capital-soxl-mark-health.service
+
+[Install]
+WantedBy=timers.target
