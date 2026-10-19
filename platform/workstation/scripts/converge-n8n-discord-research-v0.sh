@@ -11,7 +11,7 @@ SOURCE="$ROOT/n8n/workflows/ordivon-discord-research-v0.json"
 WORKFLOW_ID=ordivon-discord-research-v0
 CREDENTIAL_NAME="${ORDIVON_DISCORD_N8N_CREDENTIAL_NAME:-ordivon-discord-research-v0}"
 SOCKET=/var/lib/postgres/ordivon-data-r5-pg-14550-v4
-PORT=55434
+PORT=14550
 STATE=/var/lib/n8n/.n8n
 RUNTIME=/run/user/934
 
