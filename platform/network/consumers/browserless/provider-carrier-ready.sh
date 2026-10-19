@@ -12,6 +12,15 @@ systemctl is-active --quiet "$TARGET"
 test -e "/run/netns/$NS"
 ip netns exec "$NS" ss -ltn | grep -q '10.252.246.2:19680'
 
+if ip netns exec "$NS" ip -4 route show default | grep -q .; then
+  echo "consumer namespace unexpectedly has an IPv4 default route" >&2
+  exit 42
+fi
+if ip netns exec "$NS" ip -6 route show default | grep -q .; then
+  echo "consumer namespace unexpectedly has an IPv6 default route" >&2
+  exit 43
+fi
+
 if systemctl is-active --quiet "$OWNED" && systemctl is-active --quiet "$OWNED_ADAPTER"; then
   mechanism=gluetun
 elif systemctl is-active --quiet "$LEGACY_WG" && systemctl is-active --quiet "$LEGACY_CARRIER"; then
@@ -42,4 +51,4 @@ for _ in 1 2 3; do
   sleep 1
 done
 jq -e '.code=="0" and (.data|type)=="array" and (.data|length>=1)' "$okx_json" >/dev/null
-printf '{"schemaVersion":1,"kind":"ordivon.network-v2.shared-provider-readiness","standing":"READY","mechanism":"%s","openaiHttp":%s,"registryHttp":%s,"anthropicHttp":%s,"okx":"PASS","proxy":"%s"}\n' "$mechanism" "$openai" "$registry" "$anthropic" "$PROXY"
+printf '{"schemaVersion":1,"kind":"ordivon.network-v2.shared-provider-readiness","standing":"READY","mechanism":"%s","openaiHttp":%s,"registryHttp":%s,"anthropicHttp":%s,"okx":"PASS","proxy":"%s","ipv4DefaultRoute":"ABSENT","ipv6DefaultRoute":"ABSENT"}\n' "$mechanism" "$openai" "$registry" "$anthropic" "$PROXY"

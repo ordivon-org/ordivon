@@ -9,7 +9,8 @@ Current routes:
   direct readiness owner proves the target plus core services, DNS A/AAAA, real HTTPS proxy traffic,
   and live IPv4/IPv6 probes. Target-active alone is not readiness.
 - provider-egress-v1: semantic shared provider-egress through the current compatibility carrier; the
-  installed readiness owner must be byte-identical to its declared source helper before live READY is consumed.
+  installed readiness owner must be byte-identical to its declared source helper before live READY is consumed,
+  and the consumer namespace must have no IPv4 or IPv6 default route before the route may claim fail-closed.
 - isolated-tun-v1: full-IP/UDP/QUIC isolated TUN route, admitted only when its committed qualification
   evidence is bound to the current kernel.
 
@@ -20,3 +21,8 @@ the observed kernel.
 
 This is intentionally not a network controller, network DSL, credential materializer, or effect
 dispatcher.
+
+A readiness owner failure is isolated to that candidate. Launch errors, timeouts, or other route-local
+probe exceptions become `READINESS_PROBE_ERROR` for that route; the planner still evaluates other
+eligible candidates. If an explicitly requested route is the failing route, the result is
+`HOLD_NO_READY_ROUTE`, not an unhandled planner exception.

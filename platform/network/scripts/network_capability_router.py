@@ -253,7 +253,14 @@ def plan(
         route_provider=route.get("providerProfileId")
         if provider is not None and route_provider != provider:
             continue
-        readiness=dict(probe(route))
+        try:
+            readiness=dict(probe(route))
+        except Exception as exc:
+            readiness={
+                "ready":False,
+                "standing":"READINESS_PROBE_ERROR",
+                "errorType":type(exc).__name__,
+            }
         preferred_matches=sorted(preferred & provides)
         candidates.append({
             "routeId":route_id,
