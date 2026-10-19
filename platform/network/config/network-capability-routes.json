@@ -76,6 +76,9 @@
       "routeId": "windows-real-chrome-projected-v1",
       "priority": 15,
       "providerProfileId": "surfshark:th-bkk",
+      "requiresReadyRoutes": [
+        "provider-egress-v1"
+      ],
       "provides": [
         "windows",
         "cross-os",
@@ -91,6 +94,7 @@
       "readiness": {
         "kind": "command-json",
         "command": "/usr/local/libexec/network-v2/windows-real-chrome-ready",
+        "sourcePath": "consumers/windows-real-chrome/ready.sh",
         "expectedKind": "ordivon.network-v2.windows-real-chrome-readiness",
         "expectedStanding": "READY"
       }
