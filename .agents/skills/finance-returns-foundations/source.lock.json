@@ -1,0 +1,10 @@
+{
+  "commit": "5c498eacf7057e31238c4c5a8012a1afe9ec7c8a",
+  "files": {
+    "references/return-calculations.md": "fac5eaeb01a3e40ade70674c3c04c0e081cd500d33c34020a3e74fece4fb2a12"
+  },
+  "installedSourceMode": "KNOWLEDGE_ONLY_NO_UPSTREAM_EXECUTABLE",
+  "license": "MIT",
+  "schemaVersion": 1,
+  "upstream": "JoelLewis/finance_skills"
+}

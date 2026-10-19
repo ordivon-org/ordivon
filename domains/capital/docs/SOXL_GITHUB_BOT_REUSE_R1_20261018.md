@@ -258,3 +258,28 @@ The normal worked example still makes a useful, entirely offline benchmark: `+20
 - When a candidate's numerical script is optional or unsafe, prefer **reference-only** finance concepts using the existing verified Capital math, with primary provider data. Never import external Skill authority into Finance execution.
 - **NO ADOPTION MADE in R11:** GitHub source was fetched as web-cleaned Markdown, not verified byte-exact package material, and isolated network `git ls-remote` failed to establish a remote revision. Passing a source audit is not an install or effect authorization.
 - The R10 comparison plus this R11 evidence must pass natural owner Git/Main integration before claiming release. Existing Finance code, WS health, Host/Temporal and production-write configuration are untouched.
+
+## R12 — End-to-end admission of two *knowledge-only* financial Skills (2026-10-19)
+
+Broken frontier resolved in **source candidate**: financial GitHub Skill choices were described in R10/R11, but not locally version-bound, admitted, installed or tested through exact source bytes. Do not treat a high-star platform as the solution to this narrow gap.
+
+### Exact upstream evidence, complete manifest and decisions
+
+Using the existing authenticated GitHub **read-only API**, pinned `JoelLewis/finance_skills` at Git commit `5c498eacf7057e31238c4c5a8012a1afe9ec7c8a`. Each downloaded file's Git blob SHA-1 was independently recomputed over its bytes and compared with the GitHub content response. All copied references have immutable SHA-256 in their own `source.lock.json`; original MIT license is included.
+
+| New registered Skill source | Exact copied upstream files | Classification | Native owner / effects |
+| --- | --- | --- | --- |
+| `.agents/skills/finance-order-lifecycle-knowledge/` | `plugins/trading-operations/skills/order-lifecycle/SKILL.md`, `references/examples.md` | **PASS: reference-only, no executable package**. Old FIX states, ClOrdID identity and pending cancel/fill races, explicitly subordinate to Capital venue truth | Existing Finance/Capital use, no order command, no credential or write admission |
+| `.agents/skills/finance-returns-foundations/` | `plugins/core/skills/return-calculations/SKILL.md` | **PASS: reference-only with numerical falsifiers**. Upstream Python/NumPy script deliberately **not** installed, executed or treated as result authority | Existing Capital read-only analytical authority; no model-calculated execution |
+
+The only new code-like changes are lightweight, human-readable `SKILL.md` adapters, immutable copied reference documents, source lock manifests and one TDD test file. The Skill wrappers are purposefully explicit that no broker effects, Binance account credentials or automatic software installation are authorized.
+
+Source package static audit: exact tree had two regular Markdown files for order lifecycle and no symlinks; copied reference files were verified. `himself65/finance-skills` was also pinned to `cedadc4b9f0f25c072576331a151863c8632a2d6` for comparative audit, but its `company-valuation/SKILL.md` includes inline shell commands and on-demand `pip install yfinance numpy pandas`; **HOLD, not installed**. NVIDIA SkillSpector was **not available**, so no claim of a third-party scanner PASS. Local static checks excluded executables and installer commands in the new Skill entrypoints.
+
+TDD public seams: `domains/capital/tests/test_finance_knowledge_skills.py` checks immutable copied references, source lock SHA-256, MIT attribution, absence of scripts and installers in entrypoints, existing venue-specific read-only authority boundaries, and independent Decimal numerical falsifier: signed cash flows `[-100,+230,-132]` at t=(0,1,2) admit two valid IRRs 10% and 20%. TDD RED on missing Skill directories and GREEN after package copies and precise bug fixes. Upstream original script is **not** part of installed package. For current transactions use the exact existing `capital-reconcile` Skill and Binance signed read, not these two educational references.
+
+### Authority / integration boundaries
+
+- Source complete in isolated Ordivon Runtime Workspace and awaiting owner-native Main integration qualification; candidate source is not deployed merely by its existence under detached Git Workspace.
+- When in Main, verify `skills.resolve/read` from Ordivon project scope and native Capital full tests; if source is not visible to the catalog, repair its **existing** source indexing instead of creating a duplicate Skill router.
+- Retain true Finance-specific Temporal/Harness workflow, alert delivery and Binance trade execution as separate proof obligations. Public market-health timer success never implies a price-based order signal or trading authorization. Existing production contract `BLOCK_NOT_GRANTED / externalFinancialWriteAllowed=false` is unchanged.

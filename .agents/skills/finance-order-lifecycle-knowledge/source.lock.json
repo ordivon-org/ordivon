@@ -1,0 +1,11 @@
+{
+  "commit": "5c498eacf7057e31238c4c5a8012a1afe9ec7c8a",
+  "files": {
+    "references/examples.md": "9523b327ac2a8fce457fcaaee9ecd08b86e91e2ec57c9f3aff1eaa62c7dcb093",
+    "references/order-lifecycle.md": "ba0efa50cbc931a12c43d12346bc40f48b042dfa301c9b34675797a8875a28b0"
+  },
+  "installedSourceMode": "KNOWLEDGE_ONLY_NO_UPSTREAM_EXECUTABLE",
+  "license": "MIT",
+  "schemaVersion": 1,
+  "upstream": "JoelLewis/finance_skills"
+}
