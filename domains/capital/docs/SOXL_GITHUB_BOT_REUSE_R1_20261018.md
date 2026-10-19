@@ -152,3 +152,28 @@ The complete Capital suite exposed missing instrumentId in simulated DENY exact 
 - No owner-selected persistent Finance Agent identity, no 24-hour market sensor deployment, no notification receipt and no Binance USD-M execution admission. Production policy retains `BLOCK_NOT_GRANTED`, `externalFinancialWriteAllowed=false`. Deployment must wait for exact owner-bound native Harness/Temporal adapter, durable event ID, accepted alert destination, restart and anti-duplicate proof.
 
 **Next smallest LEGO:** integrate the existing official REST closed-candle evaluator into the existing Temporal workflow admission after qualifying a native Harness Agent binding; use Binance WS for freshness only; independently prove notification and read-only account + standard and Algo order GET at wake. Do not request order effects from the finance mark-health sensor.
+
+
+## R8 cold-entry LEGO / Skill-and-Tool reuse audit — 2026-10-19
+
+**Objective:** A fresh Agent must solve three actual Finance tasks without inventing a Bot, another owner/router, credential access, or a workflow authority it does not have.
+
+| Actual task | Search outcome / natural owner | Smallest working LEGO / verification | Remaining boundary |
+| --- | --- | --- | --- |
+| Locate SOXL mark-health and ship R7 | Git Main / pinned R7 commit; Capital Markets owner | `project-ordivon-next/capital-observe` + Runtime isolated Workspace + Git `merge-base` / overlap check + Capital native tests | Source candidate is not Main while primary checkout contains other Agent's staged browser changes; do not reset index |
+| Verify a Kline review can awaken an Agent | Harness + Temporal, not the public mark-price socket | Existing `finance_price_plan_wakeup.py` + exact closed Kline provenance, `services/harness/tests/test_finance_price_plan_wakeup_r1.py` | `ordivon.agent.continue` is Browserless Agent Automation; Finance Agent/session/notification binding remains unqualified |
+| Verify Binance existing Hedge position, ordinary/Algo order reality | Venue-native official Binance SDK / Capital `binance_usdm_private_capture.py` | `project-ordivon-next/capital-observe` and current private-policy admission; existing two GET families, normalization/reconciliation test | Reading positions/orders is not an order effect or a permanent watcher; no new live trades authorized |
+
+### Minimal method routing (do not activate all Skills by default)
+
+1. **Find first:** `ecc-native/search-first` + scoped Ordivon Git/registry/owner search; if known, directly `skills.resolve` / `skills.read` the canonical Skill. `skills.list` is paginated (100 default), and a broad `skills.search` can rank irrelevant ECC entries before the exact project Skill. Do not infer absence from the first page.
+2. **Problem representation only if needed:** `project-ordivon-next/recursive-lego-calculus` and `method-router` choose the *smallest* relevant model; for public observation use `capital-observe`, not a bespoke method engine.
+3. **Bug feedback:** `user-agents/diagnosing-bugs`, then one TDD owner: **Matt `user-agents/tdd` OR Superpowers `obra-superpowers/test-driven-development`**. Both implement the same RED→GREEN discipline, not two independent obligations.
+4. **Audit:** `ecc-native/automation-audit-ops` checks configured vs live vs qualified vs missing; `obra-superpowers/verification-before-completion` enforces fresh native test, Git diff and actual state.
+5. **REA rule:** `rea-native/reverse-engineer-anything` is for shipped binaries/packages, not an already-available complete Python source checkout. Local `rea --version` reports 6.5.0, but no REA analysis or MCP provider is required/qualified for this source-only task.
+
+**Real tool census:** Ordivon Skill tool exact resolve/read works for project and vendor Skills; Runtime provides isolated Git Workspaces, jobs and native tests; Host preserves durable Topic handoff; Git/uv/REA CLI are installed; Temporal service and Agent Temporal Worker were active at audit, while Finance Executor was inactive. Temporal service process being active does not qualify a Finance-specific Workflow or notify the user. Finance executable trade effect remains explicitly `BLOCK_NOT_GRANTED` and `externalFinancialWriteAllowed=false`.
+
+**Current source verification:** The R7 pinned `fe8b253dde1c0713ed0c463416edc3199dec8a99` had no overlapping files with Main changes since base `1b8b4cd6a8d01efdbf398f31c136270e52d19016`; it merged cleanly *in an isolated candidate* at `b6a7b3d226502b51419be90504964993225290e5`. Full Capital non-provider tests, Ruff, lock and source projection + registry PASS; Harness Finance wake 3 tests/7 subtests PASS. This does **not** bypass the failed natural owner primary-index gate or claim Main integration.
+
+**Cut:** No additional bot platform, supervisor, data cache, package install, duplicate Skill, new Host Work, source-rewrite or production financial effect. Promote to Main only through owner-native `check-primary-main.sh` and `integrate-main.sh`, after staged unrelated source is resolved naturally.
