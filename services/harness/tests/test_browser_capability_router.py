@@ -122,6 +122,19 @@ class BrowserCapabilityRouterTests(unittest.TestCase):
         self.assertEqual(value["selectedRoute"]["substrate"], "systemd_cft")
 
 
+    def test_cft_human_handoff_route_does_not_claim_programmatic_browser_control(self):
+        route = next(x for x in self.policy()["routes"] if x["routeId"] == "cft-human-session-v1")
+        assert set(route["provides"]) == {
+            "persistent-profile",
+            "caller-directed",
+            "human-handoff",
+            "headful",
+        }
+        for forbidden in (
+            "navigate", "observe-dom", "click", "text-entry", "scroll", "tabs", "back"
+        ):
+            assert forbidden not in route["provides"]
+
     def test_visual_requirement_holds_when_visual_provider_is_not_materialized(self):
         value = R.plan_route(
             self.req(requiredFeatures=["visual-understanding"]),

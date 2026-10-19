@@ -161,15 +161,7 @@
       "routeIds": [
         "cft-human-session-v1"
       ],
-      "implementationSupports": [
-        "tabs.list",
-        "page.observe-dom",
-        "page.navigate",
-        "page.click",
-        "page.text-entry",
-        "page.scroll",
-        "page.back"
-      ],
+      "implementationSupports": [],
       "qualifiedOperations": [],
       "qualificationStanding": "EXISTING_ROUTE_CONTRACT_NOT_F6_QUALIFIED",
       "currentnessOwner": "browser-route-readiness",

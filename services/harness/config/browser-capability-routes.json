@@ -115,13 +115,6 @@
       "substrate": "systemd_cft",
       "priority": 25,
       "provides": [
-        "navigate",
-        "observe-dom",
-        "click",
-        "text-entry",
-        "scroll",
-        "tabs",
-        "back",
         "persistent-profile",
         "caller-directed",
         "human-handoff",

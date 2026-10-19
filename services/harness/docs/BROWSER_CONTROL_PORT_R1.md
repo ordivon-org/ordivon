@@ -28,6 +28,9 @@ Browser Use / Browserless now also has a bounded BrowserControl qualification ba
 
 The qualification uses observe-before-effect affordance identity (index + role + accessible name) and live read-back evidence. `page.scroll` is qualified by fresh live evidence that reads back `scrollYBefore=0`, `scrollYAfter=850`, and a subsequent independent page observation at `sy=850`. `provider.commit` remains outside BrowserControl qualification entirely. Qualification still grants no BrowserControlAuthority or ProviderEffectAuthority. A negative live falsifier also proved that a mismatched accessible name is rejected before click and leaves the page state unchanged. Off-viewport targets are scrolled into view by exact backend DOM identity and their box is recomputed before the browser effect; a live Example Domain link at y≈699 with a 600px viewport navigated successfully only after this repair.
 
+
+CFT human-session remains a **human-handoff surface**, not a programmatic BrowserControl adapter. Its noVNC/headful session lets a human navigate and interact, but the session authority exposes only lifecycle/readiness operations; BrowserControl therefore does not claim click/text-entry/scroll/tabs automation for that route.
+
 Operation support, operation qualification and authority are independent:
 
 implementation support != qualification != BrowserControlAuthority != ProviderEffectAuthority.

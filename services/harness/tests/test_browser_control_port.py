@@ -133,6 +133,18 @@ def test_route_feature_bindings_are_implementation_compatible():
     assert all(row["missingImplementationOperations"] == [] for row in value["rows"])
 
 
+def test_cft_human_surface_does_not_overclaim_programmatic_browser_control_support():
+    contract = mod.load_contract()
+    adapter = next(
+        item for item in contract["adapters"] if item["adapterId"] == "cft-human-session-v1"
+    )
+    assert adapter["implementationSupports"] == []
+    assert adapter["qualifiedOperations"] == []
+    value = mod.check_route_binding("cft-human-session-v1", operation="page.click")
+    assert value["standing"] == "HOLD_OPERATION_UNSUPPORTED"
+    assert value["implementationSupported"] is False
+
+
 def test_future_bidi_adapter_is_not_materialized():
     contract = mod.load_contract()
     adapter = next(
