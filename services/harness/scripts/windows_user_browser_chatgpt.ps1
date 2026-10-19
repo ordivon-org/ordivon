@@ -848,109 +848,16 @@ function Get-FirstPartyTurnObservation([string]$Resource,[string]$ExpectedEffect
     const parts = Array.isArray(message.content.parts) ? message.content.parts : [];
     return parts.filter((value) => typeof value === "string").join("\n").trim();
   };
-  const domText = (element) => {
-    if (!element) return "";
-    const value = typeof element.innerText === "string" ? element.innerText :
-      (typeof element.textContent === "string" ? element.textContent : "");
-    return value.trim();
-  };
-  const domRole = (unit) => {
-    if (!unit || typeof unit.getAttribute !== "function") return null;
-    const key = String(unit.getAttribute("data-content-search-unit-key") || "");
-    const match = key.match(/:(user|assistant)$/);
-    return match ? match[1] : null;
-  };
-  const domMessageId = (unit) => {
-    if (!unit || typeof unit.getAttribute !== "function") return null;
-    const raw = String(unit.getAttribute("data-chatgpt-search-message-ids") || "").trim();
-    if (!raw) return null;
-    const ids = raw.split(/\s+/).filter(Boolean);
-    return ids.length ? ids[ids.length - 1] : null;
-  };
-  const domTurnState = (turn) => {
-    if (!turn || typeof turn.getAttribute !== "function") return null;
-    let state = turn.getAttribute("data-talvt-turn-state");
-    if (!state && typeof turn.closest === "function") {
-      const ancestor = turn.closest("[data-talvt-turn-state]");
-      if (ancestor && typeof ancestor.getAttribute === "function") {
-        state = ancestor.getAttribute("data-talvt-turn-state");
-      }
-    }
-    if (!state && typeof turn.querySelector === "function") {
-      const descendant = turn.querySelector("[data-talvt-turn-state]");
-      if (descendant && typeof descendant.getAttribute === "function") {
-        state = descendant.getAttribute("data-talvt-turn-state");
-      }
-    }
-    return state ? String(state) : null;
-  };
-  const observeDom = (apiDetail) => {
-    if (typeof document === "undefined" || !document || typeof document.querySelectorAll !== "function") {
-      return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", apiDetail);
-    }
-    const turns = Array.from(document.querySelectorAll("[data-content-search-turn-key]") || []);
-    const matches = [];
-    for (const turn of turns) {
-      if (!turn || typeof turn.querySelectorAll !== "function") continue;
-      const units = Array.from(turn.querySelectorAll("[data-content-search-unit-key]") || []);
-      const users = units.filter((unit) => domRole(unit) === "user");
-      for (const user of users) {
-        const exact = domText(user).split(/\r?\n/).some((line) => line.trim() === effectMarker);
-        if (exact) matches.push({turn, user, units});
-      }
-    }
-    if (matches.length === 0) {
-      return empty("EXPECTED_USER_TURN_NOT_VISIBLE", "exact effect user turn is absent from first-party rendered conversation DOM");
-    }
-    if (matches.length !== 1) {
-      return empty("EXPECTED_USER_TURN_AMBIGUOUS", "exact effect user turn is duplicated in first-party rendered conversation DOM");
-    }
-    const match = matches[0];
-    const userMessageId = domMessageId(match.user);
-    const assistants = match.units.filter((unit) => domRole(unit) === "assistant");
-    if (assistants.length === 0) {
-      const value = empty("ASSISTANT_OUTPUT_NOT_COMPLETE", "causal assistant turn has not appeared in first-party rendered conversation DOM");
-      value.userMessageId = userMessageId;
-      return value;
-    }
-    const assistant = assistants[assistants.length - 1];
-    const state = domTurnState(match.turn);
-    const assistantMessageId = domMessageId(assistant);
-    const base = {
-      conversationId,
-      userMessageId,
-      assistantMessageId,
-      requestId: null,
-      turnTraceId: null
-    };
-    if (state !== "complete") {
-      return {...base, standing: "ASSISTANT_OUTPUT_NOT_COMPLETE", detail: "causal rendered turn is not terminal", assistantOutput: null};
-    }
-    let body = null;
-    if (assistant && typeof assistant.querySelector === "function") {
-      body = assistant.querySelector('[data-markdown-text-style="assistant-message"]');
-    }
-    const text = domText(body || assistant);
-    if (!text) {
-      return {...base, standing: "ASSISTANT_OUTPUT_EMPTY", detail: "causal rendered assistant turn is complete but text is empty", assistantOutput: null};
-    }
-    return {
-      ...base,
-      standing: "CAPTURED",
-      detail: "causal assistant turn captured from first-party rendered conversation DOM after API read was unavailable",
-      assistantOutput: text
-    };
-  };
   try {
     const response = await fetch(
       "/backend-api/conversation/" + encodeURIComponent(conversationId),
       {method: "GET", credentials: "same-origin", cache: "no-store"}
     );
-    if (!response.ok) return observeDom("conversation-read-http-" + response.status);
+    if (!response.ok) return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-read-http-" + response.status);
     const conversation = await response.json();
     const mapping = conversation && conversation.mapping;
     if (!mapping || typeof mapping !== "object") {
-      return observeDom("conversation-mapping-unavailable");
+      return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-mapping-unavailable");
     }
     const entries = Object.entries(mapping);
     const users = entries.filter(([id, node]) => {
@@ -1015,7 +922,7 @@ function Get-FirstPartyTurnObservation([string]$Resource,[string]$ExpectedEffect
     }
     return {...base, standing: "CAPTURED", detail: "causal assistant turn captured from first-party conversation data", assistantOutput: candidate.text};
   } catch (error) {
-    return observeDom("conversation-read-exception-" + (error && error.name ? error.name : "Error"));
+    return empty("FIRST_PARTY_OBSERVER_UNAVAILABLE", "conversation-read-exception-" + (error && error.name ? error.name : "Error"));
   }
 })()
 "@
