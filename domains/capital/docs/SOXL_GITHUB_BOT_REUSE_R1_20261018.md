@@ -226,3 +226,35 @@ Exact Ordivon Skill registry and on-disk `.agents/skills` show three domain-spec
 4. **Future Finance execution work remains independent:** true owner-bound native Temporal/Harness event routing, actual notification receipt and exchange effect are not proven by a finance Skill being present.
 
 Sources: first-party GitHub repositories linked in the tables; local Ordivon Skill Registry `skills.search/read`; R9 source and Host acceptance. This is a **research/selection report**, not a vetted installation.
+
+
+## R11 — exact local financial-knowledge discovery and individual upstream Skill admission (2026-10-19)
+
+### Existing truth; no new finance framework
+
+All pages of the live Ordivon Skill registry were inspected, not just the first search hit. The local *Capital-specific* Skills are only `capital-observe`, `capital-risk`, `capital-reconcile`, alongside general ECC `market-research` and `llm-trading-agent-security` and Matt `research`. Native `domains/capital/src/ordivon_capital/risk/portfolio_risk.py` already provides validated historical log returns, portfolio risk and expected shortfall. However a general reusable knowledge Skill for portfolio TWR/MWR, corporate DCF, time-value-of-money, and bond duration was not found in those local Skill roots. Do not confuse absent `SKILL.md` coverage with an absence of math libraries on the machine or a mandate to write new algorithms.
+
+The existing public SOXL health systemd timer was still `active`, its latest service had `Result=success` and `ExecMainStatus=0`. This proves public transport health only, not continuous threshold monitoring, a Finance-native Agent wake or financial effect. Production contract remains `state=BLOCK_NOT_GRANTED / externalFinancialWriteAllowed=false`.
+
+### Direct first-party upstream inspection and decisions
+
+| Candidate single Skill | Exact inspected upstream path | Valuable reusable content | Admission standing and reason |
+| --- | --- | --- | --- |
+| JoelLewis `return-calculations` | [SKILL.md](https://github.com/JoelLewis/finance_skills/blob/main/plugins/core/skills/return-calculations/SKILL.md), [Python script](https://github.com/JoelLewis/finance_skills/blob/main/plugins/core/skills/return-calculations/scripts/return_calculations.py) | TWR vs MWR, holding-period and geometric returns, Modified Dietz, CAGR, annualization; worked 2-year deposit example | **REFERENCE_ONLY / SCRIPT HOLD**: PEP 723 `uv run` auto-resolves NumPy; Newton-only IRR has no cash-flow sign/uniqueness/bracket/convergence safeguard. No exact upstream Git commit/SHA-256 or static package review currently bound. Do not auto-install/run code from README. |
+| JoelLewis `order-lifecycle` | [SKILL.md](https://github.com/JoelLewis/finance_skills/blob/main/plugins/trading-operations/skills/order-lifecycle/SKILL.md) | FIX 4.4 concepts, pending cancel/replace, ClOrdID chain, late fills, missing acknowledgments | **REFERENCE_ONLY**: generic broker-dealer / US equity examples do not specify Binance USD-M TradFi `positionSide`, Algo order endpoints or exact venue rejection codes. The user's existing Capital reconciler and official Binance GET remain authoritative. |
+| himself65 `company-valuation` and `stock-liquidity` | [finance-skills project](https://github.com/himself65/finance-skills) | DCF/business analysis; Amihud, spreads, price impact and liquidity ideas | **REFERENCE_ONLY**: repo has 24 skills spread over 6 plugin groups; 11 in market analysis alone. Some skills bootstrap or use `yfinance` and optional providers. Their outputs are non-authoritative for Binance SOXLUSDT actual perp orders. The external package/commit was not fetched as immutable local bytes, so no safe-install claim. |
+| Other public finance platforms (OpenBB, Qlib, TradingAgents, FinRL, FinGPT, FinRobot) | Official upstream repositories in R10 section | Full data platform, ML/backtest or Agent architecture | **DO_NOT_INSTALL_FOR_KNOWLEDGE_SKILL**: large implementation cost, redundant control surface, not direct one-Skill reusable knowledge. |
+
+### Two independent numerical falsifiers before adopting IRR as a calculation authority
+
+1. `cashflows = [-100, +230, -132]` at `t=0,1,2` yields **two** mathematically valid rates `r=10%` and `r=20%` (because `-100(1+r)^2+230(1+r)-132=0`). A calculator choosing one Newton root from its guess cannot justify one unique investor return. Must return `MULTIPLE_IRR / NEEDS_CONVENTION` or report all roots.
+2. Empty subperiod returns, negative/zero beginning portfolio value, zero/negative period counts, non-finite amounts, and all-one-sign cash flows must not silently produce a valid return. Require `INVALID_INPUT`, `NO_IRR`, or `UNKNOWN`, not plausible percentages. In particular the upstream Python `time_weighted_return([])` uses NumPy's empty product, which evaluates to zero cumulative TWR despite *no* performance evidence.
+
+The normal worked example still makes a useful, entirely offline benchmark: `+20%, -10%` produces cumulative TWR `+8%` over two years, whereas investor cash flows `-100000, -100000, +198000` imply MWR about `-0.668%` annualized. These are **synthetic** figures, not actual SOXL account returns.
+
+### Minimum remaining work / hard gates
+
+- Adopt only an **exact pinned upstream Skill package** when it adds a missing subject, and record immutable Git commit, license, manifest (including scripts and symlinks), SHA-256, tool/credential/installer implications, source-instruction review and a genuinely independent negative-case calculation test. Use existing `project-ordivon-next/skill-supply-chain-audit` and `ecc-native/skill-scout`; avoid custom marketplaces and blanket `npx skills add`.
+- When a candidate's numerical script is optional or unsafe, prefer **reference-only** finance concepts using the existing verified Capital math, with primary provider data. Never import external Skill authority into Finance execution.
+- **NO ADOPTION MADE in R11:** GitHub source was fetched as web-cleaned Markdown, not verified byte-exact package material, and isolated network `git ls-remote` failed to establish a remote revision. Passing a source audit is not an install or effect authorization.
+- The R10 comparison plus this R11 evidence must pass natural owner Git/Main integration before claiming release. Existing Finance code, WS health, Host/Temporal and production-write configuration are untouched.
