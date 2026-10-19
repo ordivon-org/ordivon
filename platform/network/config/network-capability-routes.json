@@ -17,8 +17,11 @@
         "https"
       ],
       "readiness": {
-        "kind": "systemd-active",
-        "unit": "network-v2-r0.target"
+        "kind": "command-json",
+        "command": "/usr/local/libexec/network-v2/direct-linux-ready",
+        "sourcePath": "scripts/direct-linux-ready.sh",
+        "expectedKind": "ordivon.network-v2.direct-linux-readiness",
+        "expectedStanding": "READY"
       }
     },
     {
