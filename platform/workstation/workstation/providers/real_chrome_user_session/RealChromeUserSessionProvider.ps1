@@ -23,6 +23,8 @@ Set-StrictMode -Version Latest
 
 $LoopbackProxyFlag='--proxy-bypass-list=<-loopback>'
 $WebRtcPolicyFlag='--force-webrtc-ip-handling-policy=disable_non_proxied_udp'
+$RemoteDebugOriginFlag='--remote-allow-origins=http://localhost'
+$DefaultProfileFlag='--profile-directory=Default'
 
 function Test-ArgPresent([string]$CommandLine,[string]$Flag) {
   # Negative non-whitespace on both sides means a whole CLI token, not a prefix.
@@ -91,6 +93,8 @@ switch($Command){
       disableQuicPresent=(Test-ArgPresent $cmdline '--disable-quic')
       loopbackBypassDisabled=(Test-ArgPresent $cmdline $LoopbackProxyFlag)
       nonProxiedWebRtcUdpDisabled=(Test-ArgPresent $cmdline $WebRtcPolicyFlag)
+      remoteDebugOriginAllowed=(Test-ArgPresent $cmdline $RemoteDebugOriginFlag)
+      defaultProfileBound=(Test-ArgPresent $cmdline $DefaultProfileFlag)
     }
     exit 0
   }
@@ -100,7 +104,7 @@ switch($Command){
     $old=Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if($null -ne $old -and [string]$old.State -eq 'Running'){throw 'refusing to replace a running real-Chrome carrier task'}
     if($null -ne $old){Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop}
-    $args='--new-window --force-renderer-accessibility --disable-session-crashed-bubble --no-first-run --disable-quic --proxy-server='+$ProxyUrl+' '+$LoopbackProxyFlag+' '+$WebRtcPolicyFlag+' chrome://inspect/#remote-debugging'
+    $args='--new-window --force-renderer-accessibility --disable-session-crashed-bubble --no-first-run --disable-quic --proxy-server='+$ProxyUrl+' '+$LoopbackProxyFlag+' '+$WebRtcPolicyFlag+' '+$RemoteDebugOriginFlag+' '+$DefaultProfileFlag+' chrome://inspect/#remote-debugging'
     $action=New-ScheduledTaskAction -Execute $ChromePath -Argument $args
     $principal=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
@@ -133,7 +137,9 @@ switch($Command){
     $quic=(Test-ArgPresent $cmdline '--disable-quic')
     $loopbackBound=(Test-ArgPresent $cmdline $LoopbackProxyFlag)
     $webrtcBound=(Test-ArgPresent $cmdline $WebRtcPolicyFlag)
-    $standing=if($bound -and $quic -and $loopbackBound -and $webrtcBound){'RUNNING'}else{'BINDING_MISMATCH'}
+    $originAllowed=(Test-ArgPresent $cmdline $RemoteDebugOriginFlag)
+    $defaultProfileBound=(Test-ArgPresent $cmdline $DefaultProfileFlag)
+    $standing=if($bound -and $quic -and $loopbackBound -and $webrtcBound -and $originAllowed -and $defaultProfileBound){'RUNNING'}else{'BINDING_MISMATCH'}
     Emit $standing $true @{
       taskState=Get-TaskState $TaskName
       chromeRunning=$true
@@ -141,6 +147,8 @@ switch($Command){
       disableQuicPresent=$quic
       loopbackBypassDisabled=$loopbackBound
       nonProxiedWebRtcUdpDisabled=$webrtcBound
+      remoteDebugOriginAllowed=$originAllowed
+      defaultProfileBound=$defaultProfileBound
     }
     if($standing -ne 'RUNNING'){exit 3}
     exit 0
