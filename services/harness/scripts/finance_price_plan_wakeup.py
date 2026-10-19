@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import uuid
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +43,8 @@ def _event_uuid7(identity: str, event_time_ms: int) -> str:
 
 def prepare_finance_review_wakeup(event: dict[str, Any]) -> dict[str, Any]:
     """Prepare the exact existing Temporal continuation identity without dispatch."""
+    if event.get("schemaVersion") != 1 or event.get("kind") != "ordivon.capital.markets.closed-price-plan-event":
+        raise ValueError("unexpected producer event schema or kind")
     if event.get("standing") != "WAKE_REVIEW":
         raise ValueError("only triggered reviews can wake an Agent")
     if event.get("sourceClass") != "BINANCE_OFFICIAL_USDM_TRADE_KLINE_GET":
@@ -65,10 +68,58 @@ def prepare_finance_review_wakeup(event: dict[str, Any]) -> dict[str, Any]:
     ).hexdigest()
     if identity != expected:
         raise ValueError("event identity does not match frozen plan and candle")
+    # Independently recompute the exact Capital source plan and crossing,
+    # rather than trusting a caller's WAKE_REVIEW standing or claimed digest.
+    span = {"4h": 14_400_000, "1d": 86_400_000}[interval]
+    if end < 0 or (end + 1) % span:
+        raise ValueError("event close time does not align with Binance candle")
+    plan_id = event.get("planId")
+    age_limit = event.get("maxAgeMs")
+    direction = event.get("direction")
+    if not isinstance(plan_id, str) or not 4 <= len(plan_id) <= 80:
+        raise ValueError("missing frozen planId")
+    if type(age_limit) is not int or not 0 < age_limit <= span:
+        raise ValueError("missing or invalid frozen maxAgeMs")
+    if direction not in {"ABOVE", "BELOW"}:
+        raise ValueError("invalid frozen crossing direction")
+    prices = []
+    for key in ("level", "priorClose", "currentClose"):
+        raw = event.get(key)
+        if raw is None or isinstance(raw, bool):
+            raise ValueError("invalid finite crossing price")
+        try:
+            price = Decimal(str(raw))
+        except (ValueError, InvalidOperation, TypeError) as exc:
+            raise ValueError("invalid finite crossing price") from exc
+        if not price.is_finite() or price <= 0:
+            raise ValueError("invalid finite crossing price")
+        prices.append(price)
+    level, prior, current = prices
+    crossed = (
+        prior < level <= current
+        if direction == "ABOVE"
+        else prior > level >= current
+    )
+    if not crossed:
+        raise ValueError("claimed review event does not cross frozen price")
+    frozen_plan = {
+        "planId": plan_id,
+        "symbol": symbol,
+        "interval": interval,
+        "direction": direction,
+        "level": format(level, "f"),
+        "action": "WAKE_REVIEW",
+        "maxAgeMs": age_limit,
+    }
+    canonical = json.dumps(
+        frozen_plan, ensure_ascii=True, sort_keys=True, separators=(",", ":")
+    ).encode()
+    if plan != "sha256:" + hashlib.sha256(canonical).hexdigest():
+        raise ValueError("plan digest does not match claimed frozen plan")
     observed = event.get("observedAtMs")
-    if isinstance(observed, bool) or not isinstance(observed, int) or observed <= end:
+    if type(observed) is not int or observed <= end:
         raise ValueError("event observation precedes closed candle")
-    if observed - end > {"4h": 14_400_000, "1d": 86_400_000}[interval]:
+    if observed - (end + 1) > age_limit:
         raise ValueError("expired market review event")
 
     text = (
