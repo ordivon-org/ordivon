@@ -50,6 +50,7 @@ def load_policy(path: Path = DEFAULT_POLICY) -> dict[str, Any]:
         provides = raw.get("provides")
         readiness = raw.get("readiness")
         provider_profile = raw.get("providerProfileId")
+        dependencies = raw.get("requiresReadyRoutes", [])
         if (
             not isinstance(route_id, str) or not route_id or route_id in seen
             or type(priority) is not int or priority < 0
@@ -58,10 +59,42 @@ def load_policy(path: Path = DEFAULT_POLICY) -> dict[str, Any]:
             or len(set(provides)) != len(provides)
             or not isinstance(readiness, dict) or not isinstance(readiness.get("kind"), str)
             or (provider_profile is not None and (not isinstance(provider_profile, str) or not provider_profile))
+            or not isinstance(dependencies, list)
+            or any(not isinstance(x, str) or not x or x != x.strip() for x in dependencies)
+            or len(set(dependencies)) != len(dependencies)
         ):
             raise ValueError(f"invalid network route: {route_id!r}")
         seen.add(route_id)
         normalized.append(dict(raw))
+
+    route_ids = {route["routeId"] for route in normalized}
+    for route in normalized:
+        route_id = route["routeId"]
+        dependencies = route.get("requiresReadyRoutes", [])
+        unknown = [dep for dep in dependencies if dep not in route_ids]
+        if unknown:
+            raise ValueError(f"unknown readiness dependency for {route_id}: {unknown}")
+        if route_id in dependencies:
+            raise ValueError(f"route cannot depend on itself: {route_id}")
+
+    graph = {route["routeId"]: tuple(route.get("requiresReadyRoutes", [])) for route in normalized}
+    visiting: set[str] = set()
+    visited: set[str] = set()
+
+    def visit(route_id: str) -> None:
+        if route_id in visited:
+            return
+        if route_id in visiting:
+            raise ValueError(f"network route dependency cycle at {route_id}")
+        visiting.add(route_id)
+        for dependency_id in graph[route_id]:
+            visit(dependency_id)
+        visiting.remove(route_id)
+        visited.add(route_id)
+
+    for route_id in graph:
+        visit(route_id)
+
     return {
         "schemaVersion":1,
         "kind":value["kind"],
@@ -241,6 +274,62 @@ def plan(
     explicit=request["explicitRouteId"]
     provider=request["providerProfileId"]
     probe=readiness_provider or probe_route
+    route_by_id={route["routeId"]: route for route in policy["routes"]}
+    readiness_cache: dict[str, dict[str, Any]] = {}
+
+    def resolve_readiness(route: Mapping[str, Any], stack: tuple[str, ...] = ()) -> dict[str, Any]:
+        route_id=str(route["routeId"])
+        if route_id in readiness_cache:
+            return dict(readiness_cache[route_id])
+        if route_id in stack:
+            return {
+                "ready":False,
+                "standing":"DEPENDENCY_ROUTE_CYCLE",
+                "dependencyCycle":list((*stack, route_id)),
+            }
+        try:
+            own=dict(probe(route))
+        except Exception as exc:
+            own={
+                "ready":False,
+                "standing":"READINESS_PROBE_ERROR",
+                "errorType":type(exc).__name__,
+            }
+        if own.get("ready") is not True:
+            readiness_cache[route_id]=own
+            return dict(own)
+
+        dependencies=[]
+        for dependency_id in route.get("requiresReadyRoutes", []):
+            dependency_route=route_by_id.get(dependency_id)
+            if dependency_route is None:
+                dependency={
+                    "routeId":dependency_id,
+                    "ready":False,
+                    "standing":"DEPENDENCY_ROUTE_UNKNOWN",
+                }
+            else:
+                dependency_readiness=resolve_readiness(dependency_route, (*stack, route_id))
+                dependency={
+                    "routeId":dependency_id,
+                    "ready":dependency_readiness.get("ready") is True,
+                    "standing":dependency_readiness.get("standing"),
+                }
+            dependencies.append(dependency)
+
+        if dependencies and any(dep["ready"] is not True for dep in dependencies):
+            combined={
+                "ready":False,
+                "standing":"DEPENDENCY_ROUTE_NOT_READY",
+                "ownerReadiness":own,
+                "dependencies":dependencies,
+            }
+        else:
+            combined=dict(own)
+            if dependencies:
+                combined["dependencies"]=dependencies
+        readiness_cache[route_id]=combined
+        return dict(combined)
 
     candidates=[]
     for route in policy["routes"]:
@@ -253,14 +342,7 @@ def plan(
         route_provider=route.get("providerProfileId")
         if provider is not None and route_provider != provider:
             continue
-        try:
-            readiness=dict(probe(route))
-        except Exception as exc:
-            readiness={
-                "ready":False,
-                "standing":"READINESS_PROBE_ERROR",
-                "errorType":type(exc).__name__,
-            }
+        readiness=resolve_readiness(route)
         preferred_matches=sorted(preferred & provides)
         candidates.append({
             "routeId":route_id,

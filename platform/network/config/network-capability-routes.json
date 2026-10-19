@@ -76,6 +76,9 @@
       "routeId": "windows-real-chrome-projected-v1",
       "priority": 15,
       "providerProfileId": "surfshark:th-bkk",
+      "requiresReadyRoutes": [
+        "provider-egress-v1"
+      ],
       "provides": [
         "windows",
         "cross-os",

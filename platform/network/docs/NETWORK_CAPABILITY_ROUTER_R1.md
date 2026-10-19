@@ -12,8 +12,8 @@ Current routes:
   installed readiness owner must be byte-identical to its declared source helper before live READY is consumed,
   and the consumer namespace must have no IPv4 or IPv6 default route before the route may claim fail-closed.
 - windows-real-chrome-projected-v1: projected cross-OS/browser-egress route whose installed readiness owner
-  must be byte-identical to its declared source helper; the route grants neither browser-control authority nor
-  provider-effect authority.
+  must be byte-identical to its declared source helper and whose declared provider-egress route dependency must
+  also be READY; the route grants neither browser-control authority nor provider-effect authority.
 - isolated-tun-v1: full-IP/UDP/QUIC isolated TUN route, admitted only when its committed qualification
   evidence is bound to the current kernel.
 

@@ -2,6 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "network_capability_router.py"
 spec = importlib.util.spec_from_file_location("network_capability_router", SCRIPT)
@@ -295,3 +297,155 @@ def test_windows_projected_route_uses_source_bound_owner_readiness():
     assert readiness["sourcePath"] == "consumers/windows-real-chrome/ready.sh"
     assert readiness["expectedKind"] == "ordivon.network-v2.windows-real-chrome-readiness"
     assert readiness["expectedStanding"] == "READY"
+
+
+def test_windows_projected_route_requires_provider_route_ready():
+    policy = mod.load_policy()
+    route = next(r for r in policy["routes"] if r["routeId"] == "windows-real-chrome-projected-v1")
+    assert route["requiresReadyRoutes"] == ["provider-egress-v1"]
+
+
+def test_route_dependency_not_ready_holds_outer_route():
+    policy = {
+        "schemaVersion": 1,
+        "policyDigest": "sha256:test",
+        "routes": [
+            {
+                "routeId": "provider",
+                "priority": 10,
+                "providerProfileId": "p",
+                "provides": ["linux", "provider-egress"],
+                "readiness": {"kind": "x"},
+            },
+            {
+                "routeId": "outer",
+                "priority": 20,
+                "providerProfileId": "p",
+                "provides": ["windows", "provider-egress"],
+                "requiresReadyRoutes": ["provider"],
+                "readiness": {"kind": "x"},
+            },
+        ],
+    }
+
+    def probe(route):
+        if route["routeId"] == "provider":
+            return {"ready": False, "standing": "READINESS_SOURCE_DRIFT"}
+        return {"ready": True, "standing": "READY"}
+
+    result = mod.plan(
+        request(
+            requiredFeatures=["windows", "provider-egress"],
+            providerProfileId="p",
+            explicitRouteId="outer",
+        ),
+        policy=policy,
+        readiness_provider=probe,
+    )
+
+    assert result["standing"] == "HOLD_NO_READY_ROUTE"
+    readiness = result["candidates"][0]["readiness"]
+    assert readiness["ready"] is False
+    assert readiness["standing"] == "DEPENDENCY_ROUTE_NOT_READY"
+    assert readiness["dependencies"] == [
+        {
+            "routeId": "provider",
+            "ready": False,
+            "standing": "READINESS_SOURCE_DRIFT",
+        }
+    ]
+
+
+def test_route_dependency_ready_allows_outer_route():
+    policy = {
+        "schemaVersion": 1,
+        "policyDigest": "sha256:test",
+        "routes": [
+            {
+                "routeId": "provider",
+                "priority": 10,
+                "providerProfileId": "p",
+                "provides": ["linux", "provider-egress"],
+                "readiness": {"kind": "x"},
+            },
+            {
+                "routeId": "outer",
+                "priority": 20,
+                "providerProfileId": "p",
+                "provides": ["windows", "provider-egress"],
+                "requiresReadyRoutes": ["provider"],
+                "readiness": {"kind": "x"},
+            },
+        ],
+    }
+
+    def probe(_route):
+        return {"ready": True, "standing": "READY"}
+
+    result = mod.plan(
+        request(
+            requiredFeatures=["windows", "provider-egress"],
+            providerProfileId="p",
+            explicitRouteId="outer",
+        ),
+        policy=policy,
+        readiness_provider=probe,
+    )
+
+    assert result["standing"] == "SELECTED_ROUTE"
+    readiness = result["selectedRoute"]["readiness"]
+    assert readiness["ready"] is True
+    assert readiness["standing"] == "READY"
+    assert readiness["dependencies"] == [
+        {"routeId": "provider", "ready": True, "standing": "READY"}
+    ]
+
+
+def test_load_policy_rejects_unknown_readiness_dependency(tmp_path):
+    policy = {
+        "schemaVersion": 1,
+        "kind": "ordivon.network-v2.route-policy",
+        "routes": [
+            {
+                "routeId": "outer",
+                "priority": 1,
+                "providerProfileId": None,
+                "provides": ["linux"],
+                "requiresReadyRoutes": ["missing"],
+                "readiness": {"kind": "x"},
+            }
+        ],
+    }
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(policy))
+    with pytest.raises(ValueError, match="unknown readiness dependency"):
+        mod.load_policy(path)
+
+
+def test_load_policy_rejects_readiness_dependency_cycle(tmp_path):
+    policy = {
+        "schemaVersion": 1,
+        "kind": "ordivon.network-v2.route-policy",
+        "routes": [
+            {
+                "routeId": "a",
+                "priority": 1,
+                "providerProfileId": None,
+                "provides": ["linux"],
+                "requiresReadyRoutes": ["b"],
+                "readiness": {"kind": "x"},
+            },
+            {
+                "routeId": "b",
+                "priority": 2,
+                "providerProfileId": None,
+                "provides": ["linux"],
+                "requiresReadyRoutes": ["a"],
+                "readiness": {"kind": "x"},
+            },
+        ],
+    }
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(policy))
+    with pytest.raises(ValueError, match="dependency cycle"):
+        mod.load_policy(path)
