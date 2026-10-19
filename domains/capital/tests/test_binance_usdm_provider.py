@@ -225,6 +225,14 @@ def test_private_readonly_preflight_is_credential_free():
     assert "GET-only" in p.stdout
 
 
+def test_private_readonly_preflight_covers_algos_and_income():
+    source = (ROOT / "scripts/check-binance-usdm-private-readonly-preflight").read_text()
+    capture = (ROOT / "src/ordivon_capital/trading/binance_usdm_private_capture.py").read_text()
+    for method in ("current_all_algo_open_orders", "get_income_history"):
+        assert f"'{method}'" in source
+        assert f"usdm.{method}" in capture
+
+
 def test_binance_usdm_ws_market_endpoint_uses_2026_supported_paths():
     network = _config()["networkV2"]
     assert network["wsAuthority"] == "binanceUsdmWs"

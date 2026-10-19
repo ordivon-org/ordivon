@@ -15,7 +15,8 @@ usdm=DerivativesTradingUsdsFutures(config_rest_api=ConfigurationRestAPI(api_key=
 required={
 'account_information_v3','futures_account_balance_v3','futures_account_configuration',
 'get_current_multi_assets_mode','get_current_position_mode','notional_and_leverage_brackets',
-'position_adl_quantile_estimation','position_information_v3','current_all_open_orders','account_trade_list'
+'position_adl_quantile_estimation','position_information_v3','current_all_open_orders',
+'current_all_algo_open_orders','account_trade_list','get_income_history'
 }
 missing=sorted(required-set(dir(usdm)))
 if missing:
@@ -37,7 +38,9 @@ required=(
  'usdm.position_adl_quantile_estimation',
  'usdm.position_information_v3',
  'usdm.current_all_open_orders',
+ 'usdm.current_all_algo_open_orders',
  'usdm.account_trade_list',
+ 'usdm.get_income_history',
 )
 for token in required:
     assert token in s, token
