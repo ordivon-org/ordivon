@@ -74,6 +74,49 @@ class LifecycleTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.module = runpy.run_path(str(REPO / "scripts/ordivon-runtime-lifecycle"))
 
+    def test_canonical_currentness_checks_the_planners_ref_not_local_head(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "source"
+            baseline = init_repository(repo)
+            published = "refs/remotes/origin/main"
+            subprocess.run(["git", "-C", str(repo), "update-ref", published, baseline], check=True)
+
+            # Source checkout moves, but published source remains unchanged.
+            (repo / "README.md").write_text("local-only update\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "local only"], check=True)
+            local_head = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertNotEqual(baseline, local_head)
+
+            inspect = self.module["canonical_head_revision"]
+            planned = {
+                "sourceRepo": str(repo),
+                "canonicalHeadRevision": baseline,
+                "canonicalRef": "origin/main",
+            }
+            self.assertEqual(inspect(planned), baseline)
+            # A real publication change is still detected; never bypass drift.
+            subprocess.run(["git", "-C", str(repo), "update-ref", published, local_head], check=True)
+            self.assertNotEqual(inspect(planned), baseline)
+
+            # A standalone source's explicit HEAD fallback is preserved.
+            self.assertEqual(inspect({**planned, "canonicalRef": "HEAD"}), local_head)
+
+    def test_canonical_currentness_rejects_missing_or_unknown_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "source"
+            baseline = init_repository(repo)
+            inspect = self.module["canonical_head_revision"]
+            planned = {"sourceRepo": str(repo), "canonicalHeadRevision": baseline}
+            for bad in (None, "refs/heads/main", "", "HEAD~1"):
+                with self.subTest(ref=bad):
+                    with self.assertRaises(RuntimeError):
+                        inspect({**planned, "canonicalRef": bad})
+            with self.assertRaises(RuntimeError):
+                inspect({**planned, "canonicalRef": "origin/main"})
+
     def test_lifecycle_inspect_cli_accepts_bounded_workspace_selection(self) -> None:
         previous = sys.argv
         sys.argv = [
@@ -960,6 +1003,69 @@ class LifecycleTests(unittest.TestCase):
         for command in commands:
             self.assertIn(command, help_result.stdout)
         self.assertNotIn("inputs-sweep", commands)
+
+    def test_enrich_report_scopes_registry_activity_to_reclaim_candidates(self) -> None:
+        enrich = self.module["enrich_report"]
+        globals_ = enrich.__globals__
+        original_reclaim = globals_["reclaim_inspect"]
+        original_activity = globals_["registry_activity_by_workspace"]
+        original_markers = globals_["registry_activity_markers"]
+        original_workspace = globals_["registry_workspace"]
+        observed: list[str] = []
+
+        def forbidden_global(*_args, **_kwargs):
+            raise AssertionError("global Registry activity/marker scan must not run")
+
+        def exact_workspace(_database, _timeout_ms, workspace_id):
+            observed.append(workspace_id)
+            return {
+                "workspaceId": workspace_id,
+                "activeJobIds": [],
+                "lastActivityMs": 2_000 if workspace_id == "ws-a" else 3_000,
+                "activityMarker": (
+                    "sha256:" + ("a" if workspace_id == "ws-a" else "b") * 64
+                ),
+            }
+
+        globals_["reclaim_inspect"] = lambda _args: {
+            "schemaVersion": 1,
+            "summary": {"counts": {"closable": 1, "blocked_dirty": 1}},
+            "candidates": [
+                {
+                    "workspaceId": "ws-a",
+                    "classification": "closable",
+                    "createdUnixMs": 1_000,
+                },
+                {
+                    "workspaceId": "ws-b",
+                    "classification": "blocked_dirty",
+                    "createdUnixMs": 1_000,
+                },
+            ],
+        }
+        globals_["registry_activity_by_workspace"] = forbidden_global
+        globals_["registry_activity_markers"] = forbidden_global
+        globals_["registry_workspace"] = exact_workspace
+        try:
+            report = enrich(
+                argparse.Namespace(
+                    policy_file=None,
+                    database=Path("/unused"),
+                    busy_timeout_ms=1,
+                )
+            )
+        finally:
+            globals_["reclaim_inspect"] = original_reclaim
+            globals_["registry_activity_by_workspace"] = original_activity
+            globals_["registry_activity_markers"] = original_markers
+            globals_["registry_workspace"] = original_workspace
+
+        self.assertEqual(observed, ["ws-a", "ws-b"])
+        by_id = {item["workspaceId"]: item for item in report["candidates"]}
+        self.assertEqual(by_id["ws-a"]["lastActivityUnixMs"], 2_000)
+        self.assertEqual(by_id["ws-a"]["activityMarker"], "sha256:" + "a" * 64)
+        self.assertEqual(by_id["ws-b"]["lastActivityUnixMs"], 3_000)
+        self.assertEqual(by_id["ws-b"]["activityMarker"], "sha256:" + "b" * 64)
 
     def test_inspect_applies_retention_class_and_last_activity(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

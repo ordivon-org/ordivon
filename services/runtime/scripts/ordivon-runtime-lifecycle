@@ -670,12 +670,6 @@ def enrich_report(args: argparse.Namespace) -> dict[str, object]:
     report = reclaim_inspect(args)
     policy = load_policy(args.policy_file)
     now_ms = int(time.time() * 1000)
-    activity_by_workspace = registry_activity_by_workspace(
-        args.database, args.busy_timeout_ms
-    )
-    activity_markers = registry_activity_markers(
-        args.database, args.busy_timeout_ms
-    )
     enriched: list[dict[str, object]] = []
     eligible_count = 0
     eligible_bytes = 0
@@ -693,10 +687,22 @@ def enrich_report(args: argparse.Namespace) -> dict[str, object]:
             force_max,
         ) = retention_class(policy, workspace_id)
         created_ms = item.get("createdUnixMs")
-        activity_ms = activity_by_workspace.get(workspace_id)
-        activity_marker = activity_markers.get(
-            workspace_id, EMPTY_WORKSPACE_ACTIVITY_MARKER
+        registry_state = registry_workspace(
+            args.database, args.busy_timeout_ms, workspace_id
         )
+        activity_ms = registry_state.get("lastActivityMs")
+        if activity_ms is not None and not isinstance(activity_ms, int):
+            raise RuntimeError(
+                "Runtime Workspace registry projection returned invalid lastActivityMs"
+            )
+        activity_marker = registry_state.get("activityMarker")
+        if (
+            not isinstance(activity_marker, str)
+            or not activity_marker.startswith("sha256:")
+        ):
+            raise RuntimeError(
+                "Runtime Workspace registry projection omitted activityMarker"
+            )
         basis_values = [
             value for value in (created_ms, activity_ms) if isinstance(value, int)
         ]
@@ -989,6 +995,7 @@ def prepare_selected_item(
         "recordDigest",
         "workspaceHeadRevision",
         "canonicalHeadRevision",
+        "canonicalRef",
         "sourceRepo",
         "sourceRevision",
     ):
@@ -1098,27 +1105,36 @@ def canonical_head_revision(prepared_item: dict[str, object]) -> str | None:
     if expected is None:
         return None
     source_repo = prepared_item.get("sourceRepo")
+    canonical_ref = prepared_item.get("canonicalRef")
     if not isinstance(expected, str) or not isinstance(source_repo, str):
         raise RuntimeError("prepared candidate omitted canonical source identity")
+    # Revalidate the SAME authority selected by reclaim's planner. A local
+    # checkout HEAD may legitimately differ from published origin/main.
+    if canonical_ref == "origin/main":
+        revision = "refs/remotes/origin/main^{commit}"
+    elif canonical_ref == "HEAD":
+        revision = "HEAD"
+    else:
+        raise RuntimeError("prepared candidate omitted or changed canonicalRef")
     try:
         result = subprocess.run(
-            ["git", "-C", source_repo, "rev-parse", "HEAD"],
+            ["git", "-C", source_repo, "rev-parse", "--verify", revision],
             check=False,
             text=True,
             capture_output=True,
             timeout=CANONICAL_HEAD_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError("canonical HEAD read exceeded bounded timeout") from error
+        raise RuntimeError("canonical ref read exceeded bounded timeout") from error
     if result.returncode != 0:
         raise RuntimeError(
             result.stderr.strip()
             or result.stdout.strip()
-            or "canonical HEAD read failed"
+            or "canonical ref read failed"
         )
     observed = result.stdout.strip()
     if not observed:
-        raise RuntimeError("canonical HEAD read returned empty revision")
+        raise RuntimeError("canonical ref read returned empty revision")
     return observed
 
 
