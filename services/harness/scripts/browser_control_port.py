@@ -22,6 +22,7 @@ DEFAULT_ROUTES = SOURCE_ROOT / "config/browser-capability-routes.json"
 ALLOWED_EFFECT_CLASSES = {"observation", "navigation", "interaction", "commit"}
 ALLOWED_QUALIFICATION = {
     "QUALIFIED_READ_ONLY_BASELINE",
+    "QUALIFIED_BROWSER_CONTROL_BASELINE",
     "EXISTING_ROUTE_CONTRACT_NOT_F6_QUALIFIED",
     "NOT_MATERIALIZED",
 }
@@ -130,10 +131,15 @@ def load_contract(path: Path = DEFAULT_CONTRACT) -> dict[str, Any]:
             or any(not isinstance(x, str) or not x for x in evidence)
         ):
             raise ValueError(f"invalid BrowserControlPort adapter: {adapter_id!r}")
+        effect_by_id = {item["operationId"]: item["effectClass"] for item in normalized_ops}
         if standing == "QUALIFIED_READ_ONLY_BASELINE":
-            effect_by_id = {item["operationId"]: item["effectClass"] for item in normalized_ops}
             if any(effect_by_id[x] != "observation" for x in qualified):
                 raise ValueError("read-only baseline may qualify only observation operations")
+        if standing == "QUALIFIED_BROWSER_CONTROL_BASELINE":
+            if any(effect_by_id[x] == "commit" for x in qualified):
+                raise ValueError("browser-control baseline may not qualify provider commit operations")
+            if not any(effect_by_id[x] in {"navigation", "interaction"} for x in qualified):
+                raise ValueError("browser-control baseline requires a qualified browser effect operation")
         adapter_ids.add(adapter_id)
         route_ids.update(routes)
         normalized_adapters.append(dict(raw))

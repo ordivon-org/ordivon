@@ -121,13 +121,33 @@
         "page.scroll",
         "page.back"
       ],
-      "qualifiedOperations": [],
-      "qualificationStanding": "EXISTING_ROUTE_CONTRACT_NOT_F6_QUALIFIED",
+      "qualifiedOperations": [
+        "tabs.list",
+        "page.observe-structured",
+        "page.navigate",
+        "page.click",
+        "page.text-entry",
+        "page.scroll",
+        "page.back"
+      ],
+      "qualificationStanding": "QUALIFIED_BROWSER_CONTROL_BASELINE",
       "currentnessOwner": "browser-route-readiness",
       "rawProtocolEscapesDomainApi": false,
       "evidence": [
         "scripts/browser_use_browserless.py",
-        "scripts/browserless_substrate.py"
+        "scripts/browserless_substrate.py",
+        "runtime-job:job-01a15349-5bb9-7691-bda9-2ac0777f8d0f",
+        "runtime-job:job-01a15349-78ec-7291-8dd1-bfcf9891d17e",
+        "runtime-job:job-01a15349-a230-7d62-a37a-32093caed1c0",
+        "runtime-job:job-01a15349-b16c-7ae3-b086-15f49e0bbd65",
+        "runtime-job:job-01a15349-c104-76f2-ac45-791e45bc6062",
+        "runtime-job:job-01a15349-d16b-7231-8e6b-d93750b92290",
+        "runtime-job:job-01a15349-e15a-7630-a390-43146efe3d64",
+        "runtime-job:job-01a15349-f084-7bb1-80f5-0bf5be7050e1",
+        "runtime-job:job-01a15349-fe47-7561-8f6c-ed2a47a4893e",
+        "runtime-job:job-01a1534a-0b96-7bc1-a2c3-7996fff0ac39",
+        "runtime-job:job-01a15342-52d6-7cb1-806d-18647e4c2da8",
+        "runtime-job:job-01a15342-7e15-79a3-aafb-d48523823f3a"
       ]
     },
     {

@@ -285,6 +285,10 @@ class BrowserUseBrowserlessTests(unittest.TestCase):
         click = launcher.program_click(2, "button", "Submit")
         self.assertIn("affordance-changed", click)
         self.assertIn("Submit", click)
+        scroll = launcher.program_scroll(850)
+        self.assertIn("window.scrollBy", scroll)
+        self.assertIn("window.scrollY", scroll)
+        self.assertNotIn("\nscroll(", scroll)
         with self.assertRaisesRegex(ValueError, "permits only"):
             launcher.program_open("file:///etc/passwd")
 

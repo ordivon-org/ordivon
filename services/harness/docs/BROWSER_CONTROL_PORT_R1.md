@@ -15,6 +15,19 @@ methods are not the Browser-domain API. Existing Jev, Browser Use/Browserless an
 catalogued as implementation support only; F6 does not independently re-certify their effectful
 operations. WebDriver BiDi is represented only as a future, not-materialized adapter.
 
+
+Browser Use / Browserless now also has a bounded BrowserControl qualification baseline for:
+
+- tabs.list
+- page.observe-structured
+- page.navigate
+- page.click
+- page.text-entry
+- page.scroll
+- page.back
+
+The qualification uses observe-before-effect affordance identity (index + role + accessible name) and live read-back evidence. `page.scroll` is qualified by fresh live evidence that reads back `scrollYBefore=0`, `scrollYAfter=850`, and a subsequent independent page observation at `sy=850`. `provider.commit` remains outside BrowserControl qualification entirely. Qualification still grants no BrowserControlAuthority or ProviderEffectAuthority. A negative live falsifier also proved that a mismatched accessible name is rejected before click and leaves the page state unchanged.
+
 Operation support, operation qualification and authority are independent:
 
 implementation support != qualification != BrowserControlAuthority != ProviderEffectAuthority.

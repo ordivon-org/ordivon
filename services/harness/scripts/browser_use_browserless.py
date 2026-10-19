@@ -301,9 +301,11 @@ def program_scroll(dy: int) -> str:
     if dy < -20_000 or dy > 20_000 or dy == 0:
         raise ValueError("dy must be a non-zero integer within [-20000,20000]")
     return (
-        "import json\ninfo=page_info()\n"
-        f"scroll(info['w']/2,info['h']/2,dy={dy})\nwait(0.25)\n"
-        'print(json.dumps({"standing":"SCROLLED","pageAfter":page_info()},sort_keys=True))\n'
+        "import json\n"
+        'before=js("window.scrollY")\n'
+        f'after=js("window.scrollBy(0,{dy}); window.scrollY")\n'
+        "wait(0.25)\n"
+        'print(json.dumps({"standing":"SCROLLED","scrollYBefore":before,"scrollYAfter":after,"pageAfter":page_info()},sort_keys=True))\n'
     )
 
 

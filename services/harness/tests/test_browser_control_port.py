@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 from pathlib import Path
 
@@ -60,14 +61,68 @@ def test_real_chrome_click_is_not_promoted_from_upstream_capability():
     assert value["operationQualified"] is False
 
 
-def test_browserless_effectful_route_contract_is_not_independent_f6_qualification():
-    value = mod.check_route_binding(
-        "browser-use-browserless-v1",
-        operation="page.click",
+def test_browserless_bounded_browser_control_baseline_is_qualified_but_not_authorized():
+    contract = mod.load_contract()
+    adapter = next(
+        item
+        for item in contract["adapters"]
+        if item["adapterId"] == "browser-use-browserless-v1"
     )
-    assert value["implementationSupported"] is True
-    assert value["standing"] == "HOLD_OPERATION_UNQUALIFIED"
-    assert value["operationQualified"] is False
+    assert adapter["qualificationStanding"] == "QUALIFIED_BROWSER_CONTROL_BASELINE"
+    assert set(adapter["qualifiedOperations"]) == {
+        "tabs.list",
+        "page.observe-structured",
+        "page.navigate",
+        "page.click",
+        "page.text-entry",
+        "page.scroll",
+        "page.back",
+    }
+    for operation in adapter["qualifiedOperations"]:
+        value = mod.check_route_binding("browser-use-browserless-v1", operation=operation)
+        assert value["standing"] == "QUALIFIED_OPERATION"
+        assert value["operationQualified"] is True
+        assert value["authorityGranted"] is False
+        assert value["browserEffectAuthorized"] is False
+        assert value["providerEffectAuthorized"] is False
+        assert value["executionDispatched"] is False
+
+
+def test_browserless_scroll_is_qualified_but_provider_commit_remains_outside_baseline():
+    scroll = mod.check_route_binding("browser-use-browserless-v1", operation="page.scroll")
+    assert scroll["implementationSupported"] is True
+    assert scroll["standing"] == "QUALIFIED_OPERATION"
+    assert scroll["operationQualified"] is True
+    assert scroll["authorityGranted"] is False
+    commit = mod.check_route_binding("browser-use-browserless-v1", operation="provider.commit")
+    assert commit["implementationSupported"] is False
+    assert commit["standing"] == "HOLD_OPERATION_UNSUPPORTED"
+
+
+def test_browser_control_baseline_rejects_provider_commit_even_if_misconfigured():
+    contract = mod.load_contract()
+    mutated = copy.deepcopy(contract)
+    adapter = next(
+        item
+        for item in mutated["adapters"]
+        if item["adapterId"] == "browser-use-browserless-v1"
+    )
+    adapter["qualificationStanding"] = "QUALIFIED_BROWSER_CONTROL_BASELINE"
+    adapter["implementationSupports"].append("provider.commit")
+    adapter["qualifiedOperations"].append("provider.commit")
+    # Re-run the loader validation through a temporary contract file.
+    import json
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "browser-control-port.json"
+        payload = {k: v for k, v in mutated.items() if k != "contractDigest"}
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        try:
+            mod.load_contract(path)
+        except ValueError as error:
+            assert "provider commit" in str(error).lower()
+        else:
+            raise AssertionError("browser-control baseline accepted provider.commit")
 
 
 def test_route_feature_bindings_are_implementation_compatible():
