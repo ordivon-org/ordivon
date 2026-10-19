@@ -4,9 +4,9 @@
   "standing": "LOCAL_WSL_GRADUATED",
   "authority": {
     "entryPoint": "task accept:local",
-    "acceptedAt": "2026-10-19T07:13:51+00:00",
-    "sourceRevision": "7a7edf65189b27f39b28c540262d44f943808cc0",
-    "sourceFingerprint": "sha256:767a7f18299af3a9ce0c342b735eb4be1673330a00457ef298aea3286543aa71",
+    "acceptedAt": "2026-10-19T07:50:39+00:00",
+    "sourceRevision": "a9fadabd8f5c90712a5dd3dab4469823cd0a0f94",
+    "sourceFingerprint": "sha256:83f80eff43bd831f3d7e22856b7fd8d40829c8a5eec749ed3eb680fd9f26c132",
     "platformFingerprint": "sha256:e78740eb04c1d7c740a08336c463841b360756affa3f1c56ac17f68c7f2bf6af"
   },
   "platformEvidence": {
