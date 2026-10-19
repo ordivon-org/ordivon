@@ -36,6 +36,40 @@ def source_fingerprint() -> str:
         h.update(f"{rel}\0{mode}\0{digest}\n".encode())
     return "sha256:" + h.hexdigest()
 
+
+def source_fingerprint_at_revision(revision: str) -> str:
+    if not isinstance(revision, str) or not revision:
+        raise ValueError("source revision missing")
+    top = Path(subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "--show-toplevel"], text=True
+    ).strip())
+    prefix = ROOT.resolve().relative_to(top.resolve())
+    subprocess.check_output(
+        ["git", "-C", str(top), "rev-parse", "--verify", f"{revision}^{{commit}}"],
+        stderr=subprocess.DEVNULL,
+    )
+    pathspecs = [str(prefix / rel) for rel in SOURCE_ROOTS]
+    raw = subprocess.check_output(
+        ["git", "-C", str(top), "ls-tree", "-r", "-z", revision, "--", *pathspecs]
+    )
+    entries = []
+    for item in raw.split(b"\0"):
+        if not item:
+            continue
+        header, full_path = item.split(b"\t", 1)
+        mode, object_type, object_id = header.split()
+        if object_type != b"blob":
+            raise RuntimeError(f"non-blob source input at revision: {full_path.decode()}")
+        rel = str(Path(full_path.decode()).relative_to(prefix))
+        blob = subprocess.check_output(
+            ["git", "-C", str(top), "cat-file", "blob", object_id.decode()]
+        )
+        entries.append((rel, mode.decode(), sha256_bytes(blob)))
+    h = hashlib.sha256()
+    for rel, mode, digest in sorted(entries):
+        h.update(f"{rel}\0{mode}\0{digest}\n".encode())
+    return "sha256:" + h.hexdigest()
+
 def os_release():
     vals = {}
     p = Path("/etc/os-release")
@@ -102,9 +136,24 @@ def verify_local(path: Path):
     expected_source = source_fingerprint()
     expected = build_local_report()
     if report.get("schemaVersion") != 2: failures.append("schemaVersion")
-    if report.get("authority", {}).get("sourceFingerprint") != expected_source: failures.append("sourceFingerprint")
-    if report.get("authority", {}).get("platformFingerprint") != plat_digest: failures.append("platformFingerprint")
-    if report.get("authority", {}).get("entryPoint") != "task accept:local": failures.append("entryPoint")
+    authority = report.get("authority", {})
+    if authority.get("sourceFingerprint") != expected_source: failures.append("sourceFingerprint")
+    if authority.get("platformFingerprint") != plat_digest: failures.append("platformFingerprint")
+    if authority.get("entryPoint") != "task accept:local": failures.append("entryPoint")
+    source_revision = authority.get("sourceRevision")
+    try:
+        revision_fingerprint = source_fingerprint_at_revision(source_revision)
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError):
+        failures.append("sourceRevision")
+    else:
+        if revision_fingerprint != authority.get("sourceFingerprint"):
+            failures.append("sourceRevisionBinding")
+        ancestor = subprocess.run(
+            ["git", "-C", str(ROOT), "merge-base", "--is-ancestor", source_revision, "HEAD"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+        if ancestor.returncode != 0:
+            failures.append("sourceRevisionAncestry")
     if report.get("standing") != "LOCAL_WSL_GRADUATED": failures.append("standing")
     stable_fields = (
         "platform",

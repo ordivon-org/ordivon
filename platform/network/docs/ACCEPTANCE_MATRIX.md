@@ -63,6 +63,7 @@ The report records:
 - acceptance timestamp;
 - source Git revision;
 - a content+mode fingerprint over generic Task/config/systemd/acceptance/evidence-generator inputs;
+- a Git source revision whose tree bytes must recompute to that exact source fingerprint and remain ancestral to the verifying checkout;
 - a stable platform fingerprint (OS, architecture, kernel release, WSL classification).
 
 `task evidence:verify-local` fails if the checked-in report no longer matches the generic source or current platform. This prevents a historical PASS document from silently remaining current after behavior-defining files or the execution kernel change.
