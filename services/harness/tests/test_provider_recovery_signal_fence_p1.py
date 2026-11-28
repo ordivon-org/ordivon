@@ -18,7 +18,7 @@ from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.postgres_store import PostgresHarnessStore
 from ordivon_harness.sqlite_store import SQLiteHarnessStore
 from tests.pg_test_support import isolated_harness_schema
-from tests.test_p0_sqlite_agent_loop import FixedClock, budget, contract
+from tests.agent_loop_test_support import FixedClock, budget, contract
 
 
 class DeadlineHandle:
