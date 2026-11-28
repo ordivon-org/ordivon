@@ -31,7 +31,7 @@ export HARNESS_RUST_TEST_SCHEMA="hpg_rust_isolated_a_$(date +%s)"
 export HARNESS_RUST_TEST_FIXTURE_PATH="$ROOT/fixture.json"
 uv run --project services/harness --offline --locked python services/harness/crates/harness-pg/tests/fixture_python_store.py
 psql "$writer_dsn" -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA $HARNESS_RUST_TEST_SCHEMA TO rust_readonly; GRANT SELECT ON ALL TABLES IN SCHEMA $HARNESS_RUST_TEST_SCHEMA TO rust_readonly;"
-for item in 'valid:HARNESS_RUST_TEST_RUN_ID' 'corrupt:HARNESS_RUST_TEST_CORRUPT_RUN_ID' 'bad_revision:HARNESS_RUST_TEST_BAD_REVISION_RUN_ID' 'bad_edge:HARNESS_RUST_TEST_BAD_EDGE_RUN_ID' 'deep:HARNESS_RUST_TEST_DEEP_RUN_ID'; do
+for item in 'valid:HARNESS_RUST_TEST_RUN_ID' 'corrupt:HARNESS_RUST_TEST_CORRUPT_RUN_ID' 'bad_revision:HARNESS_RUST_TEST_BAD_REVISION_RUN_ID' 'bad_edge:HARNESS_RUST_TEST_BAD_EDGE_RUN_ID' 'deep:HARNESS_RUST_TEST_DEEP_RUN_ID' 'legacy_boolean:HARNESS_RUST_TEST_LEGACY_BOOLEAN_RUN_ID' 'legacy_bad_edge:HARNESS_RUST_TEST_LEGACY_BAD_EDGE_RUN_ID' 'unknown:HARNESS_RUST_TEST_UNKNOWN_RUN_ID' 'missing_contract:HARNESS_RUST_TEST_MISSING_CONTRACT_RUN_ID' 'extra_contract:HARNESS_RUST_TEST_EXTRA_CONTRACT_RUN_ID' 'foreign_contract:HARNESS_RUST_TEST_FOREIGN_CONTRACT_RUN_ID' 'legacy_missing_contract:HARNESS_RUST_TEST_LEGACY_MISSING_CONTRACT_RUN_ID'; do
   IFS=: read -r key variable <<< "$item"
   value="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ROOT/fixture.json" "$key")"
   printf -v "$variable" '%s' "$value"
@@ -120,4 +120,13 @@ if [[ "$(printenv HARNESS_B_TYPED_TOOL_HEAD || true)" == 1 ]]; then
   fi
   HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run     --project services/harness --offline --locked python     services/harness/rust-migration/b-loop-probe/tests/pg_tool_head_python_store.py
   cargo test --manifest-path services/harness/Cargo.toml --locked --offline     -p ordivon-harness-loop-b-probe --test pg_tool_head     -- --ignored --nocapture
+fi
+
+# Existing private PG fixture: native Run birth and independent Python readback.
+if [[ "${HARNESS_PG_NATIVE_BIRTH:-}" == 1 ]]; then
+  export HARNESS_RUST_TEST_PG_READONLY_DSN="$HARNESS_RUST_TEST_PG_DSN"
+  HARNESS_RUST_TEST_PG_DSN="$writer_dsn" cargo test --manifest-path services/harness/Cargo.toml --locked --offline \
+    -p ordivon-harness-pg --test pg_birth_live -- --ignored --nocapture
+  HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run --project services/harness --offline --locked python \
+    services/harness/crates/harness-pg/tests/birth_python_verify.py
 fi
