@@ -9012,7 +9012,6 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
     println!("NATIVE_CACHE_OPERATOR_APPLY_TOTAL_MS={}", effect_total_ms);
 }
 
-
 // Native witness for the existing root-private legacy Workspace preflight.
 // No installed Workspace, service or authority is modified by this fixture.
 #[test]
