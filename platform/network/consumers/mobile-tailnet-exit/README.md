@@ -95,3 +95,16 @@ Measure separately: Tailscale peer direct/relay status, selected
 provider namespace, Gluetun public VPN IP, client-side iOS IPinfo/DNS,
 and no unexpected public direct route. Gluetun's successful health
 check is not sufficient to claim iOS DNS or application non-bypass.
+
+
+The readiness report has independent transportQuality and clientPathSLO
+fields. The service's runtime directory may contain transport-quality.json
+or client-path-slo.json from a trusted local observer. Each file carries
+scope (the filename stem), exitNodeId, peerId, providerNamespace,
+daemonGeneration, observedAt (Unix seconds), and compliant (Boolean).
+The daemon generation is the current boot ID, tailscaled PID and process
+start ticks separated by colons. Files must be regular, owned by the directory
+owner and written atomically in that directory. Group- or world-writable files
+and directories, symlinks, a mismatched daemon or peer, and samples older than
+90 seconds yield UNKNOWN. Server readiness and active iOS paths are reported
+independently of these receipts.

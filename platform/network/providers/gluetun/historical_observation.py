@@ -185,3 +185,43 @@ def summarize_samples(samples: tuple[PairedSample, ...]) -> dict[str, object]:
         "successfulProbeLatency": {"samples": len(successful), **latency_summary(successful)},
         "failedProbeLatency": {"samples": len(failed), **latency_summary(failed)},
     }
+
+
+def latency_compliance(series: PairedSeries, start: datetime, end: datetime,
+                       budget_ms: int) -> bool | None:
+    """Classify one live-session lane using original scrape timestamps.
+
+    Failed probes are bad independently of their durations. The raw event
+    streak prevents a single spike from being amplified by the decay window.
+    """
+    samples = series.samples
+    if not window_coverage(samples, start, end, minimum=12, max_gap=45).complete:
+        return None
+    ewma = None
+    previous = start.timestamp()
+    high = low = 0
+    compliant = None
+    for sample in samples:
+        if isinstance(sample.success, bool) or sample.success not in (0, 1):
+            return None
+        if sample.success == 1 and (not math.isfinite(sample.duration * 1000)
+                                    or sample.duration < 0):
+            return None
+        bad = sample.success == 0 or sample.duration * 1000 > budget_ms
+        alpha = -math.expm1(-math.log(2) * (sample.timestamp - previous) / 90)
+        ewma = bad if ewma is None else ewma + alpha * (bad - ewma)
+        previous = sample.timestamp
+        high = high + 1 if bad and ewma >= 0.5 else 0
+        low = low + 1 if not bad and ewma <= 0.2 else 0
+        if high >= 3:
+            compliant = False
+        elif low >= 3:
+            compliant = True
+    return compliant
+
+
+def path_compliance(observations: dict[str, PairedSeries], start: datetime,
+                    end: datetime, budget_ms: int) -> bool | None:
+    lanes = [latency_compliance(observations[job], start, end, budget_ms)
+             if job in observations else None for job in JOBS]
+    return False if False in lanes else True if all(v is True for v in lanes) else None

@@ -23,7 +23,7 @@ import native_profile as native
 
 from historical_observation import (
     JOBS, PairedSeries, parse_matrix, paired_matrix,
-    summarize_samples, window_coverage,
+    path_compliance, summarize_samples, window_coverage,
 )
 
 PROM = "http://127.0.0.1:29090"
@@ -276,11 +276,15 @@ def decision(
     *, active_healthy: bool | None, underlay_reachable: bool | None,
     evidence: list[dict[str, object]], now: datetime,
     last_switch: datetime | None = None, cooldown: timedelta = timedelta(minutes=10),
-    current_country: str | None = None,
+    current_country: str | None = None, performance_ok: bool | None = None,
 ) -> dict[str, object]:
     """A bounded one-shot recommendation, never a switch authorization."""
     if active_healthy is True:
-        return {"decision": "HOLD_WORKING_ACTIVE", "trialCountry": None}
+        return {
+            "decision": "HOLD_DEGRADED" if performance_ok is False else "HOLD_WORKING_ACTIVE",
+            "trialCountry": None,
+            "performanceCompliant": performance_ok,
+        }
     if active_healthy is None:
         return {"decision": "HOLD_ACTIVE_HEALTH_UNKNOWN", "trialCountry": None}
     if underlay_reachable is not True:
@@ -553,10 +557,21 @@ def observe(*, hours: int) -> dict[str, object]:
     # Catalog existence NEVER becomes live success or an automatic hot spare.
     cold = catalog_cold_trials(catalog, selected) if (
         active_ok is False and underlay_ok is True) else []
+    performance_ok = None
+    start = now - timedelta(minutes=10)
+    if (active_ok is True and relevant and relevant[-1].end == now
+            and relevant[-1].country == catalog_identity
+            and relevant[-1].start + WARMUP <= start):
+        try:
+            recent = paired_matrix(http_query("probe_success", start, now),
+                                   http_query("probe_duration_seconds", start, now), start, now)
+            performance_ok = path_compliance(recent, start, now, RECOVERY_P90_BUDGET_MS)
+        except (OSError, ValueError):
+            pass  # Optional performance telemetry cannot veto availability evidence.
     plan = decision(
         active_healthy=active_ok, underlay_reachable=underlay_ok,
         evidence=recovery_evidence(results, hints, cold, selected), now=now,
-        current_country=catalog_identity,
+        current_country=catalog_identity, performance_ok=performance_ok,
     )
     # A lost kernel WG endpoint is an expected symptom of a genuine outage.
     # Safe action still requires authorized native API readback of the prior
