@@ -1,11 +1,12 @@
 schema_version = 1
 kind = "ordivon.repo-owner-dependency-contracts"
 truth_role = "repository-boundary-policy-not-domain-authority"
-scan_mode = "active-source-literal-seams"
+scan_mode = "active-source-and-manifest-dependency-seams"
 # The existing Owner boundary checker also parses active Python AST imports
-# against Owner-owned src/<package>/__init__.py roots. Public Python import
-# exceptions require this same exact source_glob + full module + contract_ref;
-# a comment or longer module prefix cannot qualify a private import.
+# plus internal NPM/Cargo package dependencies derived from Owner-owned
+# manifests. Every exception still uses this same exact source_glob +
+# allowed_fragment + contract_ref seam; package names do not create implicit
+# cross-Owner permission.
 
 # Source globs match complete, slash-delimited path segments; '*' cannot cross directories.
 # These declarations authorize only the named literal seam in the named source files.
@@ -408,3 +409,14 @@ allowed_fragment = "platform/workstation/workstation/equipment_binding.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "capabilities/media/planning/media-equipment-binding-admission-r18.md"
+
+# Skills' existing handoff parity test observes one Host-owned wire bound.
+# This is a test-only source contract, not a production dependency or grant.
+[[seams]]
+from_owner = "skills"
+to_owner = "host"
+source_glob = "extensions/chatgpt-skills-mcp/tests/test_task_space_obligation_handoff.py"
+allowed_fragment = "services/host/src/ordivon_host_v2/postgres_bounds.py"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "services/host/src/ordivon_host_v2/postgres_bounds.py"
