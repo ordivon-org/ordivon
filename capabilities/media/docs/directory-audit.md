@@ -7,6 +7,15 @@ The source baseline was observed on 2026-11-07; the change branch is cut from
 `origin/main`. Re-observe the working tree and consumers before effectful
 deletion. The archived standalone Media repository is not a release target.
 
+## Research representation decision (2026-11-28)
+
+The existing research/grounded_contracts.py owns strict nonempty trimmed
+text. Grounded evidence, registration and trial ledger consume it directly,
+retiring the two duplicate validators and the ledger's private registration
+dependency. Preserve exact rejection semantics. Existing PRs #2989 and
+#2990 own the vector/digest and QA schema migrations respectively; this
+slice excludes those changes to avoid duplicate integration.
+
 ## Decision rule
 
 Keep a file because a current consumer needs its exact bytes or semantics, not
@@ -86,7 +95,7 @@ and native tool evidence.
 (such as source-truth conservation, observer-vs-source, editable-master
 separation, or human-evidence uncertainty) constrains composition and
 falsification; it is not automatically a separate executable service.
-For formalized LEGO retain `ell=(I,O,S,pre,post,inv,eff,c,epsilon,prov,unfold)`
+Choose the relevant native mathematical semantics
 and preserve UNKNOWN where implementation refinement or real use is absent.
 
 ## Human path
@@ -376,6 +385,23 @@ filesystem give a snapshot merely through `fstat`.
   standardized tokens before tool-specific transform code.
 - [Di谩taxis](https://diataxis.fr/): make Human how-tos, Agent interface
   reference, and architectural explanation serve different reader jobs.
+
+## 2026-11-28: one grounded-observer answer contract
+
+R5 text comprehension and R6 browser-grounded observers now both consume
+`research/grounded_contracts.py::qa_result_schema`. The two private schema
+constructors are removed; the existing provider-independent contract module
+owns the shared answer representation. Experiment protocols, observer inputs,
+oracles and scoring remain separate. Each caller receives a fresh schema object.
+
+Decision: reuse the existing contract module instead of an observer-to-observer
+dependency, a generic schema factory, or a new package. Five exact serialized
+schema inputs (including empty and reordered identifiers), the complete R5
+comprehension task output and the six-task R6 synthetic receipt fixture remain
+byte-identical to the pre-change baseline. The existing Creative Alpha test
+now checks both consumer paths, required constraints and independent mutable
+outputs. This is source-level behavioral parity, not fresh browser observation
+or a claim of human comprehension. Protected CI and merge remain distinct.
 
 ## Prioritized consumer-driven follow-ups
 

@@ -12,29 +12,39 @@ import re
 import subprocess
 from pathlib import Path
 
+from .git_identity import (
+    _MAX_OBJECTS,
+    partition_object_batches,
+    qualify_batch_sizes,
+    verify_object_batch,
+)
+from .git_transport import capture_git_output
+
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}\Z")
-_MAX_ODPS_BYTES = 2 * 1024 * 1024
+_MAX_LISTING_BYTES = 16 * 1024 * 1024
+_MAX_SCALAR_BYTES = 64 * 1024
 
 
-def _git(repo: Path, *args: str) -> bytes:
+def _git(
+    repo: Path,
+    *args: str,
+    input_bytes: bytes | None = None,
+    max_output: int = _MAX_SCALAR_BYTES,
+) -> bytes:
     # Clear foreign repository selectors, then explicitly install this
     # observer's local-only policy. Do not inherit a caller's fetch policy.
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("GIT_")}
+    env = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
     env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     try:
-        result = subprocess.run(
+        return capture_git_output(
             ["/usr/bin/git", "--no-replace-objects", "-C", str(repo), *args],
-            check=True,
-            capture_output=True,
+            input_bytes=input_bytes,
+            max_output=max_output,
             timeout=20,
             env=env,
         )
-        # A partial native listing with diagnostics is not a complete cut,
-        # even when the command exits successfully.
-        if result.stderr:
-            raise ValueError("committed ODPS source cannot be resolved: native diagnostic")
-        return result.stdout
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError("committed ODPS source cannot be resolved") from error
 
@@ -51,7 +61,9 @@ def _require_repo_root(repo: Path) -> Path:
 def tracked_owner_products(repo: Path) -> list[Path]:
     """Discover tracked paths in the same explicit checkout, not foreign Git env."""
     root = _require_repo_root(repo)
-    paths = _git(root, "ls-files", "-z", "--", "*/odps.json")
+    paths = _git(
+        root, "ls-files", "-z", "--", "*/odps.json", max_output=_MAX_LISTING_BYTES
+    )
     return sorted(root / path.decode("utf-8") for path in paths.split(b"\0") if path)
 
 
@@ -74,27 +86,97 @@ def committed_owner_products(repo: Path, revision: str) -> tuple[str, list[bytes
     )
     if _OBJECT_ID.fullmatch(commit) is None:
         raise ValueError("Git source revision did not resolve to an exact commit")
-    tree = _git(repo, "ls-tree", "-r", "-z", "--full-tree", commit)
+    root_tree = (
+        _git(repo, "rev-parse", "--verify", commit + "^{tree}").decode("ascii").strip()
+    )
+    tree = _git(
+        repo,
+        "ls-tree",
+        "-r",
+        "-t",
+        "-z",
+        "--full-tree",
+        commit,
+        max_output=_MAX_LISTING_BYTES,
+    )
+    tree_ids = {root_tree}
     objects: list[tuple[str, str]] = []
     for entry in tree.split(b"\x00"):
         if not entry:
             continue
         metadata, path = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.decode("ascii").split(" ")
+        if kind == "tree":
+            tree_ids.add(oid)
+            continue
         if not path.endswith(b"/odps.json"):
             continue
-        mode, kind, oid = metadata.decode("ascii").split(" ")
         if mode not in ("100644", "100755") or kind != "blob":
             raise ValueError("ODPS tracked source is not a regular Git blob")
         objects.append((path.decode("utf-8"), oid))
     if not objects:
         raise ValueError("Git commit has no producer-owned ODPS inputs")
-    blobs = []
-    for _, oid in sorted(objects):
-        size = int(_git(repo, "cat-file", "-s", oid).decode("ascii").strip())
-        if not 0 < size <= _MAX_ODPS_BYTES:
-            raise ValueError("Git ODPS source exceeds bounded input size")
-        raw = _git(repo, "cat-file", "blob", oid)
-        if len(raw) != size:
-            raise ValueError("Git ODPS blob read-back length mismatch")
-        blobs.append(raw)
-    return commit, blobs
+    # Qualify the commit and every distinct tree in the native traversal.
+    # Static corruption can otherwise redirect the listing to a different,
+    # individually valid blob. The repository is assumed quiescent: this is
+    # not an atomic snapshot across separate Git commands.
+    algorithm = _git(repo, "rev-parse", "--show-object-format").decode("ascii").strip()
+    blob_ids = sorted({oid for _, oid in objects})
+    if 1 + len(tree_ids) + len(blob_ids) > _MAX_OBJECTS:
+        raise ValueError("Git cut exceeds bounded object count")
+    expected = [
+        (commit, "commit"),
+        *((oid, "tree") for oid in sorted(tree_ids)),
+        *((oid, "blob") for oid in blob_ids),
+    ]
+    request = "".join(oid + "\n" for oid, _ in expected).encode("ascii")
+    headers = qualify_batch_sizes(
+        _git(
+            repo,
+            "cat-file",
+            "--batch-check",
+            input_bytes=request,
+            max_output=len(expected) * (len(commit) + 17),
+        ),
+        expected,
+        algorithm,
+    )
+    # Complete preflight before any content request. Each chunk is
+    # bounded independently; only one commit is permitted, in chunk zero.
+    blobs: dict[str, bytes] = {}
+    for index, batch in enumerate(partition_object_batches(headers)):
+        batch_request = b"".join(
+            header.split(b" ", 1)[0] + b"\n" for header, _ in batch
+        )
+        blobs.update(
+            verify_object_batch(
+                _git(
+                    repo,
+                    "cat-file",
+                    "--batch",
+                    input_bytes=batch_request,
+                    max_output=sum(len(header) + size + 2 for header, size in batch),
+                ),
+                batch,
+                algorithm,
+                commit=commit,
+                root_tree=root_tree,
+                require_commit=index == 0,
+            )
+        )
+    for oid in blob_ids:
+        raw = blobs[oid]
+        # cat-file is an object lookup, not an integrity check: even a
+        # same-length corrupt loose blob may be returned under the old OID.
+        # Native hash-object uses the repository's object format, without
+        # filters or object-store writes, over exactly the returned bytes.
+        observed_oid = (
+            _git(repo, "hash-object", "--no-filters", "--stdin", input_bytes=raw)
+            .decode("ascii")
+            .strip()
+        )
+        if observed_oid != oid:
+            raise ValueError("Git ODPS blob identity mismatch")
+    # Retain every path, including paths with identical content. Deduplicate
+    # native reads and hashes only, not producer identity or multiplicity.
+    return commit, [blobs[oid] for _, oid in sorted(objects)]
