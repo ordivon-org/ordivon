@@ -46,27 +46,46 @@ pub(super) fn runner_result_still_absent(path: &Path) -> RuntimeResult<bool> {
 /// Seek directly to the requested window instead of reading up to the full
 /// output ceiling on every Job observation. Terminal logs use the independent
 /// Artifact digest check in project() and must still verify all committed bytes.
+pub(super) type LogWindow = (Vec<u8>, u64, u64, u64);
+
+// A byte interval is independent of whether its backing bytes are mutable
+// preview or committed evidence. Bound length before adding to avoid overflow.
+fn log_window_bounds(available: u64, offset: Option<u64>, limit: u64) -> (u64, u64) {
+    let begin = offset
+        .unwrap_or(available.saturating_sub(limit))
+        .min(available);
+    (begin, begin + limit.min(available - begin))
+}
+
 pub(super) fn active_log_window(
     path: &Path,
     output_ceiling: u64,
     offset: Option<u64>,
     limit: u64,
-) -> RuntimeResult<(Vec<u8>, u64, u64, u64)> {
-    use std::io::{Read, Seek, SeekFrom};
+) -> RuntimeResult<Option<LogWindow>> {
+    use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
-    let mut file = fs::File::open(path).map_err(io)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| error("active output has no directory"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| error("active output has no file name"))?;
+    let root = universal::open_directory_nofollow(parent).map_err(io)?;
+    let mut file = match universal::open_active_preview_beneath(&root, Path::new(name)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
     let available = file.seek(SeekFrom::End(0)).map_err(io)?;
     if available > output_ceiling {
         return Err(error("output exceeds retained ceiling"));
     }
-    let begin = offset
-        .unwrap_or(available.saturating_sub(limit))
-        .min(available);
-    let end = begin.saturating_add(limit).min(available);
+    let (begin, end) = log_window_bounds(available, offset, limit);
     file.seek(SeekFrom::Start(begin)).map_err(io)?;
     let mut window = vec![0; usize::try_from(end - begin).map_err(io)?];
     file.read_exact(&mut window).map_err(io)?;
-    Ok((window, begin, end, available))
+    Ok(Some((window, begin, end, available)))
 }
 
 /// Verify the entire committed stream, retaining only the requested byte window.
@@ -92,10 +111,7 @@ pub(super) fn verified_terminal_log_window(
     };
     let expected = u64::try_from(expected_length).ok();
     let available = expected.unwrap_or(0);
-    let begin = offset
-        .unwrap_or(available.saturating_sub(limit))
-        .min(available);
-    let end = begin.saturating_add(limit).min(available);
+    let (begin, end) = log_window_bounds(available, offset, limit);
     let mut window = Vec::new();
     let mut hash = Sha256::new();
     let mut count = 0_u64;
@@ -134,7 +150,10 @@ pub(super) fn verified_terminal_log_window(
 
 #[cfg(test)]
 mod terminal_output_path_selection_tests {
-    use super::{output_projection_relative_path, verified_terminal_log_window};
+    use super::{
+        active_log_window, log_window_bounds, output_projection_relative_path,
+        verified_terminal_log_window,
+    };
     use crate::runtime::RuntimeErrorCode;
     use crate::universal::sha256_bytes;
 
@@ -151,9 +170,12 @@ mod terminal_output_path_selection_tests {
         assert!(output_projection_relative_path("stdout", true, Some("../escape")).is_err());
     }
     #[test]
-    fn streaming_terminal_window_matches_original_full_read_oracle() {
+    fn active_and_streaming_terminal_windows_match_original_full_read_oracle() {
         let bytes: Vec<u8> = (0..(2 * 65536 + 17)).map(|i| (i % 251) as u8).collect();
+        let directory = tempfile::TempDir::new().unwrap();
+        let preview = directory.path().join("stdout.log");
         for data in [&bytes[..], &bytes[..65537], &bytes[..2], &bytes[..0]] {
+            std::fs::write(&preview, data).unwrap();
             let length = data.len() as u64;
             let digest = sha256_bytes(data);
             for offset in [
@@ -176,15 +198,39 @@ mod terminal_output_path_selection_tests {
                         limit,
                     )
                     .unwrap();
-                    assert_eq!(
-                        got,
-                        (
-                            data[begin as usize..end as usize].to_vec(),
-                            begin,
-                            end,
-                            length
-                        )
+                    let expected = (
+                        data[begin as usize..end as usize].to_vec(),
+                        begin,
+                        end,
+                        length,
                     );
+                    assert_eq!(got, expected);
+                    assert_eq!(
+                        active_log_window(&preview, length, offset, limit).unwrap(),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn log_window_bounds_preserve_saturated_interval_and_tail_laws() {
+        let values = [0, 1, 2, 65535, 65536, u64::MAX - 1, u64::MAX];
+        for available in values {
+            for offset in std::iter::once(None).chain(values.into_iter().map(Some)) {
+                for limit in values {
+                    let (begin, end) = log_window_bounds(available, offset, limit);
+                    let old_begin = offset
+                        .unwrap_or(available.saturating_sub(limit))
+                        .min(available);
+                    let old_end = old_begin.saturating_add(limit).min(available);
+                    assert_eq!((begin, end), (old_begin, old_end));
+                    assert!(begin <= end && end <= available);
+                    assert_eq!(end - begin, limit.min(available - begin));
+                    if offset.is_none() {
+                        assert_eq!(end, available);
+                    }
                 }
             }
         }
@@ -237,5 +283,39 @@ mod terminal_output_path_selection_tests {
             0
         )
         .is_err());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod native_preview_sharing_tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    #[test]
+    fn preview_coexists_with_launcher_writer_without_relaxing_sealed_open() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("stdout.log");
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+        writer.write_all(b"first").unwrap();
+        let root = universal::open_directory_nofollow(dir.path()).unwrap();
+        assert!(
+            universal::open_regular_file_beneath(&root, Path::new("stdout.log"), true).is_err()
+        );
+        let first = active_log_window(&path, 64, None, 64).unwrap().unwrap();
+        assert_eq!(first.0, b"first");
+        writer.write_all(b"second").unwrap();
+        let second = active_log_window(&path, 64, Some(first.2), 64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.0, b"second");
+        drop(writer);
+        assert!(universal::open_regular_file_beneath(&root, Path::new("stdout.log"), true).is_ok());
     }
 }

@@ -29,7 +29,7 @@ lockfile = false
 
 [tools]
 python = "3.15.1"
-uv = "0.13.5"
+uv = "latest"
 actionlint = "1.7.12"
 shellcheck = "0.11.0"
 sqlite = "3.54.1"
@@ -69,8 +69,11 @@ run = """
 set -euo pipefail
 mise run repo:retirement:verify
 python3 -m unittest tools/repo/test_tracked_secrets.py
+python3 -m unittest tools/repo/test_check_large_files.py
+python3 tools/repo/check_large_files.py
 python3 -m unittest tools/repo/test_install_verified_cargo_deny.py
 python3 -m unittest tools/repo/test_source_history_legos.py
+python3 -m unittest tools.repo.test_source_content_facets
 python3 -m unittest tools.repo.test_exhaustive_coverage.ExactGitCrossFormatReferenceTests tools.repo.test_exhaustive_coverage.CrossScopeLexicalHintsTests
 python3 -m unittest discover -s catalogs/capabilities/tests -p 'test_external_capability_evaluation.py'
 uv run --with check-jsonschema==0.38.0 check-jsonschema --schemafile catalogs/capabilities/schemas/external-capability-candidate-r1.schema.json catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
@@ -89,7 +92,7 @@ python3 tools/repo/check_owner_boundaries.py
 python3 tools/repo/check_composition_architecture.py
 python3 tools/repo/check_structure_r2.py
 python3 tools/repo/check_architecture_docs.py
-uv run --with pytest==9.1.1 --with jsonschema==4.26.0 python -m pytest -q tools/repo/test_composition_architecture.py tools/repo/test_structure_r2.py tools/repo/test_architecture_docs.py tools/repo/test_issue_owner_registration.py tools/repo/test_lego_graph_laws.py tools/repo/test_evidence_validity.py tests/catalogs/test_research_tool_and_mechanical_component_contracts.py studies/data-lifecycle/tests
+env -u PYTEST_ADDOPTS -u PYTEST_PLUGINS -u PYTEST_DISABLE_PLUGIN_AUTOLOAD uv run --with pytest==9.1.1 --with jsonschema==4.26.0 --with "hypothesis>=6,<7" python -m pytest --disable-plugin-autoload -p hypothesispytest -o addopts= -q tools/repo/test_verification_properties.py tools/repo/test_composition_architecture.py tools/repo/test_structure_r2.py tools/repo/test_architecture_docs.py tools/repo/test_issue_owner_registration.py tools/repo/test_lego_graph_laws.py tools/repo/test_evidence_validity.py tests/catalogs/test_research_tool_and_mechanical_component_contracts.py studies/data-lifecycle/tests
 tools/repo/migration/test-integrate-main.sh
 tools/repo/migration/test-check-publication-main.sh
 tools/repo/migration/test-git-pack-preservation.sh
@@ -126,7 +129,7 @@ run = "cd catalogs/authorities && mise run verify"
 [tasks."capability-catalog:verify"]
 run = """
 set -euo pipefail
-python3 -m unittest discover -s catalogs/capabilities/tests -p 'test_*.py'
+uv run --project catalogs/capabilities --locked python -m pytest -q catalogs/capabilities/tests
 cd packages/composition
 uv run --locked --group reasoning python ../../catalogs/capabilities/scripts/verify_reasoning_providers.py
 """
@@ -339,14 +342,8 @@ uv run python formal/check_owner_status_contract.py
 [tasks."gateway:formal:verify"]
 run = """
 set -euo pipefail
-jar="${ORDIVON_TLA_TOOLS_JAR:-$PWD/services/runtime/target/formal-tools/tla2tools-v1.7.4.jar}"
-if [[ "$jar" != /* || ! -f "$jar" || -L "$jar" ]]; then
-  echo "Gateway TLC needs a pinned absolute, regular TLA+ JAR" >&2
-  exit 2
-fi
-expected=$(python3 -c 'import json;print(json.load(open("services/runtime/formal/toolchain.lock.json"))["sha256"])')
-observed=$(sha256sum -- "$jar" | cut -d' ' -f1)
-test "$observed" = "$expected" || { echo "Unqualified TLA+ JAR digest" >&2; exit 2; }
+repo_root="$(git rev-parse --show-toplevel)"
+jar="$("$repo_root/services/runtime/scripts/tla-formal" resolve)"
 cd services/gateway/formal
 java -cp "$jar" tla2sany.SANY GatewayRoutingR1.tla
 routing_positive=$(java -cp "$jar" tlc2.TLC -workers 1 -config GatewayRoutingR1.cfg GatewayRoutingR1.tla)
@@ -453,14 +450,7 @@ description = "TLC: coherent re-entry, exact cursor receipts and negative contro
 run = """
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
-jar="${ORDIVON_TLA_TOOLS_JAR:-$repo_root/services/runtime/target/formal-tools/tla2tools-v1.7.4.jar}"
-if [[ "$jar" != /* || ! -f "$jar" || -L "$jar" ]]; then
-  echo "Host Attention TLC requires the existing pinned absolute TLA+ JAR" >&2
-  exit 2
-fi
-expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$repo_root/services/runtime/formal/toolchain.lock.json")"
-observed="$(sha256sum -- "$jar" | cut -d' ' -f1)"
-test "$observed" = "$expected" || { echo "Host Attention TLA+ toolchain digest mismatch" >&2; exit 2; }
+jar="$("$repo_root/services/runtime/scripts/tla-formal" resolve)"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 cp "$repo_root/services/host/formal/"HostAttentionReentryR1.* "$scratch/"
@@ -492,14 +482,7 @@ done
 run = """
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
-jar="${ORDIVON_TLA_TOOLS_JAR:-$repo_root/services/runtime/target/formal-tools/tla2tools-v1.7.4.jar}"
-if [[ "$jar" != /* || ! -f "$jar" || -L "$jar" ]]; then
-  echo "Web effect response TLC requires the existing pinned absolute TLA+ JAR" >&2
-  exit 2
-fi
-expected="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$repo_root/services/runtime/formal/toolchain.lock.json")"
-observed="$(sha256sum -- "$jar" | cut -d' ' -f1)"
-test "$observed" = "$expected" || { echo "TLA+ toolchain digest mismatch" >&2; exit 2; }
+jar="$("$repo_root/services/runtime/scripts/tla-formal" resolve)"
 cd "$repo_root/apps/web/formal"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

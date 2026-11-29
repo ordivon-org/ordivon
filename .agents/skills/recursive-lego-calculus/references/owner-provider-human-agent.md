@@ -8,13 +8,12 @@ These repository paths are informative; they are not portable Skill dependencies
 
 ## Shared representation
 
-A LEGO is a goal-conditioned, independently replaceable responsibility with
-identity, inputs, outputs, behavioral contract and real consumer acceptance.
+A goal-conditioned, independently replaceable responsibility is a useful
+engineering case. Describe only the mathematical properties and observations
+that matter to the particular decision; no universal representation is assumed.
 The method/capability distinction describes responsibilities, **not** an
 automatic Skill/Tool type system. A discovered file, paper or provider is only
-a candidate. A separately DECLARED/ADMITTED LEGO uses the complete typed
-`ell=(I,O,S,pre,post,inv,eff,c,epsilon,prov,unfold)` contract; state and
-effect may be genuinely empty and unknown fields remain typed UNKNOWN.
+a candidate. Select the native mathematical contract that the decision needs; unknown relevant facts remain UNKNOWN.
 Never infer production adoption from a test-only consumer or a source commit.
 
 ## Human guide — outcomes instead of infrastructure
@@ -49,8 +48,7 @@ rather than a raw database deletion or a new custom lifecycle service.
    uncertain method selection. Bounded Context determines authority;
    `design-structure-matrix` checks observed edges and cycles;
    `compositional-contracts` checks assumptions and substitutability.
-3. **Bind one responsibility.** For independent LEGO declarations instantiate
-   all eleven typed R2.1 coordinates; candidate/UNKNOWN is not PROVED.
+3. **Bind one responsibility.** Use the smallest appropriate native semantics; candidate/UNKNOWN is not PROVED.
    Do not create per-file LEGO cards or a new central index.
 4. **Qualify external providers using existing evidence.** Check version/commit,
    license, maintenance, interface, authority, effect, negative control and
@@ -69,6 +67,20 @@ rather than a raw database deletion or a new custom lifecycle service.
    `goal | owner | consumer | decision | external provider/skill |
    exact source | executed effect | acceptance | retired carrier | UNKNOWN`.
    Skip fields that do not affect the decision.
+
+*Host retirement example:* Treat similar titles, silence and age only as
+candidates. Require explicit supersession or completion evidence from the
+responsible owner/current writers; inspect the complete paginated Topic and
+known active consumers before acting. Discover current Work through `work.list`
+and verify exact identity with `work.get`; a historical `NOT_FOUND` is not
+proof of deletion, completion or current authority. Preserve UNKNOWN on an
+incomplete read or ambiguous successor. Close through `topic.state.set` using
+`expectedState` and `expectedHighSequence` from the complete current read;
+if either changes, reconcile rather than replay blindly. After closing, read back
+state and the original message identities/digests. Preserve all history and
+record evidence references in the existing collaboration Topic; rollback by
+reopening with fresh CAS. Logical closure is not resource release or authority
+transfer. Do not build a new index, automatic title-based closer or scheduler.
 
 *Runtime example:* A clean Workspace whose HEAD is in `origin/main`
 is not automatically released. Check current Job/Host consumers and exact
