@@ -213,3 +213,153 @@ groups:
           severity: warning
         annotations:
           summary: Native systemd unit-state collector is unavailable; Target readiness is unobserved
+  - name: network-probe-observations
+    rules:
+      - record: network:probe_observed_duration_seconds
+        expr: |
+          (probe_duration_seconds >= 0)
+          and on (job) (probe_success == 1)
+          and on (job) (count by (job) (probe_success) == 1)
+          and on (job) (count by (job) (probe_duration_seconds) == 1)
+          and on (job)
+          (timestamp(probe_duration_seconds) == timestamp(probe_success))
+          and on (job) (time() - timestamp(probe_success) < 90)
+          and on (job) (time() - timestamp(probe_success) >= 0)
+      # Gauge observations are diagnostic; they are NOT request counters.
+  - name: network-slo-recording
+    rules:
+      - record: network:slo_bad_ratio
+        labels: {window: "5m"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[5m]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[5m]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[5m])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_bad_ratio
+        labels: {window: "30m"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[30m]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[30m]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[30m])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_bad_ratio
+        labels: {window: "1h"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[1h]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[1h]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[1h])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_bad_ratio
+        labels: {window: "2h"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[2h]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[2h]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[2h])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_bad_ratio
+        labels: {window: "6h"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[6h]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[6h]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[6h])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_bad_ratio
+        labels: {window: "24h"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[24h]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[24h]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[24h])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_bad_ratio
+        labels: {window: "3d"}
+        expr: |
+          (
+            sum by (slo_id) (increase(network_slo_events_total{result="bad"}[3d]))
+            /
+            sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[3d]))
+          )
+          and on (slo_id) (sum by (slo_id) (increase(network_slo_events_total{result=~"good|bad"}[3d])) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="good"}) > 0)
+          and on (slo_id) (count by (slo_id) (network_slo_events_total{result="bad"}) > 0)
+      - record: network:slo_burn_rate
+        expr: |
+          (
+            ((network:slo_bad_ratio >= 0) and (network:slo_bad_ratio <= 1))
+            /
+            on (slo_id) group_left ()
+            (
+              (network_slo_error_budget_ratio > 0)
+              and (network_slo_error_budget_ratio < 1)
+              and on (slo_id)
+              (count by (slo_id) (network_slo_error_budget_ratio) == 1)
+            )
+          )
+          and on (slo_id, window)
+          (
+            (network_slo_window_evidence_ok == 1)
+            and on (slo_id, window)
+            (count by (slo_id, window) (network_slo_window_evidence_ok) == 1)
+            and (time() - timestamp(network_slo_window_evidence_ok) < 90)
+            and (time() - timestamp(network_slo_window_evidence_ok) >= 0)
+          )
+  - name: network-slo-alerts
+    rules:
+      - alert: NetworkSLOFastBurn
+        expr: |
+          max by (slo_id) (
+            (
+              network:slo_burn_rate{window="1h"} > 14.4
+              and on (slo_id) network:slo_burn_rate{window="5m"} > 14.4
+            )
+            or
+            (
+              network:slo_burn_rate{window="6h"} > 6
+              and on (slo_id) network:slo_burn_rate{window="30m"} > 6
+            )
+          )
+        labels: {severity: page}
+      - alert: NetworkSLOChronicBurn
+        expr: |
+          max by (slo_id) (
+            (
+              network:slo_burn_rate{window="24h"} > 3
+              and on (slo_id) network:slo_burn_rate{window="2h"} > 3
+            )
+            or
+            (
+              network:slo_burn_rate{window="3d"} > 1
+              and on (slo_id) network:slo_burn_rate{window="6h"} > 1
+            )
+          )
+        labels: {severity: ticket}
+      - alert: NetworkSLOEvidenceUnknown
+        expr: |
+          (network_slo_expected == 1)
+          unless on (slo_id)
+          network:slo_burn_rate{window="5m"}
+        for: 2m
+        labels: {severity: info}

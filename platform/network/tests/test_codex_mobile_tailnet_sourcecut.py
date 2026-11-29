@@ -202,3 +202,43 @@ def test_mobile_readiness_uses_native_provider_health_without_business_origins(
     if health_exit == 0:
         assert receipt["providerHealth"] == "NATIVE_OK"
         assert receipt["clientPublicExit"] == "NOT_EVALUATED"
+
+
+def test_missing_mobile_receipt_is_independent_of_ready(capsys):
+    emit = runpy.run_path(str(MOBILE / "ready.py"))["emit"]
+    for standing, expected in (("READY", 0), ("SERVICE_INACTIVE", 3)):
+        assert emit(standing) == expected
+        report = json.loads(capsys.readouterr().out)
+        assert report["clientPathSLO"]["standing"] == "UNKNOWN"
+        assert report["transportQuality"]["activeIOSPaths"] == []
+
+
+@pytest.mark.parametrize("channel", ["client-path-slo", "transport-quality"])
+def test_mobile_receipt_requires_bound_scope_peer_exit_and_generation(monkeypatch, tmp_path, channel):
+    project = runpy.run_path(str(MOBILE / "ready.py"))["receipt_observation"]
+    monkeypatch.setitem(project.__globals__, "RUNTIME", tmp_path)
+    status = {"Self": {"ID": "exit"}, "Peer": {"key": {"OS": "iOS", "ID": "tablet"}}}
+    receipt = {"scope": channel, "exitNodeId": "exit", "peerId": "tablet",
+               "providerNamespace": "ns", "daemonGeneration": "gen",
+               "observedAt": 100, "compliant": True}
+    path = tmp_path / f"{channel}.json"
+    for change, expected in (({}, "PASS"), ({"compliant": False}, "FAIL"),
+                             ({"scope": "another-channel"}, "UNKNOWN"),
+                             ({"exitNodeId": "other-exit"}, "UNKNOWN"),
+                             ({"peerId": "other"}, "UNKNOWN"),
+                             ({"providerNamespace": "old"}, "UNKNOWN"),
+                             ({"daemonGeneration": "old"}, "UNKNOWN"),
+                             ({"observedAt": 10}, "PASS"),
+                             ({"observedAt": 9}, "UNKNOWN"),
+                             ({"observedAt": 101}, "UNKNOWN"),
+                             ({"compliant": 1}, "UNKNOWN")):
+        path.write_text(json.dumps(receipt | change))
+        assert project(channel, status, "ns", "gen", 100)["standing"] == expected
+    path.write_text(json.dumps(receipt))
+    path.chmod(0o666)
+    assert project(channel, status, "ns", "gen", 100)["standing"] == "UNKNOWN"
+    real_path = tmp_path / "other.json"
+    path.rename(real_path)
+    real_path.chmod(0o600)
+    path.symlink_to(real_path)
+    assert project(channel, status, "ns", "gen", 100)["standing"] == "UNKNOWN"

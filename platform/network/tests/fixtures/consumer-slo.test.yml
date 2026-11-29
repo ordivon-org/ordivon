@@ -1,0 +1,168 @@
+# Completely synthetic samples; use native rule testing in a sandbox.
+rule_files:
+  - ../../config/prometheus/consumer.rules.yml
+evaluation_interval: 1m
+group_eval_order:
+  - network-probe-observations
+  - network-slo-recording
+  - network-slo-alerts
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x65'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+10x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m"}'
+        values: '1+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="1h"}'
+        values: '0+0x59 1+0x5'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: NetworkSLOFastBurn
+        exp_alerts:
+          - exp_labels: {slo_id: example, severity: page}
+      - eval_time: 65m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x65'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+10x65'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m"}'
+        values: '1+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="1h"}'
+        values: '0+0x59 1+0x5'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: NetworkSLOFastBurn
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x10'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x10'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+0x10'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NetworkSLOFastBurn
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts:
+          - exp_labels: {slo_id: example, severity: info}
+  # Fourfold budget consumption is chronic, not a rapid page.
+  - interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x1445'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x1445'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+96x1445'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+4x1445'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m"}'
+        values: '1+0x1445'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="1h"}'
+        values: '1+0x1445'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="30m"}'
+        values: '1+0x1445'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="6h"}'
+        values: '1+0x1445'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="2h"}'
+        values: '1+0x1445'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="24h"}'
+        values: '1+0x1445'
+    alert_rule_test:
+      - eval_time: 1445m
+        alertname: NetworkSLOChronicBurn
+        exp_alerts:
+          - exp_labels: {slo_id: example, severity: ticket}
+      - eval_time: 1445m
+        alertname: NetworkSLOFastBurn
+        exp_alerts: []
+  # An ambiguous evidence identity cannot be resolved by selecting the positive row.
+  - interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x65'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+10x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m",observer="a"}'
+        values: '1+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m",observer="b"}'
+        values: '0+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="1h"}'
+        values: '1+0x65'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: NetworkSLOFastBurn
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts:
+          - exp_labels: {slo_id: example, severity: info}
+  # A gauge repeated by the query lookback is not a fresh receipt.
+  - interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x10'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x10'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+0x10'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+10x10'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m"}'
+        values: '1+0x3 _ _ _ _ _ _ _'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts:
+          - exp_labels: {slo_id: example, severity: info}
+
+  # The native adaptation must match one original success/duration pair per job.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="paired",instance="fixture"}'
+        values: '1 1'
+      - series: 'probe_duration_seconds{job="paired",instance="fixture"}'
+        values: '0.2 0.2'
+      - series: 'probe_success{job="duplicate",instance="fixture"}'
+        values: '1 1'
+      - series: 'probe_success{job="duplicate",instance="second-source"}'
+        values: '1 1'
+      - series: 'probe_duration_seconds{job="duplicate",instance="fixture"}'
+        values: '0.2 0.2'
+      - series: 'probe_success{job="skew",instance="fixture"}'
+        values: '1 1'
+      - series: 'probe_duration_seconds{job="skew",instance="fixture"}'
+        values: '0.2 _'
+    promql_expr_test:
+      - expr: network:probe_observed_duration_seconds
+        eval_time: 1m
+        exp_samples:
+          - labels: 'network:probe_observed_duration_seconds{job="paired",instance="fixture"}'
+            value: 0.2
