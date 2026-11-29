@@ -1,23 +1,8 @@
 use super::super::{RuntimeError, RuntimeResult};
-
-pub(super) fn validate_identifier(value: &str, field: &str) -> RuntimeResult<()> {
-    if value.trim().is_empty()
-        || value.len() > 256
-        || value.as_bytes().contains(&0)
-        || value.chars().any(char::is_control)
-    {
-        return Err(RuntimeError::invalid(
-            format!("{field} must be non-empty, bounded, and control-free"),
-            field,
-        ));
-    }
-    Ok(())
-}
+pub(super) use crate::runtime::types::validate_bounded_text_id as validate_identifier;
 
 pub(super) fn validate_sha256(value: &str, field: &str) -> RuntimeResult<()> {
-    let valid = value
-        .strip_prefix("sha256:")
-        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let valid = crate::runtime::types::is_sha256_digest(value);
     if !valid {
         return Err(RuntimeError::invalid(
             format!("{field} must be a SHA-256 digest"),
