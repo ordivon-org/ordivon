@@ -13,12 +13,12 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryFile
 
 if __package__:
-    from .affected_owners import load_owners
+    from .affected_owners import Owner, parse_owners
 else:
-    from affected_owners import load_owners
+    from affected_owners import Owner, parse_owners
 
 HEADER = "__ORDIVON_HISTORY_RECORD__"
 
@@ -45,18 +45,20 @@ def git(repo: Path, *args: str) -> str:
     )
 
 
-def owners(repo: Path, canonical_revision: str) -> list[tuple[str, str]]:
-    # Natural-owner attribution is part of the exact protected-source cut,
-    # not a mutable worktree checkout (which may be on another Git branch).
+def source_owners(repo: Path, canonical_revision: str) -> tuple[Owner, ...]:
+    """Read the canonical typed Owner manifest from the exact source cut."""
     exact_manifest = git(repo, "--no-replace-objects", "show", canonical_revision + ":tools/repo/owners.toml")
-    # Reuse the canonical Owner type checker on source-cut bytes; malformed
-    # historical roots must not silently misattribute consumer paths.
-    with TemporaryDirectory(prefix="ordivon-source-owners-") as temp:
-        manifest = Path(temp) / "owners.toml"
-        manifest.write_text(exact_manifest, encoding="utf-8", errors="surrogateescape")
-        native = [(owner.root, owner.name) for owner in load_owners(manifest)]
-    # Repo mechanics is a separate existing owner, never effect authority.
-    return native + [("tools/repo/", "tools/repo")]
+    # Git text uses surrogateescape for filenames; the manifest itself is UTF-8.
+    return parse_owners(exact_manifest.encode("utf-8", errors="surrogateescape").decode("utf-8"))
+
+
+def owner_regions(registered: tuple[Owner, ...]) -> list[tuple[str, str]]:
+    # Repo mechanics is a source-navigation fallback, not a registered owner.
+    return [(owner.root, owner.name) for owner in registered] + [("tools/repo/", "tools/repo")]
+
+
+def owners(repo: Path, canonical_revision: str) -> list[tuple[str, str]]:
+    return owner_regions(source_owners(repo, canonical_revision))
 
 
 def current_tree(repo: Path, revision: str) -> dict[str, str]:
@@ -92,6 +94,17 @@ def _require_exact_git_oid(repo: Path, source_cut: str) -> None:
         or re.fullmatch(r"[0-9a-f]{" + str(width) + r"}", source_cut) is None
     ):
         raise ValueError(f"sourceCut must be an exact {width}-hex Git commit")
+    # Native revision traversal peels annotated tags. A syntactically full
+    # OID must instead resolve to itself as a commit, for every consumer.
+    try:
+        exact = git(
+            repo, "--no-replace-objects", "rev-parse", "--verify",
+            source_cut + "^{commit}",
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("sourceCut is not an exact existing Git commit") from exc
+    if exact != source_cut:
+        raise ValueError("sourceCut did not resolve to the exact requested commit")
 
 
 def source_membership_query(
@@ -120,9 +133,6 @@ def source_membership_query(
     if type(max_members) is not int or max_members < 1:
         raise ValueError("max_members must be a positive integer")
 
-    exact = git(repo, "--no-replace-objects", "rev-parse", "--verify", source_cut + "^{commit}").strip()
-    if exact != source_cut:
-        raise ValueError("sourceCut did not resolve to the exact requested commit")
     tree_oid = git(repo, "--no-replace-objects", "rev-parse", source_cut + "^{tree}").strip()
     # Reuse Git's existing exhaustive NUL-delimited native tree enumeration.
     tree = current_tree(repo, source_cut)

@@ -43,7 +43,12 @@ At the beginning of an operation, call `runtime.describe` on the **specific node
 
 Git-clean is **not** equivalent to disposable. Git ignores build caches and
 potentially valuable outputs in paths such as target/ and __pycache__/.
-Even **workspace.close(force=false)** may remove ignored files. The
+**workspace.get** and **workspace.list** report source cleanliness: ignored
+outputs are excluded from **dirty** and **sourceStateDigest**. Non-force
+**workspace.close** independently rejects observed ignored paths as well as
+tracked changes and nonignored untracked paths. Git itself may remove ignored
+files during worktree removal, which is why Runtime keeps this additional
+fence. This is not proof that out-of-band writers or consumers are absent. The
 **consumerReleased=true** flag is a caller assertion, not identity proof,
 consumer consent, delivery evidence, or proof that external readers are gone.
 
@@ -169,6 +174,8 @@ A daemon schedules pending work and reconciles issued native work without client
 ### Agent recipe: resource-aware, not count-based
 
 For CPU/memory-intensive build, model, or media jobs, explicitly set `execution.budget.scheduling.resources` from known workload evidence; do not assume that the default 128MiB request covers Cargo compilation. Use `runtime.describe.scheduling` to observe PSI and effective node headroom, and prefer work that can share idle capacity without forcing another Owner into thrash. The workload's physical systemd Unit is in `system.slice`; do not read the Runtime manager's separate service cgroup as if it were the workload's capacity. The Slice and ancestor restrictions are the physical inputs to admission.
+
+Calibrate requests from comparable completed Attempts before admitting more of the same workload. Read the original Job's scheduling request and its registered `resource_receipt` Artifact, verify the Job/Attempt identity and digest, and use the existing [workload profiler](../operations.md#resource-receipt-workload-profiles) on a bounded cohort. Keep failed, missing-receipt and truncated observations visible; compare memory peaks against requested bytes, not just successful Job counts. The receipt includes Runner overhead and accounted cache, and is a terminal pre-result snapshot, not a payload-only or concurrent node peak. Use the measured distribution and workload-specific headroom to choose the next explicit request, then compare new receipts; do not replay a completed effect for profiling, convert a request into a hard limit, or raise the global default from a small mixed sample. A missing receipt is unknown, not zero consumption.
 
 When cancelling, use the exact Job identity and then verify `job.get` reports terminal Attempt and released allocation; `lost` does not mean the external effect succeeded. If a heavy test materially raises PSI, cancel **that test only** and record its outcome as UNRUN/INCOMPLETE for the native test phase. For a scheduler patch, run `scripts/tla-formal check-resource` and `falsify-resource`, then obtain a real PostgreSQL/systemd consumer receipt; a parsed model alone is insufficient.
 

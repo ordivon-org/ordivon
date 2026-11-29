@@ -4,8 +4,10 @@ These are classification mechanics tests, not mathematical implementation
 refinement or proof of semantic consumers.
 """
 import importlib.util
+import json
 import pathlib
 import subprocess
+import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -140,12 +142,40 @@ class FullCoverageTests(unittest.TestCase):
             M.source_partition("services/runtime/main.rs", {"owners": [
                 {"name": "one", "root": "services/"}, {"name": "two", "root": "services/runtime/"}]})
 
-    def test_region_exclusion_protects_lego_core(self):
-        policy = {"owners": [], "source_regions": [
-            {"name": "methods", "paths": [".agents/skills/"],
-             "exclude": [".agents/skills/recursive-lego-calculus/"]}]}
-        self.assertEqual(M.source_partition(".agents/skills/recursive-lego-calculus/SKILL.md",
-                                             policy)["standing"], "UNASSIGNED")
+    def test_project_skill_source_regions_preserve_normative_boundary(self):
+        import tomllib
+        policy = tomllib.loads(
+            (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
+
+        method = M.source_partition(".agents/skills/method-router/SKILL.md", policy)
+        calculus = M.source_partition(
+            ".agents/skills/recursive-lego-calculus/SKILL.md", policy)
+
+        self.assertEqual(method["standing"], "CLASSIFIED")
+        self.assertEqual(method["classification"], "REGION:agent-method-content")
+        self.assertEqual(calculus["standing"], "CLASSIFIED")
+        self.assertEqual(
+            calculus["classification"], "REGION:lego-specification-and-calculus")
+        self.assertFalse(any(
+            owner["root"].startswith(".agents/skills/")
+            for owner in policy["owners"]
+        ))
+
+    def test_knowledge_catalog_is_source_region_not_owner_authority(self):
+        import tomllib
+        policy = tomllib.loads(
+            (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
+        classified = M.source_partition(
+            "catalogs/knowledge/lessons/temporal-durable-execution-kernel.md",
+            policy,
+        )
+        self.assertEqual(classified["standing"], "CLASSIFIED")
+        self.assertEqual(
+            classified["classification"], "REGION:knowledge-catalog-source")
+        self.assertFalse(any(
+            owner["root"].startswith("catalogs/knowledge/")
+            for owner in policy["owners"]
+        ))
 
     def test_unlisted_region_overlap_fails_to_classify(self):
         regions = [{"name": s, "paths": ["meta/research/"]} for s in ("one", "two")]
@@ -435,17 +465,52 @@ class PythonStaticConsumerFrontierTests(unittest.TestCase):
         self.assertEqual(output["sourceCut"], self.source)
 
     def test_ambiguous_module_name_fails_closed_without_preferred_owner(self) -> None:
-        out = M.static_python_import_frontier(
-            ROOT, self.source,
-            focus_prefix="domains/capital/tests/test_accounting_substrate_type_authority.py")
-        unresolved = [x for x in out["unresolvedImportStatements"]
-                      if x["standing"] == "AMBIGUOUS_MODULE_CANDIDATES"]
-        self.assertTrue(any(x["expression"] == "ordivon_capital.accounting"
-                            for x in unresolved))
-        self.assertFalse(any(x["moduleExpression"] == "ordivon_capital.accounting"
-                             for x in out["staticCandidateEdges"]))
-        self.assertGreater(out["summary"]["sourceModuleLayoutUnknown"], 0)
-        self.assertFalse(out["summary"]["zeroStaticEdgesProvesNoConsumers"])
+        import tempfile
+
+        # The production tree must be free to delete duplicate implementations.
+        # Keep the fail-closed ambiguity contract deterministic in an isolated
+        # exact-Git fixture instead of depending on an incidental repo duplicate.
+        with tempfile.TemporaryDirectory(prefix="ordivon-ambiguous-import-") as tmp:
+            repo = pathlib.Path(tmp)
+            for args in (
+                ("init", "-q"),
+                ("config", "user.name", "Ambiguous import fixture"),
+                ("config", "user.email", "ambiguous-import@example.invalid"),
+            ):
+                subprocess.run(["git", "-C", str(repo), *args], check=True)
+
+            for root in ("first", "second"):
+                package = repo / root / "src" / "example" / "accounting"
+                package.mkdir(parents=True)
+                (package / "__init__.py").write_text(
+                    f'PROVIDER = "{root}"\n', encoding="utf-8")
+            consumer = repo / "consumer.py"
+            consumer.write_text("import example.accounting\n", encoding="utf-8")
+
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "commit", "-qm", "ambiguous providers"],
+                check=True,
+            )
+            source = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+            ).strip()
+
+            out = M.static_python_import_frontier(
+                repo, source, focus_prefix="consumer.py")
+            unresolved = [
+                x for x in out["unresolvedImportStatements"]
+                if x["standing"] == "AMBIGUOUS_MODULE_CANDIDATES"
+            ]
+            self.assertTrue(any(
+                x["expression"] == "example.accounting" for x in unresolved
+            ))
+            self.assertFalse(any(
+                x["moduleExpression"] == "example.accounting"
+                for x in out["staticCandidateEdges"]
+            ))
+            self.assertEqual(out["summary"]["ambiguousModuleNames"], 1)
+            self.assertFalse(out["summary"]["zeroStaticEdgesProvesNoConsumers"])
 
 
 class ExactGitCrossFormatReferenceTests(unittest.TestCase):
@@ -507,6 +572,166 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         self.assertFalse(result["queries"][1]["basenameUniqueInSource"])
         self.assertNotIn("plugin.json", result["queries"][1]["patternsUsed"])
         self.assertFalse(result["queries"][0]["zeroTextualHitsProvesNoConsumers"])
+
+    def test_inverse_witness_census_uses_untruncated_distinct_carriers(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "Inverse witness fixture")
+            git("config", "user.email", "inverse@example.invalid")
+            for name, content in {
+                "target-resource.md": "target-resource.md self reference\n",
+                "unreferenced-resource.md": "historical design intent\n",
+                "only-document.md": "normative prose\n",
+                "a.md": "target-resource.md\ntarget-resource.md\nonly-document.md\n",
+                "z.py": "# target-resource.md lexical hint, not a call\n",
+                "dynamic.py": 'name = "unreferenced" + "-resource.md"\n',
+            }.items():
+                (repo / name).write_text(content)
+            git("add", "-A")
+            git("commit", "-qm", "fixture")
+            cut = git("rev-parse", "HEAD")
+            queries = M.exact_git_reference_hints(
+                repo, cut, ["target-resource.md", "unreferenced-resource.md",
+                            "only-document.md", "missing-resource.md"],
+                per_path_limit=1)["queries"]
+            target, missing_witness, docs_only, absent = queries
+            self.assertEqual(target["totalTextualHits"], 3)
+            self.assertEqual(target["distinctExternalTextualCarriers"], 2)
+            self.assertEqual(target["externalCarrierRoleCounts"], {
+                "DOCUMENT_LITERAL_REFERENCE": 1,
+                "PYTHON_SOURCE_LITERAL_REFERENCE": 1})
+            self.assertEqual(target["inverseWitnessStanding"],
+                             "NON_DOCUMENT_TEXTUAL_HINTS")
+            self.assertTrue(target["truncated"])
+            self.assertEqual(len(target["textualHits"]), 1)
+            self.assertEqual(missing_witness["inverseWitnessStanding"],
+                             "NO_EXTERNAL_TEXTUAL_WITNESS")
+            self.assertEqual(docs_only["inverseWitnessStanding"],
+                             "DOCUMENT_ONLY_TEXTUAL_HINTS")
+            self.assertEqual(absent["inverseWitnessStanding"],
+                             "NOT_EVALUATED_ABSENT_SOURCE")
+            for query in queries:
+                self.assertEqual(query["runtimeConsumerStanding"], "UNKNOWN")
+                self.assertFalse(query["zeroTextualHitsProvesNoConsumers"])
+                self.assertFalse(query["retirementAdmissible"])
+
+    def test_inverse_reference_preserves_native_newline_consumer_identity(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "Inverse witness fixture")
+            git("config", "user.email", "inverse@example.invalid")
+            (repo / "target-resource.md").write_text("target content\n")
+            name = "native\nconsumer.py"
+            (repo / name).write_text("# target-resource.md\n# target-resource.md\n")
+            git("add", "-A")
+            git("commit", "-qm", "fixture")
+            query = M.exact_git_reference_hints(
+                repo, git("rev-parse", "HEAD"), ["target-resource.md"])["queries"][0]
+            self.assertEqual(query["distinctExternalTextualCarriers"], 1)
+            self.assertEqual([x["candidateConsumerPath"] for x in query["textualHits"]],
+                             [name, name])
+            self.assertEqual([x["sourceLine"] for x in query["textualHits"]], [1, 2])
+            self.assertFalse(query["retirementAdmissible"])
+
+    def test_inverse_scan_missing_local_blob_never_means_no_consumers(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "Missing witness fixture")
+            git("config", "user.email", "inverse@example.invalid")
+            (repo / "target-resource.md").write_text("design purpose\n")
+            (repo / "missing-consumer.py").write_text("# target-resource.md\n")
+            git("add", "-A")
+            git("commit", "-qm", "fixture")
+            cut = git("rev-parse", "HEAD")
+            missing = git("rev-parse", "HEAD:missing-consumer.py")
+            (repo / ".git" / "objects" / missing[:2] / missing[2:]).unlink()
+            git("config", "remote.origin.promisor", "true")
+            git("config", "remote.origin.partialclonefilter", "blob:none")
+            git("config", "remote.origin.url", str(repo / "unavailable-remote"))
+            with self.assertRaisesRegex(ValueError, "incomplete references"):
+                M.exact_git_reference_hints(repo, cut, ["target-resource.md"])
+
+    def test_inverse_multiline_locator_is_explicitly_unqualified(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "Multiline locator fixture")
+            git("config", "user.email", "inverse@example.invalid")
+            name = "target\nresource.md"
+            (repo / name).write_text("design purpose\n")
+            (repo / "other.md").write_text("target\nresource.md\n")
+            git("add", "-A")
+            git("commit", "-qm", "fixture")
+            q = M.exact_git_reference_hints(repo, git("rev-parse", "HEAD"), [name])["queries"][0]
+            self.assertEqual(q["inverseWitnessStanding"], "NOT_EVALUATED_MULTILINE_LOCATOR")
+            self.assertIsNone(q["distinctExternalTextualCarriers"])
+            self.assertFalse(q["retirementAdmissible"])
+
+    def test_inverse_document_frontier_cli_pages_exact_native_membership(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True).strip()
+            git("init", "-q")
+            git("config", "user.name", "Inverse frontier fixture")
+            git("config", "user.email", "inverse@example.invalid")
+            (repo / "docs").mkdir()
+            (repo / "docs" / "a-design.md").write_text("independent design\n")
+            (repo / "docs" / "b-live.md").write_text("b-live source\n")
+            (repo / "docs" / "c-history.md").write_text("historical evidence\n")
+            (repo / "docs" / "data.json").write_text("{}")
+            (repo / "consumer.py").write_text("# docs/b-live.md\n")
+            git("add", "-A")
+            git("commit", "-qm", "fixture")
+            cut = git("rev-parse", "HEAD")
+            # Change the checkout after fixing SourceCut; do not count it.
+            (repo / "docs" / "later.md").write_text("not part of cut\n")
+            command = [sys.executable, str(ROOT / "tools/repo/exhaustive_coverage.py"),
+                       "--repo", str(repo), "--source-cut", cut,
+                       "--inverse-doc-prefix", "docs/", "--inverse-doc-limit", "2",
+                       "--summary"]
+            first = json.loads(subprocess.check_output(command, text=True))
+            self.assertEqual(first["sourceCut"], cut)
+            self.assertEqual(first["documentPathsAtSourceCut"], 3)
+            self.assertEqual(first["pageCount"], 2)
+            self.assertEqual(first["remainingAfterPage"], 1)
+            self.assertEqual(first["nextAfter"], "docs/b-live.md")
+            self.assertEqual([x["queryPath"] for x in first["queries"]],
+                             ["docs/a-design.md", "docs/b-live.md"])
+            self.assertEqual(first["inverseWitnessCounts"], {
+                "NO_EXTERNAL_TEXTUAL_WITNESS": 1, "NON_DOCUMENT_TEXTUAL_HINTS": 1})
+            self.assertTrue(all("textualHits" not in x for x in first["queries"]))
+            self.assertFalse(first["retirementAdmissible"])
+            second = json.loads(subprocess.check_output(
+                [*command, "--inverse-doc-after", first["nextAfter"]], text=True))
+            self.assertEqual([x["queryPath"] for x in second["queries"]],
+                             ["docs/c-history.md"])
+            self.assertEqual(second["remainingAfterPage"], 0)
+            self.assertIsNone(second["nextAfter"])
+            self.assertFalse(second["retirementAdmissible"])
+            with self.assertRaises(ValueError):
+                M.inverse_document_frontier(repo, cut, "docs/", after="docs/later.md")
 
     def test_bad_cut_invalid_relative_path_and_bounds_fail_closed(self) -> None:
         target = "capabilities/artifact/scripts/artifact_audio.py"
@@ -1324,6 +1549,36 @@ class CrossScopeLexicalHintsTests(unittest.TestCase):
                 hints,
                 M.cross_scope_exact_locator_hints(main, source),
             )
+
+    def test_missing_local_cross_scope_blob_cannot_trigger_implicit_fetch(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp).resolve()
+            target = root / "external"
+            producer = root / "producer"
+            main = root / "main"
+            sub_cut = self._git_cut(target, "info.txt", "data")
+            cut = self._git_cut(producer, "consumer.txt", str(target) + "\n")
+            def native(repo, *args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True).strip()
+            native(producer, "config", "uploadpack.allowFilter", "true")
+            native(producer, "config", "uploadpack.allowAnySHA1InWant", "true")
+            subprocess.run(["git", "clone", "-q", "--no-checkout", "--filter=blob:none",
+                            producer.as_uri(), str(main)], check=True)
+            oid = native(producer, "rev-parse", cut + ":consumer.txt")
+            census = M.independent_scope_frontier(
+                main, cut, external_git=[f"external={target}@{sub_cut}"], non_git_data=[])
+            before = {x.name for x in (main / ".git" / "objects" / "pack").iterdir()}
+            with self.assertRaisesRegex(ValueError, "lexical survey failed closed"):
+                M.cross_scope_exact_locator_hints(main, census)
+            after = {x.name for x in (main / ".git" / "objects" / "pack").iterdir()}
+            self.assertEqual(after, before)
+            import os
+            check = subprocess.run(["git", "-C", str(main), "cat-file", "--batch-check"],
+                                   input=oid + "\n", text=True, capture_output=True,
+                                   env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+            self.assertEqual(check.stdout.strip(), oid + " missing")
 
     def test_syntax_generated_path_does_not_prove_missing_consumers(self) -> None:
         import tempfile

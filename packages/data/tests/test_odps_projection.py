@@ -90,6 +90,53 @@ class OwnerProductProjectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate owner product"):
             project_catalog([self.sources[0], self.sources[0]])
 
+    def test_ambiguous_json_member_is_not_a_product_identity(self) -> None:
+        raw = self.sources[0].read_bytes()
+        cases = [
+            raw.replace(b'{', b'{"id":"foreign",', 1),
+            raw.replace(b'{', b'{"\\u0069d":"foreign",', 1),
+            raw.replace(b'"outputPorts": [', b'"outputPorts": [], "outputPorts": [', 1),
+            raw.replace(b'{', b'{"unused":NaN,', 1),
+            raw.replace(b'{', b'{"unused":1e9999,', 1),
+        ]
+        for index, source in enumerate(cases):
+            with self.subTest(index=index):
+                self.assertNotEqual(raw, source)
+                with self.assertRaisesRegex(ValueError, "duplicate JSON member|non-finite JSON number"):
+                    project_catalog([source])
+        self.assertEqual(project_catalog([raw]), project_catalog([self.sources[0]]))
+
+    def test_canonical_product_uuid_aliases_are_one_version_identity(self) -> None:
+        """Different UUID spellings must not create two copies of one product/version."""
+        product = json.loads(self.sources[0].read_text(encoding="utf-8"))
+        alias = {**product, "id": product["id"].upper()}
+        self.assertNotEqual(alias["id"], product["id"])
+        for forms in ((product, alias), (alias, product)):
+            with self.subTest(forms=[x["id"] for x in forms]):
+                with self.assertRaisesRegex(ValueError, "duplicate owner product"):
+                    project_catalog([json.dumps(x).encode() for x in forms])
+        # Versions remain distinct; preserve producer-provided spelling.
+        alias["version"] = "new-independent-version"
+        projected = project_catalog([json.dumps(x).encode() for x in (product, alias)])
+        self.assertEqual(len(projected["dcat:dataset"]), 2)
+        self.assertEqual({x["dct:identifier"] for x in projected["dcat:dataset"]},
+                         {product["id"], alias["id"]})
+
+    def test_canonical_port_uuid_aliases_cannot_duplicate_one_distribution(self) -> None:
+        product = json.loads(self.sources[0].read_text(encoding="utf-8"))
+        original = product["outputPorts"][0]
+        alias = {**original, "name": "independent-name", "id": original["id"].upper()}
+        self.assertNotEqual(alias["id"], original["id"])
+        for ports in ([original, alias], [alias, original]):
+            with self.subTest(ports=[x["id"] for x in ports]):
+                with self.assertRaisesRegex(ValueError, "duplicate output port id"):
+                    project_catalog([json.dumps({**product, "outputPorts": ports}).encode()])
+        # Non-UUID IDs are opaque, not case-folded by the projector.
+        original = {**original, "id": "Owner-Port"}
+        alias = {**alias, "id": "owner-port"}
+        projected = project_catalog([json.dumps({**product, "outputPorts": [original, alias]}).encode()])
+        self.assertEqual(len(projected["dcat:dataset"][0]["dcat:distribution"]), 2)
+
     def test_malformed_product_does_not_fall_back_to_unsafe_metadata(self) -> None:
         data = json.loads(self.sources[0].read_text(encoding="utf-8"))
         with TemporaryDirectory() as tmp:
@@ -329,6 +376,59 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 self.assertEqual(tracked_owner_products(a), [a / "a/odps.json"])
                 with self.assertRaisesRegex(ValueError, "exact checkout root"):
                     committed_owner_products(a / "a", "HEAD")
+
+    def test_committed_observation_does_not_hydrate_missing_promisor_blob(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin, clone = root / "origin", root / "clone"
+            origin.mkdir()
+            def git(repo, *args, env=None):
+                return subprocess.run(
+                    ["/usr/bin/git", "-C", str(repo), *args], env=env,
+                    check=True, capture_output=True,
+                ).stdout.strip()
+            git(origin, "init", "-q")
+            git(origin, "config", "uploadpack.allowFilter", "true")
+            git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+            source = self.sources[0].read_bytes()
+            entry = origin / "producer/odps.json"
+            entry.parent.mkdir()
+            entry.write_bytes(source)
+            git(origin, "add", ".")
+            git(origin, "-c", "user.name=Data Test", "-c",
+                "user.email=data@example.invalid", "commit", "-qm", "source")
+            oid = git(origin, "rev-parse", "HEAD:producer/odps.json").decode()
+            revision = git(origin, "rev-parse", "HEAD").decode()
+            for filter_spec in ("blob:none", "tree:0"):
+                with self.subTest(filter_spec=filter_spec):
+                    clone = root / filter_spec.replace(":", "-")
+                    git(root, "-c", "protocol.file.allow=always", "clone",
+                        "--filter=" + filter_spec, "--no-checkout",
+                        origin.as_uri(), str(clone))
+                    local_env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+                    def is_local():
+                        return subprocess.run(
+                            ["/usr/bin/git", "-C", str(clone), "cat-file", "-e", oid],
+                            env=local_env, capture_output=True, check=False,
+                        ).returncode == 0
+                    def object_store():
+                        objects = clone / ".git/objects"
+                        return {str(path.relative_to(objects)): path.read_bytes()
+                                for path in objects.rglob("*") if path.is_file()}
+                    self.assertFalse(is_local(), "partial clone fixture must omit the blob")
+                    before = object_store()
+                    with patch.dict(os.environ, {"GIT_NO_LAZY_FETCH": "0"}):
+                        with self.assertRaisesRegex(ValueError, "cannot be resolved"):
+                            committed_owner_products(clone, revision)
+                    self.assertEqual(object_store(), before)
+                    self.assertFalse(is_local())
+                    # Explicit native acquisition is distinct from observation.
+                    git(clone, "checkout", "-q", "--detach", revision,
+                        env={**local_env, "GIT_NO_LAZY_FETCH": "0"})
+                    self.assertTrue(is_local())
+                    hydrated = object_store()
+                    self.assertEqual(committed_owner_products(clone, revision), (revision, [source]))
+                    self.assertEqual(object_store(), hydrated)
 
     def test_git_view_rejects_symlinks_and_invalid_revision(self) -> None:
         with TemporaryDirectory() as tmp:

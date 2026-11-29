@@ -5,16 +5,12 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from .assets import hash_file
+from .assets import BlobInfo, hash_file
+from .input_custody import private_input_observation
 from .perception import build_video_perception_bundle
+from .production_source_io import read_bound_bytes
 from .qc import probe_media, validate_video_probe
-
-
-def _load_object(path: Path) -> dict[str, Any]:
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict):
-        raise ValueError(f"{path}: root must be an object")
-    return value
+from .strict_json import decode_object
 
 
 def _repository_relative(path: Path, root: Path) -> str:
@@ -65,7 +61,9 @@ def build_video_review_packet(
     repository_root: Path | None = None,
 ) -> dict[str, Any]:
     production_path = production_root / "production.json"
-    production = _load_object(production_path)
+    production_bytes, production_digest = read_bound_bytes(production_path)
+    production = decode_object(production_bytes)
+    production_blob = BlobInfo(production_digest, len(production_bytes), "application/json")
     production_id = production.get("id")
     if not isinstance(production_id, str) or not production_id:
         raise ValueError("Production id is missing")
@@ -80,41 +78,42 @@ def build_video_review_packet(
     height = canvas.get("height")
     numerator = frame_rate.get("numerator")
     denominator = frame_rate.get("denominator")
-    if not all(isinstance(value, int) and value > 0 for value in (width, height, numerator, denominator)):
+    if not all(type(value) is int and value > 0 for value in (width, height, numerator, denominator)):
         raise ValueError("Production video dimensions/frame rate are invalid")
     expected_frame_rate = f"{numerator}/{denominator}"
 
     repo = repository_root or production_root.resolve().parents[1]
     video_path = video_path.resolve()
-    probe = probe_media(video_path, ffprobe)
-    video_blob = hash_file(video_path)
-    qc_errors = validate_video_probe(
-        probe,
-        width=width,
-        height=height,
-        frame_rate=expected_frame_rate,
-        codec=codec,
-        pixel_format=pixel_format,
-        color_space=color_space,
-        color_range=color_range,
-        expect_audio=expect_audio,
-    )
-    if qc_errors:
-        raise ValueError("video review QC failed: " + "; ".join(qc_errors))
+    with private_input_observation(video_path) as (snapshot, video_blob):
+        probe = probe_media(snapshot, ffprobe)
+        qc_errors = validate_video_probe(
+            probe,
+            width=width,
+            height=height,
+            frame_rate=expected_frame_rate,
+            codec=codec,
+            pixel_format=pixel_format,
+            color_space=color_space,
+            color_range=color_range,
+            expect_audio=expect_audio,
+        )
+        if qc_errors:
+            raise ValueError("video review QC failed: " + "; ".join(qc_errors))
 
-    source_records: list[dict[str, Any]] = []
-    for source_path in source_paths:
-        resolved = source_path.resolve()
-        blob = hash_file(resolved)
-        source_records.append({"path": _repository_relative(resolved, repo), "blob": blob.as_dict()})
+        source_records: list[dict[str, Any]] = []
+        for source_path in source_paths:
+            resolved = source_path.resolve()
+            blob = hash_file(resolved)
+            source_records.append({"path": _repository_relative(resolved, repo), "blob": blob.as_dict()})
 
-    perception = build_video_perception_bundle(
-        video_path=video_path,
-        probe=probe,
-        output_directory=output_directory,
-        requested_frames=list(dict.fromkeys(int(frame) for frame in frames)),
-        ffmpeg=ffmpeg,
-    )
+        perception = build_video_perception_bundle(
+            video_path=snapshot,
+            probe=probe,
+            output_directory=output_directory,
+            requested_frames=frames,
+            ffmpeg=ffmpeg,
+            ffprobe=ffprobe,
+        )
     sources = production.get("sources")
     cognition = sources.get("cognition") if isinstance(sources, dict) else None
     claims = sources.get("claims") if isinstance(sources, dict) else None
@@ -123,7 +122,7 @@ def build_video_review_packet(
         {
             "role": "production",
             "path": _repository_relative(production_path, repo),
-            "blob": hash_file(production_path).as_dict(),
+            "blob": production_blob.as_dict(),
         }
     ]
     for role, relative in (("cognition", cognition), ("claims", claims)):
@@ -148,6 +147,8 @@ def build_video_review_packet(
         "reviewedArtifact": {
             "path": _repository_relative(video_path, repo),
             "blob": video_blob.as_dict(),
+            "observationMode": "attempt-private-copy-retired",
+            "pathStanding": "source-label-reverify-before-playback",
             "technical": _normalized_video_summary(probe),
         },
         "technicalQc": {
