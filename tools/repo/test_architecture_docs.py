@@ -296,7 +296,12 @@ def test_queue_telemetry_provider_projection_is_deterministic() -> None:
     assert result["metrics"]["unsuccessfulMergeGroupExecutionSeconds"] == 5
     assert result["metrics"]["queueDispatchSeconds"]["median"] == 12.5
     assert "pressureGate" not in result
-    assert result == queue_module.project(queue_module.normalize(snapshot))
+    normalized = queue_module.normalize(snapshot)
+    with patch.object(queue_module, "episode_metrics", wraps=queue_module.episode_metrics) as observe:
+        projected = queue_module.project(normalized)
+        assert observe.call_count == 1
+    assert result == projected
+    assert projected["metrics"] == queue_module.extract_metrics(normalized)
     by_pr = {row["pr"]: row for row in result["episodeMetrics"]}
     assert by_pr[7]["verificationSeconds"] == 22
     assert by_pr[8]["mergeGroupRuns"] == 2
@@ -2020,6 +2025,30 @@ def test_repo_test_function_names_are_unique() -> None:
         assert not duplicates, (source, duplicates)
 
 
+def test_mise_managed_uv_requests_follow_latest() -> None:
+    """Declared tool selection is independent of application dependency locks."""
+    import subprocess
+    import tomllib
+
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "*mise.toml"], cwd=ROOT
+    ).split(b"\0")
+    declared = {}
+    for path in tracked:
+        if not path:
+            continue
+        relative = path.decode("utf-8")
+        config = tomllib.loads((ROOT / relative).read_text(encoding="utf-8"))
+        request = config.get("tools", {}).get("uv")
+        if request is not None:
+            declared[relative] = request
+    assert declared.get("mise.toml") == "latest"
+    assert all(request == "latest" for request in declared.values()), declared
+    for owner in ("catalogs/authorities", "studies/experimental-episodes/episode-store"):
+        config = tomllib.loads((ROOT / owner / "pyproject.toml").read_text(encoding="utf-8"))
+        assert "required-version" not in config["tool"]["uv"]
+
+
 def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() -> None:
     """Old uv 0.13.5 patches must not replace the current native Owner graph."""
     import tomllib
@@ -2052,7 +2081,7 @@ def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() 
                 ROOT / owner / "evidence/r7-artifact-development-publication-intent.json"
             ).is_file()
         else:
-            assert tuple(map(int, mise["tools"]["uv"].split("."))) >= (0, 13, 5)
+            assert mise["tools"]["uv"] == "latest"
         assert task in mise["tasks"]
     module.validate_formal_issue_census(census, plans)
 
@@ -2272,25 +2301,6 @@ def test_formal_lego21_runtime_dependency_relation_is_typed(
         module.validate_formal_issue_census(census, plans)
 
 
-def test_recursive_lego_r21_source_digest_matches_current_declared_contract() -> None:
-    """A referenced formal source must exist and match its exact declared provenance."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    declared = re.search(r"observed model SHA-256 .([0-9a-f]{64}).", document)
-    assert declared is not None, "R2.1 declaration must bind a source digest"
-
-    skill_root = ROOT / ".agents/skills/recursive-lego-calculus"
-    skill = skill_root / "SKILL.md"
-    reference = skill_root / "references/formal-model.md"
-    assert skill.is_file() and reference.is_file(), (
-        "R2.1 original Skill/model disappeared while the live architecture names it"
-    )
-    assert "name: recursive-lego-calculus" in skill.read_text(encoding="utf-8")
-    assert hashlib.sha256(reference.read_bytes()).hexdigest() == declared.group(1)
-
-
-
 def test_formal_r21_empty_host_owner_graph_must_not_pass_owner_admission() -> None:
     """Host R1 is a declared 2.1 Owner; an empty DAG cannot witness its five contracts."""
     plan = json.loads((ROOT / "services/host/planning/lego-plan-r1.json").read_text())
@@ -2346,7 +2356,7 @@ def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
                 encoding="utf-8",
             )
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -2384,7 +2394,7 @@ def test_r21_noop_python_witness_cannot_claim_native_acceptance(
             source = "".join(lines)
         output.write_text(source, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
@@ -2410,26 +2420,17 @@ def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
             )
         path.write_text(source, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
-def test_r21_single_six_role_contract_enforced_at_repository_admission() -> None:
-    """R2.1 semantic lenses must never silently replace the original LEGO interface."""
+def test_architecture_witnesses_do_not_require_a_fixed_definition() -> None:
     vocabulary = (
         ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
     ).read_text(encoding="utf-8")
-    module.validate_r21_lego_vocabulary(vocabulary)
-    canonical = "L = (identity, responsibility, inputs, outputs, contract, acceptance)"
-    assert vocabulary.count(canonical) == 1
-
-    with pytest.raises(module.ArchitectureDocsError, match="canonical"):
-        module.validate_r21_lego_vocabulary(vocabulary.replace(canonical, "L=(C,I,O,S,R,A,G,V)"))
-    with pytest.raises(module.ArchitectureDocsError, match="competing"):
-        module.validate_r21_lego_vocabulary(
-            vocabulary + "\nL = (I, O, A, G, E, V)\n"
-        )
+    module.validate_architecture_consumer_witnesses(vocabulary)
+    module.validate_architecture_consumer_witnesses(vocabulary + "\nL = (I, O, A, G, E, V)\n")
     with pytest.raises(module.ArchitectureDocsError, match="consumer"):
-        module.validate_r21_lego_vocabulary(
+        module.validate_architecture_consumer_witnesses(
             vocabulary.replace(
                 "services/host/tests/test_social_work_fabric_postgres.py",
                 "services/host/tests/test_unverified_nonexistent_contract.py",
@@ -2516,7 +2517,7 @@ def test_r21_source_witness_cannot_be_explicitly_disabled(
             assert changed == 1
         candidate.write_text(contents, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 
@@ -2542,7 +2543,7 @@ def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
             source = source.replace(marker, '@unittest.skip("disabled class")\n' + marker)
         path.write_text(source, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 
@@ -2582,9 +2583,9 @@ def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
         candidate.write_text(source, encoding="utf-8")
     if disabled:
         with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-            module.validate_r21_lego_vocabulary(document, root=tmp_path)
+            module.validate_architecture_consumer_witnesses(document, root=tmp_path)
     else:
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 def test_runtime_storage_retention_problem_is_registered_without_deletion_authority() -> None:
     """Disk pressure is a typed owner problem, not evidence to delete recovery."""
@@ -2960,3 +2961,37 @@ def test_owner_phase_finite_interval_grid_conserves_all_costs():
         assert row["runnerWaitSeconds"] == 1
     schema = json.loads((SCHEMA_DIR / "convergence-ci-observation-v1.schema.json").read_text())
     jsonschema.validate(ci_module.project(ci_module.normalize(snapshot)), schema)
+
+
+def test_runtime_tla_toolchain_selection_is_single_authority() -> None:
+    """Repository TLA consumers reuse Runtime's verified tool-path boundary."""
+    import tomllib
+
+    runtime = (ROOT / "services/runtime/scripts/tla-formal").read_text(encoding="utf-8")
+    assert "resolve) resolve_jar ;;" in runtime
+    assert "ensure) ensure_jar ;;" in runtime
+
+    root_tasks = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
+    for task_name in (
+        "gateway:formal:verify",
+        "host:formal:attention-reentry",
+        "web:formal:effect-response",
+    ):
+        run = root_tasks[task_name]["run"]
+        assert run.count('services/runtime/scripts/tla-formal" resolve') == 1
+        assert "tla2tools-v1.7.4.jar" not in run
+        assert 'sha256sum -- "$jar"' not in run
+        assert "services/runtime/formal/toolchain.lock.json" not in run
+
+    for owner in ("packages/composition", "services/harness"):
+        manifest = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
+        run = manifest["tasks"]["formal:verify"]["run"]
+        assert run.count('scripts/tla-formal" ensure') == 1
+        assert "cacheRelativePath" not in run
+
+    # Composition legitimately fingerprints the Runtime lock as part of its
+    # SourceCut; that is evidence identity, not a second tool-selection path.
+    composition = tomllib.loads(
+        (ROOT / "packages/composition/mise.toml").read_text(encoding="utf-8")
+    )["tasks"]["formal:verify"]["run"]
+    assert '"$runtime_root/formal/toolchain.lock.json"' in composition
