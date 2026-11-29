@@ -29,19 +29,21 @@ One small, pure, provenance-aware Standing qualification semantics shared by exi
 
 A Standing **claim** is a bounded assertion, not an overall success bit. A **Profile** supplies required claims. An **Observation** supplies an identified native result, including explicit PASS/FAIL/NOT_EVALUATED and independent evidence pointers where required. A **Decision** derives no stronger assertion than what evidence supports. A **Consumer Acceptance** is external to the Artifact kernel. A historical or shadow capability binding is not present-node availability evidence.
 
-Formal archetype: `ell=(I,O,S,pre,post,inv,eff,c,epsilon,prov,unfold)`.
+The pure evaluator consumes immutable Subject/Profile commitments, already-admitted
+native observations, required claim keys and any explicitly bound consumer requirement.
+It returns ClaimCoverage and scoped Standing, not domain success. The caller checks the
+canonical Profile and native evidence identities; malformed input is an error.
+Missing, failed, unevaluated, contradictory and supported claims must remain distinguishable.
+Missing, unknown, failed, self-witnessed or contradictory required claims cannot qualify
+as complete. Aggregate native PASS grants neither authority nor trust, installation or
+consumer acceptance. The evaluator has no durable state or I/O; existing adapters own
+the effects.
 
-- I: immutable Subject/Profile commitments; already-admitted native observations; required claim keys; optional explicitly bound consumer requirement.
-- O: typed ClaimCoverage and scoped Standing vector; no domain success assertion.
-- S: Unit (pure evaluator, no durable state).
-- pre: canonical Profile is checked; input evidence identities/bindings are verified by their natural Owner; malformed inputs report explicit error, not PASS.
-- post: decision explicitly identifies missing, failed, not-evaluated, contradictory and supported claims.
-- inv: missing/unknown/failed/self-witnessed or contradictory required claims cannot yield complete qualification; no authority derived from aggregate native PASS; no implicit trust, install or consumer success.
-- eff: empty for pure kernel; all I/O stays in existing adapters.
-- c: computational cost upper-bound UNKNOWN until measured; no fabricated constant.
-- epsilon: approximation 0 for deterministic local projection under its explicit assumptions; semantic adequacy of native observations remains an independent obligation.
-- prov: exact SourceCut + profile/subject/native observation identity + checked validator and consumer evidence where available.
-- unfold: L0 decision and non-claims; L1 required keys and statuses; L2 raw observations/provenance and counterexamples; L3 native adapter internals, only when needed.
+Bind evidence to the exact SourceCut, profile, subject, native observation, checked
+validator and actual consumer evidence when available. The deterministic local projection
+is exact under its assumptions, but native observation adequacy is a separate obligation.
+Computational cost is UNKNOWN until measured. Expose the decision and non-claims, then
+required keys, raw evidence, counterexamples or adapter details as the consumer needs.
 
 Safety law, under well-formed inputs: `complete => all_required_supported_by_nonself_matching_native_evidence AND no_identity_contradiction`. Also `DOMAIN_ACCEPTED` cannot be derived by this evaluator. No theorem about actual native tool honesty, toolchain closure, transport effects, or target applications is claimed.
 
@@ -49,9 +51,24 @@ Safety law, under well-formed inputs: `complete => all_required_supported_by_non
 
 - v1 stage `status=PASS` may mean all *executed* gates passed while `profileVerificationComplete=false`; preserve this distinction until consumer migration, never promote missing gates.
 - v2 native `status=PASS` may be legacy compatible while `profileVerificationComplete=false`; preserve existing consumers and add scoped Standing, never reinterpret as full acceptance.
-- FLAC/WAVE/PNG claim-complete routes require explicit claimResults/native status pointers; do not weaken.
+- FLAC/WAVE/PNG claim-complete routes require explicit claimResults/native status pointers; do not weaken. All declared pointers for one required PASS/FAIL claim must resolve to claim-specific observations with the same status; a valid sibling cannot mask a malformed, unrelated, self-witnessing, or contradictory pointer. This is a conjunctive witness list, not a list of alternatives.
 - v1 and v2 profile definitions are NOT globally equivalent. Prove each common axis or mark UNKNOWN.
 - No full snapshot guarantee for sidecar formats until dependency closure is bound.
+- T4 descriptor boundary: `artifact_core/file_stream.py` shares one native
+  regular-file descriptor open and one digest/length observation between
+  FileCommitment and private InputSnapshot. Initial aliases may be resolved
+  by the caller; a final replacement alias at the committed path is rejected
+  where O_NOFOLLOW is supported. O_NONBLOCK prevents FIFO admission from
+  waiting for a writer. No parent-directory or process-readset continuity
+  guarantee is inferred.
+- T4 v2 input binding: `artifact_verification/request_inputs.py` owns typed
+  profile/subject/contract bindings and their caller-owned snapshot lifetime.
+  Legacy admission paths have before/after digest checks; observed drift or
+  unavailable input prevents service PASS and leaves Standing UNKNOWN,
+  retaining the actual native report after execution. Matching checks do not
+  establish ABA freedom, sidecar closure or native-tool honesty. Legacy
+  `ADMISSION_DIGEST_ONLY` remains wire-compatible.
+
 - Negative cases: absent claim, NOT_EVALUATED claim, explicit FAIL, conflicting native pointer, missing required gate, mismatched native identity, tool identity drift, source rebind, fake consumer success.
 - Keep old API/schema working while expand–migrate–contract is in progress.
 
@@ -83,6 +100,8 @@ Use existing public entrypoints `execute_verify_stage` (through DirectPython pro
 | T7 Owner-level work handoff | T5,T6 | Task reports separate execution from consumer success | existing Host/Runtime/Harness contracts; no new registry |
 | T8 Independent release and cleanup | T6,T7 | verified merged source, installed readback where relevant, obsolete history removed | CI, Code Review, consumer evidence |
 
+V1 stage admission and receipt digest comparisons reject observed Subject/Profile drift; this is not a frozen read set, a proof against transient ABA replacement, or a complete sidecar dependency closure.
+
 ## Delivery gates and stop conditions
 
 - P0 merge gate: all new negative tests and owner queue verification; no complete status from unknown or contradictory required claims; old entrypoints still runnable.
@@ -95,7 +114,7 @@ Use existing public entrypoints `execute_verify_stage` (through DirectPython pro
 ## Mathematical adoption and source-to-consumer obligations (2026-11-09)
 
 This section is a scoped decision record, not a second mathematics/Skill
-registry. Reuse the existing Ordivon R2.1 formal-thinking reference at
+registry. Reuse the existing OL formal-thinking reference at
 .agents/skills/recursive-lego-calculus/references/formal-thinking-legos-human-agent.md
 and its formal-model.md. Each method is activated only for a real unsatisfied
 consumer/property pair.
@@ -137,8 +156,7 @@ boundary:
 
   G_P(output,effects) and Current(provenance) => A_C(output).
 
-This is a scoped assume–guarantee interpretation of the existing
-R2.1 pre/post/inv/eff/prov coordinates; a claim of domain acceptance must
+This is a scoped assume–guarantee obligation for Artifact; a claim of domain acceptance must
 still originate from the actual consumer, not from the Artifact kernel.
 
 Let N1 and N2 map v1/v2 raw observations to their legitimately shared
@@ -230,7 +248,7 @@ Current candidate: PR #1974 HEAD 9e0797afcb28de920abb7aeac1f11e1d4065f4e8; T1–
 
 ### Six independent review axes and pre-implementation decisions
 
-1. **Theory:** R2.1 eleven-coordinate archetype, not an extra service. A required claim must be supported by a semantically applicable native observation under source/identity assumptions. Generic aggregate PASS without claim semantics violates the intended assume–guarantee contract. Verdict: FAIL at v2 pointer seam.
+1. **Theory:** Artifact-specific claim semantics, not an extra service. A required claim must be supported by a semantically applicable native observation under source/identity assumptions. Generic aggregate PASS without claim semantics violates the intended assume–guarantee contract. Verdict: FAIL at v2 pointer seam.
 2. **Skill method:** Matt public seam TDD/dual-axis review; Superpowers RED/GREEN/fresh verification; ECC selected review only, not global hooks. Existing seams: v1 execute_verify_stage, v2 verify_request and assess_required_evidence. Verdict: selected, no new workflow.
 3. **Overconservatism:** v1 executed_failures are appended to a general integrity issues list; the common evaluator reports UNKNOWN even for a witnessed required gate FAIL. Verdict: FAIL; recover scoped falsification.
 4. **Surface-only:** new status names, comments, a standalone plan, or a duplicate evaluator cannot fix either counterexample. Verdict: REJECT; require production behavior changed at existing seam.
@@ -269,3 +287,91 @@ Building another Runtime/Host/Harness, universal file taxonomy, custom CAS, seco
 - Matt Pocock `skills/engineering/to-spec`, `to-tickets`, `implement`, `tdd`, `code-review`.
 - obra/superpowers `writing-plans`, `test-driven-development`, `verification-before-completion`, `using-git-worktrees`.
 - affaan-m/ECC `hooks`, `rules`, `skills`: selective reuse of quality gate semantics, without wholesale installation.
+
+
+### T4 narrow qualification: bounded TMJ object maps
+
+The existing Tiled R1 route is qualified for exact subject/contract snapshots
+only within its finite orthogonal object-layer-only subset. Map, layer and
+object properties must have explicit supported scalar types; file, custom
+class/project type and non-scalar properties are rejected before native
+invocation, along with the existing template/tileset/unsupported layer
+rejections. Duplicate input JSON keys and malformed IDs fail admission.
+The pure `artifact_verifiers/tiled_map.py` owns bounded map facts and
+admission diagnostics; the existing Tiled driver owns process execution,
+native evidence and format/raster roundtrips. No new registry or workflow.
+
+I: parsed exact TMJ/contract objects; O: bounded facts plus issues; S: Unit;
+pre: unique-key JSON; post: no declared file/template/tileset/class resource
+accepted within this subset; inv: failures prevent native invocation; eff:
+none for map admission; c: linear scan of declared layers/objects/properties
+plus canonical serialization/sorting; epsilon: deterministic declared-field
+scope only, not arbitrary future Tiled extensions or full process readset;
+prov: original request digests, private snapshot and native reports; unfold:
+map/property diagnostics then existing native observations. The legacy
+aggregate status and incomplete required-claim coverage remain unchanged.
+The v2 service snapshot protects original-path replacement/ABA for the two
+bound files. Direct native CLI callers retain their existing path semantics;
+same-principal scratch mutation, imported Python/native dependencies, Tiled
+global configuration, and external target acceptance are not claimed.
+
+The historical Game TMJ receipt retains its original bytes and digest. All four Artifact authority digests match the retained monorepo source cut `e2757345aae3e4d38330d0f07c8eef45bbdf998f`; the historical receipt test reads that exact Git witness rather than constraining the current driver. This is not the original external repository revision.
+### T4 narrow GLB core-resource boundary
+
+Current GLB profiles explicitly exclude textures. Read only the GLB container
+header, JSON chunk and optional BIN chunk header for resource admission;
+seek past BIN without a second bulk read. The general native checker remains
+the conformance authority. Reject external buffer URIs (including embedded
+data URIs outside the core BIN subset), image/texture declarations, unqualified
+extensions, ambiguous JSON, and unknown/inconsistent chunks before import.
+A rejection is a bounded input-policy failure, not a fabricated Khronos
+observation. The static mesh route uses existing exact subject/contract
+snapshots; material and skinned-animation routes remain legacy until actual
+consumer qualification. Historical Game receipts retain their original exact
+authority hashes, read from retained monorepo cut e2757345.
+
+I: GLB descriptor + exact length and declared JSON; O: bounded resource
+facts/issues; S: Unit; pre: bounded core profile; post: no admitted core
+external resource declarations; inv: a failed admission cannot cause native
+import; eff: bounded read/seek, no external effects; c: O(JSON size + its
+declared graph), full byte commitment remains separate O(file size); epsilon:
+no complete native process readset, global configuration, extension/extra
+consumer semantics or domain acceptance claim. Direct CLI callers retain
+original-path semantics; only the qualified service snapshot prevents
+source-path ABA for subject/contract.
+
+### T8 Python generation publication refinement
+
+Readiness of a retained generation is distinct from matching the current
+desired release. Reuse of a generation requires exact desired spec, generation
+namespace, wrapper and retained uv provenance identity, plus a native wrapper
+probe. A single owner-local advisory lock serializes pointer publications;
+qualification occurs before changing current. Failed post-publication readback
+restores the exact previous symlink when the publisher still owns its target.
+No arbitrary-process exclusion, crash-atomic cross-service deployment,
+full interpreter shared-library closure or worker acceptance is claimed.
+
+### T2 Web browser evidence projection
+
+Separate browser invocation from pure policy projection. The latter requires
+a subject-bound native report, successful transport, unambiguous engine
+names and exact report shape before admitting observations. Required engine
+launch/load absence or operational failure is UNKNOWN, never native content
+falsification. A qualified axe violation is decisive scoped negative evidence.
+Legacy stage FAIL still blocks publication when a required observation is
+unavailable; raw evidence is retained, but no binary VSA is produced for
+UNKNOWN, including when a previous VSA exists in the output directory.
+This does not waive any required renderer, nor claim a complete native
+dependency readset, arbitrary HTML execution safety or external acceptance.
+
+
+The shared V1 receipt writer also preserves explicit NOT_RUN, NOT_EVALUATED
+and UNKNOWN observations for every existing gate; it rejects a binary VSA
+even when a Boolean override was supplied. Rejected identity readback removes
+stale VSA files. OpenXML requires a subject-bound report and a consistent
+native status, exit code and error array/count. Process launch failure,
+timeout, malformed report or ambiguous exit does not prove document
+nonconformance. qpdf absent/unlaunchable/unknown exits likewise remain
+unobserved; the established qpdf structural policy for exits 2 and 3 is
+unchanged. This does not classify every possible exception inside a native
+validator, nor claim full native process input continuity.

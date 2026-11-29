@@ -23,7 +23,10 @@ use attempt_readback::{
 use attempt_readback::{
     require_recovery_current_attempt, READBACK_VERIFIED_ATTEMPT_SQL, RECOVERY_CURRENT_ATTEMPT_SQL,
 };
-use observation::{active_log_window, output_projection_relative_path, runner_result_still_absent};
+use observation::{
+    active_log_window, output_projection_relative_path, runner_result_still_absent,
+    verified_terminal_log_window,
+};
 #[cfg(test)]
 use pid_witness::namespace_pid_from_host_status;
 use pid_witness::{native_running_witness, observed_namespace_pid, NativePidReadback};
@@ -33,8 +36,4 @@ use scan::{
     scan_reconciliation_page,
 };
 
-/// Preserve original SQLSTATE rather than translating PG failures into generic I/O.
-fn pg_read_error(error: postgres::Error) -> RuntimeError {
-    pg(PgAdmissionError::Database(error))
-}
 use crate::PgJobSnapshot;

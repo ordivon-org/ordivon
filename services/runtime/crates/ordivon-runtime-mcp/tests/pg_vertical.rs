@@ -256,6 +256,20 @@ impl Fixture {
                 .env("ORDIVON_PG_HARNESS_TOKEN_FILE", token_file)
                 .env("ORDIVON_PG_HARNESS_PRINCIPAL", "harness-dispatch-r16");
             if self.harness_dispatch_test {
+                let private = self.root.join("issuer-receiver-private");
+                fs::create_dir_all(&private).unwrap();
+                fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+                let dsn_file = private.join("dsn");
+                fs::write(
+                    &dsn_file,
+                    format!(
+                        "host={} user=runtime_app dbname=postgres",
+                        self.root.display()
+                    ),
+                )
+                .unwrap();
+                fs::set_permissions(&dsn_file, fs::Permissions::from_mode(0o600)).unwrap();
+                endpoint.env("ORDIVON_PG_DSN_FILE", dsn_file);
                 endpoint.env(
                     "ORDIVON_PG_HARNESS_ISSUER_SCHEMA",
                     self.harness_schema_override
@@ -748,6 +762,7 @@ fn pg_release_effect_atomic_admission_and_generic_dispatch_fence() {
     }
 
     let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
     let repo = fixture.repo();
     let commit = String::from_utf8(
         Command::new("git")
@@ -972,22 +987,76 @@ fn pg_release_effect_atomic_admission_and_generic_dispatch_fence() {
     assert_eq!(get["structuredContent"]["receiptAvailable"], false);
     assert_eq!(get["structuredContent"]["effectTerminal"], false);
 
+    // An admitted release is not a physical cutover. A normal, harmless
+    // Job must run and deliver its own bytes while the ReleaseEffect
+    // stays untouched. The post-dispatch admission fence is covered by
+    // the existing isolated PG admission contract test.
     let ordinary = call(
         &endpoint,
         "workspace.exec",
-        json!({"clientRequestId":"pg-release-fenced-ordinary-001","execution":{
-            "workspaceId":"ws-pg-release-native","executable":"/usr/bin/true",
-            "cwdRelative":".","timeoutMs":5000},"waitMs":0}),
+        json!({"clientRequestId":"pg-release-predispatch-ordinary-001","execution":{
+            "workspaceId":"ws-pg-release-native","executable":"/usr/bin/printf",
+            "args":["ORDINARY_BEFORE_RELEASE_DISPATCH"],
+            "cwdRelative":".","timeoutMs":20000},"waitMs":10000}),
     );
+    assert_ne!(ordinary["isError"], true, "{ordinary}");
+    let ordinary_id = ordinary["structuredContent"]["jobId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut actual = ordinary;
+    let deadline = Instant::now() + Duration::from_secs(70);
+    while actual["structuredContent"]["executionTerminal"] != true {
+        actual = call(
+            &endpoint,
+            "job.observe",
+            json!({"jobId":ordinary_id,"waitMs":7000,"waitUntil":"terminal"}),
+        );
+        assert_ne!(actual["isError"], true, "{actual}");
+        assert!(
+            Instant::now() < deadline,
+            "ordinary Job did not converge: {actual}"
+        );
+    }
     assert_eq!(
-        ordinary["isError"], true,
-        "new ordinary admission must be fenced: {ordinary}"
+        actual["structuredContent"]["executionDisposition"], "succeeded",
+        "{actual}"
     );
+    let stdout = actual["structuredContent"]["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "stdout")
+        .expect("ordinary stdout");
+    let readback = call(
+        &endpoint,
+        "artifact.read",
+        json!({"jobId":ordinary_id,"artifactId":stdout["artifactId"],"offset":0,"maxBytes":100}),
+    );
+    assert_ne!(readback["isError"], true, "{readback}");
+    assert_eq!(
+        readback["structuredContent"]["content"],
+        "ORDINARY_BEFORE_RELEASE_DISPATCH"
+    );
+    let pending = call(
+        &endpoint,
+        "release.get",
+        json!({"clientRequestId":request.client_request_id}),
+    );
+    assert_ne!(pending["isError"], true, "{pending}");
+    assert_eq!(
+        pending["structuredContent"]["effectDisposition"],
+        "admitted"
+    );
+    assert_eq!(pending["structuredContent"]["receiptAvailable"], false);
     assert_eq!(fixture.db.query_one(
-        "SELECT count(*) FROM jobs WHERE client_request_id='pg-release-fenced-ordinary-001'", &[]
+        "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type IN ('DISPATCH_ISSUED','RELEASE_OPERATOR_DISPATCH_ISSUED')",
+        &[&job],
     ).unwrap().get::<_,i64>(0),0);
-    // This fixture must NOT install any release. A durable pending ReleaseEffect
-    // is deliberately separated from qualified external installer authority.
+    assert_eq!(fixture.db.query_one(
+        "SELECT count(*) FROM jobs WHERE client_request_id='pg-release-predispatch-ordinary-001'", &[]
+    ).unwrap().get::<_,i64>(0),1);
+    eprintln!("PREDISPATCH_ORDINARY_NATIVE_ARTIFACT_PASS_RELEASE_UNCHANGED");
 }
 
 #[test]
@@ -2364,6 +2433,7 @@ fn pg_workspace_open_fails_on_either_carrier_before_git_effect() {
         ),
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
         harness_issuer_schema: None,
         harness_dispatch_issuer: None,
         workspace_headroom: Vec::new(),
@@ -2448,6 +2518,7 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
         ),
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
         harness_issuer_schema: None,
         harness_dispatch_issuer: None,
         workspace_headroom: Vec::new(),
@@ -2504,6 +2575,41 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
          ) VALUES ($1,'quiet-consumer',$2,'sha256:request','sha256:effect',
                    $3,'{}','{}','sha256:plan',$4,'run','succeeded')",
             &[&job_id, &request_id, &workspace_id, &now_ms],
+        )
+        .unwrap();
+
+    // A succeeded Job without its terminal Attempt and released reservation
+    // is an unsettled protection root, not proof of completed consumption.
+    let unsettled = runtime
+        .get_workspace(&ordivon_runtime_core::RuntimeWorkspaceGetRequest {
+            schema_version: 1,
+            workspace_id: workspace_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(unsettled["activeJobIds"], json!([job_id.clone()]));
+    let attempt_id = format!("attempt-{}", Uuid::now_v7());
+    let reservation_id = format!("reservation-{}", Uuid::now_v7());
+    let unit_name = format!("{attempt_id}.service");
+    fixture
+        .db
+        .execute(
+            "INSERT INTO attempts (
+                attempt_id,job_id,attempt_number,state,termination_intent,
+                launch_token_digest,bundle_path,unit_name,created_at_ms,
+                finished_at_ms,result_digest
+             ) VALUES ($1,$2,1,'succeeded','natural','sha256:launch',
+                       'fixture-bundle',$3,$4,$4,'sha256:result')",
+            &[&attempt_id, &job_id, &unit_name, &now_ms],
+        )
+        .unwrap();
+    fixture
+        .db
+        .execute(
+            "INSERT INTO concurrency_reservations (
+                reservation_id,attempt_id,global_limit,state,acquired_at_ms,
+                state_observed_at_ms,released_at_ms
+             ) VALUES ($1,$2,1,'released',$3,$3,$3)",
+            &[&reservation_id, &attempt_id, &now_ms],
         )
         .unwrap();
 
@@ -2582,6 +2688,7 @@ fn pg_workspace_close_observes_admission_committed_while_waiting_for_global_lock
         ),
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
         harness_issuer_schema: None,
         harness_dispatch_issuer: None,
         workspace_headroom: Vec::new(),
@@ -2767,6 +2874,7 @@ fn postgres_runtime_startup_requires_exact_qualified_writer() {
         ),
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
         harness_issuer_schema: None,
         harness_dispatch_issuer: None,
         workspace_headroom: Vec::new(),
@@ -2896,6 +3004,95 @@ fn postgres_runtime_startup_requires_exact_qualified_writer() {
             limit: 1, cursor: None, client_request_id: None, workspace_id: None
         }).is_err(),
         "a long-lived Runtime must not keep accepting the app after operator grants it control mutation"
+    );
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL 18 and native systemd Runner"]
+fn pg_workspace_exec_reuses_trusted_uv_download_cache() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    let source = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let ids = ["ws-uv-cache-a", "ws-uv-cache-b"];
+    for id in ids {
+        let opened = call(
+            &endpoint,
+            "workspace.open",
+            json!({"workspaceId":id,"sourceRepo":source,"sourceRevision":"HEAD"}),
+        );
+        assert_ne!(opened["isError"], true, "{opened}");
+    }
+    let expected = fixture.root.join("store/cache/shared/uv");
+    let run = |id: &str, request: &str, script: &str| {
+        let result = call(
+            &endpoint,
+            "workspace.exec",
+            json!({"clientRequestId":request,"execution":{"workspaceId":id,
+                "executable":"/usr/bin/python3","args":["-c",script],"cwdRelative":".",
+                "timeoutMs":10000},"waitMs":15000,"stdoutTailBytes":2048}),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+        assert_eq!(
+            result["structuredContent"]["executionDisposition"], "succeeded",
+            "{result}"
+        );
+        let stdout = result["structuredContent"]["stdoutTail"].as_str().unwrap();
+        let parts: Vec<_> = stdout.lines().collect();
+        assert_eq!(parts.len(), 2, "{stdout}");
+        assert_eq!(parts[0], expected.to_str().unwrap());
+        assert_eq!(
+            parts[1],
+            fixture
+                .root
+                .join("store/cache/workspaces")
+                .join(id)
+                .to_str()
+                .unwrap()
+        );
+    };
+    run(
+        ids[0],
+        "pg-uv-cache-a",
+        r#"import os
+from pathlib import Path
+p = Path(os.environ["UV_CACHE_DIR"])
+p.mkdir(parents=True, exist_ok=True)
+(p / "fixture-marker").write_text("SHARED")
+print(p)
+print(os.environ["XDG_CACHE_HOME"])
+"#,
+    );
+    let close = call(
+        &endpoint,
+        "workspace.close",
+        json!({"workspaceId":ids[0],"force":false,"consumerReleased":true}),
+    );
+    assert_eq!(close["structuredContent"]["removed"], true, "{close}");
+    assert_eq!(
+        fs::read_to_string(expected.join("fixture-marker")).unwrap(),
+        "SHARED"
+    );
+    run(
+        ids[1],
+        "pg-uv-cache-b",
+        r#"import os
+from pathlib import Path
+p = Path(os.environ["UV_CACHE_DIR"])
+assert (p / "fixture-marker").read_text() == "SHARED"
+print(p)
+print(os.environ["XDG_CACHE_HOME"])
+"#,
+    );
+    let close = call(
+        &endpoint,
+        "workspace.close",
+        json!({"workspaceId":ids[1],"force":false,"consumerReleased":true}),
+    );
+    assert_eq!(close["structuredContent"]["removed"], true, "{close}");
+    assert_eq!(
+        fs::read_to_string(expected.join("fixture-marker")).unwrap(),
+        "SHARED"
     );
 }
 
@@ -3113,6 +3310,251 @@ print(os.environ["CARGO_TARGET_DIR"])
 }
 
 #[test]
+#[ignore = "requires disposable PostgreSQL, systemd Runner and kernel lock observation"]
+fn pg_native_late_result_wins_at_stop_receipt_lock() {
+    use sha2::{Digest, Sha256};
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({
+            "workspaceId":"ws-late-result","sourceRepo":repo,"sourceRevision":"HEAD"
+        }),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let finish = fixture.root.join("allow-original-runner-finish");
+    let submitted = call(
+        &endpoint,
+        "workspace.exec",
+        json!({
+            "clientRequestId":"native-late-result-original",
+            "execution":{"workspaceId":"ws-late-result","executable":"/bin/bash",
+            "args":["-c","while [ ! -f \"$1\" ]; do sleep 0.1; done; printf late-result-native","fixture",finish],"cwdRelative":".","timeoutMs":60000},
+            "waitMs":1000
+        }),
+    );
+    assert_ne!(submitted["isError"], true, "{submitted}");
+    let job = submitted["structuredContent"]["jobId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attempt = submitted["structuredContent"]["attemptId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let row = fixture
+        .db
+        .query_one(
+            "SELECT bundle_path,unit_name FROM attempts WHERE attempt_id=$1 AND job_id=$2",
+            &[&attempt, &job],
+        )
+        .unwrap();
+    let bundle = PathBuf::from(row.get::<_, String>(0));
+    let unit: String = row.get(1);
+    assert_eq!(unit, format!("ordivon-pg-{attempt}.service"));
+    struct UnitCleanup(String);
+    impl Drop for UnitCleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("systemctl").args(["stop", &self.0]).output();
+            let _ = Command::new("systemctl")
+                .args(["reset-failed", &self.0])
+                .output();
+        }
+    }
+    let _unit = UnitCleanup(unit.clone());
+    let deadline = Instant::now() + Duration::from_secs(35);
+    loop {
+        let running = call(
+            &endpoint,
+            "job.observe",
+            json!({
+                "jobId":job,"waitMs":1000,"stdoutTailBytes":0,"stderrTailBytes":0
+            }),
+        );
+        assert_ne!(running["isError"], true, "{running}");
+        if running["structuredContent"]["attemptState"] == "running" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "original Runner not bound: {running}; endpoint log: {}",
+            fs::read_to_string(fixture.root.join("endpoint.log")).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    // Only this fixture's MCP process stops. The actual native Runner
+    // completes, independently publishing its original verified result.
+    let mut old = fixture.endpoint.take().unwrap();
+    old.kill().unwrap();
+    old.wait().unwrap();
+    fs::write(&finish, b"finish").unwrap();
+    let result = bundle.join("result.json");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = Command::new("systemctl")
+            .args(["show", &unit, "--property=LoadState", "--value"])
+            .output()
+            .unwrap();
+        if result.is_file()
+            && status.status.success()
+            && String::from_utf8_lossy(&status.stdout).trim() == "not-found"
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "original Runner result/quiescence missing"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let bytes = fs::read(&result).unwrap();
+    let original: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(original["jobId"], job);
+    assert_eq!(original["attemptId"], attempt);
+    assert_eq!(original["status"], "COMPLETED");
+    assert_eq!(original["exitCode"], 0);
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+    let resolution: Option<String> = fixture
+        .db
+        .query_one("SELECT resolution FROM jobs WHERE job_id=$1", &[&job])
+        .unwrap()
+        .get(0);
+    assert!(resolution.is_none(), "old endpoint already reconciled");
+    // Controlled observation-order injection in the disposable bundle only.
+    // No invented result or changed bytes: delay visibility of the real,
+    // completed Runner receipt until the native stop writer is at its lock.
+    let withheld = bundle.join("test-withheld-original-result.json");
+    fs::rename(&result, &withheld).unwrap();
+    let path = bundle.join("native-stop-evidence.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    lock.lock().unwrap();
+    let inode = lock.metadata().unwrap().ino();
+    let endpoint = fixture.endpoint();
+    let endpoint_pid = fixture.endpoint.as_ref().unwrap().id();
+    let observer_url = endpoint.clone();
+    let observer_job = job.clone();
+    let observer = thread::spawn(move || {
+        call(
+            &observer_url,
+            "job.observe",
+            json!({
+                "jobId":observer_job,"waitMs":0,"stdoutTailBytes":0,"stderrTailBytes":0
+            }),
+        )
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let waiter = loop {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        let own_tasks: Vec<u32> = fs::read_dir(format!("/proc/{endpoint_pid}/task"))
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .collect();
+        if let Some(line) = locks.lines().find(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            fields.len() >= 9
+                && fields[1] == "->"
+                && fields[2] == "FLOCK"
+                && fields[5]
+                    .parse::<u32>()
+                    .is_ok_and(|pid| own_tasks.contains(&pid))
+                && fields[6]
+                    .rsplit(':')
+                    .next()
+                    .and_then(|x| x.parse::<u64>().ok())
+                    == Some(inode)
+        }) {
+            break Some(line.to_owned());
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    // Restore the immutable original bytes before releasing our guard, even
+    // if the lock witness is unavailable, so no fixture can stay blocked.
+    assert!(!result.exists());
+    fs::rename(&withheld, &result).unwrap();
+    drop(lock);
+    let observed = observer.join().unwrap();
+    assert!(
+        waiter.is_some(),
+        "no actual native-stop lock waiter: {observed}"
+    );
+    println!("NATIVE_STOP_LOCK_WAITER_OBSERVED=1");
+    assert_eq!(fs::read(&result).unwrap(), bytes);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let terminal = loop {
+        let value = call(
+            &endpoint,
+            "job.observe",
+            json!({
+                "jobId":job,"waitMs":1000,"stdoutTailBytes":100,"stderrTailBytes":0
+            }),
+        );
+        assert_ne!(value["isError"], true, "{value}");
+        if value["structuredContent"]["executionTerminal"] == true {
+            break value;
+        }
+        assert!(Instant::now() < deadline, "receipt not reconciled: {value}");
+    };
+    let view = &terminal["structuredContent"];
+    assert_eq!(view["executionDisposition"], "succeeded", "{terminal}");
+    assert_eq!(view["attemptId"], attempt);
+    assert_eq!(view["resultAvailable"], true);
+    assert_eq!(view["stdoutTail"], "late-result-native");
+    assert!(!bundle.join("native-stop-evidence.json").exists());
+    let counters=fixture.db.query_one(
+        "SELECT COUNT(*) FILTER(WHERE event_type='DISPATCH_ISSUED'),COUNT(*) FILTER(WHERE event_type='JOB_TERMINAL'),COUNT(*) FILTER(WHERE reason_code='NATIVE_CGROUP_QUIESCENT_NO_TERMINAL_RESULT') FROM job_events WHERE job_id=$1",
+        &[&job],
+    ).unwrap();
+    assert_eq!(counters.get::<_, i64>(0), 1);
+    assert_eq!(counters.get::<_, i64>(1), 1);
+    assert_eq!(counters.get::<_, i64>(2), 0);
+    let stored=fixture.db.query_one(
+        "SELECT a.result_digest,r.state FROM attempts a JOIN concurrency_reservations r ON r.attempt_id=a.attempt_id WHERE a.attempt_id=$1",
+        &[&attempt],
+    ).unwrap();
+    assert_eq!(stored.get::<_, String>(0), digest);
+    assert_eq!(stored.get::<_, String>(1), "released");
+    let artifact = view["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "stdout")
+        .unwrap();
+    let read = call(
+        &endpoint,
+        "artifact.read",
+        json!({
+            "jobId":job,"artifactId":artifact["artifactId"],"offset":0,"maxBytes":100
+        }),
+    );
+    assert_eq!(read["structuredContent"]["content"], "late-result-native");
+    assert_eq!(read["structuredContent"]["eof"], true);
+    println!("ORIGINAL_RUNNER_RESULT={digest}; DISPATCH=1 TERMINAL=1 LOST=0; RETAINED_STDOUT=PASS");
+    let workspace = call(
+        &endpoint,
+        "workspace.get",
+        json!({"workspaceId":"ws-late-result"}),
+    );
+    let closed = call(
+        &endpoint,
+        "workspace.close",
+        json!({"workspaceId":"ws-late-result","force":false,
+        "consumerReleased":true,"expectedSourceStateDigest":workspace["structuredContent"]["sourceStateDigest"]}),
+    );
+    assert_eq!(closed["structuredContent"]["removed"], true, "{closed}");
+}
+
+#[test]
 #[ignore = "real PostgreSQL18 + transient systemd timeout; verified LOST without reset-failed"]
 fn failed_retained_pg_transient_auto_converges_to_lost_and_releases_capacity() {
     struct TestUnitCleanup(String);
@@ -3128,6 +3570,7 @@ fn failed_retained_pg_transient_auto_converges_to_lost_and_releases_capacity() {
     }
 
     let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
     let repo = fixture.repo();
     let endpoint = fixture.endpoint();
     let opened = call(
@@ -3287,6 +3730,99 @@ fn failed_retained_pg_transient_auto_converges_to_lost_and_releases_capacity() {
         .unwrap()
         .get(0);
     assert_eq!(count, 1, "native recovery must not relaunch the attempt");
+    // #1191: the terminal OS-only receipt is immutable; raw stream files
+    // have no qualified Artifact identity. A separate fixture-owned writer
+    // after the real LOST transition cannot change that distinction.
+    let terminal = &final_observation["structuredContent"];
+    let attempt = terminal["attemptId"].as_str().unwrap();
+    let inventory = terminal["artifacts"].as_array().unwrap();
+    assert_eq!(inventory.len(), 1, "{terminal}");
+    assert_eq!(inventory[0]["kind"], "native_stop_evidence");
+    let evidence_id = inventory[0]["artifactId"].as_str().unwrap();
+    let read_evidence = || {
+        let result = call(
+            &endpoint,
+            "artifact.read",
+            json!({"jobId":job_id,"artifactId":evidence_id,"offset":0,"maxBytes":4096}),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+        let value = result["structuredContent"].clone();
+        assert_eq!(value["eof"], true);
+        assert_eq!(value["digest"], inventory[0]["digest"]);
+        value
+    };
+    let original_evidence = read_evidence();
+    let raw_stdout = PathBuf::from(&bundle).join("stdout.log");
+    let raw_stderr = PathBuf::from(&bundle).join("stderr.log");
+    // Actual child process, not the original Runner (which is already
+    // quiescent). All paths are confined to this disposable native fixture.
+    assert!(PathBuf::from(&bundle).starts_with(&fixture.root));
+    let writer = Command::new("/usr/bin/sh")
+        .args([
+            "-c",
+            "printf late-stdout >> \"$1\"; printf late-stderr >> \"$2\"",
+            "fixture-writer",
+        ])
+        .arg(&raw_stdout)
+        .arg(&raw_stderr)
+        .status()
+        .unwrap();
+    assert!(writer.success());
+    assert!(fs::read(&raw_stdout).unwrap().ends_with(b"late-stdout"));
+    assert!(fs::read(&raw_stderr).unwrap().ends_with(b"late-stderr"));
+    let observed = call(
+        &endpoint,
+        "job.observe",
+        json!({"jobId":job_id,"waitMs":0,"stdoutTailBytes":500,"stderrTailBytes":500}),
+    );
+    assert_ne!(observed["isError"], true, "{observed}");
+    let after = &observed["structuredContent"];
+    assert_eq!(after["attemptId"], attempt);
+    assert_eq!(after["executionDisposition"], "lost");
+    assert_eq!(after["deliveryDisposition"], "unknown");
+    assert_eq!(after["resultAvailable"], false);
+    assert_eq!(after["artifacts"], terminal["artifacts"]);
+    assert!(!after["stdoutTail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("late-stdout"));
+    assert!(!after["stderrTail"]
+        .as_str()
+        .unwrap_or("")
+        .contains("late-stderr"));
+    assert_eq!(read_evidence(), original_evidence);
+    let exact = call(
+        &endpoint,
+        "workspace.exec",
+        json!({"clientRequestId":"pg-failed-transient-exact-runner",
+               "execution":{"workspaceId":"ws-pg-failed-transient",
+                            "executable":"/usr/bin/sleep","args":["60"],
+                            "cwdRelative":".","timeoutMs":9000},
+               "waitMs":0}),
+    );
+    assert_ne!(exact["isError"], true, "{exact}");
+    assert_eq!(exact["structuredContent"]["jobId"], job_id);
+    assert_eq!(exact["structuredContent"]["attemptId"], attempt);
+    assert_eq!(exact["structuredContent"]["executionDisposition"], "lost");
+    let row = fixture
+        .db
+        .query_one(
+            "SELECT (SELECT count(*) FROM attempts WHERE job_id=$1),
+                (SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='DISPATCH_ISSUED'),
+                (SELECT count(*) FROM artifacts WHERE job_id=$1)",
+            &[&job_id],
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            row.get::<_, i64>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, i64>(2)
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(read_evidence(), original_evidence);
+    println!("LOST_LATE_WRITER_RAW_MUTATED=2 IMMUTABLE_RECEIPT_UNCHANGED=1 DISPATCHES=1");
 
     // The systemd failed Unit must be retained until the PG terminal commit,
     // then unloaded by the EXISTING terminal-only cleanup, not by the
@@ -3309,6 +3845,146 @@ fn failed_retained_pg_transient_auto_converges_to_lost_and_releases_capacity() {
         );
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL binaries and authorized native Runner execution"]
+fn fresh_pg_mcp_terminal_serialization_abort_preserves_physical_effect() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":"ws-terminal-abort","sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    // This cluster belongs exclusively to Fixture. An ordinary native command
+    // finishes first; the terminal journal transaction then receives one real
+    // server SQLSTATE 40001. The sequence persists across transaction rollback.
+    fixture
+        .db
+        .batch_execute(
+            "CREATE SEQUENCE terminal_abort_once;
+         GRANT USAGE ON SEQUENCE terminal_abort_once TO runtime_app;
+         CREATE FUNCTION terminal_abort_once_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.event_type = 'JOB_TERMINAL' THEN
+             IF nextval('fresh.terminal_abort_once') = 1 THEN
+               RAISE EXCEPTION SQLSTATE '40001' USING MESSAGE = 'disposable terminal abort';
+             END IF;
+           END IF;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER terminal_abort_once_trigger BEFORE INSERT ON job_events
+         FOR EACH ROW EXECUTE FUNCTION terminal_abort_once_fn();",
+        )
+        .unwrap();
+    let key = "pg-terminal-abort-physical-0001";
+    let request = json!({
+        "clientRequestId":key,
+        "execution":{"workspaceId":"ws-terminal-abort","executable":"/bin/bash",
+        "args":["-c","printf 'physical-once\n' >> effect-marker"],"cwdRelative":".","timeoutMs":5000},
+        "waitMs":0
+    });
+    let admitted = rpc(
+        &endpoint,
+        "tools/call",
+        json!({"name":"workspace.exec","arguments":request}),
+    );
+    let job_id: String = if admitted["isError"] == true {
+        assert_eq!(
+            admitted["structuredContent"]["error"]["commitState"], "committed",
+            "{admitted}"
+        );
+        assert_eq!(
+            admitted["structuredContent"]["error"]["retryClass"], "reconcile_first",
+            "{admitted}"
+        );
+        admitted["structuredContent"]["error"]["operationId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    } else {
+        admitted["structuredContent"]["jobId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut returned_error = false;
+    let terminal = loop {
+        let observed = call(
+            &endpoint,
+            "job.observe",
+            json!({"jobId":job_id,"waitMs":1000}),
+        );
+        if observed["isError"] == true {
+            assert_eq!(
+                observed["structuredContent"]["error"]["commitState"], "committed",
+                "{observed}"
+            );
+            assert_eq!(
+                observed["structuredContent"]["error"]["operationId"], job_id,
+                "{observed}"
+            );
+            assert_eq!(
+                observed["structuredContent"]["error"]["retryClass"], "reconcile_first",
+                "{observed}"
+            );
+            returned_error = true;
+        } else {
+            assert_eq!(observed["structuredContent"]["jobId"], job_id, "{observed}");
+            if observed["structuredContent"]["executionTerminal"] == true {
+                break observed;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "same-job convergence timed out: {observed}"
+        );
+    };
+    assert_eq!(
+        terminal["structuredContent"]["executionDisposition"], "succeeded",
+        "{terminal}"
+    );
+    let marker = fixture
+        .root
+        .join("store")
+        .join("workspaces")
+        .join("ws-terminal-abort")
+        .join("effect-marker");
+    assert_eq!(fs::read(&marker).unwrap(), b"physical-once\n");
+    let faults: i64 = fixture
+        .db
+        .query_one("SELECT last_value FROM terminal_abort_once", &[])
+        .unwrap()
+        .get(0);
+    assert!(
+        faults >= 2,
+        "must observe injected abort and later terminal retry"
+    );
+    let counts = fixture
+        .db
+        .query_one(
+            "SELECT (SELECT count(*) FROM jobs WHERE client_request_id=$1),
+                (SELECT count(*) FROM attempts WHERE job_id=$2),
+                (SELECT count(*) FROM job_events WHERE job_id=$2 AND event_type='DISPATCH_ISSUED'),
+                (SELECT count(*) FROM job_events WHERE job_id=$2 AND event_type='JOB_TERMINAL')",
+            &[&key, &job_id],
+        )
+        .unwrap();
+    assert_eq!(
+        [
+            counts.get::<_, i64>(0),
+            counts.get(1),
+            counts.get(2),
+            counts.get(3)
+        ],
+        [1, 1, 1, 1]
+    );
+    println!("TERMINAL_40001_INJECTED=1 PHYSICAL_APPEND_COUNT=1 DISPATCH_COUNT=1 TERMINAL_COUNT=1 OBSERVE_ERROR_EXPOSED={returned_error}");
 }
 
 #[test]
@@ -3366,6 +4042,115 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
     // Cancelling a completed effect must return its existing Owner observation,
     // never require a current native Runner or mutate terminal truth.
     let completed_job = exec["structuredContent"]["jobId"].as_str().unwrap();
+    let times = fixture
+        .db
+        .query_one(
+            "SELECT started_at_ms,finished_at_ms FROM attempts WHERE job_id=$1",
+            &[&completed_job],
+        )
+        .unwrap();
+    let started: i64 = times.get::<_, Option<i64>>(0).expect("native Runner bound");
+    let finished: i64 = times.get::<_, Option<i64>>(1).expect("terminal witness");
+    let inspection = call(&endpoint, "job.get", json!({"jobId":completed_job}));
+    assert_ne!(inspection["isError"], true, "{inspection}");
+    // Independent direct SQL oracle for the fused artifact projection:
+    // compare the actual durable native Job's full totals and kind counts.
+    let expected = fixture
+        .db
+        .query_one(
+            "SELECT count(*),COALESCE(sum(byte_length),0)::bigint,
+                count(*) FILTER(WHERE truncated)
+         FROM artifacts WHERE job_id=$1",
+            &[&completed_job],
+        )
+        .unwrap();
+    let mut expected_kinds = serde_json::Map::new();
+    for row in fixture
+        .db
+        .query(
+            "SELECT kind,count(*) FROM artifacts WHERE job_id=$1 GROUP BY kind",
+            &[&completed_job],
+        )
+        .unwrap()
+    {
+        expected_kinds.insert(row.get::<_, String>(0), json!(row.get::<_, i64>(1)));
+    }
+    let expected_summary = json!({
+        "count":expected.get::<_,i64>(0),
+        "bytes":expected.get::<_,i64>(1),
+        "truncated":expected.get::<_,i64>(2),
+        "byKind":expected_kinds,
+    });
+    assert!(
+        expected.get::<_, i64>(0) > 0,
+        "actual native artifact witness required"
+    );
+    assert_eq!(
+        inspection["structuredContent"]["artifacts"],
+        expected_summary
+    );
+    let observed_attempt = &inspection["structuredContent"]["attempts"][0];
+    assert_eq!(observed_attempt["artifactCount"], expected_summary["count"]);
+    assert_eq!(observed_attempt["artifactBytes"], expected_summary["bytes"]);
+    assert_eq!(
+        observed_attempt["truncatedArtifacts"],
+        expected_summary["truncated"]
+    );
+    assert_eq!(observed_attempt["resultAvailable"], true);
+    println!(
+        "FUSED_ARTIFACT_NATIVE_RECIPIENT_MATCH=1 COUNT={}",
+        expected.get::<_, i64>(0)
+    );
+    // The public MCP projection must agree with the real native Job journal,
+    // independently of how many timeline events the caller requests.
+    let dispatch_count: i64 = fixture
+        .db
+        .query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='DISPATCH_ISSUED'",
+            &[&completed_job],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(dispatch_count, 1);
+    for event_limit in [0, 1, 100] {
+        let projected = call(
+            &endpoint,
+            "job.get",
+            json!({"jobId":completed_job,"eventLimit":event_limit}),
+        );
+        assert_ne!(projected["isError"], true, "{projected}");
+        let body = &projected["structuredContent"];
+        assert_eq!(body["episodes"]["dispatches"], dispatch_count);
+        assert_eq!(body["episodes"]["duplicateDispatches"], 0);
+        let events = body["timeline"].as_array().unwrap();
+        assert!(events.len() <= event_limit as usize);
+        if event_limit == 100 {
+            let issued = events
+                .iter()
+                .find(|e| e["eventType"] == "DISPATCH_ISSUED")
+                .unwrap();
+            assert_eq!(issued["attemptId"], body["attempts"][0]["attemptId"]);
+        }
+    }
+    let attempt = &inspection["structuredContent"]["attempts"][0];
+    assert_eq!(attempt["exitCode"], 0);
+    assert_eq!(exec["structuredContent"]["exitCode"], attempt["exitCode"]);
+    assert_eq!(attempt["startedAtMs"], started);
+    assert_eq!(attempt["finishedAtMs"], finished);
+    assert!(
+        attempt.get("durationMs").is_none(),
+        "mixed clock duration is not a physical measurement"
+    );
+    let listed = call(
+        &endpoint,
+        "job.list",
+        json!({"clientRequestId":"pg-native-physical-0001","limit":1}),
+    );
+    assert_ne!(listed["isError"], true, "{listed}");
+    assert_eq!(
+        listed["structuredContent"]["jobs"][0]["startedAtMs"],
+        started
+    );
     let post_terminal_cancel = call(&endpoint, "job.cancel", json!({"jobId":completed_job}));
     assert_ne!(
         post_terminal_cancel["isError"], true,
@@ -3437,6 +4222,28 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
         published_artifact["structuredContent"]["content"], "native-proof",
         "a mutable Runner source must not invalidate an already published Artifact"
     );
+    // Only the disposable, already terminal fixture may retire its raw log.
+    // The public readback must depend on the committed Artifact, not the preview.
+    fs::remove_file(&original_stdout).unwrap();
+    let retired_raw = call(
+        &endpoint,
+        "job.observe",
+        json!({"jobId":completed_job,"waitMs":0,"stdoutTailBytes":4,"stderrTailBytes":0}),
+    );
+    assert_ne!(retired_raw["isError"], true, "{retired_raw}");
+    assert_eq!(retired_raw["structuredContent"]["stdoutTail"], "roof");
+    assert_eq!(retired_raw["structuredContent"]["stdoutOffset"], 8);
+    assert_eq!(retired_raw["structuredContent"]["stdoutNextOffset"], 12);
+    assert_eq!(retired_raw["structuredContent"]["stdoutAvailableBytes"], 12);
+    let after_raw_retire = call(
+        &endpoint,
+        "artifact.read",
+        json!({"jobId":completed_job,"artifactId":stdout["artifactId"],"offset":0,"maxBytes":100}),
+    );
+    assert_eq!(
+        after_raw_retire["structuredContent"]["content"],
+        "native-proof"
+    );
     fs::write(&stdout_path, b"forged-stdout-after-terminal").unwrap();
     let forged_artifact = call(
         &endpoint,
@@ -3460,6 +4267,12 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
         forged_observation["isError"], true,
         "terminal stdoutTail bypassed Artifact digest while artifact.read rejected it: {forged_observation}"
     );
+    let forged_zero_tail = call(
+        &endpoint,
+        "job.observe",
+        json!({"jobId":completed_job,"waitMs":0,"stdoutTailBytes":0,"stderrTailBytes":0}),
+    );
+    assert_eq!(forged_zero_tail["isError"], true, "{forged_zero_tail}");
     fs::write(&stdout_path, b"native-proof").unwrap();
     let restored = call(
         &endpoint,
@@ -3942,6 +4755,14 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
         "cancelled"
     );
     assert_eq!(cancelled["structuredContent"]["resultAvailable"], false);
+    let never_bound = call(&endpoint, "job.get", json!({"jobId":pending_job}));
+    assert_ne!(never_bound["isError"], true, "{never_bound}");
+    let attempt = &never_bound["structuredContent"]["attempts"][0];
+    assert!(
+        attempt.get("startedAtMs").is_none(),
+        "pre-dispatch cancel has no Runner bound observation"
+    );
+    assert!(attempt.get("durationMs").is_none());
     let dispatched: i64 = fixture
         .db
         .query_one(
@@ -4143,6 +4964,7 @@ fn pg_startup_refuses_application_self_qualified_control_table() {
         ),
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
         harness_issuer_schema: None,
         harness_dispatch_issuer: None,
         workspace_headroom: Vec::new(),
@@ -4200,6 +5022,7 @@ fn pg_runtime_refuses_privileged_session_hidden_behind_app_role() {
         dsn,
         schema: "fresh".into(),
         source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
         harness_issuer_schema: None,
         harness_dispatch_issuer: None,
         workspace_headroom: Vec::new(),
@@ -4226,6 +5049,7 @@ fn pg_host_dependencies_real_runner_and_committed_idempotency() {
     use sha2::Digest as _;
 
     let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
     let repo = fixture.repo();
     let endpoint = fixture.endpoint();
     let reference = fixture.root.join("pg-host-dependency.bin");
@@ -4336,6 +5160,151 @@ fn pg_host_dependencies_real_runner_and_committed_idempotency() {
         .unwrap()
         .get(0);
     assert_eq!(dispatched, 1, "an exact replay must never launch again");
+}
+
+#[test]
+#[ignore = "disposable PG18, native MCP and real Runner allocation observation"]
+fn native_pg_allocation_observation_matches_exact_committed_attempt() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":"ws-allocation-observation","sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let submit = |id: &str, script: &str| {
+        let result = call(
+            &endpoint,
+            "workspace.exec",
+            json!({"clientRequestId":id,"execution":{"workspaceId":"ws-allocation-observation","executable":"/usr/bin/sh","args":["-c",script],"cwdRelative":".","timeoutMs":60000},"waitMs":0}),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+        result["structuredContent"]["jobId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let get = |job: &str| {
+        let result = call(&endpoint, "job.get", json!({"jobId":job}));
+        assert_ne!(result["isError"], true, "{result}");
+        result["structuredContent"].clone()
+    };
+    let observe = |job: &str| {
+        let result = call(
+            &endpoint,
+            "job.observe",
+            json!({"jobId":job,"waitMs":0,"stdoutTailBytes":256}),
+        );
+        assert_ne!(result["isError"], true, "{result}");
+        result["structuredContent"].clone()
+    };
+    let allocation = |db: &mut Client, attempt: &str| {
+        db.query_opt(
+            "SELECT acquired_at_ms,released_at_ms FROM job_allocations WHERE attempt_id=$1",
+            &[&attempt],
+        )
+        .unwrap()
+        .map(|row| {
+            json!({
+                "attemptId":attempt,
+                "acquiredAtMs":row.get::<_,i64>(0),
+                "releasedAtMs":row.get::<_,Option<i64>>(1)
+            })
+        })
+    };
+    // Keep the first real Runner alive until the pending observation is read.
+    // A fixture-owned file is the existing release mechanism, not a scheduler
+    // clock assumption or a production resource reservation.
+    let release = fixture.root.join("release-allocation-observation");
+    let script = format!(
+        "while [ ! -f '{}' ]; do sleep 0.1; done; printf first",
+        release.display()
+    );
+    let first = submit("allocation-observation-first", &script);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let first_active = loop {
+        let result = get(&first);
+        if result["scheduling"]["state"] == "allocated" {
+            break result;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "allocation not observed: {result}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    };
+    let first_attempt = first_active["attempts"][0]["attemptId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let expected = allocation(&mut fixture.db, &first_attempt).expect("committed allocation");
+    assert!(expected["releasedAtMs"].is_null(), "{expected}");
+    assert_eq!(
+        first_active["scheduling"]["allocationObservation"],
+        expected
+    );
+    let active_observation = observe(&first);
+    assert_eq!(active_observation["attemptId"], first_attempt);
+    assert_eq!(
+        active_observation["scheduling"]["allocationObservation"],
+        expected
+    );
+    let second = submit("allocation-observation-second", "printf second");
+    let pending = get(&second);
+    let second_attempt = pending["attempts"][0]["attemptId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first_attempt, second_attempt);
+    assert_eq!(pending["scheduling"]["state"], "pending", "{pending}");
+    assert!(
+        pending["scheduling"].get("allocationObservation").is_none(),
+        "{pending}"
+    );
+    assert!(allocation(&mut fixture.db, &second_attempt).is_none());
+    fs::write(&release, b"release").unwrap();
+    for (job, attempt, stdout) in [
+        (&first, &first_attempt, "first"),
+        (&second, &second_attempt, "second"),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(35);
+        let terminal = loop {
+            let result = observe(job);
+            if result["executionTerminal"] == true {
+                break result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terminal observation missing: {result}"
+            );
+            thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(terminal["executionDisposition"], "succeeded", "{terminal}");
+        assert_eq!(terminal["stdoutTail"], stdout);
+        assert_eq!(terminal["attemptId"], attempt.as_str());
+        let expected = allocation(&mut fixture.db, attempt).expect("retained allocation");
+        assert!(
+            expected["releasedAtMs"].as_i64().unwrap()
+                >= expected["acquiredAtMs"].as_i64().unwrap()
+        );
+        assert_eq!(terminal["scheduling"]["state"], "released");
+        assert_eq!(terminal["scheduling"]["allocationObservation"], expected);
+        let inspected = get(job);
+        assert_eq!(inspected["attempts"][0]["attemptId"], attempt.as_str());
+        assert_eq!(inspected["scheduling"]["allocationObservation"], expected);
+        let dispatches: i64 = fixture
+            .db
+            .query_one(
+                "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='DISPATCH_ISSUED'",
+                &[job],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(dispatches, 1);
+    }
 }
 
 #[test]
@@ -5802,6 +6771,21 @@ fn pg_mcp_scheduler_revoked_harness_job_reuses_existing_cancel() {
     eprintln!("R16_NATIVE_MCP_SCHEDULER_ISSUER_DENIED_CANCEL_RELEASED_PASS");
 }
 
+/// One test-only carrier for the original Harness issuer consumer.
+fn original_harness_fixture_command() -> Command {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../");
+    let script = repo_root.join("services/harness/tests/original_pg_issuer_native_fixture.py");
+    let python = std::env::var("HARNESS_PG_PYTHON").unwrap_or_else(|_| "python3".into());
+    let pythonpath = format!(
+        "{}:{}",
+        repo_root.join("services/harness/src").display(),
+        repo_root.join("services/harness").display()
+    );
+    let mut command = Command::new(python);
+    command.arg(script).env("PYTHONPATH", pythonpath);
+    command
+}
+
 /// Opt-in true Publisher→restricted PG source→authenticated MCP admission→
 /// source revocation→single native Scheduler→dedicated client readback.
 /// Capacity is held by a **real**, harmless test-owned native Job to produce a
@@ -5822,17 +6806,8 @@ fn pg18_original_harness_issued_dedicated_mcp_admit_then_revoke_before_dispatch(
         "host={} user=postgres dbname=postgres",
         fixture.root.display()
     );
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../");
-    let script = repo_root.join("services/harness/tests/original_pg_issuer_native_fixture.py");
-    let python = std::env::var("HARNESS_PG_PYTHON").unwrap_or_else(|_| "python3".into());
-    let pythonpath = format!(
-        "{}:{}",
-        repo_root.join("services/harness/src").display(),
-        repo_root.join("services/harness").display()
-    );
     let original = |action: &str| -> Value {
-        let out = Command::new(&python)
-            .arg(&script)
+        let out = original_harness_fixture_command()
             .arg(action)
             .arg("--dsn")
             .arg(&fixture_dsn)
@@ -5842,7 +6817,6 @@ fn pg18_original_harness_issued_dedicated_mcp_admit_then_revoke_before_dispatch(
             .arg(&run_id)
             .arg("--workspace")
             .arg(&workspace_id)
-            .env("PYTHONPATH", &pythonpath)
             .output()
             .unwrap();
         assert!(
@@ -6019,8 +6993,7 @@ fn pg18_original_harness_issued_dedicated_mcp_admit_then_revoke_before_dispatch(
     // exercises the Runtime invariant even under an explicit collision.
     let second_run = format!("harness-run:r17-native-other-{}", &id[..19]);
     let original_key = source["clientRequestId"].as_str().unwrap();
-    let other = Command::new(&python)
-        .arg(&script)
+    let other = original_harness_fixture_command()
         .arg("issue")
         .arg("--dsn")
         .arg(&fixture_dsn)
@@ -6032,7 +7005,6 @@ fn pg18_original_harness_issued_dedicated_mcp_admit_then_revoke_before_dispatch(
         .arg(&workspace_id)
         .arg("--client-request-id")
         .arg(original_key)
-        .env("PYTHONPATH", &pythonpath)
         .output()
         .unwrap();
     assert!(
@@ -6202,6 +7174,170 @@ fn pg18_original_harness_issued_dedicated_mcp_admit_then_revoke_before_dispatch(
         thread::sleep(Duration::from_millis(100));
     }
     eprintln!("R17_GENUINE_ORIGINAL_HARNESS_DEDICATED_MCP_PG_NATIVE_REVOKE_PASS");
+}
+
+/// Join original source-issued keys with real dedicated Runtime identities.
+/// A terminal source cut closes admission; it is not a whole-Run native
+/// settlement or independently accepted Domain-output certificate.
+#[test]
+#[ignore = "requires disposable PG18, original Harness Python deps and native systemd runner"]
+fn pg18_original_harness_terminal_cut_joins_observed_and_unsubmitted_keys() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    fixture.harness_dispatch_test = true;
+    let repo = fixture.repo();
+    let id = Uuid::now_v7().simple().to_string();
+    let schema = format!("r6_join_{}", &id[..19]);
+    fixture.harness_schema_override = Some(schema.clone());
+    let run = format!("harness-run:r6-join-{}", &id[..19]);
+    let ws = format!("r6-join-{}", &id[..19]);
+    let dsn = format!(
+        "host={} user=postgres dbname=postgres",
+        fixture.root.display()
+    );
+    let observation_file = fixture.root.join("r6-original-observation.json");
+    let source_call = |action: &str| -> Value {
+        let out = original_harness_fixture_command()
+            .arg(action)
+            .arg("--dsn")
+            .arg(&dsn)
+            .arg("--schema")
+            .arg(&schema)
+            .arg("--run")
+            .arg(&run)
+            .arg("--workspace")
+            .arg(&ws)
+            .arg("--observation-file")
+            .arg(&observation_file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "Harness {action}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let first = source_call("issue");
+    fixture.db.batch_execute(&format!(
+        "GRANT USAGE ON SCHEMA \"{schema}\" TO runtime_app;
+         GRANT EXECUTE ON FUNCTION \"{schema}\".harness_current_dispatch_cut(text,bigint,text) TO runtime_app;"
+    )).unwrap();
+    let endpoint = fixture.endpoint();
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":ws,"sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let dedicated = endpoint.replacen("/mcp", "/harness/mcp", 1);
+    let bearer = "h".repeat(48);
+    let invoke = |name: &str, args: Value| -> Value {
+        let (status, result) = r16_dedicated_call(&dedicated, &bearer, name, args);
+        assert_eq!(status, 200, "{name}: {result}");
+        result
+    };
+    let first_request = first["loweredRequest"].clone();
+    let admitted = invoke("workspace.exec", first_request.clone());
+    assert_ne!(admitted["isError"], true, "{admitted}");
+    let job = admitted["structuredContent"]["jobId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observed = loop {
+        let r = invoke("job.observe", json!({"jobId":job,"waitMs":1000}));
+        assert_ne!(r["isError"], true, "{r}");
+        let c = &r["structuredContent"];
+        if c["executionDisposition"] == "succeeded" {
+            assert_eq!(c["resultAvailable"], true, "{r}");
+            break c.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "original native Job not succeeded: {r}"
+        );
+    };
+    fs::write(&observation_file, serde_json::to_vec(&observed).unwrap()).unwrap();
+    let recorded = source_call("record-observed");
+    assert_eq!(recorded["source"]["originalRunIssuedCount"], 1);
+    let next = source_call("issue-next");
+    let first_key = first["clientRequestId"].as_str().unwrap();
+    let next_key = next["clientRequestId"].as_str().unwrap();
+    assert_ne!(first_key, next_key);
+    let pre = source_call("inspect-issued");
+    assert_eq!(pre["terminal"], false);
+    assert_eq!(pre["source"]["originalRunIssuedCount"], 2);
+    let sealed = source_call("seal-unsubmitted");
+    assert_eq!(sealed["terminal"], true);
+    assert_eq!(sealed["source"]["originalRunIssuedCount"], 2);
+    assert_eq!(sealed["source"]["safeToAcknowledgeNoFutureSpawn"], false);
+    assert_eq!(sealed["source"]["runtimeOwnerProofStanding"], "unknown");
+    let entries = sealed["source"]["issuedIntents"].as_array().unwrap();
+    let original = entries
+        .iter()
+        .find(|r| r["clientRequestId"] == first_key)
+        .unwrap();
+    let never = entries
+        .iter()
+        .find(|r| r["clientRequestId"] == next_key)
+        .unwrap();
+    assert_eq!(original["lastRecordedStatus"], "observed");
+    assert_eq!(original["sourceOwnerJobRef"], job);
+    assert_eq!(never["lastRecordedStatus"], "rejected");
+    assert!(never["sourceOwnerJobRef"].is_null());
+    assert_eq!(original["dispatchFenceDigest"], first["fenceDigest"]);
+    assert_eq!(never["dispatchFenceDigest"], next["fenceDigest"]);
+    let exact_jobs = |key: &str| -> Vec<Value> {
+        let r = invoke("job.list", json!({"clientRequestId":key,"limit":2}));
+        assert_ne!(r["isError"], true, "{r}");
+        r["structuredContent"]["jobs"].as_array().unwrap().clone()
+    };
+    let matching = exact_jobs(first_key);
+    assert_eq!(matching.len(), 1);
+    assert_eq!(matching[0]["jobId"], job);
+    assert!(exact_jobs(next_key).is_empty());
+    // Attempt inventory and durable dispatch count come from the disposable
+    // Runtime's own authoritative PG, not inferred from latest job.get.
+    let count: i64 = fixture
+        .db
+        .query_one("SELECT count(*) FROM attempts WHERE job_id=$1", &[&job])
+        .unwrap()
+        .get(0);
+    let dispatches: i64 = fixture
+        .db
+        .query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='DISPATCH_ISSUED'",
+            &[&job],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!((count, dispatches), (1, 1));
+    // A genuine never-submitted source key cannot admit a Job after the
+    // original terminal source cut, despite previously valid Fence bytes.
+    let denied = invoke("workspace.exec", next["loweredRequest"].clone());
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert!(exact_jobs(next_key).is_empty());
+    let replay = invoke("workspace.exec", first_request);
+    assert_ne!(replay["isError"], true, "{replay}");
+    assert_eq!(replay["structuredContent"]["jobId"], job);
+    assert_eq!(exact_jobs(first_key).len(), 1);
+    let after_count: i64 = fixture
+        .db
+        .query_one("SELECT count(*) FROM attempts WHERE job_id=$1", &[&job])
+        .unwrap()
+        .get(0);
+    let after_dispatches: i64 = fixture
+        .db
+        .query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='DISPATCH_ISSUED'",
+            &[&job],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!((after_count, after_dispatches), (1, 1));
+    assert_eq!(source_call("inspect-issued"), sealed);
+    eprintln!("R6_ORIGINAL_TERMINAL_ISSUED_JOIN_PASS keys=2 jobs=1 attempts=1 dispatches=1 absent=1 exact_replay=1");
 }
 
 #[test]
@@ -7490,6 +8626,41 @@ fn pg_job_list_exact_key_does_not_substitute_historical_result() {
     let before = lookup();
     assert_eq!(before["resultAvailable"], true);
     assert_eq!(before["deliveryDisposition"], "committed");
+    assert_eq!(before["executionReasonCode"], "PROCESS_EXIT_ZERO");
+    let at_max = call(
+        &endpoint,
+        "job.list",
+        json!({"clientRequestId":key,"limit":2,"cursor":{"createdAtMs":i64::MAX as u64,"jobId":"z"}}),
+    );
+    assert_ne!(at_max["isError"], true, "{at_max}");
+    assert_eq!(
+        at_max["structuredContent"]["jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for bad_time in [i64::MAX as u64 + 1, u64::MAX] {
+        let bad = call(
+            &endpoint,
+            "job.list",
+            json!({"clientRequestId":key,"limit":2,"cursor":{"createdAtMs":bad_time,"jobId":"z"}}),
+        );
+        eprintln!("CURSOR_UNREPRESENTABLE {bad_time} => {bad}");
+        assert_eq!(
+            bad["isError"], true,
+            "unrepresentable cursor must not become an empty success: {bad}"
+        );
+        assert_eq!(
+            bad["structuredContent"]["error"]["code"], "INVALID_REQUEST",
+            "{bad}"
+        );
+        assert_eq!(
+            bad["structuredContent"]["error"]["field"], "cursor.createdAtMs",
+            "{bad}"
+        );
+    }
+
     let prior = format!("r6-previous-{}", Uuid::now_v7());
     let prior_bundle = fixture.root.join("store/pg-attempts").join(&prior);
     let row=fixture.db.query_one("SELECT artifact_id,relative_path,byte_length,digest FROM artifacts WHERE job_id=$1 AND attempt_id=$2 AND kind='execution_result'",&[&job,&current]).unwrap();
@@ -7541,6 +8712,56 @@ fn pg_job_list_exact_key_does_not_substitute_historical_result() {
     assert_eq!(row.get::<_, String>(0), prior);
     assert_eq!(row.get::<_, i64>(1), len);
     assert_eq!(row.get::<_, String>(2), digest);
+    // Exercise exact Attempt attribution and contradictory terminal evidence in
+    // this disposable database; no new physical Attempt is asserted.
+    let terminal_sequence: i64 = fixture.db.query_one(
+        "SELECT event_sequence FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type='JOB_TERMINAL'",
+        &[&job, &current],
+    ).unwrap().get(0);
+    fixture
+        .db
+        .execute(
+            "UPDATE job_events SET attempt_id=$1 WHERE job_id=$2 AND event_sequence=$3",
+            &[&prior, &job, &terminal_sequence],
+        )
+        .unwrap();
+    assert!(lookup()["executionReasonCode"].is_null());
+    fixture
+        .db
+        .execute(
+            "UPDATE job_events SET attempt_id=$1 WHERE job_id=$2 AND event_sequence=$3",
+            &[&current, &job, &terminal_sequence],
+        )
+        .unwrap();
+    let extra_sequence = terminal_sequence + 1;
+    fixture.db.execute(
+        "INSERT INTO job_events(event_id,job_id,attempt_id,event_sequence,event_type,origin,previous_state,new_state,reason_code,detail_json,detail_digest,observed_at_ms) SELECT $1,job_id,attempt_id,$2,event_type,origin,previous_state,new_state,'CONTRADICTORY_TEST_REASON',detail_json,detail_digest,observed_at_ms FROM job_events WHERE job_id=$3 AND event_sequence=$4",
+        &[&format!("reason-conflict-{}", Uuid::now_v7()), &extra_sequence, &job, &terminal_sequence],
+    ).unwrap();
+    assert!(lookup()["executionReasonCode"].is_null());
+    fixture
+        .db
+        .execute(
+            "DELETE FROM job_events WHERE job_id=$1 AND event_sequence=$2",
+            &[&job, &extra_sequence],
+        )
+        .unwrap();
+    fixture
+        .db
+        .execute(
+            "UPDATE job_events SET new_state='failed' WHERE job_id=$1 AND event_sequence=$2",
+            &[&job, &terminal_sequence],
+        )
+        .unwrap();
+    assert!(lookup()["executionReasonCode"].is_null());
+    fixture
+        .db
+        .execute(
+            "UPDATE job_events SET new_state='succeeded' WHERE job_id=$1 AND event_sequence=$2",
+            &[&job, &terminal_sequence],
+        )
+        .unwrap();
+    assert_eq!(lookup()["executionReasonCode"], "PROCESS_EXIT_ZERO");
     let historical_only = lookup();
     // Restore the exact native registration before asserting the result.
     fixture
@@ -7564,4 +8785,288 @@ fn pg_job_list_exact_key_does_not_substitute_historical_result() {
         historical_only["deliveryDisposition"],
         "reconciliation_required"
     );
+}
+
+/// Real MCP/PG integration for the cache operator's existing source fence.
+/// The fixture owns every database row, Git worktree, cache and endpoint.
+/// No installed Runtime, native dispatch, or production cache is involved.
+#[test]
+#[ignore = "requires disposable PG18, native MCP and owner-locked Python psycopg"]
+fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
+    let mut fixture = Fixture::new();
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let workspace_id = "ws-buildcache-native-mcp";
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":workspace_id,"sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let initial = call(
+        &endpoint,
+        "workspace.get",
+        json!({"workspaceId":workspace_id}),
+    );
+    assert_ne!(initial["isError"], true, "{initial}");
+    let witness = &initial["structuredContent"];
+    let head = witness["currentHeadRevision"].as_str().unwrap();
+    let digest = witness["sourceStateDigest"].as_str().unwrap();
+    assert_eq!(witness["activeJobIds"], json!([]));
+
+    // A real MCP GET must complete while a different database connection
+    // holds the existing admission lock. Never release early to make it pass.
+    let mut holder = fixture.db.transaction().unwrap();
+    holder
+        .query_one("SELECT pg_advisory_xact_lock($1)", &[&79245017_i64])
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let target = endpoint.clone();
+    let started = Instant::now();
+    let reader = thread::spawn(move || {
+        let value = call(
+            &target,
+            "workspace.get",
+            json!({"workspaceId":workspace_id}),
+        );
+        tx.send(value).ok();
+    });
+    let result = rx.recv_timeout(Duration::from_secs(10));
+    let lock_held_ms = started.elapsed().as_millis();
+    holder.rollback().unwrap();
+    let observed = result.expect("native workspace.get blocked on admission fence");
+    reader.join().unwrap();
+    assert_ne!(observed["isError"], true, "{observed}");
+    assert_eq!(observed["structuredContent"]["sourceStateDigest"], digest);
+    assert_eq!(observed["structuredContent"]["currentHeadRevision"], head);
+    println!("NATIVE_MCP_GET_UNDER_PG_LOCK_MS={lock_held_ms}");
+
+    // Qualify only old, settled fixture history using the canonical schema.
+    let old: i64 = fixture
+        .db
+        .query_one(
+            "SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint - 18000000",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    fixture.db.execute(
+        "INSERT INTO fresh.jobs(job_id,principal,client_request_id,request_digest,operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,execution_plan_digest,created_at_ms,desired_state,resolution)
+         VALUES('cache-j','pg-consumer','cache-r','req','op',$1,'{}','{}','plan',$2,'run','succeeded')",
+        &[&workspace_id, &old],
+    ).unwrap();
+    fixture.db.execute(
+        "INSERT INTO fresh.attempts(attempt_id,job_id,attempt_number,state,termination_intent,launch_token_digest,bundle_path,unit_name,created_at_ms,finished_at_ms,result_digest)
+         VALUES('cache-a','cache-j',1,'succeeded','natural','launch','fixture','fixture-unit',$1,$1,'result')",
+        &[&old],
+    ).unwrap();
+    fixture.db.execute(
+        "INSERT INTO fresh.concurrency_reservations(reservation_id,attempt_id,global_limit,state,acquired_at_ms,state_observed_at_ms,released_at_ms)
+         VALUES('cache-res','cache-a',1,'released',$1,$1,$1)",
+        &[&old],
+    ).unwrap();
+    let root = fixture.root.join("store");
+    let cache = root.join("cache/build").join(workspace_id);
+    let other = root.join("cache/build/other-fixture");
+    fs::create_dir_all(&cache).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::create_dir_all(root.join("lifecycle-receipts")).unwrap();
+    fs::write(cache.join("object.o"), b"rebuildable fixture bytes").unwrap();
+    fs::write(other.join("object.o"), b"other fixture bytes").unwrap();
+    let config = fixture.root.join("cache-fixture.env");
+    let bind = endpoint
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/mcp")
+        .unwrap();
+    fs::write(
+        &config,
+        format!(
+            "ORDIVON_PG_STORE_ROOT={}\nORDIVON_PG_SOURCE_SHA256={}\nORDIVON_PG_DSN=host={} user=postgres dbname=postgres\nORDIVON_PG_SCHEMA=fresh\nORDIVON_PG_BIND={}\nORDIVON_PG_TOKEN={}\n",
+            root.display(), "a".repeat(64), fixture.root.display(), bind, "p".repeat(32)
+        ),
+    ).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/ordivon-runtime-pg-buildcache-evict");
+    let run_operator = |expected: &str, apply: bool| {
+        let mut command = Command::new("python3");
+        command
+            .arg("-B")
+            .arg(&script)
+            .arg("--env-file")
+            .arg(&config)
+            .arg("--store-root")
+            .arg(&root)
+            .arg("--workspace-id")
+            .arg(workspace_id)
+            .arg("--expected-head")
+            .arg(head)
+            .arg("--expected-source-state-digest")
+            .arg(expected);
+        if apply {
+            command.arg("--apply");
+        }
+        command
+            .output()
+            .expect("owner-locked Python and native cache operator")
+    };
+    let wrong = format!("sha256:{}", "f".repeat(64));
+    assert_ne!(digest, wrong);
+    let refused = run_operator(&wrong, true);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(cache.is_dir(), "stale native source must not detach cache");
+    let dry = run_operator(digest, false);
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_receipt: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_receipt["effect"], "not_requested");
+    assert!(cache.is_dir());
+    // Measure the actual operator's lock occupancy, not its process total.
+    // Sample the independent private PG lock view without acquiring that lock.
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let monitor_stop = stop.clone();
+    let dsn = format!(
+        "host={} user=postgres dbname=postgres",
+        fixture.root.display()
+    );
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let monitor = thread::spawn(move || {
+        let mut probe = Client::connect(&dsn, NoTls).unwrap();
+        let origin = Instant::now();
+        let mut samples = Vec::new();
+        loop {
+            let begin = origin.elapsed().as_micros();
+            let held: bool = probe.query_one(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND classid=0 AND objid=79245017 AND objsubid=1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))",
+                &[],
+            ).unwrap().get(0);
+            samples.push((begin, origin.elapsed().as_micros(), held));
+            if samples.len() == 1 {
+                assert!(!held, "private lock must be free before operator starts");
+                ready_tx.send(()).unwrap();
+            }
+            if monitor_stop.load(Ordering::Acquire) && !held {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        samples
+    });
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let effect_started = Instant::now();
+    let applied = run_operator(digest, true);
+    let effect_total_ms = effect_started.elapsed().as_millis();
+    stop.store(true, Ordering::Release);
+    let samples = monitor.join().unwrap();
+    let first = samples
+        .iter()
+        .position(|s| s.2)
+        .expect("operator PG lock not observed");
+    let last = samples.iter().rposition(|s| s.2).unwrap();
+    assert!(
+        first > 0 && last + 1 < samples.len(),
+        "lock episode not bounded"
+    );
+    assert!(
+        samples[first..=last].iter().all(|s| s.2),
+        "unexpected separated lock episodes"
+    );
+    // PostgreSQL's observation instant lies within each query's interval.
+    // Report a conservative sample lower/upper bound rather than fake precision.
+    let lower = samples[last].0.saturating_sub(samples[first].1);
+    let upper = samples[last + 1].1 - samples[first - 1].0;
+    println!(
+        "NATIVE_CACHE_LOCK_OCCUPANCY_US=[{lower},{upper}] samples={}",
+        samples.len()
+    );
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(receipt["effect"], "evicted");
+    assert_eq!(receipt["sourceStateDigest"], digest);
+    assert!(!cache.exists());
+    assert_eq!(
+        fs::read(other.join("object.o")).unwrap(),
+        b"other fixture bytes"
+    );
+    let after = call(
+        &endpoint,
+        "workspace.get",
+        json!({"workspaceId":workspace_id}),
+    );
+    assert_ne!(after["isError"], true, "{after}");
+    assert_eq!(after["structuredContent"]["sourceStateDigest"], digest);
+    assert_eq!(after["structuredContent"]["currentHeadRevision"], head);
+    assert_eq!(after["structuredContent"]["activeJobIds"], json!([]));
+    println!("NATIVE_CACHE_OPERATOR_APPLY_TOTAL_MS={}", effect_total_ms);
+}
+
+// Native witness for the existing root-private legacy Workspace preflight.
+// No installed Workspace, service or authority is modified by this fixture.
+#[test]
+#[ignore = "requires disposable PostgreSQL18 and real systemd transient units"]
+fn pg_legacy_private_workspace_is_rejected_before_new_job_birth() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    let repo = fixture.repo();
+    let initial = fixture.endpoint();
+    let opened = call(
+        &initial,
+        "workspace.open",
+        json!({"workspaceId":"ws-legacy-private","sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let legacy = fixture.root.join("store/workspaces/ws-legacy-private");
+    let meta = fs::symlink_metadata(&legacy).unwrap();
+    assert!(meta.is_dir());
+    assert_eq!(
+        meta.uid(),
+        0,
+        "test requires the original root-owned fixture"
+    );
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut endpoint = fixture.endpoint.take().unwrap();
+    endpoint.kill().unwrap();
+    endpoint.wait().unwrap();
+    fixture.contained_nonroot_test = true;
+    fixture.ordinary_contained_only = true;
+    let current = fixture.endpoint();
+    let response = call(
+        &current,
+        "workspace.exec",
+        json!({
+            "clientRequestId":"legacy-private-must-not-create-job",
+            "execution":{"workspaceId":"ws-legacy-private","executable":"/usr/bin/printf",
+                "args":["LEGACY_PRIVATE_TEST"],"cwdRelative":".",
+                "executionProfile":"contained_local","timeoutMs":10000},
+            "waitMs":0
+        }),
+    );
+    // Restore only this fixture's original mode before asserting results.
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(meta.mode() & 0o7777)).unwrap();
+    assert_eq!(response["isError"], true, "{response}");
+    assert_eq!(
+        response["structuredContent"]["error"]["code"], "WORKSPACE_STATE_MISMATCH",
+        "{response}"
+    );
+    for table in ["jobs", "attempts", "job_events"] {
+        let count: i64 = fixture
+            .db
+            .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 0, "legacy preflight must not create {table}");
+    }
+    eprintln!("NATIVE_PG_LEGACY_PRIVATE_PRECOMMIT_ZERO_JOB_ATTEMPT_EVENT");
 }

@@ -1,8 +1,7 @@
 # Data Formal Verification — property-first, consumer-bound
 
 This is a **scoped method and evidence map**, not a new verification calculus,
-registry, security policy, or claim of universal correctness. The canonical
-Recursive LEGO R2.1 contracts and shared formal toolchain already exist at
+registry, security policy, or claim of universal correctness. The OL foundational methods and shared formal toolchain already exist at
 `.agents/skills/recursive-lego-calculus/SKILL.md` and `tools/formal/`.
 
 ## Current proof chain
@@ -86,6 +85,70 @@ partial-clone rejection/replay and real CLI projection. This qualifies metadata 
 distribution immutability, Git hash collision resistance, or a full
 Git-to-Lean refinement proof.
 
+The blob read-back additionally checks the Git object identity of the exact
+returned bytes using native `git hash-object --no-filters --stdin` (without
+`-w`). Equal length and a successful `cat-file` are insufficient: the native
+SHA-1 and SHA-256 disposable-repository counterexamples replace a loose blob
+with different same-length ODPS metadata under its old object name. Both
+must be rejected, and restoring the original bytes restores the observation.
+This is a bounded blob-identity check, not a full commit/tree integrity audit,
+a proof of cryptographic collision resistance, or a guarantee of availability.
+The native hash operation is local-only; no new objects are written.
+
+The R9 exact-cut refinement additionally obtains the resolved commit/root
+tree and every distinct tree traversed by native Git. The local-only
+`cat-file --batch-check` response must match the requested ordered OIDs,
+kinds and bounded sizes before `--batch` contents are requested. Native Git
+supplies framing/traversal; the standard library hashes the exact canonical
+Git header and returned bytes in the repository's object format. The commit
+must name the resolved root tree. The batch is limited to 20,000 objects and
+8 MiB of declared contents plus framing; this is a preflight bound, not an
+OS memory guarantee during a concurrent object mutation.
+
+Disposable SHA-1/SHA-256 repositories demonstrate that static nested-tree
+corruption can redirect a valid ODPS Blob under an old commit. Native
+regression and batch framing negatives reject it while valid cuts, including
+local-only partial clones with available objects, retain the existing
+consumer contract. This assumes quiescent Git storage across commands; it
+is not an atomic Git snapshot, whole-repository fsck, proof of collision
+resistance, authentication of the source publisher, or physical-data truth.
+R10 extends the same native batch plan to distinct selected ODPS Blob OIDs.
+All commit/tree/blob headers must pass before the content batch, including
+the existing nonempty per-Blob 2 MiB limit. The 8 MiB declared frame limit
+now covers the combined source cut (not only commit/tree objects); larger
+cuts fail closed and require a separately qualified partitioning policy.
+The native `hash-object --no-filters --stdin` check remains for each distinct
+selected Blob. Return values preserve every original sorted source path,
+including duplicate contents; no producer identities are deduplicated.
+The plan and bytes are invocation-local; no persisted evidence cache.
+Generated framing tests exercise arbitrary binary payloads in both native
+Git object formats and single-byte changes, complementing disposable
+native repositories and missing-promisor-object tests.
+
+R11 replaces the single combined 8 MiB content request with a complete
+header preflight followed by maximal contiguous batches of at most 8 MiB
+declared frame bytes. The cut admits at most 64 MiB of declared frames
+and 20,000 distinct objects; the per-Blob nonempty 2 MiB limit is unchanged.
+A single frame must fit its batch. The first batch alone must verify the
+commit/root relation; every batch independently verifies exact framing,
+kind and object identity. The original sorted path multiplicity is restored
+only after every batch and every native Blob hash succeeds. No partial
+observation is returned after a later failure. Header and retained-byte
+limits are declared budgets, not RSS bounds or concurrency isolation.
+
+For positive ordered frame sizes, a maximal prefix leaves a suffix no
+longer than any other legal first batch. Induction gives the minimum
+number of contiguous batches without reordering. Hypothesis compares the
+implementation against an independent finite dynamic-programming oracle;
+native SHA-1 and SHA-256 tests use 10 MiB of distinct metadata, and corrupt
+a late loose Blob in a disposable repository. The tests do not constitute
+a machine-checked proof of the Python implementation or support for
+arbitrarily large repositories. No new production dependency.
+
+The existing complete-local-snapshot Lean model remains abstract. No new
+Git object, object store, production dependency or implicit hydration.
+
+
 ## Bounded publication and retirement state model
 
 `formal/DataPublication.lean` now specifies a finite control-state protocol:
@@ -157,7 +220,7 @@ tests and require domain/Persistence/consumer GC evidence before auto-delete.
   differing bound/observed digests; absent, invalid, remote or unobservable
   evidence is `UNKNOWN`. The model starts only *after* URI/scope/format gates.
 - **Composition:** a Data producer's guarantee must imply the consumer's
-  assumption under the current contract; reuse the existing R2.1
+  assumption under the current contract; reuse the existing
   `IOContract` and sequential refinement lemmas. Passing a file hash
   does not discharge domain semantics or a reader's compatibility guarantee.
 - **Explicit integrity gate:** `scripts/inspect_federation.py` now separates
