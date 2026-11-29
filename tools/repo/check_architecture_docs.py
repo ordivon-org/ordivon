@@ -790,7 +790,6 @@ def inspect_owner_source_path(
     *, source_revision: str, source_path: str, root: Path = ROOT,
 ) -> dict[str, Any]:
     """Agent path→owner→declared LEGO lookup; no consumer/proof equivalence."""
-    import tomllib
     if (not source_path or source_path.startswith("/") or chr(92) in source_path
             or chr(0) in source_path
             or any(part in {"", ".", ".."} for part in source_path.split("/"))):
@@ -804,14 +803,10 @@ def inspect_owner_source_path(
 
     graph = project_owner_lego_source_graph(root, source_revision=source_revision)
     files = source_history_legos.current_tree(root, source_revision)
-    owners = source_history_legos.owners(root, source_revision)
-    manifest = tomllib.loads(source_history_legos.git(
-        root, "--no-replace-objects", "show",
-        source_revision + ":tools/repo/owners.toml",
-    ))
-    registered = {(x["root"], x["name"]): x for x in manifest["owners"]}
+    native = source_history_legos.source_owners(root, source_revision)
+    registered = {(owner.root, owner.name): owner for owner in native}
     selected = []
-    for prefix, name in owners:
+    for prefix, name in source_history_legos.owner_regions(native):
         if source_path.startswith(prefix):
             row = registered.get((prefix, name))
             # Repo mechanics is a source-navigation fallback, not a registered
@@ -826,9 +821,9 @@ def inspect_owner_source_path(
                     "REGISTERED_VERIFICATION_OWNER_AT_SOURCECUT" if row
                     else "REPO_MECHANICS_FALLBACK_NOT_REGISTERED"
                 ),
-                "verifyTask": row["verify_task"] if row else "repo:ci",
+                "verifyTask": row.task if row else "repo:ci",
                 "queueVerifyTask": (
-                    row.get("queue_verify_task", row["verify_task"]) if row
+                    row.queue_task if row
                     else "repo:ci"
                 ),
             })
@@ -1977,19 +1972,8 @@ def validate_formal_issue_census(
 
 
 
-def validate_r21_lego_vocabulary(document: str, *, root: Path = ROOT) -> None:
-    """Keep the already accepted six-role LEGO interface distinct from optional math.
-
-    This is a documentation/source-bound gate, not a universal proof schema.
-    Consumer paths must name existing Owner-native falsification witnesses.
-    """
-    canonical = "L = (identity, responsibility, inputs, outputs, contract, acceptance)"
-    if document.count(canonical) != 1:
-        raise ArchitectureDocsError("R2.1 canonical LEGO contract must be unique")
-    if re.search(r"\bL\s*=\s*\(\s*(?:C\s*,\s*I\s*,\s*O\s*,\s*S\s*,|I\s*,\s*O\s*,\s*A\s*,)", document):
-        raise ArchitectureDocsError("R2.1 competing LEGO mathematical definition")
-    if r"\mathrm{Semantics}(L)" not in document:
-        raise ArchitectureDocsError("R2.1 optional semantics must be distinct from LEGO")
+def validate_architecture_consumer_witnesses(document: str, *, root: Path = ROOT) -> None:
+    """Validate source-bound consumer witnesses, not a prescribed mathematical representation."""
     disabled = {
         "unittest.skip", "unittest.skipIf", "unittest.skipUnless",
         "pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail",
@@ -2233,7 +2217,7 @@ def validate_repository(root: Path = ROOT) -> None:
     method_router = root / METHOD_ROUTER.relative_to(ROOT)
 
     validate_architecture_snapshot_document(current.read_text(encoding="utf-8"))
-    validate_r21_lego_vocabulary(
+    validate_architecture_consumer_witnesses(
         (root / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md").read_text(
             encoding="utf-8"
         ),
