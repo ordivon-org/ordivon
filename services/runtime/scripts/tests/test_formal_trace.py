@@ -160,14 +160,14 @@ class FormalTraceContractTests(unittest.TestCase):
         self.assertTrue(any("formal source drift" in error for error in errors), errors)
 
     def test_terminal_evidence_math_kernel_has_one_native_owner_witness(self):
-        """R2.1 consumer seam: terminal standing requires committed physical evidence."""
+        """Terminal standing requires committed physical evidence."""
         trace, invariants = manifests()
         bindings = {item["id"] for item in trace["formalSpecification"]["modelBindings"]}
         self.assertIn("RuntimeDispatch.TerminalEvidenceIsCommitted", bindings)
         terminal = next(item for item in trace["provingTests"] if item["id"] == "RuntimeDispatch.terminalEvidence")
         self.assertEqual(
             terminal["path"],
-            "crates/ordivon-runtime-core/src/runtime/job_attempt_state.rs",
+            "crates/ordivon-runtime-core/src/runtime/job_attempt_state/lifecycle_tests.rs",
         )
         self.assertEqual(
             terminal["symbol"],
@@ -273,7 +273,7 @@ class FormalTraceContractTests(unittest.TestCase):
                 )
 
     def test_new_model_invariant_cannot_be_claimed_without_a_tlc_check(self):
-        # An independently added R2.1 invariant must be checked, not merely
+        # An independently added invariant must be checked, not merely
         # named in a proof manifest. No extra schema or proof engine is needed.
         config = (ROOT / "formal/RuntimeDispatchR1.cfg").read_text(encoding="utf-8")
         missing = self.module.check_tlc_config_obligations(config, {"NewlyClaimedFormalInvariant"})
@@ -788,8 +788,21 @@ class FormalTraceContractTests(unittest.TestCase):
             {x["standing"] for x in result["standingByWitness"]},
             {"UNKNOWN"},
         )
-        for invalid in ({"/absolute"}, {"services/runtime/../escape"}, {"README.md"}):
+        for invalid in (
+            {"/absolute"},
+            {"services/runtime/../escape"},
+            {"README.md"},
+            {"services/runtime/"},
+            {"services/runtime/a//b"},
+            {"services/runtime/a/./b"},
+            {"services/runtime/a\\b"},
+            {"services/runtime/a/"},
+        ):
             with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "compiler inputs"):
+                    self.module.project_proving_test_source_readsets(
+                        trace, invariants, compiler_inputs=invalid, source_cut="a" * 40
+                    )
                 with self.assertRaisesRegex(ValueError, "compiler inputs"):
                     self.module.project_proving_test_source_impact(trace, invariants, {known}, compiler_inputs=invalid)
 
@@ -803,6 +816,7 @@ class FormalTraceContractTests(unittest.TestCase):
             rust = root / "crates/ordivon-runtime-core/src/lib.rs"
             sql = root / "crates/ordivon-runtime-core/migrations/schema.sql"
             rust.parent.mkdir(parents=True)
+            (rust.parent / "runtime").mkdir()
             sql.parent.mkdir(parents=True)
             rust.write_text("fn original() {}\n", encoding="utf-8")
             sql.write_text("CREATE TABLE original(id INTEGER);\n", encoding="utf-8")
@@ -847,6 +861,63 @@ class FormalTraceContractTests(unittest.TestCase):
                 self.assertEqual(len(receipt["sourcePaths"]), 2)
                 self.assertTrue(any(path.endswith(".sql") for path in receipt["sourcePaths"]))
                 self.assertFalse(receipt["proofReuseAdmissible"])
+                unextended = depfile.read_text(encoding="utf-8")
+                env_row = "# env-dep:CARGO_MANIFEST_DIR=" + str(root / "crates/ordivon-runtime-core") + "\n"
+                depfile.write_text(unextended + env_row, encoding="utf-8")
+                with_env = self.module._native_libtest_depfile_receipt(bin_path, sha)
+                self.assertEqual(with_env["sourcePaths"], receipt["sourcePaths"])
+                self.assertNotEqual(with_env["compilerEnvironmentDigest"], receipt["compilerEnvironmentDigest"])
+                # Actual PG rustc dep-info includes SQL via absolute
+                # include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...)).
+                absolute_sql = str(sql)
+                abs_depfile = unextended.replace(native_inputs[1], absolute_sql) + env_row
+                depfile.write_text(abs_depfile, encoding="utf-8")
+                absolute_receipt = self.module._native_libtest_depfile_receipt(bin_path, sha)
+                self.assertEqual(absolute_receipt["sourcePaths"], receipt["sourcePaths"])
+                self.assertEqual(absolute_receipt["sourceGitBlobsDigest"], receipt["sourceGitBlobsDigest"])
+                # Real PG rustc emits both a relative include and an
+                # absolute include of the same tracked SQL blob.
+                doubled_inputs = [*native_inputs, absolute_sql]
+                joined_double = " ".join(doubled_inputs)
+                paired = (
+                    f"{depfile}: {joined_double}\n\n{bin_path}: {joined_double}\n\n"
+                    + "\n".join(f"{path}:" for path in doubled_inputs)
+                    + "\n" + env_row
+                )
+                depfile.write_text(paired, encoding="utf-8")
+                merged = self.module._native_libtest_depfile_receipt(bin_path, sha)
+                self.assertEqual(merged["sourcePaths"], receipt["sourcePaths"])
+                self.assertEqual(merged["sourceGitBlobsDigest"], receipt["sourceGitBlobsDigest"])
+                self.assertEqual(merged["rawSourcePathCount"], 3)
+                self.assertEqual(merged["canonicalAliasPaths"], ["services/runtime/crates/ordivon-runtime-core/migrations/schema.sql"])
+                self.assertNotEqual(merged["compilerSourceAliasDigest"], absolute_receipt["compilerSourceAliasDigest"])
+                # A raw intermediate symlink changes path traversal before
+                # normalization; normalized name alone is not evidence.
+                (rust.parent / "foreign").symlink_to(base, target_is_directory=True)
+                depfile.write_text(unextended.replace(native_inputs[1],
+                    "crates/ordivon-runtime-core/src/foreign/../../migrations/schema.sql"), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "absent|alias|outside"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
+                (rust.parent / "foreign").unlink()
+                for malformed in (
+                    abs_depfile.replace(absolute_sql, str(base / "outside.sql")),
+                    abs_depfile.replace(absolute_sql, str(sql.parent / ".." / "migrations/schema.sql")),
+                    abs_depfile + absolute_sql + ":\n",
+                    abs_depfile.removesuffix(env_row),
+                ):
+                    depfile.write_text(malformed, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        self.module._native_libtest_depfile_receipt(bin_path, sha)
+                for bad in (
+                    env_row + env_row,
+                    "# env-dep:CARGO_MANIFEST_DIR=/elsewhere\n",
+                    "# env-dep:UNKNOWN_KEY=opaque\n",
+                    "# env-dep:CARGO_MANIFEST_DIR\n",
+                ):
+                    depfile.write_text(unextended + bad, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "compiler environment"):
+                        self.module._native_libtest_depfile_receipt(bin_path, sha)
+                depfile.write_text(unextended, encoding="utf-8")
                 original_sql = sql.read_text(encoding="utf-8")
                 sql.write_text("CREATE TABLE different(id TEXT);\n", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "physical/Git blob mismatch"):
@@ -1280,6 +1351,106 @@ class FormalTraceContractTests(unittest.TestCase):
                     self.module.project_proving_test_source_impact(trace, invariants, {bad})
         with self.assertRaisesRegex(ValueError, "exact 40-hex"):
             self.module._git_source_changes("HEAD", "HEAD")
+
+    def test_pg_profile_separates_executed_and_conditional_evidence(self):
+        trace, invariants = manifests()
+        selected = self.module.native_profile_trace(trace, "pg")
+        self.assertEqual(self.module.validate(trace, invariants), [])
+        self.assertEqual(
+            {x["symbol"] for x in selected["provingTests"]},
+            {
+                "provider_replacement_cannot_weaken_r1_guarantees",
+                "terminal_evidence_requires_result_finish_matching_resolution_and_no_current_attempt",
+                "terminal_requires_corresponding_attempt_evidence_and_released_capacity",
+                "orphan_never_projects_as_released_capacity",
+            },
+        )
+        self.assertIn("pg18_concurrent_duplicate_never_creates_second_job",
+                      {x["symbol"] for x in selected["conditionalAcceptanceTests"]})
+        self.assertEqual(selected["contractSeams"], [])
+        self.assertEqual(len(selected["supportingContracts"]), 1)
+        for row in selected["conditionalAcceptanceTests"]:
+            self.assertEqual(row["evidenceMode"], "physical-opt-in")
+            native = self.module._native_witness_name(
+                row, {row["path"].split("/src/")[1][:-3].replace("/", "::") + "::" + row["symbol"]}
+            )
+            with self.assertRaisesRegex(ValueError, "ignored/always-on"):
+                self.module._require_native_test_role(row, {native}, set(), require_ignored=True)
+
+    def test_pg_impact_selects_own_readset_and_never_infers_reuse(self):
+        trace, invariants = manifests()
+        sql = "services/runtime/crates/ordivon-runtime-core/src/pg_admission/live_pg_tests/dispatch_cases.rs"
+        result = self.module.project_proving_test_source_impact(trace, invariants, {sql}, profile="pg")
+        self.assertEqual(result["implementationProfile"], "pg")
+        rows = {row["id"]: row for row in result["standingByWitness"]}
+        self.assertEqual(set(rows), {row["id"] for row in trace["pgNativeWitnesses"]})
+        self.assertEqual(rows["PG.dispatchCAS"]["standing"], "RECHECK_REQUIRED")
+        self.assertEqual(rows["PG.terminalProjection"]["standing"], "UNKNOWN")
+        self.assertFalse(result["proofReuseAdmissible"])
+        observed = self.module.project_proving_test_source_impact(trace, invariants, {sql}, compiler_inputs={sql}, profile="pg")
+        self.assertEqual({x["standing"] for x in observed["standingByWitness"]}, {"RECHECK_REQUIRED"})
+        self.assertEqual(observed["sourceReadsetEvidence"]["implementationProfile"], "pg")
+
+    def test_pg_obligation_rejects_valid_but_unrelated_native_witness(self):
+        trace, invariants = manifests()
+        # Swapping real, correctly registered, same-role tests previously
+        # qualified the wrong property while preserving the complete set.
+        swapped = copy.deepcopy(trace)
+        rows = {row["id"]: row for row in swapped["pgNativeWitnesses"]}
+        a, b = rows["PG.dispatchCAS"], rows["PG.admissionUnique"]
+        for field in ("path", "symbol"):
+            a[field], b[field] = b[field], a[field]
+        self.assertTrue(self.module.validate(swapped, invariants))
+        # Another genuine abstract relation is not interchangeable either.
+        wrong = copy.deepcopy(trace)
+        row = next(row for row in wrong["pgNativeWitnesses"] if row["id"] == "PG.dispatchCAS")
+        row["modelRelations"] = ["RuntimeDispatch.TerminalEvidenceIsCommitted"]
+        self.assertTrue(self.module.validate(wrong, invariants))
+
+    def test_pg_readset_has_actual_runner_and_task_inputs(self):
+        trace, invariants = manifests()
+        evidence = self.module.project_proving_test_source_readsets(trace, invariants, profile="pg")
+        rows = {row["id"]: row["sourcePaths"] for row in evidence["items"]}
+        self.assertIn("services/runtime/mise.toml", rows["proof:runtime:PG.providerContract"])
+        for path in (
+            "services/runtime/scripts/pg_disposable_physical.py",
+            "services/runtime/scripts/tests/test_pg_physical_verification_contract.py",
+            "services/runtime/scripts/tests/test_pg_disposable_physical.py",
+        ):
+            self.assertIn(path, rows["proof:runtime:PG.dispatchCAS"])
+            self.assertNotIn(path, rows["proof:runtime:PG.providerContract"])
+
+    def test_pg_profile_rejects_missing_or_relabelled_witness(self):
+        trace, invariants = manifests()
+        for change in ("missing", "legacy-role", "unknown-relation", "missing-condition"):
+            mutated = copy.deepcopy(trace)
+            rows = mutated["pgNativeWitnesses"]
+            if change == "missing":
+                rows.pop()
+            elif change == "legacy-role":
+                next(row for row in rows if row["evidenceMode"] == "physical-opt-in")["evidenceMode"] = "always-on"
+            elif change == "unknown-relation":
+                rows[0]["modelRelations"] = ["Nonexistent"]
+            else:
+                next(row for row in rows if row["evidenceMode"] == "physical-opt-in").pop("condition")
+            with self.subTest(change=change):
+                self.assertTrue(self.module.validate(mutated, invariants))
+
+    def test_cargo_profile_artifact_rejects_mixed_backend(self):
+        artifact = {
+            "reason": "compiler-artifact",
+            "target": {"name": "ordivon_runtime_core", "kind": ["lib"]},
+            "profile": {"test": True},
+            "features": ["postgres-registry-admission", "runtime-contract"],
+            "executable": "/build/test",
+        }
+        self.assertEqual(self.module._native_cargo_test_artifact(json.dumps(artifact), "pg"), artifact)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            self.module._native_cargo_test_artifact(json.dumps(artifact), "legacy")
+        artifact["features"].append("transactional-runtime")
+        for profile in ("pg", "legacy"):
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                self.module._native_cargo_test_artifact(json.dumps(artifact), profile)
 
     def test_cargo_compiler_artifact_is_not_inferred_from_filenames(self):
         import json

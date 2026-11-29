@@ -3,7 +3,7 @@
 1. Start with the actual product consumer and natural source owner. This package
    operates only on a read-only cross-domain discovery projection; it does not
    override domain-owned ODCS/ODPS, source bytes, scientific facts or finance.
-2. For Data changes, use README.md, docs/AGENT.md, the current Data Lifecycle
+2. For Data changes, use README.md, the current Data Lifecycle
    R6 source census and the applicable producer's native tests.
 3. Use existing DuckDB, Parquet/PyArrow Artifact verification, domain ingest
    and W3C/Bitol standards. No duplicate parser, schema, catalog, broker or scheduler.
@@ -13,8 +13,7 @@
    Produce a new qualified projection for a substantive metadata correction.
 6. Do not delete other owners' data, active Workspace/Job state, retained evidence
    or recovery obligations. Check consumer reachability and owner-native disposal.
-7. For formal LEGO admission, use the repo's Recursive LEGO R2.1 Skill and
-   typed eleven-field contract, rather than inventing a private data calculus.
+7. For OL reasoning, use the task-specific native mathematical structure and consumer contract rather than a fixed declaration or private data calculus.
 8. Formal-first proof chain: `docs/FORMAL_VERIFICATION.md` is the scoped
    specification/model/implementation/consumer map; run `mise run
    data:formal:verify`, then `mise run data:verify` and the affected native
@@ -23,8 +22,20 @@
    integrity. Use exact product/version/port identities; an unrelated
    FALSIFIED or UNKNOWN port remains visible but does not veto a VERIFIED
    selected port. Selected FALSIFIED fails, selected UNKNOWN is unestablished.
-   Run the real CLI counterexample in test_odps_projection.py and the
-   independent Research consumer before claiming this behavior.
-10. For ongoing R1 source changes, follow planning/CONSUMER_BOUND_DELIVERY_SPEC_R1.md.
-    This is a temporary consumer-backed implementation spec, not an extra
-    authority, universal workflow, or permanent onboarding dependency.
+   Run the actual selected-port CLI and independent Research acceptance in
+   data:verify before claiming this behavior.
+10. R1/R2 delivery plans under planning/ are historical design and counterexample
+    evidence, not current task obligations. Recover live obligations from
+    current source, the formal evidence map, actual consumers and existing Host Work.
+11. Capture the final consumer's constraints, exact source/port version, accepted
+    semantics and rights. For reproducible metadata use `project_owned_products.py
+    --at-commit REVISION`; capture the resolved commit. It does not freeze
+    external file bytes. Reuse the shared descriptor-bound reader, not a
+    pathname-based hash fallback. Unsupported operations or unobserved bytes
+    are UNKNOWN in discovery and rejected by strict producer binding.
+12. Distinguish format integrity, factual/scientific truth, rights and consumer
+    outcome. Use the affected Owner's native acceptance and read-back rather
+    than inventing a universal verifier. Use Lean for abstract properties,
+    bounded symbolic checks for pure functions and independent I/O evidence.
+    Real reader/retention/recovery authority remains required for retirement;
+    a database MVCC snapshot is not an external Artifact lease.

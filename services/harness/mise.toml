@@ -2,9 +2,9 @@
 rust = { version = "1.99.1", components = "clippy,rustfmt" }
 powershell = "7.6.8"
 python = "3.15.1"
-uv = "0.13.5"
+uv = "latest"
 
-# Existing Harness source is the actual consumer of the R2.1 StrictLego21
+# Existing Harness source is the actual consumer of the local transition-contract
 # optional-timeout expression. CrossHair performs solver-backed source-path
 # checking under the explicit preconditions, not a deployed Runtime proof.
 [tasks."formal:source-refinement"]
@@ -41,7 +41,7 @@ set -euo pipefail
 test -x /bin/bash
 test -x /usr/bin/awk
 test -x /usr/bin/rg
-uv sync --locked
+uv sync --locked --group build
 uv run python scripts/check_runtime_search_profile.py
 uv lock --check
 mise run formal:source-refinement
@@ -65,9 +65,11 @@ uv run python scripts/check_docs.py
 uv run python scripts/check_evidence.py
 uv run python scripts/demo_deterministic_run.py
 rm -rf build
-# uv sync --locked has already materialized the isolated build backend.
-# Wheel verification must not fetch a second, unbound package from PyPI.
-uv build --offline --wheel --out-dir "$tmp"
+# The non-default build group mirrors build-system.requires in uv.lock.
+# Use that project environment directly so cache pruning cannot make an
+# otherwise-synchronized owner gate lose its PEP 517 backend. The wheel step
+# itself remains offline and cannot fetch an unbound package from PyPI.
+uv build --offline --no-build-isolation --wheel --out-dir "$tmp"
 wheel=$(find "$tmp" -maxdepth 1 -type f -name '*.whl' -print -quit)
 test -n "$wheel"
 uv run python scripts/check_wheel.py "$wheel"
@@ -78,7 +80,7 @@ uv run python scripts/check_wheel.py "$wheel"
 [tasks.queue]
 run = """
 set -euo pipefail
-uv sync --locked
+uv sync --locked --group build
 uv lock --check
 mise run formal:source-refinement
 mise run rust:verify
@@ -101,9 +103,11 @@ uv run python scripts/check_docs.py
 uv run python scripts/check_evidence.py
 uv run python scripts/demo_deterministic_run.py
 rm -rf build
-# uv sync --locked has already materialized the isolated build backend.
-# Wheel verification must not fetch a second, unbound package from PyPI.
-uv build --offline --wheel --out-dir "$tmp"
+# The non-default build group mirrors build-system.requires in uv.lock.
+# Use that project environment directly so cache pruning cannot make an
+# otherwise-synchronized owner gate lose its PEP 517 backend. The wheel step
+# itself remains offline and cannot fetch an unbound package from PyPI.
+uv build --offline --no-build-isolation --wheel --out-dir "$tmp"
 wheel=$(find "$tmp" -maxdepth 1 -type f -name '*.whl' -print -quit)
 test -n "$wheel"
 uv run python scripts/check_wheel.py "$wheel"
@@ -141,22 +145,7 @@ description = "Native bounded Provider Call TLC via upstream digest-verified too
 run = """
 set -euo pipefail
 runtime_root="$(realpath ../../services/runtime)"
-cached_jar="$(python3 - "$runtime_root" <<'PY_JAR'
-import json
-from pathlib import Path
-import sys
-root = Path(sys.argv[1])
-lock = json.loads((root / "formal/toolchain.lock.json").read_text())
-print((root / lock["cacheRelativePath"]).resolve())
-PY_JAR
-)"
-if ! printenv ORDIVON_TLA_TOOLS_JAR >/dev/null; then
-  if [[ ! -f "$cached_jar" ]]; then
-    "$runtime_root/scripts/tla-formal" bootstrap
-  fi
-  export ORDIVON_TLA_TOOLS_JAR="$cached_jar"
-fi
-"$runtime_root/scripts/tla-formal" verify
+export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
 (
   cd formal
   java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tla2sany.SANY ProviderClaimR1.tla

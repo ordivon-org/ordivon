@@ -63,6 +63,54 @@ theorem falsified_requires_two_different_observed_digests
       · simp [digestVerdict, hEqual] at h
       · exact ⟨d, o, rfl, rfl, hEqual⟩
 
+-- Committed metadata observation is a local-only all-or-nothing read.
+-- A promised remote object is not a locally observed blob. Acquisition is
+-- a separate effect; this observation cannot complete an incomplete cut.
+def localBlobSnapshot : List (Option Nat) → Option (List Nat)
+  | [] => some []
+  | none :: _ => none
+  | some x :: tail => (localBlobSnapshot tail).map (fun xs => x :: xs)
+
+theorem missing_local_blob_rejects (xs : List (Option Nat))
+    (missing : none ∈ xs) : localBlobSnapshot xs = none := by
+  induction xs with
+  | nil => simp at missing
+  | cons head tail ih =>
+    cases head with
+    | none => rfl
+    | some value =>
+      have h : none ∈ tail := by simpa using missing
+      simp [localBlobSnapshot, ih h]
+
+theorem complete_local_snapshot (xs : List Nat) :
+    localBlobSnapshot (xs.map some) = some xs := by
+  induction xs with
+  | nil => rfl
+  | cons head tail ih => simp [localBlobSnapshot, ih]
+
+theorem local_snapshot_has_no_omitted_blob (xs : List (Option Nat))
+    (observed : List Nat) (h : localBlobSnapshot xs = some observed) :
+    xs = observed.map some := by
+  induction xs generalizing observed with
+  | nil =>
+    simp [localBlobSnapshot] at h
+    simp [← h]
+  | cons head tail ih =>
+    cases head with
+    | none => simp [localBlobSnapshot] at h
+    | some value =>
+      cases ht : localBlobSnapshot tail with
+      | none => simp [localBlobSnapshot, ht] at h
+      | some rest =>
+        have eq : value :: rest = observed := by
+          simpa [localBlobSnapshot, ht] using h
+        rw [← eq]
+        simp [ih rest ht]
+
+#print axioms missing_local_blob_rejects
+#print axioms complete_local_snapshot
+#print axioms local_snapshot_has_no_omitted_blob
+
 -- Selected output integrity is a consumer-scoped decision, not a summary
 -- of unrelated ports. The caller has already resolved and uniquely identified
 -- the requested product/version/port set. This model proves only its verdict
@@ -182,6 +230,79 @@ theorem admitting_new_version_preserves_unique_identity
   · simp [admitUnique, hIn] at hAdmitted
     cases hAdmitted
     exact List.nodup_cons.mpr ⟨hIn, hKnown⟩
+
+-- Inverse uniqueness: distinct surface spellings may denote the same
+-- projected UUID. Compare the semantic key before admission, not the spelling.
+-- The normalization function abstracts the existing native UUID parser;
+-- opaque identifiers are not globally lowercased. Versions remain independent.
+def projectedProductKey (normalize : String → String)
+    (candidate : ProductIdentity) : ProductIdentity :=
+  (normalize candidate.1, candidate.2)
+
+def admitProjectedUnique (normalize : String → String)
+    (known : List ProductIdentity) (candidate : ProductIdentity) :
+    Option (List ProductIdentity) :=
+  admitUnique (known.map (projectedProductKey normalize))
+    (projectedProductKey normalize candidate)
+
+theorem projected_alias_same_version_rejected
+    (normalize : String → String) (a b version : String)
+    (alias : normalize a = normalize b) :
+    admitProjectedUnique normalize [(a, version)] (b, version) = none := by
+  simp [admitProjectedUnique, projectedProductKey, admitUnique, alias]
+
+theorem projected_distinct_version_admitted
+    (normalize : String → String) (a b v1 v2 : String)
+    (different : v2 ≠ v1) :
+    admitProjectedUnique normalize [(a, v1)] (b, v2) =
+      some [(normalize b, v2), (normalize a, v1)] := by
+  simp [admitProjectedUnique, projectedProductKey, admitUnique, different]
+
+-- Discovery may contain anonymous rows. Only explicit IDs participate
+-- in the uniqueness obligation. Payload equality never merges identities.
+def explicitDistributionIds (rows : List (Option String × Nat)) : List String :=
+  rows.filterMap (fun row => row.1)
+
+def distributionIdentityQualified (rows : List (Option String × Nat)) : Prop :=
+  (explicitDistributionIds rows).Nodup
+
+theorem duplicate_distribution_id_rejected (id : String) (a b : Nat) :
+    ¬ distributionIdentityQualified [(some id, a), (some id, b)] := by
+  simp [distributionIdentityQualified, explicitDistributionIds]
+
+theorem same_payload_distinct_ids_not_redundancy (a b : String) (digest : Nat)
+    (distinct : a ≠ b) :
+    distributionIdentityQualified [(some a, digest), (some b, digest)] := by
+  simp [distributionIdentityQualified, explicitDistributionIds, distinct]
+
+#print axioms duplicate_distribution_id_rejected
+#print axioms same_payload_distinct_ids_not_redundancy
+-- Abstract one decoded object, before any last-wins dictionary conversion.
+-- A decoder supplies decoded key spelling and finite-number qualification.
+-- Each nested object must independently satisfy this same predicate.
+def metadataObjectQualified (members : List (String × Nat))
+    (finite : Bool) : Prop :=
+  (members.map Prod.fst).Nodup ∧ finite = true
+
+theorem repeated_metadata_member_rejected (key : String) (a b : Nat)
+    (finite : Bool) :
+    ¬ metadataObjectQualified [(key, a), (key, b)] finite := by
+  simp [metadataObjectQualified]
+
+theorem nonfinite_metadata_rejected (members : List (String × Nat)) :
+    ¬ metadataObjectQualified members false := by
+  simp [metadataObjectQualified]
+
+theorem distinct_finite_members_qualified (a b : String) (x y : Nat)
+    (h : a ≠ b) : metadataObjectQualified [(a, x), (b, y)] true := by
+  simp [metadataObjectQualified, h]
+
+#print axioms repeated_metadata_member_rejected
+#print axioms nonfinite_metadata_rejected
+#print axioms distinct_finite_members_qualified
+
+#print axioms projected_alias_same_version_rejected
+#print axioms projected_distinct_version_admitted
 
 #print axioms verified_requires_equal_observed_digests
 #print axioms falsified_requires_two_different_observed_digests

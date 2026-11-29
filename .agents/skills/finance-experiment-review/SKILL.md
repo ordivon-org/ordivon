@@ -136,6 +136,17 @@ Archived web pages, blank revision flags and SHA-256 digests do
 not prove historical first-publication timestamps. This consumer
 never creates capital or trading authority.
 
+### Historical macro vintage source: Philadelphia Fed ROUTPUT
+
+When ALFRED is unavailable, the existing Finance multi-frequency as-of
+consumer can optionally accept the real Philadelphia Fed ROUTPUT workbook.
+See `domains/capital/docs/FINANCE_RTDSM_ROUTPUT_R1.md` for exact source,
+digest, source-clock, reproduction and optional CLI flags. Use the native
+Calamine dependency in the research group. Do not use the current GDP
+series to fill an earlier missing vintage; do not compute a level ratio
+across rebasing vintages. GDP is macro context, not an ETF fill or
+a global liquidity score.
+
 ## Method
 
 1. Select the simplest cash-flow-matched passive benchmark before claiming a
@@ -257,7 +268,7 @@ stores a durable model, invokes a broker or requests financial permissions.
 ## Evidence and qualification
 
 Native owner verification:
-`mise run //domains/capital:verify`. R2.1 source plan CA10 is in
+`mise run //domains/capital:verify`. Source responsibility CA10 is in
 `planning/lego-plan-r1.json`; external owner and physical module inventory
 remain authoritative in `config/external_owner_census.json` and
 `config/capital_domain_taxonomy.json`. Formal model proof, external data

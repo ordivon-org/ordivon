@@ -14,6 +14,7 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 from opentelemetry.propagate import inject as inject_trace_context
 
 from ..logic.owner_protocol import OwnerToolCaller as OwnerToolCaller
+from ..logic.runtime_status import valid_runtime_status_envelope
 from ..security import (
     OwnerCallError as OwnerCallError,
 )
@@ -38,7 +39,7 @@ from ..security import (
 from ..security import (
     _validate_windows_private_secret_file as _validate_windows_private_secret_file,
 )
-from .owner_endpoint_config import owner_endpoints_from_env
+from .owner_endpoint_config import harness_profile_configuration_error, owner_endpoints_from_env
 from .owner_error_decode import extract_owner_tool_error as _extract_owner_tool_error
 
 _LOG = logging.getLogger("ordivon_gateway.upstream")
@@ -146,6 +147,10 @@ class McpOwnerCaller:
         endpoint = self._owners.get(owner_id)
         if endpoint is None:
             return "owner endpoint is not configured"
+        if owner_id == "runtime.harness":
+            error = harness_profile_configuration_error(endpoint, self._owners.get("runtime.linux"))
+            if error is not None:
+                return error
         identity_required = owner_id.startswith("runtime.") or owner_id in {
             "skills",
             "host",
@@ -317,17 +322,7 @@ class McpOwnerCaller:
             # tool-output-schema lookup. Guard the versioned envelope here,
             # then defer readiness truth (including malformed booleans) to
             # the existing B03 strict owner projection.
-            node = payload.get("node")
-            targets = payload.get("targets")
-            if (
-                type(payload.get("schemaVersion")) is not int
-                or payload["schemaVersion"] != 1
-                or not isinstance(node, dict)
-                or not isinstance(node.get("nodeId"), str)
-                or not node["nodeId"]
-                or not isinstance(targets, list)
-                or not all(isinstance(target, dict) for target in targets)
-            ):
+            if not valid_runtime_status_envelope(payload):
                 raise OwnerCallError(
                     "Owner returned invalid runtime.describe status envelope",
                     owner_id=owner_id,

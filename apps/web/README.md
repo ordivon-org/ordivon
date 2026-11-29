@@ -104,11 +104,9 @@ evidence/HUMAN-RAIL-BROWSER-E2E-R1.json
 
 ## Toolchain
 
-Accepted owner toolchain:
-
-- Node 26.12.1;
-- pnpm 12.16.1;
-- TypeScript 7.0.2.
+The accepted toolchain pins are the native [mise configuration](mise.toml)
+and [package manifest](package.json); use those rather than a second
+hand-maintained version table.
 
 `skipLibCheck` is enabled because the current
 Fastify/Pino/`thread-stream@4.2.0` declaration graph references the removed
@@ -224,3 +222,10 @@ the current owner; the page is not a live subscription. Browser E2E checks
 issue -> view -> revoke -> refresh -> logout -> denial using the existing
 virtual authenticator. The framework-independent observation/authorization
 boundary is the reference behavior for future React/Solid/UI SDK consumers.
+
+
+Terminal approval evidence follows the committed Effect: a live pending
+approval lookup excludes committed Effects, and the native approval write
+does not reopen a consumed record or replace its Principal/digest binding.
+Exact replay still returns the historical receipt without changing quota.
+This is a Web owner record invariant, not a new authorization provider.
