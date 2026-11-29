@@ -142,3 +142,12 @@ def test_result_does_not_disclose_raw_page_query_or_fetch_error():
     assert result["conversationFetchError"] == "OBSERVED"
     assert "synthetic-query" not in str(result)
     assert "synthetic-private-error" not in str(result)
+
+
+def test_challenge_metadata_withholds_output_from_the_single_snapshot():
+    p = page()
+    p.evaluate.return_value["title"] = "Just a moment..."
+    result = read(SimpleNamespace(contexts=[SimpleNamespace(pages=[p])]))
+    assert result["standing"] == "CHALLENGE_GATED"
+    assert result["assistantOutput"] is None
+    assert [call[0] for call in p.method_calls] == ["evaluate"]

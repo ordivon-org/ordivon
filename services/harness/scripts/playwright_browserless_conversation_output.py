@@ -18,7 +18,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from browserless_substrate import BrowserlessEndpoint
-from chatgpt_provider_gate import challenge_gated
+from chatgpt_provider_gate import cloudflare_challenge_metadata
 from chatgpt_provider_resource import canonical_chatgpt_resource, chatgpt_resource_from_page_url
 from conversation_output_evidence import (
     DOM_SNAPSHOT_ARGS,
@@ -128,9 +128,11 @@ def read_existing_playwright_output(
         if len(pages) != 1:
             return withheld("TARGET_AMBIGUOUS")
         page = pages[0]
-        if challenge_gated(page):
-            return withheld("CHALLENGE_GATED")
         snapshot = page.evaluate(DOM_SNAPSHOT_EXPRESSION, DOM_SNAPSHOT_ARGS)
+        if isinstance(snapshot, dict) and cloudflare_challenge_metadata(
+            str(snapshot.get("url", "")), str(snapshot.get("title", ""))
+        ):
+            return withheld("CHALLENGE_GATED")
         contexts_after = browser.contexts
         if len(contexts_after) != 1 or contexts_after[0] is not context:
             return withheld("TARGET_RESOURCE_DRIFTED")

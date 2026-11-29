@@ -36,10 +36,10 @@ DOM_SNAPSHOT_EXPRESSION = """({mainSelector, messageSelector, stopSelector, fetc
         })) : [];
     const error = [...document.querySelectorAll(fetchErrorSelector)].find(visible);
     return {
-        url: location.href, messages,
+        url: location.href, title: document.title, messages,
         generating: [...document.querySelectorAll(stopSelector)].some(visible),
         fetchError: error ? error.innerText.trim().slice(0, 240) : null,
-        challenge: [...document.querySelectorAll(challengeSelector)].some(visible)
+        challenge: document.querySelector(challengeSelector) !== null
     };
 }"""
 
