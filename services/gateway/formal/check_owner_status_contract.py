@@ -6,6 +6,8 @@ Specification:
   - Malformed/contradictory flags are UNKNOWN, never positive availability.
   - Source Owner target inventory must be a list with exactly one matching
     identity; explicitly supplied context inventories must be lists.
+  - Present canonical Windows inventory is authoritative. Ready requires a
+    nonempty valid canonical inventory when that representation is supplied.
   - Gateway does not create physical Owner truth.
 
 This enumerates a finite adversarial input domain. It is not a universal
@@ -115,25 +117,50 @@ async def check() -> dict[str, int]:
         "available": True,
         "windowsAuthorities": ["limited"],
     }
+    envelope: dict[str, Any] = {
+        "schemaVersion": 1,
+        "node": {"nodeId": "windows-native"},
+    }
     inventory_cases: list[tuple[dict[str, Any], bool]] = [
-        ({"targets": [qualified]}, False),  # No Runtime protocol version.
-        ({"schemaVersion": True, "targets": [qualified]}, False),  # bool is not int.
-        ({"schemaVersion": 2, "targets": [qualified]}, False),  # Unknown version.
-        ({"schemaVersion": 1}, False),  # Missing targets container.
-        ({"schemaVersion": 1, "targets": None}, False),
-        ({"schemaVersion": 1, "targets": {"target": qualified}}, False),
-        ({"schemaVersion": 1, "targets": []}, False),  # No matching route.
-        ({"schemaVersion": 1, "targets": [qualified, qualified]}, False),  # Ambiguous match.
-        ({"schemaVersion": 1, "targets": [{**qualified, "windowsAuthorities": None}]}, False),
-        ({"schemaVersion": 1, "targets": [{**qualified, "windowsContexts": None}]}, False),
+        ({"node": envelope["node"], "targets": [qualified]}, False),  # No Runtime protocol version.
+        ({**envelope, "schemaVersion": True, "targets": [qualified]}, False),  # bool is not int.
+        ({**envelope, "schemaVersion": 2, "targets": [qualified]}, False),  # Unknown version.
+        ({**envelope}, False),  # Missing targets container.
+        ({**envelope, "targets": None}, False),
+        ({**envelope, "targets": {"target": qualified}}, False),
+        ({**envelope, "node": {"nodeId": " \t "}, "targets": [qualified]}, False),
+        ({**envelope, "targets": []}, False),  # No matching route.
+        ({**envelope, "targets": [qualified, qualified]}, False),  # Ambiguous match.
+        ({**envelope, "targets": [{**qualified, "windowsAuthorities": None}]}, False),
+        ({**envelope, "targets": [{**qualified, "windowsContexts": None}]}, False),
         (
             {
-                "schemaVersion": 1,
+                **envelope,
                 "targets": [{"target": "windows_native", "configured": True, "available": True}],
             },
             True,
         ),
-        ({"schemaVersion": 1, "targets": [{**qualified, "windowsContexts": []}]}, True),
+        ({**envelope, "targets": [{**qualified, "windowsContexts": []}]}, False),
+        (
+            {**envelope, "targets": [{**qualified, "windowsContexts": [{}]}]},
+            False,
+        ),
+        (
+            {**envelope, "targets": [{**qualified, "windowsContexts": ["invalid"]}]},
+            False,
+        ),
+        (
+            {
+                **envelope,
+                "targets": [
+                    {
+                        **qualified,
+                        "windowsContexts": [{"identity": "service", "privilege": "limited"}],
+                    }
+                ],
+            },
+            True,
+        ),
     ]
     malformed_inventories = 0
     for response, should_be_available in inventory_cases:

@@ -7,7 +7,6 @@ remain distinct from present file observations and from execution policy.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -16,25 +15,18 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .assets import UnstableBlobError, hash_file
+from .production_source_io import canonical_relative_file_path, read_bound_object, relative_child
 
 _KIND = "ordivon.media.operation-lineage"
 _NAME = "operation-lineage.json"
 
 
 def _read_production_file(root: Path, relative: str) -> Path:
-    """No absolute paths, .., Windows separators or Production symlink escape."""
-    if not isinstance(relative, str) or not relative or "\\" in relative:
-        raise ValueError("invalid operation lineage relative path")
-    path = Path(relative)
-    if (
-        path.is_absolute()
-        or ":" in relative.split("/")[0]
-        or any(part in ("", ".", "..") for part in relative.split("/"))
-    ):
+    """Resolve one canonical Production file, not the Production directory."""
+    if not canonical_relative_file_path(relative):
         raise ValueError(f"operation lineage path is not safely relative: {relative}")
-    resolved_root = root.resolve()
-    candidate = (resolved_root / path).resolve()
-    if candidate == resolved_root or not candidate.is_relative_to(resolved_root):
+    candidate = relative_child(root, relative)
+    if candidate == root.resolve():
         raise ValueError(f"operation lineage path escapes Production root: {relative}")
     return candidate
 
@@ -106,8 +98,7 @@ def project_operation_impact(
     if _NAME not in source_documents:
         return None
     lineage_path = _read_production_file(root, _NAME)
-    source_bytes = lineage_path.read_bytes()
-    lineage = json.loads(source_bytes)
+    lineage, source_digest = read_bound_object(lineage_path)
     schema = json.loads(
         (Path(__file__).resolve().parents[2] / "schemas/operation-lineage.schema.json").read_text(
             encoding="utf-8"
@@ -218,7 +209,7 @@ def project_operation_impact(
         "schemaVersion": 1,
         "kind": "ordivon.media.operation-impact-projection",
         "productionId": production["id"],
-        "sourceManifestSha256": "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
+        "sourceManifestSha256": source_digest,
         "truthRole": "bounded-point-in-time-local-dependency-observation",
         "actionCachePresent": False,
         "cacheReuseAuthorized": False,

@@ -104,19 +104,16 @@ def _read_receipt(path: Path) -> dict[str, object]:
     return receipt
 
 
-def _nearest_rank(values: list[int], percentile: int) -> int:
+def _percentiles(values: list[int]) -> dict[str, int]:
+    """Evaluate nearest-rank P50/P95/P99 from one sorted sample."""
     if not values:
         raise ValueError("percentile requires at least one value")
     ordered = sorted(values)
-    rank = max(1, math.ceil((percentile / 100) * len(ordered)))
-    return ordered[rank - 1]
-
-
-def _percentiles(values: list[int]) -> dict[str, int]:
     return {
-        "p50": _nearest_rank(values, 50),
-        "p95": _nearest_rank(values, 95),
-        "p99": _nearest_rank(values, 99),
+        f"p{percentile}": ordered[
+            max(1, math.ceil((percentile / 100) * len(ordered))) - 1
+        ]
+        for percentile in (50, 95, 99)
     }
 
 
@@ -124,7 +121,21 @@ def build_profile(receipt_paths: Iterable[Path], expected_attempts: int | None) 
     paths = sorted({Path(path).resolve() for path in receipt_paths}, key=lambda value: value.as_posix())
     if not paths:
         raise ValueError("at least one receipt is required")
-    receipts = [_read_receipt(path) for path in paths]
+    receipt_files = [(path, _read_receipt(path)) for path in paths]
+    receipts_by_identity: dict[tuple[str, str], tuple[Path, dict[str, object]]] = {}
+    for path, receipt in receipt_files:
+        identity = (str(receipt["jobId"]), str(receipt["attemptId"]))
+        previous = receipts_by_identity.get(identity)
+        if previous is None:
+            receipts_by_identity[identity] = (path, receipt)
+            continue
+        previous_path, previous_receipt = previous
+        if receipt != previous_receipt:
+            raise ValueError(
+                "conflicting receipts for identity "
+                f"jobId={identity[0]} attemptId={identity[1]}: {previous_path} vs {path}"
+            )
+    receipts = [receipt for _, receipt in receipts_by_identity.values()]
     receipt_count = len(receipts)
 
     if expected_attempts is not None:

@@ -59,8 +59,6 @@ SQLITE_LEGACY_SOURCE_CALLS: dict[str, int] = {
     # RW12 source-only immutable SQLite snapshot importer into a NON-AUTHORITATIVE PG stage.
     # Retire this one-shot reader after native Rust PostgreSQL consumer promotion.
     'services/runtime/scripts/postgres_registry_stage.py': 1,
-    # Retired Host v1 historical read/projection tools, not current Host v2 state.
-    'platform/workstation/scripts/host_historical_projection.py': 2,
     # Experimental stand-alone local sources, not admitted production PG state.
     'services/harness/research/experiments/browser-security-r4/cf07_metadata_snapshot.py': 1,
     'apps/chaoxing-autosign/chaoxing_mvp/ledger.py': 1,
@@ -70,7 +68,7 @@ SQLITE_LEGACY_SOURCE_CALLS: dict[str, int] = {
     'services/harness/scripts/browser_security_witness_source.py': 1,
     'services/harness/scripts/campaign_materialization.py': 1,
     'services/harness/scripts/cft_human_session.py': 2,
-    'services/harness/scripts/harness_p0_scale_acceptance.py': 1,
+    # Harness scale acceptance now uses disposable PostgreSQL schemas.
     'services/harness/scripts/materialization_reconciliation_archive.py': 1,
     'services/harness/scripts/playwright_browserless_turn_once.py': 1,
     'services/harness/scripts/sqlite_conversation_binding.py': 3,
