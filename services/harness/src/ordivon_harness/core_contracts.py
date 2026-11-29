@@ -10,12 +10,12 @@ from anc_canonical import (
     JsonValue,
     canonical_bytes,
     canonical_digest,
+    validate_digest,
     validate_json_value,
 )
 
 from .structured_result_conformance import validate_structured_result_schema
 
-_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TRACEPARENT_RE = re.compile(r"^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
 _CONTENT_POLICIES = {"metadata-only", "bounded-private-content"}
 STRUCTURED_COMPLETION_MODE = "structured-result-v1"
@@ -39,12 +39,6 @@ def _identity(value: str, prefix: str, label: str) -> str:
     _text(value, label, max_bytes=300)
     if not value.startswith(prefix + ":"):
         raise ValueError(f"{label} must start with {prefix}:")
-    return value
-
-
-def _digest(value: str, label: str) -> str:
-    if not isinstance(value, str) or _DIGEST_RE.fullmatch(value) is None:
-        raise ValueError(f"{label} must be sha256:<64 lowercase hex>")
     return value
 
 
@@ -87,7 +81,7 @@ class HarnessBoundReference:
     def __post_init__(self) -> None:
         _text(self.ref, "Harness reference", max_bytes=1_024)
         _text(self.kind, "Harness reference kind", max_bytes=200)
-        _digest(self.digest, "Harness reference digest")
+        validate_digest(self.digest, "Harness reference digest")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {"ref": self.ref, "kind": self.kind, "digest": self.digest}
@@ -214,8 +208,8 @@ class HarnessRunContract:
         _text(self.provider_id, "Harness Provider identity", max_bytes=300)
         _text(self.adapter_id, "Harness Adapter identity", max_bytes=300)
         _text(self.requested_model_id, "Harness requested model identity", max_bytes=300)
-        _digest(self.tool_catalog_digest, "Harness Tool catalog digest")
-        _digest(self.tool_grant_digest, "Harness Tool grant digest")
+        validate_digest(self.tool_catalog_digest, "Harness Tool catalog digest")
+        validate_digest(self.tool_grant_digest, "Harness Tool grant digest")
         _json_object(self.budget, "Harness budget")
         _json_object(self.completion_contract, "Harness completion contract")
         if self.completion_contract.get("mode") == STRUCTURED_COMPLETION_MODE:
@@ -237,7 +231,9 @@ class HarnessRunContract:
             raise ValueError(
                 "structured completion conformancePolicy requires structured-result-v1"
             )
-        object.__setattr__(self, "budget", MappingProxyType(dict(self.budget)))
+        budget_snapshot = _thaw_json(self.budget)
+        assert isinstance(budget_snapshot, dict)
+        object.__setattr__(self, "budget", _freeze_json(budget_snapshot))
         completion_snapshot = _thaw_json(self.completion_contract)
         assert isinstance(completion_snapshot, dict)
         object.__setattr__(
@@ -245,7 +241,7 @@ class HarnessRunContract:
             "completion_contract",
             _freeze_json(completion_snapshot),
         )
-        if self._schema_version not in {1, 2}:
+        if type(self._schema_version) is not int or self._schema_version not in {1, 2}:
             raise ValueError("Harness Run Contract schema version is unsupported")
         if self._schema_version == 1:
             if self._legacy_correlation is None:
@@ -288,7 +284,7 @@ class HarnessRunContract:
             "requestedModelId": self.requested_model_id,
             "toolCatalogDigest": self.tool_catalog_digest,
             "toolGrantDigest": self.tool_grant_digest,
-            "budget": dict(self.budget),
+            "budget": _thaw_json(self.budget),
             "completionContract": _thaw_json(self.completion_contract),
             "systemManifestRef": self.system_manifest_ref.to_dict(),
             "createdAtMs": self.created_at_ms,
@@ -306,7 +302,11 @@ class HarnessRunContract:
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> HarnessRunContract:
         schema_version = value.get("schemaVersion")
-        if schema_version not in {1, 2} or value.get("kind") != "ordivon.harness-run-contract":
+        if (
+            type(schema_version) is not int
+            or schema_version not in {1, 2}
+            or value.get("kind") != "ordivon.harness-run-contract"
+        ):
             raise ValueError("HarnessRunContract version or kind is invalid")
         expected = {
             "schemaVersion",
