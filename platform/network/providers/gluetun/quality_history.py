@@ -563,8 +563,11 @@ def observe(*, hours: int) -> dict[str, object]:
             and relevant[-1].country == catalog_identity
             and relevant[-1].start + WARMUP <= start):
         try:
-            recent = paired_matrix(http_query("probe_success", start, now),
-                                   http_query("probe_duration_seconds", start, now), start, now)
+            recent = paired_matrix(
+                http_query("probe_success", start, now),
+                http_query("probe_duration_seconds", start, now),
+                start, now, allow_untimed_failures=True,
+            )
             performance_ok = path_compliance(recent, start, now, RECOVERY_P90_BUDGET_MS)
         except (OSError, ValueError):
             pass  # Optional performance telemetry cannot veto availability evidence.

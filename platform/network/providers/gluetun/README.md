@@ -498,6 +498,22 @@ hostname-to-record mapping changes. The live provider must not be restarted
 by a source-only PR.
 
 
+### Current-session probe performance contract
+
+The active-path observer consumes original Prometheus `probe_success` and
+`probe_duration_seconds` samples for the three business probe jobs. It
+reports `recommended.performanceCompliant` on a qualified working session.
+A failed probe supplies its own bad outcome even when the exporter omitted
+its duration. A successful probe needs a finite duration from the same
+source and timestamp. Preserve unknown on ambiguous success identity,
+replayed timestamps, or insufficient coverage of the ten-minute window.
+
+One sustained bad lane suffices for false. True requires sustained good
+evidence on all three lanes. A lone spike cannot establish degradation.
+The result describes these probes. A working session with false performance
+gets `HOLD_DEGRADED` with no trial country. Historical latency ranking
+continues to require measured success/duration pairs.
+
 ### Nearby country pool and latency admission
 
 The stable image can enforce membership in the three-country pool for every
