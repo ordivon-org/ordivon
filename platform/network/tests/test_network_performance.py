@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from subprocess import CompletedProcess
+import json
 import sys
 
+import pytest
 from hypothesis import given, strategies as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "providers/gluetun"))
@@ -63,3 +66,55 @@ def test_replayed_scrape_never_confirms_coverage(index):
     valid = lane([1] * 20)
     replay = PairedSeries(valid.labels, valid.samples[:index] + valid.samples[index - 1:])
     assert path_compliance(dict.fromkeys(JOBS, replay), START, END, 1500) is None
+
+
+@pytest.mark.parametrize(("outcomes", "durations", "expected", "replay"), [
+    pytest.param([0] * 20, [None] * 20, False, False, id="independent-failures-without-duration"),
+    pytest.param([1] * 4 + [0] * 16, [.1] * 4 + [None] * 16, False, False, id="loss-after-good"),
+    pytest.param([0] * 4 + [1] * 16, [None] * 4 + [.1] * 16, True, False, id="recovery-after-loss"),
+    pytest.param([1] * 20, [.1] * 19 + [None], None, False, id="untimed-success"),
+    pytest.param([1] * 20, [.1] * 19 + [4], True, False, id="single-spike"),
+    pytest.param([1] * 20, [4] * 20, False, False, id="sustained-slow-success"),
+    pytest.param([0] * 20, [None] * 20, None, True, id="one-failure-replayed"),
+])
+def test_working_session_report_from_native_rows(monkeypatch, outcomes, durations, expected, replay):
+    import observe_active
+    import quality_history as history
+
+    def native_read(argv, **kwargs):
+        if argv[:2] == ["/usr/bin/podman", "exec"]:
+            server = {"vpn": "wireguard", "country": "Japan", "ips": ["192.0.2.1"]}
+            return CompletedProcess(argv, 0, json.dumps({"surfshark": {"servers": [server]}}))
+        if argv[0] == "/usr/bin/journalctl":
+            since = datetime.now(timezone.utc) - timedelta(hours=1)
+            line = since.strftime("%Y-%m-%dT%H:%M:%SZ") + " [wireguard] Connecting to 192.0.2.1:443"
+            return CompletedProcess(argv, 0, line)
+        raise AssertionError(f"Unexpected external operation: {argv[0]}")
+
+    def query(metric, start, end):
+        rows = []
+        for job in JOBS:
+            success = metric == "probe_success"
+            values = outcomes if success else durations
+            if job != JOBS[0]:
+                values = [1 if success else .1] * 20
+            samples = [[start.timestamp() + 30 * i, str(value)]
+                       for i, value in enumerate(values) if value is not None]
+            if job == JOBS[0] and replay:
+                samples = samples[:1] * len(samples)
+            if samples:
+                rows.append({"metric": {"__name__": metric, "job": job, "instance": job},
+                             "values": samples})
+        return rows
+
+    monkeypatch.setattr(history.subprocess, "run", native_read)
+    monkeypatch.setattr(history, "http_query", query)
+    monkeypatch.setattr(history, "recent_failure_witness", lambda now: False)
+    monkeypatch.setattr(observe_active, "observe", lambda: {
+        "standing": "QUALIFIED_ACTIVE_SAMPLE", "currentCatalogCountry": "Japan",
+    })
+    report = history.observe(hours=1)
+    plan = report["recommended"]
+    assert plan["performanceCompliant"] is expected
+    assert plan["decision"] == ("HOLD_DEGRADED" if expected is False else "HOLD_WORKING_ACTIVE")
+    assert plan["trialCountry"] is None

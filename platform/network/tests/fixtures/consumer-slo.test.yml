@@ -166,3 +166,50 @@ tests:
         exp_samples:
           - labels: 'network:probe_observed_duration_seconds{job="paired",instance="fixture"}'
             value: 0.2
+
+  - name: paired-fast-burn-windows-16x
+    interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x65'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+84x65'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+16x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m"}'
+        values: '1+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="1h"}'
+        values: '0+0x59 1+0x5'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: NetworkSLOFastBurn
+        exp_alerts:
+          - exp_labels: {slo_id: example, severity: page}
+      - eval_time: 65m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts: []
+
+  - name: paired-fast-burn-windows-13x
+    interval: 1m
+    input_series:
+      - series: 'network_slo_expected{slo_id="example"}'
+        values: '1+0x65'
+      - series: 'network_slo_error_budget_ratio{slo_id="example"}'
+        values: '0.01+0x65'
+      - series: 'network_slo_events_total{slo_id="example",result="good"}'
+        values: '0+87x65'
+      - series: 'network_slo_events_total{slo_id="example",result="bad"}'
+        values: '0+13x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="5m"}'
+        values: '1+0x65'
+      - series: 'network_slo_window_evidence_ok{slo_id="example",window="1h"}'
+        values: '0+0x59 1+0x5'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: NetworkSLOFastBurn
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: NetworkSLOEvidenceUnknown
+        exp_alerts: []

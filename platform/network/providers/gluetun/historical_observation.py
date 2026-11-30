@@ -108,18 +108,29 @@ class PairedSeries:
 
 
 def paired_matrix(success_rows: list[dict], duration_rows: list[dict],
-                  start: datetime, end: datetime) -> dict[str, PairedSeries]:
-    """Require exact identity and coordinates, retain original timestamps."""
+                  start: datetime, end: datetime, *,
+                  allow_untimed_failures: bool = False) -> dict[str, PairedSeries]:
+    """Join original coordinates, keeping unmeasured failure latency out of rankings."""
     successes = parse_matrix(success_rows, "probe_success", start, end)
     durations = parse_matrix(duration_rows, "probe_duration_seconds", start, end)
     result = {}
-    for job in successes.keys() & durations.keys():
-        a, b = successes[job], durations[job]
-        if a.labels != b.labels or a.samples.keys() != b.samples.keys():
+    for job, outcomes in successes.items():
+        timing = durations.get(job)
+        if timing is None and not allow_untimed_failures:
             continue
-        result[job] = PairedSeries(a.labels, tuple(
-            PairedSample(stamp, a.samples[stamp], b.samples[stamp])
-            for stamp in sorted(a.samples)))
+        if timing is not None and timing.labels != outcomes.labels:
+            continue
+        measured = timing.samples if timing is not None else {}
+        if allow_untimed_failures:
+            # The live classifier can consume a failed outcome on its own.
+            # Keep a missing latency explicit. A measured value takes precedence.
+            untimed = {stamp: math.nan for stamp, ok in outcomes.samples.items() if ok == 0}
+            measured = untimed | measured
+        if measured.keys() != outcomes.samples.keys():
+            continue
+        result[job] = PairedSeries(outcomes.labels, tuple(
+            PairedSample(stamp, outcomes.samples[stamp], measured[stamp])
+            for stamp in sorted(outcomes.samples)))
     return result
 
 
