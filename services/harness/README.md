@@ -281,10 +281,10 @@ If a new shared mechanism cannot survive deletion against Agent-owned choice, ca
 - the `harness.execution.runtime-search.v1` physical profile requires `/bin/bash`, `/usr/bin/awk`, and `/usr/bin/rg` on the Runtime execution target; these are target executables, not Python dependencies or authority grants;
 - Provider credentials only for the Provider profile actually used.
 
-Repository checks use isolated Ruff rather than assuming it is installed inside the project environment:
+Repository checks consume the locked Ruff version from the owner environment:
 
 ```bash
-uvx ruff==0.17.2 check src tests scripts
+uv run --locked ruff check src tests scripts
 python scripts/check_dependencies.py
 python scripts/check_docs.py
 ```
