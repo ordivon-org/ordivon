@@ -22,6 +22,22 @@ from tests.test_p0_sqlite_store import run_contract
 from tests.test_p0_sqlite_agent_loop import needs_input_result, contract
 
 
+class NativeStatusSelectionTests(unittest.TestCase):
+    def test_explicit_native_failure_never_falls_back_to_python(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            missing = str(Path(directory) / "missing-native-status")
+            with patch.dict(os.environ, {
+                "ORDIVON_HARNESS_NATIVE_STATUS_BIN": missing,
+                "ORDIVON_HARNESS_PG_DSN": "host=unused dbname=unused",
+                "ORDIVON_HARNESS_PG_SCHEMA": "harness_test",
+            }), patch("ordivon_harness.independent_cli.PostgresHarnessStore") as store:
+                store.return_value.__enter__.return_value.load_run.return_value.to_dict.return_value = {}
+                code, result, error = PgOnlyHarnessCli.invoke("status", "run:status-missing")
+            self.assertEqual((code, result), (1, None))
+            self.assertIn("native Harness status execution failed", error)
+            store.assert_not_called()
+
+
 @unittest.skipUnless(os.environ.get("HARNESS_PG_TEST_DSN"), "real PG DSN needed")
 class PgOnlyHarnessCli(unittest.TestCase):
     def setUp(self) -> None:
@@ -70,6 +86,32 @@ class PgOnlyHarnessCli(unittest.TestCase):
         code, result, error = self.invoke("store-doctor")
         self.assertEqual((code, error), (0, ""))
         self.assertEqual(result["store"]["runs"], 1)
+
+    @unittest.skipUnless(
+        os.environ.get("HARNESS_NATIVE_STATUS_TEST_BIN"), "native status binary required"
+    )
+    def test_native_status_cutover_uses_same_pg_run_and_never_falls_back(self) -> None:
+        binary = os.environ["HARNESS_NATIVE_STATUS_TEST_BIN"]
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            run = contract("pg-native-status-cutover")
+            store.create_run(run)
+        code, original, error = self.invoke("status", run.harness_run_id)
+        self.assertEqual((code, error), (0, ""))
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_STATUS_BIN": binary}):
+            code, native, error = self.invoke("status", run.harness_run_id)
+            self.assertEqual((code, error), (0, ""))
+            self.assertEqual(native, original)
+            code, _, error = self.invoke("status", "run:missing-native-status")
+            self.assertEqual(code, 1)
+            self.assertIn("Harness Run does not exist", error)
+        with patch.dict(
+            os.environ, {"ORDIVON_HARNESS_NATIVE_STATUS_BIN": binary + ".missing"}
+        ):
+            code, result, error = self.invoke("status", run.harness_run_id)
+            self.assertEqual((code, result), (1, None))
+            self.assertIn("native Harness status execution failed", error)
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            self.assertEqual(store.load_run(run.harness_run_id).to_dict(), original["run"])
 
     def test_removed_sqlite_cli_surface_and_missing_pg_fail_closed(self) -> None:
         parser = build_parser()

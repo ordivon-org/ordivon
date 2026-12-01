@@ -24,7 +24,7 @@ pub mod lease;
 use ordivon_harness_core::{
     canonical_bytes, digest_bytes, loads_strict, CanonicalDocument, CanonicalError,
 };
-use postgres::{Client, IsolationLevel, Row};
+use postgres::{Client, IsolationLevel, Row, Transaction};
 
 const CONTRACT_KIND: &str = "harness-run-contract";
 const EVENT_KIND: &str = "ordivon.harness-run-event-payload";
@@ -537,11 +537,22 @@ fn validate_chain(
 
 /// Observe a complete Harness Run from one database snapshot. This never
 /// calls any write API; the read-only transaction also fails closed on writes.
-pub fn read_run_readonly(
+/// Observe only the existing Run projection, not Journal or physical effects.
+pub fn read_run_projection_readonly(
     connection: &mut Client,
     schema: &str,
     run_id: &str,
-) -> Result<Readback, ReadError> {
+) -> Result<RunProjection, ReadError> {
+    let mut tx = projection_transaction(connection, schema)?;
+    let projection = query_projection(&mut tx, run_id)?;
+    tx.commit()?;
+    Ok(projection)
+}
+
+fn projection_transaction<'a>(
+    connection: &'a mut Client,
+    schema: &str,
+) -> Result<Transaction<'a>, ReadError> {
     if !valid_schema(schema) {
         return Err(ReadError::InvalidSchema);
     }
@@ -560,10 +571,23 @@ pub fn read_run_readonly(
     if version.as_deref() != Some("1") {
         return Err(corrupted("PG Harness schema_version is not v1"));
     }
-    let projection = match tx.query_opt("SELECT * FROM runs WHERE harness_run_id=$1", &[&run_id])? {
-        Some(row) => run_projection(&row)?,
-        None => return Err(ReadError::MissingRun(run_id.to_owned())),
-    };
+    Ok(tx)
+}
+
+fn query_projection(tx: &mut Transaction<'_>, run_id: &str) -> Result<RunProjection, ReadError> {
+    match tx.query_opt("SELECT * FROM runs WHERE harness_run_id=$1", &[&run_id])? {
+        Some(row) => run_projection(&row),
+        None => Err(ReadError::MissingRun(run_id.to_owned())),
+    }
+}
+
+pub fn read_run_readonly(
+    connection: &mut Client,
+    schema: &str,
+    run_id: &str,
+) -> Result<Readback, ReadError> {
+    let mut tx = projection_transaction(connection, schema)?;
+    let projection = query_projection(&mut tx, run_id)?;
     let contract = match tx.query_opt(
         "SELECT kind,byte_length,content FROM objects WHERE digest=$1",
         &[&projection.contract_object_digest],

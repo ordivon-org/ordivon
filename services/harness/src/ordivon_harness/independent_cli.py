@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -64,16 +66,43 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
                 "store": store.doctor(full=True),
             }
     if command == "status":
-        with store_factory() as store:
-            return {
-                "ok": True,
-                "authority": "independent-harness-run",
-                "backend": "postgresql",
-                "stateRoot": None,
-                "storageBackend": "postgresql",
-                "schema": schema,
-                "run": store.load_run(args.harness_run_id).to_dict(),
-            }
+        native = os.environ.get("ORDIVON_HARNESS_NATIVE_STATUS_BIN")
+        if native is None:
+            with store_factory() as store:
+                projection = store.load_run(args.harness_run_id).to_dict()
+        else:
+            # Explicit migration selection; a native failure cannot become a
+            # successful observation through the legacy implementation.
+            if not Path(native).is_absolute():
+                raise ValueError("native Harness status executable must be an absolute path")
+            try:
+                result = subprocess.run(
+                    [native, args.harness_run_id],
+                    env={**os.environ, "ORDIVON_HARNESS_PG_DSN": dsn,
+                         "ORDIVON_HARNESS_PG_SCHEMA": schema},
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise RuntimeError("native Harness status execution failed") from error
+            if result.returncode == 3:
+                raise KeyError(f"Harness Run does not exist: {args.harness_run_id}")
+            if result.returncode != 0:
+                raise RuntimeError("native Harness status rejected the request")
+            try:
+                projection = json.loads(result.stdout)
+            except (ValueError, UnicodeError) as error:
+                raise RuntimeError("native Harness status returned invalid JSON") from error
+            if not isinstance(projection, dict) or projection.get("harnessRunId") != args.harness_run_id:
+                raise RuntimeError("native Harness status identity mismatch")
+        return {
+            "ok": True,
+            "authority": "independent-harness-run",
+            "backend": "postgresql",
+            "stateRoot": None,
+            "storageBackend": "postgresql",
+            "schema": schema,
+            "run": projection,
+        }
     if command == "inspect":
         with store_factory() as store:
             return _inspect(
