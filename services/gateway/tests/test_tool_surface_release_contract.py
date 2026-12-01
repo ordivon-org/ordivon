@@ -24,7 +24,6 @@ def test_release_manifest_matches_exact_mcp_surface_and_package_identity() -> No
             assert version("ordivon-gateway") == manifest["packageVersion"]
             assert client.server_info is not None
             assert client.server_info.version == manifest["packageVersion"]
-            assert manifest["surfaceEpoch"] == 19
             import importlib.util
 
             verifier = ROOT / "packaging" / "windows" / "verify_release.py"
@@ -62,6 +61,14 @@ def test_release_guard_rejects_surface_change_without_epoch_advance(tmp_path: Pa
     )
     assert result.returncode != 0
     assert "without advancing surfaceEpoch" in result.stderr
+
+    # The same genuine schema change is admissible with a new epoch and
+    # version; the actual release CLI, not a pinned epoch literal, decides.
+    current["surfaceEpoch"] = candidate["surfaceEpoch"] - 1
+    current_path.write_text(json.dumps(current), encoding="utf-8")
+    result = subprocess.run(result.args, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert "changed=true" in result.stdout
 
 
 def test_release_guard_detects_schema_drift_with_unchanged_tool_names(tmp_path: Path) -> None:
@@ -283,3 +290,27 @@ def test_native_public_abi_detects_lost_required_output_and_schema_definition() 
         "input changed definition topic.list.Custom" in e
         for e in _native_abi_verifier().compare_native_tool_contracts(old, new)
     )
+
+
+def test_native_public_abi_distinguishes_integer_variance() -> None:
+    from copy import deepcopy
+
+    narrow = {"type": "integer", "minimum": 1, "maximum": 100}
+    wide = {"type": "integer", "minimum": 0, "maximum": 200}
+    compare = _native_abi_verifier().compare_native_tool_contracts
+    old = _old_client_contract()
+    old[0]["inputSchema"]["properties"]["n"] = narrow
+    old[0]["outputSchema"]["properties"]["n"] = wide
+    new = deepcopy(old)
+    new[0]["inputSchema"]["properties"]["n"] = wide
+    new[0]["outputSchema"]["properties"]["n"] = narrow
+    assert compare(old, new) == []
+    assert len(compare(new, old)) == 2
+
+    # Default and unsupported predicates are not proved compatible.
+    changed = deepcopy(new)
+    changed[0]["inputSchema"]["properties"]["n"]["default"] = 1
+    assert compare(old, changed)
+    changed = deepcopy(new)
+    changed[0]["inputSchema"]["properties"]["n"]["multipleOf"] = 2
+    assert compare(old, changed)
