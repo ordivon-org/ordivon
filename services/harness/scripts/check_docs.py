@@ -300,25 +300,21 @@ def validate_public_contracts() -> list[str]:
     )
     if "python -m ruff" in canonical_guides:
         errors.append("canonical setup still assumes Ruff is installed in the project environment")
-    if canonical_guides.count("uvx ruff==0.17.2") < 3:
-        errors.append("canonical setup does not pin the isolated Ruff invocation")
+    if "uvx ruff==" in canonical_guides:
+        errors.append("canonical setup duplicates the owner Ruff version")
     if canonical_guides.count("scripts/check_wheel.py") < 3:
         errors.append("canonical setup omits isolated wheel verification")
 
     # Owner-local CI YAML was never registered by Monorepo GitHub Actions.
     # The live root CI consumes the native queue task; the standalone release
     # source is still an intentional, separate extracted-repository contract.
-    import tomllib
-
-    native = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
     release = (ROOT / ".github/workflows/release-acceptance.yml").read_text(encoding="utf-8")
     if (ROOT / ".github/workflows/ci.yml").exists():
         errors.append("retired, undiscovered owner CI workflow reappeared")
-    for label, source in (
-        ("native queue", native["queue"]["run"]),
-        ("native verify", native["verify"]["run"]),
-        ("release acceptance", release),
-    ):
+    # Native modes share the actual pipeline. Its behavior is verified by
+    # consumer tests; the standalone release workflow remains independent.
+    shared = (ROOT / "scripts/verify-harness").read_text(encoding="utf-8")
+    for label, source in (("native verification", shared), ("release acceptance", release)):
         if "scripts/check_wheel.py" not in source:
             errors.append(f"{label} does not verify the built wheel")
         if "requirements-audit.txt" in source:

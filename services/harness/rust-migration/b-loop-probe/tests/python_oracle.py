@@ -39,11 +39,16 @@ for n in range(200):
     display_selected = "*" if selected is None else ",".join(selected)
     print("S\t" + "\t".join(((",".join(admitted), display_selected, result))))
 
-for n in range(200):
-    prior_n = rng.randrange(16)
-    prior_o = rng.randrange(16)
-    max_n = rng.randrange(9)
-    max_o = rng.randrange(9)
+# Deterministic semantic boundaries supplement the randomized corpus. A
+# larger oracle corpus must not fail simply because it contains more cases.
+gate_vectors = [
+    (0, 0, 0, 0), (2, 0, 2, 0), (0, 3, 0, 3), (2, 3, 2, 3), (1, 2, 2, 3),
+]
+gate_vectors.extend(
+    (rng.randrange(16), rng.randrange(16), rng.randrange(9), rng.randrange(9))
+    for _ in range(200)
+)
+for prior_n, prior_o, max_n, max_o in gate_vectors:
     budget = RunBudget(
         max_model_calls=8, max_tool_calls=8, max_observation_bytes=1024,
         max_wall_time_ms=10000, max_no_progress_turns=max_n,

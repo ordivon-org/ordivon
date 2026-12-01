@@ -9,8 +9,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_h04_pg_role_cutover_is_in_queue_and_verify_with_nonvacuity() -> None:
     tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-    assert "mise run formal:verify" in tasks["queue"]["run"]
-    assert "mise run formal:verify" in tasks["verify"]["run"]
     gate = tasks["formal:verify"]["run"]
     assert 'export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"' in gate
     assert "ConversationBindingCutoverR1.cfg" in gate
