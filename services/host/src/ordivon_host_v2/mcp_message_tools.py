@@ -20,7 +20,7 @@ from .social_contracts import (
     MessageSearchResponse,
 )
 from .social_store import SocialStore
-from .wire_common import ExactCursorWire, NonnegativeHostInteger, PositiveHostInteger
+from .wire_common import ExactCursorWire, NonnegativeHostInteger, PositivePostgresReadSelector
 
 
 def register_message_tools(
@@ -77,7 +77,7 @@ def register_message_tools(
         query: str,
         spaceRef: str | None = None,
         topicRef: str | None = None,
-        beforeSequence: PositiveHostInteger | None = None,
+        beforeSequence: PositivePostgresReadSelector | None = None,
         limit: int = 50,
         maxBytes: int = 524_288,
     ) -> MessageSearchResponse:
