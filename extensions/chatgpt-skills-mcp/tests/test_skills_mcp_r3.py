@@ -301,6 +301,27 @@ class SkillMcpR3Tests(unittest.TestCase):
         implicit_snapshot = catalog.view(invocation_mode="implicit").snapshot_revision
         explicit_record = catalog.by_skill_id("user/hidden", invocation_mode="explicit")
 
+        server = build_server(CatalogProvider(path))
+        tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+        implicit = asyncio.run(tools["skills.search"].fn(query="user/hidden"))
+        self.assertEqual(implicit.structured_content["skills"], [])
+        explicit = asyncio.run(tools["skills.search"].fn(query="user/hidden", invocationMode="explicit"))
+        value = explicit.structured_content
+        self.assertEqual(value["snapshotInvocationMode"], "explicit")
+        self.assertEqual(value["skills"][0]["skillId"], "user/hidden")
+        self.assertFalse(value["skills"][0]["implicitInvocation"])
+        resolved = asyncio.run(tools["skills.resolve"].fn(
+            ref="user/hidden", expectedSnapshotRevision=value["snapshotRevision"],
+        ))
+        self.assertFalse(resolved.is_error)
+        read = asyncio.run(tools["skills.read"].fn(
+            skillId="user/hidden",
+            expectedSnapshotRevision=value["snapshotRevision"],
+            expectedInstructionDigest=explicit_record.instruction_digest,
+            expectedPackageRevision=explicit_record.package_revision,
+        ))
+        self.assertFalse(read.is_error)
+
         with self.assertRaises(SkillCatalogError) as mismatch:
             catalog.read_text(
                 "user/hidden",

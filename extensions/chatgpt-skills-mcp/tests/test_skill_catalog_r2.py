@@ -900,6 +900,47 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
 class SkillDiscoveryRelevanceTests(unittest.TestCase):
     """A broad task query must not become a one-word substring OR query."""
 
+    def test_source_discovery_and_partial_name_anchor_are_scoped(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for source, name, description in (
+                ("ecc-native", "rust-patterns", "Idiomatic Rust patterns and ownership."),
+                ("matt-native", "code-review", "Review code changes."),
+                ("obra-superpowers", "test-driven-development", "Write tests first."),
+                ("vendor", "godot-migration", "Migrate game engine projects."),
+                ("vendor", "database-helper", "PostgreSQL database operations."),
+                ("vendor", "other-guide", "Migration checklist."),
+                ("vendor", "python-helper", "Python installer."),
+                ("navigation", "navigation", "Find Matt Skills, ECC and Superpowers."),
+                ("blocked", "secret", "Matt Rust migration secret."),
+            ):
+                write_skill(root / source, name, name, description)
+            sources = [
+                SkillSource(source, root / source, "vendor", 1,
+                            TrustState.BLOCKED if source == "blocked" else TrustState.APPROVED)
+                for source in ("ecc-native", "matt-native", "obra-superpowers", "vendor", "navigation", "blocked")
+            ]
+            catalog = SkillCatalog.scan(sources)
+            for query, expected in (
+                ("matt", "matt-native"),
+                ("Matt Skills", "matt-native"),
+                ("superpowers", "obra-superpowers"),
+                ("ECC", "ecc-native"),
+            ):
+                with self.subTest(query=query):
+                    self.assertEqual({r.source_id for r in catalog.search(query)}, {expected})
+            self.assertEqual([r.skill_id for r in catalog.search("rust migration")], ["ecc-native/rust-patterns"])
+            # Equally rare source and target name anchors remain candidates.
+            # The search API is not a semantic migration planner.
+            self.assertEqual(
+                {r.skill_id for r in catalog.search("migrate Python to Rust")},
+                {"ecc-native/rust-patterns", "vendor/python-helper"},
+            )
+            self.assertEqual(catalog.search("PostgreSQL migration"), ())
+            self.assertEqual(catalog.search("blocked/secret"), ())
+            self.assertEqual(catalog.search("blocked/secret", invocation_mode="explicit"), ())
+            self.assertEqual([r.skill_id for r in catalog.search("ecc-native/rust-patterns")], ["ecc-native/rust-patterns"])
+
     def test_multiterm_science_query_requires_meaningful_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "skills"
