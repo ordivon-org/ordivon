@@ -913,3 +913,17 @@ structuredReleaseConfigured=false means NOT_READY, while malformed fields
 remain UNKNOWN. It is forbidden to satisfy a requested release by sending
 a generic execution.linux shell installer. R13 only changes SourceCut,
 package version and routeDigest, NOT the MCP tool schema or Surface Epoch 12.
+
+### Stable Skills consumer ABI
+
+`skills.call(operation, arguments)` forwards read-only Skills operations to
+the existing configured Skills Owner. Use operation `describe` with an empty
+argument object to inspect the live Owner tool contracts. Operations `list`,
+`search`, `resolve`, and `read` forward their arguments without mirroring the
+backend parameter schema; backend validation and snapshot/package fences remain
+authoritative. A new backend argument does not change the Gateway ABI.
+The Gateway HTTP ingress still requires its existing verified Principal, and
+the Skills Owner enforces its existing content visibility. No arbitrary Owner,
+URL, executable, or write operation is selectable through this interface.
+The additive Gateway tool requires one initial client tool-surface refresh;
+subsequent changes to supported Skills operation schemas do not.

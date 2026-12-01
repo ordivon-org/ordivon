@@ -96,6 +96,7 @@ def test_windows_context_is_dynamic_data_not_gateway_schema_enum() -> None:
             ).version("ordivon-gateway")
             assert set(by_name) == {
                 "system.describe",
+                "skills.call",
                 "capability.describe",
                 "capability.inquire",
                 "capability.resolve",
