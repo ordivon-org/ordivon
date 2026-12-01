@@ -290,6 +290,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
 
             versioned = {
                 "capability.inquire",
+                "skills.call",
                 "attention.ack",
                 "attention.delta",
                 "attention.reentry",
