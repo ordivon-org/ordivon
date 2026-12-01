@@ -99,17 +99,6 @@ def test_release_guard_detects_schema_drift_with_unchanged_tool_names(tmp_path: 
     assert "without advancing surfaceEpoch" in result.stderr
 
 
-def test_linux_release_promotion_requires_actual_installed_sdk_surface() -> None:
-    # Static source manifest checks do not prove what the installed MCP SDK
-    # and owner server really expose after the frozen environment is created.
-    installer = (ROOT / "packaging" / "install_release.sh").read_text(encoding="utf-8")
-    sdk_check = '"$RELEASE/.venv/bin/python" "$RELEASE/packaging/windows/verify_release.py"'
-    assert sdk_check in installer
-    assert installer.index(sdk_check) < installer.index(
-        'ln -sfn "releases/$COMMIT" "$PREFIX/current.next"'
-    )
-
-
 def test_installed_sdk_verifier_fails_closed_when_live_tool_set_differs() -> None:
     # Real MCP SDK + real Gateway server, with a deliberately wrong expected
     # surface. A JSON manifest alone cannot detect this candidate drift.
@@ -143,12 +132,6 @@ def test_installed_sdk_verifier_rejects_schema_drift_even_when_tools_unchanged()
     with pytest.raises(BaseExceptionGroup) as error:
         asyncio.run(module.main())
     assert "Gateway MCP tool input/output schema drift" in repr(error.value)
-
-
-def test_linux_release_installer_enforces_surface_manifest() -> None:
-    installer = (ROOT / "packaging" / "install_release.sh").read_text(encoding="utf-8")
-    assert "verify_tool_surface.py" in installer
-    assert '"$RELEASE/mcp-surface.json"' in installer
 
 
 def _native_abi_verifier():
@@ -260,19 +243,6 @@ def test_native_public_abi_ignores_descriptions_but_not_defaults() -> None:
     )
 
 
-def test_release_native_public_abi_gate_is_before_atomic_promotion() -> None:
-    """A changed digest/epoch alone cannot authorize breaking older Agents."""
-    installer = (ROOT / "packaging" / "install_release.sh").read_text(encoding="utf-8")
-    assert '"$PREFIX/current/.venv/bin/python"' in installer
-    assert "--emit-native" in installer
-    assert "--compare-native" in installer
-    assert "native_public_abi=INCOMPATIBLE" in installer
-    assert installer.index("--compare-native") < installer.index('ln -sfn "releases/$COMMIT"')
-    # Preparations can preserve a precise incompatibility report, while
-    # promotion MUST fail before changing the existing current symlink.
-    assert 'if [ "$PREPARE_ONLY" != true ]; then' in installer
-
-
 def test_native_public_abi_detects_lost_required_output_and_schema_definition() -> None:
     from copy import deepcopy
 
@@ -314,3 +284,136 @@ def test_native_public_abi_distinguishes_integer_variance() -> None:
     changed = deepcopy(new)
     changed[0]["inputSchema"]["properties"]["n"]["multipleOf"] = 2
     assert compare(old, changed)
+
+
+def test_real_installer_qualifies_sdk_and_abi_before_pointer_switch(tmp_path: Path) -> None:
+    """Real shell + manifest/ABI comparator; only dependency install/SDK is a double."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    repo = tmp_path / "repo"
+    service = repo / "services/gateway"
+    package = service / "packaging"
+    package.mkdir(parents=True)
+    shutil.copyfile(ROOT / "packaging/verify_tool_surface.py", package / "verify_tool_surface.py")
+    (package / "windows").mkdir()
+    (package / "windows/verify_release.py").write_text("# fixture SDK entrypoint")
+    pin = sys.version.split()[0]
+    (service / ".python-version").write_text(pin)
+    prefix = tmp_path / "installed"
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text("""#!/bin/sh
+set -eu
+test "$1" = sync
+test "$2" = --locked
+for arg in "$@"; do project="$arg"; done
+mkdir -p "$project/.venv/bin"
+cat > "$project/.venv/bin/python" <<'SDK'
+#!/bin/sh
+set -eu
+if [ "${2:-}" = --emit-native ]; then
+    cat "$(dirname "$0")/../../native-fixture.json"
+else
+    test -f "$1"
+    if [ "${FIXTURE_SDK_REJECT:-0}" = 1 ]; then exit 73; fi
+fi
+SDK
+chmod +x "$project/.venv/bin/python"
+""")
+    fake_uv.chmod(0o755)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "test")
+    git("config", "user.email", "test@example.invalid")
+
+    def release(epoch, maximum):
+        version = f"1.0.{epoch}"
+        manifest = {
+            "schemaVersion": 1,
+            "kind": "ordivon.mcp-tool-surface",
+            "service": "ordivon-gateway",
+            "packageVersion": version,
+            "surfaceEpoch": epoch,
+            "tools": ["fixture.read"],
+            "contractDigest": "sha256:" + str(epoch) * 64,
+        }
+        (service / "mcp-surface.json").write_text(json.dumps(manifest))
+        (service / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n')
+        contract = [
+            {
+                "name": "fixture.read",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"limit": {"type": "integer", "maximum": maximum}},
+                },
+                "outputSchema": None,
+            }
+        ]
+        (service / "native-fixture.json").write_text(json.dumps(contract))
+        git("add", ".")
+        git("commit", "-qm", version)
+        return git("rev-parse", "HEAD")
+
+    def install(commit, *flags, reject=False):
+        env = {
+            **os.environ,
+            "ORDIVON_GATEWAY_RELEASE_UV": str(fake_uv),
+            "ORDIVON_GATEWAY_RELEASE_PYTHON": str(Path(sys.executable).resolve()),
+            "ORDIVON_GATEWAY_RELEASE_SERVICE_USER": "",
+            "FIXTURE_SDK_REJECT": str(int(reject)),
+        }
+        return subprocess.run(
+            [str(ROOT / "packaging/install_release.sh"), str(repo), commit, str(prefix), *flags],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    old = release(1, 100)
+    installed = install(old)
+    assert installed.returncode == 0, installed.stderr
+    baseline = (prefix / "current").resolve()
+    assert baseline == prefix / "releases" / old
+
+    incompatible = release(2, 50)
+    sdk_rejected = install(incompatible, reject=True)
+    assert sdk_rejected.returncode == 73, sdk_rejected.stderr
+    assert (prefix / "current").resolve() == baseline
+    refused = install(incompatible)
+    assert refused.returncode == 2, refused.stderr
+    assert "native_public_abi=INCOMPATIBLE" in refused.stderr
+    assert (prefix / "current").resolve() == baseline
+    staged = install(incompatible, "--prepare-only")
+    assert staged.returncode == 0, staged.stderr
+    assert "activation=NOT_PERFORMED" in staged.stdout
+    assert (prefix / "current").resolve() == baseline
+
+    compatible = release(3, 200)
+    promoted = install(compatible)
+    assert promoted.returncode == 0, promoted.stderr
+    assert "native_public_abi=COMPATIBLE" in promoted.stdout
+    assert (prefix / "current").resolve() == prefix / "releases" / compatible
+    assert not (prefix / "current.next").exists()
+
+    before = (prefix / "current").resolve()
+    (service / ".python-version").write_text("0.0.0")
+    mismatched = release(4, 200)
+    wrong_python = install(mismatched)
+    assert wrong_python.returncode != 0
+    assert "Gateway release Python mismatch" in wrong_python.stderr
+    assert (prefix / "current").resolve() == before
+
+    (service / ".python-version").write_text(pin)
+    (service / "pyproject.toml").write_text('[project]\nversion = "0.0.0"\n')
+    git("add", ".")
+    git("commit", "-qm", "wrong manifest identity")
+    wrong_manifest = install(git("rev-parse", "HEAD"))
+    assert wrong_manifest.returncode != 0
+    assert "manifest packageVersion" in wrong_manifest.stderr
+    assert (prefix / "current").resolve() == before

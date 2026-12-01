@@ -17,7 +17,6 @@ INSTALLER = ROOT / "packaging/install_release.sh"
 def test_gateway_release_checks_python_not_legacy_sqlite() -> None:
     text = INSTALLER.read_text(encoding="utf-8")
     assert "ORDIVON_GATEWAY_RELEASE_PYTHON" in text
-    assert "3.15.1" in text
     assert "sqlite3.sqlite_version" not in text
     assert "import sqlite3" not in text
     assert 'UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR"' in text
