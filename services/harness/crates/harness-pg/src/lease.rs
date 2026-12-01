@@ -199,6 +199,34 @@ pub fn acquire_run_lease(
     Ok(acquired)
 }
 
+/// Caller-supplied tuple for exact CAS release only. It conveys no lease
+/// acquisition, journal admission or physical effect authority.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LeaseReleaseClaim {
+    harness_run_id: String,
+    owner_id: String,
+    lease_revision: i64,
+    run_revision: i64,
+    expires_at_ms: i64,
+}
+
+impl LeaseReleaseClaim {
+    pub fn release(self, connection: &mut Client, schema: &str) -> Result<bool, LeaseError> {
+        release_run_lease(
+            connection,
+            schema,
+            &RunLease {
+                harness_run_id: self.harness_run_id,
+                owner_id: self.owner_id,
+                lease_revision: self.lease_revision,
+                run_revision: self.run_revision,
+                expires_at_ms: self.expires_at_ms,
+            },
+        )
+    }
+}
+
 /// Exact-tuple delete. Does not delete a later owner/lease generation.
 /// Repeating release is benign false; even an expired lease can be released
 /// iff its full tuple still matches the database row.

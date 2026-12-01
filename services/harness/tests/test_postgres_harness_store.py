@@ -494,6 +494,34 @@ class PostgresHarnessStoreTests(unittest.TestCase):
             cold = EventSourcedRunContinuity.open(cold_store, run.harness_run_id)
             self.assertEqual(cold.inspect_working_set_history(limit=1), one)
 
+    @unittest.skipUnless(os.environ.get("HARNESS_NATIVE_LEASE_TEST_BIN"), "native lease executable required")
+    def test_native_lease_consumer_shares_original_pg_cas_and_never_falls_back(self) -> None:
+        from unittest.mock import patch
+        from ordivon_harness.store_errors import HarnessStoreError
+        binary = os.environ["HARNESS_NATIVE_LEASE_TEST_BIN"]
+        run = contract()
+        self.store.create_run(run)
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_LEASE_BIN": binary}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as native:
+                first = native.acquire_run_lease(run.harness_run_id, owner_id="native",
+                    ttl_ms=10, now_ms=10, expected_run_revision=1)
+                self.assertEqual(first, self.store.acquire_run_lease(run.harness_run_id,
+                    owner_id="native", ttl_ms=99, now_ms=11))
+                with self.assertRaises(HarnessLeaseHeld):
+                    self.store.acquire_run_lease(run.harness_run_id, owner_id="rival", ttl_ms=10, now_ms=11)
+                later = self.store.acquire_run_lease(run.harness_run_id, owner_id="rival", ttl_ms=10, now_ms=20)
+                self.assertFalse(native.release_run_lease(first))
+                self.assertTrue(native.release_run_lease(later))
+                self.assertFalse(native.release_run_lease(later))
+                with self.assertRaises(HarnessRevisionConflict):
+                    native.acquire_run_lease(run.harness_run_id, owner_id="native", ttl_ms=10,
+                        now_ms=30, expected_run_revision=2)
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_LEASE_BIN": binary + ".missing"}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as broken:
+                with self.assertRaises(HarnessStoreError):
+                    broken.acquire_run_lease(run.harness_run_id, owner_id="must-not-fallback", ttl_ms=10, now_ms=30)
+        self.assertEqual(self.store.doctor()["leases"], 0)
+
     def test_two_connections_lease_revision_cas_and_exact_response_loss_replay(self) -> None:
         run = contract()
         self.store.create_run(run)

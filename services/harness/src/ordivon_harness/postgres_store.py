@@ -200,6 +200,10 @@ class PostgresHarnessStore:
         if not _SCHEMA_NAME.fullmatch(schema):
             raise ValueError("Harness PostgreSQL schema name must be a plain identifier")
         self.schema = schema
+        # Select one implementation for the Store lifetime; do not silently
+        # retry a native transaction with an ambiguous commit outcome.
+        self._native_lease_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_LEASE_BIN")
+        self._native_lease_dsn = dsn if self._native_lease_binary is not None else None
         self.connection = psycopg.connect(dsn, autocommit=True, row_factory=dict_row)
         try:
             if initialize:
@@ -918,6 +922,19 @@ class PostgresHarnessStore:
     ) -> HarnessRunLease:
         if not owner_id or owner_id != owner_id.strip() or ttl_ms < 1 or now_ms < 0:
             raise ValueError("Harness lease identity, TTL or clock is invalid")
+        if self._native_lease_binary is not None:
+            from .pg_native_lease import native_lease
+            from .store_errors import HarnessStoreError
+            value = native_lease(self, {
+                "operation": "acquire", "runId": harness_run_id, "ownerId": owner_id,
+                "ttlMs": ttl_ms, "nowMs": now_ms, "expectedRunRevision": expected_run_revision,
+            })
+            if (not isinstance(value, dict) or value.get("harnessRunId") != harness_run_id
+                or value.get("ownerId") != owner_id
+                or any(type(value.get(k)) is not int for k in ("leaseRevision", "runRevision", "expiresAtMs"))):
+                raise HarnessStoreError("native lease response identity invalid; reconcile original PG")
+            return HarnessRunLease(harness_run_id, owner_id, value["leaseRevision"],
+                                   value["runRevision"], value["expiresAtMs"])
         with self.connection.transaction():
             row = self.connection.execute(
                 "SELECT * FROM runs WHERE harness_run_id=%s FOR UPDATE", (harness_run_id,)
@@ -956,6 +973,13 @@ class PostgresHarnessStore:
             return HarnessRunLease(harness_run_id, owner_id, revision, run.revision, expires)
 
     def release_run_lease(self, lease: HarnessRunLease) -> bool:
+        if self._native_lease_binary is not None:
+            from .pg_native_lease import native_lease
+            from .store_errors import HarnessStoreError
+            value = native_lease(self, {"operation": "release", "lease": lease.to_dict()})
+            if type(value) is not bool:
+                raise HarnessStoreError("native release response invalid; reconcile original PG")
+            return value
         with self.connection.transaction():
             changed = self.connection.execute(
                 "DELETE FROM run_leases WHERE harness_run_id=%s AND owner_id=%s "
