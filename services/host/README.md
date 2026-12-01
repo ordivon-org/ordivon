@@ -99,27 +99,43 @@ pagination consumer tests. No new Host database, Tool or model executor.
 
 ## Host formal verification: Human and Agent entrypoints
 
-**Human:** From services/host, run mise run formal:reply-source to check both
-strict causal reply ordering and V1 JSON-safe Work revision increments
-through the locked CrossHair symbolic executor. Run mise run verify for the
-complete native Owner gate; a skipped PostgreSQL test is not a passing
-database integration test. The selected invariant is revision r >= 1,
-with r + 1 <= 2^53 - 1. A request at the JSON safe integer maximum is
-invalid before PostgreSQL access because the next revision would exceed the wire domain.
+**Human:** From services/host, run mise run formal:reply-source to check strict
+causal reply ordering through the locked CrossHair symbolic executor.
+Run mise run verify for the native Owner gate and mise run test:postgres:disposable
+for actual PostgreSQL transactions. A skipped PostgreSQL test is not a passing
+database integration test.
 
-**Agent:** The proof subjects are the actual called functions
-social_message_commands._reply_target_precedes_source and
-work_revision_logic.next_work_revision, not separate model copies. Preserve their
-PEP 316 pre/postconditions, re-run the same native CrossHair entrypoint
-after changing these source files, and then qualify the Work CAS transaction
-and reply-edge SQL using existing Host PostgreSQL consumer tests.
-Formally confirmed pure arithmetic never certifies psycopg connection,
-commit, concurrency, installed release, or MCP effects. PostgreSQL
-and V1 JSON numeric bounds are shared in postgres_bounds.py; do not recreate
-per-module constants. The read-side Work.get accepts revisions up to the
-JSON safe integer maximum, while Work.snapshot.commit requires a strictly lower
-expectedRevision so an increment can be represented; both the native MCP
-input and the WorkStore boundary enforce these domains.
+**Agent:** The reply proof subject is the actual called function
+social_message_commands._reply_target_precedes_source. WorkStore validates a
+positive V1 JSON-safe predecessor and derives its successor once, then uses
+that value for both the durable receipt identity and the CAS transaction.
+The former standalone proof of integer addition is replaced by the real
+PostgreSQL Work history and final-revision commit/replay/rejection regression.
+The synthetic last-revision fixture tests the numeric boundary, not the
+existence of trillions of omitted revisions. No proof or source test alone
+certifies installed production behavior.
+
+PostgreSQL and V1 JSON numeric bounds remain shared in postgres_bounds.py.
+Work.get accepts revisions up to the JSON safe integer maximum, while
+Work.snapshot.commit requires a strictly lower expectedRevision. Both native
+MCP ingress (before request identity hashing) and the independently callable
+Store enforce these domains. Internal transaction-only helpers consume the
+validated command without repeating ingress checks.
+
+### Numeric ownership and representation
+
+The SQL BIGINT domain and V1 interoperable integer domain are not identical.
+A pure SQL search ceiling is an input selector, not a durable coordinate:
+message.search uses the PostgreSQL range. The other navigation selectors can
+appear in returned cursor metadata or exact conflict evidence; they cannot
+be widened independently of their output representation. Mutation operands,
+generated coordinates and receipt roots must remain exact under the existing
+RFC 8785 canonical encoding and JSON-number consumers. Removing the range
+from a generated sequence without changing those consumers can commit
+coordinates that cannot be hashed or emitted losslessly. Keep migrations
+0015/0017, historical digests and V1 output shapes unchanged. A broader
+lossless coordinate representation would require an independently qualified
+versioned consumer contract, not a silent integer relaxation.
 
 ### Host Work snapshot compare-and-swap semantics
 
@@ -127,7 +143,7 @@ The existing `WorkStore.commit_snapshot` operation is a PostgreSQL transaction o
 
 A successful new commit increments revision exactly once and binds the current snapshot digest to the canonical payload. Exact replay or matching next revision returns the existing admission; incompatible requests conflict. At most one different snapshot may win the same expected revision. Current pointers and immutable snapshot rows must agree, and terminal Work cannot be reopened by a new commit. Row locking/CAS, snapshot insertion and durable receipt are atomic; no Runtime Job or external domain completion is implied.
 
-The native implementation is `src/ordivon_host_v2/work_store.py` and `work_queries.py`. Evidence includes locked CrossHair 0.0.112 revision checks and PostgreSQL 18 Alembic/pytest via `mise run test:postgres:disposable`, scoped to the tested Git revision. Realistic contention latency and general availability bounds remain unknown.
+The native implementation is `src/ordivon_host_v2/work_store.py` and `work_queries.py`. Evidence includes PostgreSQL 18 Alembic/pytest via `mise run test:postgres:disposable`, scoped to the tested Git revision. Realistic contention latency and general availability bounds remain unknown.
 
 This is a scoped mathematical contract; the
 native CrossHair confirms the called revision arithmetic only, while the
