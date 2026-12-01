@@ -6,10 +6,10 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from ...logic.host_tool_contracts import HostCollectionBytes, HostMessageBytes
-from .numeric_wire import HostNonnegativeInteger, HostReadNonnegativeInteger, HostReadPositiveBigint
+from .numeric_wire import HostNonnegativeInteger, HostReadBigint
 
 
 def register_host_social_tools(
@@ -182,7 +182,7 @@ def register_host_social_tools(
     @server.tool(name="topic.resume")
     async def topic_resume(
         topicRef: str,
-        afterSequence: HostReadNonnegativeInteger = 0,
+        afterSequence: StrictInt = 0,
         limit: int = 50,
         maxBytes: Annotated[int, Field(ge=131_072, le=4_194_304)] = 524_288,
     ) -> dict[str, Any]:
@@ -235,7 +235,7 @@ def register_host_social_tools(
         query: str,
         spaceRef: str | None = None,
         topicRef: str | None = None,
-        beforeSequence: HostReadPositiveBigint | None = None,
+        beforeSequence: HostReadBigint | None = None,
         limit: int = 50,
         maxBytes: HostMessageBytes = 524_288,
     ) -> dict[str, Any]:
@@ -278,7 +278,7 @@ def register_host_social_tools(
             "reply_to", "mentions", "references", "acknowledges", "supersedes", "about"
         ]
         | None = None,
-        afterChangeSequence: HostReadNonnegativeInteger = 0,
+        afterChangeSequence: StrictInt = 0,
         limit: int = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:

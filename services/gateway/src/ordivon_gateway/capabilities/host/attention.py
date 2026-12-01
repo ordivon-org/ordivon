@@ -6,9 +6,10 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from mcp.server import MCPServer
+from pydantic import StrictInt
 
 from ...logic.host_tool_contracts import HostCollectionBytes
-from .numeric_wire import HostNonnegativeInteger, HostReadNonnegativeInteger
+from .numeric_wire import HostNonnegativeInteger
 
 
 def register_host_attention_tools(
@@ -73,7 +74,7 @@ def register_host_attention_tools(
     @server.tool(name="attention.delta")
     async def attention_delta(
         actorRef: str,
-        afterSequence: HostReadNonnegativeInteger,
+        afterSequence: StrictInt,
         limit: int = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
@@ -90,7 +91,7 @@ def register_host_attention_tools(
     @server.tool(name="attention.reentry")
     async def attention_reentry(
         actorRef: str,
-        afterSequence: HostReadNonnegativeInteger | None = None,
+        afterSequence: StrictInt | None = None,
         limit: int = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
