@@ -53,7 +53,7 @@ def test_social_query_budget_must_be_exact_integer_before_sql(
         )
 
 
-@pytest.mark.parametrize("invalid", (*INVALID_INTEGERS, 1 << 53))
+@pytest.mark.parametrize("invalid", (*INVALID_INTEGERS, 1 << 63))
 @pytest.mark.parametrize("operation,args,parameter", CURSOR_CONSUMERS)
 def test_social_sequence_cursor_must_be_exact_integer_before_sql(
     monkeypatch, invalid: object, operation: str, args: tuple[str, ...],
@@ -176,3 +176,18 @@ def test_host_search_preserves_cjk_literal_substring_and_english_fts(monkeypatch
             assert "websearch_to_tsquery" in sql
             assert args[0] == query
         assert query not in sql  # No user query is interpolated into SQL text.
+
+
+@pytest.mark.parametrize("operation,args,parameter", (
+    ("list_message_relations", ("message:test",), "after_change_sequence"),
+    ("resume_topic", ("topic:test",), "after_sequence"),
+))
+def test_echoed_or_persisted_cursor_still_requires_safe_range(monkeypatch, operation, args, parameter):
+    def unexpected_connection(*_args, **_kwargs):
+        raise AssertionError("invalid cursor reached PostgreSQL")
+
+    monkeypatch.setattr(social_store.psycopg, "connect", unexpected_connection)
+    with pytest.raises(ValueError, match=parameter):
+        getattr(SocialStore("postgresql://not-used/host"), operation)(
+            *args, **{parameter: 1 << 53}
+        )

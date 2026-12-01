@@ -57,7 +57,8 @@ def test_native_mcp_numeric_schema_and_invalid_inputs(monkeypatch, operation, fi
             spec = tools[operation].input_schema["properties"][field]
             if "anyOf" in spec:
                 spec = next(item for item in spec["anyOf"] if item.get("type") == "integer")
-            expected_max = SAFE - 1 if operation == "work.snapshot.commit" else SAFE
+            expected_max = ((1 << 63) - 1 if operation == "message.search"
+                            else SAFE - 1 if operation == "work.snapshot.commit" else SAFE)
             # Test the real SDK, not the annotation's appearance in a source file.
             assert spec.get("maximum") == expected_max
             assert spec.get("minimum") == (1 if operation.startswith("work.") or operation == "message.search" else 0)
@@ -114,3 +115,23 @@ def test_direct_ack_and_cas_reject_before_digest_or_database(monkeypatch):
             "work:boundary", expected_revision=SAFE, snapshot=WorkSnapshotInput(objective="test", frontier="test"),
             actor_ref="actor:boundary", client_request_id="test",
         )
+
+
+@pytest.mark.parametrize("ceiling", (SAFE + 1, SAFE + 2, (1 << 63) - 1))
+def test_message_search_bigint_selector_reaches_store(monkeypatch, ceiling):
+    """A read-only SQL ceiling is not a persisted or echoed JCS coordinate."""
+    seen = []
+
+    def witness(*args, **kwargs):
+        seen.append(kwargs["before_sequence"])
+        raise ConflictError("search selector witness")
+
+    monkeypatch.setattr(SocialStore, "search_messages", witness)
+
+    async def run():
+        async with Client(build_server("postgresql://unused.invalid"), raise_exceptions=False) as client:
+            await client.call_tool("message.search", {"query": "needle", "beforeSequence": ceiling})
+
+    asyncio.run(run())
+    assert seen == [ceiling]
+    assert type(seen[0]) is int
