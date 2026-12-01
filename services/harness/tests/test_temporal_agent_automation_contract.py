@@ -229,18 +229,6 @@ class TemporalAgentAutomationContractTests(unittest.TestCase):
         ):
             self.assertFalse(retryable(detail), detail)
 
-    def test_temporal_sdk_is_pinned(self):
-        self.assertEqual(
-            (ROOT / "config/agent-automation-temporal-requirements.txt").read_text().splitlines(),
-            [
-                "temporalio==1.34.0",
-                "rfc8785==0.1.4",
-                "mcp==2.3.0",
-                "httpx==0.28.1",
-                "psycopg==3.3.6",
-            ],
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

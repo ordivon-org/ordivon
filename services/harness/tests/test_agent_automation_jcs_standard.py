@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import agent_automation_release, temporal_agent_automation_deploy
 from scripts.campaign_materialization import canonical_digest
@@ -33,12 +38,31 @@ class AgentAutomationJcsStandardTests(unittest.TestCase):
         ).encode("utf-8")
         self.assertEqual(request.request_digest, digest_bytes(expected))
 
-    def test_release_worker_dependencies_match_owner_freeze(self) -> None:
-        # Exact versions are owned by the freeze, not by test source text.
-        expected = temporal_agent_automation_deploy.expected_runtime_versions()
-        actual = agent_automation_release.WORKER_RUNTIME_VERSIONS
-        self.assertEqual(set(actual), {"temporalio", "rfc8785", "mcp", "httpx"})
-        self.assertEqual(actual, {name: expected[name] for name in actual})
+    def test_release_worker_dependencies_follow_candidate_freeze(self) -> None:
+        observed = temporal_agent_automation_deploy.expected_runtime_versions()
+        packages = ("temporalio", "rfc8785", "mcp", "httpx")
+        prior = {name: observed[name] for name in packages}
+        updated = {**prior, "temporalio": "99.0.0"}
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory)
+            freeze = release / "config/agent-automation-temporal-requirements.txt"
+            freeze.parent.mkdir()
+            freeze.write_text("".join(
+                f"{name}=={updated.get(name, observed[name])}\n"
+                for name in temporal_agent_automation_deploy.RUNTIME_PACKAGES
+            ), encoding="utf-8")
+            def result(versions):
+                return subprocess.CompletedProcess([], 0, stdout=json.dumps(versions), stderr="")
+            with patch.object(agent_automation_release, "run", return_value=result(updated)):
+                agent_automation_release.require_worker_runtime_importable(release)
+            with patch.object(agent_automation_release, "run", return_value=result(prior)):
+                with self.assertRaisesRegex(agent_automation_release.ReleaseError, "versions differ"):
+                    agent_automation_release.require_worker_runtime_importable(release)
+            freeze.write_text("temporalio>=99.0.0\n", encoding="utf-8")
+            with patch.object(agent_automation_release, "run") as invoke:
+                with self.assertRaises(agent_automation_release.ReleaseError):
+                    agent_automation_release.require_worker_runtime_importable(release)
+                invoke.assert_not_called()
 
 
 if __name__ == "__main__":
