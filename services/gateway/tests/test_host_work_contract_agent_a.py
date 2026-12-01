@@ -1,6 +1,7 @@
 """Agent A: source-only Host Work MCP contract falsifiers.
 
-The Gateway must reject malformed Host Work input before forwarding it.
+The Gateway rejects malformed wire input before forwarding; read semantics
+belong to Host.
 No Host database, Security grant, installed Gateway, or effect is exercised.
 """
 
@@ -71,7 +72,6 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
                     "snapshot": {"objective": "x", "frontier": "open", "established": ["  "]},
                 },
             ),
-            ("work.get", {"workRef": "work:fixture", "revision": 0}),
             ("work.get", {"workRef": "work:fixture", "revision": False}),
             ("work.get", {"workRef": "work:fixture", "revision": 2**63}),
             ("work.list", {"limit": 0}),
