@@ -146,3 +146,17 @@ if [[ "${HARNESS_PG_NATIVE_BIRTH:-}" == 1 ]]; then
   HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run --project services/harness --offline --locked python \
     services/harness/crates/harness-pg/tests/birth_python_verify.py
 fi
+
+# Compare native budget recovery with two public Python Resume requests in the
+# same disposable PG18 cluster. Only the separate scratch schema is written.
+if [[ "${HARNESS_PG_NATIVE_BUDGET:-}" == 1 ]]; then
+  export HARNESS_RUST_BUDGET_SCHEMA="hpg_rust_budget_$(date +%s)"
+  export HARNESS_RUST_BUDGET_FIXTURE="$ROOT/budget-fixture.json"
+  HARNESS_RUST_BUDGET_WRITER_DSN="$writer_dsn" PYTHONPATH="$PWD/services/harness" \
+    uv run --project services/harness --offline --locked python \
+      services/harness/crates/harness-pg/tests/budget_recovery_python_store.py
+  psql "$writer_dsn" -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA $HARNESS_RUST_BUDGET_SCHEMA TO rust_readonly; GRANT SELECT ON ALL TABLES IN SCHEMA $HARNESS_RUST_BUDGET_SCHEMA TO rust_readonly;"
+  HARNESS_RUST_BUDGET_READER_DSN="$HARNESS_RUST_TEST_PG_DSN" cargo test \
+    --manifest-path services/harness/Cargo.toml --locked --offline \
+    -p ordivon-harness-pg --test pg_budget_recovery -- --ignored --nocapture
+fi
