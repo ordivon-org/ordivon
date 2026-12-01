@@ -97,39 +97,15 @@ def test_native_sdk_host_numeric_boundary(name, field, base):
                 assert not owner.calls, (name, value, owner.calls)
             assert spec.get("type") == "integer"
             assert "minimum" not in spec and "maximum" not in spec
-            for value in (minimum, maximum):
+            # Cover exact legacy read sentinels, including the first integer
+            # that binary64 cannot preserve, through the same native MCP seam.
+            valid = (minimum, maximum, SAFE + 1, SAFE + 2) if read else (minimum, maximum)
+            for value in valid:
                 result = await client.call_tool(name, {**base, field: value})
                 assert not result.is_error, (name, value, result)
                 owner_id, forwarded_name, args = owner.calls.pop()
                 assert owner_id == "host" and forwarded_name == name
                 assert type(args[field]) is int and args[field] == value
             assert not owner.calls
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize(
-    "name,field,base",
-    [
-        ("message.search", "beforeSequence", {"query": "legacy ceiling"}),
-        ("message.relation.list", "afterChangeSequence", {"messageRef": "message:fixture"}),
-        ("topic.resume", "afterSequence", {"topicRef": "topic:fixture"}),
-        ("attention.delta", "afterSequence", {"actorRef": "actor:fixture"}),
-        ("attention.reentry", "afterSequence", {"actorRef": "actor:fixture"}),
-        ("work.get", "revision", {"workRef": "work:fixture"}),
-    ],
-)
-def test_legacy_read_selectors_reach_owner_without_numeric_reinterpretation(name, field, base):
-    """Legacy read selectors are not new persisted JCS coordinates."""
-
-    async def scenario():
-        owner = WitnessOwner()
-        async with Client(build_server(GatewayService(owner)), raise_exceptions=False) as client:
-            for value in (SAFE + 1, SAFE + 2, (1 << 63) - 1):
-                result = await client.call_tool(name, {**base, field: value})
-                assert not result.is_error, (name, value, result)
-                owner_id, forwarded_name, args = owner.calls.pop()
-                assert owner_id == "host" and forwarded_name == name
-                assert type(args[field]) is int and args[field] == value
 
     asyncio.run(scenario())

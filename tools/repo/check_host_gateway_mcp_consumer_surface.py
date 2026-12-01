@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -57,7 +58,15 @@ async def _emit_source(owner: str) -> dict[str, Any]:
 # This intentionally small fragment is not a general JSON Schema solver.
 # Compare only advertised integer points and null, not SDK coercion or Owner
 # business constraints. Unrecognized constraints remain UNKNOWN.
-_ANNOTATIONS = {"title", "description", "examples"}
+# Reuse the installed-release verifier's pure numeric fragment, rather than
+# maintain a second implementation in this source-only observer.
+_ABI_SPEC = importlib.util.spec_from_file_location(
+    "gateway_native_abi", ROOT / "services/gateway/packaging/verify_tool_surface.py"
+)
+assert _ABI_SPEC is not None and _ABI_SPEC.loader is not None
+_ABI = importlib.util.module_from_spec(_ABI_SPEC)
+_ABI_SPEC.loader.exec_module(_ABI)
+compare_integer_input = _ABI.compare_integer_input
 
 
 def _mentions_integer(schema: Any) -> bool:
@@ -69,101 +78,6 @@ def _mentions_integer(schema: Any) -> bool:
     )
 
 
-def _integer_interval(schema: Any) -> tuple[int | None, int | None, bool] | None:
-    if not isinstance(schema, dict):
-        return None
-    nullable = "anyOf" in schema
-    if nullable:
-        if schema.keys() - (_ANNOTATIONS | {"anyOf", "default"}):
-            return None
-        branches = schema["anyOf"]
-        if not isinstance(branches, list) or len(branches) != 2:
-            return None
-        integers = [
-            b for b in branches if isinstance(b, dict) and b.get("type") == "integer"
-        ]
-        nulls = [
-            b
-            for b in branches
-            if isinstance(b, dict)
-            and b.get("type") == "null"
-            and not b.keys() - (_ANNOTATIONS | {"type"})
-        ]
-        if len(integers) != 1 or len(nulls) != 1 or "default" in integers[0]:
-            return None
-        value = integers[0]
-    else:
-        value = schema
-    if value.get("type") != "integer" or value.keys() - (
-        _ANNOTATIONS | {"type", "minimum", "maximum", "default"}
-    ):
-        return None
-    low, high = value.get("minimum"), value.get("maximum")
-    if any(k in value and type(value[k]) is not int for k in ("minimum", "maximum")):
-        return None
-    if low is not None and high is not None and low > high:
-        return None
-    if "default" in schema:
-        default = schema["default"]
-        if not (
-            (default is None and nullable)
-            or (
-                type(default) is int
-                and (low is None or low <= default)
-                and (high is None or default <= high)
-            )
-        ):
-            return None
-    return low, high, nullable
-
-
-def _difference_witness(
-    a: tuple[int | None, int | None, bool], b: tuple[int | None, int | None, bool]
-) -> tuple[bool, int | None]:
-    lo, hi, nullable = a
-    other_lo, other_hi, other_nullable = b
-    if nullable and not other_nullable:
-        return True, None
-    if other_lo is not None and (lo is None or lo < other_lo):
-        return True, min(other_lo - 1, hi) if hi is not None else other_lo - 1
-    if other_hi is not None and (hi is None or hi > other_hi):
-        return True, max(other_hi + 1, lo) if lo is not None else other_hi + 1
-    return False, None
-
-
-def compare_integer_input(host: Any, gateway: Any) -> dict[str, Any]:
-    a, b = _integer_interval(host), _integer_interval(gateway)
-    if a is None or b is None:
-        return {
-            "relation": "UNKNOWN",
-            "defaultRelation": "UNKNOWN",
-            "hasHostOnlyWitness": None,
-            "hostOnlyWitness": None,
-            "hasGatewayOnlyWitness": None,
-            "gatewayOnlyWitness": None,
-        }
-    left, x = _difference_witness(a, b)
-    right, y = _difference_witness(b, a)
-    relation = (
-        "INCOMPARABLE"
-        if left and right
-        else "GATEWAY_STRICTER"
-        if left
-        else "GATEWAY_WIDER"
-        if right
-        else "EQUAL"
-    )
-    same_default = ("default" in host) == ("default" in gateway) and (
-        host.get("default") == gateway.get("default")
-    )
-    return {
-        "relation": relation,
-        "defaultRelation": "EQUAL" if same_default else "DIFFERENT",
-        "hasHostOnlyWitness": left,
-        "hostOnlyWitness": x,
-        "hasGatewayOnlyWitness": right,
-        "gatewayOnlyWitness": y,
-    }
 
 
 def summarize(
