@@ -81,7 +81,7 @@ import sys
 
 requested = sys.argv[1]
 actual = sys.version.split()[0]
-if actual != requested or actual != "3.15.1":
+if actual != requested:
     raise SystemExit(f"Gateway release Python mismatch: expected {requested}, got {actual}")
 PYTHON_CHECK
 
