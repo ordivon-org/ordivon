@@ -34,3 +34,30 @@ The zone currently has Browser Integrity Check enabled. Validation on 2026-09-16
 As of 2026-09-21, ChatGPT is the only evidence-backed consumer that requires this public compatibility bridge. Local Codex and Hermes installations consume their own native Agent Skill roots and must not be configured to call this endpoint merely because those roots are also projected as bridge input sources. The canonical consumer census is recorded in `docs/architecture/C03_SKILL_BRIDGE_CONSUMER_CENSUS_R1.md`.
 
 The bridge remains temporary. Retire it when ChatGPT can directly consume the same local Agent Skills / Agent Plugin package with equivalent discovery, exact activation/read, refresh and trust semantics.
+
+## Scoped discovery and exact activation
+
+Use search with its default implicit view for recommendations; use
+`invocationMode="explicit"` when deliberately discovering an explicitly
+resolvable Skill. Preserve the returned snapshot mode and revision; resolve
+with the same invocation mode and exact canonical ID, then read with the
+returned snapshot, instruction and package fences. Explicit discovery does
+not authorize implicit injection or execution. Short task queries can yield
+partial name-anchor candidates, not proof of task applicability.
+
+Source queries match the visible source IDs (including unambiguous source
+tokens), not descriptions mentioning suppliers. Canonical IDs are exact and
+never fall back to lexical recommendations.
+
+The bridge accepts configured project scope IDs, not ephemeral Runtime
+Workspace IDs. For a Runtime task, observe its exact source identity using
+Runtime workspace.get; use the corresponding already-authorized,
+operator-configured project scope identity supplied for the task. Repository
+identity alone does not grant access. Unknown IDs fail closed; do not guess,
+register or silently substitute a scope. The current service has no automatic
+principal-bound Runtime-to-Skills identity resolver.
+
+For a repeatable bounded source/anchor comparison, run
+`python scripts/skills_retrieval_benchmark.py --config <operator-config>`
+against baseline and candidate modules on the same CatalogRevision. Its
+fixed positive anchors are not exhaustive relevance judgments.

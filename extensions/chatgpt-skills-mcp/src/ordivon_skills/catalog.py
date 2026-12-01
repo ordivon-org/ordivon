@@ -5,6 +5,7 @@ import json
 import mimetypes
 import re
 import stat
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -640,31 +641,81 @@ class SkillCatalog:
     ) -> tuple[SkillRecord, ...]:
         if not query.strip() or not (1 <= limit <= 100):
             return ()
-        # Match whole lexical terms, not accidental substrings such as
-        # "net" in "internet". For a multi-term task, one incidental keyword
-        # must not qualify an unrelated Skill for recommendation.
-        terms = tuple(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))
+        # Rank only the existing authorized view. Never broaden its scope.
+        def tokenize(value: str) -> tuple[str, ...]:
+            return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold()))
+
+        terms = tuple(dict.fromkeys(tokenize(query)))
         if not terms:
             return ()
-        min_coverage = 1 if len(terms) == 1 else max(2, (len(terms) + 1) // 2)
         view = self.effective(context=context, invocation_mode=invocation_mode)
-
-        def score(record: SkillRecord) -> int:
-            name_terms = set(re.findall(r"[^\W_]+", record.name.casefold()))
-            description_terms = set(re.findall(r"[^\W_]+", record.description.casefold()))
-            matched = sum(term in name_terms or term in description_terms for term in terms)
-            if matched < min_coverage:
-                return 0
-            exact_name = tuple(re.findall(r"[^\W_]+", record.name.casefold())) == terms
-            return (
-                (100 if exact_name else 0)
-                + 20 * sum(term in name_terms for term in terms)
-                + 5 * sum(term in description_terms for term in terms)
+        # Exact canonical IDs and source IDs are identifiers, not aliases for
+        # a different record. The source-qualified route preserves shadowed
+        # records only when they are visible under the requested mode.
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}/[^/\s]+", query.strip()):
+            return tuple(
+                row for row in self.view(context=context, invocation_mode=invocation_mode).records
+                if row.skill_id == query.strip()
             )
+        rows = view.records
+        source_ids = {row.source_id for row in rows}
+        # A unique non-generic source token can identify a source without a
+        # separate registry. Ambiguous tokens remain ordinary lexical queries.
+        source_terms = tuple(term for term in terms if term != "skills") or terms
+        source_matches = {
+            source_id for source_id in source_ids
+            if terms == tokenize(source_id)
+            or (
+                len(source_terms) == 1
+                and source_terms[0] in tokenize(source_id)
+                and source_terms[0] not in {"native", "project", "user", "tools", "agents"}
+            )
+            or source_terms == tuple(t for t in tokenize(source_id) if t != "native")
+        }
+        if len(source_matches) == 1:
+            source_id = next(iter(source_matches))
+            return tuple(row for row in rows if row.source_id == source_id)[:limit]
 
-        scored = [(score(record), record) for record in view.records]
-        ranked = [(points, record) for points, record in scored if points > 0]
-        ranked.sort(key=lambda row: (-row[0], -row[1].source_priority, row[1].skill_id))
+        # Preserve exact name matching; for longer natural-language tasks,
+        # connective words should not establish relevance on their own.
+        query_terms = terms
+        if len(terms) > 2:
+            meaningful = tuple(t for t in terms if t not in {"a", "an", "the", "to", "of", "and", "for", "in", "with"})
+            if len(meaningful) >= 2:
+                terms = meaningful
+        min_coverage = 1 if len(terms) == 1 else max(2, (len(terms) + 1) // 2)
+        fields = [
+            (row, tokenize(row.name), set(tokenize(row.description)))
+            for row in rows
+        ]
+        ranked = []
+        for row, name, description in fields:
+            matched = sum(term in name or term in description for term in terms)
+            if matched >= min_coverage or name == query_terms:
+                points = (
+                    (100 if name == query_terms else 0)
+                    + 20 * sum(term in name for term in terms)
+                    + 5 * sum(term in description for term in terms)
+                )
+                ranked.append((points, row))
+        # Only recover a short, otherwise empty query using a name anchor.
+        # Prefer the less frequent anchor; never turn a long task query into
+        # broad one-word OR matching or match an accidental substring.
+        if not ranked and 2 <= len(terms) <= 3:
+            frequency = {
+                term: sum(term in name or term in desc for _, name, desc in fields)
+                for term in terms
+            }
+            observed = [term for term in terms if frequency[term]]
+            if observed and (len(terms) == 2 or len(observed) >= 2):
+                best = min(frequency[term] for term in observed)
+                # A generic name match must not trump a rarer subject term
+                # that occurs only in descriptions (e.g. PostgreSQL vs migration).
+                anchors = {term for term in observed if frequency[term] == best}
+                for row, name, _ in fields:
+                    if anchors.intersection(name):
+                        ranked.append((20, row))
+        ranked.sort(key=lambda pair: (-pair[0], -pair[1].source_priority, pair[1].skill_id))
         return tuple(record for _, record in ranked[:limit])
 
     def read_text(
