@@ -926,6 +926,7 @@ class SkillDiscoveryRelevanceTests(unittest.TestCase):
                 ("Matt Skills", "matt-native"),
                 ("superpowers", "obra-superpowers"),
                 ("ECC", "ecc-native"),
+                ("Everything Claude Code", "ecc-native"),
             ):
                 with self.subTest(query=query):
                     self.assertEqual({r.source_id for r in catalog.search(query)}, {expected})
@@ -940,6 +941,16 @@ class SkillDiscoveryRelevanceTests(unittest.TestCase):
             self.assertEqual(catalog.search("blocked/secret"), ())
             self.assertEqual(catalog.search("blocked/secret", invocation_mode="explicit"), ())
             self.assertEqual([r.skill_id for r in catalog.search("ecc-native/rust-patterns")], ["ecc-native/rust-patterns"])
+
+    def test_rare_name_anchor_survives_an_incidental_multiterm_match(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "skills"
+            write_skill(root, "rust-patterns", "rust-patterns", "Idiomatic Rust ownership patterns.")
+            write_skill(root, "python-installer", "python-installer", "Migrate Python tools.")
+            write_skill(root, "python-environment", "python-environment", "Migrate Python environments.")
+            catalog = SkillCatalog.scan([SkillSource("fixture", root, "vendor", 1, TrustState.APPROVED)])
+            self.assertIn("rust-patterns", {row.name for row in catalog.search("migrate Python to Rust")})
+            self.assertEqual(catalog.search("unrelated nonmatching terminology"), ())
 
     def test_multiterm_science_query_requires_meaningful_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
