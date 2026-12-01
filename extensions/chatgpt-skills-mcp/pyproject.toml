@@ -13,6 +13,7 @@ dependencies = [
   "uvicorn==0.52.1",
   "PyYAML==6.0.3",
   "pyjwt[crypto]==2.13.0",
+  "bm25s==0.3.17",
 ]
 
 [dependency-groups]
