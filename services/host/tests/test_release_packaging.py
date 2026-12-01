@@ -214,6 +214,14 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     )
     assert rejected_sdk.returncode == 73, rejected_sdk.stderr
     assert (prefix / "current").resolve() == before_current
+    refused_activation = _run(
+        str(INSTALL), str(repo), next_commit, str(prefix), expected_tree,
+        env={**env, "ORDIVON_TEST_NATIVE_SDK_REJECT": "1"},
+    )
+    assert refused_activation.returncode == 73, refused_activation.stderr
+    assert (prefix / "current").resolve() == before_current
+    assert not (prefix / "current.next").exists()
+
     staged = _run(
         str(INSTALL), str(repo), next_commit, str(prefix), expected_tree, "--prepare-only", env=env
     )

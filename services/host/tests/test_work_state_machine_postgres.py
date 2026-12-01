@@ -259,3 +259,45 @@ def test_native_duplicate_transition_distinguishes_actor_and_terminal_state():
         )
         assert result == {**original, "admission": "existing"}
     h.durable_state()
+
+
+
+def test_last_exact_work_revision_commits_replays_and_cannot_overflow():
+    """Exercise the actual CAS, snapshot and receipt at the V1 wire boundary."""
+    h = History()
+    final_revision = 2**53 - 1
+    predecessor = final_revision - 1
+    # Synthetic frontier in this isolated fixture avoids trillions of writes;
+    # it is not a claim that the omitted historical revisions exist.
+    with psycopg.connect(h.store.dsn) as conn:
+        conn.execute(
+            "INSERT INTO work_snapshots(work_ref,revision,snapshot_digest,payload,writer_actor_ref) "
+            "SELECT work_ref,%s,snapshot_digest,payload,writer_actor_ref "
+            "FROM work_snapshots WHERE work_ref=%s AND revision=1",
+            (predecessor, h.ref),
+        )
+        conn.execute(
+            "UPDATE works SET current_revision=%s WHERE work_ref=%s",
+            (predecessor, h.ref),
+        )
+    assert h.store.get_work(h.ref)["revision"] == predecessor
+    command = Transition(predecessor, "last-exact", 0, "open")
+    key = h.key()
+    committed = h.call(command, key)
+    assert committed["revision"] == final_revision
+    assert committed["admission"] == "committed"
+    assert h.store.get_work(h.ref, final_revision)["snapshot"] == payload("last-exact")
+    assert h.call(command, key) == {**committed, "admission": "existing"}
+    rejected = h.key()
+    with pytest.raises(ValueError, match="expected_revision"):
+        h.call(Transition(final_revision, "overflow", 0, "open"), rejected)
+    with psycopg.connect(h.store.dsn) as conn:
+        assert conn.execute(
+            "SELECT current_revision FROM works WHERE work_ref=%s", (h.ref,)
+        ).fetchone() == (final_revision,)
+        assert conn.execute(
+            "SELECT revision FROM work_snapshots WHERE work_ref=%s ORDER BY revision", (h.ref,)
+        ).fetchall() == [(1,), (predecessor,), (final_revision,)]
+        assert conn.execute(
+            "SELECT count(*) FROM command_receipts WHERE client_request_id=%s", (rejected,)
+        ).fetchone() == (0,)

@@ -83,12 +83,3 @@ def test_installed_sdk_verifier_rejects_schema_drift_even_with_same_names() -> N
     with pytest.raises(BaseExceptionGroup) as error:
         asyncio.run(module.main())
     assert "Host native MCP input/output schema drift" in repr(error.value)
-
-
-def test_linux_installer_verifies_frozen_host_schema_before_symlink_cutover() -> None:
-    installer = (ROOT / "packaging" / "install_release.sh").read_text(encoding="utf-8")
-    sdk_check = '"$RELEASE/.venv/bin/python" "$RELEASE/packaging/verify_release.py"'
-    assert sdk_check in installer
-    assert installer.index(sdk_check) < installer.index(
-        'ln -sfn "releases/$COMMIT" "$PREFIX/current.next"'
-    )
