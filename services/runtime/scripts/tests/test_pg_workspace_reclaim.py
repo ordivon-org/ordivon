@@ -284,6 +284,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             self.git("worktree", "add", "--detach", str(second), self.head)
         args = argparse.Namespace(
             env_file=self.root / "mock-env",
+            env_overlay=[],
             source_repo=self.repo,
             workspace_root=self.workspaces,
             min_age_hours=4,
@@ -719,6 +720,62 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         )
         self.assertEqual(self.git("show", f"{self.head}:new-work"),
                          "valuable isolated research work")
+
+
+@unittest.skipUnless(os.environ.get("ORDIVON_PG_RECLAIM_TEST_DSN"),
+                     "requires explicit disposable socket-only PostgreSQL fixture")
+class NativeReclaimerWriterTests(unittest.TestCase):
+    def test_effective_writer_projection_rejects_stale_source(self):
+        import argparse
+        import tempfile
+        import uuid
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import conninfo_to_dict
+
+        dsn = os.environ["ORDIVON_PG_RECLAIM_TEST_DSN"]
+        self.assertTrue(Path(conninfo_to_dict(dsn)["host"]).is_absolute())
+        schema = "test_reclaim_" + uuid.uuid4().hex
+        with psycopg.connect(dsn, autocommit=True) as db:
+            self.assertEqual(db.info.dbname, "ordivon_reclaim_test")
+            self.assertEqual(db.execute("SHOW listen_addresses").fetchone()[0], "")
+            db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            try:
+                db.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                ddl = ENTRY.parents[1] / "crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql"
+                db.execute(ddl.read_text(encoding="utf-8"))
+                source = "a" * 64
+                db.execute(
+                    "INSERT INTO _stage_control VALUES ('source','QUALIFIED_WRITER',%s,true)",
+                    (source,),
+                )
+                db.execute(
+                    "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+                    "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+                    "execution_plan_digest,created_at_ms,desired_state,resolution) "
+                    "VALUES('j','test','r','request','operation','ws-reclaim','{}','{}',"
+                    "'plan',1000,'run','succeeded')"
+                )
+                with tempfile.TemporaryDirectory() as temp:
+                    base, first, overlay = (Path(temp) / name for name in ("base.env", "first.env", "overlay.env"))
+                    base.write_text(
+                        f"ORDIVON_PG_DSN={dsn}\nORDIVON_PG_SCHEMA={schema}\n"
+                        f"ORDIVON_PG_SOURCE_SHA256={'b' * 64}\n"
+                    )
+                    first.write_text(f"ORDIVON_PG_SOURCE_SHA256={'c' * 64}\n")
+                    overlay.write_text(f"ORDIVON_PG_SOURCE_SHA256={source}\n")
+                    with self.assertRaisesRegex(RuntimeError, "qualified writer"):
+                        mod._jobs(mod.load_environment_file(base))
+                    effective = mod._effective_environment(
+                        argparse.Namespace(env_file=base, env_overlay=[first, overlay])
+                    )
+                    self.assertEqual(mod._jobs(effective), {"ws-reclaim": (1000, "succeeded", 0)})
+                    db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
+                    with self.assertRaisesRegex(RuntimeError, "qualified writer"):
+                        mod._jobs(effective)
+            finally:
+                db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
 
 if __name__ == "__main__":
     unittest.main()
