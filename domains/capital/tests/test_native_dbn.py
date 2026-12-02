@@ -104,7 +104,7 @@ def test_official_native_decoder_rejects_partial_dbn_and_truncated_zstd_frame():
     assert len(raw_only.quotes) == 1 and "PIT_UNVERIFIED" in raw_only.standing
 
 
-def test_upstream_query_limit_is_maximum_and_native_panic_is_contained():
+def test_upstream_query_limit_is_maximum_and_malformed_record_is_rejected():
     original = zstd.decompress(DBN)
     extended_query = bytearray(original)
     struct.pack_into("<Q", extended_query, 42, 100)
@@ -114,7 +114,9 @@ def test_upstream_query_limit_is_maximum_and_native_panic_is_contained():
     invalid_record = bytearray(original)
     invalid_record[360] = 4  # MBP-1 record of 16 bytes cannot hold 80-byte struct.
     corrupted = zstd.compress(invalid_record)
-    with pytest.raises(ValueError, match="upstream native DBN decoder rejected"):
+    # The upgraded native decoder rejects the record through DBNError,
+    # rather than the old PyO3 panic. The consumer must still fail closed.
+    with pytest.raises(ValueError, match="DBN native structural decoder rejected input"):
         read(dbn_bytes=corrupted, expected_dbn_sha256=hashlib.sha256(corrupted).hexdigest())
 
 
