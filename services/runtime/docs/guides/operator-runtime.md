@@ -98,10 +98,12 @@ the exact `release.get` terminal receipt, candidate/installed artifact SHA-256
 and actual systemd `MainPID` executable and authenticated Runner digest.
 Inspect `systemctl show -p ExecStart ordivon-runtime-lifecycle.service` to
 identify the **effective** helper path and verify that its installed bytes
-match the helper recorded in the three-artifact release receipt. A systemd
-oneshot `Result=success` proves that a command exited, not which source cut
-was consumed. Run an operator-owned bounded `--dry-run` before permitting
-automatic deletion policy changes. Existing no-Job/failure policy admission
+match the helper recorded in the exact release receipt (three artifacts for
+reclaimer-only, four when both optional helpers are selected). Also verify the
+effective lifecycle unit and ordered environment overlays against the running
+Writer. A systemd oneshot `Result=success` proves that a command exited, not
+which source cut was consumed. Run an operator-owned bounded reclaimer plan
+(omit `--apply`) before permitting automatic deletion policy changes. Existing no-Job/failure policy admission
 does not prove an independently frozen or paused Harness Run released its
 Workspace; require actual owner/finalizer evidence before declaring safe GC.
 
