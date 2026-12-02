@@ -200,6 +200,24 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             )
         self.assertEqual(self.git("rev-parse", ref), self.base)
 
+    def test_git_inventory_excludes_locked_worktrees_with_or_without_reason(self):
+        for reason in (None, "consumer retained", "line one\nline two"):
+            args = ["worktree", "lock"]
+            if reason is not None:
+                args.extend(("--reason", reason))
+            self.git(*args, str(self.workspace))
+            try:
+                self.assertNotIn(
+                    (self.workspace, self.head),
+                    mod._worktrees(self.repo, self.workspaces),
+                )
+            finally:
+                self.git("worktree", "unlock", str(self.workspace))
+            self.assertIn(
+                (self.workspace, self.head),
+                mod._worktrees(self.repo, self.workspaces),
+            )
+
     def test_git_queries_remain_bound_to_owner_despite_foreign_git_environment(self):
         import subprocess
         from unittest.mock import patch
