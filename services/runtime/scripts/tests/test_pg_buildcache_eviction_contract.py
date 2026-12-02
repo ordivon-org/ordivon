@@ -279,6 +279,36 @@ class NativePgReclamationRootTests(unittest.TestCase):
                         finally:
                             conn.execute(restore)
                         evict.pg_qualification(conn, schema, source, "ws")
+                # Exercise the actual CLI against this disposable PG, not a
+                # second mocked classifier: diagnostics must preserve the
+                # known reason while keeping database errors/DSNs private.
+                import json
+                import subprocess
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for name in ("cache/build", "workspace-records", "workspaces"):
+                        (root / name).mkdir(parents=True, exist_ok=True)
+                    env_file = root / "runtime.env"
+                    env_file.write_text(
+                        f"ORDIVON_PG_STORE_ROOT={root}\n"
+                        f"ORDIVON_PG_SOURCE_SHA256={source}\n"
+                        f"ORDIVON_PG_SCHEMA={schema}\n"
+                        f"ORDIVON_PG_DSN={dsn}\n"
+                    )
+                    conn.execute("UPDATE attempts SET state='running' WHERE attempt_id='earlier'")
+                    try:
+                        observed = subprocess.run(
+                            [sys.executable, str(SCRIPT), "--env-file", str(env_file),
+                             "--store-root", str(root), "--workspace-id", "ws",
+                             "--expected-head", HEAD, "--expected-source-state-digest", DIGEST],
+                            capture_output=True, text=True, timeout=35,
+                        )
+                        self.assertEqual(observed.returncode, 2)
+                        self.assertEqual(json.loads(observed.stderr)["reasonCode"],
+                                         "PG_ACTIVITY_NOT_QUIET")
+                        self.assertNotIn(dsn, observed.stderr)
+                    finally:
+                        conn.execute("UPDATE attempts SET state='lost' WHERE attempt_id='earlier'")
                 self.assert_post_lock_snapshot(conn, dsn, schema, source)
                 self.assert_source_identity_after_lock(conn, dsn, schema, source)
             finally:
