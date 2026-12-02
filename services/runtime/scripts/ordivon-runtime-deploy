@@ -151,6 +151,7 @@ def parse_args() -> argparse.Namespace:
     prepare.add_argument("--cargo", type=absolute_path, required=True)
     prepare.add_argument("--binary", action="append", dest="binaries")
     prepare.add_argument("--include-pg-reclaimer", action="store_true")
+    prepare.add_argument("--include-pg-buildcache-evictor", action="store_true")
     prepare.add_argument("--pretty", action="store_true")
 
     plan = subparsers.add_parser("plan", help="validate a candidate deployment without mutation")
@@ -197,6 +198,7 @@ def add_deployment_arguments(parser: argparse.ArgumentParser, *, require_confirm
     parser.add_argument("--lock-file", type=absolute_path, default=Path("/run/ordivon-runtime-deploy.lock"))
     parser.add_argument("--binary", action="append", dest="binaries")
     parser.add_argument("--include-pg-reclaimer", action="store_true")
+    parser.add_argument("--include-pg-buildcache-evictor", action="store_true")
     parser.add_argument("--required-tool", action="append", dest="required_tools")
     parser.add_argument("--expected-tool-count", type=nonnegative_int)
     parser.add_argument("--require-ref", default="origin/main")
@@ -274,17 +276,25 @@ def release_operator_artifacts(
     """
     if args.binaries is None:
         return DEFAULT_OPERATOR_ARTIFACTS
-    if not getattr(args, "include_pg_reclaimer", False):
+    include_reclaimer = getattr(args, "include_pg_reclaimer", False)
+    include_evictor = getattr(args, "include_pg_buildcache_evictor", False)
+    if not include_reclaimer and not include_evictor:
         return ()
     names = binaries(args)
     if len(names) != 2 or set(names) != {
         "ordivon-runtime-pg", "ordivon-runtime-runner",
     }:
-        raise RuntimeError("PG Reclaimer release requires the full native PG binary pair")
-    return tuple(
+        raise RuntimeError("PG lifecycle release requires the full native PG binary pair")
+    selected = tuple(
         item for item in DEFAULT_OPERATOR_ARTIFACTS
-        if item[0] == "ordivon-runtime-pg-reclaim"
+        if include_reclaimer and item[0] == "ordivon-runtime-pg-reclaim"
     )
+    if include_evictor:
+        selected += ((
+            "ordivon-runtime-pg-buildcache-evict",
+            "scripts/ordivon-runtime-pg-buildcache-evict", 0o755, "operator",
+        ),)
+    return selected
 
 
 def release_artifact_specs(args: argparse.Namespace) -> tuple[dict[str, object], ...]:

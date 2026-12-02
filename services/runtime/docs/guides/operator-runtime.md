@@ -82,6 +82,17 @@ JSON has optional **Boolean** `includePgReclaimer: true` (absent/false means
 binary-only). Never enable that setting against an older installed Dispatcher
 which cannot validate and forward it.
 
+The PG private build-cache evictor is a separate optional operator artifact.
+Use `--include-pg-buildcache-evictor` when preparing the exact native PG/Runner
+candidate, and the independently approved root config Boolean
+`includePgBuildcacheEvictor: true` for dispatch. Both options are independent:
+the old binary-only and reclaimer-only manifests retain their identities.
+The evictor participates in the same manifest, preimage, installation,
+rollback and terminal receipt; it is not activated as a timer or granted
+permission to reclaim any particular cache by being installed. The deployed
+`mcp_probe.py` support dependency must be compatible with the selected helper.
+
+
 After the **protected source merge and authorized production release**, read
 the exact `release.get` terminal receipt, candidate/installed artifact SHA-256
 and actual systemd `MainPID` executable and authenticated Runner digest.
