@@ -190,13 +190,15 @@
     {
       "id": "websocket-client-mechanics",
       "ownerClass": "IMPLEMENTATION_OWNER",
-      "owner": "websockets 17.1",
-      "currentStanding": "REQUALIFIED_R17_ADMITTED_FOR_PUBLIC_ASYNC_WEBSOCKET_PROTOCOL_MECHANICS",
+      "owner": "websockets 17.4",
+      "currentStanding": "WEBSOCKETS_17_4_LOCAL_QUALIFIED_LIVE_REQUALIFICATION_PENDING",
+      "historicalStanding": "REQUALIFIED_R17_ADMITTED_FOR_PUBLIC_ASYNC_WEBSOCKET_PROTOCOL_MECHANICS",
       "applicability": "ASYNC_CLIENT_HANDSHAKE_TLS_PROXY_FRAMING_PING_PONG_CLOSE_MESSAGE_LIMITS_ONLY; VENUE_PAYLOAD_AND_NETWORK_ROUTE_REMAIN_EXTERNAL",
       "source": "https://websockets.readthedocs.io/",
       "qualificationContract": "contracts/websocket-client-mechanics-v1.json",
-      "latestStableObserved": "17.1",
-      "python3147ExecutableQualification": "PASS"
+      "latestStableObserved": "17.4",
+      "python3151ExecutableQualification": "PASS",
+      "historical17_1Python3147ExecutableQualification": "PASS"
     },
     {
       "id": "okx-client-implementation-candidate",
@@ -379,7 +381,7 @@
         "ORDIVON_GLUE"
       ],
       "externalOwners": [
-        "websockets 17.1 for WebSocket protocol/client mechanics",
+        "websockets 17.4 for WebSocket protocol/client mechanics (local qualification; live requalification pending)",
         "Network v2 for scoped proxy/failover transport mechanics",
         "NautilusTrader for broader OMS/Risk/execution mechanics",
         "authoritative venue APIs"
@@ -387,7 +389,7 @@
       "localStanding": "THIN_GLUE",
       "localResponsibility": "qualification and fail-closed evidence across mature components",
       "admittedMechanicsOwners": [
-        "websockets 17.1 for async WebSocket handshake/framing/control-frame/proxy/TLS mechanics",
+        "websockets 17.4 for locally qualified async WebSocket handshake/framing/control-frame mechanics; live proxy/TLS requalification pending",
         "Network v2 for scoped proxy/failover transport mechanics"
       ],
       "candidateMechanics": [
@@ -396,6 +398,15 @@
       "providerOwners": [
         "authoritative venue APIs"
       ],
+      "currentWebsocketQualification": {
+        "version": "17.4",
+        "python": "3.15.1",
+        "standing": "PASS_LOCAL_WIRE_AND_CONSUMER_CONTRACTS_LIVE_PENDING",
+        "liveRequalification": "BLOCKED_BY_NETWORK_V2_TRANSPORT_CONFIG_DIGEST_DRIFT",
+        "localTestsPassed": 55,
+        "localSubtestsPassed": 28,
+        "externalFinancialWritesAttempted": false
+      },
       "websocketQualification": {
         "version": "17.1",
         "python": "3.14.7",
@@ -1528,8 +1539,13 @@
         }
       },
       "standing": "WEBSOCKETS_17_1_REQUALIFIED_R17_RETAIN_AS_NARROW_PROTOCOL_OWNER",
+      "currentCandidate": {
+        "version": "17.4",
+        "python3151ExecutableQualification": "PASS",
+        "standing": "PASS_LOCAL_WIRE_AND_CONSUMER_CONTRACTS_LIVE_PENDING"
+      },
       "externalOwnerAdmitted": true,
-      "decision": "Retain websockets 17.1 only for bounded WebSocket protocol/client mechanics. R17 independently falsified wire behavior with a raw asyncio TCP peer; existing live Network v2 evidence remains the proxy/TLS/reconnect qualification. Ordivon continues to own venue semantics, health policy, route authority, and evidence.",
+      "decision": "Historical R17: retain websockets 17.1 only for bounded WebSocket protocol/client mechanics. R17 independently falsified wire behavior with a raw asyncio TCP peer; existing live Network v2 evidence remains the proxy/TLS/reconnect qualification. Ordivon continues to own venue semantics, health policy, route authority, and evidence.",
       "qualificationContract": "contracts/websocket-client-mechanics-v1.json"
     },
     {

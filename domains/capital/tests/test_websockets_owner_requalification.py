@@ -26,8 +26,8 @@ def test_r17_raw_wire_falsification_passes():
     )
     result = json.loads(out)
     assert result["standing"] == "PASS_RETAIN_WEBSOCKETS_NARROW_PROTOCOL_OWNER"
-    assert result["version"] == "17.1"
-    assert result["python3147ExecutableQualification"] == "PASS"
+    assert result["version"] == "17.4"
+    assert result["python3151ExecutableQualification"] == "PASS"
     assert result["thirdPartyDependencies"] == 0
     assert all(result["rawWireFalsification"].values())
     assert result["localBaseline"]["stdlibWebSocketClientAvailable"] is False

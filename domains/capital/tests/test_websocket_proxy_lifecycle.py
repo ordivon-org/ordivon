@@ -20,7 +20,9 @@ class NetworkV2ProxyClientConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(connection, "recv_messages"))
         self.assertFalse(hasattr(connection, "transport"))
 
-        connection.connection_lost(ConnectionResetError("synthetic TLS loss"))
+        error = ConnectionResetError("synthetic TLS loss")
+        connection.connection_lost(error)
+        self.assertIs(connection.connection_exc, error)
 
         self.assertTrue(connection.connection_lost_waiter.done())
         self.assertFalse(hasattr(connection, "recv_messages"))

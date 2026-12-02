@@ -8,7 +8,7 @@ from websockets.asyncio.client import ClientConnection
 class NetworkV2ProxyClientConnection(ClientConnection):
     """Guard websockets' HTTP-proxy TLS pre-connection callback window.
 
-    websockets 17.1 hands an HTTP CONNECT transport to ClientConnection before
+    websockets hands an HTTP CONNECT transport to ClientConnection before
     asyncio.start_tls() completes, while ClientConnection.recv_messages and
     .transport are initialized only by connection_made(). If TLS setup loses
     the transport in that window, asyncio may call connection_lost() or
@@ -36,7 +36,7 @@ class NetworkV2ProxyClientConnection(ClientConnection):
         # websockets called connection_made(). The upstream callback assumes
         # recv_messages exists; finalize only state that is already initialized.
         self.protocol.receive_eof()
-        self.set_recv_exc(exc)
+        self.set_connection_exc(exc)
         self.terminate_pending_pings()
         if self.keepalive_task is not None:
             self.keepalive_task.cancel()
