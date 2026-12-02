@@ -370,7 +370,7 @@ def main() -> int:
             "native Workspace source repository unavailable": "SOURCE_REPOSITORY_UNAVAILABLE",
             "Workspace physical carrier is missing or unexpected": "WORKSPACE_CARRIER_UNAVAILABLE",
             "installed PostgreSQL source has no current qualified writer": "PG_SOURCE_NOT_QUALIFIED",
-            "Workspace has recent, unresolved, held or unqualified PG Job activity": "PG_ACTIVITY_NOT_QUIET",
+            "Workspace has recent, unresolved, held or unqualified PG Job/Attempt/allocation activity": "PG_ACTIVITY_NOT_QUIET",
             "physical Workspace is no longer the clean qualified source": "WORKSPACE_PHYSICAL_SOURCE_STALE",
             "Workspace record no longer open": "WORKSPACE_RECORD_CLOSED",
             "Workspace record identity drifted": "WORKSPACE_RECORD_DRIFT",
