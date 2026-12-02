@@ -1,27 +1,8 @@
-"""Gateway release selection must not require an unused SQLite engine.
-
-The legacy external pull-worker path owns the only Gateway SQLite runtime gate,
-not the main Gateway release installer or the Skills/Host/Runtime MCP transport.
-"""
-
-from pathlib import Path
+"""The stateless Gateway does not load its retired SQLite worker transport."""
 
 import pytest
 
 from ordivon_gateway import mcp_server
-
-ROOT = Path(__file__).resolve().parents[1]
-INSTALLER = ROOT / "packaging/install_release.sh"
-
-
-def test_gateway_release_checks_python_not_legacy_sqlite() -> None:
-    text = INSTALLER.read_text(encoding="utf-8")
-    assert "ORDIVON_GATEWAY_RELEASE_PYTHON" in text
-    assert "sqlite3.sqlite_version" not in text
-    assert "import sqlite3" not in text
-    assert 'UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR"' in text
-    assert '"$UV" sync --locked' in text
-    assert "current.next" in text
 
 
 def test_default_gateway_does_not_require_any_sqlite_engine(

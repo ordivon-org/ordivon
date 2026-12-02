@@ -81,27 +81,11 @@ Gateway never owns Runtime Job/Attempt truth, Host continuity truth, Harness run
 
 ### Source boundaries
 
-- **Production release qualification:** the official
-  `packaging/install_release.sh` derives the class from the exact installed
-  and immutable candidate SourceCuts, never a caller flag. **A** retains full
-  executable source/AST identity and all original native SDK, Owner/Ingress,
-  Security, live candidate Host read, and local/public anonymous-denial gates.
-  **C** independently checks a bounded existing business Action→Effect seam
-  with unchanged AuthZEN resource projector, Ingress/Principal, service and
-  Owner identity, complete executable source inventory, tool ABI and dependency
-  contract. Candidate-native negative checks cover all declared protected
-  Tools (DENY/STEP_UP/UNKNOWN/forged-resource), public Host operation/selector
-  mismatch, nested JSON mutation after authorization, and Runtime uncertain
-  effect replay. Code-only NO_GO is **not** Host/Cloudflare migration evidence.
-  **B** still owns actual Host/Ingress/Security authority migration under the
-  original fail-closed `check_live_host_admission.py` gate.
-  Neither A nor C grants an Agent Principal permissions or certifies an
-  external authenticated consumer. After a protected SourceCut merge and
-  original installer promotion, separately verify new systemd PID/cwd,
-  HTTP health, local/public anonymous denial and real connected Agent Tool
-  results. Restore the previous immutable release after a failed rollout;
-  use the target SourceCut's own original installer, not a stale checkout.
-  See `docs/HOST_DIRECT_CONSUMER_GATE_R7.md`.
+- **Linux deployment:** use the existing systemd service and an exact Git
+  source cut. Validate the currently affected MCP client calls, not a
+  universal compatibility comparison with the previous version. See
+  [Linux deployment and rollback](#linux-deployment-and-rollback).
+
 - **Trusted Cloudflare Access operator (explicit opt-in)**:
   ORDIVON_GATEWAY_TRUSTED_CF_OPERATOR=true selects the already verified
   Cloudflare Access app as the operator trust boundary, removing duplicate
@@ -568,33 +552,41 @@ error (UNKNOWN) even under includeUnavailable=false; consumers MUST inspect
 each returned descriptor's available and observation_error fields rather than
 assuming that search filtering proves a ready provider.
 
-## Linux release: qualify the actual systemd service identity
+## Linux deployment and rollback
 
-The stable Gateway unit uses systemd DynamicUser and ProtectHome. The
-release Python must be executable by that identity, including every parent
-directory of its resolved interpreter path. An SDK/venv check run as root
-cannot establish this. Do not use an interpreter beneath /root or /home for
-the production service: systemd ProtectHome can make it inaccessible even
-when its final binary has execute bits.
+Gateway is a stateless adapter. Use Git, the locked Python environment, and
+the existing systemd unit; there is no Gateway-specific Linux publisher or
+pre-promotion classifier. Do not change the unit, ingress, Owner configuration
+or permissions as part of a code-only upgrade.
 
-Use the existing qualified Python located inside the Gateway service
-deployment prefix; the isolated Python 3.15.1 download path is not always
-resolvable through the local uv release catalog. For real Linux promotion,
-set ORDIVON_GATEWAY_RELEASE_SERVICE_USER=ordivon-gateway alongside the
-existing ORDIVON_GATEWAY_RELEASE_PYTHON and
-ORDIVON_GATEWAY_RELEASE_UV release settings. The native installer checks
-both the installed Python package import and the exact
-opentelemetry-instrument entrypoint via runuser under that service account
-BEFORE moving the current pointer. If this preflight fails, the installed
-service remains at the previous source cut. Keep a known-good release
-directory for operational rollback; after a successful promotion, restart
-the standard systemd unit and validate health, protected ingress and Owner
-readback. On a disposable CI prefix without an installed service identity,
-omit the release service user setting.
+1. Prepare the exact intended Git commit in a new directory under
+   `/opt/ordivon/gateway/releases/<full-sha>` using
+   `git archive <full-sha> services/gateway | tar --strip-components=2 -x -C <new-directory>`.
+   Run `uv sync --locked --no-dev --python <service-accessible-pinned-python> --project <new-directory>`.
+   Build the virtual environment in its final location; its entrypoint shebangs
+   use absolute paths. Keep release contents root-owned, and verify the existing
+   Gateway identity can execute the candidate interpreter and OpenTelemetry
+   launcher. Do not install the interpreter under a systemd-protected home.
+2. Run the candidate SDK tools/list check and the tests for the changed route.
+   Establish a positive baseline using the connected authenticated client and
+   confirm unauthenticated ingress is denied. If the release intentionally changes
+   an interface, identify the affected current clients and refresh or update them
+   together. An old schema with no consumer is not a deployment requirement.
+3. Save the current symlink target and MainPID. Using the existing deployment
+   access, make a sibling symlink to the candidate and replace `current` with
+   `mv -Tf` on the same filesystem, then restart only
+   `ordivon-gateway.service`. Run `packaging/check_running_release.py` against the
+   expected SHA and old PID to wait for the new process, HTTP health and local denial.
+4. Through the actual authenticated MCP client, refresh tools and exercise the
+   affected Owner operations. Check actual business results (and that disallowed
+   operations do not reach the Owner). If readiness or the consumer checks fail,
+   atomically restore the previous target, restart Gateway, and confirm the old
+   version works. Keep that directory intact.
 
-This is a service-account execution acceptance test, not a proof of all
-systemd namespace isolation or production effect correctness. See the
-upstream systemd.exec User, DynamicUser and ProtectHome contracts.
+Request authorization stays in Gateway/Host/Security at runtime. For a real
+identity, route or policy migration, validate the affected consumers through
+the existing Owner and Security interfaces. Do not read another service's
+private credential store. No extra deployment role or policy engine is needed.
 
 ## Linux PG Runtime business delivery (official MCP SDK)
 
@@ -638,232 +630,14 @@ evidence, source-qualified output bytes, and an independently verified Artifact
 digest. Gateway route readiness and HTTP /health alone do not prove it.
 
 
-## Agent result-consumer and release admission Golden Road (2026-11-14)
+## Runtime result fidelity
 
-For a typical Agent, the end-to-end chain is capability.describe/search/
-resolve -> execution.submit -> execution.resolve/get -> artifact.read ->
-the natural domain consumer. Gateway owns the public MCP contract,
-caller/Owner reference qualification and faithful projection of the
-native Runtime outcome. Runtime's PG Job/Attempt and retained Artifact
-truth remain authoritative; terminal Job does not prove Research/Finance
-domain completion. Reuse the existing GatewayService and its explicit composition of native
-ExecutionCommandMethods and ExecutionObservationMethods, with the official
-HTTP/Owner MCP SDK, not another Scheduler. Gateway does not use a multiple-
-inheritance ExecutionCoordinator shell; each existing component receives the
-same validated route mapping and Owner caller explicitly. Its public MCP
-Tool Surface and Job/Artifact ownership remain unchanged.
-
-**Critical result projection**: A Runtime Artifact chunk is a typed
-bounded range, not free-form data. Gateway must reject a non-JSON-boolean
-eof, wrong/ill-typed offset, nextOffset outside the requested range,
-or non-string content; the string "false" cannot become EOF=True.
-An artifact_projection_complete=True claim requires an actual
-nonnegative JSON integer from job.get.artifacts.count corroborated by
-that many **distinct, nonblank** observed Artifact IDs from a fully valid,
-explicit list-valued Owner inventory. A malformed container or filtered
-invalid row cannot masquerade as an empty inventory even when the Owner
-summary count is 0. Gateway reuses its existing single bounded job.observe
-refresh and leaves unresolved coverage False. If the
-authoritative total is absent or malformed, completeness remains UNKNOWN
-(None), not True or False.
-Likewise exitCode=True cannot be treated as an integer code. Original
-native consumers and negative tests:
-src/ordivon_gateway/capabilities/execution/observations.py and
-tests/test_gateway_service.py. This is a wire result contract, not a
-new Runtime state model.
-
-**Installed release is an independent acceptance stage.** Compare
-the exact running /opt/ordivon/gateway/current Git SourceCut, live
-MCP SDK tools/list surface/epoch, ingress and natural Security PDP
-operator data BEFORE promotion. Existing packaging/install_release.sh
-performs native verify_tool_surface.py and MCP SDK verification.
-For a staged dry-run, use an isolated PREFIX with its initial current
-symlink pointing to the installed release. A private Runtime Workspace
-is not traversable by the Gateway service account, so service-user
-preflight must use a separate, traversable isolated prefix. Preserve
-the existing ORDIVON_GATEWAY_RELEASE_SERVICE_USER check.
-
-**Public ABI is a separate release obligation.** A higher
-surfaceEpoch/packageVersion proves that the MCP tool catalog changed, not that
-an existing ChatGPT Agent request still works. The same existing
-packaging/verify_tool_surface.py now emits exact MCP SDK wire contracts
-(--emit-native) and compares the current release with the candidate
-(--compare-native) without storing a second schema registry or invoking a
-natural Owner. Added optional inputs/new Tools are allowed; lost Tools,
-required inputs, changed old field constraints, and lost output fields fail
-conservatively. The official installer reports incompatibilities during
---prepare-only while preserving the prepared candidate, but denies normal
-promotion *before* changing the current symlink. This does not replace
-#2349's independent Security/Host/Cloudflare/Principal/Agent canaries.
-
-**Historical public ABI counterexample (2026-11-18):** narrowing five Work
-Tool input schemas (`work.create.initialSnapshot`, `work.get.revision`,
-`work.list.limit`, `work.snapshot.commit.expectedRevision`, and
-`work.snapshot.commit.snapshot`) initially created compatibility uncertainty.
-The original Gateway retained the old public JSON schema while validating
-the stricter Host wire contract before Owner forwarding. The original MCP SDK
-old-versus-candidate native ABI comparison and malformed-input negatives
-were independent checks. That historical result is not a compatibility or
-installation receipt for today's release. Always recheck the current SDK
-surface and real connected Agent/Owner errors. Public ABI compatibility
-cannot grant Host, Cloudflare or AuthZEN permissions.
-
-When the candidate activates Gateway's Host read/write AuthZEN PEP,
-Security must already have **operator-provisioned current Principal
-to Actor and tool/resource-scoped grants** and real read/write
-allow/deny consumers must pass. Merely supporting host.legacy-read
-and host.legacy-write in OPA Rego does not produce grants. An empty
-live grant set is a **NO-GO** for a service-continuity-preserving
-upgrade: the new correct fail-closed PEP would deny the existing
-Host operations. Never fabricate Actor delegation from a Tool
-actorRef, a shared local bearer, a Cloudflare Access JWT, or CI PASS,
-and never bypass the PEP to make a release look ready.
-
-Keep the source-qualified candidate if needed, but leave production
-symlink/service unchanged until Security operator authorizes actual
-delegations, the natural Host direct-channel migration is qualified
-and a candidate service-account+Owner canary passes. Any promotion
-must be followed by live Gateway/Host/Artifact readback rather than
-just a source-manifest test.
-
-
-### Prepared candidate: build before the Host authentication cutover
-
-The existing packaging/install_release.sh supports a fourth optional
---prepare-only argument. It still checks the exact Git commit and MCP
-Tool surface, installs the locked package, verifies the actual MCP SDK
-tools/list contract, and runs the configured service-account preflight.
-It then prints activation=NOT_PERFORMED and returns **before** the live
-Host admission gate and any production current symlink change. It does
-not reload, restart, grant actor authority or qualify migration.
-
-Once the Security operator has separately established the real
-Principal/Actor/resource grants, loaded the current PDP, migrated
-Gateway/local-r21/Cloudflare Host consumers and proved working workload
-bearers, invoke the ordinary three-argument installer: its complete
-native preflight still runs before the symlink switch and can return
-NO_GO. Pre-staging only removes dependency-build work from the cutover;
-it does not make a single-port cutover seamless or establish that all
-Agent connections have been migrated. No bypass or force activation
-option exists.
-
-The pinned TLC model formal/GatewayHostCutoverR1.tla checks a bounded
-ordering with separate Security qualification, primary Host bearer,
-active peer migration, Cloudflare direct-Host consumer migration, candidate
-preparation, Host authentication, Gateway PEP promotion and ingress state.
-A safe path EXISTS only under the model's explicit qualification and
-temporary ingress quiescence. The unsafe mutation produces a counterexample
-to premature Host promotion. This does not prove quiescence is operational,
-uninterrupted availability, a genuine Actor grant or real service effects.
-
-### R3 production precondition: current Security credential, not a source file
-
-The native Gateway installer now calls its read-only
-packaging/check_live_host_admission.py **only** for the real
-/opt/ordivon/gateway production prefix, before changing current.
-It reuses the existing Gateway Host Tool registry and tries to
-qualify the Security PDP's current service-private systemd credential at
-/run/credentials/ordivon-security-gateway-authzen.service/trusted-issuer.
-That credential is not a cross-Owner public read interface: when systemd
-isolates it from the Gateway/Runtime operator namespace, its grant count is
-UNKNOWN, not zero, and the protected release must remain NO_GO. Do not copy
-or relax access to another service's private credentials. The natural
-Security AuthZEN evaluation API, using actual scoped positive/negative
-decisions, is the preferred future cross-Owner proof rather than another
-Gateway policy database. The script also checks independent Host conditions.
-
-A result of status=NO_GO (exit code 3) means that at least one
-**necessary** installed continuity prerequisite is absent or cannot
-be established. This is a release stop, not an excuse to bypass
-Gateway's AuthZEN PEP. A result of
-status=NECESSARY_PRECONDITIONS_PRESENT (exit 0) does **not** attest
-that all existing Principals have correct Actor grants or that
-the Owner credential is accepted. The output deliberately lists
-remaining live authorization, direct Host and canary obligations.
-It never prints Principal IDs, Actor references or credential data.
-
-Read-only current-instance inspection can be performed with the
-installed Gateway Python environment, for example:
-
-    uv run --locked --project services/gateway python services/gateway/packaging/check_live_host_admission.py
-
-Actual November 14 source investigation (NOT a universal future fact):
-running Gateway=0.10.8, Host HTTP accepts anonymous local MCP
-initialize (200) while Gateway rejects the same request (403);
-the Security PDP is active and knows the Host authorization policy
-but its active loaded operator credential contains no
-gateway_host_actor_grants; Gateway's active systemd unit does not
-declare ORDIVON_GATEWAY_HOST_BEARER_TOKEN_FILE. Therefore candidate
-0.10.9 deployment is **NO_GO** while existing Host Agent consumers
-must keep working.
-
-The correct cross-service sequence is to identify the **actual**
-verified Agent Principals and their authorized Host Actors and
-scopes; have the Security operator provision the corresponding
-operator-controlled policy data; restart/reload the Security PDP so
-the currently loaded credential reflects it; configure the same
-Owner bearer through the native Host/Gateway systemd credential
-facilities; qualify the original Agent read/write allow/deny
-consumers; then stage the Gateway through the official installer
-and install/authenticate Host without breaking any remaining direct
-Host clients. Finally verify the running exact Gateway/Host versions,
-real tools/call, Owner identity, expected denial and normal
-Work/Topic/Message consumption. The ordering of the two service
-switches must be tested with the current consumers, not guessed.
-
-Do not infer cross-Agent Principal->Actor permission from successful
-legacy Gateway message.post, use a shared Principal for every Actor,
-manufacture test grants in the live operator policy, or treat an
-isolated unit test's positive AuthZEN decision as an installed result.
-
-
-### Installed Security Rego read-tool surface is a release consumer condition
-
-A merged Security PR is not the Rego version used by the installed PDP.
-The official Gateway production admission preflight now queries the
-installed Security service's systemd-declared OPA executable and Rego
-policy file through native bounded opa eval. It compares the actual
-Host read-tool selector set to Gateway's public enforcement-surface.json,
-checks required fields are valid selectors and specifically requires
-message.get to demand messageRef. Missing, stale, undefined or malformed
-OPA data produces a separate NO_GO reason:
-HOST_SECURITY_INSTALLED_READ_SURFACE_MISMATCH. Neither the source Rego
-nor a guessed policy path is substituted for the Security operator's
-installed declaration.
-
-This is one necessary source/installed contract condition, not a
-live OPA ALLOW, proof that Security already loaded that file, an Operator
-Principal/Actor Grant or successful real Agent traffic. The latter
-still need true installed HTTP canaries and explicit natural-owner
-authorization before activation.
-
-### R4 direct Host MCP ingress: an independently observed release condition
-
-The Gateway production release preflight must not infer that Host HTTP is
-protected merely because a Host bearer setting or a Security Actor grant
-exists. The running Host could still be an unauthenticated HTTP binary.
-The preflight sends an unauthenticated, read-only MCP initialize request
-to exact local Owner route http://127.0.0.1:8898/mcp using stdlib HTTP,
-without redirects, HTTP proxies, cloud egress, Authorization or Actor
-claims. Only HTTP 401/403 counts as the necessary negative property.
-HTTP 200, redirects, other HTTP responses, timeout, connection failure or
-a different installed Gateway Host route return NO_GO before production
-symlink promotion. The fields anonymousHostInitializeDenied and
-hostOwnerRouteQualified are not authority to act as any Principal.
-
-The negative canary does NOT demonstrate a valid Gateway workload bearer.
-Before any live release, reuse original MCP SDK HostServiceTokenVerifier
-and Gateway McpOwnerCaller consumers with the same installed services:
-(a) anonymous Host rejection, (b) authenticated Gateway-to-Host positive
-host.status, (c) current Security PDP allow/deny for actual Agent Principal,
-Actor and specific resource, (d) original Work/Topic/Message read/write
-consumption, (e) migration of existing direct Host clients. Direct Host
-callers do not silently inherit Gateway AuthZEN authorization.
-
-Observed 2026-11-14 live result: NO_GO because loaded Actor grants=0,
-Gateway Host bearer declaration missing, and Host anonymous MCP initialize
-returned HTTP 200. This is local installed-service evidence, not a claim
-about public Internet anonymous reachability.
+Runtime Job state, output and Artifact identity come from the Runtime Owner.
+Gateway must not turn string `"false"` into end-of-file, accept ill-typed or
+out-of-range chunk offsets, or infer inventory completeness from missing or
+malformed Owner data. Job exit code is an integer, not a JSON boolean.
+A terminal Job does not establish domain success. Native result-projection
+tests and the connected consumer verify these boundaries independently.
 
 ## Linux Runtime native release via Gateway (candidate R11)
 

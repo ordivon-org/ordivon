@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only, bounded post-restart installed Gateway readiness observer.
 
-After the original installer switches the immutable release symlink, systemd
+After the immutable release pointer is switched, systemd
 Type=simple can report Started *before* the application or new PID are ready.
 This observer neither installs nor restarts; caller owns production rollback.
 External authenticated ChatGPT/Cloudflare business calls remain separate.
@@ -18,8 +18,6 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
-
-from check_same_route_admission import _local_anonymous_denied
 
 PREFIX = Path("/opt/ordivon/gateway")
 PROC_ROOT = Path("/proc")
@@ -46,6 +44,37 @@ def _local_health() -> bool:
         response = connection.getresponse()
         response.read(256)
         return response.status == 200
+    finally:
+        connection.close()
+
+
+def _local_anonymous_denied() -> bool:
+    payload = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": "gateway-readiness-anonymous",
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "gateway-readiness", "version": "1"},
+            },
+        },
+        separators=(",", ":"),
+    ).encode()
+    connection = http.client.HTTPConnection("127.0.0.1", 8899, timeout=4)
+    try:
+        connection.request(
+            "POST",
+            "/mcp",
+            payload,
+            {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+        )
+        return connection.getresponse().status in (401, 403)
     finally:
         connection.close()
 
