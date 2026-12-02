@@ -367,7 +367,7 @@ def test_responsibility_rows_separate_admitted_mechanics_from_candidates():
     assert reconciliation["downstreamSubstrate"].startswith("SQLite")
 
     portfolio = rows["risk-portfolio-observation-and-statistics"]
-    assert any(x.startswith("NumPy 2.5.3") for x in portfolio["admittedMechanicsOwners"])
+    assert any(x.startswith("NumPy 2.5.5") for x in portfolio["admittedMechanicsOwners"])
     assert any("PyPortfolioOpt" in x for x in portfolio["candidateMechanics"])
 
     counterfactual = rows["portfolio-counterfactual-projection"]

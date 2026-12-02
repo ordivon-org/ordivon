@@ -272,7 +272,7 @@
     {
       "id": "numerical-array-primitives",
       "ownerClass": "IMPLEMENTATION_OWNER",
-      "owner": "NumPy 2.5.3",
+      "owner": "NumPy 2.5.5",
       "currentStanding": "ADMITTED_FOR_ARRAY_VARIANCE_QUANTILE_CORRELATION_AND_VECTOR_ARITHMETIC",
       "applicability": "NUMERICAL_PRIMITIVES_ONLY_NOT_MODEL_GOVERNANCE_OR_DECISION_AUTHORITY",
       "source": "https://numpy.org/"
@@ -653,7 +653,7 @@
       "localStanding": "THIN_GLUE_AFTER_OWNER_AUDIT",
       "localResponsibility": "normalize observed exposure and bind descriptive/model-validation evidence; library-owned estimators remain external. Current bounded risk-limit decisions are local deterministic rules. Future portfolio optimization requires a real contract and comparative qualification before any external optimizer is admitted. Exact portfolio-risk-budget document validation is a domain-local fail-closed contract bound to the active schema digest; it is not a general JSON Schema engine. The paper-account Risk consumer reconciles Accounting close receipt NAV, unsettled payables and operator-admitted Markets marks before delegating exposures and registered Governance risk limits; it never creates a second risk engine or supplies missing owner tolerance.",
       "admittedMechanicsOwners": [
-        "NumPy 2.5.3 for vector arithmetic, sample variance, quantile, mean, correlation and array mechanics",
+        "NumPy 2.5.5 for vector arithmetic, sample variance, quantile, mean, correlation and array mechanics",
         "SciPy 1.18.1 for linregress",
         "scikit-learn 1.9.1 for LinearRegression, HuberRegressor and TimeSeriesSplit"
       ],
@@ -715,7 +715,7 @@
       "localStanding": "CONDITIONAL_READONLY_ALGEBRAIC_SCENARIO_BINDING_NOT_BROKER_OR_PROSPECTIVE",
       "localResponsibility": "Map caller-supplied utility, price-scenario distribution, contract financing and brokerage rules onto established SciPy numerical convex optimization; retain only domain algebra and evidence distinctions, not an Ordivon generic solver or second execution platform. No arbitrarily fixed drawdown, leverage or risk floor. Solves a caller-defined finite-scenario monthly 1r multistage terminal-CRRA subproblem with shared information-history decisions; this does not solve an unknown infinite-state real-world Bellman recursion or authenticate scenario probabilities. Uses an independent LP tangent upper bound to measure numerical concave optimization gap. No live trading or Paper booking.",
       "admittedMechanicsOwners": [
-        "NumPy 2.5.3 numerical arrays",
+        "NumPy 2.5.5 numerical arrays",
         "SciPy 1.18.1 HiGHS LP feasible point and SLSQP numerical optimizer",
         "Upstream Merton CRRA stochastic-control mathematics"
       ],
@@ -789,7 +789,7 @@
         "jsonschema 4.26.0 for Draft 2020-12 schema validation",
         "PyArrow 25.0.1 / Apache Parquet for typed columnar materialization",
         "DuckDB 1.5.5 for independent Parquet readback",
-        "NumPy 2.5.3 / SciPy 1.18.1 / scikit-learn 1.9.1 for numerical/model primitives"
+        "NumPy 2.5.5 / SciPy 1.18.1 / scikit-learn 1.9.1 for numerical/model primitives"
       ],
       "candidateMechanics": [
         "MLflow 3.16.1 for a future actual experiment-tracking/search/registry contract",
@@ -930,7 +930,7 @@
       "localStanding": "RETAINED_BOUNDED_READONLY_SOURCE_QUALITY_GATE",
       "localResponsibility": "Reject internally impossible OHLCV prices before high-low-derived native Qlib features enter historical training or evaluation; do not auto-repair any vendor bar, certify source price accuracy/adjustment/PIT, or duplicate training, risk, or portfolio logic.",
       "admittedMechanicsOwners": [
-        "pandas 3.1.1 and numpy 2.5.3, both already pinned for native Qlib Research and Capital"
+        "pandas 3.1.1 and NumPy 2.5.5 in Capital; isolated native Qlib research keeps its separately locked environment"
       ],
       "localDependencies": [
         "Existing exact-hash source replay + Markets XNYS session date qualification + existing native Qlib HILO feature"
@@ -1785,8 +1785,8 @@
       },
       "externalCandidate": {
         "name": "NumPy",
-        "version": "2.5.3",
-        "releaseDate": "2026-09-06"
+        "version": "2.5.5",
+        "releaseDate": "2026-11-15"
       },
       "standing": "NUMPY_RETAIN_AS_NUMERICAL_PRIMITIVE_OWNER",
       "externalOwnerAdmitted": true
