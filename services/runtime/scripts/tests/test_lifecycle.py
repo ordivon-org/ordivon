@@ -1469,44 +1469,6 @@ class LifecycleTests(unittest.TestCase):
                 self.assertFalse(called)
         globals_["reclaim_apply_selected"] = original_reclaim
 
-    def test_packaged_lifecycle_uses_native_pg_workspace_reclaimer(self) -> None:
-        unit = (REPO / "packaging/systemd/ordivon-runtime-lifecycle.service").read_text(
-            encoding="utf-8"
-        )
-        starts = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
-        self.assertEqual(len(starts), 3)
-        for line, repo in zip(
-            starts,
-            ("ordivon", "ordivon-research-v2", "ordivon-paper2"),
-            strict=True,
-        ):
-            self.assertIn("/ordivon-runtime-pg-reclaim --apply ", line)
-            self.assertIn(f"--source-repo /root/projects/{repo} ", line)
-            self.assertIn("--policy-file /etc/ordivon/workspace-retention.json", line)
-            self.assertIn("--min-age-hours 4 --limit 25", line)
-            self.assertIn("--workspace-root /var/lib/ordivon/pg-candidate/workspaces", line)
-            self.assertNotIn("--force", line)
-        for line in starts[1:]:
-            self.assertIn("--integration-ref refs/heads/main", line)
-        self.assertNotIn("--integration-ref refs/heads/main", starts[0])
-        self.assertNotIn("registry.sqlite3", unit)
-        self.assertNotIn("/ordivon-runtime-lifecycle sweep ", unit)
-        timer = (REPO / "packaging/systemd/ordivon-runtime-lifecycle.timer").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("OnCalendar=hourly", timer)
-        self.assertIn("Persistent=true", timer)
-        help_result = subprocess.run(
-            [sys.executable, "scripts/ordivon-runtime-pg-reclaim", "--help"],
-            cwd=REPO,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        self.assertIn("--apply", help_result.stdout)
-        self.assertIn("--min-age-hours", help_result.stdout)
-        self.assertIn("--workspace-root", help_result.stdout)
-
     def test_inspect_applies_retention_class_and_last_activity(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

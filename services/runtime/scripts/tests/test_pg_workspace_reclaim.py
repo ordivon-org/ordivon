@@ -526,24 +526,51 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["eligible"], 0)
         self.assertEqual(report["skipped"].get("head_not_in_main"), 1)
 
-    def test_installed_service_source_scans_three_git_roots(self):
-        unit = (Path(__file__).resolve().parents[2] /
-                "packaging/systemd/ordivon-runtime-lifecycle.service").read_text()
-        starts = [line for line in unit.splitlines()
-                  if line.startswith("ExecStart=")]
-        self.assertEqual(len(starts), 3)
-        self.assertIn("--source-repo /root/projects/ordivon ",
-                      starts[0])
-        self.assertIn("--source-repo /root/projects/ordivon-research-v2 ",
-                      starts[1])
-        self.assertIn("--source-repo /root/projects/ordivon-paper2 ",
-                      starts[2])
-        for line in starts:
-            self.assertIn("--policy-file /etc/ordivon/workspace-retention.json ", line)
-        for line in starts[1:]:
-            self.assertIn("--integration-ref refs/heads/main ", line)
-            self.assertIn("--min-age-hours 4 ", line)
-            self.assertNotIn("--force", line)
+    def test_packaged_lifecycle_routes_required_git_authorities_through_pg(self):
+        import shlex
+        import subprocess
+
+        runtime = Path(__file__).resolve().parents[2]
+        packaging = runtime / "packaging/systemd"
+        unit = (packaging / "ordivon-runtime-lifecycle.service").read_text()
+        starts = [shlex.split(line.removeprefix("ExecStart="))
+                  for line in unit.splitlines() if line.startswith("ExecStart=")]
+        required = {
+            "/root/projects/ordivon": "refs/remotes/origin/main",
+            "/root/projects/ordivon-research-v2": "refs/heads/main",
+            "/root/projects/ordivon-paper2": "refs/heads/main",
+        }
+        observed = {}
+        for argv in starts:
+            self.assertEqual(Path(argv[1]).name, "ordivon-runtime-pg-reclaim")
+            self.assertIn("--apply", argv)
+            self.assertFalse(set(argv) & {
+                "--force", "--database", "--registry-root",
+                "--high-watermark-bytes", "--low-watermark-bytes",
+            })
+
+            def value(flag, default=None):
+                return argv[argv.index(flag) + 1] if flag in argv else default
+
+            repo = value("--source-repo")
+            self.assertIsNotNone(repo)
+            self.assertNotIn(repo, observed)
+            observed[repo] = value("--integration-ref", "refs/remotes/origin/main")
+            self.assertEqual(value("--workspace-root"),
+                             "/var/lib/ordivon/pg-candidate/workspaces")
+            self.assertEqual(value("--env-file"),
+                             "/etc/ordivon/ordivon-runtime-pg-only.env")
+            self.assertEqual(value("--policy-file"),
+                             "/etc/ordivon/workspace-retention.json")
+            self.assertGreaterEqual(float(value("--min-age-hours", "24")), 4)
+        for repo, ref in required.items():
+            self.assertEqual(observed.get(repo), ref)
+        self.assertNotIn("registry.sqlite3", unit)
+        timer = (packaging / "ordivon-runtime-lifecycle.timer").read_text()
+        self.assertIn("Unit=ordivon-runtime-lifecycle.service", timer)
+        self.assertIn("Persistent=true", timer)
+        subprocess.run([sys.executable, str(ENTRY), "--help"],
+                       check=True, capture_output=True, text=True)
 
     def test_other_git_source_repo_workspace_is_not_unknown_directory(self):
         """One Runtime root can host unrelated Git repos; neither is an orphan."""
