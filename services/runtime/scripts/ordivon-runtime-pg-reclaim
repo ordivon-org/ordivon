@@ -494,7 +494,7 @@ def run(args: argparse.Namespace) -> dict:
         client_name="ordivon-runtime-pg-reclaim",
         timeout=20.0,
     )
-    for path, head, info, retention_ms, unintegrated in candidates[:args.limit]:
+    for path, head, (last_ms, resolution, nonterminal), retention_ms, unintegrated in candidates[:args.limit]:
         close_requested = False
         try:
             workspace = client.call_tool("workspace.get", {"workspaceId":path.name,"schemaVersion":1})
@@ -504,8 +504,8 @@ def run(args: argparse.Namespace) -> dict:
                 or workspace.get("currentHeadRevision") != head
                 or not eligible(
                     now_ms=now,created_ms=workspace.get("createdAtMs"),
-                    latest_job_ms=info[0], latest_resolution=info[1],
-                    unresolved=info[2], min_age_ms=retention_ms,
+                    latest_job_ms=last_ms, latest_resolution=resolution,
+                    unresolved=nonterminal, min_age_ms=retention_ms,
                 )):
                 skip("runtime_authority_not_eligible");continue
             digest=workspace.get("sourceStateDigest")
