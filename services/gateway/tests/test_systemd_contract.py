@@ -39,8 +39,6 @@ def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
     assert "Restart=always" in text
 
 
-
-
 def test_python_pin_matches_project_requirement() -> None:
     pinned = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))

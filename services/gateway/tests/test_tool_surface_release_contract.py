@@ -39,8 +39,6 @@ def test_release_manifest_matches_exact_mcp_surface_and_package_identity() -> No
     asyncio.run(scenario())
 
 
-
-
 def test_installed_sdk_verifier_fails_closed_when_live_tool_set_differs() -> None:
     # Real MCP SDK + real Gateway server, with a deliberately wrong expected
     # surface. A JSON manifest alone cannot detect this candidate drift.
