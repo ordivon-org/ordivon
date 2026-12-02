@@ -18,47 +18,33 @@ loader.exec_module(mod)
 
 
 class PgWorkspaceReclaimTests(unittest.TestCase):
-    def setUp(self):
-        self.params = dict(now_ms=10_000_000, created_ms=1_000_000,
-                           latest_job_ms=5_000_000, latest_resolution="succeeded",
-                           unresolved=0, min_age_ms=3_000_000)
-
-    def test_reclaims_only_old_terminal_success(self):
-        self.assertTrue(mod.eligible(**self.params))
-
-    def test_terminal_failure_is_reclaimable_only_after_independent_guards(self):
-        # Git value, process and NativeClose checks remain separate guards.
-        for resolution in ("failed", "timed_out", "cancelled"):
-            self.assertTrue(mod.eligible(**{**self.params, "latest_resolution": resolution}))
-
-    def test_lost_or_unknown_job_never_becomes_a_reclaim_hint(self):
-        for resolution in ("lost", "orphaned", "running", None):
-            self.assertFalse(mod.eligible(**{**self.params, "latest_resolution": resolution}))
-
-    def test_active_job_blocks(self):
-        self.assertFalse(mod.eligible(**{**self.params, "unresolved": 1}))
-
-    def test_no_job_is_not_permanently_pinned_by_missing_success(self):
-        self.assertTrue(mod.eligible(**{
-            **self.params, "latest_job_ms": None, "latest_resolution": None,
-        }))
-        self.assertFalse(mod.eligible(**{
-            **self.params, "latest_job_ms": None, "latest_resolution": "succeeded",
-        }))
-        self.assertFalse(mod.eligible(**{
-            **self.params, "latest_job_ms": None, "latest_resolution": None,
-            "created_ms": 9_000_000,
-        }))
-
-    def test_grace_counts_last_job_not_only_creation(self):
-        self.assertFalse(mod.eligible(**{**self.params, "latest_job_ms": 8_000_000}))
-
-    def test_boolean_and_future_creation_not_valid_times(self):
-        self.assertFalse(mod.eligible(**{**self.params, "created_ms": True}))
-        self.assertFalse(mod.eligible(**{**self.params, "created_ms": 20_000_000}))
-
-    def test_identity_must_precede_job(self):
-        self.assertFalse(mod.eligible(**{**self.params, "created_ms": 6_000_000}))
+    def test_quiet_candidate_boundary(self):
+        # Independent examples of the policy contract; all are only hints,
+        # not authorization to close a Workspace.
+        base = dict(now_ms=10_000_000, created_ms=1_000_000,
+                    latest_job_ms=5_000_000, latest_resolution="succeeded",
+                    unresolved=0, min_age_ms=3_000_000)
+        cases = [
+            ("quiet success", {}, True),
+            ("quiet boundary", {"latest_job_ms": 7_000_000}, True),
+            ("just too recent", {"latest_job_ms": 7_000_001}, False),
+            ("unresolved", {"unresolved": 1}, False),
+            ("quiet no job", {"latest_job_ms": None, "latest_resolution": None}, True),
+            ("inconsistent no job", {"latest_job_ms": None}, False),
+            ("recent no job", {"latest_job_ms": None, "latest_resolution": None,
+                               "created_ms": 9_000_000}, False),
+            ("recent job", {"latest_job_ms": 8_000_000}, False),
+            ("boolean creation", {"created_ms": True}, False),
+            ("future creation", {"created_ms": 20_000_000}, False),
+            ("job predates identity", {"created_ms": 6_000_000}, False),
+        ]
+        cases += [(f"quiet {resolution}", {"latest_resolution": resolution}, True)
+                  for resolution in ("failed", "timed_out", "cancelled")]
+        cases += [(f"unknown {resolution}", {"latest_resolution": resolution}, False)
+                  for resolution in ("lost", "orphaned", "running", None)]
+        for label, changes, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(mod.eligible(**(base | changes)), expected)
 
 
 class PgOperatorRetentionPolicyTests(unittest.TestCase):
@@ -283,7 +269,8 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           job_case: str = "succeeded",
                           owner_released: bool = False,
                           active_at_get: bool = False,
-                          integration_ref: str = "refs/remotes/origin/main"):
+                          integration_ref: str = "refs/remotes/origin/main",
+                          second_success: bool = False):
         import argparse
         from unittest.mock import patch
         import time
@@ -292,6 +279,9 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         policy_path = self.policy_file(
             allow, pinned=pinned, released=owner_released
         )
+        second = self.workspaces / "ws-z-success"
+        if second_success:
+            self.git("worktree", "add", "--detach", str(second), self.head)
         args = argparse.Namespace(
             env_file=self.root / "mock-env",
             source_repo=self.repo,
@@ -311,13 +301,15 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
 
             def call_tool(self, name, parameters):
                 self.calls.append(name)
+                workspace_id = parameters["workspaceId"]
+                workspace_path = self.enclosing.workspaces / workspace_id
                 if name == "workspace.get":
                     if process_enters_during_get:
                         process_cwd_after_get.append(str(self.enclosing.workspace / "source"))
                     if ignored_emerges_during_get:
                         (self.enclosing.workspace / "ignored-cache").mkdir(exist_ok=True)
                         (self.enclosing.workspace / "ignored-cache" / "result").write_text("keep")
-                    if revoke_during_get:
+                    if revoke_during_get and workspace_path == self.enclosing.workspace:
                         policy_path.write_text(
                             __import__("json").dumps({
                                 "schemaVersion": 1,
@@ -330,7 +322,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                             })
                         )
                     return {
-                        "workspaceId": self.enclosing.workspace.name,
+                        "workspaceId": workspace_id,
                         "dirty": False,
                         "activeJobIds": (["job-new"] if active_at_get else []),
                         "sourceRepo": str(self.enclosing.repo.resolve()),
@@ -345,7 +337,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                     if close_transport_uncertain:
                         raise TimeoutError("the test transport has no effect receipt")
                     self.enclosing.git(
-                        "worktree", "remove", str(self.enclosing.workspace),
+                        "worktree", "remove", str(workspace_path),
                     )
                     return {"closureDisposition": "removed"}
                 raise AssertionError("unexpected call")
@@ -361,6 +353,8 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 1 if job_case == "active" else 0,
             )
         }
+        if second_success:
+            job_rows[second.name] = (future_ms - 5 * 3600 * 1000, "succeeded", 0)
         with (
             patch.object(mod, "WORKSPACE_ROOT", self.workspaces.resolve()),
             patch.object(
@@ -444,12 +438,13 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
         report, client = self.run_operator_plan(
             allow=False, job_case="no_job", owner_released=True,
-            revoke_during_get=True, apply=True,
+            revoke_during_get=True, apply=True, second_success=True,
         )
-        self.assertEqual(report["closed"], [])
-        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(report["closed"], ["ws-z-success"], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.get", "workspace.close"])
         self.assertEqual(report["skipped"].get("owner_disposition_revoked"), 1)
         self.assertTrue(self.workspace.exists())
+        self.assertFalse((self.workspaces / "ws-z-success").exists())
 
     def test_no_job_merged_clean_carrier_is_closed_only_through_runtime(self):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
