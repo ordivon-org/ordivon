@@ -26,8 +26,8 @@
       "nonResponsibility": "does not establish settlement finality, legal ownership, deployability, venue execution truth, external-write admission, distributed replication or consensus",
       "currentRuntimeAdmission": "PG_NATIVE_NONLIVE_QUALIFIED_INSTALLED_CUTOVER_PENDING",
       "historicalRuntime": "Python 3.14.7 / SQLite 3.53.1 bounded mechanics qualification (migration source only)",
-      "postgresClient": "psycopg 3.3.6",
-      "qualifiedPostgresServer": "18.6"
+      "postgresClient": "psycopg 3.3.9",
+      "qualifiedPostgresServer": "18.7"
     },
     "research": {
       "dependencyGroup": "research",
