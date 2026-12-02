@@ -141,6 +141,78 @@ class OpenFdConsumerTests(unittest.TestCase):
                 self.assertIn(pid, consumers)
 
 
+    def test_executable_or_mapping_without_open_fd_is_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "build"
+            cache.mkdir()
+            artifact = cache / "held-output"
+            artifact.touch()
+            proc_root = root / "proc"
+            proc = proc_root / "123"
+            proc.mkdir(parents=True)
+            (proc / "fd").mkdir()
+            (proc / "cwd").symlink_to(root)
+            (proc / "exe").symlink_to(artifact)
+            self.assertEqual(evict.external_processes_using(cache, proc_root), ["123"])
+            (proc / "exe").unlink()
+            (proc / "maps").write_text(
+                f"0000-1000 r-xp 00000000 00:00 1 {artifact} (deleted)\n"
+            )
+            self.assertEqual(evict.external_processes_using(cache, proc_root), ["123"])
+            (proc / "maps").write_text("")
+            self.assertEqual(evict.external_processes_using(cache, proc_root), [])
+
+
+    def test_mapping_remains_a_consumer_after_fd_closes(self):
+        import mmap
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "build"
+            cache.mkdir()
+            artifact = cache / "mapped file.bin"
+            artifact.write_bytes(b"compiler-output")
+            pid = str(os.getpid())
+            proc = root / "proc" / pid
+            proc.mkdir(parents=True)
+            for name in ("cwd", "fd", "exe", "root", "maps"):
+                (proc / name).symlink_to(Path("/proc") / pid / name)
+            with artifact.open("rb") as stream:
+                mapping = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+            with mapping:
+                self.assertEqual(mapping[:], b"compiler-output")
+                self.assertIn(str(artifact), (proc / "maps").read_text())
+                self.assertIn(pid, evict.external_processes_using(cache, root / "proc"))
+            self.assertNotIn(pid, evict.external_processes_using(cache, root / "proc"))
+
+
+    def test_stable_cargo_presentation_matches_only_its_own_backing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "build"
+            (cache / "cargo").mkdir(parents=True)
+            other = root / "other"
+            (other / "cargo").mkdir(parents=True)
+            proc_root = root / "proc"
+            for pid, backing in (("123", cache), ("456", other)):
+                proc = proc_root / pid
+                (proc / "fd").mkdir(parents=True)
+                (proc / "cwd").symlink_to(root)
+                presentation = proc / "root" / "run" / "ordivon"
+                presentation.mkdir(parents=True)
+                (presentation / "cargo-target").symlink_to(backing / "cargo")
+                (proc / "maps").write_text(
+                    "0000-1000 r--p 00000000 00:00 1 "
+                    "/run/ordivon/cargo-target/mapped.bin\n"
+                )
+            self.assertEqual(evict.external_processes_using(cache, proc_root), ["123"])
+            self.assertEqual(evict.external_processes_using(other, proc_root), ["456"])
+            (proc_root / "123" / "maps").write_text("")
+            self.assertEqual(evict.external_processes_using(cache, proc_root), [])
+
+
 class NativePgReclamationRootTests(unittest.TestCase):
     """Opt-in isolated PostgreSQL oracle, using the actual writer schema.
 
