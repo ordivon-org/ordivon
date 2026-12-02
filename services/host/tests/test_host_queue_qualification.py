@@ -184,7 +184,7 @@ def test_queue_pg19_local_launch_validates_major_and_isolates_fixtures(tmp_path:
     assert docker[0].endswith(" postgres:19")
     assert "inspect --format {{.Image}} fixture-container" in docker
     assert len([line for line in docker if " createdb " in line]) == 9
-    assert docker[-1] == "rm -f fixture-container"
+    assert docker[-1] == "rm -fv fixture-container"
     assert log.splitlines().count("run alembic upgrade head") == 4
     assert log.splitlines().count("run alembic upgrade 0014") == 4
     assert "run alembic upgrade 0016" in log
@@ -199,7 +199,7 @@ def test_queue_pg19_rejects_wrong_observed_major_and_cleans_container(tmp_path: 
     assert result.returncode == 4
     assert "HOST_QUEUE_POSTGRES_MAJOR_INVALID: expected 19" in result.stderr
     assert log == ""
-    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -f fixture-container"
+    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -fv fixture-container"
 
 def test_queue_rejects_missing_image_identity_before_migration(tmp_path: Path) -> None:
     result, log = _invoke(tmp_path, args=("--postgres-major=19",), disposable="1",
@@ -207,4 +207,4 @@ def test_queue_rejects_missing_image_identity_before_migration(tmp_path: Path) -
     assert result.returncode == 4
     assert "HOST_QUEUE_IMAGE_ID_INVALID" in result.stderr
     assert log == ""
-    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -f fixture-container"
+    assert (tmp_path / "docker-commands").read_text().splitlines()[-1] == "rm -fv fixture-container"
