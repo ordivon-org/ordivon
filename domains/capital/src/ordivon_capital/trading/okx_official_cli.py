@@ -1,4 +1,4 @@
-"""Exact-version official OKX Agent Trade Kit 1.5.0 transport for the Trading owner.
+"""Exact-version official OKX Agent Trade Kit 1.5.2 transport for the Trading owner.
 
 The upstream CLI supplies network, provider auth, signing and REST mechanics.
 The existing Ordivon client supplies provider identity/effect semantics; the
@@ -22,7 +22,7 @@ from ordivon_capital.trading.okx_demo_execution import (
 from ordivon_capital.trading.okx_readonly_client import OkxReadOnlyCredentials
 
 _CLI_PROJECT = Path(__file__).resolve().parents[3] / "tools/okx_official_cli"
-_CLI_VERSION = "1.5.0"
+_CLI_VERSION = "1.5.2"
 
 
 class OkxOfficialSpotDemoClient(OkxSpotDemoClient):
@@ -55,7 +55,7 @@ class OkxOfficialSpotDemoClient(OkxSpotDemoClient):
         except (OSError, json.JSONDecodeError) as exc:
             raise OkxDemoError("unreadable upstream package identity") from exc
         if installed.get("name") != "@okx_ai/okx-trade-cli" or installed.get("version") != _CLI_VERSION:
-            raise OkxDemoError("official CLI version differs from exact qualified 1.5.0")
+            raise OkxDemoError("official CLI version differs from exact qualified 1.5.2")
         node = shutil.which("node")
         if node is None:
             raise OkxDemoError("Node.js runtime not available")
