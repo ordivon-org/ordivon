@@ -703,6 +703,15 @@ guard replay, unknown commit, restart recovery, rollback and readback.
 No additional Registry, workflow engine or scheduler is introduced.
 
 Production installation is NOT performed by checking in this source.
+Here "Root operator" names the privileged execution control plane, not a
+separate human product role or an additional discretionary approval
+committee. The goal is an evidence-driven, automated release through the
+existing authorized mechanism: exact protected source, relevant passing
+tests, candidate identity, physical preimage, admission fencing, durable
+receipt and independent consumer readback. Test success establishes a
+correctness qualification; it neither changes the execution identity nor
+proves that a production effect has occurred. Until the control-plane
+upgrader is implemented and qualified, staging alone cannot perform it.
 The separately controlled Root release-operator bundle (dispatcher,
 its Python operator module, the existing ordivon-runtime-deploy helper and
 mcp_probe.py) is installed together under

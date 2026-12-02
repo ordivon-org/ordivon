@@ -243,7 +243,8 @@ class NativePgReleaseOperator(unittest.TestCase):
         log = (cls.root/"postgres.log").open("wb")
         cls.postgres = subprocess.Popen([
             binary("postgres"),"-D",str(cls.root/"data"),
-            "-k",str(cls.root),"-h","","-p","5432","-c","fsync=off",
+            "-k",str(cls.root),"-h","","-p","5432","-c",
+            "fsync=on" if os.environ.get("ORDIVON_RUN_NATIVE_PG_SYSTEMD_RELEASE") == "1" else "fsync=off",
             # Match pg_vertical.rs: isolate this disposable PG from shared POSIX DSM.
             "-c","dynamic_shared_memory_type=mmap",
         ],preexec_fn=unprivileged if os.geteuid()==0 else None,
@@ -331,6 +332,7 @@ class NativePgReleaseOperator(unittest.TestCase):
         qualified_evictor = self._testMethodName in {
             "test_pg_lifecycle_bundle_installs_and_replays",
             "test_pg_lifecycle_bundle_rolls_back",
+            "test_actual_systemd_pg_binary_replacement_and_http_mcp_readback",
         }
         if qualified_helper:
             (self.candidate/"ordivon-runtime-pg-reclaim").write_bytes(
@@ -1443,9 +1445,12 @@ class NativePgReleaseOperator(unittest.TestCase):
         # 21 portable + 3 Claim - release.apply - claim.release = 22.
         # Preserve an exact source-bound catalog assertion in native E2E.
         native_tool_count = 22
+        self.assertEqual(self.db.execute("SHOW fsync").fetchone()["fsync"], "on")
+        self.assertEqual(self.db.execute("SHOW synchronous_commit").fetchone()["synchronous_commit"], "on")
         self.args.expected_tool_count = native_tool_count
-        runner=SCRIPTS.parent/"target/debug/ordivon-runtime-runner"
-        pg_binary=SCRIPTS.parent/"target/debug/ordivon-runtime-pg"
+        target = Path(os.environ.get("CARGO_TARGET_DIR", str(SCRIPTS.parent / "target"))).resolve()
+        runner = target / "debug/ordivon-runtime-runner"
+        pg_binary = target / "debug/ordivon-runtime-pg"
         if not runner.is_file() or not pg_binary.is_file():
             raise RuntimeError("build native PG Runner and MCP binaries before test")
         original=(self.install/"ordivon-runtime-pg")
@@ -1470,11 +1475,15 @@ class NativePgReleaseOperator(unittest.TestCase):
                 {"name":name,"kind":"binary","mode":0o755},
             ) for name in self.args.binaries
         ]
-        if self.args.include_pg_reclaimer:
+        lifecycle_helpers = ("ordivon-runtime-pg-reclaim", "ordivon-runtime-pg-buildcache-evict")
+        for name in lifecycle_helpers:
+            # The physical install must carry actual helper source bytes, not
+            # sentinel stand-ins. This fixture never invokes their mutations.
+            copy2(SCRIPTS / name, self.candidate / name)
+            (self.candidate / name).chmod(0o755)
             obj["artifacts"].append(
                 op.DEPLOY["artifact_description"](
-                    self.candidate/"ordivon-runtime-pg-reclaim",
-                    {"name":"ordivon-runtime-pg-reclaim","kind":"operator","mode":0o755},
+                    self.candidate / name, {"name": name, "kind": "operator", "mode": 0o755},
                 )
             )
         obj["binaries"]=[item for item in obj["artifacts"]
@@ -1625,13 +1634,11 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.assertEqual(observed["status"],"deployed")
             self.assertEqual(observed["pgTerminal"],"succeeded")
             self.assertEqual(original.read_bytes(),pg_binary.read_bytes())
+            for name in lifecycle_helpers:
+                self.assertEqual((self.install / name).read_bytes(), (SCRIPTS / name).read_bytes())
             self.assertEqual(
-                (self.install/"ordivon-runtime-pg-reclaim").read_bytes(),
-                (self.candidate/"ordivon-runtime-pg-reclaim").read_bytes(),
-            )
-            self.assertIn(
-                "ordivon-runtime-pg-reclaim",
                 {entry["name"] for entry in observed["installed"]},
+                set(self.args.binaries) | set(lifecycle_helpers),
             )
             self.assertEqual(observed["probe"]["toolCount"],native_tool_count)
             active=observed["probe"]["activeRuntimeImage"]
