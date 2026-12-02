@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_capabilities_enforce_python_and_postgresql_client_versions():
     source = (ROOT / "scripts/check-capabilities").read_text()
-    assert '"pyarrow": "26.0.0"' in source
+    assert '"pyarrow": "26.0.1"' in source
     assert 'sys.version.split()[0] != "3.15.1"' in source
     assert '"psycopg": "3.3.9"' in source
     assert "sqlite3.sqlite_version" not in source

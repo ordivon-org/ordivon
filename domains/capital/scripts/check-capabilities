@@ -27,7 +27,7 @@ expected = {
     "numpy": "2.5.5",
     "scipy": "1.18.1",
     "scikit-learn": "1.9.1",
-    "pyarrow": "26.0.0",
+    "pyarrow": "26.0.1",
     "pytest": "9.2.0",
     "websockets": "17.1",
     "psycopg": "3.3.9",

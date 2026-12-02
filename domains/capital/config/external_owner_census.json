@@ -904,12 +904,12 @@
         "ORDIVON_GLUE"
       ],
       "externalOwners": [
-        "exchange_calendars 4.13.2 historical XNYS session rules; original listing exchange remains authoritative"
+        "exchange_calendars 4.13.4 XNYS session rules; original listing exchange remains authoritative"
       ],
       "localStanding": "RETAINED_BOUNDED_READONLY_CALENDAR_ADAPTER",
       "localResponsibility": "Reject invented, missing, duplicate, unordered and non-midnight session dates in caller-captured US stock and ETF historical research, before source data enters Qlib/TimeAdjuster or Riskfolio; alignment proves only the exchange calendar shape, never price, historical PIT, source rights, total return or trading authority.",
       "admittedMechanicsOwners": [
-        "exchange_calendars 4.13.2 XNYS; pandas 3.1.1 explicit datetime/date indexing"
+        "exchange_calendars 4.13.4 XNYS; pandas 3.1.2 explicit datetime/date indexing"
       ],
       "localDependencies": [
         "Client-supplied provider-captured date labels, no publisher authentication or market-time vintage proof"
@@ -930,7 +930,7 @@
       "localStanding": "RETAINED_BOUNDED_READONLY_SOURCE_QUALITY_GATE",
       "localResponsibility": "Reject internally impossible OHLCV prices before high-low-derived native Qlib features enter historical training or evaluation; do not auto-repair any vendor bar, certify source price accuracy/adjustment/PIT, or duplicate training, risk, or portfolio logic.",
       "admittedMechanicsOwners": [
-        "pandas 3.1.1 and NumPy 2.5.5 in Capital; isolated native Qlib research keeps its separately locked environment"
+        "pandas 3.1.2 and NumPy 2.5.5 in Capital; isolated native Qlib research keeps its separately locked environment"
       ],
       "localDependencies": [
         "Existing exact-hash source replay + Markets XNYS session date qualification + existing native Qlib HILO feature"
