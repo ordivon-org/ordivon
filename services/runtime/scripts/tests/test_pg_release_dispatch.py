@@ -179,6 +179,35 @@ class PgReleaseDispatchTests(unittest.TestCase):
             args = dispatcher.release_effect_to_args(self.owner_config(), row)
         self.assertFalse(args.include_pg_reclaimer)
 
+    def test_optional_pg_buildcache_evictor_is_explicit_owner_config(self) -> None:
+        row = {
+            "principal": "pg-consumer", "client_request_id": "r1",
+            "effect_id": "b" * 64, "commit_revision": "c" * 40,
+            "candidate_manifest_digest": "sha256:" + "d" * 64,
+            "expected_tool_count": 21,
+        }
+        with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+            args = dispatcher.release_effect_to_args(self.owner_config(), row)
+            self.assertFalse(args.include_pg_buildcache_evictor)
+            for invalid in ("true", 1, None):
+                self.config["includePgBuildcacheEvictor"] = invalid
+                self.path.write_text(json.dumps(self.config), encoding="utf-8")
+                self.path.chmod(0o600)
+                with self.assertRaisesRegex(RuntimeError, "includePgBuildcacheEvictor"):
+                    self.owner_config()
+            self.config["includePgBuildcacheEvictor"] = True
+            self.path.write_text(json.dumps(self.config), encoding="utf-8")
+            self.path.chmod(0o600)
+            args = dispatcher.release_effect_to_args(self.owner_config(), row)
+            self.assertTrue(args.include_pg_buildcache_evictor)
+            self.assertFalse(args.include_pg_reclaimer)
+            config = self.owner_config()
+            config["includePgBuildcacheEvictor"] = "true"
+            with patch.object(dispatcher.operator, "pg_connection") as connect:
+                with self.assertRaisesRegex(RuntimeError, "includePgBuildcacheEvictor"):
+                    dispatcher.sweep(config)
+                connect.assert_not_called()
+
     def test_imported_sweep_rejects_forged_reclaimer_flag_before_pg(self) -> None:
         config = self.owner_config()
         config["includePgReclaimer"] = "true"

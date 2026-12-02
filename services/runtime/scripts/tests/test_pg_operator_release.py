@@ -325,6 +325,12 @@ class NativePgReleaseOperator(unittest.TestCase):
             "test_pg_reclaimer_helper_rolls_back_with_native_pair",
             "test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch",
             "test_actual_systemd_pg_binary_replacement_and_http_mcp_readback",
+            "test_pg_lifecycle_bundle_installs_and_replays",
+            "test_pg_lifecycle_bundle_rolls_back",
+        }
+        qualified_evictor = self._testMethodName in {
+            "test_pg_lifecycle_bundle_installs_and_replays",
+            "test_pg_lifecycle_bundle_rolls_back",
         }
         if qualified_helper:
             (self.candidate/"ordivon-runtime-pg-reclaim").write_bytes(
@@ -333,9 +339,18 @@ class NativePgReleaseOperator(unittest.TestCase):
             (self.install/"ordivon-runtime-pg-reclaim").write_bytes(
                 b"old-qualified-pg-reclaimer"
             )
+        if qualified_evictor:
+            (self.candidate/"ordivon-runtime-pg-buildcache-evict").write_bytes(
+                b"new-qualified-pg-evictor"
+            )
+            (self.install/"ordivon-runtime-pg-buildcache-evict").write_bytes(
+                b"old-qualified-pg-evictor"
+            )
         installed_names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
         if qualified_helper:
             installed_names += ("ordivon-runtime-pg-reclaim",)
+        if qualified_evictor:
+            installed_names += ("ordivon-runtime-pg-buildcache-evict",)
         for name in installed_names:
             (self.candidate/name).chmod(0o755)
             (self.install/name).chmod(0o755)
@@ -354,6 +369,14 @@ class NativePgReleaseOperator(unittest.TestCase):
                 op.DEPLOY["artifact_description"](
                     self.candidate/"ordivon-runtime-pg-reclaim",
                     {"name": "ordivon-runtime-pg-reclaim",
+                     "kind": "operator", "mode": 0o755},
+                )
+            )
+        if qualified_evictor:
+            artifacts.append(
+                op.DEPLOY["artifact_description"](
+                    self.candidate/"ordivon-runtime-pg-buildcache-evict",
+                    {"name": "ordivon-runtime-pg-buildcache-evict",
                      "kind": "operator", "mode": 0o755},
                 )
             )
@@ -392,6 +415,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             required_tools=["runtime.describe","release.get"],
             binaries=["ordivon-runtime-pg","ordivon-runtime-runner"],
             include_pg_reclaimer=qualified_helper,
+            include_pg_buildcache_evictor=qualified_evictor,
             require_ref="HEAD",
             drain_seconds=3.,wait_seconds=2.,
             lock_file=self.work/"operator.lock",
@@ -731,6 +755,61 @@ class NativePgReleaseOperator(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
                             (self.job_id,)).fetchone()["resolution"], "failed",
+        )
+
+    def test_pg_lifecycle_bundle_installs_and_replays(self) -> None:
+        names = {"ordivon-runtime-pg", "ordivon-runtime-runner",
+                 "ordivon-runtime-pg-reclaim", "ordivon-runtime-pg-buildcache-evict"}
+        calls = []
+        old = {name: (self.install/name).read_bytes() for name in names}
+        with patch.object(op, "pg_mcp_readiness", return_value={
+            "toolCount": 20, "toolCatalogDigest": "sha256:" + "f" * 64,
+        }), patch.dict(op.DEPLOY, {"run": lambda command: calls.append(tuple(command))}), (
+            patch.object(op, "verified_release_consumer")
+        ):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["status"], "deployed")
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            self.assertEqual({record["name"] for record in result["installed"]}, names)
+            receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+            for name in names:
+                self.assertEqual((self.install/name).read_bytes(),
+                                 (self.candidate/name).read_bytes())
+                self.assertEqual((receipt/"previous"/name).read_bytes(), old[name])
+            replay = op.apply_release(self.args)
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(len(calls), 2)
+
+    def test_pg_lifecycle_bundle_rolls_back(self) -> None:
+        names = {"ordivon-runtime-pg", "ordivon-runtime-runner",
+                 "ordivon-runtime-pg-reclaim", "ordivon-runtime-pg-buildcache-evict"}
+        old = {name: (self.install/name).read_bytes() for name in names}
+        calls = []
+
+        def fail_start(command):
+            calls.append(tuple(command))
+            if command[-2:] == ["start", self.args.service]:
+                raise RuntimeError("injected start failure")
+
+        def restore(previous, install_dir, records, systemctl, service, env_file,
+                    wait_seconds, *, readiness_probe=None):
+            self.assertEqual({record["name"] for record in records}, names)
+            for record in records:
+                op.DEPLOY["atomic_copy"](previous/record["name"],
+                                        install_dir/record["name"], mode=record["mode"])
+            return {"serviceActive": True, "probe": {"recovered": True}}
+
+        with patch.dict(op.DEPLOY, {"run": fail_start, "restore_previous": restore}):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual({name: (self.install/name).read_bytes() for name in names}, old)
+        self.assertEqual(len(calls), 2)
+        receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+        self.assertEqual(json.loads((receipt/"result.json").read_text())["status"],
+                         "rolled_back")
+        self.assertEqual(
+            self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                            (self.job_id,)).fetchone()["resolution"], "failed"
         )
 
     def test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch(self) -> None:
