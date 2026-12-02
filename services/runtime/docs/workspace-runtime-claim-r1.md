@@ -121,7 +121,9 @@ Arbitrary age expiry is not proof that an activated user has released it.
   caller/recipient byte ACK and native close before enabling automatic GC.
   See [Runtime LEGO consumer boundary](guides/runtime-legos.md).
 - The source-level fixture `python3 services/runtime/tests/run_workspace_claim_pg18.py`
-  creates and destroys its **own PG18 cluster**. It tests two-database lock
+  creates and destroys its **own PG18 or PG19 cluster** using the selected
+  PostgreSQL binary directory on PATH (the historical script name is retained).
+  It tests two-database lock
   independence, additive SQL migration, scoped same-name Workspaces, native
   reserve/close concurrency and postclose birth. It never touches installed
   PostgreSQL.
