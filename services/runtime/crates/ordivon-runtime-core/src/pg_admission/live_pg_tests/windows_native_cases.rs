@@ -853,7 +853,7 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
 fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
     use crate::pg_readback::PgJobReadback;
     let dsn = physical_pg_test_dsn();
-    for prepared in [false, true] {
+    for (prepared, rotate) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut scratch = Scratch::new(&dsn);
         scratch.qualify();
         let mut db = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
@@ -918,6 +918,51 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
         })
         .unwrap();
         terminal.expected_row_version += 1;
+        // A release may rotate the writer seal after STOP_REQUESTED. Keep
+        // the original journal event; qualify the new source and epoch in
+        // this disposable scratch schema, never in production.
+        if rotate {
+            let next = "e".repeat(64);
+            let physical = scratch.admin.query_one(
+                "SELECT (SELECT system_identifier::text FROM pg_control_system()), (SELECT timeline_id FROM pg_control_checkpoint())",
+                &[],
+            ).unwrap();
+            let epoch = pg_writer_epoch_digest(
+                &next,
+                &physical.get::<_, String>(0),
+                physical.get::<_, i32>(1),
+            );
+            scratch
+                .admin
+                .execute(
+                    "UPDATE _stage_control SET source_sha256=$1 WHERE id='source'",
+                    &[&next],
+                )
+                .unwrap();
+            scratch
+                .admin
+                .execute(
+                    "UPDATE _stage_control SET source_sha256=$1 WHERE id='epoch'",
+                    &[&epoch],
+                )
+                .unwrap();
+            assert!(matches!(
+                db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)),
+                Err(PgAdmissionError::Unqualified)
+            ));
+            terminal.expected_source_sha256 = next;
+        }
+        // Corrupting the original evidence must fail closed, before any terminal effect.
+        let stop_digest: String = scratch.admin.query_one(
+            "SELECT detail_digest FROM job_events WHERE attempt_id=$1 AND event_type='STOP_REQUESTED'",
+            &[&input.attempt_id],
+        ).unwrap().get(0);
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&format!("sha256:{}", "0".repeat(64)), &input.attempt_id]).unwrap();
+        assert!(matches!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)),
+            Err(PgAdmissionError::Blocked)
+        ));
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&stop_digest, &input.attempt_id]).unwrap();
         let mut wrong = artifact.clone();
         wrong.byte_length += 1;
         assert!(matches!(
@@ -936,7 +981,7 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
             PgTerminalOutcome::Existing(input.job_id.clone())
         );
         assert!(matches!(
-            db.observe_job_readonly(&input.job_id, &input.expected_source_sha256).unwrap(),
+            db.observe_job_readonly(&input.job_id, &terminal.expected_source_sha256).unwrap(),
             PgJobReadback::Observed(snapshot)
                 if snapshot.resolution.as_deref()==Some("cancelled")
                    && snapshot.attempt_state=="cancelled"
@@ -946,10 +991,22 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
         ));
         assert_eq!(scratch.count("artifacts"), 1);
         let count: i64 = scratch.admin.query_one(
-            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED')",
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED','PROCESS_EXITED')",
             &[&input.job_id],
         ).unwrap().get(0);
         assert_eq!(count, 0);
+        let prevented: i64 = scratch.admin.query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type='NATIVE_HANDOFF_PREVENTED' AND origin='SYSTEM_DERIVED'",
+            &[&input.job_id],
+        ).unwrap().get(0);
+        assert_eq!(prevented, 1);
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&format!("sha256:{}", "0".repeat(64)), &input.attempt_id]).unwrap();
+        assert!(matches!(
+            db.observe_job_readonly(&input.job_id, &terminal.expected_source_sha256)
+                .unwrap(),
+            PgJobReadback::Inconclusive
+        ));
+        scratch.admin.execute("UPDATE job_events SET detail_digest=$1 WHERE attempt_id=$2 AND event_type='STOP_REQUESTED'", &[&stop_digest, &input.attempt_id]).unwrap();
         let active: i64 = scratch
             .admin
             .query_one(

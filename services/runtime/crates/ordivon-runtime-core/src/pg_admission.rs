@@ -31,6 +31,7 @@ mod terminal_contract;
 mod writer_authority;
 use cancel_contract::cancel_detail;
 pub use cancel_contract::{PgCancelIntent, PgCancelObservation, PgCancelOutcome};
+pub(crate) use cancellation::pre_dispatch_stop_fence;
 pub(crate) use dispatch::PgRunnerBound;
 pub use dispatch::{PgBundleReady, PgDispatchIssued};
 use input_contract::unambiguous_json_object;

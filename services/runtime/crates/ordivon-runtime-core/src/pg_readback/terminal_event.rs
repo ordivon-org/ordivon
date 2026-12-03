@@ -1,6 +1,7 @@
 use super::types::PgJobSnapshot;
 use crate::pg_admission::{
-    pg_artifact_manifest_digest, valid_pg_artifacts, PgAdmissionError, PgArtifactRegistration,
+    pg_artifact_manifest_digest, pre_dispatch_cancel_evidence, pre_dispatch_stop_fence,
+    valid_pg_artifacts, PgAdmissionError, PgArtifactRegistration,
 };
 use postgres::Transaction;
 use sha2::{Digest, Sha256};
@@ -111,6 +112,44 @@ pub(super) fn terminal_events_coherent(
                         != Some(bound_effect.as_str())
                     || detail.get("requestDigest").and_then(|v| v.as_str())
                         != Some(bound_request.as_str())
+                {
+                    return Ok(false);
+                }
+                terminal_source_observed = true;
+            }
+            "NATIVE_HANDOFF_PREVENTED"
+                if origin == "SYSTEM_DERIVED"
+                    && release.is_none()
+                    && resolution == "cancelled"
+                    && snapshot.desired_state == "cancelled"
+                    && detail.get("dispatchIssued").and_then(|v| v.as_bool()) == Some(false) =>
+            {
+                let Some(finished_at) = snapshot.finished_at_ms else {
+                    return Ok(false);
+                };
+                let (_, expected) = pre_dispatch_cancel_evidence(
+                    &snapshot.job_id,
+                    &snapshot.attempt_id,
+                    finished_at,
+                )
+                .map_err(|_| PgAdmissionError::InvalidInput)?;
+                if terminal_source_observed
+                    || snapshot.termination_intent != "stop_requested"
+                    || snapshot.started_at_ms.is_some()
+                    || artifacts.as_slice() != std::slice::from_ref(&expected)
+                    || snapshot.result_digest.as_deref() != Some(expected.digest.as_str())
+                    || detail.get("resultDigest").and_then(|v| v.as_str())
+                        != snapshot.result_digest.as_deref()
+                    || detail.get("artifactSetDigest").and_then(|v| v.as_str())
+                        != expected_manifest.as_deref()
+                    || detail.get("nativeCallIssued").and_then(|v| v.as_bool()) != Some(false)
+                    || !pre_dispatch_stop_fence(
+                        tx,
+                        &snapshot.job_id,
+                        &snapshot.attempt_id,
+                        finished_at,
+                        Some(source_sequence),
+                    )?
                 {
                     return Ok(false);
                 }
