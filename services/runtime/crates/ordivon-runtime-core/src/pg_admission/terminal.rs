@@ -65,14 +65,14 @@ impl PgAdmissionStore {
         }
         require_pg_writer_epoch(&mut tx, &i.expected_source_sha256, true)?;
         let current=tx.query_opt(
-            "SELECT job_id,state,result_digest,row_version,unit_name,launch_token_digest,bundle_digest FROM attempts WHERE attempt_id=$1 FOR UPDATE",
+            "SELECT job_id,state,result_digest,row_version,unit_name,launch_token_digest,bundle_digest,termination_intent,started_at_ms FROM attempts WHERE attempt_id=$1 FOR UPDATE",
             &[&i.attempt_id])?.ok_or(PgAdmissionError::InvalidInput)?;
         let job_id: String = current.get(0);
         let previous: String = current.get(1);
         let digest: Option<String> = current.get(2);
         let version: i64 = current.get(3);
         let job = tx.query_one(
-            "SELECT resolution,current_attempt_id,workspace_snapshot_json FROM jobs WHERE job_id=$1 FOR UPDATE",
+            "SELECT resolution,current_attempt_id,workspace_snapshot_json,desired_state FROM jobs WHERE job_id=$1 FOR UPDATE",
             &[&job_id],
         )?;
         let job_resolution: Option<String> = job.get(0);
@@ -146,11 +146,42 @@ impl PgAdmissionStore {
             == Some("windows_native_launcher_v1");
         let native_name = format!("Ordivon.{}", i.attempt_id);
         let original_native: String = current.get(4);
+        let mut windows_admission_cancel = false;
         if declared_native || original_native == native_name {
             if original_native != native_name {
                 return Err(PgAdmissionError::Blocked);
             }
-            if matches!(
+            if previous == "accepted" && i.terminal_state == "cancelled" {
+                // The dispatch fence, not a nonexistent Windows process, is the
+                // authority for this distinct terminal case. Validate the original
+                // stop event and exact receipt inside the same terminal CAS.
+                if job.get::<_, String>(3) != "cancelled"
+                    || current.get::<_, String>(7) != "stop_requested"
+                    || current.get::<_, Option<i64>>(8).is_some()
+                    || i.reason_code != "CANCELLED_BEFORE_DISPATCH"
+                    || i.exit_code.is_some()
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                if !pre_dispatch_stop_fence(
+                    &mut tx,
+                    &job_id,
+                    &i.attempt_id,
+                    i.finished_at_ms,
+                    None,
+                )? {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                let (_, expected) =
+                    pre_dispatch_cancel_evidence(&job_id, &i.attempt_id, i.finished_at_ms)
+                        .map_err(|_| PgAdmissionError::InvalidInput)?;
+                if i.result_digest != expected.digest
+                    || artifacts != std::slice::from_ref(&expected)
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                windows_admission_cancel = true;
+            } else if matches!(
                 i.terminal_state.as_str(),
                 "succeeded" | "failed" | "timed_out" | "cancelled"
             ) {
@@ -221,9 +252,24 @@ impl PgAdmissionStore {
             .get(0);
         let items = [
             (
-                "PROCESS_EXITED",
-                "SYSTEM_OBSERVED",
-                if artifacts.is_empty() {
+                if windows_admission_cancel {
+                    "NATIVE_HANDOFF_PREVENTED"
+                } else {
+                    "PROCESS_EXITED"
+                },
+                if windows_admission_cancel {
+                    "SYSTEM_DERIVED"
+                } else {
+                    "SYSTEM_OBSERVED"
+                },
+                if windows_admission_cancel {
+                    serde_json::json!({
+                        "resultDigest":i.result_digest,
+                        "dispatchIssued":false,
+                        "nativeCallIssued":false,
+                        "artifactSetDigest":pg_artifact_manifest_digest(artifacts)
+                    })
+                } else if artifacts.is_empty() {
                     serde_json::json!({"resultDigest":i.result_digest,"exitCode":i.exit_code})
                 } else {
                     serde_json::json!({
