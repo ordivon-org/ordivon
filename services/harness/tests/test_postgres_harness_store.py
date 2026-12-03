@@ -522,6 +522,52 @@ class PostgresHarnessStoreTests(unittest.TestCase):
                     broken.acquire_run_lease(run.harness_run_id, owner_id="must-not-fallback", ttl_ms=10, now_ms=30)
         self.assertEqual(self.store.doctor()["leases"], 0)
 
+    @unittest.skipUnless(os.environ.get("HARNESS_NATIVE_LEASE_TEST_BIN"), "native store binary required")
+    def test_native_store_birth_and_cas_match_original_pg_without_fallback(self):
+        from unittest.mock import patch
+        from ordivon_harness.store_errors import HarnessStoreError
+
+        binary = os.environ["HARNESS_NATIVE_LEASE_TEST_BIN"]
+        run = contract()
+        value = {"payload": "canonical café", "count": 2**100}
+        digest = canonical_digest(value)
+        selectors = {
+            "ORDIVON_HARNESS_NATIVE_BIRTH_BIN": binary,
+            "ORDIVON_HARNESS_NATIVE_CAS_BIN": binary,
+        }
+
+        # An opted-in broken executable must not write through the Python store.
+        # Check authoritative absence before allowing any valid writes.
+        with patch.dict(os.environ, {key: binary + ".missing" for key in selectors}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as broken:
+                with self.assertRaises(HarnessStoreError):
+                    broken.create_run(run)
+                with self.assertRaises(HarnessStoreError):
+                    broken.put_object(value, kind="test-object")
+        with self.assertRaises(KeyError):
+            self.store.load_run(run.harness_run_id)
+        self.assertIsNone(
+            self.store.connection.execute("SELECT 1 FROM objects WHERE digest=%s", (digest,)).fetchone()
+        )
+
+        with patch.dict(os.environ, selectors):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as native:
+                # A child transaction must not escape a caller-owned transaction.
+                with native.connection.transaction():
+                    with self.assertRaises(HarnessStoreError):
+                        native.put_object(value, kind="test-object")
+                self.assertEqual(native.create_run(run), HarnessEventAdmission.CREATED)
+                self.assertEqual(native.create_run(run), HarnessEventAdmission.EXISTING)
+                first = native.put_object(value, kind="test-object")
+                self.assertEqual(native.put_object(value, kind="test-object"), first)
+                with self.assertRaises(HarnessObjectCorrupt):
+                    native.put_object(value, kind="different-kind")
+
+        self.assertEqual(self.store.load_run(run.harness_run_id).revision, 1)
+        self.assertEqual(self.store.get_object(digest, expected_kind="test-object"), value)
+        self.assertEqual(self.store.inspect_object(digest), first)
+        self.store.validate_run_history(run.harness_run_id)
+
     def test_two_connections_lease_revision_cas_and_exact_response_loss_replay(self) -> None:
         run = contract()
         self.store.create_run(run)

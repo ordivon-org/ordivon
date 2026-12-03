@@ -12,16 +12,21 @@ import subprocess
 from psycopg.pq import TransactionStatus
 from .store_errors import (
     HarnessStoreError, HarnessLeaseHeld, HarnessRevisionConflict,
-    HarnessTerminalConflict, HarnessJournalCorruption,
+    HarnessTerminalConflict, HarnessJournalCorruption, HarnessEventConflict, HarnessObjectCorrupt,
 )
 
 
 def native_lease(store, request: dict):
-    binary = store._native_lease_binary
+    return native_store_operation(
+        store, request, binary=store._native_lease_binary, dsn=store._native_lease_dsn,
+    )
+
+
+def native_store_operation(store, request: dict, *, binary: str, dsn: str):
     if not Path(binary).is_absolute():
-        raise HarnessStoreError("native lease executable must be absolute")
+        raise HarnessStoreError("native Store executable must be absolute")
     if store.connection.info.transaction_status != TransactionStatus.IDLE:
-        raise HarnessStoreError("native lease requires an idle original Store connection")
+        raise HarnessStoreError("native Store requires an idle original Store connection")
     origin = store.connection.execute(
         "SELECT json_build_array(current_database(),current_user,"
         "extract(epoch from pg_postmaster_start_time())::text,"
@@ -31,18 +36,20 @@ def native_lease(store, request: dict):
         result = subprocess.run(
             [binary], input=json.dumps({"origin": origin, "request": request}),
             capture_output=True, text=True, timeout=30, check=False,
-            env={**os.environ, "ORDIVON_HARNESS_PG_DSN": store._native_lease_dsn,
+            env={**os.environ, "ORDIVON_HARNESS_PG_DSN": dsn,
                  "ORDIVON_HARNESS_PG_SCHEMA": store.schema},
         )
         response = json.loads(result.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError) as error:
-        raise HarnessStoreError("native lease outcome unknown; reconcile original PG") from error
+        raise HarnessStoreError("native Store outcome unknown; reconcile original PG") from error
     if not isinstance(response, dict):
-        raise HarnessStoreError("native lease response invalid; reconcile original PG")
+        raise HarnessStoreError("native Store response invalid; reconcile original PG")
     if result.returncode == 0 and response.get("ok") is True:
         return response.get("value")
     error = response.get("error")
     errors = {
+        "OBJECT_CORRUPT": HarnessObjectCorrupt,
+        "EVENT_CONFLICT": HarnessEventConflict,
         "LEASE_HELD": HarnessLeaseHeld,
         "REVISION_CONFLICT": HarnessRevisionConflict,
         "TERMINAL_CONFLICT": HarnessTerminalConflict,
@@ -51,5 +58,5 @@ def native_lease(store, request: dict):
         "JOURNAL_UNQUALIFIED": HarnessJournalCorruption,
     }
     if result.returncode == 1 and response.get("ok") is False and isinstance(error, str) and error in errors:
-        raise errors[error]("native lease rejected: " + error)
-    raise HarnessStoreError("native lease outcome unknown or unqualified; reconcile original PG")
+        raise errors[error]("native Store rejected: " + error)
+    raise HarnessStoreError("native Store outcome unknown or unqualified; reconcile original PG")

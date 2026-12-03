@@ -195,6 +195,6 @@ if [[ "$migration" == 1 ]]; then
     cd services/harness
     HARNESS_PG_TEST_DSN="$writer_dsn" HARNESS_NATIVE_LEASE_TEST_BIN="$lease_bin" \
       uv run --offline --locked python -m pytest -q -ra \
-      tests/test_postgres_harness_store.py -k native_lease_consumer
+      tests/test_postgres_harness_store.py -k 'native_lease_consumer or native_store_birth_and_cas'
   )
 fi

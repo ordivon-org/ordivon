@@ -1,5 +1,8 @@
-//! Native transport for the existing PG Lease port, not another Run writer.
+//! Native transport for lease, birth and CAS operations of the existing PG Store.
+use ordivon_harness_core::loads_strict;
+use ordivon_harness_pg::journal_write::{create_run, put_object, Admission, WriteError};
 use ordivon_harness_pg::lease::{acquire_run_lease, LeaseError, LeaseReleaseClaim};
+use ordivon_harness_pg::ReadError;
 use postgres::{Client, NoTls};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,6 +15,13 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    CreateRun {
+        contract: String,
+    },
+    PutObject {
+        document: String,
+        kind: String,
+    },
     Acquire {
         #[serde(rename = "runId")]
         run_id: String,
@@ -49,15 +59,24 @@ fn code(e: LeaseError) -> &'static str {
     }
 }
 fn run() -> Result<Value, &'static str> {
+    const CAS_LIMIT: usize = 16 * 1024 * 1024;
     let mut input = String::new();
     io::stdin()
-        .take(64 * 1024 + 1)
+        .take((CAS_LIMIT + 1) as u64)
         .read_to_string(&mut input)
         .map_err(|_| "INVALID_ARGUMENT")?;
-    if input.len() > 64 * 1024 {
+    if input.len() > CAS_LIMIT {
         return Err("INVALID_ARGUMENT");
     }
     let e: Envelope = serde_json::from_str(&input).map_err(|_| "INVALID_ARGUMENT")?;
+    let limit = match &e.request {
+        Request::PutObject { .. } => CAS_LIMIT,
+        Request::CreateRun { .. } => 4 * 1024 * 1024,
+        _ => 64 * 1024,
+    };
+    if input.len() > limit {
+        return Err("INVALID_ARGUMENT");
+    }
     let dsn = env::var("ORDIVON_HARNESS_PG_DSN").map_err(|_| "INVALID_CONFIGURATION")?;
     let schema = env::var("ORDIVON_HARNESS_PG_SCHEMA").map_err(|_| "INVALID_CONFIGURATION")?;
     let mut c = Client::connect(&dsn, NoTls).map_err(|_| "DATABASE_OUTCOME_UNKNOWN")?;
@@ -72,6 +91,36 @@ fn run() -> Result<Value, &'static str> {
         return Err("ORIGIN_MISMATCH");
     }
     match e.request {
+        Request::CreateRun { contract } => {
+            let doc = loads_strict(&contract).map_err(|_| "INVALID_ARGUMENT")?;
+            let outcome = create_run(&mut c, &schema, &doc).map_err(|e| match e {
+                WriteError::Conflict(_) => "EVENT_CONFLICT",
+                WriteError::Invalid(_) | WriteError::Codec(_) | WriteError::Overflow => {
+                    "INVALID_ARGUMENT"
+                }
+                WriteError::Read(ReadError::Database(_))
+                | WriteError::Lease(LeaseError::Database(_)) => "DATABASE_OUTCOME_UNKNOWN",
+                WriteError::Read(_) | WriteError::Lease(_) => "JOURNAL_UNQUALIFIED",
+                _ => "DATABASE_OUTCOME_UNKNOWN",
+            })?;
+            Ok(json!(match outcome {
+                Admission::Created => "created",
+                Admission::Existing => "existing",
+            }))
+        }
+        Request::PutObject { document, kind } => {
+            let doc = loads_strict(&document).map_err(|_| "INVALID_ARGUMENT")?;
+            let object = put_object(&mut c, &schema, &doc, &kind).map_err(|e| match e {
+                WriteError::Conflict(_) | WriteError::Read(ReadError::Corruption(_)) => {
+                    "OBJECT_CORRUPT"
+                }
+                WriteError::Invalid(_) | WriteError::Codec(_) | WriteError::Overflow => {
+                    "INVALID_ARGUMENT"
+                }
+                _ => "DATABASE_OUTCOME_UNKNOWN",
+            })?;
+            Ok(json!({"digest":object.digest,"byteLength":object.byte_length,"kind":object.kind}))
+        }
         Request::Acquire {
             run_id,
             owner_id,

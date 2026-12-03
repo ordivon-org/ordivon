@@ -31,6 +31,7 @@ from .store_errors import (
     HarnessObjectCorrupt,
     HarnessObjectMissing,
     HarnessRevisionConflict,
+    HarnessStoreError,
     HarnessTerminalConflict,
     HarnessUnsupportedLegacyRepresentation,
 )
@@ -204,6 +205,11 @@ class PostgresHarnessStore:
         # retry a native transaction with an ambiguous commit outcome.
         self._native_lease_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_LEASE_BIN")
         self._native_lease_dsn = dsn if self._native_lease_binary is not None else None
+        self._native_birth_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_BIRTH_BIN")
+        self._native_cas_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_CAS_BIN")
+        self._native_store_dsn = dsn if (
+            self._native_birth_binary is not None or self._native_cas_binary is not None
+        ) else None
         self.connection = psycopg.connect(dsn, autocommit=True, row_factory=dict_row)
         try:
             if initialize:
@@ -305,7 +311,21 @@ class PostgresHarnessStore:
             raise HarnessObjectCorrupt("Harness object metadata differs from committed digest")
 
     def put_object(self, value: JsonValue, *, kind: str) -> StoredHarnessObject:
-        return self._object(value, kind)
+        if self._native_cas_binary is None:
+            return self._object(value, kind)
+        from .pg_native_lease import native_store_operation
+
+        if not isinstance(kind, str) or not kind or kind != kind.strip():
+            raise ValueError("Harness object kind must be non-empty and trimmed")
+        raw = canonical_bytes(value)
+        expected = StoredHarnessObject(canonical_digest(value), len(raw), kind)
+        result = native_store_operation(
+            self, {"operation": "put_object", "document": raw.decode("utf-8"), "kind": kind},
+            binary=self._native_cas_binary, dsn=self._native_store_dsn,
+        )
+        if not isinstance(result, dict) or type(result.get("byteLength")) is not int or result != expected.to_dict():
+            raise HarnessStoreError("native CAS response invalid; reconcile original PG")
+        return expected
 
     @staticmethod
     def _decode_object_row(
@@ -363,6 +383,16 @@ class PostgresHarnessStore:
         }
 
     def create_run(self, contract: HarnessRunContract) -> HarnessEventAdmission:
+        if self._native_birth_binary is not None:
+            from .pg_native_lease import native_store_operation
+
+            outcome = native_store_operation(
+                self, {"operation": "create_run", "contract": canonical_bytes(contract.to_dict()).decode("utf-8")},
+                binary=self._native_birth_binary, dsn=self._native_store_dsn,
+            )
+            if outcome not in ("created", "existing"):
+                raise HarnessStoreError("native birth response invalid; reconcile original PG")
+            return HarnessEventAdmission(outcome)
         event_id = (
             "event:harness-run-created:"
             + canonical_digest(

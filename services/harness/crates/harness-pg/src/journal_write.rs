@@ -183,6 +183,33 @@ fn cas_insert(
     Ok(inserted == 1)
 }
 
+/// Store one canonical object through the same CAS path used by Journal writes.
+pub fn put_object(
+    db: &mut Client,
+    schema: &str,
+    value: &CanonicalDocument,
+    kind: &str,
+) -> Result<StoredRef, WriteError> {
+    if kind.is_empty()
+        || kind.trim_matches(|c: char| c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c))
+            != kind
+    {
+        return Err(WriteError::Invalid("CAS kind"));
+    }
+    let bytes = canonical_bytes(value);
+    let digest = digest_bytes(&bytes);
+    let byte_length = i64::try_from(bytes.len()).map_err(|_| WriteError::Overflow)?;
+    let mut tx = db.transaction()?;
+    check_schema(&mut tx, schema)?;
+    cas_insert(&mut tx, &digest, kind, &bytes, 0)?;
+    tx.commit()?;
+    Ok(StoredRef {
+        digest,
+        byte_length,
+        kind: kind.to_owned(),
+    })
+}
+
 /// Atomically bind a validated Run Contract and deterministic birth Event.
 /// This grants no Lease, Tool, Provider or physical-effect permission.
 pub fn create_run(
