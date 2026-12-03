@@ -181,6 +181,8 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
 
 def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionBridgeFactory | None:
     url = getattr(args, "gateway_url", None)
+    selected = getattr(args, "gateway_capability", None)
+    capability = selected or "execution.linux"
     workspace = getattr(args, "gateway_workspace_id", None)
     executables = getattr(args, "gateway_executable", ())
     env_variables = getattr(args, "gateway_env_variable", ())
@@ -188,7 +190,7 @@ def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionB
     context = getattr(args, "gateway_context", None)
     timeout_ms = getattr(args, "gateway_max_timeout_ms", 300_000)
     if not url:
-        if required or workspace or executables or env_variables or bearer_file or context:
+        if required or selected is not None or workspace or executables or env_variables or bearer_file or context:
             raise ValueError(
                 "Gateway execution configuration is incomplete: --gateway-url is required"
             )
@@ -209,8 +211,10 @@ def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionB
             url=url,
         )
     )
+    if capability == "execution.harness" and not isinstance(component, LoopbackMcpEndpoint):
+        raise ValueError("execution.harness requires the authenticated loopback Gateway")
     grant = PluginGatewayExecutionGrant(
-        capability="execution.linux",
+        capability=capability,
         workspace_id=workspace,
         executable_allowlist=tuple(sorted(executables)),
         env_allowlist=tuple(sorted(env_variables)),

@@ -1023,8 +1023,12 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
                 kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
             ) from exc
 
+        issuer_bound = self.gateway_grant.capability == "execution.harness"
+        # The issuer guards the exact journaled request. Keep the existing
+        # ordinary Gateway idempotency namespace for already published Runs.
+        request_prefix = "request:harness:" if issuer_bound else "request:harness-gateway:"
         request_id = (
-            "request:harness-gateway:"
+            request_prefix
             + canonical_digest(
                 {
                     "harnessRunId": self.contract.harness_run_id,
@@ -1043,8 +1047,10 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
             "stderrLimitBytes": DEFAULT_RUNTIME_EXEC_OUTPUT_LIMIT_BYTES,
             "foreignReferences": [dict(item) for item in self.execution_binding.runtime_references],
         }
-        if env is not None:
-            execution["env"] = dict(env)
+        if env is not None or issuer_bound:
+            # Native Runtime's issuer checks a canonical plan with an env
+            # object even when the Tool did not supply any variables.
+            execution["env"] = dict(env) if env is not None else {}
         # Runtime's omitted-timeout default is owned by Runtime and may be
         # wider than this Harness caller's grant. Preserve the explicit
         # capability bound even when the model leaves timeoutMs unspecified.

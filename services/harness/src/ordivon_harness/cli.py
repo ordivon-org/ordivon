@@ -65,6 +65,10 @@ def _add_gateway_options(parser: argparse.ArgumentParser) -> None:
     # Compose the existing MCP/Gateway Bridge instead of a second
     # transport, router, credential database, or Harness Journal.
     parser.add_argument("--gateway-url")
+    parser.add_argument(
+        "--gateway-capability", choices=("execution.linux", "execution.harness"),
+        help="Runtime route (default execution.linux; execution.harness requires loopback Gateway)",
+    )
     parser.add_argument("--gateway-workspace-id")
     parser.add_argument("--gateway-executable", action="append", default=[])
     parser.add_argument("--gateway-env-variable", action="append", default=[])

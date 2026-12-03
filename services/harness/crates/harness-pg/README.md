@@ -67,11 +67,9 @@ Verification:
   and Provider/Tool recovery checks, plus the original independent CLI consumer.
   In the CLI layer only Gateway replies are simulated; actual physical Runtime
   execution remains a separate owner integration.
-- Test-first dedicated consumer spec: prefix the same command with
-  `HARNESS_TEST_DEDICATED_GATEWAY_ROUTE=1`. The pending case currently goes red
-  on the missing CLI route selector; once implemented, remove that opt-in and
-  run both routes in the same matrix. A missing fixture fails explicitly if
-  somebody requests the ignored Rust tests directly.
+- The same matrix exercises both CLI profiles after a lost response. The
+  dedicated profile uses an explicitly selected authenticated loopback Gateway
+  and rejects switching a durable Run's route on resume.
 
 The new journal_write.append_events is a single native PostgreSQL transaction:
 prepare immutable Canonical CAS, validate references, SELECT runs FOR UPDATE,
