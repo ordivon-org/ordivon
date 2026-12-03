@@ -8,6 +8,7 @@ publish = false
 description = "Existing PostgreSQL v1 Run reader, native Lease and atomic Journal Writer"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 ordivon-harness-core = { path = "../harness-core" }
 postgres = "0.19.14"
 # Mature offline Draft 2020-12 meta-schema validation; no HTTP/file retrievers.
