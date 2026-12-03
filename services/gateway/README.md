@@ -701,3 +701,18 @@ the Skills Owner enforces its existing content visibility. No arbitrary Owner,
 URL, executable, or write operation is selectable through this interface.
 The additive Gateway tool requires one initial client tool-surface refresh;
 subsequent changes to supported Skills operation schemas do not.
+
+### Native Harness execution profile
+
+Use the Runtime and Gateway Harness systemd examples together. The dedicated
+`/harness/mcp` route shares the existing Runtime process and database but uses
+a distinct bearer and Runtime principal. Verify the existing Harness issuer
+function is in the same database before enabling; the ordinary `/mcp` route
+must continue to accept its existing callers unchanged.
+
+The verified local Harness MCP client presents the exact `request:harness:`
+key already committed in its Run Journal; the dedicated Runtime checks the
+original intent, plan and current fence. Gateway keeps its usual per-principal
+key isolation for every other ingress. Use the original request ID for
+resolve, observe and artifact read; a missing or invalid fence cannot issue
+a new Job. Keep credentials in systemd credential files, not in Git or logs.
