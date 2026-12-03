@@ -29,7 +29,9 @@ run_installed_consumer_tests() {
     uv run --offline --locked python -m pytest -q -ra -m 'not node_qualification' \
       tests/test_postgres_harness_store.py tests/test_gateway_cli_consumer.py \
       tests/test_r2_turn_projection_kernel.py tests/test_turn_evidence_transition.py \
-      tests/test_r2_provider_lifecycle_port.py
+      tests/test_r2_provider_lifecycle_port.py \
+      tests/test_workspace_claim_cli.py tests/test_workspace_claim_run_birth.py \
+      tests/test_legacy_workspace_claim_reentry_pg.py
   )
 }
 

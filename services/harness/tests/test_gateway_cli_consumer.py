@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 
 from ordivon_harness.cli import build_parser
+from ordivon_harness.mcp_http_client import LoopbackClaimFinalizerEndpoint
+from tests.pg_test_support import FakeNativeWorkspaceClaimRegistry
 from ordivon_harness import independent_cli
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.postgres_store import PostgresHarnessStore
@@ -27,6 +29,21 @@ from tests.test_plugin_gateway_effect import (
 )
 
 GATEWAY = "https://gateway-mcp.ordivon.com/mcp"
+
+
+def runtime_claim_args() -> list[str]:
+    return [
+        "--runtime-claim-url", "http://127.0.0.1:18581/harness/mcp",
+        "--runtime-claim-bearer-token-file", "/tmp/test-runtime-claim-not-read",
+    ]
+
+
+def _bind_test_claim_and_gateway_clients(monkeypatch, gateway):
+    claims = FakeNativeWorkspaceClaimRegistry()
+    def select(component, **_kwargs):
+        return claims if isinstance(component, LoopbackClaimFinalizerEndpoint) else gateway
+    monkeypatch.setattr(independent_cli, "OfficialMcpClient", select)
+    return claims
 
 
 def gateway_args() -> list[str]:
@@ -118,9 +135,7 @@ def test_gateway_cli_existing_run_retains_owner_tool_receipt_in_original_pg(
     contract_file = tmp_path / "gateway-run.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(
-        independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client, raising=False
-    )
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     monkeypatch.setattr(independent_cli, "_adapter", lambda _contract, _args: _adapter())
     args = build_parser().parse_args(
         [
@@ -128,7 +143,7 @@ def test_gateway_cli_existing_run_retains_owner_tool_receipt_in_original_pg(
             str(contract_file),
             "--message",
             "Run the admitted tool",
-            *gateway_args(),
+            *(gateway_args() + runtime_claim_args()),
         ]
     )
     result = independent_cli.dispatch(args, clock_ms=FixedClock())
@@ -262,16 +277,12 @@ def test_gateway_cli_runs_real_bounded_local_process_after_original_pg_intent(
             last,
         )
     )
-    tool_args = gateway_args()
+    tool_args = (gateway_args() + runtime_claim_args())
     tool_args[tool_args.index("/usr/bin/rg")] = sys.executable
     contract_file = tmp_path / "source-run.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(
-        independent_cli,
-        "OfficialMcpClient",
-        lambda *args, **kwargs: client,
-    )
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     monkeypatch.setattr(
         independent_cli,
         "_adapter",
@@ -334,14 +345,14 @@ def test_gateway_cli_rejects_foreign_tool_grant_before_pg_birth(
     contract_file = tmp_path / "mismatched-grant.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client)
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     args = build_parser().parse_args(
         [
             "run",
             str(contract_file),
             "--message",
             "No source grant",
-            *gateway_args(),
+            *(gateway_args() + runtime_claim_args()),
         ]
     )
     with pytest.raises(ValueError, match="source|Gateway"):
@@ -400,7 +411,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
     client = LostUntilRestart(response_loss=True)
     client.operation_ref = f"ordivon-exec:v1:{owner}:{client.native_id}"
     ordinary = _factory(client)
-    options = gateway_args()
+    options = (gateway_args() + runtime_claim_args())
     component = ordinary.component
     if capability == "execution.harness":
         endpoint = "http://127.0.0.1:8899/mcp"
@@ -416,7 +427,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
     contract_file = tmp_path / "source-resume.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client)
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     adapter_calls = {"value": 0}
 
     def scripted_provider(contract, args):
@@ -599,7 +610,11 @@ def test_live_deepseek_gateway_tool_one_original_pg_run(pg_schema, monkeypatch, 
         "\"print('ORDIVON_LIVE_HARNESS_GATEWAY_TOOL_OK')\"]，"
         "cwdRelative='.'，timeoutMs=45000；等待工具结果，再提交结论。"
     )
-    requested = ["run", str(source), "--message", prompt, *gateway]
+    owner = [
+        "--runtime-claim-url", os.environ["HARNESS_REAL_RUNTIME_CLAIM_URL"],
+        "--runtime-claim-bearer-token-file", os.environ["HARNESS_REAL_RUNTIME_CLAIM_BEARER_TOKEN_FILE"],
+    ]
+    requested = ["run", str(source), "--message", prompt, *gateway, *owner]
     if secret:
         # argparse requires global options before the subcommand.
         requested = ["--deepseek-secret", secret, *requested]

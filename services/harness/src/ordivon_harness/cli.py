@@ -59,6 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
 def _add_input_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--message", action="append", default=[])
     parser.add_argument("--messages-json", type=Path)
+    parser.add_argument(
+        "--runtime-claim-url", help="independent local Runtime Claim owner at /harness/mcp"
+    )
+    parser.add_argument("--runtime-claim-bearer-token-file", type=Path)
 
 
 def _add_gateway_options(parser: argparse.ArgumentParser) -> None:
