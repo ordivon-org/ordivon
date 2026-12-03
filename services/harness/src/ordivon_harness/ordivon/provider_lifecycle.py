@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..protocol import HarnessProviderCallFailureReceipt
+from ..run_state import HarnessRunState
 from .control import ExecutionControl
 from .model import AgentTurnAdapter, AgentTurnAdapterError, AgentTurnRequest, AgentTurnResult
 
@@ -99,6 +100,22 @@ class ProviderCallLifecycle:
                 request, provider_request_digest=provider_request_digest
             )
         return self._begin(request)
+
+    def replay_completed(
+        self, request: AgentTurnRequest,
+    ) -> tuple[AgentTurnRequest, str, AgentTurnResult, HarnessRunState] | None:
+        reader = getattr(self.bridge, "load_completed_provider_replay", None)
+        if not self.durable or not callable(reader):
+            return None
+        retained = reader(request)
+        if retained is None or retained.request is None or retained.result is None:
+            return None
+        # Render the exact original request using the current Adapter settings.
+        # A restarted local clock may differ; the Provider body must not.
+        digest = self.request_digest(retained.request)
+        if digest is None or digest != retained.record.provider_request_digest:
+            return None
+        return retained.request, digest, retained.result, retained.state
 
     def admit(self, request: AgentTurnRequest, *, control: ExecutionControl) -> bool:
         if not self.durable:
