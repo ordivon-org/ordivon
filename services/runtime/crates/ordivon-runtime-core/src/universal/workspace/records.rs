@@ -556,6 +556,37 @@ pub(crate) struct WorkspaceRecordInventory {
     pub issues: Vec<WorkspaceRecordInventoryIssue>,
 }
 
+// Private Git carriers are part of an existing Workspace, not additional
+// Workspaces. Do not hide orphaned, malformed, or redirected siblings.
+fn is_owned_private_git_sibling(
+    config: &UniversalExecutorConfig,
+    entry: &fs::DirEntry,
+    name: &str,
+) -> bool {
+    let Some(owner) = name.strip_prefix('.').and_then(|v| v.strip_suffix(".agent-git")) else {
+        return false;
+    };
+    if super::validate_id(owner, "workspaceId").is_err()
+        || config.workspace_private_git_path(owner) != entry.path()
+    {
+        return false;
+    }
+    let real_directory = |path: &Path| {
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !private_git_reparse(&meta))
+    };
+    if !real_directory(&entry.path()) || !real_directory(&config.workspace_path(owner)) {
+        return false;
+    }
+    if !fs::symlink_metadata(config.workspace_record_path(owner))
+        .is_ok_and(|meta| meta.is_file() && !private_git_reparse(&meta))
+    {
+        return false;
+    }
+    load_workspace_record_metadata(config, owner).is_ok_and(|record| {
+        workspace_record_path_matches_identity(config, owner, &record.workspace_path)
+    })
+}
+
 pub(crate) fn list_open_workspace_record_inventory(
     config: &UniversalExecutorConfig,
 ) -> Result<WorkspaceRecordInventory, UniversalExecError> {
@@ -568,6 +599,9 @@ pub(crate) fn list_open_workspace_record_inventory(
         let entry =
             entry.map_err(|error| io_error(&workspaces_root, "read directory entry", error))?;
         let workspace_id = entry.file_name().to_string_lossy().into_owned();
+        if is_owned_private_git_sibling(config, &entry, &workspace_id) {
+            continue;
+        }
         if let Err(error) = super::validate_id(&workspace_id, "workspaceId") {
             issues.push(WorkspaceRecordInventoryIssue {
                 workspace_id,
@@ -860,6 +894,27 @@ mod windows_pg_private_git_tests {
         create_workspace_private_git_snapshot(&config,id,&src,&rev,&target).unwrap();
         let private=config.workspace_private_git_path(id);
         assert_eq!(private,presentation.join(".winpg-private-git.agent-git"));
+        // Exercise the real inventory projection with this existing Git carrier.
+        fs::create_dir_all(config.workspace_records_root()).unwrap();
+        let record = WorkspaceRecord {
+            schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
+            workspace_id: id.to_owned(),
+            source_repo: src.to_string_lossy().into_owned(),
+            source_revision: rev.clone(),
+            workspace_path: target.to_string_lossy().into_owned(),
+            created_unix_ms: 1,
+        };
+        write_json_atomic(&config.workspace_record_path(id), &record).unwrap();
+        let orphan = presentation.join(".orphan.agent-git");
+        fs::create_dir(&orphan).unwrap();
+        let malformed = presentation.join(".invalid!.agent-git");
+        fs::create_dir(&malformed).unwrap();
+        let inventory = list_open_workspace_record_inventory(&config).unwrap();
+        assert_eq!(inventory.records.len(), 1);
+        assert_eq!(inventory.records[0].workspace_id, id);
+        let issues: Vec<_> = inventory.issues.iter().map(|issue| issue.workspace_id.as_str()).collect();
+        assert_eq!(issues, vec![".invalid!.agent-git", ".orphan.agent-git"]);
+        assert!(orphan.is_dir() && malformed.is_dir() && private.is_dir());
         assert!(!private.join("objects/info/alternates").exists());
         assert!(!workspace_private_git_has_outputs(&private,&rev).unwrap());
         // A private-only empty commit is undelivered even though worktree bytes

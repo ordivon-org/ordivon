@@ -1,0 +1,43 @@
+name: Runtime Windows Native Verification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'services/runtime/**'
+      - '.github/workflows/runtime-windows-native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-windows-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workspace-private-git:
+    name: windows-native-workspace-inventory
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify native Workspace private Git inventory
+        working-directory: services/runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) {
+            throw 'Checkout differs from the GitHub revision'
+          }
+          $case = 'universal::workspace::windows_pg_private_git_tests::windows_pg_private_git_snapshot_holds_unreceived_candidate_and_cleans_exact_leaf'
+          $output = & cargo test --locked --target x86_64-pc-windows-msvc --lib -p ordivon-runtime-core --no-default-features --features postgres-registry-admission $case -- --exact --test-threads=1
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0 -or -not ($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
+            throw 'The exact native Windows regression did not pass'
+          }
