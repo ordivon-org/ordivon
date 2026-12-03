@@ -8,11 +8,13 @@ import rego.v1
 # Policy cannot independently prove that Job authorization or Runtime bytes.
 default allow := false
 
-valid_issuer if {
+valid_local_harness if {
   input.subject.type == "user"
   input.subject.id == "principal:local-service:harness"
   input.subject.properties.issuer == "ordivon-local-service"
 }
+
+valid_issuer if { valid_local_harness }
 
 valid_issuer if {
   input.subject.type == "user"
@@ -26,6 +28,13 @@ valid_owner if {
 
 valid_owner if {
   input.resource.properties.ownerId == "runtime.windows"
+}
+
+# The dedicated profile does not extend the Cloudflare user artifact surface.
+# Gateway still reattaches this Artifact to the same Harness request/Job.
+valid_owner if {
+  input.resource.properties.ownerId == "runtime.harness"
+  valid_local_harness
 }
 
 valid_resource if {
