@@ -4,11 +4,46 @@
 set -euo pipefail
 # Also works from an exact source archive, not only a Git worktree.
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../../.."
+# Compare the actual packaged selector composition against the same private
+# PG schema and public CLI/Store consumers. A unit test of each binary alone
+# cannot catch mismatched error classes, lost replies, or unsafe fallbacks.
+run_installed_consumer_tests() {
+  cargo build --manifest-path services/harness/Cargo.toml --locked --offline \
+    -p ordivon-harness-pg --bin ordivon-harness-lease --bin ordivon-harness-journal --bin ordivon-harness-status
+  lease_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-lease")"
+  journal_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-journal")"
+  status_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-status")"
+  (
+    cd services/harness
+    export HARNESS_PG_TEST_DSN="$1" HARNESS_NATIVE_LEASE_TEST_BIN="$lease_bin"
+    export HARNESS_NATIVE_JOURNAL_TEST_BIN="$journal_bin" HARNESS_NATIVE_STATUS_TEST_BIN="$status_bin"
+    for selector in LEASE BIRTH CAS; do
+      export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$lease_bin"
+    done
+    for selector in STATUS TOOL_FENCE ISSUED_TOOLS PROVIDER TOOL_SELECTION; do
+      export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$status_bin"
+    done
+    for selector in JOURNAL PROGRESS; do
+      export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$journal_bin"
+    done
+    uv run --offline --locked python -m pytest -q -ra -m 'not node_qualification' \
+      tests/test_postgres_harness_store.py tests/test_gateway_cli_consumer.py \
+      tests/test_r2_turn_projection_kernel.py tests/test_turn_evidence_transition.py \
+      tests/test_r2_provider_lifecycle_port.py
+  )
+}
+
 migration=0
 case "${1:-}" in
   "") [[ $# -eq 0 ]] ;;
   --migration) [[ $# -eq 1 ]]; migration=1 ;;
-  *) echo "usage: $0 [--migration]" >&2; exit 2 ;;
+  --pg-consumers)
+    [[ $# -eq 1 ]]
+    : "${HARNESS_PG_TEST_DSN:?requires a disposable PostgreSQL fixture DSN}"
+    run_installed_consumer_tests "$HARNESS_PG_TEST_DSN"
+    exit 0
+    ;;
+  *) echo "usage: $0 [--migration|--pg-consumers]" >&2; exit 2 ;;
 esac
 if [[ "$migration" == 1 ]]; then
   export HARNESS_PG_NATIVE_LEASE=1 HARNESS_PG_NATIVE_WRITER=1
@@ -180,31 +215,6 @@ fi
 
 # Exercise the current independent CLI against the very same disposable PG.
 # Only the Gateway reply is simulated in this layer; never use a live endpoint.
-# Compare the actual packaged selector composition against the same private
-# PG schema and public CLI/Store consumers. A unit test of each binary alone
-# cannot catch mismatched error classes, lost replies, or unsafe fallbacks.
 if [[ "$migration" == 1 ]]; then
-  cargo build --manifest-path services/harness/Cargo.toml --locked --offline \
-    -p ordivon-harness-pg --bin ordivon-harness-lease --bin ordivon-harness-journal --bin ordivon-harness-status
-  lease_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-lease")"
-  journal_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-journal")"
-  status_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-status")"
-  (
-    cd services/harness
-    export HARNESS_PG_TEST_DSN="$writer_dsn" HARNESS_NATIVE_LEASE_TEST_BIN="$lease_bin"
-    export HARNESS_NATIVE_JOURNAL_TEST_BIN="$journal_bin" HARNESS_NATIVE_STATUS_TEST_BIN="$status_bin"
-    for selector in LEASE BIRTH CAS; do
-      export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$lease_bin"
-    done
-    for selector in STATUS TOOL_FENCE ISSUED_TOOLS PROVIDER TOOL_SELECTION; do
-      export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$status_bin"
-    done
-    for selector in JOURNAL PROGRESS; do
-      export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$journal_bin"
-    done
-    uv run --offline --locked python -m pytest -q -ra -m 'not node_qualification' \
-      tests/test_postgres_harness_store.py tests/test_gateway_cli_consumer.py \
-      tests/test_r2_turn_projection_kernel.py tests/test_turn_evidence_transition.py \
-      tests/test_r2_provider_lifecycle_port.py
-  )
+  run_installed_consumer_tests "$writer_dsn"
 fi
