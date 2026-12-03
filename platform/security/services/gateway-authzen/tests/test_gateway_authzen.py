@@ -105,6 +105,24 @@ def test_real_opa_authzen_allows_only_bound_artifact_principal(client: TestClien
     assert r.status_code == 200 and r.json() == {"decision": True}
 
 
+def test_harness_artifact_requires_the_bound_local_service(client: TestClient):
+    target = _resource(owner="runtime.harness")
+    allowed, _ = _request(client, _payload(resource=target))
+    assert allowed.json() == {"decision": True}
+    cloud, _ = _request(
+        client,
+        _payload(
+            principal="principal:cf-access:" + ("a" * 64),
+            issuer="https://real-issuer.example.test",
+            resource=target,
+        ),
+    )
+    assert cloud.json() == {"decision": False}
+    target["properties"]["jobId"] = "job-other"
+    wrong_job, _ = _request(client, _payload(resource=target))
+    assert wrong_job.json() == {"decision": False}
+
+
 @pytest.mark.parametrize(
     "mutator",
     [
