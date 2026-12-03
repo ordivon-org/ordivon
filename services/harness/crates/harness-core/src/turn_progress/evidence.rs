@@ -5,8 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::{
-    classify_observed_names, decide_progress_from_flags, GateLimits, ProgressCounters,
+use num_bigint::BigUint;
+
+use super::{
+    classify_observed_names, decide_progress_from_flags, Counter, GateLimits, ProgressCounters,
     ProgressDecision, ProgressError,
 };
 
@@ -254,9 +256,9 @@ mod tests {
 /// One pure turn transition from prior evidence and counters to an actionable
 /// progress gate. The effective Tool effects themselves are NOT decided here.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TurnDecision {
+pub struct TurnDecision<T = u64> {
     pub evidence: EvidenceTransition,
-    pub progress: ProgressDecision,
+    pub progress: ProgressDecision<T>,
 }
 
 pub fn evaluate_turn(
@@ -266,6 +268,39 @@ pub fn evaluate_turn(
     counters: ProgressCounters,
     limits: GateLimits,
 ) -> Result<TurnDecision, ProgressError> {
+    evaluate(
+        prior,
+        observations,
+        observation_only_names,
+        counters,
+        limits,
+    )
+}
+
+/// The installed boundary accepts Python integers without narrowing or saturation.
+pub fn evaluate_turn_exact(
+    prior: &EvidenceState,
+    observations: &[Observation<'_>],
+    observation_only_names: &[&str],
+    counters: ProgressCounters<BigUint>,
+    limits: GateLimits<BigUint>,
+) -> Result<TurnDecision<BigUint>, ProgressError> {
+    evaluate(
+        prior,
+        observations,
+        observation_only_names,
+        counters,
+        limits,
+    )
+}
+
+fn evaluate<T: Counter>(
+    prior: &EvidenceState,
+    observations: &[Observation<'_>],
+    observation_only_names: &[&str],
+    counters: ProgressCounters<T>,
+    limits: GateLimits<T>,
+) -> Result<TurnDecision<T>, ProgressError> {
     let evidence = advance_evidence(prior, observations, observation_only_names);
     let progress = decide_progress_from_flags(
         evidence.observation_only,
