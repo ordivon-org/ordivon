@@ -63,9 +63,7 @@ pub(super) fn issued_tool_sources(read: &Readback) -> Result<Vec<IssuedToolSourc
         .into_values()
         .map(|(prepared_event_id, head)| {
             if !keys.insert(head.client_request_id.clone()) {
-                return Err(ToolHeadError::Mismatch(
-                    "issued Tool Intents reuse a clientRequestId",
-                ));
+                return Err(ToolHeadError::DuplicateClientRequestId);
             }
             Ok(IssuedToolSource {
                 intent_object_digest: head.intent_digest.clone(),

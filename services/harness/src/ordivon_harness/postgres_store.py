@@ -11,7 +11,10 @@ This owner-local Store does not grant Runtime effects or domain completion.
 from __future__ import annotations
 
 import re
+import json
 import os
+from pathlib import Path
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from types import TracebackType
@@ -207,6 +210,13 @@ class PostgresHarnessStore:
         self._native_lease_dsn = dsn if self._native_lease_binary is not None else None
         self._native_birth_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_BIRTH_BIN")
         self._native_cas_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_CAS_BIN")
+        self._native_resume_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_STATUS_BIN")
+        self._native_resume_dsn = dsn if self._native_resume_binary is not None else None
+        self._native_tool_fence_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_TOOL_FENCE_BIN")
+        self._native_tool_fence_dsn = dsn if self._native_tool_fence_binary is not None else None
+        self._native_issued_tools_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_ISSUED_TOOLS_BIN")
+        self._native_issued_tools_dsn = dsn if self._native_issued_tools_binary is not None else None
+        self._native_provider_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_PROVIDER_BIN")
         self._native_journal_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_JOURNAL_BIN")
         self._native_store_dsn = dsn if any(binary is not None for binary in (
             self._native_birth_binary, self._native_cas_binary, self._native_journal_binary,
@@ -852,6 +862,152 @@ class PostgresHarnessStore:
         }
         if expected != actual:
             raise HarnessEventConflict("Harness Event references differ from committed content")
+
+    def list_cold_run_events(self, harness_run_id: str) -> tuple[HarnessRunEventRecord, ...]:
+        """Selected native verified cold history, before normal Resume head folding."""
+        binary = self._native_resume_binary
+        if binary is None:
+            return self.list_run_events(harness_run_id)
+        output = self._native_pg_read(
+            binary, self._native_resume_dsn, "--resume-events", harness_run_id,
+            label="resume", missing=f"Harness Run does not exist: {harness_run_id}",
+        )
+        try:
+            response = json.loads(output)
+            if (not isinstance(response, dict) or response.get("harnessRunId") != harness_run_id
+                or type(response.get("revision")) is not int
+                or not isinstance(response.get("events"), list)):
+                raise ValueError("invalid native resume identity")
+            rows = []
+            for event in response["events"]:
+                if (not isinstance(event, dict)
+                    or any(type(event.get(key)) is not int for key in
+                           ("sequence", "runRevision", "recordedAtMs"))
+                    or any(type(event.get(key)) is not str for key in
+                           ("eventId", "eventKind", "payloadDigest", "payload"))
+                    or not (event.get("causedByEventId") is None
+                            or isinstance(event["causedByEventId"], str))):
+                    raise ValueError("invalid native resume event")
+                raw = event["payload"].encode("utf-8")
+                rows.append({
+                    "sequence": event["sequence"], "event_id": event["eventId"],
+                    "harness_run_id": harness_run_id, "run_revision": event["runRevision"],
+                    "event_kind": event["eventKind"], "payload_digest": event["payloadDigest"],
+                    "caused_by_event_id": event.get("causedByEventId"),
+                    "recorded_at_ms": event["recordedAtMs"], "object_content": raw,
+                    "object_kind": "ordivon.harness-run-event-payload",
+                    "object_byte_length": len(raw),
+                })
+            events = self._decode_event_rows(rows)
+            if (not events or events[-1].run_revision != response["revision"]
+                or any(event.run_revision != i for i, event in enumerate(events, 1))
+                or len({event.event_id for event in events}) != len(events)
+                or any(left.sequence >= right.sequence
+                       for left, right in zip(events, events[1:]))):
+                raise ValueError("native resume revision chain differs")
+            return events
+        except (KeyError, ValueError, TypeError, UnicodeError) as error:
+            raise HarnessJournalCorruption("native resume response invalid; no fallback") from error
+
+    def load_native_tool_fence(self, harness_run_id: str):
+        """Read the original verified Tool head; not a physical dispatch grant."""
+        binary = self._native_tool_fence_binary
+        if binary is None:
+            return None
+        output = self._native_pg_read(
+            binary, self._native_tool_fence_dsn, "--tool-fence", harness_run_id,
+            label="Tool fence", missing="Harness Run has no current Tool Step",
+        )
+        try:
+            head = json.loads(output)
+            if (not isinstance(head, dict)
+                or head.get("harnessRunId") != harness_run_id
+                or type(head.get("runRevision")) is not int
+                or type(head.get("preparedRevision")) is not int
+                or type(head.get("preparedCurrent")) is not bool
+                or any(not isinstance(head.get(key), str) for key in (
+                    "intentDigest", "fenceDigest", "fenceId", "clientRequestId", "runtimeOperation"
+                ))):
+                raise ValueError("native Tool fence readback shape")
+        except (TypeError, ValueError) as error:
+            raise HarnessJournalCorruption("invalid native Tool fence readback") from error
+        return head
+
+    def load_native_issued_tool_sources(self, harness_run_id: str):
+        binary = self._native_issued_tools_binary
+        if binary is None:
+            return None
+        output = self._native_pg_read(
+            binary, self._native_issued_tools_dsn, "--issued-tool-sources", harness_run_id,
+            label="issued Tool sources", missing=f"Harness Run does not exist: {harness_run_id}",
+        )
+        try:
+            cut = json.loads(output)
+            if (not isinstance(cut, dict)
+                or cut.get("harnessRunId") != harness_run_id
+                or type(cut.get("runRevision")) is not int
+                or not isinstance(cut.get("contractDigest"), str)
+                or not isinstance(cut.get("toolGrantDigest"), str)
+                or not isinstance(cut.get("issuedIntents"), list)):
+                raise ValueError("invalid source identity")
+            rows = cut["issuedIntents"]
+            keys = set()
+            digests = []
+            for row in rows:
+                if not isinstance(row, dict) or set(row) != {
+                    "intentDigest", "intentObjectDigest", "preparedEventId",
+                    "preparedRunRevision", "toolCallId", "clientRequestId",
+                    "runtimeOperation", "runtimeArgumentsDigest", "dispatchFenceDigest",
+                    "lastRecordedStatus", "sourceOwnerJobRef",
+                }:
+                    raise ValueError("invalid issued Tool source")
+                if (any(not isinstance(row[k], str) or not row[k] for k in (
+                    "intentDigest", "intentObjectDigest", "preparedEventId",
+                    "toolCallId", "clientRequestId", "runtimeOperation",
+                    "runtimeArgumentsDigest", "dispatchFenceDigest",
+                )) or row["intentDigest"] != row["intentObjectDigest"]
+                    or type(row["preparedRunRevision"]) is not int
+                    or not 0 < row["preparedRunRevision"] <= cut["runRevision"]
+                    or row["lastRecordedStatus"] not in (
+                        None, "observed", "rejected", "unknown", "cancel-requested", "cancelled"
+                    ) or not (row["sourceOwnerJobRef"] is None or isinstance(row["sourceOwnerJobRef"], str))
+                    or row["clientRequestId"] in keys):
+                    raise ValueError("invalid issued Tool source binding")
+                keys.add(row["clientRequestId"])
+                digests.append(row["intentDigest"])
+            if digests != sorted(set(digests)):
+                raise ValueError("issued Tool source ordering differs")
+        except (TypeError, ValueError, KeyError) as error:
+            raise HarnessJournalCorruption("invalid native issued Tool readback") from error
+        return cut
+
+    def _native_pg_read(self, binary, dsn, mode, run_id, *, label, missing):
+        """One same-origin, idle-connection transport for native PG read consumers."""
+        if not Path(binary).is_absolute():
+            raise HarnessStoreError(f"native {label} executable must be absolute")
+        if self.connection.info.transaction_status != TransactionStatus.IDLE:
+            raise HarnessStoreError(f"native {label} requires an idle original Store connection")
+        origin = self.connection.execute(
+            "SELECT json_build_array(current_database(),current_user,"
+            "extract(epoch from pg_postmaster_start_time())::text,"
+            "coalesce(inet_server_addr()::text,''),coalesce(inet_server_port(),0)) AS origin"
+        ).fetchone()["origin"]
+        try:
+            result = subprocess.run(
+                [binary, mode, run_id], input=json.dumps(origin), capture_output=True,
+                text=True, timeout=30, check=False,
+                env={**os.environ, "ORDIVON_HARNESS_PG_DSN": dsn,
+                     "ORDIVON_HARNESS_PG_SCHEMA": self.schema},
+            )
+        except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+            raise HarnessStoreError(f"native {label} read unavailable") from error
+        if result.returncode == 3:
+            raise KeyError(missing)
+        if mode == "--issued-tool-sources" and result.returncode == 4:
+            raise ValueError("issued Tool Intents reuse a clientRequestId")
+        if result.returncode != 0:
+            raise HarnessJournalCorruption(f"native {label} read rejected")
+        return result.stdout
 
     def list_run_events(
         self, harness_run_id: str, *, after_sequence: int = 0

@@ -131,11 +131,15 @@ fn run() -> Result<Value, &'static str> {
         Admission::Existing => "existing",
     }))
 }
+#[path = "journal_turn_progress/mod.rs"]
+mod turn_progress;
+
 fn main() -> ExitCode {
-    let result = if env::args().len() == 1 {
-        run()
-    } else {
-        Err("INVALID_ARGUMENT")
+    let args: Vec<_> = env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [] => run(),
+        [flag] if flag == "--turn-progress" => turn_progress::run(),
+        _ => Err("INVALID_ARGUMENT"),
     };
     match result {
         Ok(value) => {

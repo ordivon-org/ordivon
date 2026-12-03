@@ -23,6 +23,7 @@ pub enum ToolHeadError {
     Invalid(&'static str),
     Mismatch(&'static str),
     UnsupportedHistoricalFence,
+    DuplicateClientRequestId,
 }
 impl From<ReadError> for ToolHeadError {
     fn from(error: ReadError) -> Self {

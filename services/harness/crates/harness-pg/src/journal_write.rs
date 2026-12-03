@@ -729,8 +729,12 @@ pub fn append_events_with_objects(
                 terminal_event_id: terminal.map(str::to_owned),
                 ..current
             },
-            true,
-        )?;
+            super::journal_read::CutMode::ProspectiveTerminal,
+        )
+        .map_err(|error| match error {
+            ReadError::UnqualifiedProspectiveTerminal => WriteError::Terminal,
+            other => WriteError::Read(other),
+        })?;
         match prospective.terminal_standing() {
             super::TerminalStanding::EffectFreeNormalTerminal
             | super::TerminalStanding::QualifiedSettledToolTerminal

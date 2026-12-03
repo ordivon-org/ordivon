@@ -19,7 +19,7 @@ pub fn read_run_readonly(
 ) -> Result<Readback, ReadError> {
     let mut tx = projection_transaction(connection, schema)?;
     let projection = query_projection(&mut tx, run_id)?;
-    let readback = read_original_cut(&mut tx, projection, false)?;
+    let readback = read_original_cut(&mut tx, projection, CutMode::Committed)?;
     tx.commit()?;
     Ok(readback)
 }
@@ -68,13 +68,19 @@ fn query_projection(tx: &mut Transaction<'_>, run_id: &str) -> Result<RunProject
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CutMode {
+    Committed,
+    ProspectiveTerminal,
+}
+
 /// Caller must hold a REPEATABLE READ snapshot or the original Run row lock
 /// (all normal Journal writers serialize on that row). No commit, schema
 /// changes or effect dispatch. Reuses exactly the readback validation path.
 pub(crate) fn read_original_cut(
     tx: &mut Transaction<'_>,
     projection: RunProjection,
-    require_effect_edges: bool,
+    mode: CutMode,
 ) -> Result<Readback, ReadError> {
     let run_id = projection.harness_run_id.clone();
     let contract = match tx.query_opt(
@@ -346,7 +352,7 @@ pub(crate) fn read_original_cut(
     }) {
         return Err(corrupted("Run creation Contract reference differs"));
     }
-    if require_effect_edges {
+    if mode == CutMode::ProspectiveTerminal {
         for event in &events {
             let data = event
                 .payload
@@ -376,7 +382,11 @@ pub(crate) fn read_original_cut(
                 .field("data")
                 .ok_or_else(|| corrupted("UNKNOWN stop data missing"))?,
             unknown_receipt.as_ref(),
-        )?;
+        )
+        .map_err(|error| match mode {
+            CutMode::Committed => error,
+            CutMode::ProspectiveTerminal => ReadError::UnqualifiedProspectiveTerminal,
+        })?;
     }
     let mut read = Readback {
         terminal_standing: super::terminal_policy::standing(&projection.status, &events),

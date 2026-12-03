@@ -43,6 +43,9 @@ pub enum ReadError {
     MissingRun(String),
     InvalidSchema,
     Corruption(String),
+    /// A proposed terminal is unqualified. Committed malformed histories still
+    /// report corruption, and this error never certifies physical release.
+    UnqualifiedProspectiveTerminal,
     /// An old Python interpreter or source version may admit this value.
     /// This is NOT evidence of physically corrupt CAS bytes.
     UnsupportedLegacyRepresentation(String),
@@ -57,6 +60,7 @@ impl fmt::Display for ReadError {
                 write!(f, "Harness schema must be one lower-case SQL identifier")
             }
             Self::Corruption(message) => write!(f, "Harness Journal corruption: {message}"),
+            Self::UnqualifiedProspectiveTerminal => write!(f, "proposed terminal is unqualified"),
             Self::UnsupportedLegacyRepresentation(digest) => write!(
                 f,
                 "Harness legacy CAS representation needs separate qualification: {digest}"

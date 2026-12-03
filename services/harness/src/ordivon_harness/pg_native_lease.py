@@ -58,7 +58,7 @@ def native_store_operation(store, request: dict, *, binary: str, dsn: str):
         "TERMINAL_CONFLICT": HarnessTerminalConflict,
         "RUN_NOT_FOUND": KeyError,
         "INVALID_ARGUMENT": ValueError,
-        "JOURNAL_UNQUALIFIED": HarnessJournalCorruption,
+        "JOURNAL_UNQUALIFIED": HarnessStoreError,
     }
     if result.returncode == 1 and response.get("ok") is False and isinstance(error, str) and error in errors:
         raise errors[error]("native Store rejected: " + error)

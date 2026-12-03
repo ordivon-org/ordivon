@@ -80,7 +80,19 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         object.__setattr__(legacy, "_schema_version", True)
         original = legacy.to_dict()
         original_digest = canonical_digest(original)
-        self.assertEqual(self.store.create_run(legacy), HarnessEventAdmission.CREATED)
+        def author_historical_fixture(record):
+            # The old wire form is fixture input, not a supported current
+            # admission. Recreate it through the original reference writer.
+            with patch.dict(os.environ):
+                os.environ.pop("ORDIVON_HARNESS_NATIVE_BIRTH_BIN", None)
+                with PostgresHarnessStore(self.dsn, schema=self.schema) as original_writer:
+                    return original_writer.create_run(record)
+
+        if os.environ.get("ORDIVON_HARNESS_NATIVE_BIRTH_BIN"):
+            from ordivon_harness.store_errors import HarnessStoreError
+            with self.assertRaisesRegex(HarnessStoreError, "JOURNAL_UNQUALIFIED"):
+                self.store.create_run(legacy)
+        self.assertEqual(author_historical_fixture(legacy), HarnessEventAdmission.CREATED)
         with self.assertRaises(ValueError):
             HarnessRunContract.from_dict(original)
         with self.assertRaises(HarnessUnsupportedLegacyRepresentation):
@@ -133,7 +145,7 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         })
         object.__setattr__(bad, "_schema_version", True)
         object.__setattr__(bad, "provider_id", "")
-        self.assertEqual(self.store.create_run(bad), HarnessEventAdmission.CREATED)
+        self.assertEqual(author_historical_fixture(bad), HarnessEventAdmission.CREATED)
         with self.assertRaises(HarnessObjectCorrupt):
             self.store.inspect_legacy_run(bad.harness_run_id)
         # Historical status must not conceal a genuine inconsistent projection.
@@ -618,6 +630,32 @@ class PostgresHarnessStoreTests(unittest.TestCase):
                 with self.assertRaises(HarnessEventConflict):
                     native.append_events(**{**options, "events": changed})
         self.store.validate_run_history(run.harness_run_id)
+
+    @unittest.skipUnless(os.environ.get("HARNESS_NATIVE_STATUS_TEST_BIN"), "native status binary required")
+    def test_native_cold_history_consumes_same_pg_cut_and_refuses_unavailable_reader(self):
+        from unittest.mock import patch
+        from ordivon_harness.store_errors import HarnessStoreError
+
+        binary = os.environ["HARNESS_NATIVE_STATUS_TEST_BIN"]
+        run = contract()
+        self.store.create_run(run)
+        continuity = EventSourcedRunContinuity.open(self.store, run.harness_run_id)
+        continuity.bind_state(state())
+        expected = self.store.list_run_events(run.harness_run_id)
+
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_STATUS_BIN": binary + ".missing"}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as selected:
+                with self.assertRaises(HarnessStoreError):
+                    selected.list_cold_run_events(run.harness_run_id)
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_STATUS_BIN": binary}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as selected:
+                self.assertEqual(selected.list_cold_run_events(run.harness_run_id), expected)
+                with selected.connection.transaction():
+                    with self.assertRaises(HarnessStoreError):
+                        selected.list_cold_run_events(run.harness_run_id)
+                # Real cold continuation consumes the same Run's validated Journal.
+                cold = EventSourcedRunContinuity.open(selected, run.harness_run_id)
+                self.assertEqual(cold.caller_revision, expected[-1].run_revision)
 
     def test_two_connections_lease_revision_cas_and_exact_response_loss_replay(self) -> None:
         run = contract()
@@ -2202,6 +2240,44 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "reuse a clientRequestId"):
             continuity.inspect_issued_tool_sources()
+
+    def test_native_provider_claim_replays_original_record_without_fallback(self):
+        from unittest.mock import patch
+        from ordivon_harness.store_errors import HarnessStoreError
+
+        binary = os.environ.get("HARNESS_NATIVE_STATUS_TEST_BIN")
+        if binary is None:
+            self.skipTest("isolated native Status executable not configured")
+        run = contract()
+        self.store.create_run(run)
+        clock = MutableClock()
+        original = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
+        original.bind_state(state())
+        args = dict(
+            source=original.assignment_provider_source(),
+            turn_id="turn:native-provider-replay",
+            turn_sequence=1,
+            request_digest=canonical_digest({"provider": "native-claim"}),
+            provider_request_digest=canonical_digest({"provider": "native-wire"}),
+            adapter_id=run.adapter_id,
+            requested_model_id=run.requested_model_id,
+            holder_id="holder:native-provider-replay",
+            ttl_ms=10_000,
+        )
+        claimed = original.claim_provider_call(**args)
+        revision = self.store.load_run(run.harness_run_id).revision
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_PROVIDER_BIN": "/nonexistent/status"}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as selected:
+                replay = EventSourcedRunContinuity.open(selected, run.harness_run_id, clock_ms=clock)
+                replay.bind_state(state())
+                with self.assertRaisesRegex(HarnessStoreError, "native Provider decision unavailable"):
+                    replay.claim_provider_call(**args)
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_PROVIDER_BIN": binary}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as selected:
+                replay = EventSourcedRunContinuity.open(selected, run.harness_run_id, clock_ms=clock)
+                replay.bind_state(state())
+                self.assertEqual(replay.claim_provider_call(**args).record.digest, claimed.record.digest)
+        self.assertEqual(self.store.load_run(run.harness_run_id).revision, revision)
 
     def test_pending_provider_cannot_admit_new_tool_physical_intent(self) -> None:
         """A Provider CLAIMED/UNKNOWN is an unresolved source effect, even

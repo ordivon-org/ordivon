@@ -7,6 +7,8 @@
 
 pub mod source_text;
 pub mod source_tool_call;
+pub mod tool_selection;
+pub mod turn_progress;
 
 pub mod run_budget;
 pub mod token_usage;
