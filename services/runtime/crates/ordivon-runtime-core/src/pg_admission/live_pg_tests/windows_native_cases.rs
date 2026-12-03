@@ -846,7 +846,6 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
     }
 }
 
-
 /// A cancelled accepted Windows Attempt has no native process to drain.
 /// Exercise both the queued case and a bundle prepared before cancellation.
 #[test]
@@ -863,8 +862,12 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
         input.workspace_snapshot_json = serde_json::json!({
             "executionProvider": {"contract":"windows_native_launcher_v1",
                 "executableDigest":format!("sha256:{}", "c".repeat(64))}
-        }).to_string();
-        assert!(matches!(db.admit(&input).unwrap(), PgAdmissionOutcome::Created(_)));
+        })
+        .to_string();
+        assert!(matches!(
+            db.admit(&input).unwrap(),
+            PgAdmissionOutcome::Created(_)
+        ));
         if prepared {
             allocate_fixture(&mut scratch, &input);
             db.commit_bundle_ready_pg(&PgBundleReady {
@@ -873,13 +876,15 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
                 bundle_digest: format!("sha256:{}", "b".repeat(64)),
                 observed_at_ms: input.created_at_ms + 1,
                 expected_source_sha256: input.expected_source_sha256.clone(),
-            }).unwrap();
+            })
+            .unwrap();
         }
         let finished = input.created_at_ms + 2;
         let bytes = serde_json::to_vec(&serde_json::json!({
             "schemaVersion":1,"jobId":input.job_id,"attemptId":input.attempt_id,
             "dispatchIssued":false,"terminalState":"cancelled","finishedAtMs":finished
-        })).unwrap();
+        }))
+        .unwrap();
         let digest = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
         let artifact = PgArtifactRegistration {
             artifact_id: format!("artifact-{}-admission-cancel", input.attempt_id),
@@ -902,21 +907,34 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
             expected_source_sha256: input.expected_source_sha256.clone(),
         };
         // No committed stop intent, so cancellation evidence is not sufficient.
-        assert!(matches!(db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)), Err(PgAdmissionError::Blocked)));
+        assert!(matches!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)),
+            Err(PgAdmissionError::Blocked)
+        ));
         db.request_cancel_intent(&PgCancelIntent {
             job_id: input.job_id.clone(),
             observed_at_ms: finished,
             expected_source_sha256: input.expected_source_sha256.clone(),
-        }).unwrap();
+        })
+        .unwrap();
         terminal.expected_row_version += 1;
         let mut wrong = artifact.clone();
         wrong.byte_length += 1;
-        assert!(matches!(db.commit_terminal_with_artifacts(&terminal, &[wrong]), Err(PgAdmissionError::Blocked)));
+        assert!(matches!(
+            db.commit_terminal_with_artifacts(&terminal, &[wrong]),
+            Err(PgAdmissionError::Blocked)
+        ));
         assert_eq!(scratch.count("artifacts"), 0);
-        assert_eq!(db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)).unwrap(),
-            PgTerminalOutcome::Committed(input.job_id.clone()));
-        assert_eq!(db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)).unwrap(),
-            PgTerminalOutcome::Existing(input.job_id.clone()));
+        assert_eq!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact))
+                .unwrap(),
+            PgTerminalOutcome::Committed(input.job_id.clone())
+        );
+        assert_eq!(
+            db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact))
+                .unwrap(),
+            PgTerminalOutcome::Existing(input.job_id.clone())
+        );
         assert!(matches!(
             db.observe_job_readonly(&input.job_id, &input.expected_source_sha256).unwrap(),
             PgJobReadback::Observed(snapshot)
@@ -932,10 +950,14 @@ fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
             &[&input.job_id],
         ).unwrap().get(0);
         assert_eq!(count, 0);
-        let active: i64 = scratch.admin.query_one(
-            "SELECT count(*) FROM job_allocations WHERE attempt_id=$1 AND state='active'",
-            &[&input.attempt_id],
-        ).unwrap().get(0);
+        let active: i64 = scratch
+            .admin
+            .query_one(
+                "SELECT count(*) FROM job_allocations WHERE attempt_id=$1 AND state='active'",
+                &[&input.attempt_id],
+            )
+            .unwrap()
+            .get(0);
         assert_eq!(active, 0);
     }
 }

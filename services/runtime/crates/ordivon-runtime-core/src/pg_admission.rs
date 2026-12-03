@@ -38,7 +38,9 @@ pub use input_contract::PgAdmissionInput;
 #[cfg(any(windows, test))]
 pub(crate) use native_windows_drain::{PgNativeWindowsDrainInput, PgNativeWindowsDrainOutcome};
 use terminal_contract::terminal_transition;
-pub(crate) use terminal_contract::{pg_artifact_manifest_digest, pre_dispatch_cancel_evidence, valid_pg_artifacts};
+pub(crate) use terminal_contract::{
+    pg_artifact_manifest_digest, pre_dispatch_cancel_evidence, valid_pg_artifacts,
+};
 pub use terminal_contract::{PgArtifactRegistration, PgTerminalNoArtifacts, PgTerminalOutcome};
 pub use writer_authority::pg_writer_epoch_digest;
 pub(crate) use writer_authority::require_pg_writer_epoch;

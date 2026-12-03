@@ -170,10 +170,12 @@ impl PgAdmissionStore {
                 {
                     return Err(PgAdmissionError::Blocked);
                 }
-                let (_, expected) = pre_dispatch_cancel_evidence(
-                    &job_id, &i.attempt_id, i.finished_at_ms,
-                ).map_err(|_| PgAdmissionError::InvalidInput)?;
-                if i.result_digest != expected.digest || artifacts != std::slice::from_ref(&expected) {
+                let (_, expected) =
+                    pre_dispatch_cancel_evidence(&job_id, &i.attempt_id, i.finished_at_ms)
+                        .map_err(|_| PgAdmissionError::InvalidInput)?;
+                if i.result_digest != expected.digest
+                    || artifacts != std::slice::from_ref(&expected)
+                {
                     return Err(PgAdmissionError::Blocked);
                 }
             } else if matches!(
