@@ -845,3 +845,97 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         println!("WINPG_REAL_OS_SAME_PG_ATTEMPT_TERMINAL_ARTIFACT=PASS");
     }
 }
+
+
+/// A cancelled accepted Windows Attempt has no native process to drain.
+/// Exercise both the queued case and a bundle prepared before cancellation.
+#[test]
+#[ignore = "requires explicit disposable ORDIVON_PG_TEST_DSN PostgreSQL instance"]
+fn windows_pg_accepted_cancel_requires_stop_fence_not_process_drain() {
+    use crate::pg_readback::PgJobReadback;
+    let dsn = physical_pg_test_dsn();
+    for prepared in [false, true] {
+        let mut scratch = Scratch::new(&dsn);
+        scratch.qualify();
+        let mut db = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        let mut input = payload("win-cancel", "win-cancel-job", "win-cancel-ws", 2);
+        input.unit_name = format!("Ordivon.{}", input.attempt_id);
+        input.workspace_snapshot_json = serde_json::json!({
+            "executionProvider": {"contract":"windows_native_launcher_v1",
+                "executableDigest":format!("sha256:{}", "c".repeat(64))}
+        }).to_string();
+        assert!(matches!(db.admit(&input).unwrap(), PgAdmissionOutcome::Created(_)));
+        if prepared {
+            allocate_fixture(&mut scratch, &input);
+            db.commit_bundle_ready_pg(&PgBundleReady {
+                attempt_id: input.attempt_id.clone(),
+                expected_row_version: 0,
+                bundle_digest: format!("sha256:{}", "b".repeat(64)),
+                observed_at_ms: input.created_at_ms + 1,
+                expected_source_sha256: input.expected_source_sha256.clone(),
+            }).unwrap();
+        }
+        let finished = input.created_at_ms + 2;
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion":1,"jobId":input.job_id,"attemptId":input.attempt_id,
+            "dispatchIssued":false,"terminalState":"cancelled","finishedAtMs":finished
+        })).unwrap();
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+        let artifact = PgArtifactRegistration {
+            artifact_id: format!("artifact-{}-admission-cancel", input.attempt_id),
+            kind: "admission_cancel_evidence".into(),
+            relative_path: "admission-cancel-evidence.json".into(),
+            digest: digest.clone(),
+            media_type: "application/json".into(),
+            byte_length: bytes.len() as i64,
+            truncated: false,
+            created_at_ms: finished,
+        };
+        let mut terminal = PgTerminalNoArtifacts {
+            attempt_id: input.attempt_id.clone(),
+            expected_row_version: i64::from(prepared),
+            terminal_state: "cancelled".into(),
+            result_digest: digest,
+            reason_code: "CANCELLED_BEFORE_DISPATCH".into(),
+            exit_code: None,
+            finished_at_ms: finished,
+            expected_source_sha256: input.expected_source_sha256.clone(),
+        };
+        // No committed stop intent, so cancellation evidence is not sufficient.
+        assert!(matches!(db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)), Err(PgAdmissionError::Blocked)));
+        db.request_cancel_intent(&PgCancelIntent {
+            job_id: input.job_id.clone(),
+            observed_at_ms: finished,
+            expected_source_sha256: input.expected_source_sha256.clone(),
+        }).unwrap();
+        terminal.expected_row_version += 1;
+        let mut wrong = artifact.clone();
+        wrong.byte_length += 1;
+        assert!(matches!(db.commit_terminal_with_artifacts(&terminal, &[wrong]), Err(PgAdmissionError::Blocked)));
+        assert_eq!(scratch.count("artifacts"), 0);
+        assert_eq!(db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)).unwrap(),
+            PgTerminalOutcome::Committed(input.job_id.clone()));
+        assert_eq!(db.commit_terminal_with_artifacts(&terminal, std::slice::from_ref(&artifact)).unwrap(),
+            PgTerminalOutcome::Existing(input.job_id.clone()));
+        assert!(matches!(
+            db.observe_job_readonly(&input.job_id, &input.expected_source_sha256).unwrap(),
+            PgJobReadback::Observed(snapshot)
+                if snapshot.resolution.as_deref()==Some("cancelled")
+                   && snapshot.attempt_state=="cancelled"
+                   && snapshot.reservation_state=="released"
+                   && snapshot.current_attempt_id.is_none()
+                   && snapshot.result_digest.as_deref()==Some(terminal.result_digest.as_str())
+        ));
+        assert_eq!(scratch.count("artifacts"), 1);
+        let count: i64 = scratch.admin.query_one(
+            "SELECT count(*) FROM job_events WHERE job_id=$1 AND event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED')",
+            &[&input.job_id],
+        ).unwrap().get(0);
+        assert_eq!(count, 0);
+        let active: i64 = scratch.admin.query_one(
+            "SELECT count(*) FROM job_allocations WHERE attempt_id=$1 AND state='active'",
+            &[&input.attempt_id],
+        ).unwrap().get(0);
+        assert_eq!(active, 0);
+    }
+}

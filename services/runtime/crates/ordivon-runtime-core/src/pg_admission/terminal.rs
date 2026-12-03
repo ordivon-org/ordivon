@@ -65,14 +65,14 @@ impl PgAdmissionStore {
         }
         require_pg_writer_epoch(&mut tx, &i.expected_source_sha256, true)?;
         let current=tx.query_opt(
-            "SELECT job_id,state,result_digest,row_version,unit_name,launch_token_digest,bundle_digest FROM attempts WHERE attempt_id=$1 FOR UPDATE",
+            "SELECT job_id,state,result_digest,row_version,unit_name,launch_token_digest,bundle_digest,termination_intent FROM attempts WHERE attempt_id=$1 FOR UPDATE",
             &[&i.attempt_id])?.ok_or(PgAdmissionError::InvalidInput)?;
         let job_id: String = current.get(0);
         let previous: String = current.get(1);
         let digest: Option<String> = current.get(2);
         let version: i64 = current.get(3);
         let job = tx.query_one(
-            "SELECT resolution,current_attempt_id,workspace_snapshot_json FROM jobs WHERE job_id=$1 FOR UPDATE",
+            "SELECT resolution,current_attempt_id,workspace_snapshot_json,desired_state FROM jobs WHERE job_id=$1 FOR UPDATE",
             &[&job_id],
         )?;
         let job_resolution: Option<String> = job.get(0);
@@ -150,7 +150,33 @@ impl PgAdmissionStore {
             if original_native != native_name {
                 return Err(PgAdmissionError::Blocked);
             }
-            if matches!(
+            if previous == "accepted" && i.terminal_state == "cancelled" {
+                // The dispatch fence, not a nonexistent Windows process, is the
+                // authority for this distinct terminal case. Validate the original
+                // stop event and exact receipt inside the same terminal CAS.
+                if job.get::<_, String>(3) != "cancelled"
+                    || current.get::<_, String>(7) != "stop_requested"
+                    || i.reason_code != "CANCELLED_BEFORE_DISPATCH"
+                    || i.exit_code.is_some()
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                let fence = tx.query_one(
+                    "SELECT min(observed_at_ms) FILTER (WHERE event_type='STOP_REQUESTED' AND origin='SYSTEM_DERIVED' AND previous_state='accepted' AND new_state='accepted' AND reason_code='CANCEL_INTENT_AWAITING_DISPATCH_FENCE'), count(*) FILTER (WHERE event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED')) FROM job_events WHERE job_id=$1 AND attempt_id=$2",
+                    &[&job_id, &i.attempt_id],
+                )?;
+                if fence.get::<_, Option<i64>>(0) != Some(i.finished_at_ms)
+                    || fence.get::<_, i64>(1) != 0
+                {
+                    return Err(PgAdmissionError::Blocked);
+                }
+                let (_, expected) = pre_dispatch_cancel_evidence(
+                    &job_id, &i.attempt_id, i.finished_at_ms,
+                ).map_err(|_| PgAdmissionError::InvalidInput)?;
+                if i.result_digest != expected.digest || artifacts != std::slice::from_ref(&expected) {
+                    return Err(PgAdmissionError::Blocked);
+                }
+            } else if matches!(
                 i.terminal_state.as_str(),
                 "succeeded" | "failed" | "timed_out" | "cancelled"
             ) {

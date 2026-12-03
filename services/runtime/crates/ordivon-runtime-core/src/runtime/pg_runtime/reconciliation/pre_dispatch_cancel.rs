@@ -3,9 +3,9 @@
 
 use super::{
     error, io, pg, pg_read_error, prepare_private_pg_attempt_bundle, universal, AttemptRecord,
-    PgAdmissionStore, PgArtifactRegistration, PgRuntime, PgTerminalNoArtifacts, RuntimeResult,
+    PgAdmissionStore, PgRuntime, PgTerminalNoArtifacts, RuntimeResult,
 };
-use serde_json::json;
+use crate::pg_admission::pre_dispatch_cancel_evidence;
 use std::{fs, path::PathBuf};
 
 impl PgRuntime {
@@ -28,10 +28,8 @@ impl PgRuntime {
             &[&a.attempt_id],
         ).map_err(pg_read_error)?.get::<_,Option<i64>>(0)
             .ok_or_else(|| error("cancelled admission omitted stop event"))?;
-        let bytes = serde_json::to_vec(&json!({"schemaVersion":1,
-            "jobId":job,"attemptId":a.attempt_id,"dispatchIssued":false,
-            "terminalState":"cancelled","finishedAtMs":cancelled_at}))
-        .map_err(io)?;
+        let (bytes, artifact) =
+            pre_dispatch_cancel_evidence(job, &a.attempt_id, cancelled_at).map_err(io)?;
         prepare_private_pg_attempt_bundle(&path)?;
         let evidence_path = path.join("admission-cancel-evidence.json");
         // All bytes are deterministic from committed PG identity and its
@@ -43,28 +41,18 @@ impl PgRuntime {
         } else {
             universal::write_bytes_atomic(&evidence_path, &bytes).map_err(io)?;
         }
-        let digest = universal::sha256_bytes(&bytes);
         db.commit_terminal_with_artifacts(
             &PgTerminalNoArtifacts {
                 attempt_id: a.attempt_id.clone(),
                 expected_row_version: a.row_version as i64,
                 terminal_state: "cancelled".into(),
-                result_digest: digest.clone(),
+                result_digest: artifact.digest.clone(),
                 reason_code: "CANCELLED_BEFORE_DISPATCH".into(),
                 exit_code: None,
                 finished_at_ms: cancelled_at,
                 expected_source_sha256: self.config.source_sha256.clone(),
             },
-            &[PgArtifactRegistration {
-                artifact_id: format!("artifact-{}-admission-cancel", a.attempt_id),
-                kind: "admission_cancel_evidence".into(),
-                relative_path: "admission-cancel-evidence.json".into(),
-                digest,
-                media_type: "application/json".into(),
-                byte_length: bytes.len() as i64,
-                truncated: false,
-                created_at_ms: cancelled_at,
-            }],
+            &[artifact],
         )
         .map_err(pg)?;
         Ok(())
