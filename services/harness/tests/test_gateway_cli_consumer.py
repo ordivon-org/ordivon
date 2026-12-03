@@ -8,7 +8,6 @@ Tool Intent/Fence/OwnerReceipt, and independent CLI entrypoint are real.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -68,6 +67,18 @@ def test_gateway_cli_profile_is_existing_tool_surface_and_does_not_open_pg(monke
     # DeepSeek/OpenAI Chat Completions function names forbid dots.
     assert profile["modelToolDefinition"]["name"] == "execution_submit"
     assert "bearer" not in json.dumps(profile).lower()
+
+
+def test_dedicated_gateway_cli_requires_local_authenticated_endpoint_before_discovery(monkeypatch):
+    def should_not_connect(*args, **kwargs):
+        raise AssertionError("must reject the endpoint before connecting")
+
+    monkeypatch.setattr(independent_cli, "OfficialMcpClient", should_not_connect)
+    args = build_parser().parse_args(
+        ["gateway-profile", *gateway_args(), "--gateway-capability", "execution.harness"]
+    )
+    with pytest.raises(ValueError, match="loopback"):
+        independent_cli.dispatch(args, clock_ms=FixedClock())
 
 
 def test_gateway_cli_uses_existing_authenticated_loopback_mcp_without_pg(monkeypatch):
@@ -345,14 +356,7 @@ def test_gateway_cli_rejects_foreign_tool_grant_before_pg_birth(
     "capability",
     [
         pytest.param("execution.linux", id="existing-linux"),
-        pytest.param(
-            "execution.harness",
-            id="dedicated-harness-cutover",
-            marks=pytest.mark.skipif(
-                os.environ.get("HARNESS_TEST_DEDICATED_GATEWAY_ROUTE") != "1",
-                reason="opt-in RED specification; remove this mark with the CLI route fix",
-            ),
-        ),
+        pytest.param("execution.harness", id="dedicated-harness-cutover"),
     ],
 )
 def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
@@ -364,6 +368,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
     # The first live process sends a physical request, loses its reply and
     # cannot reconcile. A *new* CLI invocation must read the one original PG
     # Intent and use execution.resolve/get, never submit the same effect again.
+    from ordivon_harness.mcp_http_client import LoopbackMcpEndpoint
     from ordivon_harness.ordivon.model import ScriptedTurnAdapter
     from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionBridgeFactory
 
@@ -376,6 +381,13 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
             if name == "execution.submit":
                 assert self.admitted_request_id is None, "must not submit twice"
                 self.admitted_request_id = arguments["requestId"]
+                if capability == "execution.harness":
+                    import re
+
+                    assert re.fullmatch(r"request:harness:[0-9a-f]{32}", self.admitted_request_id)
+                    assert arguments["env"] == {}
+                else:
+                    assert self.admitted_request_id.startswith("request:harness-gateway:")
             else:
                 assert arguments["requestId"] == self.admitted_request_id
             if name == "execution.resolve" and self.resolution_offline:
@@ -388,15 +400,18 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
     client = LostUntilRestart(response_loss=True)
     client.operation_ref = f"ordivon-exec:v1:{owner}:{client.native_id}"
     ordinary = _factory(client)
+    options = gateway_args()
+    component = ordinary.component
+    if capability == "execution.harness":
+        endpoint = "http://127.0.0.1:8899/mcp"
+        options[options.index(GATEWAY)] = endpoint
+        options += ["--gateway-capability", capability]
+        component = LoopbackMcpEndpoint(endpoint, name="ordivon-gateway")
     factory = PluginGatewayExecutionBridgeFactory(
-        ordinary.component,
+        component,
         client,
         replace(ordinary.execution_grant, capability=capability),
     )
-    options = gateway_args()
-    if capability == "execution.harness":
-        options[options.index(GATEWAY)] = "http://127.0.0.1:8899/mcp"
-        options += ["--gateway-capability", capability]
     source = _contract(factory)
     contract_file = tmp_path / "source-resume.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
@@ -408,8 +423,12 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
         adapter_calls["value"] += 1
         # After the source UNKNOWN is reconciled, the Caller supplies a fresh
         # Adapter capable of concluding from Owner evidence. Never blind retry.
-        turns = _adapter()._results
-        return ScriptedTurnAdapter(turns if adapter_calls["value"] == 1 else (turns[1],))
+        first_turn, last_turn = _adapter()._results
+        if capability == "execution.harness":
+            call = first_turn.tool_calls[0]
+            args = {name: value for name, value in call.arguments.items() if name != "env"}
+            first_turn = replace(first_turn, tool_calls=(replace(call, arguments=args),))
+        return ScriptedTurnAdapter((first_turn, last_turn) if adapter_calls["value"] == 1 else (last_turn,))
 
     monkeypatch.setattr(independent_cli, "_adapter", scripted_provider)
     clock = FixedClock()
@@ -442,6 +461,17 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
         ).load_current_snapshot()
         assert snapshot.snapshot.pause_reason.value == "effect-dispatch-pending"
         assert snapshot.snapshot.active_tool_step_intent_digests == (step.intent.digest,)
+
+    if capability == "execution.harness":
+        # Same endpoint, but changing routes must not reconcile or send any
+        # physical effect from the existing durable Run under another grant.
+        previous = list(client.calls)
+        wrong = build_parser().parse_args(
+            ["resume", source.harness_run_id, *options[:-2]]
+        )
+        with pytest.raises(ValueError, match="grant differs"):
+            independent_cli.dispatch(wrong, clock_ms=clock)
+        assert client.calls == previous
 
     client.resolution_offline = False
     second = build_parser().parse_args(
