@@ -207,9 +207,10 @@ class PostgresHarnessStore:
         self._native_lease_dsn = dsn if self._native_lease_binary is not None else None
         self._native_birth_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_BIRTH_BIN")
         self._native_cas_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_CAS_BIN")
-        self._native_store_dsn = dsn if (
-            self._native_birth_binary is not None or self._native_cas_binary is not None
-        ) else None
+        self._native_journal_binary = os.environ.get("ORDIVON_HARNESS_NATIVE_JOURNAL_BIN")
+        self._native_store_dsn = dsn if any(binary is not None for binary in (
+            self._native_birth_binary, self._native_cas_binary, self._native_journal_binary,
+        )) else None
         self.connection = psycopg.connect(dsn, autocommit=True, row_factory=dict_row)
         try:
             if initialize:
@@ -583,6 +584,30 @@ class PostgresHarnessStore:
         ids = [e.event_id for e in events]
         if len(set(ids)) != len(ids):
             raise ValueError("Harness batch has duplicate event identities")
+        if self._native_journal_binary is not None:
+            from .pg_native_lease import native_store_operation
+
+            outcome = native_store_operation(
+                self,
+                {
+                    "runId": harness_run_id,
+                    "expectedRevision": expected_revision,
+                    "lease": lease.to_dict(),
+                    "leaseCheckedAtMs": lease_checked_at_ms,
+                    "events": [{
+                        "eventId": event.event_id,
+                        "eventKind": event.event_kind,
+                        "data": event.data,
+                        "recordedAtMs": event.recorded_at_ms,
+                        "causedByEventId": event.caused_by_event_id,
+                        "referencedObjects": [ref.to_dict() for ref in event.referenced_objects],
+                    } for event in events],
+                },
+                binary=self._native_journal_binary, dsn=self._native_store_dsn,
+            )
+            if outcome not in ("created", "existing"):
+                raise HarnessStoreError("native Journal response invalid; reconcile original PG")
+            return HarnessEventAdmission(outcome)
         with self.connection.transaction():
             prepared: list[tuple[HarnessEventWrite, StoredHarnessObject]] = []
             for e in events:

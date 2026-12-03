@@ -149,6 +149,9 @@ if [[ "$(printenv HARNESS_B_TYPED_TOOL_HEAD || true)" == 1 ]]; then
   fi
   HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run     --project services/harness --offline --locked python     services/harness/rust-migration/b-loop-probe/tests/pg_tool_head_python_store.py
   cargo test --manifest-path services/harness/Cargo.toml --locked --offline     -p ordivon-harness-loop-b-probe --test pg_tool_head     -- --ignored --nocapture
+  HARNESS_RUST_TEST_PG_WRITER_DSN="$writer_dsn" cargo test \
+    --manifest-path services/harness/Cargo.toml --locked --offline \
+    -p ordivon-harness-pg --test pg_terminal_source -- --ignored --nocapture
 fi
 
 
@@ -189,12 +192,14 @@ fi
 # silently falls back to the Python writer if that executable is unavailable.
 if [[ "$migration" == 1 ]]; then
   cargo build --manifest-path services/harness/Cargo.toml --locked --offline \
-    -p ordivon-harness-pg --bin ordivon-harness-lease
+    -p ordivon-harness-pg --bin ordivon-harness-lease --bin ordivon-harness-journal
   lease_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-lease")"
+  journal_bin="$(realpath "${CARGO_TARGET_DIR:-$PWD/services/harness/target}/debug/ordivon-harness-journal")"
   (
     cd services/harness
     HARNESS_PG_TEST_DSN="$writer_dsn" HARNESS_NATIVE_LEASE_TEST_BIN="$lease_bin" \
+      HARNESS_NATIVE_JOURNAL_TEST_BIN="$journal_bin" \
       uv run --offline --locked python -m pytest -q -ra \
-      tests/test_postgres_harness_store.py -k 'native_lease_consumer or native_store_birth_and_cas'
+      tests/test_postgres_harness_store.py -k 'native_lease_consumer or native_store_birth_and_cas or native_journal_lost_reply'
   )
 fi

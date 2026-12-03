@@ -568,6 +568,57 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         self.assertEqual(self.store.inspect_object(digest), first)
         self.store.validate_run_history(run.harness_run_id)
 
+    @unittest.skipUnless(os.environ.get("HARNESS_NATIVE_JOURNAL_TEST_BIN"), "native Journal executable required")
+    def test_native_journal_lost_reply_keeps_one_original_commit(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from ordivon_harness.store_errors import HarnessStoreError
+
+        binary = os.environ["HARNESS_NATIVE_JOURNAL_TEST_BIN"]
+        run = contract()
+        self.store.create_run(run)
+        now = self.store.load_run(run.harness_run_id).updated_at_ms + 1
+        lease = self.store.acquire_run_lease(
+            run.harness_run_id, owner_id="native-journal-test", ttl_ms=100, now_ms=now,
+        )
+        batch = (HarnessEventWrite(event_id="event:native-journal-one-commit",
+                                   event_kind="harness.trace-recorded", data={"count": 2**100}, recorded_at_ms=now),)
+        options = dict(harness_run_id=run.harness_run_id, events=batch, expected_revision=1,
+                       lease=lease, lease_checked_at_ms=now)
+        with tempfile.TemporaryDirectory() as scratch:
+            wrapper = Path(scratch) / "lost-reply"
+            wrapper.write_text(
+                f"#!{sys.executable}\n"
+                "import subprocess, sys\n"
+                f"result = subprocess.run([{binary!r}], input=sys.stdin.buffer.read(), capture_output=True)\n"
+                "if result.returncode != 0: sys.exit(result.returncode)\n"
+                "sys.exit(12)\n",
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o700)
+            with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_JOURNAL_BIN": str(wrapper)}):
+                with PostgresHarnessStore(self.dsn, schema=self.schema) as native:
+                    with self.assertRaises(HarnessStoreError):
+                        native.append_events(**options)
+
+        events = self.store.list_run_events(run.harness_run_id)
+        self.assertEqual([e.event_id for e in events[1:]], [batch[0].event_id])
+        self.assertEqual(events[-1].data["count"], 2**100)
+        self.assertEqual(self.store.load_run(run.harness_run_id).revision, 2)
+        self.assertFalse(self.store.release_run_lease(lease))
+
+        # An exact replay of committed bytes is allowed with the consumed lease;
+        # a changed replay and a missing selected executable remain errors.
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_JOURNAL_BIN": binary}):
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as native:
+                self.assertEqual(native.append_events(**options), HarnessEventAdmission.EXISTING)
+                changed = (replace(batch[0], data={"count": 5}),)
+                with self.assertRaises(HarnessEventConflict):
+                    native.append_events(**{**options, "events": changed})
+        self.store.validate_run_history(run.harness_run_id)
+
     def test_two_connections_lease_revision_cas_and_exact_response_loss_replay(self) -> None:
         run = contract()
         self.store.create_run(run)

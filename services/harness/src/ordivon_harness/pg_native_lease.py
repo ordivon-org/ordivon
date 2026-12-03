@@ -6,13 +6,14 @@ native operation fails. A lease COMMIT response can be lost.
 from __future__ import annotations
 
 import json
+from anc_canonical import canonical_bytes
 import os
 from pathlib import Path
 import subprocess
 from psycopg.pq import TransactionStatus
 from .store_errors import (
     HarnessStoreError, HarnessLeaseHeld, HarnessRevisionConflict,
-    HarnessTerminalConflict, HarnessJournalCorruption, HarnessEventConflict, HarnessObjectCorrupt,
+    HarnessTerminalConflict, HarnessJournalCorruption, HarnessEventConflict, HarnessObjectCorrupt, HarnessLeaseConflict,
 )
 
 
@@ -34,8 +35,8 @@ def native_store_operation(store, request: dict, *, binary: str, dsn: str):
     ).fetchone()["origin"]
     try:
         result = subprocess.run(
-            [binary], input=json.dumps({"origin": origin, "request": request}),
-            capture_output=True, text=True, timeout=30, check=False,
+            [binary], input=canonical_bytes({"origin": origin, "request": request}),
+            capture_output=True, timeout=30, check=False,
             env={**os.environ, "ORDIVON_HARNESS_PG_DSN": dsn,
                  "ORDIVON_HARNESS_PG_SCHEMA": store.schema},
         )
@@ -50,6 +51,8 @@ def native_store_operation(store, request: dict, *, binary: str, dsn: str):
     errors = {
         "OBJECT_CORRUPT": HarnessObjectCorrupt,
         "EVENT_CONFLICT": HarnessEventConflict,
+        "JOURNAL_CORRUPTION": HarnessJournalCorruption,
+        "LEASE_CONFLICT": HarnessLeaseConflict,
         "LEASE_HELD": HarnessLeaseHeld,
         "REVISION_CONFLICT": HarnessRevisionConflict,
         "TERMINAL_CONFLICT": HarnessTerminalConflict,

@@ -87,10 +87,10 @@ fn native_writer_exact_batch_replay_and_cas() {
     assert_eq!(lease.expires_at_ms(), 5500);
     let batch = vec![
         event(
-            "event:rust-native-writer-unknown",
-            "harness.tool-step-unknown",
+            "event:rust-native-writer-first",
+            "harness.trace-recorded",
             obj(vec![
-                ("reason", Doc::string("unknown-effect")),
+                ("reason", Doc::string("exact-replay-test")),
                 ("attempt", number("1")),
             ]),
             1700,
@@ -105,7 +105,7 @@ fn native_writer_exact_batch_replay_and_cas() {
                 ("recoverable", Doc::boolean(true)),
             ]),
             1800,
-            Some("event:rust-native-writer-unknown"),
+            Some("event:rust-native-writer-first"),
             vec![ref_object(&data)],
         ),
     ];
@@ -115,12 +115,12 @@ fn native_writer_exact_batch_replay_and_cas() {
     );
     let read = read_run_readonly(&mut db, &schema, id).unwrap();
     assert_eq!(read.projection.revision, 3);
-    assert_eq!(read.projection.status, "active");
+    assert_eq!(read.projection.status, "created");
     assert_eq!(read.events.len(), 3);
-    assert_eq!(read.events[1].event_kind, "harness.tool-step-unknown");
+    assert_eq!(read.events[1].event_kind, "harness.trace-recorded");
     assert_eq!(
         read.events[2].caused_by_event_id.as_deref(),
-        Some("event:rust-native-writer-unknown")
+        Some("event:rust-native-writer-first")
     );
     assert!(!release_run_lease(&mut db, &schema, &lease).unwrap());
 

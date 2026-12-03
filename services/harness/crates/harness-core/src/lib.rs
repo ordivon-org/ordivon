@@ -5,6 +5,9 @@
 //! until a versioned consumer migration has been proven.
 #![forbid(unsafe_code)]
 
+pub mod source_text;
+pub mod source_tool_call;
+
 pub mod run_budget;
 pub mod token_usage;
 
@@ -389,6 +392,11 @@ impl CanonicalDocument {
 }
 
 impl<'a> CanonicalRef<'a> {
+    /// Clone an already validated view without re-parsing or changing its bytes.
+    pub fn to_document(self) -> CanonicalDocument {
+        CanonicalDocument(self.0.clone())
+    }
+
     pub fn field(self, key: &str) -> Option<Self> {
         match self.0 {
             CanonicalValue::Object(values) => values.get(key).map(Self),

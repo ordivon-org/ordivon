@@ -16,6 +16,14 @@ use std::fmt;
 
 /// Pure read-only semantic validation; no Provider, Tool or writer authority.
 pub mod contract_semantics;
+mod journal_read;
+pub mod provider_semantics;
+mod run_binding;
+mod terminal_policy;
+pub mod tool_semantics;
+pub use journal_read::{read_run_projection_readonly, read_run_readonly};
+pub use run_binding::original_run_binding_digest;
+pub use terminal_policy::TerminalStanding;
 /// One atomic v1 PostgreSQL Journal Writer port, never physical Tool dispatch.
 pub mod journal_write;
 /// Native PostgreSQL v1 Run lease port; not a dispatch permission.
@@ -24,7 +32,7 @@ pub mod lease;
 use ordivon_harness_core::{
     canonical_bytes, digest_bytes, loads_strict, CanonicalDocument, CanonicalError,
 };
-use postgres::{Client, IsolationLevel, Row, Transaction};
+use postgres::Row;
 
 const CONTRACT_KIND: &str = "harness-run-contract";
 const EVENT_KIND: &str = "ordivon.harness-run-event-payload";
@@ -293,6 +301,40 @@ pub struct Readback {
     /// Whitelisted active-intent SOURCE Snapshot metadata from the same PG
     /// transaction; excludes all raw messages, State and Observations.
     pub tool_snapshot_metadata: Vec<VerifiedToolSnapshotMetadata>,
+    terminal_standing: TerminalStanding,
+    pending_tool_intents: Vec<String>,
+    pending_provider_calls: Vec<String>,
+    provider_content_witnesses: BTreeMap<String, Option<provider_semantics::ContentWitness>>,
+    tool_observation_objects: BTreeSet<(String, String)>,
+}
+
+impl Readback {
+    /// Journal status is observed, not a proof that all effects are settled.
+    /// For effect-bearing normal terminals, the current Rust migration has
+    /// not yet qualified the original complete Provider/Tool scanner.
+    pub fn terminal_standing(&self) -> TerminalStanding {
+        self.terminal_standing
+    }
+
+    /// Exact unresolved immutable Intent digests on a qualified Tool-only
+    /// terminal cut. None means the capability did not qualify this cut,
+    /// never an assertion of an empty set.
+    pub fn pending_tool_intent_digests(&self) -> Option<&[String]> {
+        matches!(
+            self.terminal_standing,
+            TerminalStanding::QualifiedSettledToolTerminal
+                | TerminalStanding::PendingToolEffects
+                | TerminalStanding::QualifiedSettledProviderTerminal
+                | TerminalStanding::QualifiedSettledMixedTerminal
+                | TerminalStanding::PendingProviderEffects
+        )
+        .then_some(self.pending_tool_intents.as_slice())
+    }
+    /// Exact source-qualified pending Provider identities, not retry permits.
+    pub fn pending_provider_call_ids(&self) -> Option<&[String]> {
+        self.pending_tool_intent_digests()
+            .map(|_| self.pending_provider_calls.as_slice())
+    }
 }
 
 fn corrupted(message: impl Into<String>) -> ReadError {
@@ -537,243 +579,6 @@ fn validate_chain(
 
 /// Observe a complete Harness Run from one database snapshot. This never
 /// calls any write API; the read-only transaction also fails closed on writes.
-/// Observe only the existing Run projection, not Journal or physical effects.
-pub fn read_run_projection_readonly(
-    connection: &mut Client,
-    schema: &str,
-    run_id: &str,
-) -> Result<RunProjection, ReadError> {
-    let mut tx = projection_transaction(connection, schema)?;
-    let projection = query_projection(&mut tx, run_id)?;
-    tx.commit()?;
-    Ok(projection)
-}
-
-fn projection_transaction<'a>(
-    connection: &'a mut Client,
-    schema: &str,
-) -> Result<Transaction<'a>, ReadError> {
-    if !valid_schema(schema) {
-        return Err(ReadError::InvalidSchema);
-    }
-    let mut tx = connection
-        .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()?;
-    tx.batch_execute(&format!("SET LOCAL search_path TO {schema}"))?;
-    let version: Option<String> = tx
-        .query_opt(
-            "SELECT value FROM schema_info WHERE key='schema_version'",
-            &[],
-        )?
-        .map(|r| r.get(0));
-    if version.as_deref() != Some("1") {
-        return Err(corrupted("PG Harness schema_version is not v1"));
-    }
-    Ok(tx)
-}
-
-fn query_projection(tx: &mut Transaction<'_>, run_id: &str) -> Result<RunProjection, ReadError> {
-    match tx.query_opt("SELECT * FROM runs WHERE harness_run_id=$1", &[&run_id])? {
-        Some(row) => run_projection(&row),
-        None => Err(ReadError::MissingRun(run_id.to_owned())),
-    }
-}
-
-pub fn read_run_readonly(
-    connection: &mut Client,
-    schema: &str,
-    run_id: &str,
-) -> Result<Readback, ReadError> {
-    let mut tx = projection_transaction(connection, schema)?;
-    let projection = query_projection(&mut tx, run_id)?;
-    let contract = match tx.query_opt(
-        "SELECT kind,byte_length,content FROM objects WHERE digest=$1",
-        &[&projection.contract_object_digest],
-    )? {
-        Some(row) => decode_cas(
-            &projection.contract_object_digest,
-            CONTRACT_KIND,
-            &row.get::<_, String>("kind"),
-            row.get::<_, i64>("byte_length"),
-            &row.get::<_, Vec<u8>>("content"),
-        )?,
-        None => return Err(corrupted("Run Contract object missing")),
-    };
-    let rows = tx.query(
-        "SELECT e.sequence,e.event_id,e.run_revision,e.event_kind,e.payload_digest, \
-         e.caused_by_event_id,e.recorded_at_ms, \
-         o.kind AS object_kind,o.byte_length AS object_byte_length, \
-         o.content AS object_content \
-         FROM run_events e LEFT JOIN objects o ON o.digest=e.payload_digest \
-         WHERE e.harness_run_id=$1 ORDER BY e.sequence",
-        &[&run_id],
-    )?;
-    let events: Vec<RunEvent> = rows.iter().map(read_event).collect::<Result<_, _>>()?;
-    let legacy_boolean = validate_chain(&projection, &contract, &events)?;
-    // The original Store checks referenced objects during write, and each
-    // event's payload reference is a persisted edge. Qualify the relationship
-    // without interpreting any effect/Provider-specific referenced content.
-    let edges = tx.query(
-        "SELECT r.event_id,r.digest,r.role,o.kind AS object_kind, \
-         o.byte_length AS object_byte_length,o.content AS object_content \
-         FROM run_object_refs r LEFT JOIN objects o ON o.digest=r.digest \
-         WHERE r.harness_run_id=$1 ORDER BY r.event_id,r.digest",
-        &[&run_id],
-    )?;
-    let known: BTreeMap<&str, &str> = events
-        .iter()
-        .map(|e| (e.event_id.as_str(), e.payload_digest.as_str()))
-        .collect();
-    let tool_events: BTreeSet<_> = events
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.event_kind.as_str(),
-                "harness.tool-step-prepared"
-                    | "harness.tool-step-recorded"
-                    | "harness.tool-step-unknown"
-                    | "harness.tool-step-reconciled"
-            )
-        })
-        .map(|e| e.event_id.as_str())
-        .collect();
-    let mut payload_edges = BTreeSet::new();
-    let mut provider_record_references = Vec::new();
-    let mut provider_failure_references = Vec::new();
-    let mut verified_reference_links = Vec::new();
-    let mut tool_metadata_references = Vec::new();
-    let mut tool_snapshot_metadata = Vec::new();
-    for row in edges {
-        let event_id: String = row.get("event_id");
-        let digest: String = row.get("digest");
-        let role: String = row.get("role");
-        let expected = known
-            .get(event_id.as_str())
-            .ok_or_else(|| corrupted("CAS edge references another Run or unknown Event"))?;
-        if role == "payload" {
-            if *expected != digest || !payload_edges.insert(event_id.clone()) {
-                return Err(corrupted("event CAS payload edge differs"));
-            }
-        } else if role != "reference" || *expected == digest {
-            return Err(corrupted("invalid CAS reference edge role/digest"));
-        }
-        let kind: Option<String> = row.get("object_kind");
-        let len: Option<i64> = row.get("object_byte_length");
-        let content: Option<Vec<u8>> = row.get("object_content");
-        match (kind, len, content) {
-            (Some(kind), Some(len), Some(bytes)) => {
-                let decoded = decode_cas(&digest, &kind, &kind, len, &bytes)?;
-                if role == "reference" {
-                    verified_reference_links.push(VerifiedReferenceLink {
-                        event_id: event_id.clone(),
-                        digest: digest.clone(),
-                        kind: kind.clone(),
-                        byte_length: len,
-                    });
-                    if kind == "harness-provider-call-record" {
-                        provider_record_references.push(VerifiedProviderReference {
-                            event_id,
-                            digest,
-                            value: decoded,
-                        });
-                    } else if tool_events.contains(event_id.as_str())
-                        && kind == "harness-run-snapshot"
-                    {
-                        // CAS integrity does not establish the full official
-                        // HarnessRunSnapshot v1 protocol. Verify SOURCE
-                        // semantics before discarding private Snapshot fields.
-                        // Semantic source rejection affects the typed Tool
-                        // consumer, NOT the fact that the generic CAS/Journal
-                        // exists. Preserve two independent truth boundaries.
-                        let source_contract_valid =
-                            contract_semantics::validate_run_snapshot(&decoded).is_ok();
-                        // The full Snapshot may include arbitrary JSON budget
-                        // metadata. Return only these source identity fields.
-                        const FIELDS: &[&str] = &[
-                            "schemaVersion",
-                            "kind",
-                            "snapshotId",
-                            "harnessRunId",
-                            "assignmentId",
-                            "assignmentGeneration",
-                            "assignmentDigest",
-                            "toolCatalogDigest",
-                            "requestedModelId",
-                            "activeToolStepIntentDigests",
-                            "pauseReason",
-                            "createdAtMs",
-                        ];
-                        let fields = CanonicalDocument::object(
-                            FIELDS
-                                .iter()
-                                .map(|key| {
-                                    (
-                                        (*key).to_owned(),
-                                        decoded.get(key).unwrap_or_else(CanonicalDocument::null),
-                                    )
-                                })
-                                .collect(),
-                        )
-                        .map_err(|_| corrupted("invalid Snapshot projection"))?;
-                        // The Source HarnessRunSnapshot.from_dict rejects
-                        // missing/extra keys. Keep that structural witness
-                        // without returning private discarded field values.
-                        tool_snapshot_metadata.push(VerifiedToolSnapshotMetadata {
-                            event_id,
-                            digest,
-                            fields,
-                            source_contract_valid,
-                        });
-                    } else if tool_events.contains(event_id.as_str())
-                        && matches!(
-                            kind.as_str(),
-                            "harness-tool-step-intent"
-                                | "harness-dispatch-fence"
-                                | "harness-tool-step-receipt"
-                        )
-                    {
-                        tool_metadata_references.push(VerifiedToolReference {
-                            event_id,
-                            digest,
-                            kind,
-                            value: decoded,
-                        });
-                    } else if kind == "harness-provider-call-failure" {
-                        provider_failure_references.push(VerifiedProviderFailureReference {
-                            event_id,
-                            digest,
-
-                            value: decoded,
-                        });
-                    }
-                }
-            }
-            _ => return Err(corrupted("CAS reference edge target missing")),
-        }
-    }
-    if payload_edges.len() != events.len() {
-        return Err(corrupted("Run Event lacks CAS payload reference edge"));
-    }
-    if legacy_boolean {
-        return Err(ReadError::UnsupportedLegacyRepresentation(
-            projection.contract_object_digest,
-        ));
-    }
-    tx.commit()?;
-    Ok(Readback {
-        projection,
-        contract,
-        events,
-        provider_record_references,
-        provider_failure_references,
-        verified_reference_links,
-        tool_metadata_references,
-        tool_snapshot_metadata,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

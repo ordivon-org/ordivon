@@ -62,6 +62,47 @@ pub struct RunLease {
     run_revision: i64,
     expires_at_ms: i64,
 }
+/// Transport-only claimed lease identity. It is not an acquired lease.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JournalLeaseClaim {
+    harness_run_id: String,
+    owner_id: String,
+    lease_revision: i64,
+    run_revision: i64,
+    expires_at_ms: i64,
+}
+
+impl JournalLeaseClaim {
+    /// The original append transaction checks the exact tuple under lock.
+    /// Exact committed replay is deliberately independent of a live lease.
+    pub fn append(
+        self,
+        db: &mut Client,
+        schema: &str,
+        run: &str,
+        events: &[super::journal_write::EventWrite],
+        revision: i64,
+        at: i64,
+    ) -> Result<super::journal_write::Admission, super::journal_write::WriteError> {
+        super::journal_write::append_events(
+            db,
+            schema,
+            run,
+            events,
+            revision,
+            &RunLease {
+                harness_run_id: self.harness_run_id,
+                owner_id: self.owner_id,
+                lease_revision: self.lease_revision,
+                run_revision: self.run_revision,
+                expires_at_ms: self.expires_at_ms,
+            },
+            at,
+        )
+    }
+}
+
 impl RunLease {
     pub fn harness_run_id(&self) -> &str {
         &self.harness_run_id
