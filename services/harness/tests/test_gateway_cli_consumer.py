@@ -8,6 +8,7 @@ Tool Intent/Fence/OwnerReceipt, and independent CLI entrypoint are real.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -340,27 +341,62 @@ def test_gateway_cli_rejects_foreign_tool_grant_before_pg_birth(
     assert client.calls == []
 
 
+@pytest.mark.parametrize(
+    "capability",
+    [
+        pytest.param("execution.linux", id="existing-linux"),
+        pytest.param(
+            "execution.harness",
+            id="dedicated-harness-cutover",
+            marks=pytest.mark.skipif(
+                os.environ.get("HARNESS_TEST_DEDICATED_GATEWAY_ROUTE") != "1",
+                reason="opt-in RED specification; remove this mark with the CLI route fix",
+            ),
+        ),
+    ],
+)
 def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
     monkeypatch,
     pg_schema,
     tmp_path: Path,
+    capability: str,
 ):
     # The first live process sends a physical request, loses its reply and
     # cannot reconcile. A *new* CLI invocation must read the one original PG
     # Intent and use execution.resolve/get, never submit the same effect again.
     from ordivon_harness.ordivon.model import ScriptedTurnAdapter
+    from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionBridgeFactory
 
     class LostUntilRestart(GatewayExecutionFixture):
         resolution_offline = True
+        admitted_request_id: str | None = None
 
         def call_tool(self, name, arguments):
+            assert arguments["capability"] == capability, "must not change the frozen owner route"
+            if name == "execution.submit":
+                assert self.admitted_request_id is None, "must not submit twice"
+                self.admitted_request_id = arguments["requestId"]
+            else:
+                assert arguments["requestId"] == self.admitted_request_id
             if name == "execution.resolve" and self.resolution_offline:
                 self.calls.append((name, dict(arguments)))
                 raise ConnectionError("owner reconciliation temporarily unreachable")
-            return super().call_tool(name, arguments)
+            error, payload = super().call_tool(name, arguments)
+            return error, {**payload, "capability": capability, "owner_id": owner}
 
+    owner = "runtime." + capability.removeprefix("execution.")
     client = LostUntilRestart(response_loss=True)
-    factory = _factory(client)
+    client.operation_ref = f"ordivon-exec:v1:{owner}:{client.native_id}"
+    ordinary = _factory(client)
+    factory = PluginGatewayExecutionBridgeFactory(
+        ordinary.component,
+        client,
+        replace(ordinary.execution_grant, capability=capability),
+    )
+    options = gateway_args()
+    if capability == "execution.harness":
+        options[options.index(GATEWAY)] = "http://127.0.0.1:8899/mcp"
+        options += ["--gateway-capability", capability]
     source = _contract(factory)
     contract_file = tmp_path / "source-resume.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
@@ -383,7 +419,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
             str(contract_file),
             "--message",
             "Try the tool once",
-            *gateway_args(),
+            *options,
         ]
     )
     stopped = independent_cli.dispatch(first, clock_ms=clock)
@@ -400,6 +436,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
         ).load_current_tool_step()
         assert step.receipt is not None
         assert step.receipt.status.value == "unknown"
+        assert step.intent.client_request_id == client.admitted_request_id
         snapshot = EventSourcedRunContinuity.open(
             store, source.harness_run_id
         ).load_current_snapshot()
@@ -413,7 +450,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
             source.harness_run_id,
             "--message",
             "Use existing Owner outcome",
-            *gateway_args(),
+            *options,
         ]
     )
     recovered = independent_cli.dispatch(second, clock_ms=clock)

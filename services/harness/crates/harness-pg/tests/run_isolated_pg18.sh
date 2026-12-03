@@ -2,7 +2,19 @@
 # Test-only isolated PostgreSQL18: Python legacy writer -> Rust read-only reader.
 # Never opens configured Harness production PG DSN.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# Also works from an exact source archive, not only a Git worktree.
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../../.."
+migration=0
+case "${1:-}" in
+  "") [[ $# -eq 0 ]] ;;
+  --migration) [[ $# -eq 1 ]]; migration=1 ;;
+  *) echo "usage: $0 [--migration]" >&2; exit 2 ;;
+esac
+if [[ "$migration" == 1 ]]; then
+  export HARNESS_PG_NATIVE_LEASE=1 HARNESS_PG_NATIVE_WRITER=1
+  export HARNESS_CONSUMER_FALSIFY_CONTRACT=1 HARNESS_WRITER_CONTRACT_FALSIFY=1
+  export HARNESS_B_BOUND_PG_DOMAIN=1 HARNESS_B_TYPED_TOOL_HEAD=1
+fi
 for tool in initdb pg_ctl psql runuser cargo uv python3; do
   command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 2; }
 done
@@ -39,7 +51,7 @@ for item in 'valid:HARNESS_RUST_TEST_RUN_ID' 'corrupt:HARNESS_RUST_TEST_CORRUPT_
 done
 export HARNESS_RUST_TEST_PG_DSN="host=$ROOT port=59433 dbname=postgres user=rust_readonly connect_timeout=5"
 cargo test --manifest-path services/harness/Cargo.toml --locked --offline \
-  -p ordivon-harness-pg --test pg_live -- --nocapture
+  -p ordivon-harness-pg --test pg_live -- --ignored --nocapture
 psql "$HARNESS_RUST_TEST_PG_DSN" -Atc "SELECT has_table_privilege(current_user,'$HARNESS_RUST_TEST_SCHEMA.run_events','INSERT'),has_table_privilege(current_user,'$HARNESS_RUST_TEST_SCHEMA.runs','UPDATE')" \
   | grep -Fx 'f|f'
 echo 'PG18_PYTHON_WRITE_RUST_READ_ALL_FAIL_CLOSED_PASS'
@@ -120,4 +132,15 @@ if [[ "$(printenv HARNESS_B_TYPED_TOOL_HEAD || true)" == 1 ]]; then
   fi
   HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run     --project services/harness --offline --locked python     services/harness/rust-migration/b-loop-probe/tests/pg_tool_head_python_store.py
   cargo test --manifest-path services/harness/Cargo.toml --locked --offline     -p ordivon-harness-loop-b-probe --test pg_tool_head     -- --ignored --nocapture
+fi
+
+
+# Exercise the current independent CLI against the very same disposable PG.
+# Only the Gateway reply is simulated in this layer; never use a live endpoint.
+if [[ "$migration" == 1 ]]; then
+  (
+    cd services/harness
+    HARNESS_PG_TEST_DSN="$writer_dsn" uv run --offline --locked \
+      python -m pytest -q -ra tests/test_gateway_cli_consumer.py -m 'not node_qualification'
+  )
 fi
