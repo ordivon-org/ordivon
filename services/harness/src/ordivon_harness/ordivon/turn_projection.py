@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import subprocess
 from typing import Protocol
 
 from anc_canonical import JsonValue, canonical_digest
@@ -25,12 +29,16 @@ class AgentToolSurface(Protocol):
 def select_turn_tool_working_set(
     definitions: tuple[AgentToolDefinition, ...],
     selected_names: tuple[str, ...] | None,
+    *,
+    native_binary: str | None = None,
 ) -> tuple[AgentToolDefinition, ...]:
     """Select a Provider-visible subset from already admitted Tool definitions.
 
     ``None`` preserves the legacy exact admitted surface. An explicit tuple may
     only subtract definitions; it never discovers, ranks, or grants a Tool.
     """
+    if native_binary is not None:
+        return _native_select_turn_tools(definitions, selected_names, native_binary)
     if selected_names is None:
         return definitions
     if len(selected_names) != len(set(selected_names)):
@@ -44,6 +52,63 @@ def select_turn_tool_working_set(
         )
     selected = set(selected_names)
     return tuple(tool for tool in definitions if tool.name in selected)
+
+
+def _native_select_turn_tools(
+    definitions: tuple[AgentToolDefinition, ...],
+    selected_names: tuple[str, ...] | None,
+    binary: str,
+) -> tuple[AgentToolDefinition, ...]:
+    # The Rust decision receives only Tool names, not credentials, content,
+    # definitions, arguments, or a DB connection. No selected-failure fallback.
+    if not Path(binary).is_absolute():
+        raise AgentTurnProjectionError("native Tool selection requires an absolute executable")
+    names = tuple(tool.name for tool in definitions)
+    wire = json.dumps({"admittedNames": names, "selectedNames": selected_names})
+    if len(wire.encode("utf-8")) > 1024 * 1024:
+        raise AgentTurnProjectionError("native Tool selection request exceeds bound")
+    try:
+        result = subprocess.run(
+            [binary, "--select-tools"], input=wire,
+            capture_output=True, text=True, encoding="utf-8",
+            timeout=5, check=False, env={},
+        )
+        response = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        raise AgentTurnProjectionError("native Tool selection failed; no fallback") from error
+    if not isinstance(response, dict):
+        raise AgentTurnProjectionError("native Tool selection response invalid")
+    if result.returncode == 1 and response.get("ok") is False:
+        if response.get("error") == "DUPLICATE":
+            raise ValueError("Turn Tool Working Set names must be unique")
+        if response.get("error") == "OUTSIDE_ADMITTED_SURFACE":
+            missing = response.get("missing")
+            if isinstance(missing, list) and all(type(name) is str for name in missing):
+                raise ValueError(
+                    "Turn Tool Working Set references Tools outside the admitted surface: "
+                    f"{missing}"
+                )
+    if result.returncode != 0 or response.get("ok") is not True:
+        raise AgentTurnProjectionError("native Tool selection rejected; no fallback")
+    indices = response.get("indices")
+    if (not isinstance(indices, list) or
+        any(type(index) is not int or not 0 <= index < len(definitions)
+            for index in indices) or
+        any(left >= right for left, right in zip(indices, indices[1:]))):
+        raise AgentTurnProjectionError("native Tool selection index identity invalid")
+    # This is an independent invariant guard at the original authority boundary,
+    # not another selected implementation or retry. Native indices drive the
+    # projection, and a malformed native response cannot expand the catalog.
+    expected_names = set(names if selected_names is None else selected_names)
+    if selected_names is not None and len(expected_names) != len(selected_names):
+        raise AgentTurnProjectionError("native Tool selection accepted duplicate names")
+    projected = tuple(definitions[index] for index in indices)
+    index_set = set(indices)
+    if ({tool.name for tool in projected} != expected_names
+        or any((tool.name in expected_names) != (index in index_set)
+               for index, tool in enumerate(definitions))):
+        raise AgentTurnProjectionError("native Tool selection violates exact subset")
+    return projected
 
 
 def project_turn_tool_working_set(
@@ -221,6 +286,9 @@ class AgentTurnProjector:
     caller_ingress_promotion_installed: bool = False
     working_set_history_installed: bool = False
     tool_program_installed: bool = False
+    native_tool_selection_binary: str | None = field(
+        default_factory=lambda: os.environ.get("ORDIVON_HARNESS_NATIVE_TOOL_SELECTION_BIN")
+    )
 
     def project(
         self,
@@ -300,7 +368,8 @@ class AgentTurnProjector:
             tool_catalog_digest=self.tool_surface.catalog_digest,
             runtime_tools=(
                 select_turn_tool_working_set(
-                    self.tool_surface.definitions(), runtime_tool_names
+                    self.tool_surface.definitions(), runtime_tool_names,
+                    native_binary=self.native_tool_selection_binary,
                 )
                 if admit_runtime_tools
                 else ()
