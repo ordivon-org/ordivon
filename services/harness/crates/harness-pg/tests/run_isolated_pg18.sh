@@ -11,19 +11,35 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 2
 fi
 ROOT="$(mktemp -d /tmp/ordivon-harness-pg18-rust-a-XXXXXXXX)"
-chmod 700 "$ROOT"
-chown postgres:postgres "$ROOT"
-started=0
+start_attempted=0
 cleanup() {
-  if [[ "$started" == 1 ]]; then
-    runuser -u postgres -- pg_ctl -D "$ROOT/data" -m immediate -w stop >/dev/null || true
+  local original_rc=$1 status_rc=0
+  if [[ "$start_attempted" == 1 ]]; then
+    # A failed start can still leave a postmaster. Only remove this private
+    # cluster after native status confirms it is stopped (pg_ctl status=3).
+    runuser -u postgres -- pg_ctl -D "$ROOT/data" status >/dev/null || status_rc=$?
+    if [[ "$status_rc" == 0 ]]; then
+      if ! runuser -u postgres -- pg_ctl -D "$ROOT/data" -m immediate -w stop >/dev/null; then
+        echo "PG fixture stop failed; preserving $ROOT" >&2
+        exit 1
+      fi
+      status_rc=0
+      runuser -u postgres -- pg_ctl -D "$ROOT/data" status >/dev/null || status_rc=$?
+    fi
+    if [[ "$status_rc" != 3 ]]; then
+      echo "PG fixture stop not confirmed; preserving $ROOT" >&2
+      exit 1
+    fi
   fi
   rm -rf -- "$ROOT"
+  exit "$original_rc"
 }
-trap cleanup EXIT
+trap 'cleanup "$?"' EXIT
+chmod 700 "$ROOT"
+chown postgres:postgres "$ROOT"
 runuser -u postgres -- initdb -D "$ROOT/data" -U postgres -A trust --no-instructions > "$ROOT/initdb.log"
+start_attempted=1
 runuser -u postgres -- pg_ctl -D "$ROOT/data" -o "-k $ROOT -p 59433 -h ''" -l "$ROOT/server.log" -w start
-started=1
 writer_dsn="host=$ROOT port=59433 dbname=postgres user=postgres connect_timeout=5"
 psql "$writer_dsn" -v ON_ERROR_STOP=1 -c 'CREATE ROLE rust_readonly LOGIN'
 export HARNESS_RUST_TEST_PG_DSN="$writer_dsn"
@@ -120,4 +136,27 @@ if [[ "$(printenv HARNESS_B_TYPED_TOOL_HEAD || true)" == 1 ]]; then
   fi
   HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run     --project services/harness --offline --locked python     services/harness/rust-migration/b-loop-probe/tests/pg_tool_head_python_store.py
   cargo test --manifest-path services/harness/Cargo.toml --locked --offline     -p ordivon-harness-loop-b-probe --test pg_tool_head     -- --ignored --nocapture
+fi
+
+# Existing private PG fixture: native Run birth and independent Python readback.
+if [[ "${HARNESS_PG_NATIVE_BIRTH:-}" == 1 ]]; then
+  export HARNESS_RUST_TEST_PG_READONLY_DSN="$HARNESS_RUST_TEST_PG_DSN"
+  HARNESS_RUST_TEST_PG_DSN="$writer_dsn" cargo test --manifest-path services/harness/Cargo.toml --locked --offline \
+    -p ordivon-harness-pg --test pg_birth_live -- --ignored --nocapture
+  HARNESS_RUST_TEST_PG_DSN="$writer_dsn" uv run --project services/harness --offline --locked python \
+    services/harness/crates/harness-pg/tests/birth_python_verify.py
+fi
+
+# Compare native budget recovery with two public Python Resume requests in the
+# same disposable PG18 cluster. Only the separate scratch schema is written.
+if [[ "${HARNESS_PG_NATIVE_BUDGET:-}" == 1 ]]; then
+  export HARNESS_RUST_BUDGET_SCHEMA="hpg_rust_budget_$(date +%s)"
+  export HARNESS_RUST_BUDGET_FIXTURE="$ROOT/budget-fixture.json"
+  HARNESS_RUST_BUDGET_WRITER_DSN="$writer_dsn" PYTHONPATH="$PWD/services/harness" \
+    uv run --project services/harness --offline --locked python \
+      services/harness/crates/harness-pg/tests/budget_recovery_python_store.py
+  psql "$writer_dsn" -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA $HARNESS_RUST_BUDGET_SCHEMA TO rust_readonly; GRANT SELECT ON ALL TABLES IN SCHEMA $HARNESS_RUST_BUDGET_SCHEMA TO rust_readonly;"
+  HARNESS_RUST_BUDGET_READER_DSN="$HARNESS_RUST_TEST_PG_DSN" cargo test \
+    --manifest-path services/harness/Cargo.toml --locked --offline \
+    -p ordivon-harness-pg --test pg_budget_recovery -- --ignored --nocapture
 fi
