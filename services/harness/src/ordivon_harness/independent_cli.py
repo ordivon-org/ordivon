@@ -16,7 +16,7 @@ from .plugin_gateway_effect import (
     PluginGatewayExecutionGrant,
 )
 from .core_contracts import HarnessRunContract
-from .independent_result import IndependentRunRecorder, StoredIndependentRunResult
+from .independent_result_projection import StoredIndependentRunResult, load_independent_terminal_result
 from .ordivon.deepseek import DeepSeekSettings, DeepSeekTurnAdapter
 from .ordivon.model import AgentTurnAdapter
 from .ordivon.agent_bridge import (
@@ -383,12 +383,6 @@ def _inspect(
                 "typed continuation, external effects and domain completion are not qualified"
             ),
         }
-    recorder = IndependentRunRecorder(
-        store,
-        continuity.contract,
-        continuity.binding,
-        clock_ms=clock_ms,
-    )
     provider: dict[str, JsonValue] | None = None
     try:
         retained_provider = continuity.load_current_provider_call()
@@ -403,7 +397,9 @@ def _inspect(
     terminal: StoredIndependentRunResult | None = None
     if projection.status.terminal:
         try:
-            terminal = recorder.load_terminal_result()
+            terminal = load_independent_terminal_result(
+                store, continuity.contract, allow_store_only_stop=True,
+            )
         except KeyError:
             pass
     run_value = projection.to_dict()

@@ -17,6 +17,7 @@ from psycopg import sql
 
 from ordivon_harness.cli import build_parser, main
 from ordivon_harness.postgres_store import PostgresHarnessStore
+from ordivon_harness.store import HarnessEventWrite
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
 from tests.test_p0_sqlite_store import run_contract
 from tests.test_p0_sqlite_agent_loop import needs_input_result, contract
@@ -68,6 +69,57 @@ class PgOnlyHarnessCli(unittest.TestCase):
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = main(args)
         return code, json.loads(stdout.getvalue()) if stdout.getvalue() else None, stderr.getvalue()
+
+    def test_inspect_store_only_stop_preserves_history_without_inventing_receipt(self) -> None:
+        run = run_contract()
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            store.create_run(run)
+            lease = store.acquire_run_lease(
+                run.harness_run_id, owner_id="worker:store-only-stop",
+                ttl_ms=10_000, now_ms=run.created_at_ms,
+            )
+            store.append_events(
+                harness_run_id=run.harness_run_id,
+                events=(HarnessEventWrite(
+                    event_id="event:store-only-stop",
+                    event_kind="harness.run-stopped",
+                    data={"stopReason": "stopped"},
+                    recorded_at_ms=run.created_at_ms + 1,
+                ),),
+                expected_revision=lease.run_revision, lease=lease,
+                lease_checked_at_ms=run.created_at_ms + 1,
+            )
+            before = store.load_run(run.harness_run_id)
+        code, inspected, stderr = self.invoke("inspect", run.harness_run_id)
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(inspected["run"], before.to_dict())
+        self.assertIsNone(inspected["runReceipt"])
+        self.assertIsNone(inspected["completionProposal"])
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            self.assertEqual(store.load_run(run.harness_run_id), before)
+
+    def test_inspect_does_not_disguise_a_broken_independent_stop_receipt(self) -> None:
+        run = run_contract()
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            store.create_run(run)
+            lease = store.acquire_run_lease(
+                run.harness_run_id, owner_id="worker:broken-independent-stop",
+                ttl_ms=10_000, now_ms=run.created_at_ms,
+            )
+            store.append_events(
+                harness_run_id=run.harness_run_id,
+                events=(HarnessEventWrite(
+                    event_id="event:independent-terminal:missing-evidence",
+                    event_kind="harness.run-stopped",
+                    data={"stopReason": "stopped", "runReceiptDigest": "sha256:" + "f" * 64},
+                    recorded_at_ms=run.created_at_ms + 1,
+                ),),
+                expected_revision=lease.run_revision, lease=lease,
+                lease_checked_at_ms=run.created_at_ms + 1,
+            )
+        code, inspected, stderr = self.invoke("inspect", run.harness_run_id)
+        self.assertEqual((code, inspected), (1, None))
+        self.assertIn("runReceiptObjectDigest", stderr)
 
     def test_pg_store_cli_real_create_inspect_events_and_no_sqlite_paths(self) -> None:
         code, result, error = self.invoke("store-init")

@@ -437,6 +437,8 @@ def stop_reason_for_stop_code(code: RunStopCode) -> str:
 def load_independent_terminal_result(
     store: HarnessStore,
     contract: HarnessRunContract,
+    *,
+    allow_store_only_stop: bool = False,
 ) -> StoredIndependentRunResult:
     terminal = next(
         (
@@ -449,6 +451,14 @@ def load_independent_terminal_result(
     if terminal is None:
         raise KeyError("Harness Run has no independent terminal result")
     data = terminal.data
+    if (
+        allow_store_only_stop
+        and terminal.event_kind == "harness.run-stopped"
+        and data == {"stopReason": "stopped"}
+    ):
+        # The Store terminated the Run without publishing an independent
+        # result. This read-only projection must not invent a receipt.
+        raise KeyError("Harness Run stopped without an independent result")
     receipt_object_digest = _required_digest(data, "runReceiptObjectDigest")
     trace_object_digest = _required_digest(data, "traceObjectDigest")
     observations_object_digest = _required_digest(data, "observationsObjectDigest")
