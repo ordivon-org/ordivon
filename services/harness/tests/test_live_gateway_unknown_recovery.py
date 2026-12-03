@@ -17,7 +17,9 @@ import pytest
 
 from ordivon_harness import independent_cli
 from ordivon_harness.cli import build_parser
-from ordivon_harness.mcp_http_client import LoopbackMcpEndpoint, OfficialMcpClient
+from ordivon_harness.mcp_http_client import (
+    LoopbackClaimFinalizerEndpoint, LoopbackMcpEndpoint, OfficialMcpClient,
+)
 from ordivon_harness.ordivon.model import AgentToolCall, ScriptedTurnAdapter
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.plugin_gateway_effect import (
@@ -95,7 +97,11 @@ def test_real_gateway_reply_loss_recovers_one_original_owner_effect(
     contract_file = tmp_path / "source-run.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client)
+    def native_or_gateway(component, **options):
+        if isinstance(component, LoopbackClaimFinalizerEndpoint):
+            return OfficialMcpClient(component, **options)
+        return client
+    monkeypatch.setattr(independent_cli, "OfficialMcpClient", native_or_gateway)
 
     first, last = _adapter()._results
     tool = AgentToolCall(
@@ -128,6 +134,8 @@ def test_real_gateway_reply_loss_recovers_one_original_owner_effect(
         "/usr/bin/python3",
         "--gateway-max-timeout-ms",
         "120000",
+        "--runtime-claim-url", os.environ["HARNESS_REAL_RUNTIME_CLAIM_URL"],
+        "--runtime-claim-bearer-token-file", os.environ["HARNESS_REAL_RUNTIME_CLAIM_BEARER_TOKEN_FILE"],
     ]
     clock = FixedClock()
     paused = independent_cli.dispatch(
