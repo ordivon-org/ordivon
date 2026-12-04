@@ -163,7 +163,7 @@ def pg_qualification(conn, schema, source: str, workspace_id: str) -> tuple[int,
 
 def native_workspace_snapshot(environment: dict[str, str], wid: str,
                               expected_head: str, expected_digest: str,
-                              expected_root: Path) -> dict:
+                              expected_root: Path, *, allow_dirty: bool = False) -> dict:
     # Native PG Runtime owns the readback; do not reconstruct that truth from
     # disconnected filesystem fragments or an earlier GC inventory.
     os.environ["no_proxy"] = "127.0.0.1,localhost"
@@ -176,7 +176,8 @@ def native_workspace_snapshot(environment: dict[str, str], wid: str,
     if (value.get("workspaceId") != wid
         or value.get("sourceStateDigest") != expected_digest
         or value.get("currentHeadRevision") != expected_head
-        or value.get("dirty") is not False
+        or type(value.get("dirty")) is not bool
+        or (not allow_dirty and value["dirty"])
         or value.get("activeJobIds") != []):
         raise RuntimeError("native Runtime Workspace witness changed or has live work")
     source_repo = value.get("sourceRepo")
@@ -188,12 +189,13 @@ def native_workspace_snapshot(environment: dict[str, str], wid: str,
     return value
 
 
-def assert_source_and_cache(root: Path, wid: str, head: str) -> Path:
+def assert_source_and_cache(root: Path, wid: str, head: str, *,
+                            expected_dirty: bool = False) -> Path:
     workspace = root / "workspaces" / wid
     direct_directory(workspace)
-    if git(workspace, "rev-parse", "HEAD") != head or git(
+    if git(workspace, "rev-parse", "HEAD") != head or bool(git(
         workspace, "status", "--porcelain", "--untracked-files=normal"
-    ):
+    )) != expected_dirty:
         raise RuntimeError("physical Workspace is no longer the clean qualified source")
     record_path = root / "workspace-records" / (wid + ".json")
     if record_path.is_symlink() or not record_path.is_file():
@@ -206,6 +208,50 @@ def assert_source_and_cache(root: Path, wid: str, head: str) -> Path:
     cache = root / "cache" / "build" / wid
     direct_directory(cache)
     return cache
+
+
+def incremental_cache(cache: Path) -> Path:
+    """Recognize only the Runtime-owned Cargo debug incremental subtree.
+
+    Not a generic Cargo target cleaner. The Runtime private cache carrier is
+    already qualified under the admission fence. Reject unknown contents,
+    redirected paths and nested mounts; never classify adjacent binaries,
+    deps, user outputs or release candidates as incremental state.
+    """
+    target = cache
+    for name in ("cargo", "debug", "incremental"):
+        target = direct_directory(target / name)
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)),
+                            line.split()[4]))
+        if mount.is_relative_to(cache) and (
+            target.is_relative_to(mount) or mount.is_relative_to(target)
+        ):
+            raise RuntimeError("incremental cache contains a mount")
+
+    def reject() -> None:
+        raise RuntimeError("incremental cache contains unqualified entries")
+
+    for crate in target.iterdir():
+        if not re.fullmatch(r"[A-Za-z0-9_]+-[a-z0-9]+", crate.name):
+            reject()
+        direct_directory(crate)
+        for session in crate.iterdir():
+            mode = session.lstat().st_mode
+            if re.fullmatch(r"s-[a-z0-9]+-[a-z0-9]+\.lock", session.name):
+                if not stat.S_ISREG(mode) or session.stat().st_size != 0:
+                    reject()
+                continue
+            if not re.fullmatch(r"s-[a-z0-9]+-[a-z0-9]+-[a-z0-9]+", session.name):
+                reject()
+            direct_directory(session)
+            for entry in session.iterdir():
+                if not stat.S_ISREG(entry.lstat().st_mode) or not (
+                    entry.name in ("dep-graph.bin", "query-cache.bin", "work-products.bin")
+                    or re.fullmatch(r"[A-Za-z0-9_-]+\.(o|rmeta)", entry.name)
+                ):
+                    reject()
+    return target
 
 
 def external_processes_using(path: Path, proc_root: Path = Path("/proc")) -> list[str]:
@@ -279,6 +325,7 @@ def effective_environment(base: Path, overlays: list[Path]) -> dict[str, str]:
 def run(args) -> dict:
     validate_identity(args.workspace_id, args.expected_head,
                       args.expected_source_state_digest)
+    incremental_only = getattr(args, "incremental_only", False)
     environment = effective_environment(args.env_file, args.env_overlay)
     root = Path(environment["ORDIVON_PG_STORE_ROOT"])
     if root != args.store_root or root.is_symlink():
@@ -303,10 +350,16 @@ def run(args) -> dict:
             # Bind the exact native source identity after acquiring the same
             # fence used by Workspace mutation and Job admission. A clean
             # HEAD alone does not commit the complete source-state digest.
-            native_workspace_snapshot(environment, args.workspace_id,
-                                      args.expected_head, args.expected_source_state_digest, root)
-            cache = assert_source_and_cache(root, args.workspace_id, args.expected_head)
-            if external_processes_using(cache):
+            witness = native_workspace_snapshot(
+                environment, args.workspace_id, args.expected_head,
+                args.expected_source_state_digest, root, allow_dirty=incremental_only)
+            build_cache = assert_source_and_cache(
+                root, args.workspace_id, args.expected_head,
+                expected_dirty=witness["dirty"] if incremental_only else False)
+            cache = incremental_cache(build_cache) if incremental_only else build_cache
+            # The entire private build root is the stable presentation
+            # authority, including when only one subtree will be detached.
+            if external_processes_using(build_cache):
                 raise RuntimeError("an external process is currently using the build cache")
             result = {
                 "kind": "ordivon.pg-native-buildcache-eviction", "schemaVersion": 1,
@@ -317,6 +370,9 @@ def run(args) -> dict:
                 "effect": "not_requested" if not args.apply else "detaching",
                 "sourceAndArtifactsPreserved": True,
             }
+            if incremental_only:
+                result.update({"cacheScope": "cargo-debug-incremental",
+                               "sourceDirty": witness["dirty"]})
             if not args.apply:
                 return result
             detached_root = root / "cache" / ".prune-detached"
@@ -342,7 +398,8 @@ def run(args) -> dict:
                 "detachedPath": str(detached), "preparedAtMs": now
             })
             # Only this rename is inside the PG admission/effect fence. A new
-            # admitted Job then creates a NEW per-Workspace build cache path.
+            # admitted Job then creates a NEW per-Workspace build cache path
+            # (or rustc regenerates the narrowly scoped incremental subtree).
             os.rename(cache, detached)
             for directory in (cache.parent, detached_root):
                 fsync_directory(directory)
@@ -367,6 +424,8 @@ def main() -> int:
     parser.add_argument("--workspace-id", required=True)
     parser.add_argument("--expected-head", required=True)
     parser.add_argument("--expected-source-state-digest", required=True)
+    parser.add_argument("--incremental-only", action="store_true",
+                        help="Evict only recognized Cargo debug incremental state; preserve source and other build outputs")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     try:
@@ -386,6 +445,8 @@ def main() -> int:
             "Workspace record no longer open": "WORKSPACE_RECORD_CLOSED",
             "Workspace record identity drifted": "WORKSPACE_RECORD_DRIFT",
             "candidate path is not a direct directory": "CACHE_PATH_UNQUALIFIED",
+            "incremental cache contains unqualified entries": "CACHE_CONTENT_UNQUALIFIED",
+            "incremental cache contains a mount": "CACHE_PATH_UNQUALIFIED",
             "an external process is currently using the build cache": "EXTERNAL_CACHE_CONSUMER",
         }
         print(json.dumps({"kind": "ordivon.pg-native-buildcache-eviction",
