@@ -579,6 +579,10 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             RootBundleIntent::observe(&journal).unwrap(),
             RootBundlePhase::Prepared
         );
+        assert!(matches!(
+            RootBundleIntent::observe_fenced(&mut owner, &release.expected_source_sha256, &journal),
+            Err(PgAdmissionError::Unqualified)
+        ));
 
         (root, live, journal, intent)
     };
@@ -664,6 +668,15 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         // A replacement connection may resume the *same* immutable journal.
         let mut restarted = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
         assert_eq!(
+            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
+                .unwrap().unwrap(),
+            RootBundlePhase::Prepared
+        );
+        assert!(matches!(
+            RootBundleIntent::observe_fenced(&mut restarted, &"f".repeat(64), &journal),
+            Err(PgAdmissionError::Unqualified)
+        ));
+        assert_eq!(
             RootBundleIntent::apply_fenced(
                 &mut restarted,
                 &release.expected_source_sha256,
@@ -688,6 +701,11 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             b"new"
         );
         assert_eq!(
+            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
+                .unwrap().unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
             RootBundleIntent::rollback_fenced(
                 &mut restarted,
                 &release.expected_source_sha256,
@@ -700,6 +718,11 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         assert_eq!(
             fs::read(live.join("ordivon-runtime-deploy")).unwrap(),
             b"old"
+        );
+        assert_eq!(
+            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
+                .unwrap().unwrap(),
+            RootBundlePhase::RolledBack
         );
         assert!(RootBundleIntent::apply_fenced(
             &mut restarted,
