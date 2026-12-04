@@ -11,6 +11,7 @@ impl PgAdmissionStore {
         input: &PgAdmissionInput,
         request: &crate::runtime::RuntimeReleaseRequest,
         receipt_path: &std::path::Path,
+        workspace_guard: &dyn Fn() -> Result<(), PgAdmissionError>,
     ) -> Result<PgAdmissionOutcome, PgAdmissionError> {
         use crate::runtime::{
             runtime_release_effect_id, runtime_release_request_identity_digest,
@@ -63,6 +64,11 @@ impl PgAdmissionStore {
             expected_tool_count,
             receipt_path: binding.receipt_path.clone(),
         };
-        self.admit_inner(input, Some((&columns, &digest)), None, None)
+        self.admit_inner(
+            input,
+            Some((&columns, &digest)),
+            Some(workspace_guard),
+            None,
+        )
     }
 }
