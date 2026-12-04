@@ -175,24 +175,26 @@ class NativeBuildCacheEvictionTests(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, "Workspace witness changed"):
                             evict.run(args)
                         args.incremental_only = True
+                        args.apply = False
                         reply["sourceStateDigest"] = "sha256:" + "c" * 64
                         with self.assertRaisesRegex(RuntimeError, "Workspace witness changed"):
                             evict.run(args)
                         reply["sourceStateDigest"] = DIGEST
-                        with (
-                            patch.object(evict.os, "rename", side_effect=rename_under_fence),
-                            patch.object(evict.shutil, "rmtree", side_effect=unlink_outside_fence),
-                        ):
-                            scoped = evict.run(args)
-                        self.assertEqual(scoped["cacheScope"], "cargo-debug-incremental")
-                        self.assertEqual(observations, [("detach", False), ("unlink", True)])
-                        self.assertFalse(incremental.exists())
-                        self.assertTrue(cache.is_dir())
-                        self.assertEqual((work / "source.txt").read_text(), "dirty source")
-                        self.assertEqual((cache / "cargo/debug/unique-binary").read_bytes(), b"keep")
-                        self.assertEqual((work / "ignored.out").read_bytes(), b"unique output")
-                        self.assertEqual((root / "artifacts/result.bin").read_bytes(), b"retained artifact")
-                        self.assertEqual(json.loads((Path(scoped["receipt"]) / "result.json").read_text()), scoped)
+                        args.apply = False
+                        self.assertEqual(evict.run(args)["cacheScope"], "cargo-debug-incremental")
+                        args.apply = True
+                        with self.assertRaisesRegex(ValueError, "stable --operation-id"):
+                            evict.run(args)
+                        args.operation_id = str(uuid.uuid4())
+                        # Native PG/Git/FS effect is exercised in the existing
+                        # Rust integration fixture; here forbid legacy fallback.
+                        with patch.object(evict, "native_incremental_apply",
+                                          return_value={"effect": "evicted"}) as native:
+                            self.assertEqual(evict.run(args)["effect"], "evicted")
+                            native.assert_called_once()
+                        self.assertTrue(incremental.is_dir())
+                        self.assertEqual(observations, [])
+                        args.operation_id = None
                         observations.clear()
                         (work / "source.txt").write_text("source", encoding="utf-8")
                         reply["dirty"] = False

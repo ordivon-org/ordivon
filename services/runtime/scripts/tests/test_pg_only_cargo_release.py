@@ -121,6 +121,41 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "full native PG binary pair"):
                 _deploy["release_artifact_specs"](args)
 
+    def test_cache_pressure_profile_stages_actual_existing_consumer_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            args = argparse.Namespace(
+                binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                include_pg_cache_pressure=True,
+                include_pg_buildcache_evictor=True,
+                candidate_dir=target,
+            )
+            specs = _deploy["release_artifact_specs"](args)
+            expected = [*args.binaries, "ordivon-runtime-pg-buildcache-evict",
+                        "ordivon-runtime-pg-cache-pressure", "ordivon-runtime-pressure-control", "mcp_probe.py"]
+            self.assertEqual([item["name"] for item in specs], expected)
+            for binary in args.binaries:
+                (target / binary).write_bytes(binary.encode())
+                (target / binary).chmod(0o755)
+            _deploy["stage_operator_artifacts"](args, SCRIPTS.parent)
+            artifacts = _deploy["candidate_artifacts"](args)
+            for item in specs[2:]:
+                name = item["name"]
+                source = SCRIPTS / name
+                self.assertEqual((target / name).read_bytes(), source.read_bytes())
+                self.assertEqual((target / name).stat().st_mode & 0o777, item["mode"])
+                self.assertEqual(next(a["digest"] for a in artifacts if a["name"] == name),
+                                 "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest())
+            args.include_pg_buildcache_evictor = False
+            self.assertEqual([item["name"] for item in _deploy["release_artifact_specs"](args)], expected)
+            args.include_pg_cache_pressure = False
+            self.assertEqual([item["name"] for item in _deploy["release_artifact_specs"](args)], args.binaries)
+            args.include_pg_cache_pressure = True
+            for invalid in (None, ["ordivon-runtime-pg"]):
+                args.binaries = invalid
+                with self.assertRaisesRegex(RuntimeError, "full native PG binary pair"):
+                    _deploy["release_artifact_specs"](args)
+
     def test_manifest_rejects_nonunique_or_inconsistent_artifact_records(self) -> None:
         import copy
         import json

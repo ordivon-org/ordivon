@@ -210,12 +210,17 @@ def assert_source_and_cache(root: Path, wid: str, head: str, *,
     return cache
 
 
-def incremental_cache(cache: Path) -> Path:
-    """Consume the native PG Runtime's read-only scope classifier."""
+def native_pg_binary() -> Path:
     configured = os.environ.get("ORDIVON_RUNTIME_PG")
     binary = Path(configured) if configured else Path(__file__).resolve().with_name("ordivon-runtime-pg")
     if not binary.is_absolute() or not binary.is_file() or binary.is_symlink() or not os.access(binary, os.X_OK):
         raise RuntimeError("native incremental cache observation unavailable")
+    return binary
+
+
+def incremental_cache(cache: Path) -> Path:
+    """Consume the native PG Runtime's read-only scope classifier."""
+    binary = native_pg_binary()
     result = subprocess.run([str(binary), "--inspect-incremental-cache", str(cache)],
                             capture_output=True, text=True, timeout=25)
     if result.returncode:
@@ -296,6 +301,92 @@ def effective_environment(base: Path, overlays: list[Path]) -> dict[str, str]:
     return env
 
 
+class NativeIncrementalNoEffect(RuntimeError):
+    """Terminal child refusal before any durable plan or detached object."""
+
+
+def native_plan_absent(root: Path, operation: uuid.UUID) -> bool:
+    receipts = root / "lifecycle-receipts"
+    detached = root / "cache/.native-incremental-detached"
+    for parent in (root, receipts, root / "cache"):
+        direct_directory(parent)
+        meta = parent.lstat()
+        if meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+            return False
+    for parent in (receipts / f"native-incremental-{operation}", detached):
+        if parent.is_symlink():
+            return False
+        if parent.exists():
+            direct_directory(parent)
+            meta = parent.lstat()
+            if meta.st_uid != os.geteuid() or meta.st_mode & 0o077:
+                return False
+    journal = receipts / f"native-incremental-{operation}"
+    for path in (journal / "plan.json", journal / "detached.json",
+                 journal / "result.json", detached / str(operation)):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return False
+    return True
+
+
+def native_incremental_apply(args, environment: dict[str, str]) -> dict:
+    """The operator owns the same intent on every retry; Rust owns the effect."""
+    raw = getattr(args, "operation_id", None)
+    if raw is None:
+        raise ValueError("incremental apply requires a stable --operation-id")
+    operation = uuid.UUID(raw)
+    if operation.int == 0 or str(operation) != raw:
+        raise ValueError("operation ID must be a non-nil canonical UUID")
+    # Use the existing effective owner configuration, not the caller's
+    # ambient PostgreSQL or Git environment. No Python physical fallback.
+    child_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", **environment}
+    command = [str(native_pg_binary()), "--retire-incremental-cache",
+               args.workspace_id, args.expected_head, args.expected_source_state_digest, raw]
+    crate = getattr(args, "crate_name", None)
+    budget = getattr(args, "budget_bytes", None)
+    if (crate is None) != (budget is None):
+        raise ValueError("crate and budget must be supplied together")
+    if crate is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_]+-[a-z0-9]+", crate) or not 0 < budget <= 2 * 1024**3:
+            raise ValueError("invalid crate scope or budget")
+        command.extend([crate, str(budget)])
+    lock_fd = getattr(args, "cycle_lock_fd", None)
+    if lock_fd is not None:
+        if type(lock_fd) is not int or lock_fd < 0:
+            raise ValueError("invalid cache cycle lock descriptor")
+        os.fstat(lock_fd)
+    result = subprocess.run(
+        command,
+        capture_output=True, text=True, env=child_env, timeout=180,
+        pass_fds=() if lock_fd is None else (lock_fd,),
+    )
+    if result.returncode:
+        # subprocess.run has reaped this child. Absence alone is NOT enough
+        # after a timeout, lost response, or a concurrent independent caller.
+        # The single pressure service holds its cycle lock across invocation.
+        if lock_fd is not None and result.returncode == 1 and native_plan_absent(
+                Path(environment["ORDIVON_PG_STORE_ROOT"]), operation):
+            raise NativeIncrementalNoEffect("native refusal before durable plan")
+        raise RuntimeError("native incremental retirement requires reconciliation")
+    value = json.loads(result.stdout)
+    if (not isinstance(value, dict) or
+            value.get("kind") != "ordivon.pg-native-incremental-cache-retirement" or
+            value.get("effect") != "evicted" or value.get("operationId") != raw or
+            value.get("workspaceId") != args.workspace_id or
+            value.get("sourceHead") != args.expected_head or
+            value.get("sourceStateDigest") != args.expected_source_state_digest or
+            value.get("cacheScope") != ("cargo-debug-incremental" if crate is None else "cargo-debug-incremental-crate")):
+        raise RuntimeError("native incremental retirement receipt mismatch")
+    if crate is not None and (value.get("crateName") != crate or value.get("budgetBytes") != budget or
+                              type(value.get("allocatedBytes")) is not int or
+                              not 0 < value["allocatedBytes"] <= budget):
+        raise RuntimeError("native incremental retirement allocation mismatch")
+    return value
+
+
 def run(args) -> dict:
     validate_identity(args.workspace_id, args.expected_head,
                       args.expected_source_state_digest)
@@ -310,6 +401,14 @@ def run(args) -> dict:
     environment_source = environment["ORDIVON_PG_SOURCE_SHA256"]
     if len(environment_source) != 64 or not all(v in "0123456789abcdef" for v in environment_source):
         raise RuntimeError("invalid installed PG source identity")
+    if (getattr(args, "crate_name", None) is not None or getattr(args, "budget_bytes", None) is not None) and not (incremental_only and args.apply):
+        raise ValueError("crate/budget requires incremental apply")
+    if incremental_only and args.apply:
+        # The native owner acquires the PG lock itself. Do not hold a second
+        # transaction around the child, or use the legacy Python actuator.
+        return native_incremental_apply(args, environment)
+    if getattr(args, "operation_id", None) is not None:
+        raise ValueError("--operation-id is only valid for incremental apply")
     import psycopg
     with psycopg.connect(environment["ORDIVON_PG_DSN"], connect_timeout=8) as conn:
         with conn.transaction():
@@ -410,6 +509,10 @@ def main() -> int:
     parser.add_argument("--expected-source-state-digest", required=True)
     parser.add_argument("--incremental-only", action="store_true",
                         help="Evict only recognized Cargo debug incremental state; preserve source and other build outputs")
+    parser.add_argument("--crate-name", help="Exact Rust compiler crate directory name")
+    parser.add_argument("--budget-bytes", type=int, help="Remaining allocated-byte budget, at most 2 GiB")
+    parser.add_argument("--operation-id",
+                        help="Stable UUID persisted by the incremental apply caller before the effect")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     try:

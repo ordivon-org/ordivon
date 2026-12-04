@@ -550,6 +550,56 @@ recoverable plan receipt; do not assume the caller's error means no effects.
 
 Example (use the exact current values returned by `workspace.get`):
 
+For scoped `--incremental-only --apply`, persist one non-nil canonical
+operation UUID before invocation and pass it as `--operation-id`. On response
+loss or operator death, repeat the same exact Workspace/head/source-digest and
+UUID; never generate a replacement identity for the ambiguous effect.
+The installed native PG executable owns the physical transaction and its
+immutable plan/detached/result receipts. The scoped apply has no Python
+physical fallback. Whole-cache retirement remains the existing legacy path.
+For a budgeted pressure cycle, pass the exact compiler crate basename
+(`--crate-name`) and the remaining cycle budget (`--budget-bytes`, maximum
+2 GiB) together. The Rust effect remeasures allocated blocks under the
+existing PG fence, requires compiler metadata, and binds scope, budget and
+allocation to the immutable receipt. Deduplicate `allocatedBytes` by
+`operationId` on retries; it is an allocation charge, not an observed
+filesystem free-space gain. Whole incremental scope remains available for
+the existing explicit operator contract, not the budgeted scheduler.
+
+The existing cache-pressure service consumes the scoped native operation
+through its original local operator. Its owner-private
+`lifecycle-receipts/cache-pressure-cycle.json` is written atomically before
+a candidate effect and after its result, using the existing cycle lock.
+The native child inherits the lock descriptor; parent death cannot release
+the lock while that child still runs. Resume the durable pending UUID before
+new candidates, even above the soft trigger. The accumulated allocation
+charge is deduplicated by operation and capped at 2 GiB, with at most 12
+successful effects. A terminal native refusal with no durable plan or
+detached object is a zero-charge outcome; ambiguous failures retain intent.
+Completed legacy bytecode receipts can be reconciled; unresolved legacy
+detaches require explicit recovery, not a repeated deletion. The source
+change alone does not authorize installation or switching the live timer.
+
+The explicit `--include-pg-cache-pressure` release profile adds the existing
+cache-pressure script, PG buildcache evictor, pressure observer and MCP helper
+to the native PG/Runner candidate manifest. The root-owned dispatcher opt-in
+is `includePgCachePressure`; absent/false retains the existing profile.
+The scheduler requires the adjacent native PG binary for observation and
+effects, not an independently installed sidecar. The existing payload
+operator also holds the original pressure cycle lock and requires the
+existing service to use that same payload carrier and its timer to be
+persistently disabled/inactive. Missing installed preimages still block.
+The independent outer release owner must perform the initial qualified
+migration of the existing service path and its preimage/restore transaction;
+this profile neither changes a Unit nor enables/disables a timer, and does
+not change the existing root-owned storage pressure policy.
+
+
+
+The current separate live pressure timer is not qualified by this local
+operator contract alone; it must persist caller intent and consume the native
+receipt before claiming a new automatic effect.
+
 ```bash
 python3 scripts/ordivon-runtime-pg-buildcache-evict \
   --env-file /etc/ordivon/ordivon-runtime-pg-only.env \

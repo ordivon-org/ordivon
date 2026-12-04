@@ -54,6 +54,66 @@ fn git(repo: &Path, args: &[&str]) -> String {
 #[test]
 #[ignore = "requires explicitly disposable ORDIVON_PG_TEST_DSN with CREATE ROLE/SCHEMA"]
 fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
+    #[cfg(target_os = "linux")]
+    if let Ok(raw) = std::env::var("ORDIVON_TEST_CACHE_POSTDETACH_FIXTURE") {
+        let input: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let get = |key: &str| input[key].as_str().unwrap();
+        let schema = get("schema");
+        assert!(schema.starts_with("test_claim_"));
+        let store = std::path::PathBuf::from(get("store"));
+        assert_eq!(store.file_name().unwrap(), "runtime-store");
+        let dsn = get("dsn");
+        let mut probe = postgres::Client::connect(dsn, postgres::NoTls).unwrap();
+        assert!(probe
+            .query_one(
+                "SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0));
+        drop(probe);
+        let executor = UniversalExecutorConfig {
+            store_root: store.clone(),
+            workspace_root: None,
+            workspace_uid: None,
+            workspace_gid: None,
+            runner_path: Some("/usr/bin/true".into()),
+            allowed_executable_roots: vec!["/usr/bin".into()],
+            max_runtime_ms: 10000,
+            max_output_bytes: 1024 * 1024,
+        };
+        let runtime = PgRuntime::new(PgRuntimeConfig {
+            dsn: dsn.into(),
+            schema: schema.into(),
+            source_sha256: get("source").into(),
+            harness_spawn_dsn_file: None,
+            harness_issuer_schema: None,
+            harness_dispatch_issuer: None,
+            executor,
+            workspace_headroom: vec![],
+        })
+        .unwrap();
+        let detached = runtime
+            .detach_crate_for_crash_test(
+                get("workspace"),
+                get("head"),
+                get("digest"),
+                get("operation").parse().unwrap(),
+                get("crate"),
+                input["budget"].as_u64().unwrap(),
+            )
+            .unwrap();
+        // This marker is a test barrier AFTER the native transaction returned.
+        // It is not a product receipt or a production fault-injection option.
+        fs::write(
+            store.join("postdetach-test-ready"),
+            detached.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        loop {
+            thread::park();
+        }
+    }
     let dsn = std::env::var("ORDIVON_PG_TEST_DSN")
         .expect("test-only PostgreSQL DSN is explicitly required");
     let id = Uuid::now_v7().simple().to_string();
@@ -254,6 +314,59 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         .reserve_workspace_claim("disposable-principal", &other_request)
         .unwrap();
     assert_eq!(other_claim.state, "held");
+    // A cache-only transaction must respect both paused Claims, even
+    // when it does not touch source or artifacts. Use a real settled Job.
+    #[cfg(target_os = "linux")]
+    let cache_fixture = {
+        let old: i64 = admin
+            .query_one(
+                "SELECT (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint - 18000000",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        admin.execute(
+            "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,execution_plan_digest,created_at_ms,desired_state,resolution)
+             VALUES('cache-job','test','cache-request','request','operation',$1,'{}','{}','plan',$2,'run','succeeded')",
+            &[&workspace_id,&old],
+        ).unwrap();
+        admin.execute(
+            "INSERT INTO attempts(attempt_id,job_id,attempt_number,state,termination_intent,launch_token_digest,bundle_path,unit_name,created_at_ms,finished_at_ms,result_digest)
+             VALUES('cache-attempt','cache-job',1,'succeeded','natural','launch','test','unit',$1,$1,'result')",
+            &[&old],
+        ).unwrap();
+        admin.execute(
+            "INSERT INTO concurrency_reservations(reservation_id,attempt_id,global_limit,state,acquired_at_ms,state_observed_at_ms,released_at_ms)
+             VALUES('cache-res','cache-attempt',1,'released',$1,$1,$1)",
+            &[&old],
+        ).unwrap();
+        let live = config
+            .workspace_build_cache_path(workspace_id)
+            .join("cargo/debug/incremental");
+        let session = live.join("fixture-123abc/s-123abc-456def-789ghi");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("dep-graph.bin"), b"rebuildable graph").unwrap();
+        let binary = live.parent().unwrap().join("keep-binary");
+        fs::write(&binary, b"keep adjacent binary").unwrap();
+        let operation = Uuid::now_v7();
+        let edited_head = git(&checkout, &["rev-parse", "HEAD"]);
+        assert!(matches!(
+            rt.detach_incremental_cache(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                operation,
+                |_| panic!("held claim must block before process observation")
+            ),
+            Err(RuntimeError {
+                code: RuntimeErrorCode::ConcurrencyLimit,
+                ..
+            })
+        ));
+        assert!(live.is_dir());
+        (operation, live, binary, edited_head, edited_digest.clone())
+    };
+
     let other_key = WorkspaceClaimKeyRequest {
         schema_version: 1,
         client_request_id: other_request.client_request_id.clone(),
@@ -310,6 +423,248 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             .state,
         "released"
     );
+    #[cfg(target_os = "linux")]
+    {
+        let (operation, live, binary, edited_head, edited_digest) = cache_fixture;
+        // PG unsettled Job and external physical consumer each block effects.
+        admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
+        assert!(rt
+            .detach_incremental_cache(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                operation,
+                |_| panic!("held reservation must block before process observation")
+            )
+            .is_err());
+        admin.execute("UPDATE concurrency_reservations SET state='released' WHERE reservation_id='cache-res'",&[]).unwrap();
+        assert!(rt
+            .detach_incremental_cache(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                operation,
+                |_| Err(io("physical consumer still present"))
+            )
+            .is_err());
+        assert!(live.is_dir());
+        // Physical observation callback is a controlled fixture. The native
+        // PG, filesystem, immutable markers and rename are real.
+        let detached = rt
+            .detach_incremental_cache(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                operation,
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(!live.exists());
+        assert!(detached.is_dir());
+        let journal = config
+            .store_root
+            .join("lifecycle-receipts")
+            .join(format!("native-incremental-{operation}"));
+        let plan = fs::read(journal.join("plan.json")).unwrap();
+        assert_eq!(fs::read(journal.join("detached.json")).unwrap(), plan);
+        // Emulate crash after rename before marker publication. Recreated
+        // live bytes are not part of the old operation.
+        fs::remove_file(journal.join("detached.json")).unwrap();
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("new-output"), b"new independent generation").unwrap();
+        assert_eq!(
+            rt.detach_incremental_cache(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                operation,
+                |_| Ok(())
+            )
+            .unwrap(),
+            detached
+        );
+        assert_eq!(
+            fs::read(live.join("new-output")).unwrap(),
+            b"new independent generation"
+        );
+        assert!(rt
+            .dispose_detached_incremental_cache(operation, |_| Err(io(
+                "retained detached consumer"
+            )))
+            .is_err());
+        assert!(detached.is_dir());
+        rt.dispose_detached_incremental_cache(operation, |_| Ok(()))
+            .unwrap();
+        assert!(!detached.exists());
+        assert_eq!(fs::read(&binary).unwrap(), b"keep adjacent binary");
+        assert_eq!(fs::read(journal.join("result.json")).unwrap(), plan);
+        // Emulate loss of completion publication after disposal. Replay
+        // writes the result without touching regenerated live bytes.
+        fs::remove_file(journal.join("result.json")).unwrap();
+        rt.dispose_detached_incremental_cache(operation, |_| {
+            panic!("absent detached path must not be rescanned")
+        })
+        .unwrap();
+        rt.dispose_detached_incremental_cache(operation, |_| {
+            panic!("completed replay must not rescan")
+        })
+        .unwrap();
+        assert_eq!(
+            fs::read(live.join("new-output")).unwrap(),
+            b"new independent generation"
+        );
+        assert_eq!(fs::read(journal.join("result.json")).unwrap(), plan);
+        // Completed operation recovery cannot be rebound to another source.
+        assert!(rt
+            .retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
+            .is_err());
+        // A new held Job may use the regenerated live cache, but replay of
+        // the old already-disposed generation has no new physical effect.
+        admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
+        let replay = rt
+            .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, operation)
+            .unwrap();
+        assert_eq!(replay["effect"], "evicted");
+        admin.execute("UPDATE concurrency_reservations SET state='released' WHERE reservation_id='cache-res'",&[]).unwrap();
+        assert_eq!(
+            fs::read(live.join("new-output")).unwrap(),
+            b"new independent generation"
+        );
+
+        // Exercise the actual public local-owner path with a real kernel FD,
+        // not the injected observation callback used for crash-state tests.
+        fs::remove_file(live.join("new-output")).unwrap();
+        let session = live.join("fixture-123abc/s-123abc-456def-789ghi");
+        fs::create_dir_all(&session).unwrap();
+        let graph = session.join("dep-graph.bin");
+        fs::write(&graph, b"second rebuildable generation").unwrap();
+        let fd = fs::File::open(&graph).unwrap();
+        let next_operation = Uuid::now_v7();
+        let refusal = rt
+            .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
+            .unwrap_err();
+        assert!(
+            format!("{refusal:?}").contains("observed an active cache process consumer"),
+            "actual FD must be observed: {refusal:?}"
+        );
+        assert!(graph.is_file());
+        drop(fd);
+        let effect = rt
+            .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
+            .unwrap();
+        assert_eq!(effect["effect"], "evicted");
+        assert!(!live.exists());
+        assert_eq!(fs::read(&binary).unwrap(), b"keep adjacent binary");
+        let next_journal = config
+            .store_root
+            .join("lifecycle-receipts")
+            .join(format!("native-incremental-{next_operation}"));
+        assert_eq!(
+            fs::read(next_journal.join("plan.json")).unwrap(),
+            fs::read(next_journal.join("result.json")).unwrap()
+        );
+        eprintln!("PUBLIC_CACHE_ENTRY_REAL_FD_REFUSAL_AND_DISPOSAL_PASS");
+
+        // Deterministic real child-process death after native crate detach,
+        // before disposal. No synthetic deletion of production receipts.
+        let crate_name = "crash_fixture-0123456789abc";
+        let crate_path = live.join(crate_name);
+        let session = crate_path.join("s-123abc-456def-789ghi");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("dep-graph.bin"), b"original graph").unwrap();
+        fs::write(session.join("work-products.bin"), b"compiler products").unwrap();
+        fs::write(session.join("abcdefghijklmnop.o"), b"\x7fELF").unwrap();
+        let crash_op = Uuid::now_v7();
+        let budget = 2u64 * 1024 * 1024 * 1024;
+        let input = serde_json::json!({"dsn":app_dsn,"schema":schema,"source":source_sha,
+            "store":config.store_root,"workspace":workspace_id,"head":edited_head,
+            "digest":edited_digest,"operation":crash_op,"crate":crate_name,"budget":budget});
+        let ready = config.store_root.join("postdetach-test-ready");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "runtime_owned_pin_prevents_close_and_rejects_postclose_birth",
+                "--nocapture",
+            ])
+            .env("ORDIVON_TEST_CACHE_POSTDETACH_FIXTURE", input.to_string())
+            // The parent qualifies the child's physical effect and SIGKILL.
+            // Do not interleave the child's libtest stdout with the parent's receipt.
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let observed = loop {
+            if ready.is_file() {
+                break true;
+            }
+            if child.try_wait().unwrap().is_some() || std::time::Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert!(
+            observed && status.signal() == Some(libc::SIGKILL),
+            "child must be killed after committed native detach"
+        );
+        let detached = std::path::PathBuf::from(fs::read_to_string(&ready).unwrap());
+        let journal = config
+            .store_root
+            .join("lifecycle-receipts")
+            .join(format!("native-incremental-{crash_op}"));
+        assert!(detached.is_dir() && !crate_path.exists());
+        assert_eq!(
+            fs::read(journal.join("plan.json")).unwrap(),
+            fs::read(journal.join("detached.json")).unwrap()
+        );
+        assert!(!journal.join("result.json").exists());
+        fs::create_dir_all(&crate_path).unwrap();
+        fs::write(
+            crate_path.join("new-generation"),
+            b"preserve newly generated content",
+        )
+        .unwrap();
+        let resumed = rt
+            .retire_incremental_crate(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                crash_op,
+                crate_name,
+                budget,
+            )
+            .unwrap();
+        assert_eq!(resumed["effect"], "evicted");
+        assert!(!detached.exists());
+        assert_eq!(
+            fs::read(crate_path.join("new-generation")).unwrap(),
+            b"preserve newly generated content"
+        );
+        assert_eq!(
+            fs::read(journal.join("plan.json")).unwrap(),
+            fs::read(journal.join("result.json")).unwrap()
+        );
+        assert_eq!(
+            rt.retire_incremental_crate(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                crash_op,
+                crate_name,
+                budget
+            )
+            .unwrap(),
+            resumed
+        );
+        eprintln!("REAL_SIGKILL_AFTER_COMMITTED_CRATE_DETACH_AND_REPLAY_PASS");
+
+        assert_eq!(
+            universal::workspace_source_state_digest(&config, workspace_id).unwrap(),
+            edited_digest
+        );
+    }
     assert!(rt.close_workspace(&close).unwrap().removed);
     let after = WorkspaceClaimReserveRequest {
         client_request_id: "new-after-close".into(),
