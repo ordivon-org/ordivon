@@ -516,6 +516,32 @@ class PressureControlTests(unittest.TestCase):
         wrong_carrier = subprocess.run(sample, capture_output=True, text=True, timeout=25)
         self.assertEqual(wrong_carrier.returncode, 1)
         self.assertEqual(json.loads(sample_state.read_text()), second)
+        # Exercise the actual new CLI against the same private qualified PG.
+        # Tiny fixture-only thresholds ensure no real reclaim is requested.
+        policy.write_text(json.dumps({**self.policy, "hostStoragePath": str(scratch),
+                                      "hardFloorBytes": 1, "softTriggerBytes": 2}),
+                          encoding="utf-8")
+        cycle_state = scratch / "cycle-state.json"
+        cycle = [sys.executable, str(SCRIPT), "cycle-pg", "--env-file", str(base),
+                 "--env-overlay", str(overlay), "--policy-file", str(policy),
+                 "--state-file", str(cycle_state), "--lock-file", str(scratch / "cycle.lock"),
+                 "--receipt-root", str(scratch / "cycle-receipts"),
+                 "--reclaim-lock-file", str(scratch / "reclaim.lock"),
+                 "--retention-policy-file", str(scratch / "unused-retention.json"),
+                 "--source-repo", str(scratch / "unused-repo")]
+        normal = subprocess.run(cycle, capture_output=True, text=True, timeout=25)
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        normal_result = json.loads(normal.stdout)
+        self.assertEqual(normal_result["status"], "completed")
+        self.assertIsNone(normal_result["action"])
+        self.assertFalse((scratch / "cycle-receipts").exists())
+        cycle_saved = json.loads(cycle_state.read_text())
+        self.assertEqual(cycle_saved["registrySignal"]["storageCarrier"]["path"], str(scratch.resolve()))
+        policy.write_text(json.dumps({**self.policy, "hostStoragePath": str(wrong)}),
+                          encoding="utf-8")
+        bad_cycle = subprocess.run(cycle, capture_output=True, text=True, timeout=25)
+        self.assertEqual(bad_cycle.returncode, 1)
+        self.assertEqual(json.loads(cycle_state.read_text()), cycle_saved)
         policy.write_text(json.dumps({**self.policy, "hostStoragePath": str(scratch)}),
                           encoding="utf-8")
         # A stale base source and a mismatched physical epoch both fail closed.
@@ -533,11 +559,82 @@ class PressureControlTests(unittest.TestCase):
         invalid_sample = subprocess.run(sample, capture_output=True, text=True, timeout=25)
         self.assertEqual(invalid_sample.returncode, 1)
         self.assertEqual(json.loads(sample_state.read_text()), second)
+        invalid_cycle = subprocess.run(cycle, capture_output=True, text=True, timeout=25)
+        self.assertEqual(invalid_cycle.returncode, 1)
+        self.assertEqual(json.loads(cycle_state.read_text()), cycle_saved)
+        self.assertFalse((scratch / "cycle-receipts").exists())
+
+    def test_pg_cycle_uses_only_certified_native_reclaim_and_records_partial(self):
+        cycle = self.module["cycle_pg"]
+        calls = []
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            policy = dict(self.policy, hostStoragePath=str(root))
+            signal = {"backend": "postgresql", "writerEpoch": "a" * 64,
+                      "storageCarrier": {"path": str(root), "device": root.stat().st_dev,
+                                         "inode": root.stat().st_ino}}
+            args = SimpleNamespace(lock_file=root / "pressure.lock", env_file=root / "pg.env",
+                env_overlay=[root / "overlay.env"], state_file=root / "state.json",
+                receipt_root=root / "receipts", reclaim_lock_file=root / "reclaim.lock",
+                retention_policy_file=root / "retention.json", source_repo=[root / "remote"],
+                local_source_repo=[root / "local"])
+            def sample(_args):
+                return {"observedAtMs": 10_000, "policy": policy,
+                        "decision": {"action": True, "freeBytes": 1, "registrySignal": signal},
+                        "state": {"registrySignal": signal, "samples": []}}
+            def run(command, accepted):
+                calls.append(command)
+                self.assertIn("ordivon-runtime-pg-reclaim", command[1])
+                self.assertIn("--require-owner-disposition", command)
+                self.assertIn("--apply", command)
+                self.assertNotIn("--force", command)
+                self.assertNotIn("--database", command)
+                self.assertEqual(command[command.index("--env-overlay") + 1], str(args.env_overlay[0]))
+                return {"status": "already_running"} if len(calls) == 2 else {
+                    "kind": "ordivon.pg-native-workspace-reclaim", "applied": True,
+                    "requireOwnerDisposition": True, "receipt": str(root / "native.json"),
+                    "errors": [], "closed": ["fixture"]}
+            with patch.dict(cycle.__globals__, {"observe": sample,
+                    "pg_registry_signal": lambda *a, **k: signal,
+                    "operator_program": lambda name: root / name,
+                    "physical_free_bytes": lambda _path: 2,
+                    "run_json": run}):
+                result = cycle(args)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(result["status"], "partial")
+            self.assertEqual(result["action"]["reclaim"][0]["closed"], ["fixture"])
+            self.assertEqual(json.loads(args.state_file.read_text())["lastYieldBytes"], 0)
+            self.assertEqual(json.loads((Path(result["receipt"]) / "result.json").read_text()), result)
+
+    def test_pg_cycle_no_action_and_epoch_drift_never_reclaim(self):
+        cycle = self.module["cycle_pg"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            signal = {"backend": "postgresql", "writerEpoch": "a" * 64,
+                      "storageCarrier": {"path": str(root), "device": root.stat().st_dev,
+                                         "inode": root.stat().st_ino}}
+            args = SimpleNamespace(lock_file=root / "lock", env_file=root / "env", env_overlay=[],
+                state_file=root / "state", receipt_root=root / "receipts", reclaim_lock_file=root / "gc.lock",
+                retention_policy_file=root / "retention", source_repo=[root / "remote"], local_source_repo=[])
+            for requested in (False, True):
+                with self.subTest(requested=requested), patch.dict(cycle.__globals__, {
+                    "observe": lambda _args: {"observedAtMs": 10_000, "policy": dict(self.policy, hostStoragePath=str(root)),
+                        "decision": {"action": requested, "freeBytes": 1, "registrySignal": signal}, "state": {}},
+                    "pg_registry_signal": lambda *a, **k: {**signal, "writerEpoch": "b" * 64},
+                    "run_json": lambda *a, **k: self.fail("unqualified reclamation"),
+                }):
+                    result = cycle(args)
+                    self.assertEqual(result["status"], "partial" if requested else "completed")
 
     def test_systemd_timer_samples_often_but_service_calls_only_controller(self):
         service = SERVICE.read_text(encoding="utf-8")
         timer = TIMER.read_text(encoding="utf-8")
-        self.assertIn("ordivon-runtime-pressure-control cycle", service)
+        self.assertIn("ordivon-runtime-pressure-control cycle-pg", service)
+        self.assertNotIn("--database", service)
+        self.assertIn("PYTHONPATH=/usr/local/libexec/ordivon/pg-release-operator", service)
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", service)
+        self.assertIn("--reclaim-lock-file /run/ordivon-runtime-pg-reclaim.lock", service)
+        self.assertEqual(self.policy["hostStoragePath"], "/var/lib/ordivon/pg-candidate")
         self.assertNotIn("ordivon-runtime-reclaim apply", service)
         self.assertNotIn("ordivon-runtime-cache prune", service)
         self.assertIn("OnActiveSec=5min", timer)
