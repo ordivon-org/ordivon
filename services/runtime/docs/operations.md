@@ -592,7 +592,15 @@ The scheduler requires the adjacent native PG binary for observation and
 effects, not an independently installed sidecar. The existing payload
 operator also holds the original pressure cycle lock and requires the
 existing service to use that same payload carrier and its timer to be
-persistently disabled/inactive. Missing installed preimages still block.
+persistently disabled/inactive. The mandatory native PG/Runner preimages must exist. For the fixed cache
+pressure profile, the existing PG installer can record explicit absent
+support artifacts alongside present bytes/modes, with directory fsync before
+cutover. Recheck both existence and absence under the admission/cycle locks;
+rollback accepts only the known old/candidate generation, reuses the existing
+backend-neutral restore to remove originally absent support files, and
+re-observes the complete restored preimage. A conflicting or unsafe path
+requires reconciliation, not replacement. This does not authorize initial
+Unit migration or change the quiescence requirement.
 The independent outer release owner must perform the initial qualified
 migration of the existing service path and its preimage/restore transaction;
 this profile neither changes a Unit nor enables/disables a timer, and does

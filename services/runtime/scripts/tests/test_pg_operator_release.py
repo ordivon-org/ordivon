@@ -414,6 +414,23 @@ class NativePgReleaseOperator(unittest.TestCase):
                      "kind": "operator", "mode": 0o755},
                 )
             )
+        first_pressure = self._testMethodName in {
+            "test_first_cache_pressure_payload_installs_and_replays",
+            "test_first_cache_pressure_payload_rolls_back_exact_absence",
+            "test_first_cache_pressure_payload_refuses_unknown_cutover",
+        }
+        if first_pressure:
+            profile = Namespace(binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                                include_pg_cache_pressure=True, candidate_dir=self.candidate)
+            op.DEPLOY["stage_operator_artifacts"](profile, SCRIPTS.parent)
+            specs = [x for x in op.DEPLOY["release_artifact_specs"](profile) if x["kind"] != "binary"]
+            for spec in specs:
+                artifacts.append(op.DEPLOY["artifact_description"](self.candidate/spec["name"], spec))
+            # Real mixed preimage: existing support with different bytes and
+            # mode, while the rest of the fixed pressure closure is absent.
+            existing = self.install/"ordivon-runtime-pg-buildcache-evict"
+            existing.write_bytes(b"original pressure helper")
+            existing.chmod(0o700)
         tool={"version":"test","resolvedPath":"/usr/bin/true",
               "digest":"sha256:"+"b"*64}
         candidate_json={
@@ -450,6 +467,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             binaries=["ordivon-runtime-pg","ordivon-runtime-runner"],
             include_pg_reclaimer=qualified_helper,
             include_pg_buildcache_evictor=qualified_evictor,
+            include_pg_cache_pressure=first_pressure,
             require_ref="HEAD",
             drain_seconds=3.,wait_seconds=2.,
             lock_file=self.work/"operator.lock",
@@ -845,6 +863,122 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
                             (self.job_id,)).fetchone()["resolution"], "failed"
         )
+
+    def test_first_cache_pressure_payload_installs_and_replays(self) -> None:
+        old = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777) for p in self.install.iterdir()}
+        specs = op.DEPLOY["release_artifact_specs"](self.args)
+        names = {x["name"] for x in specs}
+        absent = names - old.keys()
+        self.assertTrue(absent)
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ), patch.object(op, "pg_mcp_readiness", return_value={
+            "toolCount": 20, "toolCatalogDigest": "sha256:"+"f"*64,
+        }), patch.object(op, "verified_release_consumer"), patch.dict(
+            op.DEPLOY, {"run": lambda cmd: self.calls.append(tuple(cmd))}
+        ):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            receipt = self.args.receipt_root/f"effect-{self.args.effect_id}"
+            baseline = json.loads((receipt/"manifest.json").read_text())["previous"]
+            records = {r["name"]: r for r in baseline}
+            self.assertEqual(set(records), names)
+            self.assertEqual({n for n,r in records.items() if not r["present"]}, absent)
+            self.assertEqual({p.name for p in (receipt/"previous").iterdir()}, set(old))
+            for name in absent:
+                self.assertEqual(set(records[name]), {"name", "kind", "present"})
+            for name, (data,mode) in old.items():
+                self.assertEqual((receipt/"previous"/name).read_bytes(), data)
+                self.assertEqual(records[name]["mode"], mode)
+            for spec in specs:
+                self.assertEqual((self.install/spec["name"]).read_bytes(),
+                                 (self.candidate/spec["name"]).read_bytes())
+            replay = op.apply_release(self.args)
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(len(self.calls), 2)
+        print("FIRST_PRESSURE_PROFILE_MIXED_PREIMAGE_INSTALL_PASS", flush=True)
+
+    def test_first_cache_pressure_payload_rolls_back_exact_absence(self) -> None:
+        old = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777) for p in self.install.iterdir()}
+        names = {x["name"] for x in op.DEPLOY["release_artifact_specs"](self.args)}
+        absent = names - old.keys()
+        restore = op.DEPLOY["restore_previous"]
+        real_run = restore.__globals__["run"]
+        starts = 0
+
+        def physical(cmd, **kwargs):
+            nonlocal starts
+            if cmd[0] != str(self.args.systemctl):
+                return real_run(cmd, **kwargs)
+            self.calls.append(tuple(cmd))
+            if cmd[-2:] == ["start", self.args.service]:
+                starts += 1
+                if starts == 1:
+                    self.assertTrue(all((self.install/name).is_file() for name in names))
+                    raise RuntimeError("injected candidate start failure")
+
+        def native_ready(*_args, **kwargs):
+            self.assertTrue(kwargs["previous_image"])
+            self.assertEqual({p.name for p in self.install.iterdir()}, set(old))
+            for name, (data,mode) in old.items():
+                self.assertEqual((self.install/name).read_bytes(), data)
+                self.assertEqual((self.install/name).stat().st_mode & 0o777, mode)
+            return {"toolCount": 19, "toolCatalogDigest": "sha256:"+"e"*64}
+
+        def wait_ready(*_args, **kwargs):
+            return kwargs["readiness_probe"](0.25)
+
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ), patch.object(op, "pg_mcp_readiness", side_effect=native_ready), patch.dict(
+            op.DEPLOY, {"run": physical}
+        ), patch.dict(restore.__globals__, {"run": physical, "wait_for_service_mcp_ready": wait_ready}):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual(starts, 2)
+        self.assertEqual({p.name for p in self.install.iterdir()}, set(old))
+        receipt = self.args.receipt_root/f"effect-{self.args.effect_id}"
+        result = json.loads((receipt/"result.json").read_text())
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(set(result["rollback"]["removedArtifacts"]), absent)
+        self.assertEqual(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                        (self.job_id,)).fetchone()["resolution"], "failed")
+        print("FIRST_PRESSURE_PROFILE_EXACT_ABSENCE_ROLLBACK_PASS", flush=True)
+
+    def test_first_cache_pressure_payload_refuses_unknown_cutover(self) -> None:
+        name = "ordivon-runtime-pg-cache-pressure"
+        target = self.install/name
+        self.assertFalse(target.exists())
+        spec = next(x for x in op.DEPLOY["release_artifact_specs"](self.args) if x["name"] == name)
+        # Neither a dangling symlink nor a directory is an absent preimage.
+        target.symlink_to(self.work/"not-present")
+        with self.assertRaisesRegex(RuntimeError, "missing/unsafe"):
+            op.observe_artifact_preimage(self.install, spec, op.first_install_artifacts(self.args))
+        target.unlink()
+        target.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "missing/unsafe"):
+            op.observe_artifact_preimage(self.install, spec, op.first_install_artifacts(self.args))
+        target.rmdir()
+
+        def external_write(cmd):
+            self.calls.append(tuple(cmd))
+            if cmd[-2:] == ["start", self.args.service]:
+                target.write_bytes(b"external unique content")
+                raise RuntimeError("injected start failure with unexpected content")
+
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ), patch.dict(op.DEPLOY, {"run": external_write}), patch.object(
+            op, "pg_mcp_readiness"
+        ) as readiness:
+            with self.assertRaisesRegex(RuntimeError, "reconciliation_required"):
+                op.apply_release(self.args)
+            readiness.assert_not_called()
+        self.assertEqual(target.read_bytes(), b"external unique content")
+        self.assertIsNone(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                         (self.job_id,)).fetchone()["resolution"])
+        self.assertEqual(len(self.calls), 2)
+        print("FIRST_PRESSURE_PROFILE_UNKNOWN_CUTOVER_PRESERVED_PASS", flush=True)
 
     def test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch(self) -> None:
         """A changed helper cannot borrow an older two-binary ReleaseEffect."""
