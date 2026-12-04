@@ -157,11 +157,32 @@ class PressureCacheCycle(unittest.TestCase):
             # A proven no-effect outcome consumes no allocation.
             self.g.finish_pending(ledger, save, 0)
             self.assertEqual(self.g.load_cycle(path, 6)["outcomes"][0]["allocatedBytes"], 0)
+            completed = self.g.load_cycle(path, 6)
             corrupted = self.g.load_cycle(path, 6)
             corrupted["outcomes"].append(corrupted["outcomes"][0])
             path.write_text(json.dumps(corrupted))
             with self.assertRaises(RuntimeError):
                 self.g.load_cycle(path, 6)
+            # A valid-looking pending UUID cannot revisit an accounted scope,
+            # or enter recovery after the cycle's terminal cardinality bounds.
+            import uuid
+            def outcome(i, size):
+                return {"operationId": str(uuid.uuid4()),
+                        "scope": ["rust-incremental", "ws", f"crate{i}-0123456789abc"],
+                        "allocatedBytes": size}
+
+            for outcomes, scope in (
+                (completed["outcomes"], completed["outcomes"][0]["scope"]),
+                ([outcome(i, 0) for i in range(80)], ["python-bytecode", "ws", "python-bytecode"]),
+                ([outcome(i, 1) for i in range(12)], ["python-bytecode", "ws", "python-bytecode"]),
+            ):
+                with self.subTest(outcomes=len(outcomes), scope=scope):
+                    value = {"schemaVersion": 1, "budgetBytes": 100, "outcomes": outcomes,
+                             "pending": {"operationId": str(uuid.uuid4()), "scope": scope,
+                                         "budgetBytes": 100 - sum(x["allocatedBytes"] for x in outcomes)}}
+                    path.write_text(json.dumps(value))
+                    with self.assertRaisesRegex(RuntimeError, "invalid pending"):
+                        self.g.load_cycle(path, 100)
 
     def test_rust_cache_detects_runtime_bind_mount_process(self):
         with patch.object(sys, "path", [str(PATH.parent), *sys.path]):
