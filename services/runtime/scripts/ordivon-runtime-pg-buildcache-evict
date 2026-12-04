@@ -312,9 +312,18 @@ def native_incremental_apply(args, environment: dict[str, str]) -> dict:
     # Use the existing effective owner configuration, not the caller's
     # ambient PostgreSQL or Git environment. No Python physical fallback.
     child_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", **environment}
+    command = [str(native_pg_binary()), "--retire-incremental-cache",
+               args.workspace_id, args.expected_head, args.expected_source_state_digest, raw]
+    crate = getattr(args, "crate_name", None)
+    budget = getattr(args, "budget_bytes", None)
+    if (crate is None) != (budget is None):
+        raise ValueError("crate and budget must be supplied together")
+    if crate is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_]+-[a-z0-9]+", crate) or not 0 < budget <= 2 * 1024**3:
+            raise ValueError("invalid crate scope or budget")
+        command.extend([crate, str(budget)])
     result = subprocess.run(
-        [str(native_pg_binary()), "--retire-incremental-cache",
-         args.workspace_id, args.expected_head, args.expected_source_state_digest, raw],
+        command,
         capture_output=True, text=True, env=child_env, timeout=180,
     )
     if result.returncode:
@@ -326,8 +335,12 @@ def native_incremental_apply(args, environment: dict[str, str]) -> dict:
             value.get("workspaceId") != args.workspace_id or
             value.get("sourceHead") != args.expected_head or
             value.get("sourceStateDigest") != args.expected_source_state_digest or
-            value.get("cacheScope") != "cargo-debug-incremental"):
+            value.get("cacheScope") != ("cargo-debug-incremental" if crate is None else "cargo-debug-incremental-crate")):
         raise RuntimeError("native incremental retirement receipt mismatch")
+    if crate is not None and (value.get("crateName") != crate or value.get("budgetBytes") != budget or
+                              type(value.get("allocatedBytes")) is not int or
+                              not 0 < value["allocatedBytes"] <= budget):
+        raise RuntimeError("native incremental retirement allocation mismatch")
     return value
 
 
@@ -345,6 +358,8 @@ def run(args) -> dict:
     environment_source = environment["ORDIVON_PG_SOURCE_SHA256"]
     if len(environment_source) != 64 or not all(v in "0123456789abcdef" for v in environment_source):
         raise RuntimeError("invalid installed PG source identity")
+    if (getattr(args, "crate_name", None) is not None or getattr(args, "budget_bytes", None) is not None) and not (incremental_only and args.apply):
+        raise ValueError("crate/budget requires incremental apply")
     if incremental_only and args.apply:
         # The native owner acquires the PG lock itself. Do not hold a second
         # transaction around the child, or use the legacy Python actuator.
@@ -451,6 +466,8 @@ def main() -> int:
     parser.add_argument("--expected-source-state-digest", required=True)
     parser.add_argument("--incremental-only", action="store_true",
                         help="Evict only recognized Cargo debug incremental state; preserve source and other build outputs")
+    parser.add_argument("--crate-name", help="Exact Rust compiler crate directory name")
+    parser.add_argument("--budget-bytes", type=int, help="Remaining allocated-byte budget, at most 2 GiB")
     parser.add_argument("--operation-id",
                         help="Stable UUID persisted by the incremental apply caller before the effect")
     parser.add_argument("--apply", action="store_true")

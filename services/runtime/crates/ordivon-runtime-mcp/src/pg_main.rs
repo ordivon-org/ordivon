@@ -61,8 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_some_and(|arg| arg == "--retire-incremental-cache")
         {
             let run = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-                if args.len() != 5 {
-                    return Err("expected Workspace, head, source digest and operation UUID".into());
+                if !matches!(args.len(), 5 | 7) {
+                    return Err("expected Workspace, head, source digest, operation UUID and optional crate/budget pair".into());
                 }
                 let text = |i: usize| args[i].to_str().ok_or("invalid UTF-8 operator argument");
                 let workspace = text(1)?;
@@ -71,7 +71,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let operation = text(4)?.parse()?;
                 let startup = config::load_pg_startup()?;
                 let runtime = ordivon_runtime_core::PgRuntime::new(startup.config)?;
-                Ok(runtime.retire_incremental_cache(workspace, head, digest, operation)?)
+                if args.len() == 7 {
+                    Ok(runtime.retire_incremental_crate(
+                        workspace,
+                        head,
+                        digest,
+                        operation,
+                        text(5)?,
+                        text(6)?.parse()?,
+                    )?)
+                } else {
+                    Ok(runtime.retire_incremental_cache(workspace, head, digest, operation)?)
+                }
             };
             // Never print an arbitrary PG/environment error: it may include
             // private connection details. Preserve the operation for recovery.

@@ -557,6 +557,15 @@ UUID; never generate a replacement identity for the ambiguous effect.
 The installed native PG executable owns the physical transaction and its
 immutable plan/detached/result receipts. The scoped apply has no Python
 physical fallback. Whole-cache retirement remains the existing legacy path.
+For a budgeted pressure cycle, pass the exact compiler crate basename
+(`--crate-name`) and the remaining cycle budget (`--budget-bytes`, maximum
+2 GiB) together. The Rust effect remeasures allocated blocks under the
+existing PG fence, requires compiler metadata, and binds scope, budget and
+allocation to the immutable receipt. Deduplicate `allocatedBytes` by
+`operationId` on retries; it is an allocation charge, not an observed
+filesystem free-space gain. Whole incremental scope remains available for
+the existing explicit operator contract, not the budgeted scheduler.
+
 The current separate live pressure timer is not qualified by this local
 operator contract alone; it must persist caller intent and consume the native
 receipt before claiming a new automatic effect.

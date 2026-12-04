@@ -8963,7 +8963,7 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
     let graph = session.join("dep-graph.bin");
     fs::write(&graph, b"original generation").unwrap();
     let op = Uuid::now_v7().to_string();
-    let native_command = |expected: &str| {
+    let native_command = |expected: &str, operation: &str| {
         let mut command = Command::new("python3");
         command
             .arg("-B")
@@ -8979,7 +8979,7 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
             .arg("--expected-source-state-digest")
             .arg(expected)
             .arg("--operation-id")
-            .arg(&op)
+            .arg(operation)
             .args(["--incremental-only", "--apply"])
             .env(
                 "ORDIVON_RUNTIME_PG",
@@ -8989,7 +8989,7 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
     };
     // The old settled Job cannot override a real open descriptor.
     let held = fs::File::open(&graph).unwrap();
-    let denied = native_command(digest).output().unwrap();
+    let denied = native_command(digest, &op).output().unwrap();
     assert_eq!(denied.status.code(), Some(2));
     assert!(graph.is_file());
     drop(held);
@@ -9049,7 +9049,7 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
     );
     assert_eq!(fs::read(&graph).unwrap(), b"original generation");
     println!("NATIVE_CHILD_KILLED_AT_REAL_PG_FENCE");
-    let completed = native_command(digest).output().unwrap();
+    let completed = native_command(digest, &op).output().unwrap();
     assert!(
         completed.status.success(),
         "native operator: {}",
@@ -9063,7 +9063,7 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
     fs::create_dir_all(&session).unwrap();
     fs::write(&graph, b"new generation").unwrap();
     // No new effect on response-loss replay with the same operation.
-    let replay = native_command(digest).output().unwrap();
+    let replay = native_command(digest, &op).output().unwrap();
     assert!(
         replay.status.success(),
         "native replay: {}",
@@ -9080,6 +9080,64 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
         fs::read(journal.join("result.json")).unwrap()
     );
     println!("NATIVE_INCREMENTAL_OPERATOR_AND_REPLAY_PASS");
+    // Scope is one validated crate. Other crates (even with unknown content)
+    // and regenerated generations are not part of this physical effect.
+    fs::write(session.join("work-products.bin"), b"compiler products").unwrap();
+    let neighbor = incremental.join("neighbor-456def");
+    fs::create_dir_all(&neighbor).unwrap();
+    fs::write(neighbor.join("unique-report.json"), b"retain sibling").unwrap();
+    let scoped = |operation: &str, name: &str, budget: u64| {
+        let mut command = native_command(digest, operation);
+        command.args(["--crate-name", name, "--budget-bytes", &budget.to_string()]);
+        command.output().unwrap()
+    };
+    let low = Uuid::now_v7().to_string();
+    assert_eq!(scoped(&low, "fixture-123abc", 1).status.code(), Some(2));
+    assert_eq!(fs::read(&graph).unwrap(), b"new generation");
+    let scope_op = Uuid::now_v7().to_string();
+    let budget = 2 * 1024 * 1024 * 1024;
+    let applied = scoped(&scope_op, "fixture-123abc", budget);
+    assert!(
+        applied.status.success(),
+        "scoped operator: {}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let result: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(result["cacheScope"], "cargo-debug-incremental-crate");
+    assert_eq!(result["crateName"], "fixture-123abc");
+    assert_eq!(result["budgetBytes"], budget);
+    let charged = result["allocatedBytes"].as_u64().unwrap();
+    assert!(charged > 0 && charged <= budget);
+    assert!(!incremental.join("fixture-123abc").exists());
+    assert_eq!(
+        fs::read(neighbor.join("unique-report.json")).unwrap(),
+        b"retain sibling"
+    );
+    fs::create_dir_all(&session).unwrap();
+    fs::write(&graph, b"next generation").unwrap();
+    let replay = scoped(&scope_op, "fixture-123abc", budget);
+    assert!(
+        replay.status.success(),
+        "scoped replay: {}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&replay.stdout).unwrap(),
+        result
+    );
+    assert_eq!(
+        scoped(&scope_op, "fixture-123abc", budget - 1)
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        scoped(&scope_op, "neighbor-456def", budget).status.code(),
+        Some(2)
+    );
+    assert_eq!(fs::read(&graph).unwrap(), b"next generation");
+    println!("NATIVE_CRATE_SCOPE_BUDGET_AND_REPLAY_PASS charged={charged}");
+
     let wrong = format!("sha256:{}", "f".repeat(64));
     assert_ne!(digest, wrong);
     let refused = run_operator(&wrong, true);

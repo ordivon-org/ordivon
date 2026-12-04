@@ -2,10 +2,54 @@
 //! The caller is the qualified local operator. No source/Artifact deletion.
 use super::*;
 use crate::runtime::storage_incremental::{
-    inspect_incremental_cache, validate_incremental_contents, validate_mount_boundary,
+    inspect_incremental_cache, inspect_incremental_crate, valid_crate_name,
+    validate_crate_contents, validate_incremental_contents, validate_mount_boundary,
+    MAX_CRATE_BUDGET,
 };
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CrateSelection {
+    name: String,
+    budget: u64,
+}
+
+impl CrateSelection {
+    fn validate(&self) -> RuntimeResult<()> {
+        if !valid_crate_name(&self.name) || self.budget == 0 || self.budget > MAX_CRATE_BUDGET {
+            return Err(uncertain("invalid incremental crate scope or budget"));
+        }
+        Ok(())
+    }
+}
+
+fn live_path(build: &Path, selection: Option<&CrateSelection>) -> RuntimeResult<PathBuf> {
+    let mut live = build.join("cargo/debug/incremental");
+    if let Some(selection) = selection {
+        selection.validate()?;
+        live.push(&selection.name);
+    }
+    Ok(live)
+}
+
+fn measure_scope(build: &Path, selection: Option<&CrateSelection>) -> RuntimeResult<Option<u64>> {
+    match selection {
+        Some(selection) => {
+            selection.validate()?;
+            Ok(Some(
+                inspect_incremental_crate(build, &selection.name, selection.budget)
+                    .map_err(io)?
+                    .1,
+            ))
+        }
+        None => {
+            inspect_incremental_cache(build).map_err(io)?;
+            Ok(None)
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +60,10 @@ struct Plan {
     head: String,
     device: u64,
     inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crate_selection: Option<CrateSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allocated_bytes: Option<u64>,
 }
 
 fn uncertain(message: &str) -> RuntimeError {
@@ -251,6 +299,42 @@ impl PgRuntime {
         source_digest: &str,
         operation: Uuid,
     ) -> RuntimeResult<serde_json::Value> {
+        self.retire_incremental_selection(workspace, head, source_digest, operation, None)
+    }
+
+    /// One compiler crate, with a caller-supplied remaining-cycle budget
+    /// bounded by the fixed maximum. The native effect remeasures under PG.
+    pub fn retire_incremental_crate(
+        &self,
+        workspace: &str,
+        head: &str,
+        source_digest: &str,
+        operation: Uuid,
+        crate_name: &str,
+        budget: u64,
+    ) -> RuntimeResult<serde_json::Value> {
+        let selection = CrateSelection {
+            name: crate_name.into(),
+            budget,
+        };
+        selection.validate()?;
+        self.retire_incremental_selection(
+            workspace,
+            head,
+            source_digest,
+            operation,
+            Some(selection),
+        )
+    }
+
+    fn retire_incremental_selection(
+        &self,
+        workspace: &str,
+        head: &str,
+        source_digest: &str,
+        operation: Uuid,
+        selection: Option<CrateSelection>,
+    ) -> RuntimeResult<serde_json::Value> {
         universal::validate_id(workspace, "workspaceId").map_err(io)?;
         let hex = |s: &str| {
             s.bytes()
@@ -282,6 +366,7 @@ impl PgRuntime {
                             || p.workspace != workspace
                             || p.head != head
                             || p.source_digest != source_digest
+                            || p.crate_selection != selection
                             || marker != plan
                         {
                             return Err(uncertain("recovery identity differs from durable intent"));
@@ -295,26 +380,55 @@ impl PgRuntime {
             Err(e) => return Err(io(e)),
         };
         if !already_detached {
-            self.detach_incremental_cache(workspace, head, source_digest, operation, |path| {
-                require_no_os_consumers(path, true)
-            })?;
+            self.detach_incremental_selection(
+                workspace,
+                head,
+                source_digest,
+                operation,
+                selection.as_ref(),
+                |path| require_no_os_consumers(path, true),
+            )?;
         }
         self.dispose_detached_incremental_cache(operation, |path| {
             require_no_os_consumers(path, false)
         })?;
-        Ok(
-            json!({"kind":"ordivon.pg-native-incremental-cache-retirement",
+        let plan: Plan = serde_json::from_slice(
+            &read_receipt(&journal.join("result.json"))?
+                .ok_or_else(|| uncertain("missing completion receipt"))?,
+        )
+        .map_err(io)?;
+        if plan.operation != operation
+            || plan.workspace != workspace
+            || plan.head != head
+            || plan.source_digest != source_digest
+            || plan.crate_selection != selection
+        {
+            return Err(uncertain("completed operation identity mismatch"));
+        }
+        let mut result = json!({"kind":"ordivon.pg-native-incremental-cache-retirement",
             "schemaVersion":1,"operationId":operation,"workspaceId":workspace,
             "effect":"evicted","cacheScope":"cargo-debug-incremental",
             "sourceHead":head,"sourceStateDigest":source_digest,
-            "receipt":journal,
-            "sourceAndArtifactsPreserved":true}),
-        )
+            "receipt":journal,"sourceAndArtifactsPreserved":true});
+        if let Some(selection) = selection {
+            let bytes = plan
+                .allocated_bytes
+                .ok_or_else(|| uncertain("missing crate allocation witness"))?;
+            if bytes == 0 || bytes > selection.budget {
+                return Err(uncertain("invalid completion allocation witness"));
+            }
+            result["cacheScope"] = json!("cargo-debug-incremental-crate");
+            result["crateName"] = json!(selection.name);
+            result["budgetBytes"] = json!(selection.budget);
+            result["allocatedBytes"] = json!(bytes);
+        }
+        Ok(result)
     }
 
     /// Native local-owner subtransaction. Requires a fresh physical consumer
     /// observation under the exact PG fence, never an externally supplied flag.
     /// No public RPC/CLI is registered by this module.
+    #[cfg(test)]
     pub(crate) fn detach_incremental_cache(
         &self,
         workspace: &str,
@@ -323,10 +437,29 @@ impl PgRuntime {
         operation: Uuid,
         observe_no_external_consumers: impl FnOnce(&Path) -> RuntimeResult<()>,
     ) -> RuntimeResult<PathBuf> {
+        self.detach_incremental_selection(
+            workspace,
+            head,
+            source_digest,
+            operation,
+            None,
+            observe_no_external_consumers,
+        )
+    }
+
+    fn detach_incremental_selection(
+        &self,
+        workspace: &str,
+        head: &str,
+        source_digest: &str,
+        operation: Uuid,
+        selection: Option<&CrateSelection>,
+        observe_no_external_consumers: impl FnOnce(&Path) -> RuntimeResult<()>,
+    ) -> RuntimeResult<PathBuf> {
         universal::validate_id(workspace, "workspaceId").map_err(io)?;
         let root = self.config.executor.canonical_store_root().map_err(io)?;
         let build = self.config.executor.workspace_build_cache_path(workspace);
-        let live = build.join("cargo/debug/incremental");
+        let live = live_path(&build, selection)?;
         let mut db = self.store()?;
         let mut tx = self.begin_workspace_effect_tx(&mut db)?;
         // The native Job/Claim and continuation predicates are the same as close.
@@ -372,12 +505,13 @@ impl PgRuntime {
                 || p.workspace != workspace
                 || p.head != head
                 || p.source_digest != source_digest
+                || p.crate_selection.as_ref() != selection
             {
                 return Err(uncertain("operation identity differs from durable intent"));
             }
             p
         } else {
-            inspect_incremental_cache(&build).map_err(io)?;
+            let allocated_bytes = measure_scope(&build, selection)?;
             let (device, inode) =
                 identity(&live)?.ok_or_else(|| uncertain("incremental cache vanished"))?;
             let p = Plan {
@@ -387,6 +521,8 @@ impl PgRuntime {
                 head: head.into(),
                 device,
                 inode,
+                crate_selection: selection.cloned(),
+                allocated_bytes,
             };
             immutable(&plan_path, &serde_json::to_vec(&p).map_err(io)?)?;
             p
@@ -424,7 +560,11 @@ impl PgRuntime {
             .map_err(io)?;
             immutable(&marker, &bytes)?;
         } else if identity(&detached)?.is_none() && identity(&live)? == expected {
-            inspect_incremental_cache(&build).map_err(io)?;
+            if measure_scope(&build, selection)? != plan.allocated_bytes {
+                return Err(uncertain(
+                    "incremental cache allocation changed before detachment",
+                ));
+            }
             universal::rename_path_durable(&live, &detached, false, "detach incremental cache")
                 .map_err(io)?;
             if identity(&detached)? != expected {
@@ -469,11 +609,13 @@ impl PgRuntime {
         trusted_directory(&detached_root, true)?;
         let detached = detached_root.join(operation.to_string());
         let expected = Some((p.device, p.inode));
-        let live = self
-            .config
-            .executor
-            .workspace_build_cache_path(&p.workspace)
-            .join("cargo/debug/incremental");
+        let live = live_path(
+            &self
+                .config
+                .executor
+                .workspace_build_cache_path(&p.workspace),
+            p.crate_selection.as_ref(),
+        )?;
         if identity(&live)? == expected {
             return Err(uncertain("original inode still visible at live cache"));
         }
@@ -491,7 +633,17 @@ impl PgRuntime {
             observe_no_external_consumers(&detached)?;
             // A partially unlinked rustc tree remains a subset of the
             // qualified grammar; unknown content or mount blocks recovery.
-            validate_incremental_contents(&detached).map_err(io)?;
+            if let Some(selection) = &p.crate_selection {
+                let bytes = p
+                    .allocated_bytes
+                    .ok_or_else(|| uncertain("missing crate allocation witness"))?;
+                if bytes == 0 || bytes > selection.budget {
+                    return Err(uncertain("invalid crate allocation witness"));
+                }
+                validate_crate_contents(&detached, bytes, false).map_err(io)?;
+            } else {
+                validate_incremental_contents(&detached).map_err(io)?;
+            }
             fs::remove_dir_all(&detached).map_err(io)?;
         }
         universal::sync_directory(&detached_root).map_err(io)?;
