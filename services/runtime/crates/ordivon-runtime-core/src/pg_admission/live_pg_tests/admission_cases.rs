@@ -421,16 +421,36 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         serde_json::json!({"runtimeReleaseEffectDigest":binding_digest}).to_string();
 
     let mut owner = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+    // A stale Workspace must not create an operator effect or an ordinary Job.
+    assert!(matches!(
+        owner.admit_release_effect(&release, &request, Path::new(&receipt_path), &|| {
+            Err(PgAdmissionError::WorkspaceStale)
+        }),
+        Err(PgAdmissionError::WorkspaceStale)
+    ));
+    assert_eq!(
+        scratch
+            .admin
+            .query_one(
+                "SELECT count(*) FROM jobs WHERE job_id=$1",
+                &[&release.job_id],
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0,
+    );
     assert_eq!(
         owner
-            .admit_release_effect(&release, &request, Path::new(&receipt_path))
+            .admit_release_effect(&release, &request, Path::new(&receipt_path), &|| Ok(()))
             .unwrap(),
         PgAdmissionOutcome::Created(release.job_id.clone())
     );
     // Exact replay is resolved before the release single-flight fence.
     assert_eq!(
         owner
-            .admit_release_effect(&release, &request, Path::new(&receipt_path))
+            .admit_release_effect(&release, &request, Path::new(&receipt_path), &|| {
+                panic!("exact replay must not re-evaluate the Workspace")
+            })
             .unwrap(),
         PgAdmissionOutcome::Existing(release.job_id.clone())
     );
@@ -476,7 +496,12 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     second.workspace_snapshot_json =
         serde_json::json!({"runtimeReleaseEffectDigest":second_binding_digest}).to_string();
     assert!(matches!(
-        owner.admit_release_effect(&second, &second_request, Path::new(&second_receipt_path)),
+        owner.admit_release_effect(
+            &second,
+            &second_request,
+            Path::new(&second_receipt_path),
+            &|| Ok(())
+        ),
         Err(PgAdmissionError::PendingEffect)
     ));
 
