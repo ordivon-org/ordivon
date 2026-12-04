@@ -50,6 +50,14 @@ pub struct RootBundleIntent {
     staged_identity: (u64, u64),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DispatcherDrainPreimage {
+    journal_digest: String,
+    timer_enabled: bool,
+    timer_active: bool,
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -381,6 +389,105 @@ impl RootBundleIntent {
         })
     }
 
+    fn drain_marker(journal: &Path) -> io::Result<PathBuf> {
+        let intent = Self::read(journal)?;
+        let mut name = journal
+            .file_name()
+            .ok_or_else(|| invalid("missing journal name"))?
+            .to_os_string();
+        name.push(".dispatcher-drain");
+        let marker = journal.with_file_name(name);
+        if marker == intent.live || marker == intent.staged || marker == rollback_path(journal)? {
+            return Err(invalid("dispatcher drain marker aliases bundle"));
+        }
+        Ok(marker)
+    }
+
+    fn drain_preimage(
+        journal: &Path,
+        digest: &str,
+        initial: Option<(bool, bool)>,
+    ) -> io::Result<DispatcherDrainPreimage> {
+        let intent = Self::read(journal)?;
+        let parent = parent_for(&intent.live, &intent.staged, journal)?;
+        let marker = Self::drain_marker(journal)?;
+        if Self::journal_digest(journal)? != digest {
+            return Err(invalid("dispatcher drain intent identity mismatch"));
+        }
+        let record: DispatcherDrainPreimage = match read_private(&parent, &marker) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (timer_enabled, timer_active) =
+                    initial.ok_or_else(|| invalid("dispatcher drain preimage not published"))?;
+                if Self::observe(journal)? != RootBundlePhase::Prepared {
+                    return Err(invalid("cannot invent dispatcher preimage after exchange"));
+                }
+                let record = DispatcherDrainPreimage {
+                    journal_digest: digest.to_owned(),
+                    timer_enabled,
+                    timer_active,
+                };
+                publish_exact(
+                    &parent,
+                    &marker,
+                    &serde_json::to_vec(&record).map_err(other)?,
+                )?;
+                record
+            }
+            Err(error) => return Err(error),
+        };
+        if record.journal_digest != digest || Self::journal_digest(journal)? != digest {
+            return Err(invalid("dispatcher drain intent identity mismatch"));
+        }
+        // An earlier publication can have returned an ambiguous error
+        // after rename. Re-establish the same immutable durable bytes.
+        publish_exact(
+            &parent,
+            &marker,
+            &serde_json::to_vec(&record).map_err(other)?,
+        )?;
+        Ok(record)
+    }
+
+    /// Persist the exact timer preimage and drive one bounded native drain
+    /// step under the existing PG upgrade fence. The independent owner must
+    /// already hold the existing exclusive release lock. A false result means
+    /// further readback is needed; it is not authority to stop the service.
+    /// Never wait for the dispatcher while holding the PG admission lock.
+    pub fn drain_dispatcher_fenced(
+        store: &mut crate::pg_admission::PgAdmissionStore,
+        expected_source: &str,
+        journal: &Path,
+    ) -> Result<io::Result<bool>, crate::pg_admission::PgAdmissionError> {
+        use crate::runtime::platform::linux::{
+            release_dispatcher_drain_state, release_dispatcher_drain_step, DispatcherDrainStep,
+        };
+        let digest = match Self::journal_digest(journal) {
+            Ok(digest) => digest,
+            Err(error) => return Ok(Err(error)),
+        };
+        store.with_release_operator_upgrade_fence(expected_source, &digest, || {
+            if Self::observe(journal)? == RootBundlePhase::Unknown {
+                return Err(invalid("namespace is unknown; dispatcher unchanged"));
+            }
+            let observed = release_dispatcher_drain_state().map_err(other)?;
+            let preimage = Self::drain_preimage(
+                journal,
+                &digest,
+                Some((observed.timer_enabled, observed.timer_active)),
+            )?;
+            if (observed.timer_enabled && !preimage.timer_enabled)
+                || (observed.timer_active && !preimage.timer_active)
+            {
+                return Err(invalid(
+                    "dispatcher timer was unexpectedly enabled or started",
+                ));
+            }
+            let next = release_dispatcher_drain_step(observed).map_err(other)?;
+            Ok(next.step == DispatcherDrainStep::Quiescent)
+        })
+    }
+
     /// Join the native PG admission fence to the existing durable namespace
     /// transaction. The existing independent release owner must still verify
     /// source authorization, hold its exclusive lock and quiesce systemd before
@@ -395,6 +502,7 @@ impl RootBundleIntent {
             Err(error) => return Ok(Err(error)),
         };
         Self::apply_fenced_after_quiescence(store, expected_source, journal, &digest, false, || {
+            Self::drain_preimage(journal, &digest, None)?;
             crate::runtime::platform::linux::release_dispatcher_quiescent().map_err(other)
         })
     }
@@ -411,6 +519,7 @@ impl RootBundleIntent {
             Err(error) => return Ok(Err(error)),
         };
         Self::apply_fenced_after_quiescence(store, expected_source, journal, &digest, true, || {
+            Self::drain_preimage(journal, &digest, None)?;
             crate::runtime::platform::linux::release_dispatcher_quiescent().map_err(other)
         })
     }
@@ -552,6 +661,29 @@ mod tests {
             }
         }
         (root, live, staged, journal, old, new)
+    }
+
+    #[test]
+    fn dispatcher_preimage_survives_replay_and_cannot_be_invented_after_exchange() {
+        let (_r, live, staged, journal, old, new) = fixture();
+        RootBundleIntent::prepare(&live, &staged, &journal, old, new).unwrap();
+        let digest = RootBundleIntent::journal_digest(&journal).unwrap();
+        assert!(RootBundleIntent::drain_preimage(&journal, &digest, None).is_err());
+        let preimage =
+            RootBundleIntent::drain_preimage(&journal, &digest, Some((true, true))).unwrap();
+        assert!(preimage.timer_enabled && preimage.timer_active);
+        assert_eq!(
+            RootBundleIntent::drain_preimage(&journal, &digest, Some((false, false))).unwrap(),
+            preimage
+        );
+        assert!(RootBundleIntent::drain_preimage(&journal, &sha256_bytes(b"wrong"), None).is_err());
+        RootBundleIntent::apply(&journal).unwrap();
+        assert_eq!(
+            RootBundleIntent::drain_preimage(&journal, &digest, None).unwrap(),
+            preimage
+        );
+        fs::remove_file(RootBundleIntent::drain_marker(&journal).unwrap()).unwrap();
+        assert!(RootBundleIntent::drain_preimage(&journal, &digest, Some((false, false))).is_err());
     }
 
     #[test]

@@ -631,31 +631,39 @@ pub(crate) fn systemctl_show(unit_name: &str) -> RuntimeResult<BTreeMap<String, 
     parse_systemctl_show_output(output)
 }
 
-/// Native readback for the existing release dispatcher, including its
-/// persistent timer state. Reuse the bounded command runner and strict
-/// property parser; no unit changes or generic privileged action.
-pub(crate) fn release_dispatcher_quiescent() -> RuntimeResult<bool> {
-    const TIMER: &str = "ordivon-runtime-pg-release-dispatch.timer";
-    const SERVICE: &str = "ordivon-runtime-pg-release-dispatch.service";
-    fn observe(unit: &str) -> RuntimeResult<BTreeMap<String, String>> {
-        let mut command = Command::new("/usr/bin/systemctl");
-        command.args([
+const RELEASE_DISPATCH_TIMER: &str = "ordivon-runtime-pg-release-dispatch.timer";
+const RELEASE_DISPATCH_SERVICE: &str = "ordivon-runtime-pg-release-dispatch.service";
+
+fn observe_release_dispatcher_unit(unit: &str) -> RuntimeResult<BTreeMap<String, String>> {
+    let mut command = Command::new("/usr/bin/systemctl");
+    command.args([
             "--system", "show", unit,
-            "--property=Id,LoadState,ActiveState,SubState,Job,UnitFileState,MainPID,ControlGroup,Result,Triggers,TriggeredBy,NeedDaemonReload,Type,ExecStart",
+            "--property=Id,LoadState,ActiveState,SubState,Job,UnitFileState,MainPID,ControlGroup,Result,Triggers,TriggeredBy,NeedDaemonReload,Type,ExecStart,FragmentPath,DropInPaths",
         ]);
-        let output = bounded_observation_output(
-            &mut command,
-            SYSTEMCTL_OBSERVATION_TIMEOUT,
-            "release dispatcher systemctl show",
-        )?;
-        parse_systemctl_properties(output)
-    }
-    let before = observe(TIMER)?;
-    let service = observe(SERVICE)?;
-    let after = observe(TIMER)?;
-    Ok(release_dispatcher_snapshot_quiescent(
-        &before, &service, &after,
-    ))
+    let output = bounded_observation_output(
+        &mut command,
+        SYSTEMCTL_OBSERVATION_TIMEOUT,
+        "release dispatcher systemctl show",
+    )?;
+    parse_systemctl_properties(output)
+}
+
+/// Native readback for the existing release dispatcher.
+#[cfg(target_os = "linux")]
+pub(crate) fn release_dispatcher_quiescent() -> RuntimeResult<bool> {
+    Ok(release_dispatcher_drain_state()?.step == DispatcherDrainStep::Quiescent)
+}
+
+fn release_dispatcher_exact_exec(service: &BTreeMap<String, String>) -> bool {
+    // The active manager's effective command must consume the exact root
+    // bundle, including -B so a first import cannot pollute its sealed
+    // namespace. Do not compare process-specific execution timestamps.
+    const EXPECTED_EXEC: &str = "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; ";
+    service
+        .get("ExecStart")
+        .and_then(|value| value.strip_prefix(EXPECTED_EXEC))
+        .and_then(|value| value.strip_suffix(" }"))
+        .is_some_and(|tail| !tail.is_empty() && !tail.contains(['{', '}']))
 }
 
 fn release_dispatcher_snapshot_quiescent(
@@ -668,20 +676,11 @@ fn release_dispatcher_snapshot_quiescent(
             .iter()
             .all(|(k, v)| p.get(*k).is_some_and(|value| value == v))
     };
-    // The active manager's effective command must consume the exact root
-    // bundle, including -B so a first import cannot pollute its sealed
-    // namespace. Do not compare process-specific execution timestamps.
-    const EXPECTED_EXEC: &str = "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; ";
-    let exact_exec = service
-        .get("ExecStart")
-        .and_then(|value| value.strip_prefix(EXPECTED_EXEC))
-        .and_then(|value| value.strip_suffix(" }"))
-        .is_some_and(|tail| !tail.is_empty() && !tail.contains(['{', '}']));
     // Only a persistently disabled timer qualifies, never enabled-runtime
     // or merely stopped. Require positive natural drain evidence, not a
     // missing unit, failed process or pending manager job. The existing
     // PG upgrade fence and exclusive dispatcher lock remain independent.
-    exact_exec
+    release_dispatcher_exact_exec(service)
         && timer == timer_after
         && matches(
             timer,
@@ -716,6 +715,213 @@ fn release_dispatcher_snapshot_quiescent(
                 ("Result", "success"),
             ],
         )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DispatcherDrainStep {
+    DisableTimer,
+    StopTimer,
+    AwaitService,
+    Quiescent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DispatcherDrainState {
+    pub timer_enabled: bool,
+    pub timer_active: bool,
+    pub step: DispatcherDrainStep,
+}
+
+fn dispatcher_drain_state(
+    timer: &BTreeMap<String, String>,
+    service: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Option<DispatcherDrainState> {
+    let exact = |p: &BTreeMap<String, String>, pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .all(|(k, v)| p.get(*k).is_some_and(|value| value == v))
+    };
+    if timer != after
+        || !release_dispatcher_exact_exec(service)
+        || !exact(
+            timer,
+            &[
+                ("Id", RELEASE_DISPATCH_TIMER),
+                ("LoadState", "loaded"),
+                ("NeedDaemonReload", "no"),
+                ("Triggers", RELEASE_DISPATCH_SERVICE),
+                ("TriggeredBy", ""),
+                ("Result", "success"),
+                ("Job", ""),
+            ],
+        )
+        || !exact(
+            service,
+            &[
+                ("Id", RELEASE_DISPATCH_SERVICE),
+                ("LoadState", "loaded"),
+                ("NeedDaemonReload", "no"),
+                ("Type", "oneshot"),
+                ("TriggeredBy", RELEASE_DISPATCH_TIMER),
+                ("Triggers", ""),
+                ("UnitFileState", "static"),
+                ("Result", "success"),
+            ],
+        )
+    {
+        return None;
+    }
+    let timer_enabled = match timer.get("UnitFileState")?.as_str() {
+        "enabled" => true,
+        "disabled" => false,
+        _ => return None,
+    };
+    let timer_active = match (
+        timer.get("ActiveState")?.as_str(),
+        timer.get("SubState")?.as_str(),
+    ) {
+        ("active", "waiting" | "running" | "elapsed") => true,
+        ("inactive", "dead") => false,
+        _ => return None,
+    };
+    let service_idle = exact(
+        service,
+        &[
+            ("ActiveState", "inactive"),
+            ("SubState", "dead"),
+            ("MainPID", "0"),
+            ("ControlGroup", ""),
+            ("Job", ""),
+        ],
+    );
+    // A running oneshot may complete naturally. Never infer that a failed,
+    // missing, or unobserved service is drained.
+    if !service_idle
+        && !matches!(
+            service.get("ActiveState")?.as_str(),
+            "activating" | "active"
+        )
+    {
+        return None;
+    }
+    let step = if timer_enabled {
+        DispatcherDrainStep::DisableTimer
+    } else if timer_active {
+        DispatcherDrainStep::StopTimer
+    } else if release_dispatcher_snapshot_quiescent(timer, service, after) {
+        DispatcherDrainStep::Quiescent
+    } else {
+        DispatcherDrainStep::AwaitService
+    };
+    Some(DispatcherDrainState {
+        timer_enabled,
+        timer_active,
+        step,
+    })
+}
+
+/// Inspect exactly the two packaged units before any persistent systemd
+/// operation. In particular, disabling a modified timer with an [Install]
+/// Also= entry could affect unrelated units. Reject any such drift.
+#[cfg(target_os = "linux")]
+pub(crate) fn release_dispatcher_drain_state() -> RuntimeResult<DispatcherDrainState> {
+    use std::os::unix::fs::MetadataExt;
+    let timer = observe_release_dispatcher_unit(RELEASE_DISPATCH_TIMER)?;
+    let service = observe_release_dispatcher_unit(RELEASE_DISPATCH_SERVICE)?;
+    let after = observe_release_dispatcher_unit(RELEASE_DISPATCH_TIMER)?;
+    let invalid = || {
+        RuntimeError::new(
+            RuntimeErrorCode::ToolFailed,
+            "release dispatcher state or installed unit identity is unqualified",
+            None,
+            false,
+        )
+    };
+    for (unit, observed, expected) in [
+        (
+            RELEASE_DISPATCH_TIMER,
+            &timer,
+            include_bytes!(
+                "../../../../../packaging/systemd/ordivon-runtime-pg-release-dispatch.timer"
+            )
+            .as_slice(),
+        ),
+        (
+            RELEASE_DISPATCH_SERVICE,
+            &service,
+            include_bytes!(
+                "../../../../../packaging/systemd/ordivon-runtime-pg-release-dispatch.service"
+            )
+            .as_slice(),
+        ),
+    ] {
+        let file = Path::new("/etc/systemd/system").join(unit);
+        let metadata = fs::symlink_metadata(&file).map_err(|_| invalid())?;
+        if !metadata.is_file()
+            || metadata.uid() != 0
+            || metadata.mode() & 0o022 != 0
+            || observed.get("FragmentPath").map(String::as_str) != file.to_str()
+            || observed.get("DropInPaths").map(String::as_str) != Some("")
+            || fs::read(&file).map_err(|_| invalid())? != expected
+        {
+            return Err(invalid());
+        }
+    }
+    dispatcher_drain_state(&timer, &service, &after).ok_or_else(invalid)
+}
+
+/// Perform at most one fixed timer operation. No service stop/kill, no
+/// arbitrary unit or command, and no long wait while a PG admission lock
+/// is held. Readback, rather than exit status, qualifies the result.
+#[cfg(target_os = "linux")]
+pub(crate) fn release_dispatcher_drain_step(
+    expected: DispatcherDrainState,
+) -> RuntimeResult<DispatcherDrainState> {
+    if release_dispatcher_drain_state()? != expected {
+        return Err(RuntimeError::new(
+            RuntimeErrorCode::ToolFailed,
+            "release dispatcher changed before timer operation",
+            None,
+            true,
+        ));
+    }
+    let verb = match expected.step {
+        DispatcherDrainStep::DisableTimer => "disable",
+        DispatcherDrainStep::StopTimer => "stop",
+        DispatcherDrainStep::AwaitService | DispatcherDrainStep::Quiescent => return Ok(expected),
+    };
+    let mut command = Command::new("/usr/bin/systemctl");
+    command.args([
+        "--system",
+        "--no-ask-password",
+        "--no-pager",
+        verb,
+        RELEASE_DISPATCH_TIMER,
+    ]);
+    let output = bounded_observation_output(
+        &mut command,
+        Duration::from_secs(5),
+        "release dispatcher timer operation",
+    )?;
+    if !output.status.success() {
+        return Err(RuntimeError::new(
+            RuntimeErrorCode::ToolFailed,
+            "release dispatcher timer operation unconfirmed; reconcile installed state",
+            None,
+            true,
+        ));
+    }
+    let observed = release_dispatcher_drain_state()?;
+    if observed.timer_enabled || (verb == "stop" && observed.timer_active) {
+        return Err(RuntimeError::new(
+            RuntimeErrorCode::ToolFailed,
+            "release dispatcher timer effect not independently observed",
+            None,
+            true,
+        ));
+    }
+    Ok(observed)
 }
 
 /// Strict native observation parses systemctl's completed output; the OS
@@ -1497,6 +1703,40 @@ mod tests {
         assert!(release_dispatcher_snapshot_quiescent(
             &timer, &service, &timer
         ));
+        assert_eq!(
+            dispatcher_drain_state(&timer, &service, &timer)
+                .unwrap()
+                .step,
+            DispatcherDrainStep::Quiescent
+        );
+        let mut running_timer = timer.clone();
+        running_timer.insert("UnitFileState".into(), "enabled".into());
+        running_timer.insert("ActiveState".into(), "active".into());
+        running_timer.insert("SubState".into(), "waiting".into());
+        assert_eq!(
+            dispatcher_drain_state(&running_timer, &service, &running_timer)
+                .unwrap()
+                .step,
+            DispatcherDrainStep::DisableTimer
+        );
+        running_timer.insert("UnitFileState".into(), "disabled".into());
+        assert_eq!(
+            dispatcher_drain_state(&running_timer, &service, &running_timer)
+                .unwrap()
+                .step,
+            DispatcherDrainStep::StopTimer
+        );
+        let mut running_service = service.clone();
+        running_service.insert("ActiveState".into(), "activating".into());
+        running_service.insert("MainPID".into(), "1234".into());
+        assert_eq!(
+            dispatcher_drain_state(&timer, &running_service, &timer)
+                .unwrap()
+                .step,
+            DispatcherDrainStep::AwaitService
+        );
+        assert!(dispatcher_drain_state(&timer, &service, &running_timer).is_none());
+
         for (key, value) in [
             ("UnitFileState", "enabled"),
             ("UnitFileState", "enabled-runtime"),
