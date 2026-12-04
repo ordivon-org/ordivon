@@ -211,46 +211,20 @@ def assert_source_and_cache(root: Path, wid: str, head: str, *,
 
 
 def incremental_cache(cache: Path) -> Path:
-    """Recognize only the Runtime-owned Cargo debug incremental subtree.
-
-    Not a generic Cargo target cleaner. The Runtime private cache carrier is
-    already qualified under the admission fence. Reject unknown contents,
-    redirected paths and nested mounts; never classify adjacent binaries,
-    deps, user outputs or release candidates as incremental state.
-    """
-    target = cache
-    for name in ("cargo", "debug", "incremental"):
-        target = direct_directory(target / name)
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
-        mount = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)),
-                            line.split()[4]))
-        if mount.is_relative_to(cache) and (
-            target.is_relative_to(mount) or mount.is_relative_to(target)
-        ):
+    """Consume the native PG Runtime's read-only scope classifier."""
+    configured = os.environ.get("ORDIVON_RUNTIME_PG")
+    binary = Path(configured) if configured else Path(__file__).resolve().with_name("ordivon-runtime-pg")
+    if not binary.is_absolute() or not binary.is_file() or binary.is_symlink() or not os.access(binary, os.X_OK):
+        raise RuntimeError("native incremental cache observation unavailable")
+    result = subprocess.run([str(binary), "--inspect-incremental-cache", str(cache)],
+                            capture_output=True, text=True, timeout=25)
+    if result.returncode:
+        if "incremental cache contains a mount" in result.stderr:
             raise RuntimeError("incremental cache contains a mount")
-
-    def reject() -> None:
         raise RuntimeError("incremental cache contains unqualified entries")
-
-    for crate in target.iterdir():
-        if not re.fullmatch(r"[A-Za-z0-9_]+-[a-z0-9]+", crate.name):
-            reject()
-        direct_directory(crate)
-        for session in crate.iterdir():
-            mode = session.lstat().st_mode
-            if re.fullmatch(r"s-[a-z0-9]+-[a-z0-9]+\.lock", session.name):
-                if not stat.S_ISREG(mode) or session.stat().st_size != 0:
-                    reject()
-                continue
-            if not re.fullmatch(r"s-[a-z0-9]+-[a-z0-9]+-[a-z0-9]+", session.name):
-                reject()
-            direct_directory(session)
-            for entry in session.iterdir():
-                if not stat.S_ISREG(entry.lstat().st_mode) or not (
-                    entry.name in ("dep-graph.bin", "query-cache.bin", "work-products.bin")
-                    or re.fullmatch(r"[A-Za-z0-9_-]+\.(o|rmeta)", entry.name)
-                ):
-                    reject()
+    target = cache / "cargo/debug/incremental"
+    if json.loads(result.stdout) != str(target):
+        raise RuntimeError("native incremental cache observation malformed")
     return target
 
 
@@ -345,6 +319,16 @@ def run(args) -> dict:
             conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             conn.execute("SET LOCAL statement_timeout='30000ms'")
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK,))
+            # A paused Harness Run can retain a Claim after its last Job
+            # settles. Bind the same carrier and lock used by Claim admission.
+            from psycopg import sql
+            held_claims = conn.execute(sql.SQL(
+                "SELECT count(*) FROM {}.workspace_consumer_claims "
+                "WHERE store_root=%s AND workspace_id=%s AND state='held'"
+            ).format(sql.Identifier(environment["ORDIVON_PG_SCHEMA"])),
+                (str(root.resolve(strict=True)), args.workspace_id)).fetchone()[0]
+            if held_claims:
+                raise RuntimeError("Workspace has Runtime-owned long-lived consumer Claims")
             now, pg_status = pg_qualification(conn, environment["ORDIVON_PG_SCHEMA"],
                                               environment_source, args.workspace_id)
             # Bind the exact native source identity after acquiring the same
@@ -441,6 +425,7 @@ def main() -> int:
             "Workspace physical carrier is missing or unexpected": "WORKSPACE_CARRIER_UNAVAILABLE",
             "installed PostgreSQL source has no current qualified writer": "PG_SOURCE_NOT_QUALIFIED",
             "Workspace has recent, unresolved, held or unqualified PG Job/Attempt/allocation activity": "PG_ACTIVITY_NOT_QUIET",
+            "Workspace has Runtime-owned long-lived consumer Claims": "HELD_WORKSPACE_CLAIM",
             "physical Workspace is no longer the clean qualified source": "WORKSPACE_PHYSICAL_SOURCE_STALE",
             "Workspace record no longer open": "WORKSPACE_RECORD_CLOSED",
             "Workspace record identity drifted": "WORKSPACE_RECORD_DRIFT",
