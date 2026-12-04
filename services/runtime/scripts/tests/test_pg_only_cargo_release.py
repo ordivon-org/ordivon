@@ -132,7 +132,8 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
             )
             specs = _deploy["release_artifact_specs"](args)
             expected = [*args.binaries, "ordivon-runtime-pg-buildcache-evict",
-                        "ordivon-runtime-pg-cache-pressure", "ordivon-runtime-pressure-control", "mcp_probe.py"]
+                        "ordivon-runtime-pg-cache-pressure", "ordivon-runtime-pressure-control", "mcp_probe.py",
+                        "ordivon-runtime-deploy", "ordivon_runtime_pg_operator.py"]
             self.assertEqual([item["name"] for item in specs], expected)
             for binary in args.binaries:
                 (target / binary).write_bytes(binary.encode())

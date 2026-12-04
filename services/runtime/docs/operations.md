@@ -582,7 +582,11 @@ change alone does not authorize installation or switching the live timer.
 
 The explicit `--include-pg-cache-pressure` release profile adds the existing
 cache-pressure script, PG buildcache evictor, pressure observer and MCP helper
-to the native PG/Runner candidate manifest. The root-owned dispatcher opt-in
+to the native PG/Runner candidate manifest, together with the two existing
+PG qualification imports (the operator module and deploy script). Their
+bytes/modes are taken from the same source release; they do not create a
+second release-dispatch service or change the independent root bundle
+authority. The root-owned dispatcher opt-in
 is `includePgCachePressure`; absent/false retains the existing profile.
 The scheduler requires the adjacent native PG binary for observation and
 effects, not an independently installed sidecar. The existing payload

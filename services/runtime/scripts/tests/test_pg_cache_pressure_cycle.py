@@ -20,6 +20,126 @@ def load():
     return module
 
 
+def real_private_pending_timer(binary, env_file, root, wid, head, digest, crate, expect_effect):
+    """Invoked only by the opt-in native PG vertical test, never production.
+
+    Stage real source artifacts and native executable, seed a durable
+    pending intent, then start a real transient systemd timer. The only
+    fixture substitutions are private store and EnvironmentFile selection;
+    pressure sampling, PG/OS qualification, transaction and accounting are real.
+    """
+    import argparse
+    import os
+    import shutil
+    import subprocess
+    import time
+    import uuid
+
+    root, env_file, binary = map(Path, (root, env_file, binary))
+    assert os.geteuid() == 0
+    assert root.name == "store" and root.parent.parent == Path("/var/tmp")
+    assert root.parent.name.startswith("runtime-pg-mcp-")
+    assert env_file.parent == root.parent and env_file.name == "native-cache-fixture.env"
+    assert root.resolve() == root and not env_file.is_symlink()
+    prefix = "ordivon-cache-recovery-acceptance-" + uuid.uuid4().hex[:16]
+    stage = root.parent / prefix
+    stage.mkdir(mode=0o700)
+    assert stage.resolve() == stage
+    sys.path.insert(0, str(PATH.parent))
+    try:
+        deploy = runpy.run_path(str(PATH.with_name("ordivon-runtime-deploy")))
+        args = argparse.Namespace(binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                                  include_pg_cache_pressure=True, candidate_dir=stage)
+        deploy["stage_operator_artifacts"](args, PATH.parent.parent)
+    finally:
+        sys.path.remove(str(PATH.parent))
+    shutil.copy2(binary, stage / "ordivon-runtime-pg")
+    script = stage / "ordivon-runtime-pg-cache-pressure"
+    g = runpy.run_path(str(script))
+    observer = runpy.run_path(str(stage / "ordivon-runtime-pressure-control"))
+    policy = stage / "policy.json"
+    policy.write_text(json.dumps({"hostStoragePath": str(root), "softTriggerBytes": 48*1024**3}))
+    report_path = stage / "report.json"
+    journal = root / "lifecycle-receipts/cache-pressure-cycle.json"
+    for directory in (root, root / "cache", journal.parent, root / "cache/.prune-detached"):
+        directory.mkdir(exist_ok=True, mode=0o700)
+        directory.chmod(0o700)
+    assert not journal.exists()
+    leaf = root / "cache/build" / wid / "cargo/debug/incremental" / crate
+    assert leaf.is_dir()
+    assert g["CRATE_DIR"].fullmatch(crate)
+    budget = 2*1024**3
+    ledger = {"schemaVersion": 1, "budgetBytes": budget, "pending": None, "outcomes": []}
+    pending = g["begin_pending"](
+        ledger, lambda: observer["write_json_atomic"](journal, ledger),
+        (g["prove_leaf"](leaf, "rust-incremental"), leaf, "rust-incremental", wid),
+        budget, head=head, digest=digest, fingerprint=list(g["fingerprint"](leaf)))
+    operation = pending["operationId"]
+    assert g["load_cycle"](journal, budget)["pending"]["operationId"] == operation
+    # This is a recovery test even above threshold, without changing the
+    # production policy or fabricating a pressure reading.
+    free = os.statvfs(root)
+    assert free.f_bavail * free.f_frsize >= 60*1024**3, "fixture requires real headroom above target"
+    driver = stage / "fixture_driver.py"
+    driver.write_text(
+        "import argparse,json,runpy,sys\n"
+        "from pathlib import Path\n"
+        "p=Path(__file__).parent\n"
+        "root,env_file=map(Path,sys.argv[1:])\n"
+        "assert root.name=='store' and root.parent.parent==Path('/var/tmp')\n"
+        "assert root.parent.name.startswith('runtime-pg-mcp-') and p.parent==root.parent\n"
+        "g=runpy.run_path(str(p/'ordivon-runtime-pg-cache-pressure'))\n"
+        "f=g['run']\n"
+        "f.__globals__['STORE_ROOT']=root\n"
+        "f.__globals__['effective_files']=lambda:[env_file]\n"
+        "args=argparse.Namespace(policy_file=p/'policy.json',state_file=p/'observation.json',lock_file=p/'cycle.lock',apply=True)\n"
+        "report=f(args)\n"
+        "(p/'report.json').write_text(json.dumps(report))\n",
+        encoding="utf-8")
+    try:
+        subprocess.run(["/usr/bin/systemd-run", "--quiet", "--unit", prefix, "--on-active=1s",
+                        "--timer-property=AccuracySec=100ms", "--property=Type=oneshot",
+                        "--property=RemainAfterExit=yes", "--property=UMask=0077",
+                        sys.executable, "-B", str(driver), str(root), str(env_file)],
+                       capture_output=True, text=True, check=True, timeout=15)
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            status = subprocess.check_output(["/usr/bin/systemctl", "show", prefix+".service",
+                                              "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStatus"],
+                                             text=True, timeout=5)
+            if "ActiveState=failed" in status:
+                log = subprocess.check_output(["/usr/bin/journalctl", "--no-pager", "-n", "25",
+                                               "-u", prefix+".service"], text=True, timeout=5)
+                raise AssertionError("isolated timer service failed: "+log)
+            if report_path.is_file() and "ActiveState=active" in status and "Result=success" in status:
+                break
+            time.sleep(0.15)
+        else:
+            raise AssertionError("isolated timer did not settle")
+        trigger = subprocess.check_output(["/usr/bin/systemctl", "show", prefix+".timer",
+                                           "-p", "LastTriggerUSecMonotonic", "--value"], text=True, timeout=5)
+        assert trigger.strip() not in ("", "0", "n/a", "0us")
+        report = json.loads(report_path.read_text())
+        assert report["freeBefore"] >= 60*1024**3 and report["freeAfter"] >= 60*1024**3
+        assert not journal.exists()
+        receipt = root / "lifecycle-receipts" / ("native-incremental-"+operation)
+        if expect_effect:
+            assert report["evicted"] == 1 and 0 < report["eligibleBytes"] <= budget, report
+            assert not leaf.exists()
+            assert (receipt / "plan.json").read_bytes() == (receipt / "result.json").read_bytes()
+            assert json.loads((receipt / "result.json").read_text())["operation"] == operation
+        else:
+            assert report["evicted"] == 0 and report["eligibleBytes"] == 0, report
+            assert leaf.exists() and not (receipt / "plan.json").exists()
+        print("REAL_PRIVATE_TIMER_NATIVE_EFFECT="+str(expect_effect)+" "+json.dumps(report), flush=True)
+    finally:
+        subprocess.run(["/usr/bin/systemctl", "stop", prefix+".timer", prefix+".service"],
+                       capture_output=True, timeout=15)
+        subprocess.run(["/usr/bin/systemctl", "reset-failed", prefix+".service"],
+                       capture_output=True, timeout=10)
+        shutil.rmtree(stage)
+
+
 class PressureCacheCycle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

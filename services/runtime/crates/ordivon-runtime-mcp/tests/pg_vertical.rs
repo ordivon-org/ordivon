@@ -9138,6 +9138,51 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
     assert_eq!(fs::read(&graph).unwrap(), b"next generation");
     println!("NATIVE_CRATE_SCOPE_BUDGET_AND_REPLAY_PASS charged={charged}");
 
+    if std::env::var("ORDIVON_RUN_NATIVE_PG_CACHE_TIMER").as_deref() == Ok("1") {
+        let name = "timer_fixture-0123456789abc";
+        let timer_crate = incremental.join(name);
+        let timer_session = timer_crate.join("s-123abc-456def-789ghi");
+        fs::create_dir_all(&timer_session).unwrap();
+        let timer_graph = timer_session.join("dep-graph.bin");
+        fs::write(&timer_graph, b"real timer graph").unwrap();
+        fs::write(
+            timer_session.join("work-products.bin"),
+            b"real timer products",
+        )
+        .unwrap();
+        let helper = script
+            .parent()
+            .unwrap()
+            .join("tests/test_pg_cache_pressure_cycle.py");
+        let run_timer = |effect: bool| {
+            let output = Command::new("python3")
+                .args(["-B", "-c", "import runpy,sys; runpy.run_path(sys.argv[1])['real_private_pending_timer'](*sys.argv[2:-1],sys.argv[-1]=='true')"])
+                .arg(&helper)
+                .arg(env!("CARGO_BIN_EXE_ordivon-runtime-pg"))
+                .arg(&native_config)
+                .arg(&root)
+                .args([workspace_id, head, digest, name, if effect {"true"} else {"false"}])
+                .output().unwrap();
+            assert!(
+                output.status.success(),
+                "private timer: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            println!("{}", String::from_utf8_lossy(&output.stdout));
+        };
+        let held = fs::File::open(&timer_graph).unwrap();
+        run_timer(false);
+        assert_eq!(fs::read(&timer_graph).unwrap(), b"real timer graph");
+        drop(held);
+        run_timer(true);
+        assert!(!timer_crate.exists());
+        assert_eq!(
+            fs::read(neighbor.join("unique-report.json")).unwrap(),
+            b"retain sibling"
+        );
+    }
+
     let wrong = format!("sha256:{}", "f".repeat(64));
     assert_ne!(digest, wrong);
     let refused = run_operator(&wrong, true);
