@@ -1,6 +1,7 @@
 mod admission_validation;
 mod artifact_release_state;
 mod build_target_contract;
+mod storage_pressure;
 mod workspace_headroom;
 pub(crate) use artifact_release_state::ReleaseStateContract;
 mod authority_contract;
@@ -154,4 +155,5 @@ mod tests;
 ))]
 pub mod pg_runtime;
 
+pub use storage_pressure::observe_storage_pressure;
 pub use workspace_headroom::WorkspaceHeadroomConfig;
