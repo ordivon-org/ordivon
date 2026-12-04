@@ -109,6 +109,33 @@ class BuildCacheEvictionContractTests(unittest.TestCase):
                     "",
                 )
 
+    def test_incremental_scope_accepts_only_known_rustc_cache_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            incremental = cache / "cargo/debug/incremental"
+            crate = incremental / "test_crate-123abc"
+            session = crate / "s-123abc-456def-789ghi"
+            session.mkdir(parents=True)
+            (crate / "s-123abc-456def.lock").touch()
+            (session / "dep-graph.bin").write_bytes(b"graph")
+            (session / "query-cache.bin").write_bytes(b"queries")
+            (session / "abc123.o").write_bytes(b"object")
+            self.assertEqual(evict.incremental_cache(cache), incremental)
+            from unittest.mock import patch
+            for mount in (cache, cache / "cargo", incremental, session):
+                with self.subTest(mount=mount), patch.object(
+                    Path, "read_text", return_value=f"1 0 0:1 / {mount} rw - tmpfs tmpfs rw\n"
+                ), self.assertRaisesRegex(RuntimeError, "contains a mount"):
+                    evict.incremental_cache(cache)
+            unexpected = session / "unique-report.json"
+            unexpected.write_text("keep")
+            with self.assertRaises(RuntimeError):
+                evict.incremental_cache(cache)
+            unexpected.unlink()
+            (session / "other.o").symlink_to(session / "abc123.o")
+            with self.assertRaises(RuntimeError):
+                evict.incremental_cache(cache)
+
     def test_receipt_is_immutable_and_never_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt = Path(tmp) / "owned" / "plan.json"
@@ -117,6 +144,26 @@ class BuildCacheEvictionContractTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 evict.atomic_receipt(receipt, {"effect": "overwritten"})
             self.assertEqual(receipt.read_bytes(), original)
+
+    def test_receipt_persists_file_and_both_directory_entries(self):
+        import os
+        from unittest.mock import patch
+        # A file fsync alone does not persist its name or a newly created
+        # operation directory before the irreversible cache detach.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = root / "owned" / "plan.json"
+            synced = []
+            real_fsync = os.fsync
+
+            def observe(fd):
+                synced.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+                real_fsync(fd)
+
+            with patch.object(evict.os, "fsync", side_effect=observe):
+                evict.atomic_receipt(receipt, {"effect": "prepared"})
+            self.assertEqual(synced, [receipt, receipt.parent, root])
+            self.assertEqual(receipt.read_text(), '{"effect": "prepared"}\n')
 
 
 class OpenFdConsumerTests(unittest.TestCase):

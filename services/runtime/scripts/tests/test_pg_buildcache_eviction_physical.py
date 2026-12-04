@@ -149,6 +149,43 @@ class NativeBuildCacheEvictionTests(unittest.TestCase):
                         self.assertTrue(cache.is_dir())
                         db.execute("UPDATE jobs SET resolution='succeeded'")
                         self.assertEqual(list((root / "lifecycle-receipts").iterdir()), [])
+                        # Dirty source must not qualify whole-cache removal. The
+                        # explicitly scoped rustc cache can be detached while
+                        # preserving the source, debug binary and other outputs.
+                        incremental = cache / "cargo/debug/incremental"
+                        crate = incremental / "fixture-123abc"
+                        session = crate / "s-123abc-456def-789ghi"
+                        session.mkdir(parents=True)
+                        (session / "dep-graph.bin").write_bytes(b"rebuildable graph")
+                        (crate / "s-123abc-456def.lock").touch()
+                        (cache / "cargo/debug/unique-binary").write_bytes(b"keep")
+                        (work / "source.txt").write_text("dirty source", encoding="utf-8")
+                        reply["dirty"] = True
+                        with self.assertRaisesRegex(RuntimeError, "Workspace witness changed"):
+                            evict.run(args)
+                        args.incremental_only = True
+                        reply["sourceStateDigest"] = "sha256:" + "c" * 64
+                        with self.assertRaisesRegex(RuntimeError, "Workspace witness changed"):
+                            evict.run(args)
+                        reply["sourceStateDigest"] = DIGEST
+                        with (
+                            patch.object(evict.os, "rename", side_effect=rename_under_fence),
+                            patch.object(evict.shutil, "rmtree", side_effect=unlink_outside_fence),
+                        ):
+                            scoped = evict.run(args)
+                        self.assertEqual(scoped["cacheScope"], "cargo-debug-incremental")
+                        self.assertEqual(observations, [("detach", False), ("unlink", True)])
+                        self.assertFalse(incremental.exists())
+                        self.assertTrue(cache.is_dir())
+                        self.assertEqual((work / "source.txt").read_text(), "dirty source")
+                        self.assertEqual((cache / "cargo/debug/unique-binary").read_bytes(), b"keep")
+                        self.assertEqual((work / "ignored.out").read_bytes(), b"unique output")
+                        self.assertEqual((root / "artifacts/result.bin").read_bytes(), b"retained artifact")
+                        self.assertEqual(json.loads((Path(scoped["receipt"]) / "result.json").read_text()), scoped)
+                        observations.clear()
+                        (work / "source.txt").write_text("source", encoding="utf-8")
+                        reply["dirty"] = False
+                        args.incremental_only = False
                         with (
                             patch.object(evict.os, "rename", side_effect=rename_under_fence),
                             patch.object(evict.shutil, "rmtree", side_effect=unlink_outside_fence),
