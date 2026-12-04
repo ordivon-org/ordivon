@@ -60,17 +60,29 @@ def git(root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
+def fsync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def atomic_receipt(path: Path, value: dict) -> None:
     if path.exists() or path.is_symlink():
         # A receipt name is an immutable operation ID, not an overwrite target.
         raise RuntimeError("receipt identity collision")
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
     with path.open("x", encoding="utf-8") as out:
         os.chmod(path, 0o600)
         json.dump(value, out, sort_keys=True)
         out.write("\n")
         out.flush()
         os.fsync(out.fileno())
+    # The plan must survive loss of volatile directory metadata before the
+    # cache is detached. The receipt root already exists and is owner-bound.
+    fsync_directory(path.parent)
+    fsync_directory(path.parent.parent)
 
 
 def pg_qualification(conn, schema, source: str, workspace_id: str) -> tuple[int, dict]:
@@ -310,6 +322,8 @@ def run(args) -> dict:
             detached_root = root / "cache" / ".prune-detached"
             detached_root.mkdir(mode=0o700, exist_ok=True)
             direct_directory(detached_root)
+            # Persist a newly-created detachment namespace before moving data.
+            fsync_directory(detached_root.parent)
             detached = detached_root / (
                 "pg-build-" + args.workspace_id + "-" + uuid.uuid4().hex
             )
@@ -331,14 +345,11 @@ def run(args) -> dict:
             # admitted Job then creates a NEW per-Workspace build cache path.
             os.rename(cache, detached)
             for directory in (cache.parent, detached_root):
-                fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                fsync_directory(directory)
         # PG transaction ends: do not block the Runtime control plane while
         # disposing potentially gigabytes of already-detached rebuildable bytes.
         shutil.rmtree(detached)
+        fsync_directory(detached_root)
         result.update({"effect": "evicted", "receipt": str(receipt),
                        "detachedPath": str(detached),
                        "freeBytesBefore": before_free,
