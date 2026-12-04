@@ -71,7 +71,7 @@ impl PgRuntimeServer {
                 "workspace.file" => "Project a digest-verified bounded Workspace binary file into a native MCP resource.",
                 "workspace.content" => "Project an exact digest-bound PNG or JPEG Workspace image using the mature native Workspace reader.",
                 "artifact.content" => "Read an exact digest-verified PostgreSQL Artifact as a native MCP embedded binary resource.",
-                "workspace.close" => "Close a fresh-epoch Git Workspace only after the PostgreSQL Job and Runtime-owned logical Run Claim fences find no held consumer. Non-force close rejects tracked changes and untracked paths including ignored output; source-clean is not close-safe.",
+                "workspace.close" => "Close a fresh-epoch Git Workspace only after the PostgreSQL Job and Runtime-owned logical Run Claim fences find no held consumer. Non-force close rejects tracked changes and untracked paths including ignored output; source-clean is not close-safe. Recent Job activity requires explicit consumerReleased=true to declare the caller's task complete, without overriding active or held consumers.",
                 "workspace.claim.reserve" => "Atomically pin a verified OPEN physical Workspace in the Runtime PostgreSQL database. This is not a Harness Run READY or Tool grant; exact clientRequestId supports lost-response readback.",
                 "workspace.claim.get" => "Read only this principal's exact Runtime-owned Workspace claim by the original clientRequestId.",
                 "workspace.claim.release" => "Explicitly release this principal's Runtime-owned Workspace pin; this is not artifact delivery or source finalization.",

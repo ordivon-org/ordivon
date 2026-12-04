@@ -191,7 +191,7 @@ impl PgRuntimeServer {
                         ));
                     }
                     value(runtime.admit_runtime_release_effect(
-                        &req,&configured.operator_executable,&configured.receipt_root,
+                        &req,head,&configured.operator_executable,&configured.receipt_root,
                     ))
                 },
                 "release.get" => {
