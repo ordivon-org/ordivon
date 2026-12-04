@@ -583,25 +583,36 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.git("worktree", "add", "--detach", str(other_workspace), "HEAD", cwd=other)
         records = self.root / "workspace-records"
         records.mkdir()
-        (records / (other_workspace.name + ".json")).write_text(
-            json.dumps({
-                "schemaVersion": 1,
-                "workspaceId": other_workspace.name,
-                "sourceRepo": str(other.resolve()),
-                "sourceRevision": self.git("rev-parse", "HEAD", cwd=other_workspace),
-                "workspacePath": str(other_workspace.resolve()),
-                "createdUnixMs": 1,
-            })
-        )
-        report, client = self.run_operator_plan(allow=False)
-        self.assertEqual(report["otherSourceRepoManagedWorkspaceCount"], 1)
-        self.assertEqual(report["otherSourceRepoManagedWorkspaceSample"],
-                         [other_workspace.name])
-        self.assertEqual(report["unregisteredDirectoryCount"], 1)
-        self.assertEqual(report["unclassifiedDirectoryCount"], 0)
-        self.assertEqual(report["eligible"], 0)
-        self.assertTrue(other_workspace.exists())
-        self.assertEqual(client.calls, [])
+        compact = {
+            "schemaVersion": 1,
+            "sourceRepo": str(other.resolve()),
+            "sourceRevision": self.git("rev-parse", "HEAD", cwd=other_workspace),
+            "createdUnixMs": 1,
+        }
+        # Native WorkspaceRecord serializes only the compact fields. The
+        # filename and managed root bind identity; legacy explicit fields
+        # must still agree if present.
+        for label, extra, expected in (
+            ("compact", {}, 1),
+            ("legacy", {"workspaceId": other_workspace.name,
+                        "workspacePath": str(other_workspace.resolve())}, 1),
+            ("wrong-id", {"workspaceId": "ws-different"}, 0),
+            ("wrong-path", {"workspacePath": str(self.workspace)}, 0),
+            ("closed", {"state": "closed"}, 0),
+        ):
+            with self.subTest(label=label):
+                (records / (other_workspace.name + ".json")).write_text(
+                    json.dumps(compact | extra)
+                )
+                report, client = self.run_operator_plan(allow=False)
+                self.assertEqual(report["otherSourceRepoManagedWorkspaceCount"], expected)
+                self.assertEqual(report["otherSourceRepoManagedWorkspaceSample"],
+                                 [other_workspace.name] if expected else [])
+                self.assertEqual(report["unregisteredDirectoryCount"], 1)
+                self.assertEqual(report["unclassifiedDirectoryCount"], 1 - expected)
+                self.assertEqual(report["eligible"], 0)
+                self.assertTrue(other_workspace.exists())
+                self.assertEqual(client.calls, [])
 
     def test_unproven_cross_repo_record_remains_unknown_without_deletion(self):
         """An untrusted record is not enough to declare an orphan or a consumer."""
@@ -616,12 +627,15 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         foreign_repo = self.root / "unrelated-source"
         foreign_repo.mkdir()
         self.git("init", "-q", "-b", "main", cwd=foreign_repo)
+        self.git("config", "user.name", "Other Operator", cwd=foreign_repo)
+        self.git("config", "user.email", "other@example.invalid", cwd=foreign_repo)
+        self.git("commit", "--allow-empty", "-qm", "other root", cwd=foreign_repo)
         (records / (other_workspace.name + ".json")).write_text(
             json.dumps({
                 "schemaVersion": 1,
-                "workspaceId": other_workspace.name,
                 "sourceRepo": str(foreign_repo.resolve()),
-                "workspacePath": str(other_workspace.resolve()),
+                "sourceRevision": self.git("rev-parse", "HEAD", cwd=foreign_repo),
+                "createdUnixMs": 1,
             })
         )
         report, client = self.run_operator_plan(allow=True)
