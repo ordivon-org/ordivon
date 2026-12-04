@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from collections.abc import Callable
 from pathlib import Path
 
@@ -1481,26 +1481,52 @@ def prepare_candidate(args: argparse.Namespace) -> dict[str, object]:
         build_env["RUSTDOC"] = str(rustdoc)
     build_env["PATH"] = str(args.cargo.parent) + os.pathsep + build_env.get("PATH", "")
     runtime_policy = None
-    print("prepare: materializing exact source", file=sys.stderr, flush=True)
-    with exact_source_checkout(args.source_repo, args.commit) as build_source:
-        stage_operator_artifacts(args, build_source)
-        if args.binaries is None:
-            runtime_policy = candidate_runtime_policy(build_source)
-        commands = candidate_build_commands(
-            args.cargo, args.candidate_dir, binary_names,
-            explicit_binary_selection=args.binaries is not None,
+    # The native PG release consumer needs only manifest-declared files.
+    # A per-prepare target is disposable; neither Cargo dependencies nor
+    # failed-build intermediates belong to a persistent release candidate.
+    compact_pg = args.binaries is not None and len(binary_names) == 2 and set(binary_names) == {
+        "ordivon-runtime-pg", "ordivon-runtime-runner",
+    }
+    if compact_pg:
+        args.candidate_dir.parent.mkdir(parents=True, exist_ok=True)
+        build_target = tempfile.TemporaryDirectory(
+            prefix=".build-", dir=args.candidate_dir.parent,
         )
-        for index, command in enumerate(commands, start=1):
-            print(f"prepare: building native candidate {index}/{len(commands)}", file=sys.stderr, flush=True)
-            run_candidate_build(command, cwd=build_source, env=build_env)
-        print("prepare: validating source and artifact identities", file=sys.stderr, flush=True)
-        post_build_status = git_text(
-            Path("/usr/bin/git"),
-            build_source,
-            ["status", "--porcelain", "--untracked-files=all"],
-        )
-        if post_build_status:
-            raise RuntimeError("candidate build changed the detached release source")
+    else:
+        build_target = nullcontext(str(args.candidate_dir.parent))
+    with build_target as target_root:
+        build_args = argparse.Namespace(**{
+            **vars(args), "candidate_dir": Path(target_root) / "release",
+        })
+        print("prepare: materializing exact source", file=sys.stderr, flush=True)
+        with exact_source_checkout(args.source_repo, args.commit) as build_source:
+            stage_operator_artifacts(build_args, build_source)
+            if args.binaries is None:
+                runtime_policy = candidate_runtime_policy(build_source)
+            commands = candidate_build_commands(
+                args.cargo, build_args.candidate_dir, binary_names,
+                explicit_binary_selection=args.binaries is not None,
+            )
+            for index, command in enumerate(commands, start=1):
+                print(f"prepare: building native candidate {index}/{len(commands)}", file=sys.stderr, flush=True)
+                run_candidate_build(command, cwd=build_source, env=build_env)
+            print("prepare: validating source and artifact identities", file=sys.stderr, flush=True)
+            post_build_status = git_text(
+                Path("/usr/bin/git"),
+                build_source,
+                ["status", "--porcelain", "--untracked-files=all"],
+            )
+            if post_build_status:
+                raise RuntimeError("candidate build changed the detached release source")
+        if compact_pg:
+            # Validate the complete set before touching any existing release.
+            candidate_artifacts(build_args)
+            for spec in release_artifact_specs(args):
+                name = str(spec["name"])
+                atomic_copy(
+                    build_args.candidate_dir / name, args.candidate_dir / name,
+                    mode=int(spec["mode"]),
+                )
     candidate = candidate_artifacts(args)
     binary_set = set(binary_names)
     _git_root, owner_prefix = release_source_layout(Path("/usr/bin/git"), args.source_repo)

@@ -864,6 +864,50 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertIn(b"37", stderr)
             self.assertFalse(manifest.exists())
 
+    def test_pg_prepare_keeps_only_declared_artifacts_and_preserves_previous_on_build_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            candidate = repo / "target" / "ordivon-release-candidates" / commit / "release"
+            manifest = candidate / "ordivon-deployment-manifest.json"
+            cargo = fake_cargo_for_default_release(root)
+            fail = root / "fail"
+            write_executable(
+                cargo,
+                "#!/bin/sh\n"
+                'if [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\\nrelease: 1.95.0\\n"; exit 0; fi\n'
+                + cargo_fixture_target_setup(root)
+                + 'mkdir -p "$target/release/deps" "$target/release/.fingerprint" "$target/release/build"\n'
+                + 'printf intermediate > "$target/release/deps/libexample.rlib"\n'
+                + 'printf unrelated > "$target/release/unused"\n'
+                + 'printf pg > "$target/release/ordivon-runtime-pg"\n'
+                + 'printf runner > "$target/release/ordivon-runtime-runner"\n'
+                + 'chmod 755 "$target/release/ordivon-runtime-pg" "$target/release/ordivon-runtime-runner"\n'
+                + f'test ! -f {shlex.quote(str(fail))} || exit 37\n',
+            )
+            command = [
+                sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                "--source-repo", str(repo), "--commit", commit,
+                "--candidate-dir", str(candidate), "--candidate-manifest", str(manifest),
+                "--cargo", str(cargo), "--binary", "ordivon-runtime-pg",
+                "--binary", "ordivon-runtime-runner", "--include-pg-reclaimer",
+            ]
+            result = subprocess.run(command, cwd=REPO, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            expected = {"ordivon-runtime-pg", "ordivon-runtime-runner", "ordivon-runtime-pg-reclaim"}
+            self.assertEqual({a["name"] for a in report["artifacts"]}, expected)
+            self.assertEqual({p.name for p in candidate.iterdir()}, expected | {manifest.name})
+            self.assertEqual({p.name for p in candidate.parent.iterdir()}, {"release"})
+            before = {p.name: p.read_bytes() for p in candidate.iterdir()}
+            fail.touch()
+            result = subprocess.run(command, cwd=REPO, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual({p.name: p.read_bytes() for p in candidate.iterdir()}, before)
+            self.assertEqual({p.name for p in candidate.parent.iterdir()}, {"release"})
+
     def test_default_prepare_binds_complete_release_artifact_set(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
