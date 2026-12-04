@@ -512,6 +512,104 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     ));
     assert_eq!(scratch.count("jobs"), 2);
     assert_eq!(scratch.count("job_events"), 7);
+
+    // A root-bundle upgrade must not revoke the very release authority
+    // that the existing operator needs to settle an outstanding effect.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256),
+        Err(PgAdmissionError::PendingEffect)
+    ));
+    let release_enabled = |db: &mut Client| -> bool {
+        db.query_one(
+            "SELECT promotion_allowed FROM _stage_control WHERE id='release'",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+    };
+    assert!(release_enabled(&mut scratch.admin));
+
+    // Simulate the already-verified operator settlement using the same
+    // terminal Job/Attempt/reservation columns. No physical release here.
+    scratch
+        .admin
+        .execute(
+            "UPDATE jobs SET resolution='succeeded',current_attempt_id=NULL WHERE job_id=$1",
+            &[&release.job_id],
+        )
+        .unwrap();
+    scratch.admin.execute(
+        "UPDATE attempts SET state='succeeded',result_digest=$2,finished_at_ms=$3 WHERE attempt_id=$1",
+        &[&release.attempt_id, &format!("sha256:{}", "d".repeat(64)), &release.created_at_ms],
+    ).unwrap();
+    // The Job row alone cannot establish release settlement.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256),
+        Err(PgAdmissionError::PendingEffect)
+    ));
+    scratch.admin.execute(
+        "UPDATE concurrency_reservations SET state='released',released_at_ms=$2 WHERE attempt_id=$1",
+        &[&release.attempt_id, &release.created_at_ms],
+    ).unwrap();
+    // A different source/epoch may not revoke the current authority.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&"f".repeat(64)),
+        Err(PgAdmissionError::Unqualified)
+    ));
+    assert!(release_enabled(&mut scratch.admin));
+    // The application role has row-lock permission, but cannot mutate
+    // promotion_allowed. The operation must use existing operator authority.
+    let role = format!("test_release_fence_{}", Uuid::now_v7().simple());
+    scratch.admin.batch_execute(&format!(
+        "CREATE ROLE \"{role}\" NOLOGIN; GRANT USAGE ON SCHEMA \"{}\" TO \"{role}\"; GRANT SELECT ON ALL TABLES IN SCHEMA \"{}\" TO \"{role}\"; GRANT UPDATE(id) ON \"{}\"._stage_control TO \"{role}\"",
+        scratch.name, scratch.name, scratch.name
+    )).unwrap();
+    owner
+        .client
+        .batch_execute(&format!("SET ROLE \"{role}\""))
+        .unwrap();
+    let denied = owner.fence_release_operator_upgrade(&release.expected_source_sha256);
+    owner.client.batch_execute("RESET ROLE").unwrap();
+    scratch
+        .admin
+        .batch_execute(&format!("DROP OWNED BY \"{role}\"; DROP ROLE \"{role}\""))
+        .unwrap();
+    assert!(matches!(
+        denied,
+        Err(PgAdmissionError::Database(ref error))
+            if error.code() == Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    ));
+    assert!(release_enabled(&mut scratch.admin));
+
+    owner
+        .fence_release_operator_upgrade(&release.expected_source_sha256)
+        .unwrap();
+    assert!(!release_enabled(&mut scratch.admin));
+    // Already disabled is not a new upgrade fence or evidence of ownership.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256),
+        Err(PgAdmissionError::Unqualified)
+    ));
+    assert!(matches!(
+        owner.admit_release_effect(&second, &second_request, Path::new(&second_receipt_path)),
+        Err(PgAdmissionError::Unqualified)
+    ));
+    // Historical replay survives revocation; ordinary work is unaffected.
+    assert_eq!(
+        owner
+            .admit_release_effect(&release, &request, Path::new(&receipt_path))
+            .unwrap(),
+        PgAdmissionOutcome::Existing(release.job_id.clone())
+    );
+    assert!(matches!(
+        owner.admit(&payload(
+            "ordinary-during-root-upgrade",
+            "job-during-root-upgrade",
+            "workspace-root-upgrade",
+            1
+        )),
+        Ok(PgAdmissionOutcome::Created(_))
+    ));
 }
 
 #[test]
