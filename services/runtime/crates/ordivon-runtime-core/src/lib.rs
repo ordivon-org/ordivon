@@ -50,6 +50,11 @@ pub use universal::{
 #[cfg(all(feature = "universal-executor", unix))]
 pub use universal::run_job_runner;
 
+#[cfg(all(feature = "runtime-contract", target_os = "linux"))]
+pub use runtime::inspect_incremental_cache;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::observe_storage_pressure;
+
 #[cfg(feature = "runtime-contract")]
 pub use runtime::{
     runtime_release_effect_id, runtime_release_request_identity_digest, ArtifactContentMetadata,

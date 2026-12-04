@@ -860,7 +860,9 @@ fn pg_release_effect_atomic_admission_and_generic_dispatch_fence() {
 
     assert!(
         matches!(
-            app.admit_release_effect(&input, &request, &receipt),
+            app.admit_release_effect(&input, &request, &receipt, &|| panic!(
+                "unqualified admission must not invoke the Workspace guard"
+            )),
             Err(PgAdmissionError::Unqualified)
         ),
         "a qualified general Job writer cannot self-qualify a ReleaseEffect"
@@ -894,13 +896,15 @@ fn pg_release_effect_atomic_admission_and_generic_dispatch_fence() {
         )
         .unwrap();
     assert_eq!(
-        app.admit_release_effect(&input, &request, &receipt)
+        app.admit_release_effect(&input, &request, &receipt, &|| Ok(()))
             .unwrap(),
         PgAdmissionOutcome::Created(job.clone())
     );
     assert_eq!(
-        app.admit_release_effect(&input, &request, &receipt)
-            .unwrap(),
+        app.admit_release_effect(&input, &request, &receipt, &|| panic!(
+            "exact replay must not invoke the Workspace guard"
+        ))
+        .unwrap(),
         PgAdmissionOutcome::Existing(job.clone()),
         "exact replay must not create another effect"
     );
@@ -914,8 +918,10 @@ fn pg_release_effect_atomic_admission_and_generic_dispatch_fence() {
         )
         .unwrap();
     assert_eq!(
-        app.admit_release_effect(&input, &request, &receipt)
-            .unwrap(),
+        app.admit_release_effect(&input, &request, &receipt, &|| panic!(
+            "revoked exact replay must not invoke the Workspace guard"
+        ))
+        .unwrap(),
         PgAdmissionOutcome::Existing(job.clone()),
         "exact replay after release revocation must retain original identity"
     );

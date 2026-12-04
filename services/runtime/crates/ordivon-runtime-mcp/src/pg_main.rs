@@ -41,6 +41,29 @@ mod windows_service;
 
 #[cfg(any(target_os = "linux", windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args.len() == 2 && args[0] == "--inspect-incremental-cache" {
+            let path =
+                ordivon_runtime_core::inspect_incremental_cache(std::path::Path::new(&args[1]))?;
+            println!("{}", serde_json::to_string(&path)?);
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().skip(1).eq(["--storage-pressure-plan"]) {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::io::stdin().take(1_048_577).read_to_end(&mut bytes)?;
+        if bytes.len() > 1_048_576 {
+            return Err("storage pressure request exceeds 1 MiB".into());
+        }
+        let request = serde_json::from_slice(&bytes)?;
+        let observation = ordivon_runtime_core::observe_storage_pressure(&request)?;
+        println!("{}", serde_json::to_string(&observation)?);
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         // Load the private env before any Tokio worker or SCM thread exists.

@@ -578,6 +578,30 @@ def receipt_path(root: Path, now_ms: int) -> Path:
     return candidate
 
 
+def native_pressure_plan(*, now_ms, policy, registry, state):
+    """Consume the existing PG Rust binary; never fall back to a second decision path."""
+    configured = os.environ.get("ORDIVON_RUNTIME_PG")
+    if configured:
+        binary = Path(configured)
+        if (not binary.is_absolute() or not binary.is_file() or
+                binary.is_symlink() or not os.access(binary, os.X_OK)):
+            raise RuntimeError("ORDIVON_RUNTIME_PG must name an absolute executable")
+    else:
+        binary = operator_program("ordivon-runtime-pg")
+    result = subprocess.run(
+        [str(binary), "--storage-pressure-plan"],
+        input=json.dumps({"nowMs": now_ms, "policy": policy,
+                          "registry": registry, "state": state}),
+        capture_output=True, text=True, timeout=25, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("native PG pressure observation unavailable")
+    value = json.loads(result.stdout)
+    if not isinstance(value, dict) or not isinstance(value.get("decision"), dict) or not isinstance(value.get("samples"), list):
+        raise RuntimeError("native PG pressure observation malformed")
+    return value
+
+
 def observe(args: argparse.Namespace) -> dict[str, object]:
     policy = load_policy(args.policy_file)
     host_path = Path(str(policy["hostStoragePath"]))
@@ -588,35 +612,32 @@ def observe(args: argparse.Namespace) -> dict[str, object]:
     if args.command in ("sample-pg", "cycle-pg"):
         registry = pg_registry_signal(args.env_file, args.env_overlay, carrier_path=host_path)
         carrier = registry["storageCarrier"]
+        previous = state.get("registrySignal")
+        if (not isinstance(previous, dict) or previous.get("backend") != "postgresql"
+                or previous.get("writerEpoch") != registry["writerEpoch"]
+                or previous.get("storageCarrier") != carrier):
+            state = {"schemaVersion": SCHEMA_VERSION, "samples": [], "zeroYieldStreak": 0}
         before = host_path.stat()
-        free = physical_free_bytes(host_path)
+        native = native_pressure_plan(now_ms=now_ms, policy=policy, registry=registry, state=state)
         after = host_path.stat()
         if (not isinstance(carrier, dict) or
                 (before.st_dev, before.st_ino) != (carrier["device"], carrier["inode"]) or
                 (after.st_dev, after.st_ino) != (carrier["device"], carrier["inode"]) or
                 str(host_path.resolve(strict=True)) != carrier["path"]):
             raise RuntimeError("PG pressure carrier changed during observation")
-        previous = state.get("registrySignal")
-        if (not isinstance(previous, dict) or previous.get("backend") != "postgresql"
-                or previous.get("writerEpoch") != registry["writerEpoch"]
-                or previous.get("storageCarrier") != carrier):
-            state = {"schemaVersion": SCHEMA_VERSION, "samples": [], "zeroYieldStreak": 0}
+        samples, decision = native["samples"], native["decision"]
+        free = decision["freeBytes"]
+    elif args.command == "observe-pg":
+        registry = pg_registry_signal(args.env_file, args.env_overlay)
+        native = native_pressure_plan(now_ms=now_ms, policy=policy, registry=registry, state=state)
+        samples, decision = native["samples"], native["decision"]
+        free = decision["freeBytes"]
     else:
         free = physical_free_bytes(host_path)
-        registry = (
-            pg_registry_signal(args.env_file, args.env_overlay)
-            if args.command == "observe-pg"
-            else registry_signal(args.database, args.busy_timeout_ms)
-        )
-    samples = normalized_samples(state, now_ms, free, int(policy["sampleWindowSeconds"]))
-    decision = decide(
-        now_ms=now_ms,
-        free_bytes=free,
-        registry=registry,
-        state=state,
-        policy=policy,
-        samples=samples,
-    )
+        registry = registry_signal(args.database, args.busy_timeout_ms)
+        samples = normalized_samples(state, now_ms, free, int(policy["sampleWindowSeconds"]))
+        decision = decide(now_ms=now_ms, free_bytes=free, registry=registry,
+                          state=state, policy=policy, samples=samples)
     if args.command in ("sample-pg", "cycle-pg"):
         state.update({"schemaVersion": SCHEMA_VERSION, "samples": samples,
                       "registrySignal": registry, "lastObservedAtMs": now_ms,
