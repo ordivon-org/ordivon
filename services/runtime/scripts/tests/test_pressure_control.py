@@ -631,6 +631,8 @@ class PressureControlTests(unittest.TestCase):
         timer = TIMER.read_text(encoding="utf-8")
         self.assertIn("ordivon-runtime-pressure-control cycle-pg", service)
         self.assertNotIn("--database", service)
+        self.assertIn("PYTHONPATH=/usr/local/libexec/ordivon/pg-release-operator", service)
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", service)
         self.assertIn("--reclaim-lock-file /run/ordivon-runtime-pg-reclaim.lock", service)
         self.assertEqual(self.policy["hostStoragePath"], "/var/lib/ordivon/pg-candidate")
         self.assertNotIn("ordivon-runtime-reclaim apply", service)
