@@ -54,6 +54,7 @@ pub struct RootBundleIntent {
 #[serde(deny_unknown_fields)]
 struct DispatcherDrainPreimage {
     journal_digest: String,
+    unit: crate::runtime::platform::linux::DispatcherUnitIdentity,
     timer_enabled: bool,
     timer_active: bool,
 }
@@ -406,7 +407,11 @@ impl RootBundleIntent {
     fn drain_preimage(
         journal: &Path,
         digest: &str,
-        initial: Option<(bool, bool)>,
+        initial: Option<(
+            bool,
+            bool,
+            crate::runtime::platform::linux::DispatcherUnitIdentity,
+        )>,
     ) -> io::Result<DispatcherDrainPreimage> {
         let intent = Self::read(journal)?;
         let parent = parent_for(&intent.live, &intent.staged, journal)?;
@@ -417,13 +422,14 @@ impl RootBundleIntent {
         let record: DispatcherDrainPreimage = match read_private(&parent, &marker) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(other)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let (timer_enabled, timer_active) =
+                let (timer_enabled, timer_active, unit) =
                     initial.ok_or_else(|| invalid("dispatcher drain preimage not published"))?;
                 if Self::observe(journal)? != RootBundlePhase::Prepared {
                     return Err(invalid("cannot invent dispatcher preimage after exchange"));
                 }
                 let record = DispatcherDrainPreimage {
                     journal_digest: digest.to_owned(),
+                    unit,
                     timer_enabled,
                     timer_active,
                 };
@@ -474,9 +480,10 @@ impl RootBundleIntent {
             let preimage = Self::drain_preimage(
                 journal,
                 &digest,
-                Some((observed.timer_enabled, observed.timer_active)),
+                Some((observed.timer_enabled, observed.timer_active, observed.unit)),
             )?;
-            if (observed.timer_enabled && !preimage.timer_enabled)
+            if observed.unit != preimage.unit
+                || (observed.timer_enabled && !preimage.timer_enabled)
                 || (observed.timer_active && !preimage.timer_active)
             {
                 return Err(invalid(
@@ -669,11 +676,28 @@ mod tests {
         RootBundleIntent::prepare(&live, &staged, &journal, old, new).unwrap();
         let digest = RootBundleIntent::journal_digest(&journal).unwrap();
         assert!(RootBundleIntent::drain_preimage(&journal, &digest, None).is_err());
-        let preimage =
-            RootBundleIntent::drain_preimage(&journal, &digest, Some((true, true))).unwrap();
+        let preimage = RootBundleIntent::drain_preimage(
+            &journal,
+            &digest,
+            Some((
+                true,
+                true,
+                crate::runtime::platform::linux::DispatcherUnitIdentity::Legacy,
+            )),
+        )
+        .unwrap();
         assert!(preimage.timer_enabled && preimage.timer_active);
         assert_eq!(
-            RootBundleIntent::drain_preimage(&journal, &digest, Some((false, false))).unwrap(),
+            RootBundleIntent::drain_preimage(
+                &journal,
+                &digest,
+                Some((
+                    false,
+                    false,
+                    crate::runtime::platform::linux::DispatcherUnitIdentity::Candidate
+                ))
+            )
+            .unwrap(),
             preimage
         );
         assert!(RootBundleIntent::drain_preimage(&journal, &sha256_bytes(b"wrong"), None).is_err());
@@ -683,7 +707,16 @@ mod tests {
             preimage
         );
         fs::remove_file(RootBundleIntent::drain_marker(&journal).unwrap()).unwrap();
-        assert!(RootBundleIntent::drain_preimage(&journal, &digest, Some((false, false))).is_err());
+        assert!(RootBundleIntent::drain_preimage(
+            &journal,
+            &digest,
+            Some((
+                false,
+                false,
+                crate::runtime::platform::linux::DispatcherUnitIdentity::Candidate
+            ))
+        )
+        .is_err());
     }
 
     #[test]

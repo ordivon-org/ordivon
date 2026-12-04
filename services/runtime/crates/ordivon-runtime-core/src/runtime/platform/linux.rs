@@ -651,17 +651,48 @@ fn observe_release_dispatcher_unit(unit: &str) -> RuntimeResult<BTreeMap<String,
 /// Native readback for the existing release dispatcher.
 #[cfg(target_os = "linux")]
 pub(crate) fn release_dispatcher_quiescent() -> RuntimeResult<bool> {
-    Ok(release_dispatcher_drain_state()?.step == DispatcherDrainStep::Quiescent)
+    let state = release_dispatcher_drain_state()?;
+    Ok(state.unit == DispatcherUnitIdentity::Candidate
+        && state.step == DispatcherDrainStep::Quiescent)
 }
 
-fn release_dispatcher_exact_exec(service: &BTreeMap<String, String>) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum DispatcherUnitIdentity {
+    Legacy,
+    Candidate,
+}
+
+const DISPATCHER_LEGACY_SHA256: &str =
+    "sha256:a4d9ef120bd4bcb66dff6321cf218dc83c8ec51f6010aec4bb3d50c9be2171a2";
+const DISPATCHER_CANDIDATE: &[u8] =
+    include_bytes!("../../../../../packaging/systemd/ordivon-runtime-pg-release-dispatch.service");
+
+fn dispatcher_unit_identity(bytes: &[u8]) -> Option<DispatcherUnitIdentity> {
+    if bytes == DISPATCHER_CANDIDATE {
+        Some(DispatcherUnitIdentity::Candidate)
+    } else if crate::universal::sha256_bytes(bytes) == DISPATCHER_LEGACY_SHA256 {
+        Some(DispatcherUnitIdentity::Legacy)
+    } else {
+        None
+    }
+}
+
+fn release_dispatcher_exact_exec(
+    service: &BTreeMap<String, String>,
+    unit: DispatcherUnitIdentity,
+) -> bool {
     // The active manager's effective command must consume the exact root
     // bundle, including -B so a first import cannot pollute its sealed
     // namespace. Do not compare process-specific execution timestamps.
     const EXPECTED_EXEC: &str = "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; ";
+    let legacy = EXPECTED_EXEC.replace("python -B ", "python ");
+    let expected = match unit {
+        DispatcherUnitIdentity::Candidate => EXPECTED_EXEC,
+        DispatcherUnitIdentity::Legacy => &legacy,
+    };
     service
         .get("ExecStart")
-        .and_then(|value| value.strip_prefix(EXPECTED_EXEC))
+        .and_then(|value| value.strip_prefix(expected))
         .and_then(|value| value.strip_suffix(" }"))
         .is_some_and(|tail| !tail.is_empty() && !tail.contains(['{', '}']))
 }
@@ -670,6 +701,7 @@ fn release_dispatcher_snapshot_quiescent(
     timer: &BTreeMap<String, String>,
     service: &BTreeMap<String, String>,
     timer_after: &BTreeMap<String, String>,
+    unit: DispatcherUnitIdentity,
 ) -> bool {
     let matches = |p: &BTreeMap<String, String>, pairs: &[(&str, &str)]| {
         pairs
@@ -680,7 +712,7 @@ fn release_dispatcher_snapshot_quiescent(
     // or merely stopped. Require positive natural drain evidence, not a
     // missing unit, failed process or pending manager job. The existing
     // PG upgrade fence and exclusive dispatcher lock remain independent.
-    release_dispatcher_exact_exec(service)
+    release_dispatcher_exact_exec(service, unit)
         && timer == timer_after
         && matches(
             timer,
@@ -727,6 +759,7 @@ pub(crate) enum DispatcherDrainStep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DispatcherDrainState {
+    pub unit: DispatcherUnitIdentity,
     pub timer_enabled: bool,
     pub timer_active: bool,
     pub step: DispatcherDrainStep,
@@ -736,6 +769,7 @@ fn dispatcher_drain_state(
     timer: &BTreeMap<String, String>,
     service: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,
+    unit: DispatcherUnitIdentity,
 ) -> Option<DispatcherDrainState> {
     let exact = |p: &BTreeMap<String, String>, pairs: &[(&str, &str)]| {
         pairs
@@ -743,7 +777,7 @@ fn dispatcher_drain_state(
             .all(|(k, v)| p.get(*k).is_some_and(|value| value == v))
     };
     if timer != after
-        || !release_dispatcher_exact_exec(service)
+        || !release_dispatcher_exact_exec(service, unit)
         || !exact(
             timer,
             &[
@@ -809,12 +843,13 @@ fn dispatcher_drain_state(
         DispatcherDrainStep::DisableTimer
     } else if timer_active {
         DispatcherDrainStep::StopTimer
-    } else if release_dispatcher_snapshot_quiescent(timer, service, after) {
+    } else if release_dispatcher_snapshot_quiescent(timer, service, after, unit) {
         DispatcherDrainStep::Quiescent
     } else {
         DispatcherDrainStep::AwaitService
     };
     Some(DispatcherDrainState {
+        unit,
         timer_enabled,
         timer_active,
         step,
@@ -838,23 +873,10 @@ pub(crate) fn release_dispatcher_drain_state() -> RuntimeResult<DispatcherDrainS
             false,
         )
     };
-    for (unit, observed, expected) in [
-        (
-            RELEASE_DISPATCH_TIMER,
-            &timer,
-            include_bytes!(
-                "../../../../../packaging/systemd/ordivon-runtime-pg-release-dispatch.timer"
-            )
-            .as_slice(),
-        ),
-        (
-            RELEASE_DISPATCH_SERVICE,
-            &service,
-            include_bytes!(
-                "../../../../../packaging/systemd/ordivon-runtime-pg-release-dispatch.service"
-            )
-            .as_slice(),
-        ),
+    let mut identity = None;
+    for (unit, observed) in [
+        (RELEASE_DISPATCH_TIMER, &timer),
+        (RELEASE_DISPATCH_SERVICE, &service),
     ] {
         let file = Path::new("/etc/systemd/system").join(unit);
         let metadata = fs::symlink_metadata(&file).map_err(|_| invalid())?;
@@ -863,12 +885,24 @@ pub(crate) fn release_dispatcher_drain_state() -> RuntimeResult<DispatcherDrainS
             || metadata.mode() & 0o022 != 0
             || observed.get("FragmentPath").map(String::as_str) != file.to_str()
             || observed.get("DropInPaths").map(String::as_str) != Some("")
-            || fs::read(&file).map_err(|_| invalid())? != expected
         {
             return Err(invalid());
         }
+        let bytes = fs::read(&file).map_err(|_| invalid())?;
+        if unit == RELEASE_DISPATCH_TIMER {
+            if bytes
+                != include_bytes!(
+                    "../../../../../packaging/systemd/ordivon-runtime-pg-release-dispatch.timer"
+                )
+            {
+                return Err(invalid());
+            }
+        } else {
+            identity = dispatcher_unit_identity(&bytes);
+        }
     }
-    dispatcher_drain_state(&timer, &service, &after).ok_or_else(invalid)
+    dispatcher_drain_state(&timer, &service, &after, identity.ok_or_else(invalid)?)
+        .ok_or_else(invalid)
 }
 
 /// Perform at most one fixed timer operation. No service stop/kill, no
@@ -913,7 +947,10 @@ pub(crate) fn release_dispatcher_drain_step(
         ));
     }
     let observed = release_dispatcher_drain_state()?;
-    if observed.timer_enabled || (verb == "stop" && observed.timer_active) {
+    if observed.unit != expected.unit
+        || observed.timer_enabled
+        || (verb == "stop" && observed.timer_active)
+    {
         return Err(RuntimeError::new(
             RuntimeErrorCode::ToolFailed,
             "release dispatcher timer effect not independently observed",
@@ -1701,10 +1738,13 @@ mod tests {
             ("Result", "success"),
         ]);
         assert!(release_dispatcher_snapshot_quiescent(
-            &timer, &service, &timer
+            &timer,
+            &service,
+            &timer,
+            DispatcherUnitIdentity::Candidate
         ));
         assert_eq!(
-            dispatcher_drain_state(&timer, &service, &timer)
+            dispatcher_drain_state(&timer, &service, &timer, DispatcherUnitIdentity::Candidate)
                 .unwrap()
                 .step,
             DispatcherDrainStep::Quiescent
@@ -1714,28 +1754,49 @@ mod tests {
         running_timer.insert("ActiveState".into(), "active".into());
         running_timer.insert("SubState".into(), "waiting".into());
         assert_eq!(
-            dispatcher_drain_state(&running_timer, &service, &running_timer)
-                .unwrap()
-                .step,
+            dispatcher_drain_state(
+                &running_timer,
+                &service,
+                &running_timer,
+                DispatcherUnitIdentity::Candidate
+            )
+            .unwrap()
+            .step,
             DispatcherDrainStep::DisableTimer
         );
         running_timer.insert("UnitFileState".into(), "disabled".into());
         assert_eq!(
-            dispatcher_drain_state(&running_timer, &service, &running_timer)
-                .unwrap()
-                .step,
+            dispatcher_drain_state(
+                &running_timer,
+                &service,
+                &running_timer,
+                DispatcherUnitIdentity::Candidate
+            )
+            .unwrap()
+            .step,
             DispatcherDrainStep::StopTimer
         );
         let mut running_service = service.clone();
         running_service.insert("ActiveState".into(), "activating".into());
         running_service.insert("MainPID".into(), "1234".into());
         assert_eq!(
-            dispatcher_drain_state(&timer, &running_service, &timer)
-                .unwrap()
-                .step,
+            dispatcher_drain_state(
+                &timer,
+                &running_service,
+                &timer,
+                DispatcherUnitIdentity::Candidate
+            )
+            .unwrap()
+            .step,
             DispatcherDrainStep::AwaitService
         );
-        assert!(dispatcher_drain_state(&timer, &service, &running_timer).is_none());
+        assert!(dispatcher_drain_state(
+            &timer,
+            &service,
+            &running_timer,
+            DispatcherUnitIdentity::Candidate
+        )
+        .is_none());
 
         for (key, value) in [
             ("UnitFileState", "enabled"),
@@ -1749,11 +1810,21 @@ mod tests {
             let mut bad = timer.clone();
             bad.insert(key.into(), value.into());
             assert!(
-                !release_dispatcher_snapshot_quiescent(&bad, &service, &bad),
+                !release_dispatcher_snapshot_quiescent(
+                    &bad,
+                    &service,
+                    &bad,
+                    DispatcherUnitIdentity::Candidate
+                ),
                 "{key}"
             );
             assert!(
-                !release_dispatcher_snapshot_quiescent(&timer, &service, &bad),
+                !release_dispatcher_snapshot_quiescent(
+                    &timer,
+                    &service,
+                    &bad,
+                    DispatcherUnitIdentity::Candidate
+                ),
                 "timer raced"
             );
         }
@@ -1770,10 +1841,47 @@ mod tests {
             let mut bad = service.clone();
             bad.insert(key.into(), value.into());
             assert!(
-                !release_dispatcher_snapshot_quiescent(&timer, &bad, &timer),
+                !release_dispatcher_snapshot_quiescent(
+                    &timer,
+                    &bad,
+                    &timer,
+                    DispatcherUnitIdentity::Candidate
+                ),
                 "{key}"
             );
         }
+        let mut legacy = service.clone();
+        legacy.insert(
+            "ExecStart".into(),
+            service["ExecStart"].replace("python -B ", "python "),
+        );
+        assert!(
+            dispatcher_drain_state(&timer, &legacy, &timer, DispatcherUnitIdentity::Legacy)
+                .is_some()
+        );
+        assert!(
+            dispatcher_drain_state(&timer, &legacy, &timer, DispatcherUnitIdentity::Candidate)
+                .is_none()
+        );
+        assert!(
+            dispatcher_drain_state(&timer, &service, &timer, DispatcherUnitIdentity::Legacy)
+                .is_none()
+        );
+        assert_eq!(
+            dispatcher_unit_identity(DISPATCHER_CANDIDATE),
+            Some(DispatcherUnitIdentity::Candidate)
+        );
+        let old = std::str::from_utf8(DISPATCHER_CANDIDATE).unwrap()
+            .replace("# A Root bundle switch must not create an unqualified __pycache__ after\n# the stage was sealed; -B preserves byte-closed rollback/recovery readback.\n", "")
+            .replace("python -B ", "python ");
+        assert_eq!(
+            dispatcher_unit_identity(old.as_bytes()),
+            Some(DispatcherUnitIdentity::Legacy)
+        );
+        assert_eq!(
+            dispatcher_unit_identity(format!("{old}# drift\n").as_bytes()),
+            None
+        );
         let effective = service.get("ExecStart").unwrap();
         for drifted in [
             effective.replace(" -B ", " "),
@@ -1783,19 +1891,28 @@ mod tests {
         ] {
             let mut bad = service.clone();
             bad.insert("ExecStart".into(), drifted);
-            assert!(!release_dispatcher_snapshot_quiescent(&timer, &bad, &timer));
+            assert!(!release_dispatcher_snapshot_quiescent(
+                &timer,
+                &bad,
+                &timer,
+                DispatcherUnitIdentity::Candidate
+            ));
         }
         let mut missing_exec = service.clone();
         missing_exec.remove("ExecStart");
         assert!(!release_dispatcher_snapshot_quiescent(
             &timer,
             &missing_exec,
-            &timer
+            &timer,
+            DispatcherUnitIdentity::Candidate
         ));
         let mut missing = service.clone();
         missing.remove("ControlGroup");
         assert!(!release_dispatcher_snapshot_quiescent(
-            &timer, &missing, &timer
+            &timer,
+            &missing,
+            &timer,
+            DispatcherUnitIdentity::Candidate
         ));
     }
 
