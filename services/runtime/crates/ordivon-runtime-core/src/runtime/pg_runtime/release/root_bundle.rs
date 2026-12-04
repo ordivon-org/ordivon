@@ -370,11 +370,8 @@ impl RootBundleIntent {
             Ok(digest) => digest,
             Err(error) => return Ok(Err(error)),
         };
-        store.with_release_operator_upgrade_fence(expected_source, &digest, || {
-            if Self::journal_digest(journal)? != digest {
-                return Err(invalid("upgrade journal identity changed"));
-            }
-            Self::apply(journal)
+        Self::apply_fenced_after_quiescence(store, expected_source, journal, &digest, false, || {
+            crate::runtime::platform::linux::release_dispatcher_quiescent().map_err(other)
         })
     }
 
@@ -389,12 +386,53 @@ impl RootBundleIntent {
             Ok(digest) => digest,
             Err(error) => return Ok(Err(error)),
         };
-        store.with_release_operator_upgrade_fence(expected_source, &digest, || {
+        Self::apply_fenced_after_quiescence(store, expected_source, journal, &digest, true, || {
+            crate::runtime::platform::linux::release_dispatcher_quiescent().map_err(other)
+        })
+    }
+
+    // A test seam for the independent service observation, not a public
+    // mutation API. The production wrappers always use actual systemd.
+    fn apply_fenced_after_quiescence(
+        store: &mut crate::pg_admission::PgAdmissionStore,
+        expected_source: &str,
+        journal: &Path,
+        digest: &str,
+        rollback: bool,
+        observe_quiescence: impl FnOnce() -> io::Result<bool>,
+    ) -> Result<io::Result<RootBundlePhase>, crate::pg_admission::PgAdmissionError> {
+        store.with_release_operator_upgrade_fence(expected_source, digest, || {
             if Self::journal_digest(journal)? != digest {
                 return Err(invalid("upgrade journal identity changed"));
             }
-            Self::rollback(journal)
+            if !observe_quiescence()? {
+                return Err(invalid("release dispatcher is not persistently quiescent"));
+            }
+            if rollback {
+                Self::rollback(journal)
+            } else {
+                Self::apply(journal)
+            }
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_fenced_exchange(
+        store: &mut crate::pg_admission::PgAdmissionStore,
+        expected_source: &str,
+        journal: &Path,
+        rollback: bool,
+        quiescent: bool,
+    ) -> Result<io::Result<RootBundlePhase>, crate::pg_admission::PgAdmissionError> {
+        let digest = Self::journal_digest(journal).unwrap();
+        Self::apply_fenced_after_quiescence(
+            store,
+            expected_source,
+            journal,
+            &digest,
+            rollback,
+            || Ok(quiescent),
+        )
     }
 
     /// Resume one install intent. An already exchanged namespace is not toggled.

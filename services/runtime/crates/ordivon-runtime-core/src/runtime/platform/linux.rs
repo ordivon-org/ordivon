@@ -631,9 +631,83 @@ pub(crate) fn systemctl_show(unit_name: &str) -> RuntimeResult<BTreeMap<String, 
     parse_systemctl_show_output(output)
 }
 
+/// Native readback for the existing release dispatcher, including its
+/// persistent timer state. Reuse the bounded command runner and strict
+/// property parser; no unit changes or generic privileged action.
+pub(crate) fn release_dispatcher_quiescent() -> RuntimeResult<bool> {
+    const TIMER: &str = "ordivon-runtime-pg-release-dispatch.timer";
+    const SERVICE: &str = "ordivon-runtime-pg-release-dispatch.service";
+    fn observe(unit: &str) -> RuntimeResult<BTreeMap<String, String>> {
+        let mut command = Command::new("/usr/bin/systemctl");
+        command.args([
+            "--system", "show", unit,
+            "--property=Id,LoadState,ActiveState,SubState,Job,UnitFileState,MainPID,ControlGroup,Result,Triggers,TriggeredBy",
+        ]);
+        let output = bounded_observation_output(
+            &mut command,
+            SYSTEMCTL_OBSERVATION_TIMEOUT,
+            "release dispatcher systemctl show",
+        )?;
+        parse_systemctl_properties(output)
+    }
+    let before = observe(TIMER)?;
+    let service = observe(SERVICE)?;
+    let after = observe(TIMER)?;
+    Ok(release_dispatcher_snapshot_quiescent(
+        &before, &service, &after,
+    ))
+}
+
+fn release_dispatcher_snapshot_quiescent(
+    timer: &BTreeMap<String, String>,
+    service: &BTreeMap<String, String>,
+    timer_after: &BTreeMap<String, String>,
+) -> bool {
+    let matches = |p: &BTreeMap<String, String>, pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .all(|(k, v)| p.get(*k).is_some_and(|value| value == v))
+    };
+    // Only a persistently disabled timer qualifies, never enabled-runtime
+    // or merely stopped. Require positive natural drain evidence, not a
+    // missing unit, failed process or pending manager job. The existing
+    // PG upgrade fence and exclusive dispatcher lock remain independent.
+    timer == timer_after
+        && matches(
+            timer,
+            &[
+                ("Id", "ordivon-runtime-pg-release-dispatch.timer"),
+                ("LoadState", "loaded"),
+                ("ActiveState", "inactive"),
+                ("SubState", "dead"),
+                ("Job", ""),
+                ("UnitFileState", "disabled"),
+                ("Triggers", "ordivon-runtime-pg-release-dispatch.service"),
+                ("TriggeredBy", ""),
+                ("Result", "success"),
+            ],
+        )
+        && matches(
+            service,
+            &[
+                ("Id", "ordivon-runtime-pg-release-dispatch.service"),
+                ("LoadState", "loaded"),
+                ("ActiveState", "inactive"),
+                ("SubState", "dead"),
+                ("Job", ""),
+                ("UnitFileState", "static"),
+                ("TriggeredBy", "ordivon-runtime-pg-release-dispatch.timer"),
+                ("Triggers", ""),
+                ("MainPID", "0"),
+                ("ControlGroup", ""),
+                ("Result", "success"),
+            ],
+        )
+}
+
 /// Strict native observation parses systemctl's completed output; the OS
 /// command's status is an observation, never an execution/disposition fact.
-fn parse_systemctl_show_output(output: Output) -> RuntimeResult<BTreeMap<String, String>> {
+fn parse_systemctl_properties(output: Output) -> RuntimeResult<BTreeMap<String, String>> {
     // A nonzero exit is not an authoritative partial snapshot, even when
     // systemctl emitted some properties before losing its manager connection.
     // No NativeStop/Runner recovery caller may infer negative Unit truth.
@@ -683,6 +757,11 @@ fn parse_systemctl_show_output(output: Output) -> RuntimeResult<BTreeMap<String,
             ));
         }
     }
+    Ok(properties)
+}
+
+fn parse_systemctl_show_output(output: Output) -> RuntimeResult<BTreeMap<String, String>> {
+    let properties = parse_systemctl_properties(output)?;
     // LoadState=not-found and ActiveState=inactive are POSITIVE observations
     // of absence. Missing values must never be synthesized as that state.
     // The absence of a Unit.Job is equally important: it gates irreversible
@@ -1366,6 +1445,82 @@ mod tests {
 
     // All these samples are subprocess output, not mocked PG outcomes. Native
     // systemd consumers must never learn "not-found" from missing output.
+    #[test]
+    fn dispatcher_quiescence_requires_persistent_disable_and_exact_natural_drain() {
+        fn fields(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+            entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        }
+        let timer = fields(&[
+            ("Id", "ordivon-runtime-pg-release-dispatch.timer"),
+            ("LoadState", "loaded"),
+            ("ActiveState", "inactive"),
+            ("SubState", "dead"),
+            ("Job", ""),
+            ("UnitFileState", "disabled"),
+            ("Triggers", "ordivon-runtime-pg-release-dispatch.service"),
+            ("TriggeredBy", ""),
+            ("Result", "success"),
+        ]);
+        let service = fields(&[
+            ("Id", "ordivon-runtime-pg-release-dispatch.service"),
+            ("LoadState", "loaded"),
+            ("ActiveState", "inactive"),
+            ("SubState", "dead"),
+            ("Job", ""),
+            ("UnitFileState", "static"),
+            ("TriggeredBy", "ordivon-runtime-pg-release-dispatch.timer"),
+            ("Triggers", ""),
+            ("MainPID", "0"),
+            ("ControlGroup", ""),
+            ("Result", "success"),
+        ]);
+        assert!(release_dispatcher_snapshot_quiescent(
+            &timer, &service, &timer
+        ));
+        for (key, value) in [
+            ("UnitFileState", "enabled"),
+            ("UnitFileState", "enabled-runtime"),
+            ("ActiveState", "active"),
+            ("Job", "101"),
+            ("LoadState", "not-found"),
+            ("Triggers", "unrelated.service"),
+        ] {
+            let mut bad = timer.clone();
+            bad.insert(key.into(), value.into());
+            assert!(
+                !release_dispatcher_snapshot_quiescent(&bad, &service, &bad),
+                "{key}"
+            );
+            assert!(
+                !release_dispatcher_snapshot_quiescent(&timer, &service, &bad),
+                "timer raced"
+            );
+        }
+        for (key, value) in [
+            ("MainPID", "1"),
+            ("ControlGroup", "/system.slice/fixture.service"),
+            ("Job", "101"),
+            ("Result", "exit-code"),
+            ("ActiveState", "activating"),
+            ("TriggeredBy", "unrelated.timer"),
+        ] {
+            let mut bad = service.clone();
+            bad.insert(key.into(), value.into());
+            assert!(
+                !release_dispatcher_snapshot_quiescent(&timer, &bad, &timer),
+                "{key}"
+            );
+        }
+        let mut missing = service.clone();
+        missing.remove("ControlGroup");
+        assert!(!release_dispatcher_snapshot_quiescent(
+            &timer, &missing, &timer
+        ));
+    }
+
     #[test]
     fn incomplete_systemctl_show_cannot_invent_not_found_or_inactive() {
         let output = Command::new("/usr/bin/sh")
