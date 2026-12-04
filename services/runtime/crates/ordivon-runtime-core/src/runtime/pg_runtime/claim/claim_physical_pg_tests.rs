@@ -587,6 +587,9 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
                 "--nocapture",
             ])
             .env("ORDIVON_TEST_CACHE_POSTDETACH_FIXTURE", input.to_string())
+            // The parent qualifies the child's physical effect and SIGKILL.
+            // Do not interleave the child's libtest stdout with the parent's receipt.
+            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
