@@ -19,6 +19,7 @@ import uuid
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
+STORE_ROOT = Path("/var/lib/ordivon/pg-candidate")
 GIB = 1024**3
 MIB = 1024**2
 WK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -286,7 +287,7 @@ def run(args):
     files = effective_files()
     env = native["effective_environment"](files[0], files[1:])
     root = Path(env["ORDIVON_PG_STORE_ROOT"])
-    if root != Path("/var/lib/ordivon/pg-candidate"):
+    if root != STORE_ROOT:
         raise ValueError("unexpected-runtime-store")
     for p in (root, root / "cache", root / "cache/.prune-detached", root / "workspaces",
               root / "workspace-records", root / "lifecycle-receipts"):
