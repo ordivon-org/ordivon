@@ -51,6 +51,9 @@ pub use universal::{
 pub use universal::run_job_runner;
 
 #[cfg(feature = "runtime-contract")]
+pub use runtime::observe_storage_pressure;
+
+#[cfg(feature = "runtime-contract")]
 pub use runtime::{
     runtime_release_effect_id, runtime_release_request_identity_digest, ArtifactContentMetadata,
     ArtifactContentReadResult, ArtifactContentRequest, ArtifactDescriptor, ArtifactReadRequest,

@@ -10,7 +10,7 @@ pub struct WorkspaceHeadroomConfig {
 }
 
 #[cfg(unix)]
-fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
+pub(super) fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let encoded = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
@@ -35,7 +35,7 @@ fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
 }
 
 #[cfg(windows)]
-fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
+pub(super) fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let mut encoded = path.as_os_str().encode_wide().collect::<Vec<_>>();
@@ -59,7 +59,7 @@ fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn filesystem_available_bytes(_path: &Path) -> RuntimeResult<u64> {
+pub(super) fn filesystem_available_bytes(_path: &Path) -> RuntimeResult<u64> {
     Err(RuntimeError::new(
         RuntimeErrorCode::ToolUnavailable,
         "workspace carrier free-space observation is unavailable on this platform",
