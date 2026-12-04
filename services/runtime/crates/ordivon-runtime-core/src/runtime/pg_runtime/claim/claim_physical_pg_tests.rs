@@ -54,6 +54,66 @@ fn git(repo: &Path, args: &[&str]) -> String {
 #[test]
 #[ignore = "requires explicitly disposable ORDIVON_PG_TEST_DSN with CREATE ROLE/SCHEMA"]
 fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
+    #[cfg(target_os = "linux")]
+    if let Ok(raw) = std::env::var("ORDIVON_TEST_CACHE_POSTDETACH_FIXTURE") {
+        let input: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let get = |key: &str| input[key].as_str().unwrap();
+        let schema = get("schema");
+        assert!(schema.starts_with("test_claim_"));
+        let store = std::path::PathBuf::from(get("store"));
+        assert_eq!(store.file_name().unwrap(), "runtime-store");
+        let dsn = get("dsn");
+        let mut probe = postgres::Client::connect(dsn, postgres::NoTls).unwrap();
+        assert!(probe
+            .query_one(
+                "SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0));
+        drop(probe);
+        let executor = UniversalExecutorConfig {
+            store_root: store.clone(),
+            workspace_root: None,
+            workspace_uid: None,
+            workspace_gid: None,
+            runner_path: Some("/usr/bin/true".into()),
+            allowed_executable_roots: vec!["/usr/bin".into()],
+            max_runtime_ms: 10000,
+            max_output_bytes: 1024 * 1024,
+        };
+        let runtime = PgRuntime::new(PgRuntimeConfig {
+            dsn: dsn.into(),
+            schema: schema.into(),
+            source_sha256: get("source").into(),
+            harness_spawn_dsn_file: None,
+            harness_issuer_schema: None,
+            harness_dispatch_issuer: None,
+            executor,
+            workspace_headroom: vec![],
+        })
+        .unwrap();
+        let detached = runtime
+            .detach_crate_for_crash_test(
+                get("workspace"),
+                get("head"),
+                get("digest"),
+                get("operation").parse().unwrap(),
+                get("crate"),
+                input["budget"].as_u64().unwrap(),
+            )
+            .unwrap();
+        // This marker is a test barrier AFTER the native transaction returned.
+        // It is not a product receipt or a production fault-injection option.
+        fs::write(
+            store.join("postdetach-test-ready"),
+            detached.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        loop {
+            thread::park();
+        }
+    }
     let dsn = std::env::var("ORDIVON_PG_TEST_DSN")
         .expect("test-only PostgreSQL DSN is explicitly required");
     let id = Uuid::now_v7().simple().to_string();
@@ -504,6 +564,98 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             fs::read(next_journal.join("result.json")).unwrap()
         );
         eprintln!("PUBLIC_CACHE_ENTRY_REAL_FD_REFUSAL_AND_DISPOSAL_PASS");
+
+        // Deterministic real child-process death after native crate detach,
+        // before disposal. No synthetic deletion of production receipts.
+        let crate_name = "crash_fixture-0123456789abc";
+        let crate_path = live.join(crate_name);
+        let session = crate_path.join("s-123abc-456def-789ghi");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("dep-graph.bin"), b"original graph").unwrap();
+        fs::write(session.join("work-products.bin"), b"compiler products").unwrap();
+        fs::write(session.join("abcdefghijklmnop.o"), b"\x7fELF").unwrap();
+        let crash_op = Uuid::now_v7();
+        let budget = 2u64 * 1024 * 1024 * 1024;
+        let input = serde_json::json!({"dsn":app_dsn,"schema":schema,"source":source_sha,
+            "store":config.store_root,"workspace":workspace_id,"head":edited_head,
+            "digest":edited_digest,"operation":crash_op,"crate":crate_name,"budget":budget});
+        let ready = config.store_root.join("postdetach-test-ready");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "runtime_owned_pin_prevents_close_and_rejects_postclose_birth",
+                "--nocapture",
+            ])
+            .env("ORDIVON_TEST_CACHE_POSTDETACH_FIXTURE", input.to_string())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let observed = loop {
+            if ready.is_file() {
+                break true;
+            }
+            if child.try_wait().unwrap().is_some() || std::time::Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let _ = child.kill();
+        let status = child.wait().unwrap();
+        use std::os::unix::process::ExitStatusExt;
+        assert!(
+            observed && status.signal() == Some(libc::SIGKILL),
+            "child must be killed after committed native detach"
+        );
+        let detached = std::path::PathBuf::from(fs::read_to_string(&ready).unwrap());
+        let journal = config
+            .store_root
+            .join("lifecycle-receipts")
+            .join(format!("native-incremental-{crash_op}"));
+        assert!(detached.is_dir() && !crate_path.exists());
+        assert_eq!(
+            fs::read(journal.join("plan.json")).unwrap(),
+            fs::read(journal.join("detached.json")).unwrap()
+        );
+        assert!(!journal.join("result.json").exists());
+        fs::create_dir_all(&crate_path).unwrap();
+        fs::write(
+            crate_path.join("new-generation"),
+            b"preserve newly generated content",
+        )
+        .unwrap();
+        let resumed = rt
+            .retire_incremental_crate(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                crash_op,
+                crate_name,
+                budget,
+            )
+            .unwrap();
+        assert_eq!(resumed["effect"], "evicted");
+        assert!(!detached.exists());
+        assert_eq!(
+            fs::read(crate_path.join("new-generation")).unwrap(),
+            b"preserve newly generated content"
+        );
+        assert_eq!(
+            fs::read(journal.join("plan.json")).unwrap(),
+            fs::read(journal.join("result.json")).unwrap()
+        );
+        assert_eq!(
+            rt.retire_incremental_crate(
+                workspace_id,
+                &edited_head,
+                &edited_digest,
+                crash_op,
+                crate_name,
+                budget
+            )
+            .unwrap(),
+            resumed
+        );
+        eprintln!("REAL_SIGKILL_AFTER_COMMITTED_CRATE_DETACH_AND_REPLAY_PASS");
 
         assert_eq!(
             universal::workspace_source_state_digest(&config, workspace_id).unwrap(),

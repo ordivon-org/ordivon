@@ -447,6 +447,33 @@ impl PgRuntime {
         )
     }
 
+    // Test-binary-only boundary: the child executes the actual native
+    // scoped detachment with real OS observation, then the parent can
+    // terminate it before disposal without a racy timer or production hook.
+    #[cfg(test)]
+    pub(crate) fn detach_crate_for_crash_test(
+        &self,
+        workspace: &str,
+        head: &str,
+        digest: &str,
+        operation: Uuid,
+        name: &str,
+        budget: u64,
+    ) -> RuntimeResult<PathBuf> {
+        let selection = CrateSelection {
+            name: name.into(),
+            budget,
+        };
+        self.detach_incremental_selection(
+            workspace,
+            head,
+            digest,
+            operation,
+            Some(&selection),
+            |path| require_no_os_consumers(path, true),
+        )
+    }
+
     fn detach_incremental_selection(
         &self,
         workspace: &str,
