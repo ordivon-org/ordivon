@@ -36,6 +36,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::new_with_fsync(false)
+    }
+
+    fn new_with_fsync(durable: bool) -> Self {
         let root =
             PathBuf::from("/var/tmp").join(format!("runtime-pg-mcp-{}", Uuid::now_v7().simple()));
         fs::create_dir(&root).unwrap();
@@ -75,7 +79,7 @@ impl Fixture {
                 "-p",
                 "5432",
                 "-c",
-                "fsync=off",
+                if durable { "fsync=on" } else { "fsync=off" },
                 "-c",
                 "dynamic_shared_memory_type=mmap",
             ]);
@@ -8799,7 +8803,23 @@ fn pg_job_list_exact_key_does_not_substitute_historical_result() {
 #[test]
 #[ignore = "requires disposable PG18, native MCP and owner-locked Python psycopg"]
 fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::new_with_fsync(true);
+    assert_eq!(
+        fixture
+            .db
+            .query_one("SHOW fsync", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "on"
+    );
+    assert_eq!(
+        fixture
+            .db
+            .query_one("SHOW synchronous_commit", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "on"
+    );
     let repo = fixture.repo();
     let endpoint = fixture.endpoint();
     let workspace_id = "ws-buildcache-native-mcp";
@@ -8893,6 +8913,26 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
         ),
     ).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    // Existing local owner config for the native incremental consumer.
+    let runner = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("ordivon-runtime-runner");
+    let native_config = fixture.root.join("native-cache-fixture.env");
+    fs::write(&native_config,format!(
+        "ORDIVON_PG_STORE_ROOT={}\nORDIVON_PG_SOURCE_SHA256={}\nORDIVON_PG_DSN=host={} user=runtime_app dbname=postgres\nORDIVON_PG_SCHEMA=fresh\nORDIVON_PG_BIND={}\nORDIVON_PG_TOKEN={}\nORDIVON_PG_PRINCIPAL=pg-consumer\nORDIVON_PG_RUNNER={}\nORDIVON_PG_EXECUTABLE_ROOTS_JSON=[\"/usr/bin\",\"/bin\"]\n",
+        root.display(),"a".repeat(64),fixture.root.display(),bind,"p".repeat(32),runner.display()
+    )).unwrap();
+    fs::set_permissions(&native_config, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(
+        root.join("lifecycle-receipts"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/ordivon-runtime-pg-buildcache-evict");
     let run_operator = |expected: &str, apply: bool| {
@@ -8917,6 +8957,129 @@ fn pg_buildcache_operator_uses_native_workspace_get_under_admission_fence() {
             .output()
             .expect("owner-locked Python and native cache operator")
     };
+    let incremental = cache.join("cargo/debug/incremental");
+    let session = incremental.join("fixture-123abc/s-123abc-456def-789ghi");
+    fs::create_dir_all(&session).unwrap();
+    let graph = session.join("dep-graph.bin");
+    fs::write(&graph, b"original generation").unwrap();
+    let op = Uuid::now_v7().to_string();
+    let native_command = |expected: &str| {
+        let mut command = Command::new("python3");
+        command
+            .arg("-B")
+            .arg(&script)
+            .arg("--env-file")
+            .arg(&native_config)
+            .arg("--store-root")
+            .arg(&root)
+            .arg("--workspace-id")
+            .arg(workspace_id)
+            .arg("--expected-head")
+            .arg(head)
+            .arg("--expected-source-state-digest")
+            .arg(expected)
+            .arg("--operation-id")
+            .arg(&op)
+            .args(["--incremental-only", "--apply"])
+            .env(
+                "ORDIVON_RUNTIME_PG",
+                env!("CARGO_BIN_EXE_ordivon-runtime-pg"),
+            );
+        command
+    };
+    // The old settled Job cannot override a real open descriptor.
+    let held = fs::File::open(&graph).unwrap();
+    let denied = native_command(digest).output().unwrap();
+    assert_eq!(denied.status.code(), Some(2));
+    assert!(graph.is_file());
+    drop(held);
+    // Kill the actual native child while it is waiting at the PG admission
+    // fence. The same UUID must remain retryable and no filesystem effect
+    // may have happened. No test-only production CLI or timing-only witness.
+    let mut lock = fixture.db.transaction().unwrap();
+    lock.query_one("SELECT pg_advisory_xact_lock($1)", &[&79245017_i64])
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ordivon-runtime-pg"));
+    child
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "C.UTF-8")
+        .env("ORDIVON_PG_STORE_ROOT", &root)
+        .env("ORDIVON_PG_SOURCE_SHA256", "a".repeat(64))
+        .env(
+            "ORDIVON_PG_DSN",
+            format!(
+                "host={} user=runtime_app dbname=postgres",
+                fixture.root.display()
+            ),
+        )
+        .env("ORDIVON_PG_SCHEMA", "fresh")
+        .env("ORDIVON_PG_BIND", bind)
+        .env("ORDIVON_PG_TOKEN", "p".repeat(32))
+        .env("ORDIVON_PG_PRINCIPAL", "pg-consumer")
+        .env("ORDIVON_PG_RUNNER", &runner)
+        .env("ORDIVON_PG_EXECUTABLE_ROOTS_JSON", r#"["/usr/bin","/bin"]"#)
+        .args([
+            "--retire-incremental-cache",
+            workspace_id,
+            head,
+            digest,
+            &op,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = child.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let blocked = loop {
+        let blocked:bool=lock.query_one(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND classid=0 AND objid=79245017 AND objsubid=1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))",
+            &[],
+        ).unwrap().get(0);
+        if blocked || child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break blocked;
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.kill();
+    let killed = child.wait().unwrap();
+    lock.rollback().unwrap();
+    assert!(
+        blocked && !killed.success(),
+        "native child never reached the actual admission wait"
+    );
+    assert_eq!(fs::read(&graph).unwrap(), b"original generation");
+    println!("NATIVE_CHILD_KILLED_AT_REAL_PG_FENCE");
+    let completed = native_command(digest).output().unwrap();
+    assert!(
+        completed.status.success(),
+        "native operator: {}",
+        String::from_utf8_lossy(&completed.stderr)
+    );
+    let native_receipt: Value = serde_json::from_slice(&completed.stdout).unwrap();
+    assert_eq!(native_receipt["operationId"], op);
+    assert_eq!(native_receipt["effect"], "evicted");
+    assert!(!incremental.exists());
+    assert!(cache.join("object.o").is_file());
+    fs::create_dir_all(&session).unwrap();
+    fs::write(&graph, b"new generation").unwrap();
+    // No new effect on response-loss replay with the same operation.
+    let replay = native_command(digest).output().unwrap();
+    assert!(
+        replay.status.success(),
+        "native replay: {}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&replay.stdout).unwrap(),
+        native_receipt
+    );
+    assert_eq!(fs::read(&graph).unwrap(), b"new generation");
+    let journal = PathBuf::from(native_receipt["receipt"].as_str().unwrap());
+    assert_eq!(
+        fs::read(journal.join("plan.json")).unwrap(),
+        fs::read(journal.join("result.json")).unwrap()
+    );
+    println!("NATIVE_INCREMENTAL_OPERATOR_AND_REPLAY_PASS");
     let wrong = format!("sha256:{}", "f".repeat(64));
     assert_ne!(digest, wrong);
     let refused = run_operator(&wrong, true);

@@ -51,6 +51,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
     }
+    // The existing local PG cache operator can apply/recover one exact
+    // incremental generation. No caller-supplied path or MCP method.
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        if args
+            .first()
+            .is_some_and(|arg| arg == "--retire-incremental-cache")
+        {
+            let run = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+                if args.len() != 5 {
+                    return Err("expected Workspace, head, source digest and operation UUID".into());
+                }
+                let text = |i: usize| args[i].to_str().ok_or("invalid UTF-8 operator argument");
+                let workspace = text(1)?;
+                let head = text(2)?;
+                let digest = text(3)?;
+                let operation = text(4)?.parse()?;
+                let startup = config::load_pg_startup()?;
+                let runtime = ordivon_runtime_core::PgRuntime::new(startup.config)?;
+                Ok(runtime.retire_incremental_cache(workspace, head, digest, operation)?)
+            };
+            // Never print an arbitrary PG/environment error: it may include
+            // private connection details. Preserve the operation for recovery.
+            match run() {
+                Ok(report) => println!("{}", serde_json::to_string(&report)?),
+                Err(_) => {
+                    return Err("native incremental retirement requires reconciliation".into())
+                }
+            }
+            return Ok(());
+        }
+    }
     #[cfg(target_os = "linux")]
     if std::env::args().skip(1).eq(["--storage-pressure-plan"]) {
         use std::io::Read;

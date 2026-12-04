@@ -251,6 +251,20 @@ impl PgRuntime {
         source_digest: &str,
         operation: Uuid,
     ) -> RuntimeResult<serde_json::Value> {
+        universal::validate_id(workspace, "workspaceId").map_err(io)?;
+        let hex = |s: &str| {
+            s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if head.len() != 40
+            || !hex(head)
+            || !source_digest
+                .strip_prefix("sha256:")
+                .is_some_and(|d| d.len() == 64 && hex(d))
+            || operation.is_nil()
+        {
+            return Err(uncertain("invalid incremental retirement identity"));
+        }
         let root = self.config.executor.canonical_store_root().map_err(io)?;
         let journal_root = root.join("lifecycle-receipts");
         let journal = journal_root.join(format!("native-incremental-{operation}"));
@@ -291,7 +305,10 @@ impl PgRuntime {
         Ok(
             json!({"kind":"ordivon.pg-native-incremental-cache-retirement",
             "schemaVersion":1,"operationId":operation,"workspaceId":workspace,
-            "effect":"evicted","cacheScope":"cargo-debug-incremental"}),
+            "effect":"evicted","cacheScope":"cargo-debug-incremental",
+            "sourceHead":head,"sourceStateDigest":source_digest,
+            "receipt":journal,
+            "sourceAndArtifactsPreserved":true}),
         )
     }
 

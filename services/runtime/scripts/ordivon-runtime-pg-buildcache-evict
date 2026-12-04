@@ -210,12 +210,17 @@ def assert_source_and_cache(root: Path, wid: str, head: str, *,
     return cache
 
 
-def incremental_cache(cache: Path) -> Path:
-    """Consume the native PG Runtime's read-only scope classifier."""
+def native_pg_binary() -> Path:
     configured = os.environ.get("ORDIVON_RUNTIME_PG")
     binary = Path(configured) if configured else Path(__file__).resolve().with_name("ordivon-runtime-pg")
     if not binary.is_absolute() or not binary.is_file() or binary.is_symlink() or not os.access(binary, os.X_OK):
         raise RuntimeError("native incremental cache observation unavailable")
+    return binary
+
+
+def incremental_cache(cache: Path) -> Path:
+    """Consume the native PG Runtime's read-only scope classifier."""
+    binary = native_pg_binary()
     result = subprocess.run([str(binary), "--inspect-incremental-cache", str(cache)],
                             capture_output=True, text=True, timeout=25)
     if result.returncode:
@@ -296,6 +301,36 @@ def effective_environment(base: Path, overlays: list[Path]) -> dict[str, str]:
     return env
 
 
+def native_incremental_apply(args, environment: dict[str, str]) -> dict:
+    """The operator owns the same intent on every retry; Rust owns the effect."""
+    raw = getattr(args, "operation_id", None)
+    if raw is None:
+        raise ValueError("incremental apply requires a stable --operation-id")
+    operation = uuid.UUID(raw)
+    if operation.int == 0 or str(operation) != raw:
+        raise ValueError("operation ID must be a non-nil canonical UUID")
+    # Use the existing effective owner configuration, not the caller's
+    # ambient PostgreSQL or Git environment. No Python physical fallback.
+    child_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", **environment}
+    result = subprocess.run(
+        [str(native_pg_binary()), "--retire-incremental-cache",
+         args.workspace_id, args.expected_head, args.expected_source_state_digest, raw],
+        capture_output=True, text=True, env=child_env, timeout=180,
+    )
+    if result.returncode:
+        raise RuntimeError("native incremental retirement requires reconciliation")
+    value = json.loads(result.stdout)
+    if (not isinstance(value, dict) or
+            value.get("kind") != "ordivon.pg-native-incremental-cache-retirement" or
+            value.get("effect") != "evicted" or value.get("operationId") != raw or
+            value.get("workspaceId") != args.workspace_id or
+            value.get("sourceHead") != args.expected_head or
+            value.get("sourceStateDigest") != args.expected_source_state_digest or
+            value.get("cacheScope") != "cargo-debug-incremental"):
+        raise RuntimeError("native incremental retirement receipt mismatch")
+    return value
+
+
 def run(args) -> dict:
     validate_identity(args.workspace_id, args.expected_head,
                       args.expected_source_state_digest)
@@ -310,6 +345,12 @@ def run(args) -> dict:
     environment_source = environment["ORDIVON_PG_SOURCE_SHA256"]
     if len(environment_source) != 64 or not all(v in "0123456789abcdef" for v in environment_source):
         raise RuntimeError("invalid installed PG source identity")
+    if incremental_only and args.apply:
+        # The native owner acquires the PG lock itself. Do not hold a second
+        # transaction around the child, or use the legacy Python actuator.
+        return native_incremental_apply(args, environment)
+    if getattr(args, "operation_id", None) is not None:
+        raise ValueError("--operation-id is only valid for incremental apply")
     import psycopg
     with psycopg.connect(environment["ORDIVON_PG_DSN"], connect_timeout=8) as conn:
         with conn.transaction():
@@ -410,6 +451,8 @@ def main() -> int:
     parser.add_argument("--expected-source-state-digest", required=True)
     parser.add_argument("--incremental-only", action="store_true",
                         help="Evict only recognized Cargo debug incremental state; preserve source and other build outputs")
+    parser.add_argument("--operation-id",
+                        help="Stable UUID persisted by the incremental apply caller before the effect")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     try:
