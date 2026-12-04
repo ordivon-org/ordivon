@@ -406,6 +406,10 @@ class PressureControlTests(unittest.TestCase):
         args = ["--env-file", "/tmp/pg.env", "--policy-file", "/tmp/policy.json",
                 "--state-file", "/tmp/state.json"]
         self.assertEqual(parse(["observe-pg", *args]).command, "observe-pg")
+        self.assertEqual(parse(["sample-pg", *args, "--lock-file", "/tmp/p.lock"]).command,
+                         "sample-pg")
+        with self.assertRaises(SystemExit):
+            parse(["sample-pg", *args, "--lock-file", "/tmp/p.lock", "--apply"])
         with self.assertRaises(SystemExit):
             parse(["cycle", *args])
         with self.assertRaises(SystemExit):
@@ -426,7 +430,8 @@ class PressureControlTests(unittest.TestCase):
         overlay = scratch / "pressure-overlay.env"
         base.write_text(
             f"ORDIVON_PG_DSN={ScratchPg.dsn}\nORDIVON_PG_SCHEMA=fresh\n"
-            f"ORDIVON_PG_SOURCE_SHA256={'b' * 64}\n", encoding="utf-8",
+            f"ORDIVON_PG_SOURCE_SHA256={'b' * 64}\n"
+            f"ORDIVON_PG_STORE_ROOT={scratch}\n", encoding="utf-8",
         )
         # The base may be stale; later installed overlays are authoritative.
         overlay.write_text(f"ORDIVON_PG_SOURCE_SHA256={ScratchPg.source_sha}\n",
@@ -477,6 +482,42 @@ class PressureControlTests(unittest.TestCase):
             **initial, "jobsTotal": 2, "activeReservations": 1, "heldReservations": 1,
             "unfinishedTransitionAttempts": 1,
         })
+        # Persistent sampling uses only the installed PG carrier and never
+        # imports another backend/carrier's previous pressure history.
+        sample_state = scratch / "pg-sample.json"
+        sample_state.write_text(json.dumps({
+            "schemaVersion": 1,
+            "registrySignal": {"backend": "sqlite"},
+            "samples": [{"observedAtMs": 1, "freeBytes": 1}],
+            "lastExpensiveProbeAtMs": 1,
+        }), encoding="utf-8")
+        sample = [sys.executable, str(SCRIPT), "sample-pg",
+                  "--env-file", str(base), "--env-overlay", str(overlay),
+                  "--policy-file", str(policy), "--state-file", str(sample_state),
+                  "--lock-file", str(scratch / "pg-sample.lock")]
+        def sample_once():
+            result = subprocess.run(sample, capture_output=True, text=True, timeout=25)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            saved = json.loads(sample_state.read_text())
+            self.assertEqual(saved, output["state"])
+            self.assertEqual(saved["registrySignal"]["storageCarrier"]["path"], str(scratch.resolve()))
+            self.assertEqual(saved["lastFreeBytes"], output["decision"]["freeBytes"])
+            self.assertNotIn("lastExpensiveProbeAtMs", saved)
+            return saved
+        first = sample_once()
+        self.assertEqual(len(first["samples"]), 1)
+        second = sample_once()
+        self.assertEqual(len(second["samples"]), 2)
+        wrong = scratch / "different-carrier"
+        wrong.mkdir()
+        policy.write_text(json.dumps({**self.policy, "hostStoragePath": str(wrong)}),
+                          encoding="utf-8")
+        wrong_carrier = subprocess.run(sample, capture_output=True, text=True, timeout=25)
+        self.assertEqual(wrong_carrier.returncode, 1)
+        self.assertEqual(json.loads(sample_state.read_text()), second)
+        policy.write_text(json.dumps({**self.policy, "hostStoragePath": str(scratch)}),
+                          encoding="utf-8")
         # A stale base source and a mismatched physical epoch both fail closed.
         stale = subprocess.run(command[:5] + command[7:],
                                capture_output=True, text=True, timeout=25)
@@ -489,6 +530,9 @@ class PressureControlTests(unittest.TestCase):
         self.assertIn("qualified PostgreSQL pressure observation unavailable", invalid.stderr)
         self.assertNotIn(ScratchPg.dsn, invalid.stderr)
         self.assertFalse(state.exists())
+        invalid_sample = subprocess.run(sample, capture_output=True, text=True, timeout=25)
+        self.assertEqual(invalid_sample.returncode, 1)
+        self.assertEqual(json.loads(sample_state.read_text()), second)
 
     def test_systemd_timer_samples_often_but_service_calls_only_controller(self):
         service = SERVICE.read_text(encoding="utf-8")
