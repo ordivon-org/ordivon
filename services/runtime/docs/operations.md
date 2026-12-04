@@ -584,19 +584,33 @@ scripts/ordivon-runtime-cache prune \
 
 ## Capacity acceptance
 
-`scripts/ordivon-runtime-pressure-control` is a thin feedback controller over existing Runtime-owned cache and Workspace-reclaim actuators. Its cheap observation path reads host free bytes plus the bounded Runtime Core `registry-status` projection and persists a bounded sample/backoff state; it does not interpret Registry tables or gain Workspace deletion authority. The default policy separates a 20 GiB hard floor from a 28 GiB soft trigger, estimates time-to-floor from recent physical free-space consumption, wakes on material Registry activity, and exponentially backs off after low-yield expensive probes. Cache pruning runs before semantic Workspace reclaim; the latter is attempted only when physical free space remains below the soft trigger. Subordinate cache/reclaim receipts remain the effect authority. The packaged five-minute timer is therefore a cheap sampling cadence, not a five-minute full semantic scan. The effectful cycle and its SQLite actuators are legacy-only: the effectful cycle refuses a non-legacy or unobservable running service before taking its cycle lock, and rechecks native service identity before each actuator. That point-in-time preflight is not a durable cutover fence; the operator must still quiesce the legacy carrier and keep this timer disabled on PostgreSQL Runtime until a PG-native pressure policy is independently qualified.
+`scripts/ordivon-runtime-pressure-control` reuses Runtime-owned observation,
+pressure decisions, bounded samples and backoff. The packaged PG policy binds
+its storage path to the actual PG store root; the 20 GiB hard floor and 28 GiB
+soft trigger are unchanged. The five-minute timer is a sampling cadence, not
+an unconditional semantic sweep. Host backing-carrier capacity remains a
+separate admission concern.
 
-The PostgreSQL-native observation path is explicitly read-only:
-`ordivon-runtime-pressure-control observe-pg --env-file <qualified-pg-env>
---env-overlay <effective-overlay> --policy-file <policy> --state-file <state>`.
-It reuses the existing controller decision and qualified physical writer epoch,
-does not read SQLite, and does not persist state, invoke the old actuators or
-authorize a cache/Workspace effect. PG unfinished transition attempts are a
-distinct count, not the legacy SQLite recovery-required flag. Exact global
-counts are bounded by a database statement timeout; this manual observation
-does not establish timer performance or installed release qualification.
-The current effectful `cycle` and packaged unit remain legacy-only until
-the PG cache/reclaim and cross-owner pressure maintenance contracts qualify.
+`observe-pg` is read-only; `sample-pg` persists qualified carrier/epoch samples
+without reclamation. `cycle-pg` additionally invokes the existing native PG
+reclaimer only when the pressure decision requests action, with the shared
+reclaim lock, exact ordered environment overlays, and mandatory
+`--require-owner-disposition`. It records partial/unknown subordinate effects
+without asserting consumer release or retrying them in the same cycle. It
+requalifies the writer epoch and physical carrier around reclamation; observed
+free-space deltas can include concurrent activity. No-action samples need no
+per-cycle receipt directory. The initial PG actuator is limited to certified
+Workspace retirement (including its native cache retirement); it does not
+sweep private build caches independently or erase ignored/unknown outputs.
+The old `cycle` and its cache-first SQLite actuators remain legacy-only and
+refuse the live PG service. They are not the packaged PG timer path.
+
+Do not enable the PG pressure or lifecycle timer until the exact guarded
+reclaimer, pressure executable/support modules, systemd units and policy have
+been installed through the existing qualified release/maintenance path, and
+actual paused/held-consumer refusal and delivered-consumer reclamation are
+independently verified. Exact owner disposition is a transitional requirement;
+quiet successful Jobs alone cannot establish legacy external consumer release.
 
 
 ### Storage-pressure input/type refinement (LEGO R2.1 / CEGAR)
