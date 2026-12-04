@@ -432,6 +432,46 @@ CACHE_PRESSURE_PYTHON = "/opt/ordivon/runtime-cache-pressure/current/.venv/bin/p
 CACHE_PRESSURE_POLICY = "/opt/ordivon/runtime-cache-pressure/current/policy.json"
 CACHE_PRESSURE_STATE = "/var/lib/ordivon/pg-candidate/cache-pressure-observation.json"
 
+# First installation can create only the fixed existing cache-pressure
+# profile's support files. Both native binaries and other release profiles
+# still require an installed preimage.
+CACHE_PRESSURE_FIRST_INSTALL_ARTIFACTS = frozenset({
+    "ordivon-runtime-pg-buildcache-evict", "ordivon-runtime-pg-cache-pressure",
+    "ordivon-runtime-pressure-control", "mcp_probe.py",
+    "ordivon_runtime_pg_operator.py", "ordivon-runtime-deploy",
+})
+
+
+def first_install_artifacts(args: argparse.Namespace) -> frozenset[str]:
+    if getattr(args, "include_pg_cache_pressure", False) is True:
+        return CACHE_PRESSURE_FIRST_INSTALL_ARTIFACTS
+    return frozenset()
+
+
+def observe_artifact_preimage(
+    root: Path, spec: dict[str, Any], allowed_absent: frozenset[str],
+) -> dict[str, Any]:
+    name = str(spec["name"])
+    path = root / name
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        if name in allowed_absent and spec["kind"] != "binary":
+            return {"name": name, "kind": spec["kind"], "present": False}
+        raise RuntimeError(f"installed Runtime artifact missing/unsafe: {name}") from None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise RuntimeError(f"installed Runtime artifact missing/unsafe: {name}")
+    return {**DEPLOY["artifact_description"](path, spec, enforce_mode=False), "present": True}
+
+
+def sync_release_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 
 
 def qualified_cache_pressure_binding(args: argparse.Namespace) -> None:
@@ -496,10 +536,10 @@ def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tupl
     if args.confirm_commit != args.commit:
         blockers.append("operator confirm-commit does not match committed source")
     for spec in specs:
-        name = str(spec["name"])
-        path = args.install_dir / name
-        if not path.is_file() or path.is_symlink():
-            blockers.append(f"installed Runtime artifact missing/unsafe: {name}")
+        try:
+            observe_artifact_preimage(args.install_dir, spec, first_install_artifacts(args))
+        except (OSError, RuntimeError) as error:
+            blockers.append(str(error))
     if blockers:
         # Candidate/source/installed-byte qualification is complete and read-only.
         # Do not let an already-proven NO-GO be shadowed by later service probes.
@@ -674,19 +714,49 @@ def pg_mcp_readiness(
 
 def require_release_preimage(
     root: Path, specs: list[dict[str, Any]], baseline: list[dict[str, Any]],
+    allowed_absent: frozenset[str] = frozenset(),
 ) -> None:
-    """Do not overwrite or restart an unqualified previous generation."""
+    """Re-observe exact present bytes/modes AND proven absent paths."""
     try:
-        actual = [
-            DEPLOY["artifact_description"](
-                root / str(spec["name"]), spec, enforce_mode=False,
-            )
-            for spec in specs
-        ]
-        if release_artifact_identity(actual) != release_artifact_identity(baseline):
-            raise RuntimeError("release preimage changed")
-    except (OSError, RuntimeError) as error:
+        records = {item["name"]: item for item in baseline}
+        if len(records) != len(baseline) or set(records) != {str(x["name"]) for x in specs}:
+            raise RuntimeError("incomplete or duplicate release preimage")
+        for spec in specs:
+            name = str(spec["name"])
+            expected = records[name]
+            if expected["kind"] != spec["kind"] or type(expected.get("present")) is not bool:
+                raise RuntimeError("invalid release preimage")
+            observed = observe_artifact_preimage(root, spec, allowed_absent)
+            if observed["present"] != expected["present"]:
+                raise RuntimeError("release artifact presence changed")
+            if observed["present"]:
+                if release_artifact_identity([observed]) != release_artifact_identity([expected]):
+                    raise RuntimeError("release artifact bytes or mode changed")
+            elif expected != observed:
+                raise RuntimeError("invalid absent artifact preimage")
+    except (OSError, RuntimeError, KeyError, TypeError) as error:
         raise RuntimeError("release preimage cannot be qualified") from error
+
+
+def require_known_cutover(
+    root: Path, specs: list[dict[str, Any]], baseline: list[dict[str, Any]],
+    expected: dict[str, tuple[str, int, int, str]], allowed_absent: frozenset[str],
+) -> None:
+    """Rollback only the exact old/new generation, not unknown new content."""
+    records = {item["name"]: item for item in baseline}
+    for spec in specs:
+        name = str(spec["name"])
+        current = observe_artifact_preimage(root, spec, allowed_absent)
+        original = records[name]
+        if not current["present"]:
+            if original["present"]:
+                raise RuntimeError("previously installed artifact disappeared during cutover")
+            continue
+        actual = release_artifact_identity([current])[name]
+        if actual != expected[name] and (
+            not original["present"] or actual != release_artifact_identity([original])[name]
+        ):
+            raise RuntimeError("unqualified artifact appeared during cutover")
 
 
 def operator_fenced_install(
@@ -702,17 +772,16 @@ def operator_fenced_install(
     receipt = args.receipt_root / f"effect-{args.effect_id}"
     previous = receipt / "previous"
     previous.mkdir(parents=True, exist_ok=False)
+    allowed_absent = first_install_artifacts(args)
     baseline: list[dict[str, Any]] = []
     for spec in specs:
         name = str(spec["name"])
-        installed = args.install_dir / name
-        mode = stat.S_IMODE(installed.stat().st_mode)
-        DEPLOY["atomic_copy"](installed, previous / name, mode=mode)
-        record = DEPLOY["artifact_description"](previous / name, {
-            "name": name, "kind": spec["kind"], "mode": mode,
-        })
-        record["present"] = True
+        record = observe_artifact_preimage(args.install_dir, spec, allowed_absent)
+        if record["present"]:
+            DEPLOY["atomic_copy"](args.install_dir / name, previous / name, mode=record["mode"])
         baseline.append(record)
+    require_release_preimage(previous, specs, baseline, allowed_absent)
+    sync_release_directory(previous)
     DEPLOY["write_json_atomic"](receipt / "manifest.json", {
         "schemaVersion": 2,
         "commit": args.commit,
@@ -723,6 +792,8 @@ def operator_fenced_install(
         "candidate": candidate_summary,
         "releaseEffect": request,
     })
+    sync_release_directory(receipt)
+    sync_release_directory(receipt.parent)
     replaced = False
     stopped = False
     source_epoch = None
@@ -752,7 +823,7 @@ def operator_fenced_install(
             source_epoch = epoch["source_sha256"] if epoch else None
             if active_executions(conn, row["job_id"]):
                 raise RuntimeError("new PG Job appeared before release cutover")
-            require_release_preimage(args.install_dir, specs, baseline)
+            require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
             DEPLOY["run"]([str(args.systemctl), "stop", args.service])
             stopped = True
             if active_executions(conn, row["job_id"]):
@@ -775,7 +846,7 @@ def operator_fenced_install(
             ]
             if release_artifact_identity(staged) != expected:
                 raise RuntimeError("staged artifacts differ from committed candidate manifest")
-            require_release_preimage(args.install_dir, specs, baseline)
+            require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
             # Once the first rename is attempted, a partial physical cutover
             # is possible. The rollback path must cover failures *inside*
             # this loop, not only failures after the last rename.
@@ -783,6 +854,7 @@ def operator_fenced_install(
             for spec in specs:
                 name = str(spec["name"])
                 os.replace(args.install_dir / f"{name}.next", args.install_dir / name)
+            sync_release_directory(args.install_dir)
             DEPLOY["run"]([str(args.systemctl), "start", args.service])
             probe = pg_mcp_readiness(args)
             installed = [
@@ -804,6 +876,7 @@ def operator_fenced_install(
                 "pgSourceEpoch": source_epoch,
             }
             DEPLOY["write_json_atomic"](receipt / "result.json", result)
+            sync_release_directory(receipt)
             return result
     except BaseException as failure:
         for spec in specs:
@@ -819,7 +892,8 @@ def operator_fenced_install(
                 ).fetchone()
                 if not current or current["source_sha256"] != source_epoch:
                     raise RuntimeError("PG epoch changed; binary rollback unsafe")
-                require_release_preimage(previous, specs, baseline)
+                require_release_preimage(previous, specs, baseline, allowed_absent)
+                require_known_cutover(args.install_dir, specs, baseline, expected, allowed_absent)
                 rollback = DEPLOY["restore_previous"](
                     previous, args.install_dir, baseline, args.systemctl,
                     args.service,args.env_file,args.wait_seconds,
@@ -827,13 +901,15 @@ def operator_fenced_install(
                         args, previous_image=True, probe_wait_seconds=slice_seconds,
                     ),
                 )
+                require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
+                sync_release_directory(args.install_dir)
                 status = "rolled_back"
             except Exception as restore_failure:
                 status = "reconciliation_required"
                 rollback = {"error":str(restore_failure),"suppressed":True}
         elif stopped:
             try:
-                require_release_preimage(args.install_dir, specs, baseline)
+                require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
                 DEPLOY["run"]([str(args.systemctl),"start",args.service])
             except Exception as resume_error:
                 status = "reconciliation_required"
@@ -848,6 +924,7 @@ def operator_fenced_install(
             "pgSourceEpoch":source_epoch,
         }
         DEPLOY["write_json_atomic"](receipt / "result.json", result)
+        sync_release_directory(receipt)
         raise RuntimeError(f"PG release {status}: {failure}") from failure
 
 
