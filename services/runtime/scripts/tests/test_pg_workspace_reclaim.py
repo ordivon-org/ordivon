@@ -270,7 +270,8 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           owner_released: bool = False,
                           active_at_get: bool = False,
                           integration_ref: str = "refs/remotes/origin/main",
-                          second_success: bool = False):
+                          second_success: bool = False,
+                          require_owner_disposition: bool = False):
         import argparse
         from unittest.mock import patch
         import time
@@ -280,7 +281,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             allow, pinned=pinned, released=owner_released
         )
         second = self.workspaces / "ws-z-success"
-        if second_success:
+        if second_success and not second.exists():
             self.git("worktree", "add", "--detach", str(second), self.head)
         args = argparse.Namespace(
             env_file=self.root / "mock-env",
@@ -292,6 +293,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             apply=apply,
             policy_file=policy_path,
             integration_ref=integration_ref,
+            require_owner_disposition=require_owner_disposition,
         )
         # Isolated PG projection only. Real Git worktrees, status, commits and
         # durable retention refs are used. Native PG close is a separate owner.
@@ -410,6 +412,41 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 self.assertEqual(report["needsOwnerDisposition"], [self.workspace.name])
                 self.assertEqual(client.calls, [])
                 self.assertTrue(self.workspace.exists())
+
+    def test_automatic_sweep_requires_exact_disposition_even_after_success(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        # A historical PAUSED consumer can have a quiet, successful last Job
+        # but no Runtime-owned Claim. No exact release means no close.
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            second_success=True,
+        )
+        self.assertEqual(report["eligible"], 0)
+        self.assertEqual(report["skipped"].get("needs_owner_disposition"), 2)
+        self.assertEqual(client.calls, [])
+        self.assertTrue(self.workspace.exists())
+        self.assertTrue((self.workspaces / "ws-z-success").exists())
+
+        # An exact owner disposition authorizes only this subject, not its
+        # sibling. The real native Close remains the authority on held Claims.
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            owner_released=True, second_success=True,
+        )
+        self.assertEqual(report["closed"], [self.workspace.name], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertTrue((self.workspaces / "ws-z-success").exists())
+
+    def test_automatic_sweep_rechecks_successful_owner_disposition(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            owner_released=True, revoke_during_get=True,
+        )
+        self.assertEqual(report["closed"], [], report)
+        self.assertEqual(report["skipped"].get("owner_disposition_revoked"), 1)
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertTrue(self.workspace.exists())
 
     def test_broad_prefix_cannot_assert_consumer_released(self):
         import json
@@ -540,6 +577,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         for argv in starts:
             self.assertEqual(Path(argv[1]).name, "ordivon-runtime-pg-reclaim")
             self.assertIn("--apply", argv)
+            self.assertIn("--require-owner-disposition", argv)
             self.assertFalse(set(argv) & {
                 "--force", "--database", "--registry-root",
                 "--high-watermark-bytes", "--low-watermark-bytes",

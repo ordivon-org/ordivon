@@ -8,6 +8,9 @@ No-Job and definitively failed/cancelled/timed-out carriers require an exact
 operator-owned retention-policy rule on workspaceId with
 "operatorConsumerReleased": true. That is an explicit owner disposition,
 not inferred from elapsed time, a clean Git worktree or a finished PG Job.
+The packaged automatic sweep additionally requires this exact disposition for
+successful Jobs, protecting historical unclaimed Harness Runs until their
+consumer lifecycle is qualified. Native Close remains the final authority.
 """
 from __future__ import annotations
 
@@ -118,10 +121,9 @@ def _workspace_retention(
 def _operator_attests_consumer_release(
     policy: dict | None, workspace_id: str
 ) -> bool:
-    # Native Runtime currently fences PG Jobs, not an arbitrary paused
-    # Harness Run that has never issued a Job. Only a specifically authorized
-    # and revocable operator/owner disposition can extend automatic candidate
-    # discovery to no-Job or terminal non-success legacy Workspaces.
+    # Native Runtime fences PG Jobs and held Claims, not every historical
+    # unclaimed Harness Run. An exact, revocable operator/owner disposition
+    # is required where a successful Job is not sufficient evidence.
     return policy is not None and any(
         rule.get("workspaceId") == workspace_id
         and rule.get("operatorConsumerReleased") is True
@@ -399,6 +401,7 @@ def run(args: argparse.Namespace) -> dict:
     if args.min_age_hours < 1 or args.min_age_hours > 168:
         raise ValueError("retention hours must be between 1 and 168")
     policy = _retention_policy(args.policy_file)
+    require_owner_disposition = args.require_owner_disposition
     recent = _jobs(env)
     now = int(time.time() * 1000)
     cwd = _active_process_cwds(root)
@@ -408,7 +411,8 @@ def run(args: argparse.Namespace) -> dict:
             "operator-installed" if policy is not None else "legacy-merged-only"
         ),
         "semanticCompletionEvaluated": False,
-        # Old no-Job/failed carriers may be source-clean but still owned by a
+        "requireOwnerDisposition": require_owner_disposition,
+        # Old carriers may be source-clean but still owned by a
         # paused Run. Surface bounded, actionable release questions instead
         # of silently accumulating them or granting deletion by age.
         "needsOwnerDisposition": [],
@@ -496,11 +500,12 @@ def run(args: argparse.Namespace) -> dict:
         )
         if ignored.returncode or ignored.stdout:
             skip("ignored_files_or_git_error");continue
-        if resolution != "succeeded" and not _operator_attests_consumer_release(
-            policy, path.name
+        if (
+            (require_owner_disposition or resolution != "succeeded")
+            and not _operator_attests_consumer_release(policy, path.name)
         ):
             # Even clean, fully integrated source can belong to an Agent paused
-            # before its first Job or after a failed execution. Age is not
+            # before its first Job or after a completed execution. Age is not
             # evidence of the owner's relinquishment.
             if len(results["needsOwnerDisposition"]) < args.limit:
                 results["needsOwnerDisposition"].append(path.name)
@@ -552,8 +557,9 @@ def run(args: argparse.Namespace) -> dict:
             if (current_age is None or current_age > retention_ms
                     or (currently_unintegrated and not current_unintegrated_allowed)):
                 skip("retention_policy_changed");continue
-            if resolution != "succeeded" and not _operator_attests_consumer_release(
-                current_policy, path.name
+            if (
+                (require_owner_disposition or resolution != "succeeded")
+                and not _operator_attests_consumer_release(current_policy, path.name)
             ):
                 skip("owner_disposition_revoked");continue
             current_git_status = _git(path,"status","--porcelain=v1","--untracked-files=normal")
@@ -635,6 +641,10 @@ def main() -> int:
         help="Existing operator-controlled Workspace retention JSON; absent means merged-only",
     )
     parser.add_argument("--limit",type=int,default=25)
+    parser.add_argument(
+        "--require-owner-disposition", action="store_true",
+        help="Require an exact operator-certified consumer disposition for every candidate",
+    )
     parser.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     if not 1<=args.limit<=100:
