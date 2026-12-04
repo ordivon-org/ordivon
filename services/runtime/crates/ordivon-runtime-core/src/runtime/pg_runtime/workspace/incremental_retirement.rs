@@ -81,12 +81,12 @@ fn operation_lock(journal: &Path) -> RuntimeResult<fs::File> {
 }
 
 fn immutable(path: &Path, bytes: &[u8]) -> RuntimeResult<()> {
-    if !universal::write_bytes_atomic_if_absent(path, bytes).map_err(io)? {
-        if read_receipt(path)?.as_deref() != Some(bytes) {
-            return Err(uncertain(
-                "retirement receipt conflicts with original intent",
-            ));
-        }
+    if !universal::write_bytes_atomic_if_absent(path, bytes).map_err(io)?
+        && read_receipt(path)?.as_deref() != Some(bytes)
+    {
+        return Err(uncertain(
+            "retirement receipt conflicts with original intent",
+        ));
     }
     Ok(())
 }
