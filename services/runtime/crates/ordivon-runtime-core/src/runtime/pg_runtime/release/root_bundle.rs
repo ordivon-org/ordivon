@@ -350,6 +350,53 @@ impl RootBundleIntent {
         Ok(after)
     }
 
+    /// Read the immutable journal identity, not a caller-supplied digest.
+    pub fn journal_digest(journal: &Path) -> io::Result<String> {
+        let intent = Self::read(journal)?;
+        let parent = parent_for(&intent.live, &intent.staged, journal)?;
+        Ok(sha256_bytes(&read_private(&parent, journal)?))
+    }
+
+    /// Join the native PG admission fence to the existing durable namespace
+    /// transaction. The existing independent release owner must still verify
+    /// source authorization, hold its exclusive lock and quiesce systemd before
+    /// calling this method. This does not restore qualification or start units.
+    pub fn apply_fenced(
+        store: &mut crate::pg_admission::PgAdmissionStore,
+        expected_source: &str,
+        journal: &Path,
+    ) -> Result<io::Result<RootBundlePhase>, crate::pg_admission::PgAdmissionError> {
+        let digest = match Self::journal_digest(journal) {
+            Ok(digest) => digest,
+            Err(error) => return Ok(Err(error)),
+        };
+        store.with_release_operator_upgrade_fence(expected_source, &digest, || {
+            if Self::journal_digest(journal)? != digest {
+                return Err(invalid("upgrade journal identity changed"));
+            }
+            Self::apply(journal)
+        })
+    }
+
+    /// Reverse only the namespace belonging to the same durable PG fence.
+    /// Unknown results remain fenced until independent observation.
+    pub fn rollback_fenced(
+        store: &mut crate::pg_admission::PgAdmissionStore,
+        expected_source: &str,
+        journal: &Path,
+    ) -> Result<io::Result<RootBundlePhase>, crate::pg_admission::PgAdmissionError> {
+        let digest = match Self::journal_digest(journal) {
+            Ok(digest) => digest,
+            Err(error) => return Ok(Err(error)),
+        };
+        store.with_release_operator_upgrade_fence(expected_source, &digest, || {
+            if Self::journal_digest(journal)? != digest {
+                return Err(invalid("upgrade journal identity changed"));
+            }
+            Self::rollback(journal)
+        })
+    }
+
     /// Resume one install intent. An already exchanged namespace is not toggled.
     pub fn apply(journal: &Path) -> io::Result<RootBundlePhase> {
         let intent = Self::read(journal)?;

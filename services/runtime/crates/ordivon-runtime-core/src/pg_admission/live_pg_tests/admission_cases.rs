@@ -513,10 +513,57 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     assert_eq!(scratch.count("jobs"), 2);
     assert_eq!(scratch.count("job_events"), 7);
 
+    // Compose the real namespace journal with the real PG fence. The
+    // disposable directory stands in for a quiesced dispatcher, never the
+    // installed service. The journal identity survives a new DB connection.
+    #[cfg(target_os = "linux")]
+    let (_root, live, journal, intent) = {
+        use crate::root_bundle::{RootBundleIntent, RootBundlePhase};
+        use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let live = root.path().join("live");
+        let staged = root.path().join("staged");
+        let journal = root.path().join("intent.json");
+        let mut old = BTreeMap::new();
+        let mut new = BTreeMap::new();
+        let files = [
+            ("ordivon-runtime-deploy", 0o755),
+            ("ordivon-runtime-pg-operator", 0o755),
+            ("ordivon-runtime-pg-release-dispatch", 0o755),
+            ("ordivon_runtime_pg_operator.py", 0o644),
+            ("mcp_probe.py", 0o644),
+        ];
+        for (dir, map, bytes) in [
+            (&live, &mut old, b"old".as_slice()),
+            (&staged, &mut new, b"new".as_slice()),
+        ] {
+            fs::create_dir(dir).unwrap();
+            for (name, mode) in files {
+                fs::write(dir.join(name), bytes).unwrap();
+                fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+                map.insert(name.to_owned(), crate::universal::sha256_bytes(bytes));
+            }
+        }
+        RootBundleIntent::prepare(&live, &staged, &journal, old, new).unwrap();
+        let intent = RootBundleIntent::journal_digest(&journal).unwrap();
+        assert!(matches!(
+            RootBundleIntent::apply_fenced(&mut owner, &release.expected_source_sha256, &journal),
+            Err(PgAdmissionError::Unqualified)
+        ));
+        assert_eq!(
+            RootBundleIntent::observe(&journal).unwrap(),
+            RootBundlePhase::Prepared
+        );
+
+        (root, live, journal, intent)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let intent = format!("sha256:{}", "a".repeat(64));
+
     // A root-bundle upgrade must not revoke the very release authority
     // that the existing operator needs to settle an outstanding effect.
     assert!(matches!(
-        owner.fence_release_operator_upgrade(&release.expected_source_sha256),
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent),
         Err(PgAdmissionError::PendingEffect)
     ));
     let release_enabled = |db: &mut Client| -> bool {
@@ -544,7 +591,7 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     ).unwrap();
     // The Job row alone cannot establish release settlement.
     assert!(matches!(
-        owner.fence_release_operator_upgrade(&release.expected_source_sha256),
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent),
         Err(PgAdmissionError::PendingEffect)
     ));
     scratch.admin.execute(
@@ -553,7 +600,7 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     ).unwrap();
     // A different source/epoch may not revoke the current authority.
     assert!(matches!(
-        owner.fence_release_operator_upgrade(&"f".repeat(64)),
+        owner.fence_release_operator_upgrade(&"f".repeat(64), &intent),
         Err(PgAdmissionError::Unqualified)
     ));
     assert!(release_enabled(&mut scratch.admin));
@@ -568,7 +615,7 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         .client
         .batch_execute(&format!("SET ROLE \"{role}\""))
         .unwrap();
-    let denied = owner.fence_release_operator_upgrade(&release.expected_source_sha256);
+    let denied = owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent);
     owner.client.batch_execute("RESET ROLE").unwrap();
     scratch
         .admin
@@ -582,12 +629,73 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     assert!(release_enabled(&mut scratch.admin));
 
     owner
-        .fence_release_operator_upgrade(&release.expected_source_sha256)
+        .fence_release_operator_upgrade(&release.expected_source_sha256, &intent)
         .unwrap();
     assert!(!release_enabled(&mut scratch.admin));
+    #[cfg(target_os = "linux")]
+    {
+        use crate::root_bundle::{RootBundleIntent, RootBundlePhase};
+        use std::fs;
+        // A replacement connection may resume the *same* immutable journal.
+        let mut restarted = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        assert_eq!(
+            RootBundleIntent::apply_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
+            RootBundleIntent::apply_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
+            fs::read(live.join("ordivon-runtime-deploy")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            RootBundleIntent::rollback_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::RolledBack
+        );
+        assert_eq!(
+            fs::read(live.join("ordivon-runtime-deploy")).unwrap(),
+            b"old"
+        );
+        assert!(RootBundleIntent::apply_fenced(
+            &mut restarted,
+            &release.expected_source_sha256,
+            &journal
+        )
+        .unwrap()
+        .is_err());
+        assert!(!release_enabled(&mut scratch.admin));
+        assert!(matches!(
+            restarted.with_release_operator_upgrade_fence(
+                &release.expected_source_sha256,
+                &format!("sha256:{}", "b".repeat(64)),
+                || -> std::io::Result<()> { panic!("wrong intent must not execute") }
+            ),
+            Err(PgAdmissionError::Unqualified)
+        ));
+    }
     // Already disabled is not a new upgrade fence or evidence of ownership.
     assert!(matches!(
-        owner.fence_release_operator_upgrade(&release.expected_source_sha256),
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent),
         Err(PgAdmissionError::Unqualified)
     ));
     assert!(matches!(

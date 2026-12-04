@@ -2,6 +2,13 @@
 use super::admission::PgReleaseInsert;
 use super::*;
 
+fn upgrade_fence_state(intent_digest: &str) -> Result<String, PgAdmissionError> {
+    if crate::universal::parse_sha256_digest(intent_digest).is_none() {
+        return Err(PgAdmissionError::InvalidInput);
+    }
+    Ok(format!("RELEASE_UPGRADE_FENCED:{intent_digest}"))
+}
+
 impl PgAdmissionStore {
     /// Revoke new ReleaseEffect admission before the independently authorized
     /// release-control-plane upgrader begins its physical service transaction.
@@ -15,7 +22,9 @@ impl PgAdmissionStore {
     pub fn fence_release_operator_upgrade(
         &mut self,
         expected_source: &str,
+        intent_digest: &str,
     ) -> Result<(), PgAdmissionError> {
+        let fence_state = upgrade_fence_state(intent_digest)?;
         // READ COMMITTED deliberately observes the state *after* acquiring
         // the lock, even if another release admission was completing while
         // this transaction waited. All release admissions/dispatches settle
@@ -61,12 +70,69 @@ impl PgAdmissionStore {
             return Err(PgAdmissionError::PendingEffect);
         }
         if tx.execute(
-            "UPDATE _stage_control SET promotion_allowed=false WHERE id='release' AND state='QUALIFIED_RELEASE' AND source_sha256=$1 AND promotion_allowed",
-            &[&expected_source],
+            "UPDATE _stage_control SET state=$2,promotion_allowed=false WHERE id='release' AND state='QUALIFIED_RELEASE' AND source_sha256=$1 AND promotion_allowed",
+            &[&expected_source, &fence_state],
         )? != 1 {
             return Err(PgAdmissionError::Unqualified);
         }
         tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)
+    }
+
+    /// Run one short, already authorized namespace operation only while the
+    /// exact durable upgrade intent still owns the existing release fence.
+    /// Holding the ordinary PG admission lock across the physical operation
+    /// prevents a concurrent release-qualification update through this contract.
+    /// The caller independently owns the dispatcher lock and service quiescence.
+    /// A failed COMMIT after a physical operation is UNKNOWN, not permission
+    /// to replay a toggle. The namespace journal remains the recovery authority.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_release_operator_upgrade_fence<T>(
+        &mut self,
+        expected_source: &str,
+        intent_digest: &str,
+        operation: impl FnOnce() -> std::io::Result<T>,
+    ) -> Result<std::io::Result<T>, PgAdmissionError> {
+        let state = upgrade_fence_state(intent_digest)?;
+        let mut tx = self
+            .client
+            .build_transaction()
+            .isolation_level(IsolationLevel::ReadCommitted)
+            .start()?;
+        tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&79245017_i64])?;
+        let writer = tx.query_opt(
+            "SELECT state,source_sha256,promotion_allowed FROM _stage_control WHERE id='source' FOR UPDATE",
+            &[],
+        )?;
+        if !writer.is_some_and(|row| {
+            row.get::<_, String>(0) == "QUALIFIED_WRITER"
+                && row.get::<_, String>(1) == expected_source
+                && row.get::<_, bool>(2)
+        }) {
+            return Err(PgAdmissionError::Unqualified);
+        }
+        require_pg_writer_epoch(&mut tx, expected_source, true)?;
+        let row = tx.query_opt(
+            "SELECT state,source_sha256,promotion_allowed FROM _stage_control WHERE id='release' FOR UPDATE",
+            &[],
+        )?;
+        if !row.is_some_and(|row| {
+            row.get::<_, String>(0) == state
+                && row.get::<_, String>(1) == expected_source
+                && !row.get::<_, bool>(2)
+        }) {
+            return Err(PgAdmissionError::Unqualified);
+        }
+        // The application role is permitted to lock id, but not to assert
+        // operator authority. Require permission without changing any bytes.
+        if !tx.query_one(
+            "SELECT has_column_privilege(current_user, '_stage_control', 'promotion_allowed', 'UPDATE')",
+            &[],
+        )?.get::<_, bool>(0) {
+            return Err(PgAdmissionError::Unqualified);
+        }
+        let result = operation();
+        tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)?;
+        Ok(result)
     }
 
     /// Internal PG-only release admission. No MCP caller can invoke this until
