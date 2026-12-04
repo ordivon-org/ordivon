@@ -1555,13 +1555,29 @@ def build_status(args: argparse.Namespace) -> dict[str, Any]:
     health_reasons: list[str] = []
     maintenance_reasons: list[str] = []
 
+    service = service_status(args.systemctl, args.service, health_reasons)
+    # This consumer owns only the legacy receipt and SQLite projections.
+    # A native PG process must never be judged against those authorities.
+    # Keep the existing invalid/unsupported-input exit disposition rather
+    # than publishing a misleading legacy health report for the PG node.
+    pid = service.get("mainPid")
+    if isinstance(pid, int) and pid > 0:
+        try:
+            live_image = os.readlink(args.proc_root / str(pid) / "exe")
+        except OSError:
+            live_image = None
+        if live_image is not None and Path(live_image.removesuffix(" (deleted)")).name == "ordivon-runtime-pg":
+            raise StatusError(
+                "PG_HEALTH_AUTHORITY_REQUIRED: native PostgreSQL Runtime is running; "
+                "legacy deployment receipts and SQLite registry are not applicable"
+            )
+
     deployment = deployment_status(
         args.deployment_root,
         args.install_dir,
         args.expected_commit,
         health_reasons,
     )
-    service = service_status(args.systemctl, args.service, health_reasons)
     service["processImage"] = service_process_image_status(service, deployment, args.proc_root, health_reasons)
     config = whitelisted_config(args.env_file, health_reasons)
     registry, held = registry_status(args.database, health_reasons)

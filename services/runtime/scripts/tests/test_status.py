@@ -566,6 +566,37 @@ class RuntimeStatusTests(unittest.TestCase):
                 digest(paths["install"] / "runtime"),
             )
 
+    def test_native_pg_never_uses_legacy_health_authority(self) -> None:
+        namespace = runpy.run_path(str(SCRIPT))
+        build = namespace["build_status"]
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = fixture(Path(temporary))
+            # The actual process image, not a stale installed file, selects
+            # the authority. Cover the kernel's deleted-image spelling too.
+            image = paths["proc"] / "123" / "exe"
+            image.unlink()
+            for target in ("ordivon-runtime-pg", "ordivon-runtime-pg (deleted)"):
+                image.symlink_to(paths["install"] / target)
+                for mode in ("--health", "--dashboard", "--diagnose"):
+                    args = namespace["parser"]().parse_args(raw_command(paths, mode, "--json")[2:])
+                    with (
+                        mock.patch.dict(build.__globals__, {
+                            "deployment_status": mock.Mock(side_effect=AssertionError("legacy receipt read")),
+                            "registry_status": mock.Mock(side_effect=AssertionError("legacy SQLite read")),
+                        }),
+                        self.assertRaisesRegex(namespace["StatusError"], "PG_HEALTH_AUTHORITY_REQUIRED"),
+                    ):
+                        build(args)
+                image.unlink()
+            image.symlink_to(paths["install"] / "ordivon-runtime-pg")
+            result = subprocess.run(
+                raw_command(paths, "--health", "--json"),
+                cwd=REPO, check=False, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("PG_HEALTH_AUTHORITY_REQUIRED", result.stderr)
+            self.assertEqual(result.stdout, "")
+
     def test_live_service_image_unavailable_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             paths = fixture(Path(temporary))
