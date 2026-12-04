@@ -2854,9 +2854,11 @@ class DeployReclaimTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'if [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\nrelease: 1.95.0\n"; exit 0; fi\n'
                 + cargo_fixture_target_setup(root)
-                + "printf '%s\\n' \"$RUSTC\" > \"$target/release/RUSTC_USED\"\n"
-                "printf '%s\\n' \"${PATH%%:*}\" > \"$target/release/PATH_HEAD\"\n"
+                + "printf '%s\\n' \"$RUSTC\" > \"$fixture_root/RUSTC_USED\"\n"
+                "printf '%s\\n' \"${PATH%%:*}\" > \"$fixture_root/PATH_HEAD\"\n"
                 "printf 'built-from-commit\\n' > \"$target/release/runtime\"\n"
+                'mkdir -p "$target/release/deps"\n'
+                'printf intermediate > "$target/release/deps/libunused.rlib"\n'
                 'chmod 755 "$target/release/runtime"\n',
             )
             result = subprocess.run(
@@ -2886,8 +2888,10 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(report["commit"], commit)
             self.assertEqual(report["binaries"][0]["name"], "runtime")
             self.assertEqual(report["toolchain"]["host"], "x86_64-unknown-linux-gnu")
-            self.assertEqual((candidate / "RUSTC_USED").read_text().strip(), str(root / "rustc"))
-            self.assertEqual((candidate / "PATH_HEAD").read_text().strip(), str(root))
+            self.assertEqual((root / "RUSTC_USED").read_text().strip(), str(root / "rustc"))
+            self.assertEqual((root / "PATH_HEAD").read_text().strip(), str(root))
+            self.assertEqual({path.name for path in candidate.iterdir()}, {"runtime"})
+            self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
             stored = json.loads(manifest.read_text())
             self.assertEqual(stored["commit"], commit)
             self.assertEqual(stored["toolchain"]["cargo"]["version"], "cargo 1.95.0 (test)")
@@ -2908,8 +2912,8 @@ class DeployReclaimTests(unittest.TestCase):
                 'if [ "$tool" = cargo ] && [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\\nrelease: 1.95.0\\n"; exit 0; fi\n'
                 'if [ "$tool" != cargo ]; then exit 2; fi\n'
                 + cargo_fixture_target_setup(root)
-                + 'printf "%s\\n" "$RUSTC" > "$target/release/RUSTC_USED"\n'
-                'printf "%s\\n" "$RUSTDOC" > "$target/release/RUSTDOC_USED"\n'
+                + 'printf "%s\\n" "$RUSTC" > "$fixture_root/RUSTC_USED"\n'
+                'printf "%s\\n" "$RUSTDOC" > "$fixture_root/RUSTDOC_USED"\n'
                 'printf "built-from-proxy\\n" > "$target/release/runtime"\n'
                 'chmod 755 "$target/release/runtime"\n',
             )
@@ -2947,8 +2951,8 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(report["toolchain"]["rustc"]["path"], str(rustc))
             self.assertEqual(report["toolchain"]["cargo"]["resolvedPath"], str(proxy.resolve()))
             self.assertEqual(report["toolchain"]["rustc"]["resolvedPath"], str(proxy.resolve()))
-            self.assertEqual((candidate / "RUSTC_USED").read_text().strip(), str(rustc))
-            self.assertEqual((candidate / "RUSTDOC_USED").read_text().strip(), str(rustdoc))
+            self.assertEqual((root / "RUSTC_USED").read_text().strip(), str(rustc))
+            self.assertEqual((root / "RUSTDOC_USED").read_text().strip(), str(rustdoc))
 
     def test_prepare_ignores_hidden_mutable_checkout_drift_and_builds_exact_commit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -3034,6 +3038,8 @@ class DeployReclaimTests(unittest.TestCase):
             commit = initialize_git_repository(repo, remote=False)
             candidate = root / "target/release"
             manifest = root / "candidate-manifest.json"
+            candidate.mkdir(parents=True)
+            write_executable(candidate / "runtime", "previous-candidate\n")
             cargo = root / "cargo"
             write_executable(
                 root / "rustc",
@@ -3075,6 +3081,8 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("build changed the detached release source", result.stderr)
             self.assertFalse(manifest.exists())
+            self.assertEqual((candidate / "runtime").read_text(), "previous-candidate\n")
+            self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
 
     def test_reclaim_missing_workspace_with_active_job_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
