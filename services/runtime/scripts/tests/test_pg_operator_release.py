@@ -85,6 +85,38 @@ class OperatorBinaryProfileGuards(unittest.TestCase):
             args.install_dir / "ordivon-runtime-runner",
         )
 
+    def test_cache_pressure_consumer_binding_rejects_old_carrier_and_live_timer(self) -> None:
+        args = Namespace(install_dir=Path("/usr/local/libexec/ordivon"), include_pg_cache_pressure=True)
+        python = "/opt/ordivon/runtime-cache-pressure/current/.venv/bin/python"
+        script = args.install_dir / "ordivon-runtime-pg-cache-pressure"
+        command = (f"{{ path={python} ; argv[]={python} -B {script} "
+                   "--policy-file /opt/ordivon/runtime-cache-pressure/current/policy.json "
+                   "--state-file /var/lib/ordivon/pg-candidate/cache-pressure-observation.json "
+                   "--lock-file /run/ordivon-pg-cache-pressure.lock --apply ; ignore_errors=no ; }}")
+        timer = op.CACHE_PRESSURE_TIMER
+        service = op.CACHE_PRESSURE_SERVICE
+        values = {(service, "ExecStart"): command, (timer, "Unit"): service,
+                  (timer, "UnitFileState"): "disabled", (timer, "ActiveState"): "inactive",
+                  (service, "ActiveState"): "inactive", (service, "SubState"): "dead",
+                  (service, "MainPID"): "0", (service, "KillMode"): "control-group",
+                  (service, "Type"): "oneshot", (service, "User"): "root"}
+        with patch.object(op, "systemd_property", side_effect=lambda unit, prop: values[(unit.service, prop)]):
+            op.qualified_cache_pressure_binding(args)
+            values[(service, "ExecStart")] = command.replace(str(script),
+                "/opt/ordivon/runtime-cache-pressure/current/ordivon-runtime-pg-cache-pressure")
+            with self.assertRaisesRegex(RuntimeError, "same installed payload"):
+                op.qualified_cache_pressure_binding(args)
+            values[(service, "ExecStart")] = command
+            values[(timer, "UnitFileState")] = "enabled"
+            with self.assertRaisesRegex(RuntimeError, "persistently quiesced"):
+                op.qualified_cache_pressure_binding(args)
+            values[(timer, "UnitFileState")] = "disabled"
+            values[(service, "MainPID")] = "1"
+            with self.assertRaisesRegex(RuntimeError, "persistently quiesced"):
+                op.qualified_cache_pressure_binding(args)
+            args.include_pg_cache_pressure = False
+            op.qualified_cache_pressure_binding(args)
+
     def test_backend_neutral_restore_prefers_explicit_pg_probe(self) -> None:
         # PG-only service environment has no legacy ORDIVON_BIND. Reusing
         # generic restore_previous must NOT invoke the SQLite probe.
@@ -1475,17 +1507,18 @@ class NativePgReleaseOperator(unittest.TestCase):
                 {"name":name,"kind":"binary","mode":0o755},
             ) for name in self.args.binaries
         ]
-        lifecycle_helpers = ("ordivon-runtime-pg-reclaim", "ordivon-runtime-pg-buildcache-evict")
-        for name in lifecycle_helpers:
-            # The physical install must carry actual helper source bytes, not
-            # sentinel stand-ins. This fixture never invokes their mutations.
-            copy2(SCRIPTS / name, self.candidate / name)
-            (self.candidate / name).chmod(0o755)
-            obj["artifacts"].append(
-                op.DEPLOY["artifact_description"](
-                    self.candidate / name, {"name": name, "kind": "operator", "mode": 0o755},
-                )
-            )
+        self.args.include_pg_cache_pressure = True
+        lifecycle_specs = [item for item in op.DEPLOY["release_artifact_specs"](self.args)
+                           if item["kind"] != "binary"]
+        lifecycle_helpers = tuple(item["name"] for item in lifecycle_specs)
+        op.DEPLOY["stage_operator_artifacts"](self.args, SCRIPTS.parent)
+        for spec in lifecycle_specs:
+            name = str(spec["name"])
+            installed = self.install / name
+            if not installed.exists():
+                installed.write_bytes(b"disposable previous support artifact")
+                installed.chmod(int(spec["mode"]))
+            obj["artifacts"].append(op.DEPLOY["artifact_description"](self.candidate / name, spec))
         obj["binaries"]=[item for item in obj["artifacts"]
                          if item["kind"]=="binary"]
         self.manifest.write_text(json.dumps(obj),encoding="utf-8")
@@ -1557,8 +1590,50 @@ class NativePgReleaseOperator(unittest.TestCase):
             encoding="utf-8",
         )
         systemctl=binary("systemctl")
+        # Real but completely private systemd consumers. Never stop or
+        # reconfigure the actual production cache timer in a test.
+        prefix = f"ordivon-pg-pressure-acceptance-{uuid.uuid4().hex[:13]}"
+        pressure_service, pressure_timer = prefix + ".service", prefix + ".timer"
+        pressure_unit = Path("/run/systemd/system") / pressure_service
+        timer_unit = Path("/run/systemd/system") / pressure_timer
+        pressure_lock = self.work / "private-pressure.lock"
+        policy = self.work / "private-policy.json"
+        observation = self.work / "private-pressure-state.json"
+        for field, value in (
+            ("CACHE_PRESSURE_SERVICE", pressure_service),
+            ("CACHE_PRESSURE_TIMER", pressure_timer),
+            ("CACHE_PRESSURE_LOCK", pressure_lock),
+            ("CACHE_PRESSURE_PYTHON", sys.executable),
+            ("CACHE_PRESSURE_POLICY", str(policy)),
+            ("CACHE_PRESSURE_STATE", str(observation)),
+        ):
+            patcher = patch.object(op, field, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        pressure_argv = (f"{sys.executable} -B {self.install/'ordivon-runtime-pg-cache-pressure'} "
+                         f"--policy-file {policy} --state-file {observation} "
+                         f"--lock-file {pressure_lock} --apply")
+        def write_pressure_unit(argv):
+            # This test observes the exact service binding, never starts it.
+            # Its private missing condition makes accidental start harmless.
+            pressure_unit.write_text(
+                "[Unit]\nDescription=Private cache pressure release witness\n"
+                f"ConditionPathExists={self.work/'never-created'}\n"
+                "[Service]\nType=oneshot\nUser=root\nKillMode=control-group\n"
+                f"ExecStart={argv}\n", encoding="utf-8")
+        write_pressure_unit(pressure_argv.replace(str(self.install), str(self.candidate)))
+        timer_unit.write_text(
+            "[Unit]\nDescription=Private cache pressure timer witness\n"
+            f"[Timer]\nOnBootSec=1h\nUnit={pressure_service}\n"
+            "[Install]\nWantedBy=timers.target\n", encoding="utf-8")
         try:
             subprocess.run([systemctl,"daemon-reload"],check=True,capture_output=True)
+            with self.assertRaisesRegex(RuntimeError, "same installed payload"):
+                op.qualified_cache_pressure_binding(self.args)
+            write_pressure_unit(pressure_argv)
+            subprocess.run([systemctl,"daemon-reload"],check=True,capture_output=True)
+            op.qualified_cache_pressure_binding(self.args)
+            print("PRIVATE_REAL_SYSTEMD_CACHE_CONSUMER_BINDING_PASS", flush=True)
             subprocess.run([systemctl,"start",service],check=True,capture_output=True)
             # Real consumer misbinding: the unit can execute a totally
             # different ELF while the operator installs a candidate into
@@ -1634,6 +1709,8 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.assertEqual(observed["status"],"deployed")
             self.assertEqual(observed["pgTerminal"],"succeeded")
             self.assertEqual(original.read_bytes(),pg_binary.read_bytes())
+            op.qualified_cache_pressure_binding(self.args)
+            print("PRIVATE_PG_SYSTEMD_RELEASE_WITH_CACHE_PAYLOAD_PASS", flush=True)
             for name in lifecycle_helpers:
                 self.assertEqual((self.install / name).read_bytes(), (SCRIPTS / name).read_bytes())
             self.assertEqual(
@@ -1767,7 +1844,9 @@ class NativePgReleaseOperator(unittest.TestCase):
             ).fetchone()["n"]
             self.assertEqual(count,1,"terminal readback failure cannot dispatch again")
         finally:
-            subprocess.run([systemctl,"stop",service],capture_output=True)
+            subprocess.run([systemctl,"stop",pressure_timer,pressure_service,service],capture_output=True)
+            timer_unit.unlink(missing_ok=True)
+            pressure_unit.unlink(missing_ok=True)
             unit.unlink(missing_ok=True)
             subprocess.run([systemctl,"daemon-reload"],capture_output=True)
 

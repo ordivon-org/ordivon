@@ -580,6 +580,21 @@ Completed legacy bytecode receipts can be reconciled; unresolved legacy
 detaches require explicit recovery, not a repeated deletion. The source
 change alone does not authorize installation or switching the live timer.
 
+The explicit `--include-pg-cache-pressure` release profile adds the existing
+cache-pressure script, PG buildcache evictor, pressure observer and MCP helper
+to the native PG/Runner candidate manifest. The root-owned dispatcher opt-in
+is `includePgCachePressure`; absent/false retains the existing profile.
+The scheduler requires the adjacent native PG binary for observation and
+effects, not an independently installed sidecar. The existing payload
+operator also holds the original pressure cycle lock and requires the
+existing service to use that same payload carrier and its timer to be
+persistently disabled/inactive. Missing installed preimages still block.
+The independent outer release owner must perform the initial qualified
+migration of the existing service path and its preimage/restore transaction;
+this profile neither changes a Unit nor enables/disables a timer, and does
+not change the existing root-owned storage pressure policy.
+
+
 
 The current separate live pressure timer is not qualified by this local
 operator contract alone; it must persist caller intent and consume the native

@@ -208,6 +208,28 @@ class PgReleaseDispatchTests(unittest.TestCase):
                     dispatcher.sweep(config)
                 connect.assert_not_called()
 
+    def test_cache_pressure_profile_is_exact_owner_opt_in(self) -> None:
+        row = {"principal": "pg-consumer", "client_request_id": "r1",
+               "effect_id": "b" * 64, "commit_revision": "c" * 40,
+               "candidate_manifest_digest": "sha256:" + "d" * 64,
+               "expected_tool_count": 21}
+        with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+            self.assertFalse(dispatcher.release_effect_to_args(self.owner_config(), row).include_pg_cache_pressure)
+            for invalid in ("true", 1, None):
+                self.config["includePgCachePressure"] = invalid
+                self.path.write_text(json.dumps(self.config))
+                with self.assertRaisesRegex(RuntimeError, "includePgCachePressure"):
+                    self.owner_config()
+            self.config["includePgCachePressure"] = True
+            self.path.write_text(json.dumps(self.config))
+            config = self.owner_config()
+            self.assertTrue(dispatcher.release_effect_to_args(config, row).include_pg_cache_pressure)
+            config["includePgCachePressure"] = "true"
+            with patch.object(dispatcher.operator, "pg_connection") as connect:
+                with self.assertRaisesRegex(RuntimeError, "includePgCachePressure"):
+                    dispatcher.sweep(config)
+                connect.assert_not_called()
+
     def test_imported_sweep_rejects_forged_reclaimer_flag_before_pg(self) -> None:
         config = self.owner_config()
         config["includePgReclaimer"] = "true"

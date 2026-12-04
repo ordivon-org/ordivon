@@ -57,6 +57,10 @@ def qualified_buildcache_evictor_opt_in(config: dict[str, object]) -> bool:
     return qualified_operator_opt_in(config, "includePgBuildcacheEvictor")
 
 
+def qualified_cache_pressure_opt_in(config: dict[str, object]) -> bool:
+    return qualified_operator_opt_in(config, "includePgCachePressure")
+
+
 def load_owner_config(path: Path) -> dict[str, object]:
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise RuntimeError("operator config must be an absolute regular file")
@@ -81,6 +85,7 @@ def load_owner_config(path: Path) -> dict[str, object]:
     # argument. Old operator configs retain their exact binary-only behavior.
     qualified_reclaimer_opt_in(value)
     qualified_buildcache_evictor_opt_in(value)
+    qualified_cache_pressure_opt_in(value)
     if not isinstance(value["requiredTools"], list) or not all(
         isinstance(tool, str) and tool in {"runtime.describe", "job.observe", "release.get", "release.apply"}
         for tool in value["requiredTools"]
@@ -122,6 +127,7 @@ def release_effect_to_args(
         binaries=config["binaries"],
         include_pg_reclaimer=qualified_reclaimer_opt_in(config),
         include_pg_buildcache_evictor=qualified_buildcache_evictor_opt_in(config),
+        include_pg_cache_pressure=qualified_cache_pressure_opt_in(config),
         require_ref=config.get("requiredRef", "origin/main"),
         drain_seconds=float(config.get("drainSeconds", 30)),
         wait_seconds=float(config.get("waitSeconds", 60)),
@@ -136,6 +142,7 @@ def sweep(config: dict[str, object]) -> int:
     require_complete_native_binary_set(config["binaries"])
     qualified_reclaimer_opt_in(config)
     qualified_buildcache_evictor_opt_in(config)
+    qualified_cache_pressure_opt_in(config)
     dsn = os.environ.get("ORDIVON_PG_RELEASE_OPERATOR_DSN", "")
     if not dsn:
         raise RuntimeError("independent PG operator DSN is unavailable")
