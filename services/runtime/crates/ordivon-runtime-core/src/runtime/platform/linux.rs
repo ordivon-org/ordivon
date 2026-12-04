@@ -641,7 +641,7 @@ pub(crate) fn release_dispatcher_quiescent() -> RuntimeResult<bool> {
         let mut command = Command::new("/usr/bin/systemctl");
         command.args([
             "--system", "show", unit,
-            "--property=Id,LoadState,ActiveState,SubState,Job,UnitFileState,MainPID,ControlGroup,Result,Triggers,TriggeredBy",
+            "--property=Id,LoadState,ActiveState,SubState,Job,UnitFileState,MainPID,ControlGroup,Result,Triggers,TriggeredBy,NeedDaemonReload,Type,ExecStart",
         ]);
         let output = bounded_observation_output(
             &mut command,
@@ -668,11 +668,21 @@ fn release_dispatcher_snapshot_quiescent(
             .iter()
             .all(|(k, v)| p.get(*k).is_some_and(|value| value == v))
     };
+    // The active manager's effective command must consume the exact root
+    // bundle, including -B so a first import cannot pollute its sealed
+    // namespace. Do not compare process-specific execution timestamps.
+    const EXPECTED_EXEC: &str = "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; ";
+    let exact_exec = service
+        .get("ExecStart")
+        .and_then(|value| value.strip_prefix(EXPECTED_EXEC))
+        .and_then(|value| value.strip_suffix(" }"))
+        .is_some_and(|tail| !tail.is_empty() && !tail.contains(['{', '}']));
     // Only a persistently disabled timer qualifies, never enabled-runtime
     // or merely stopped. Require positive natural drain evidence, not a
     // missing unit, failed process or pending manager job. The existing
     // PG upgrade fence and exclusive dispatcher lock remain independent.
-    timer == timer_after
+    exact_exec
+        && timer == timer_after
         && matches(
             timer,
             &[
@@ -682,6 +692,7 @@ fn release_dispatcher_snapshot_quiescent(
                 ("SubState", "dead"),
                 ("Job", ""),
                 ("UnitFileState", "disabled"),
+                ("NeedDaemonReload", "no"),
                 ("Triggers", "ordivon-runtime-pg-release-dispatch.service"),
                 ("TriggeredBy", ""),
                 ("Result", "success"),
@@ -696,6 +707,8 @@ fn release_dispatcher_snapshot_quiescent(
                 ("SubState", "dead"),
                 ("Job", ""),
                 ("UnitFileState", "static"),
+                ("NeedDaemonReload", "no"),
+                ("Type", "oneshot"),
                 ("TriggeredBy", "ordivon-runtime-pg-release-dispatch.timer"),
                 ("Triggers", ""),
                 ("MainPID", "0"),
@@ -1460,6 +1473,7 @@ mod tests {
             ("SubState", "dead"),
             ("Job", ""),
             ("UnitFileState", "disabled"),
+            ("NeedDaemonReload", "no"),
             ("Triggers", "ordivon-runtime-pg-release-dispatch.service"),
             ("TriggeredBy", ""),
             ("Result", "success"),
@@ -1471,6 +1485,9 @@ mod tests {
             ("SubState", "dead"),
             ("Job", ""),
             ("UnitFileState", "static"),
+            ("NeedDaemonReload", "no"),
+            ("Type", "oneshot"),
+            ("ExecStart", "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
             ("TriggeredBy", "ordivon-runtime-pg-release-dispatch.timer"),
             ("Triggers", ""),
             ("MainPID", "0"),
@@ -1483,6 +1500,7 @@ mod tests {
         for (key, value) in [
             ("UnitFileState", "enabled"),
             ("UnitFileState", "enabled-runtime"),
+            ("NeedDaemonReload", "yes"),
             ("ActiveState", "active"),
             ("Job", "101"),
             ("LoadState", "not-found"),
@@ -1501,6 +1519,8 @@ mod tests {
         }
         for (key, value) in [
             ("MainPID", "1"),
+            ("NeedDaemonReload", "yes"),
+            ("Type", "simple"),
             ("ControlGroup", "/system.slice/fixture.service"),
             ("Job", "101"),
             ("Result", "exit-code"),
@@ -1514,6 +1534,24 @@ mod tests {
                 "{key}"
             );
         }
+        let effective = service.get("ExecStart").unwrap();
+        for drifted in [
+            effective.replace(" -B ", " "),
+            effective.replace("/pg-release-operator/", "/wrong-bundle/"),
+            effective.replace("ignore_errors=no", "ignore_errors=yes"),
+            format!("{effective} {effective}"),
+        ] {
+            let mut bad = service.clone();
+            bad.insert("ExecStart".into(), drifted);
+            assert!(!release_dispatcher_snapshot_quiescent(&timer, &bad, &timer));
+        }
+        let mut missing_exec = service.clone();
+        missing_exec.remove("ExecStart");
+        assert!(!release_dispatcher_snapshot_quiescent(
+            &timer,
+            &missing_exec,
+            &timer
+        ));
         let mut missing = service.clone();
         missing.remove("ControlGroup");
         assert!(!release_dispatcher_snapshot_quiescent(
