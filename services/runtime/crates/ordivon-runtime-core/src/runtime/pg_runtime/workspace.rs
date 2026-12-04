@@ -1,6 +1,8 @@
 //! PostgreSQL Runtime Workspace identity, mutation and inventory.
 //! Consumer-safe retirement is isolated in workspace/retirement.rs.
 use super::*;
+#[cfg(target_os = "linux")]
+mod incremental_retirement;
 mod retirement;
 
 // The advisory lock serializes Job admission, terminal/lease updates and

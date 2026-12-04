@@ -114,7 +114,26 @@ pub fn inspect_incremental_cache(cache: &Path) -> Result<PathBuf, &'static str> 
         &target,
         &fs::read_to_string("/proc/self/mountinfo").map_err(|_| MOUNT_ERROR)?,
     )?;
-    for crate_dir in fs::read_dir(&target).map_err(|_| CONTENT_ERROR)? {
+    validate_incremental_contents(&target)?;
+    Ok(target)
+}
+
+pub(super) fn validate_mount_boundary(cache: &Path, target: &Path) -> Result<(), &'static str> {
+    reject_mounts(
+        cache,
+        target,
+        &fs::read_to_string("/proc/self/mountinfo").map_err(|_| MOUNT_ERROR)?,
+    )
+}
+
+pub(super) fn validate_incremental_contents(target: &Path) -> Result<(), &'static str> {
+    direct(target)?;
+    reject_mounts(
+        target,
+        target,
+        &fs::read_to_string("/proc/self/mountinfo").map_err(|_| MOUNT_ERROR)?,
+    )?;
+    for crate_dir in fs::read_dir(target).map_err(|_| CONTENT_ERROR)? {
         let crate_dir = crate_dir.map_err(|_| CONTENT_ERROR)?;
         let name = crate_dir.file_name();
         let (prefix, hash) = name
@@ -148,7 +167,7 @@ pub fn inspect_incremental_cache(cache: &Path) -> Result<PathBuf, &'static str> 
             }
         }
     }
-    Ok(target)
+    Ok(())
 }
 
 #[cfg(test)]

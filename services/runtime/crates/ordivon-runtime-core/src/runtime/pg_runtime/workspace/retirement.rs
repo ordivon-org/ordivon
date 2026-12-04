@@ -15,7 +15,7 @@ const WORKSPACE_JOB_CONTINUATION_HOLD_MS: i64 = 4 * 60 * 60 * 1000;
 // enough for consumers to inspect artifacts and source.
 // Include all recorded resource activity, not just Job completion. Reuse
 // existing PG jobs/attempts/events/reservations/allocations; no new registry.
-fn require_recent_pg_job_consumer_continuation(
+pub(super) fn require_recent_pg_job_consumer_continuation(
     tx: &mut postgres::Transaction<'_>,
     workspace_id: &str,
 ) -> RuntimeResult<()> {
@@ -55,18 +55,15 @@ fn require_recent_pg_job_consumer_continuation(
 }
 
 impl PgRuntime {
-    /// Close only when PG proves no active or held consumer, then reuse the
-    /// existing workspace source/dirty/continuation and dependency checks.
-    pub fn close_workspace(
+    pub(super) fn require_no_workspace_consumers(
         &self,
-        request: &WorkspaceCloseRequest,
-    ) -> RuntimeResult<WorkspaceCloseResult> {
-        let mut db = self.store()?;
-        let mut tx = self.begin_workspace_effect_tx(&mut db)?;
+        tx: &mut postgres::Transaction<'_>,
+        workspace_id: &str,
+    ) -> RuntimeResult<()> {
         let active: i64 = tx
             .query_one(
                 &workspace_consumer_sql("count(*)", "j.workspace_id=$1", ""),
-                &[&request.workspace_id],
+                &[&workspace_id],
             )
             .map_err(io)?
             .get(0);
@@ -93,7 +90,7 @@ impl PgRuntime {
                         .map_err(io)?
                         .to_string_lossy()
                         .into_owned(),
-                    &request.workspace_id,
+                    &workspace_id,
                 ],
             )
             .map_err(io)?
@@ -106,6 +103,18 @@ impl PgRuntime {
                 false,
             ));
         }
+        Ok(())
+    }
+
+    /// Close only when PG proves no active or held consumer, then reuse the
+    /// existing workspace source/dirty/continuation and dependency checks.
+    pub fn close_workspace(
+        &self,
+        request: &WorkspaceCloseRequest,
+    ) -> RuntimeResult<WorkspaceCloseResult> {
+        let mut db = self.store()?;
+        let mut tx = self.begin_workspace_effect_tx(&mut db)?;
+        self.require_no_workspace_consumers(&mut tx, &request.workspace_id)?;
         if !request.consumer_released {
             // The external lifecycle script's initial PG snapshot is
             // advisory only: a Job can start and complete during the scan.
