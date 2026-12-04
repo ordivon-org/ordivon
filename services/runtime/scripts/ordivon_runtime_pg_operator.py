@@ -477,6 +477,32 @@ def qualified_cache_pressure_binding(args: argparse.Namespace) -> None:
         raise RuntimeError("PG cache pressure timer changed during observation")
 
 
+# Only the explicitly opted-in pressure extension may be absent on its
+# first install. The native pair and pre-existing lifecycle helpers remain
+# mandatory; the existing consumer binding and drain checks still apply.
+PRESSURE_FIRST_INSTALL = frozenset({
+    "ordivon-runtime-pg-cache-pressure",
+    "ordivon-runtime-pressure-control",
+    "mcp_probe.py",
+    "ordivon_runtime_pg_operator.py",
+    "ordivon-runtime-deploy",
+})
+
+
+def artifact_absent(path: Path) -> bool:
+    # A dangling symlink is present, not an absent preimage.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def pressure_first_install(args: argparse.Namespace, spec: dict[str, Any]) -> bool:
+    return (getattr(args, "include_pg_cache_pressure", False) is True
+            and spec["name"] in PRESSURE_FIRST_INSTALL)
+
+
 def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     require_complete_native_release(args)
     # Full candidate manifest/ref/installed binary checks are the SAME
@@ -498,6 +524,8 @@ def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tupl
     for spec in specs:
         name = str(spec["name"])
         path = args.install_dir / name
+        if pressure_first_install(args, spec) and artifact_absent(path):
+            continue
         if not path.is_file() or path.is_symlink():
             blockers.append(f"installed Runtime artifact missing/unsafe: {name}")
     if blockers:
@@ -677,13 +705,23 @@ def require_release_preimage(
 ) -> None:
     """Do not overwrite or restart an unqualified previous generation."""
     try:
-        actual = [
-            DEPLOY["artifact_description"](
-                root / str(spec["name"]), spec, enforce_mode=False,
-            )
-            for spec in specs
-        ]
-        if release_artifact_identity(actual) != release_artifact_identity(baseline):
+        by_name = {record["name"]: record for record in baseline}
+        if len(by_name) != len(baseline) or set(by_name) != {spec["name"] for spec in specs}:
+            raise RuntimeError("release preimage inventory changed")
+        actual = []
+        present = []
+        for spec in specs:
+            name = str(spec["name"])
+            record = by_name[name]
+            if record.get("kind") != spec["kind"] or type(record.get("present")) is not bool:
+                raise RuntimeError("invalid release preimage record")
+            if record["present"] is False:
+                if name not in PRESSURE_FIRST_INSTALL or not artifact_absent(root / name):
+                    raise RuntimeError("absent release preimage changed")
+                continue
+            present.append(record)
+            actual.append(DEPLOY["artifact_description"](root / name, spec, enforce_mode=False))
+        if release_artifact_identity(actual) != release_artifact_identity(present):
             raise RuntimeError("release preimage changed")
     except (OSError, RuntimeError) as error:
         raise RuntimeError("release preimage cannot be qualified") from error
@@ -706,6 +744,9 @@ def operator_fenced_install(
     for spec in specs:
         name = str(spec["name"])
         installed = args.install_dir / name
+        if pressure_first_install(args, spec) and artifact_absent(installed):
+            baseline.append({"name": name, "kind": spec["kind"], "present": False})
+            continue
         mode = stat.S_IMODE(installed.stat().st_mode)
         DEPLOY["atomic_copy"](installed, previous / name, mode=mode)
         record = DEPLOY["artifact_description"](previous / name, {
@@ -820,6 +861,17 @@ def operator_fenced_install(
                 if not current or current["source_sha256"] != source_epoch:
                     raise RuntimeError("PG epoch changed; binary rollback unsafe")
                 require_release_preimage(previous, specs, baseline)
+                # A partial first install can leave an originally absent
+                # path absent or containing our exact committed candidate.
+                # Never remove a newly appeared unrelated file during rollback.
+                for spec in specs:
+                    name = str(spec["name"])
+                    if any(record["name"] == name and not record["present"] for record in baseline):
+                        target = args.install_dir / name
+                        if not artifact_absent(target):
+                            observed = DEPLOY["artifact_description"](target, spec)
+                            if release_artifact_identity([observed]) != {name: expected[name]}:
+                                raise RuntimeError("first-install rollback target changed")
                 rollback = DEPLOY["restore_previous"](
                     previous, args.install_dir, baseline, args.systemctl,
                     args.service,args.env_file,args.wait_seconds,
@@ -827,6 +879,7 @@ def operator_fenced_install(
                         args, previous_image=True, probe_wait_seconds=slice_seconds,
                     ),
                 )
+                require_release_preimage(args.install_dir, specs, baseline)
                 status = "rolled_back"
             except Exception as restore_failure:
                 status = "reconciliation_required"

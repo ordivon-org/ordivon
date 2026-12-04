@@ -361,7 +361,9 @@ class NativePgReleaseOperator(unittest.TestCase):
             "test_pg_lifecycle_bundle_installs_and_replays",
             "test_pg_lifecycle_bundle_rolls_back",
         }
+        pressure_first_install = self._testMethodName == "test_pg_cache_pressure_initial_absence_rolls_back"
         qualified_evictor = self._testMethodName in {
+            "test_pg_cache_pressure_initial_absence_rolls_back",
             "test_pg_lifecycle_bundle_installs_and_replays",
             "test_pg_lifecycle_bundle_rolls_back",
             "test_actual_systemd_pg_binary_replacement_and_http_mcp_readback",
@@ -414,6 +416,14 @@ class NativePgReleaseOperator(unittest.TestCase):
                      "kind": "operator", "mode": 0o755},
                 )
             )
+        if pressure_first_install:
+            profile = Namespace(binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                                include_pg_cache_pressure=True)
+            for spec in op.DEPLOY["release_artifact_specs"](profile):
+                if spec["name"] in op.PRESSURE_FIRST_INSTALL:
+                    source = SCRIPTS.parent / spec["source"]
+                    op.DEPLOY["atomic_copy"](source, self.candidate / spec["name"], mode=spec["mode"])
+                    artifacts.append(op.DEPLOY["artifact_description"](self.candidate / spec["name"], spec))
         tool={"version":"test","resolvedPath":"/usr/bin/true",
               "digest":"sha256:"+"b"*64}
         candidate_json={
@@ -450,6 +460,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             binaries=["ordivon-runtime-pg","ordivon-runtime-runner"],
             include_pg_reclaimer=qualified_helper,
             include_pg_buildcache_evictor=qualified_evictor,
+            include_pg_cache_pressure=pressure_first_install,
             require_ref="HEAD",
             drain_seconds=3.,wait_seconds=2.,
             lock_file=self.work/"operator.lock",
@@ -845,6 +856,63 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
                             (self.job_id,)).fetchone()["resolution"], "failed"
         )
+
+    def test_pg_cache_pressure_initial_absence_rolls_back(self) -> None:
+        # Existing PG ReleaseEffect and real filesystem; systemd calls are
+        # fixture-local substitutions, while shared restore_previous is real.
+        old = {p.name: p.read_bytes() for p in self.install.iterdir()}
+        missing = op.PRESSURE_FIRST_INSTALL
+        self.assertTrue(missing.isdisjoint(old))
+        bound = {"candidateManifestDigest": self.args.candidate_manifest_digest,
+                 "expectedToolCount": self.args.expected_tool_count}
+        absent = self.install / "ordivon-runtime-pg-cache-pressure"
+        absent.symlink_to(self.work / "does-not-exist")
+        with self.assertRaisesRegex(RuntimeError, "missing/unsafe"):
+            op.physical_preflight(self.args, bound)
+        absent.unlink()
+        runner = self.install / "ordivon-runtime-runner"
+        runner.rename(self.work / "saved-runner")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "missing/unsafe"):
+                op.physical_preflight(self.args, bound)
+        finally:
+            (self.work / "saved-runner").rename(runner)
+
+        starts = 0
+        native_run = op.DEPLOY["run"]
+        def run_fixture(command, **kwargs):
+            nonlocal starts
+            if command[0] != str(self.args.systemctl):
+                return native_run(command, **kwargs)
+            self.assertEqual(command[-1], self.args.service)
+            if command[-2:] == ["start", self.args.service]:
+                starts += 1
+                if starts == 1:
+                    for name in missing:
+                        self.assertEqual((self.install / name).read_bytes(),
+                                         (self.candidate / name).read_bytes())
+                    raise RuntimeError("injected first-install start failure")
+
+        def previous_ready(*args, **kwargs):
+            self.assertEqual({p.name: p.read_bytes() for p in self.install.iterdir()}, old)
+            return {"toolCount": 20, "toolCatalogDigest": "sha256:" + "f" * 64}
+
+        restore = op.DEPLOY["restore_previous"]
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.dict(op.DEPLOY, {"run": run_fixture}), patch.dict(
+            restore.__globals__, {"run": run_fixture, "wait_for_service_mcp_ready": previous_ready},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual(starts, 2)
+        receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+        preimage = json.loads((receipt / "manifest.json").read_text())["previous"]
+        self.assertEqual({r["name"] for r in preimage if r["present"] is False}, missing)
+        self.assertTrue(all(not (receipt / "previous" / name).exists() for name in missing))
+        result = json.loads((receipt / "result.json").read_text())
+        self.assertEqual(set(result["rollback"]["removedArtifacts"]), missing)
+        self.assertEqual({p.name: p.read_bytes() for p in self.install.iterdir()}, old)
+        self.assertEqual(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                        (self.job_id,)).fetchone()["resolution"], "failed")
 
     def test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch(self) -> None:
         """A changed helper cannot borrow an older two-binary ReleaseEffect."""
