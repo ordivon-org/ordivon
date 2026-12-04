@@ -118,6 +118,26 @@ class BuildCacheEvictionContractTests(unittest.TestCase):
                 evict.atomic_receipt(receipt, {"effect": "overwritten"})
             self.assertEqual(receipt.read_bytes(), original)
 
+    def test_receipt_persists_file_and_both_directory_entries(self):
+        import os
+        from unittest.mock import patch
+        # A file fsync alone does not persist its name or a newly created
+        # operation directory before the irreversible cache detach.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = root / "owned" / "plan.json"
+            synced = []
+            real_fsync = os.fsync
+
+            def observe(fd):
+                synced.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+                real_fsync(fd)
+
+            with patch.object(evict.os, "fsync", side_effect=observe):
+                evict.atomic_receipt(receipt, {"effect": "prepared"})
+            self.assertEqual(synced, [receipt, receipt.parent, root])
+            self.assertEqual(receipt.read_text(), '{"effect": "prepared"}\n')
+
 
 class OpenFdConsumerTests(unittest.TestCase):
     def test_open_fd_inside_cache_is_visible_even_when_cwd_is_elsewhere(self):
