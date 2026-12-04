@@ -668,8 +668,13 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         // A replacement connection may resume the *same* immutable journal.
         let mut restarted = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
         assert_eq!(
-            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
-                .unwrap().unwrap(),
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
             RootBundlePhase::Prepared
         );
         assert!(matches!(
@@ -701,8 +706,13 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             b"new"
         );
         assert_eq!(
-            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
-                .unwrap().unwrap(),
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
             RootBundlePhase::Exchanged
         );
         assert_eq!(
@@ -720,8 +730,13 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             b"old"
         );
         assert_eq!(
-            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
-                .unwrap().unwrap(),
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
             RootBundlePhase::RolledBack
         );
         assert!(RootBundleIntent::apply_fenced(
