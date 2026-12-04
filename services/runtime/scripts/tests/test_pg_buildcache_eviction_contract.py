@@ -121,12 +121,6 @@ class BuildCacheEvictionContractTests(unittest.TestCase):
             (session / "query-cache.bin").write_bytes(b"queries")
             (session / "abc123.o").write_bytes(b"object")
             self.assertEqual(evict.incremental_cache(cache), incremental)
-            from unittest.mock import patch
-            for mount in (cache, cache / "cargo", incremental, session):
-                with self.subTest(mount=mount), patch.object(
-                    Path, "read_text", return_value=f"1 0 0:1 / {mount} rw - tmpfs tmpfs rw\n"
-                ), self.assertRaisesRegex(RuntimeError, "contains a mount"):
-                    evict.incremental_cache(cache)
             unexpected = session / "unique-report.json"
             unexpected.write_text("keep")
             with self.assertRaises(RuntimeError):

@@ -138,6 +138,17 @@ class NativeBuildCacheEvictionTests(unittest.TestCase):
                         self.assertTrue(cache.is_dir())
                         self.assertEqual(list((root / "lifecycle-receipts").iterdir()), [])
                         args.apply = True
+                        db.execute(
+                            "INSERT INTO workspace_consumer_claims "
+                            "(claim_id,principal,client_request_id,store_root,workspace_id,run_ref,source_repo,source_revision,source_state_digest,state,created_at_ms,updated_at_ms) "
+                            "VALUES('claim','test','claim-request',%s,'ws-cache','paused-run',%s,%s,%s,'held',%s,%s)",
+                            (str(root.resolve()), str(work), head, DIGEST, old, old),
+                        )
+                        with self.assertRaisesRegex(RuntimeError, "long-lived consumer Claims"):
+                            evict.run(args)
+                        self.assertTrue(cache.is_dir())
+                        self.assertEqual(list((root / "lifecycle-receipts").iterdir()), [])
+                        db.execute("UPDATE workspace_consumer_claims SET state='released' WHERE claim_id='claim'")
                         db.execute("UPDATE concurrency_reservations SET state='held_orphaned'")
                         with self.assertRaisesRegex(RuntimeError, "recent, unresolved, held"):
                             evict.run(args)
