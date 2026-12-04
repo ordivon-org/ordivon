@@ -310,6 +310,15 @@ def release_operator_artifacts(
             ("ordivon-runtime-pressure-control", "scripts/ordivon-runtime-pressure-control", 0o755, "operator"),
             ("mcp_probe.py", "scripts/mcp_probe.py", 0o644, "support"),
         )
+        # The PG observer imports the existing qualification functions from
+        # the operator module, which in turn loads the existing deploy script.
+        # Reuse their exact root-bundle names and modes. A source-tree import
+        # can hide a missing staged dependency, so both must be manifest-bound.
+        selected += tuple(
+            (name, f"scripts/{name}", mode, "support")
+            for name, mode in ROOT_OPERATOR_BUNDLE
+            if name in {"ordivon_runtime_pg_operator.py", "ordivon-runtime-deploy"}
+        )
     return selected
 
 

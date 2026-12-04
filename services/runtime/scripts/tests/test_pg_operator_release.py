@@ -1850,6 +1850,41 @@ class NativePgReleaseOperator(unittest.TestCase):
             unit.unlink(missing_ok=True)
             subprocess.run([systemctl,"daemon-reload"],capture_output=True)
 
+    def test_staged_cache_pressure_observer_qualifies_actual_pg_without_source_imports(self) -> None:
+        # Real staging and PostgreSQL, not an import from the source tree.
+        # No production service/config or cache is used.
+        stage = self.work / "pressure-payload"
+        stage.mkdir()
+        args = Namespace(**vars(self.args))
+        args.include_pg_cache_pressure = True
+        args.candidate_dir = stage
+        op.DEPLOY["stage_operator_artifacts"](args, SCRIPTS.parent)
+        env_file = self.work / "pressure-fixture.env"
+        env_file.write_text(
+            f'ORDIVON_PG_DSN="{self.dsn}"\n'
+            f"ORDIVON_PG_SOURCE_SHA256={self.source_sha}\n"
+            "ORDIVON_PG_SCHEMA=fresh\n",
+            encoding="utf-8",
+        )
+        env_file.chmod(0o600)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        code = (
+            "import json,runpy,sys; from pathlib import Path; "
+            "from ordivon_runtime_pg_operator import __file__ as operator_file; "
+            "assert Path(operator_file).parent == Path.cwd(); "
+            "p=runpy.run_path('ordivon-runtime-pressure-control'); "
+            "print(json.dumps(p['pg_registry_signal'](Path(sys.argv[1]), [])))"
+        )
+        result = subprocess.run([sys.executable, "-B", "-c", code, str(env_file)],
+                                cwd=stage, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observation = json.loads(result.stdout)
+        self.assertEqual(observation["backend"], "postgresql")
+        self.assertEqual(observation["writerEpoch"], self.epoch)
+        self.assertEqual(observation["jobsTotal"], 1)
+        self.assertEqual(observation["activeReservations"], 1)
+        print("STAGED_OBSERVER_REAL_PG_QUALIFICATION_PASS", flush=True)
+
     def test_physical_epoch_drift_fails_closed_before_dispatch(self) -> None:
         self.db.execute(
             "UPDATE _stage_control SET source_sha256=%s WHERE id='epoch'",
