@@ -471,6 +471,40 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             b"new independent generation"
         );
 
+        // Exercise the actual public local-owner path with a real kernel FD,
+        // not the injected observation callback used for crash-state tests.
+        fs::remove_file(live.join("new-output")).unwrap();
+        let session = live.join("fixture-123abc/s-123abc-456def-789ghi");
+        fs::create_dir_all(&session).unwrap();
+        let graph = session.join("dep-graph.bin");
+        fs::write(&graph, b"second rebuildable generation").unwrap();
+        let fd = fs::File::open(&graph).unwrap();
+        let next_operation = Uuid::now_v7();
+        let refusal = rt
+            .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
+            .unwrap_err();
+        assert!(
+            format!("{refusal:?}").contains("observed an active cache process consumer"),
+            "actual FD must be observed: {refusal:?}"
+        );
+        assert!(graph.is_file());
+        drop(fd);
+        let effect = rt
+            .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
+            .unwrap();
+        assert_eq!(effect["effect"], "evicted");
+        assert!(!live.exists());
+        assert_eq!(fs::read(&binary).unwrap(), b"keep adjacent binary");
+        let next_journal = config
+            .store_root
+            .join("lifecycle-receipts")
+            .join(format!("native-incremental-{next_operation}"));
+        assert_eq!(
+            fs::read(next_journal.join("plan.json")).unwrap(),
+            fs::read(next_journal.join("result.json")).unwrap()
+        );
+        eprintln!("PUBLIC_CACHE_ENTRY_REAL_FD_REFUSAL_AND_DISPOSAL_PASS");
+
         assert_eq!(
             universal::workspace_source_state_digest(&config, workspace_id).unwrap(),
             edited_digest
