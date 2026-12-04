@@ -820,6 +820,14 @@ class FormalTraceContractTests(unittest.TestCase):
             sql.parent.mkdir(parents=True)
             rust.write_text("fn original() {}\n", encoding="utf-8")
             sql.write_text("CREATE TABLE original(id INTEGER);\n", encoding="utf-8")
+            units = root / "packaging/systemd"
+            units.mkdir(parents=True)
+            names = (
+                "ordivon-runtime-pg-release-dispatch.timer",
+                "ordivon-runtime-pg-release-dispatch.service",
+            )
+            for name in (*names, "unrelated.service"):
+                (units / name).write_text("[Unit]\nDescription=Fixture\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(base), "init", "-q"], check=True)
             subprocess.run(["git", "-C", str(base), "add", "."], check=True)
             subprocess.run(
@@ -862,6 +870,34 @@ class FormalTraceContractTests(unittest.TestCase):
                 self.assertTrue(any(path.endswith(".sql") for path in receipt["sourcePaths"]))
                 self.assertFalse(receipt["proofReuseAdmissible"])
                 unextended = depfile.read_text(encoding="utf-8")
+                # The actual Rust include_bytes paths resolve outside crates/,
+                # but remain exactly bound to the two packaged dispatcher units.
+                def unit_inputs(unit_names):
+                    paths = [*native_inputs, *(
+                        "crates/ordivon-runtime-core/src/runtime/../../../../packaging/systemd/" + name
+                        for name in unit_names
+                    )]
+                    joined_paths = " ".join(paths)
+                    return (
+                        f"{depfile}: {joined_paths}\n\n{bin_path}: {joined_paths}\n\n"
+                        + "\n".join(f"{path}:" for path in paths) + "\n"
+                    )
+                depfile.write_text(unit_inputs(names), encoding="utf-8")
+                packaged = self.module._native_libtest_depfile_receipt(bin_path, sha)
+                self.assertEqual(len(packaged["sourcePaths"]), 4)
+                self.assertNotEqual(packaged["sourceGitBlobsDigest"], receipt["sourceGitBlobsDigest"])
+                self.assertTrue(all("services/runtime/packaging/systemd/" + name in packaged["sourcePaths"] for name in names))
+                unit = units / names[0]
+                original_unit = unit.read_bytes()
+                unit.write_bytes(b"drifted")
+                with self.assertRaisesRegex(ValueError, "physical/Git blob mismatch"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
+                unit.write_bytes(original_unit)
+                depfile.write_text(unit_inputs(("unrelated.service",)), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "outside Runtime source"):
+                    self.module._native_libtest_depfile_receipt(bin_path, sha)
+                depfile.write_text(unextended, encoding="utf-8")
+
                 env_row = "# env-dep:CARGO_MANIFEST_DIR=" + str(root / "crates/ordivon-runtime-core") + "\n"
                 depfile.write_text(unextended + env_row, encoding="utf-8")
                 with_env = self.module._native_libtest_depfile_receipt(bin_path, sha)
