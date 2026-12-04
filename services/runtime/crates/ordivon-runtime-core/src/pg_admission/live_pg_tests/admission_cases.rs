@@ -667,9 +667,25 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         use std::fs;
         // A replacement connection may resume the *same* immutable journal.
         let mut restarted = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        // A persisted PG fence is necessary but not a proof that systemd
+        // has drained. False/unknown independent readback must not exchange.
+        assert!(RootBundleIntent::fixture_fenced_exchange(
+            &mut restarted,
+            &release.expected_source_sha256,
+            &journal,
+            false,
+            false
+        )
+        .unwrap()
+        .is_err());
         assert_eq!(
-            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
-                .unwrap().unwrap(),
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
             RootBundlePhase::Prepared
         );
         assert!(matches!(
@@ -677,20 +693,24 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             Err(PgAdmissionError::Unqualified)
         ));
         assert_eq!(
-            RootBundleIntent::apply_fenced(
+            RootBundleIntent::fixture_fenced_exchange(
                 &mut restarted,
                 &release.expected_source_sha256,
-                &journal
+                &journal,
+                false,
+                true
             )
             .unwrap()
             .unwrap(),
             RootBundlePhase::Exchanged
         );
         assert_eq!(
-            RootBundleIntent::apply_fenced(
+            RootBundleIntent::fixture_fenced_exchange(
                 &mut restarted,
                 &release.expected_source_sha256,
-                &journal
+                &journal,
+                false,
+                true
             )
             .unwrap()
             .unwrap(),
@@ -701,15 +721,22 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             b"new"
         );
         assert_eq!(
-            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
-                .unwrap().unwrap(),
-            RootBundlePhase::Exchanged
-        );
-        assert_eq!(
-            RootBundleIntent::rollback_fenced(
+            RootBundleIntent::observe_fenced(
                 &mut restarted,
                 &release.expected_source_sha256,
                 &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
+            RootBundleIntent::fixture_fenced_exchange(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal,
+                true,
+                true
             )
             .unwrap()
             .unwrap(),
@@ -720,14 +747,21 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
             b"old"
         );
         assert_eq!(
-            RootBundleIntent::observe_fenced(&mut restarted, &release.expected_source_sha256, &journal)
-                .unwrap().unwrap(),
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
             RootBundlePhase::RolledBack
         );
-        assert!(RootBundleIntent::apply_fenced(
+        assert!(RootBundleIntent::fixture_fenced_exchange(
             &mut restarted,
             &release.expected_source_sha256,
-            &journal
+            &journal,
+            false,
+            true
         )
         .unwrap()
         .is_err());

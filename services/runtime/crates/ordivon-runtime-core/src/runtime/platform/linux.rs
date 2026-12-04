@@ -631,9 +631,96 @@ pub(crate) fn systemctl_show(unit_name: &str) -> RuntimeResult<BTreeMap<String, 
     parse_systemctl_show_output(output)
 }
 
+/// Native readback for the existing release dispatcher, including its
+/// persistent timer state. Reuse the bounded command runner and strict
+/// property parser; no unit changes or generic privileged action.
+pub(crate) fn release_dispatcher_quiescent() -> RuntimeResult<bool> {
+    const TIMER: &str = "ordivon-runtime-pg-release-dispatch.timer";
+    const SERVICE: &str = "ordivon-runtime-pg-release-dispatch.service";
+    fn observe(unit: &str) -> RuntimeResult<BTreeMap<String, String>> {
+        let mut command = Command::new("/usr/bin/systemctl");
+        command.args([
+            "--system", "show", unit,
+            "--property=Id,LoadState,ActiveState,SubState,Job,UnitFileState,MainPID,ControlGroup,Result,Triggers,TriggeredBy,NeedDaemonReload,Type,ExecStart",
+        ]);
+        let output = bounded_observation_output(
+            &mut command,
+            SYSTEMCTL_OBSERVATION_TIMEOUT,
+            "release dispatcher systemctl show",
+        )?;
+        parse_systemctl_properties(output)
+    }
+    let before = observe(TIMER)?;
+    let service = observe(SERVICE)?;
+    let after = observe(TIMER)?;
+    Ok(release_dispatcher_snapshot_quiescent(
+        &before, &service, &after,
+    ))
+}
+
+fn release_dispatcher_snapshot_quiescent(
+    timer: &BTreeMap<String, String>,
+    service: &BTreeMap<String, String>,
+    timer_after: &BTreeMap<String, String>,
+) -> bool {
+    let matches = |p: &BTreeMap<String, String>, pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .all(|(k, v)| p.get(*k).is_some_and(|value| value == v))
+    };
+    // The active manager's effective command must consume the exact root
+    // bundle, including -B so a first import cannot pollute its sealed
+    // namespace. Do not compare process-specific execution timestamps.
+    const EXPECTED_EXEC: &str = "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; ";
+    let exact_exec = service
+        .get("ExecStart")
+        .and_then(|value| value.strip_prefix(EXPECTED_EXEC))
+        .and_then(|value| value.strip_suffix(" }"))
+        .is_some_and(|tail| !tail.is_empty() && !tail.contains(['{', '}']));
+    // Only a persistently disabled timer qualifies, never enabled-runtime
+    // or merely stopped. Require positive natural drain evidence, not a
+    // missing unit, failed process or pending manager job. The existing
+    // PG upgrade fence and exclusive dispatcher lock remain independent.
+    exact_exec
+        && timer == timer_after
+        && matches(
+            timer,
+            &[
+                ("Id", "ordivon-runtime-pg-release-dispatch.timer"),
+                ("LoadState", "loaded"),
+                ("ActiveState", "inactive"),
+                ("SubState", "dead"),
+                ("Job", ""),
+                ("UnitFileState", "disabled"),
+                ("NeedDaemonReload", "no"),
+                ("Triggers", "ordivon-runtime-pg-release-dispatch.service"),
+                ("TriggeredBy", ""),
+                ("Result", "success"),
+            ],
+        )
+        && matches(
+            service,
+            &[
+                ("Id", "ordivon-runtime-pg-release-dispatch.service"),
+                ("LoadState", "loaded"),
+                ("ActiveState", "inactive"),
+                ("SubState", "dead"),
+                ("Job", ""),
+                ("UnitFileState", "static"),
+                ("NeedDaemonReload", "no"),
+                ("Type", "oneshot"),
+                ("TriggeredBy", "ordivon-runtime-pg-release-dispatch.timer"),
+                ("Triggers", ""),
+                ("MainPID", "0"),
+                ("ControlGroup", ""),
+                ("Result", "success"),
+            ],
+        )
+}
+
 /// Strict native observation parses systemctl's completed output; the OS
 /// command's status is an observation, never an execution/disposition fact.
-fn parse_systemctl_show_output(output: Output) -> RuntimeResult<BTreeMap<String, String>> {
+fn parse_systemctl_properties(output: Output) -> RuntimeResult<BTreeMap<String, String>> {
     // A nonzero exit is not an authoritative partial snapshot, even when
     // systemctl emitted some properties before losing its manager connection.
     // No NativeStop/Runner recovery caller may infer negative Unit truth.
@@ -683,6 +770,11 @@ fn parse_systemctl_show_output(output: Output) -> RuntimeResult<BTreeMap<String,
             ));
         }
     }
+    Ok(properties)
+}
+
+fn parse_systemctl_show_output(output: Output) -> RuntimeResult<BTreeMap<String, String>> {
+    let properties = parse_systemctl_properties(output)?;
     // LoadState=not-found and ActiveState=inactive are POSITIVE observations
     // of absence. Missing values must never be synthesized as that state.
     // The absence of a Unit.Job is equally important: it gates irreversible
@@ -1366,6 +1458,107 @@ mod tests {
 
     // All these samples are subprocess output, not mocked PG outcomes. Native
     // systemd consumers must never learn "not-found" from missing output.
+    #[test]
+    fn dispatcher_quiescence_requires_persistent_disable_and_exact_natural_drain() {
+        fn fields(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+            entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        }
+        let timer = fields(&[
+            ("Id", "ordivon-runtime-pg-release-dispatch.timer"),
+            ("LoadState", "loaded"),
+            ("ActiveState", "inactive"),
+            ("SubState", "dead"),
+            ("Job", ""),
+            ("UnitFileState", "disabled"),
+            ("NeedDaemonReload", "no"),
+            ("Triggers", "ordivon-runtime-pg-release-dispatch.service"),
+            ("TriggeredBy", ""),
+            ("Result", "success"),
+        ]);
+        let service = fields(&[
+            ("Id", "ordivon-runtime-pg-release-dispatch.service"),
+            ("LoadState", "loaded"),
+            ("ActiveState", "inactive"),
+            ("SubState", "dead"),
+            ("Job", ""),
+            ("UnitFileState", "static"),
+            ("NeedDaemonReload", "no"),
+            ("Type", "oneshot"),
+            ("ExecStart", "{ path=/opt/ordivon/runtime-pg-operator/.venv/bin/python ; argv[]=/opt/ordivon/runtime-pg-operator/.venv/bin/python -B /usr/local/libexec/ordivon/pg-release-operator/ordivon-runtime-pg-release-dispatch --config /etc/ordivon/ordivon-runtime-pg-release-operator.json ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"),
+            ("TriggeredBy", "ordivon-runtime-pg-release-dispatch.timer"),
+            ("Triggers", ""),
+            ("MainPID", "0"),
+            ("ControlGroup", ""),
+            ("Result", "success"),
+        ]);
+        assert!(release_dispatcher_snapshot_quiescent(
+            &timer, &service, &timer
+        ));
+        for (key, value) in [
+            ("UnitFileState", "enabled"),
+            ("UnitFileState", "enabled-runtime"),
+            ("NeedDaemonReload", "yes"),
+            ("ActiveState", "active"),
+            ("Job", "101"),
+            ("LoadState", "not-found"),
+            ("Triggers", "unrelated.service"),
+        ] {
+            let mut bad = timer.clone();
+            bad.insert(key.into(), value.into());
+            assert!(
+                !release_dispatcher_snapshot_quiescent(&bad, &service, &bad),
+                "{key}"
+            );
+            assert!(
+                !release_dispatcher_snapshot_quiescent(&timer, &service, &bad),
+                "timer raced"
+            );
+        }
+        for (key, value) in [
+            ("MainPID", "1"),
+            ("NeedDaemonReload", "yes"),
+            ("Type", "simple"),
+            ("ControlGroup", "/system.slice/fixture.service"),
+            ("Job", "101"),
+            ("Result", "exit-code"),
+            ("ActiveState", "activating"),
+            ("TriggeredBy", "unrelated.timer"),
+        ] {
+            let mut bad = service.clone();
+            bad.insert(key.into(), value.into());
+            assert!(
+                !release_dispatcher_snapshot_quiescent(&timer, &bad, &timer),
+                "{key}"
+            );
+        }
+        let effective = service.get("ExecStart").unwrap();
+        for drifted in [
+            effective.replace(" -B ", " "),
+            effective.replace("/pg-release-operator/", "/wrong-bundle/"),
+            effective.replace("ignore_errors=no", "ignore_errors=yes"),
+            format!("{effective} {effective}"),
+        ] {
+            let mut bad = service.clone();
+            bad.insert("ExecStart".into(), drifted);
+            assert!(!release_dispatcher_snapshot_quiescent(&timer, &bad, &timer));
+        }
+        let mut missing_exec = service.clone();
+        missing_exec.remove("ExecStart");
+        assert!(!release_dispatcher_snapshot_quiescent(
+            &timer,
+            &missing_exec,
+            &timer
+        ));
+        let mut missing = service.clone();
+        missing.remove("ControlGroup");
+        assert!(!release_dispatcher_snapshot_quiescent(
+            &timer, &missing, &timer
+        ));
+    }
+
     #[test]
     fn incomplete_systemctl_show_cannot_invent_not_found_or_inactive() {
         let output = Command::new("/usr/bin/sh")
