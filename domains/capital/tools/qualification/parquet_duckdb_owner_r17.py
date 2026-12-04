@@ -160,7 +160,7 @@ def _stress_rows() -> list[dict[str, object]]:
 def main() -> None:
     if sys.version_info[:3] != (3, 15, 1):
         raise SystemExit(f"unexpected current Python runtime: {sys.version.split()[0]}")
-    if pa.__version__ != "26.0.0":
+    if pa.__version__ != "26.0.1":
         raise SystemExit(f"unexpected PyArrow version: {pa.__version__}")
     version_text = _duckdb("--version").stdout.strip()
     if not version_text.startswith("v1.5.5 "):
@@ -244,7 +244,7 @@ def main() -> None:
                 ),
             ).stdout
         )[0]
-        assert stress_file_meta["created_by"] == "parquet-cpp-arrow version 26.0.0"
+        assert stress_file_meta["created_by"] == "parquet-cpp-arrow version 26.0.1"
         assert stress_file_meta["num_rows"] == 513
         assert stress_file_meta["num_row_groups"] == 9
 

@@ -90,7 +90,7 @@ Engine-local fills, protocol acknowledgements, workflow success and passing test
 External mature systems provide the active evidence mechanics:
 
 - market/account providers own current external reality;
-- NumPy 2.5.3, SciPy 1.18.1 and scikit-learn 1.9.1 own only their admitted numerical/statistical/estimator mechanics;
+- NumPy 2.5.5, SciPy 1.18.1 and scikit-learn 1.9.1 own only their admitted numerical/statistical/estimator mechanics;
 - the two current fixed Risk/Research document contracts are validated by domain-local fail-closed validators bound to exact schema SHA-256 identities; jsonschema 4.26.0 is retained only as the isolated R18 differential oracle/future broader-schema candidate after 6000 mutation cases produced zero mismatches;
 - Apache Parquet/PyArrow and DuckDB are qualified only for bounded typed materialization and independent read-back contracts actually consumed by current workflows; past R16/R17 version-specific qualification is historical and is not evidence of an installed binary or an active universal research-data platform;
 - the single monitoring-row contract is validated locally after a 400-case zero-mismatch Pandera differential; MLflow, Pandera and pandas are not current Capital Research runtime dependencies.

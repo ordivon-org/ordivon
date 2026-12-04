@@ -9,13 +9,13 @@ importers:
   .:
     dependencies:
       '@okx_ai/okx-trade-cli':
-        specifier: 1.5.0
-        version: 1.5.0
+        specifier: 1.5.2
+        version: 1.5.2
 
 packages:
 
-  '@okx_ai/okx-trade-cli@1.5.0':
-    resolution: {integrity: sha512-1cB0r4ocd6KhRBtk4Umr0zzuv/Z0RZhv7fqRTGgmjVMEhQF5jTbHkaIZygj6MpqPjyNt0/JlYECjCLQqsJxTdg==}
+  '@okx_ai/okx-trade-cli@1.5.2':
+    resolution: {integrity: sha512-C5rxZU2CKR2kSDXH5NkKn8/VNO8EIIBvRsWapcHNPFrsok7mhfpB2QRZbgWt5UsrnlYYmI4Bc5qoT/9bY8kvsQ==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -32,7 +32,7 @@ packages:
 
 snapshots:
 
-  '@okx_ai/okx-trade-cli@1.5.0':
+  '@okx_ai/okx-trade-cli@1.5.2':
     dependencies:
       undici: 6.29.1
       yauzl: 3.4.0

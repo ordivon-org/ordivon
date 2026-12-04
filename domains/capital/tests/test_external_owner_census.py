@@ -358,7 +358,7 @@ def test_responsibility_rows_separate_admitted_mechanics_from_candidates():
     rows = {row["id"]: row for row in CENSUS["responsibilities"]}
 
     crypto = rows["markets-crypto-runtime"]
-    assert any(x.startswith("websockets 17.1") for x in crypto["admittedMechanicsOwners"])
+    assert any(x.startswith("websockets 17.4") for x in crypto["admittedMechanicsOwners"])
     assert any("NautilusTrader" in x for x in crypto["candidateMechanics"])
 
     reconciliation = rows["trading-execution-reconciliation"]
@@ -367,7 +367,7 @@ def test_responsibility_rows_separate_admitted_mechanics_from_candidates():
     assert reconciliation["downstreamSubstrate"].startswith("SQLite")
 
     portfolio = rows["risk-portfolio-observation-and-statistics"]
-    assert any(x.startswith("NumPy 2.5.3") for x in portfolio["admittedMechanicsOwners"])
+    assert any(x.startswith("NumPy 2.5.5") for x in portfolio["admittedMechanicsOwners"])
     assert any("PyPortfolioOpt" in x for x in portfolio["candidateMechanics"])
 
     counterfactual = rows["portfolio-counterfactual-projection"]
@@ -430,8 +430,9 @@ def test_websockets_owner_is_requalified_by_independent_raw_wire_contract():
     owners = {row["id"]: row for row in CENSUS["standardsAndOwners"]}
     ws = owners["websocket-client-mechanics"]
     assert ws["ownerClass"] == "IMPLEMENTATION_OWNER"
-    assert ws["currentStanding"] == "REQUALIFIED_R17_ADMITTED_FOR_PUBLIC_ASYNC_WEBSOCKET_PROTOCOL_MECHANICS"
-    assert ws["python3147ExecutableQualification"] == "PASS"
+    assert ws["currentStanding"] == "WEBSOCKETS_17_4_LOCAL_QUALIFIED_LIVE_REQUALIFICATION_PENDING"
+    assert ws["python3151ExecutableQualification"] == "PASS"
+    assert ws["historical17_1Python3147ExecutableQualification"] == "PASS"
 
     quals = {row["contractId"]: row for row in CENSUS["comparativeQualifications"]}
     q = quals["public-async-websocket-protocol-client"]

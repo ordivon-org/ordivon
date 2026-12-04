@@ -11,7 +11,7 @@ def test_capital_current_runtime_reports_real_default_and_required_latest():
     runtime = current["runtime"]
     assert runtime["python"] == "3.15.1"
     assert runtime["databaseOwner"] == "PostgreSQL"
-    assert runtime["databaseClient"] == "psycopg 3.3.6"
+    assert runtime["databaseClient"] == "psycopg 3.3.9"
     assert runtime["currentSourceCutover"] == "PENDING_ACTUAL_CONSUMER_AND_DATA_PROOF"
     assert current["standing"] == "PG_NATIVE_NONLIVE_QUALIFIED_INSTALLED_CUTOVER_PENDING"
     assert "PASS_BOUNDED_SQLITE_WAL_ACCOUNTING" in current["historicalQualification"]
@@ -21,7 +21,7 @@ def test_current_capability_catalog_does_not_mislabel_old_current():
     caps = json.loads((ROOT / "config/capability_dependencies.json").read_text())["capabilities"]
     assert caps["capitalAccounting"]["pythonVersion"] == "3.15.1"
     assert caps["capitalAccounting"]["provider"] == "PostgreSQL native via psycopg"
-    assert caps["capitalAccounting"]["postgresClient"] == "psycopg 3.3.6"
+    assert caps["capitalAccounting"]["postgresClient"] == "psycopg 3.3.9"
     assert caps["capitalAccounting"]["currentRuntimeAdmission"] == "PG_NATIVE_NONLIVE_QUALIFIED_INSTALLED_CUTOVER_PENDING"
     assert caps["research"]["pythonVersion"] == "3.15.1"
     assert caps["publicWebSocketProtocol"]["pythonVersion"] == "3.15.1"
@@ -34,5 +34,5 @@ def test_actual_pg_client_version_is_installed_without_claiming_store_cutover():
     import psycopg
 
     assert sys.version_info[:3] == (3, 15, 1)
-    assert psycopg.__version__ == "3.3.6"
+    assert psycopg.__version__ == "3.3.9"
     # No real server or consumer state is inspected by this version probe.

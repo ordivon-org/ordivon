@@ -26,8 +26,8 @@
       "nonResponsibility": "does not establish settlement finality, legal ownership, deployability, venue execution truth, external-write admission, distributed replication or consensus",
       "currentRuntimeAdmission": "PG_NATIVE_NONLIVE_QUALIFIED_INSTALLED_CUTOVER_PENDING",
       "historicalRuntime": "Python 3.14.7 / SQLite 3.53.1 bounded mechanics qualification (migration source only)",
-      "postgresClient": "psycopg 3.3.6",
-      "qualifiedPostgresServer": "18.6"
+      "postgresClient": "psycopg 3.3.9",
+      "qualifiedPostgresServer": "18.7"
     },
     "research": {
       "dependencyGroup": "research",
@@ -70,11 +70,12 @@
     },
     "publicWebSocketProtocol": {
       "provider": "websockets",
-      "version": "17.1",
+      "version": "17.4",
       "interpreter": "./.venv/bin/python",
       "pythonVersion": "3.15.1",
       "qualificationContract": "contracts/websocket-client-mechanics-v1.json",
-      "standing": "WEBSOCKETS_17_1_REQUALIFIED_R17",
+      "standing": "WEBSOCKETS_17_4_LOCAL_QUALIFIED_LIVE_REQUALIFICATION_PENDING",
+      "historicalStanding": "WEBSOCKETS_17_1_REQUALIFIED_R17",
       "responsibility": "bounded RFC 6455 client handshake/framing/control-frame/close/message-limit mechanics plus proxy/TLS integration",
       "nonResponsibility": "does not own Network v2 route selection, venue payload semantics, snapshot qualification, stream health policy or financial-effect authority"
     }

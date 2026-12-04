@@ -190,13 +190,15 @@
     {
       "id": "websocket-client-mechanics",
       "ownerClass": "IMPLEMENTATION_OWNER",
-      "owner": "websockets 17.1",
-      "currentStanding": "REQUALIFIED_R17_ADMITTED_FOR_PUBLIC_ASYNC_WEBSOCKET_PROTOCOL_MECHANICS",
+      "owner": "websockets 17.4",
+      "currentStanding": "WEBSOCKETS_17_4_LOCAL_QUALIFIED_LIVE_REQUALIFICATION_PENDING",
+      "historicalStanding": "REQUALIFIED_R17_ADMITTED_FOR_PUBLIC_ASYNC_WEBSOCKET_PROTOCOL_MECHANICS",
       "applicability": "ASYNC_CLIENT_HANDSHAKE_TLS_PROXY_FRAMING_PING_PONG_CLOSE_MESSAGE_LIMITS_ONLY; VENUE_PAYLOAD_AND_NETWORK_ROUTE_REMAIN_EXTERNAL",
       "source": "https://websockets.readthedocs.io/",
       "qualificationContract": "contracts/websocket-client-mechanics-v1.json",
-      "latestStableObserved": "17.1",
-      "python3147ExecutableQualification": "PASS"
+      "latestStableObserved": "17.4",
+      "python3151ExecutableQualification": "PASS",
+      "historical17_1Python3147ExecutableQualification": "PASS"
     },
     {
       "id": "okx-client-implementation-candidate",
@@ -272,7 +274,7 @@
     {
       "id": "numerical-array-primitives",
       "ownerClass": "IMPLEMENTATION_OWNER",
-      "owner": "NumPy 2.5.3",
+      "owner": "NumPy 2.5.5",
       "currentStanding": "ADMITTED_FOR_ARRAY_VARIANCE_QUANTILE_CORRELATION_AND_VECTOR_ARITHMETIC",
       "applicability": "NUMERICAL_PRIMITIVES_ONLY_NOT_MODEL_GOVERNANCE_OR_DECISION_AUTHORITY",
       "source": "https://numpy.org/"
@@ -379,7 +381,7 @@
         "ORDIVON_GLUE"
       ],
       "externalOwners": [
-        "websockets 17.1 for WebSocket protocol/client mechanics",
+        "websockets 17.4 for WebSocket protocol/client mechanics (local qualification; live requalification pending)",
         "Network v2 for scoped proxy/failover transport mechanics",
         "NautilusTrader for broader OMS/Risk/execution mechanics",
         "authoritative venue APIs"
@@ -387,7 +389,7 @@
       "localStanding": "THIN_GLUE",
       "localResponsibility": "qualification and fail-closed evidence across mature components",
       "admittedMechanicsOwners": [
-        "websockets 17.1 for async WebSocket handshake/framing/control-frame/proxy/TLS mechanics",
+        "websockets 17.4 for locally qualified async WebSocket handshake/framing/control-frame mechanics; live proxy/TLS requalification pending",
         "Network v2 for scoped proxy/failover transport mechanics"
       ],
       "candidateMechanics": [
@@ -396,6 +398,15 @@
       "providerOwners": [
         "authoritative venue APIs"
       ],
+      "currentWebsocketQualification": {
+        "version": "17.4",
+        "python": "3.15.1",
+        "standing": "PASS_LOCAL_WIRE_AND_CONSUMER_CONTRACTS_LIVE_PENDING",
+        "liveRequalification": "BLOCKED_BY_NETWORK_V2_TRANSPORT_CONFIG_DIGEST_DRIFT",
+        "localTestsPassed": 55,
+        "localSubtestsPassed": 28,
+        "externalFinancialWritesAttempted": false
+      },
       "websocketQualification": {
         "version": "17.1",
         "python": "3.14.7",
@@ -653,7 +664,7 @@
       "localStanding": "THIN_GLUE_AFTER_OWNER_AUDIT",
       "localResponsibility": "normalize observed exposure and bind descriptive/model-validation evidence; library-owned estimators remain external. Current bounded risk-limit decisions are local deterministic rules. Future portfolio optimization requires a real contract and comparative qualification before any external optimizer is admitted. Exact portfolio-risk-budget document validation is a domain-local fail-closed contract bound to the active schema digest; it is not a general JSON Schema engine. The paper-account Risk consumer reconciles Accounting close receipt NAV, unsettled payables and operator-admitted Markets marks before delegating exposures and registered Governance risk limits; it never creates a second risk engine or supplies missing owner tolerance.",
       "admittedMechanicsOwners": [
-        "NumPy 2.5.3 for vector arithmetic, sample variance, quantile, mean, correlation and array mechanics",
+        "NumPy 2.5.5 for vector arithmetic, sample variance, quantile, mean, correlation and array mechanics",
         "SciPy 1.18.1 for linregress",
         "scikit-learn 1.9.1 for LinearRegression, HuberRegressor and TimeSeriesSplit"
       ],
@@ -715,7 +726,7 @@
       "localStanding": "CONDITIONAL_READONLY_ALGEBRAIC_SCENARIO_BINDING_NOT_BROKER_OR_PROSPECTIVE",
       "localResponsibility": "Map caller-supplied utility, price-scenario distribution, contract financing and brokerage rules onto established SciPy numerical convex optimization; retain only domain algebra and evidence distinctions, not an Ordivon generic solver or second execution platform. No arbitrarily fixed drawdown, leverage or risk floor. Solves a caller-defined finite-scenario monthly 1r multistage terminal-CRRA subproblem with shared information-history decisions; this does not solve an unknown infinite-state real-world Bellman recursion or authenticate scenario probabilities. Uses an independent LP tangent upper bound to measure numerical concave optimization gap. No live trading or Paper booking.",
       "admittedMechanicsOwners": [
-        "NumPy 2.5.3 numerical arrays",
+        "NumPy 2.5.5 numerical arrays",
         "SciPy 1.18.1 HiGHS LP feasible point and SLSQP numerical optimizer",
         "Upstream Merton CRRA stochastic-control mathematics"
       ],
@@ -789,7 +800,7 @@
         "jsonschema 4.26.0 for Draft 2020-12 schema validation",
         "PyArrow 25.0.1 / Apache Parquet for typed columnar materialization",
         "DuckDB 1.5.5 for independent Parquet readback",
-        "NumPy 2.5.3 / SciPy 1.18.1 / scikit-learn 1.9.1 for numerical/model primitives"
+        "NumPy 2.5.5 / SciPy 1.18.1 / scikit-learn 1.9.1 for numerical/model primitives"
       ],
       "candidateMechanics": [
         "MLflow 3.16.1 for a future actual experiment-tracking/search/registry contract",
@@ -904,12 +915,12 @@
         "ORDIVON_GLUE"
       ],
       "externalOwners": [
-        "exchange_calendars 4.13.2 historical XNYS session rules; original listing exchange remains authoritative"
+        "exchange_calendars 4.13.4 XNYS session rules; original listing exchange remains authoritative"
       ],
       "localStanding": "RETAINED_BOUNDED_READONLY_CALENDAR_ADAPTER",
       "localResponsibility": "Reject invented, missing, duplicate, unordered and non-midnight session dates in caller-captured US stock and ETF historical research, before source data enters Qlib/TimeAdjuster or Riskfolio; alignment proves only the exchange calendar shape, never price, historical PIT, source rights, total return or trading authority.",
       "admittedMechanicsOwners": [
-        "exchange_calendars 4.13.2 XNYS; pandas 3.1.1 explicit datetime/date indexing"
+        "exchange_calendars 4.13.4 XNYS; pandas 3.1.2 explicit datetime/date indexing"
       ],
       "localDependencies": [
         "Client-supplied provider-captured date labels, no publisher authentication or market-time vintage proof"
@@ -930,7 +941,7 @@
       "localStanding": "RETAINED_BOUNDED_READONLY_SOURCE_QUALITY_GATE",
       "localResponsibility": "Reject internally impossible OHLCV prices before high-low-derived native Qlib features enter historical training or evaluation; do not auto-repair any vendor bar, certify source price accuracy/adjustment/PIT, or duplicate training, risk, or portfolio logic.",
       "admittedMechanicsOwners": [
-        "pandas 3.1.1 and numpy 2.5.3, both already pinned for native Qlib Research and Capital"
+        "pandas 3.1.2 and NumPy 2.5.5 in Capital; isolated native Qlib research keeps its separately locked environment"
       ],
       "localDependencies": [
         "Existing exact-hash source replay + Markets XNYS session date qualification + existing native Qlib HILO feature"
@@ -1013,14 +1024,14 @@
         "ORDIVON_GLUE"
       ],
       "externalOwners": [
-        "Official OKX Agent Trade Kit @okx_ai/okx-trade-cli 1.5.0 (MIT)",
+        "Official OKX Agent Trade Kit @okx_ai/okx-trade-cli 1.5.2 (MIT)",
         "OKX API v5 authoritative Demo order/account/fill events",
         "Node.js and pnpm upstream execution mechanics"
       ],
       "localStanding": "QUALIFIED_OFFICIAL_DEMO_PROTOCOL_MECHANICS_PROVIDER_ACCOUNT_EFFECT_PENDING",
       "localResponsibility": "Delegate OKX SPOT Demo-only signed REST and CLI event parsing to pinned upstream executable; Ordivon retains route/identity/UNKNOWN effect glue plus precommitted PostgreSQL Trading intent. Physical localhost proof is not exchange evidence. Python REST remains differential fallback pending actual Demo account effect.",
       "admittedMechanicsOwners": [
-        "Official OKX Agent Trade Kit 1.5.0, bounded Demo protocol only"
+        "Official OKX Agent Trade Kit 1.5.2, bounded Demo protocol only"
       ],
       "candidateMechanics": [
         "Future version upgrade requires exact pinned differential qualification"
@@ -1528,8 +1539,13 @@
         }
       },
       "standing": "WEBSOCKETS_17_1_REQUALIFIED_R17_RETAIN_AS_NARROW_PROTOCOL_OWNER",
+      "currentCandidate": {
+        "version": "17.4",
+        "python3151ExecutableQualification": "PASS",
+        "standing": "PASS_LOCAL_WIRE_AND_CONSUMER_CONTRACTS_LIVE_PENDING"
+      },
       "externalOwnerAdmitted": true,
-      "decision": "Retain websockets 17.1 only for bounded WebSocket protocol/client mechanics. R17 independently falsified wire behavior with a raw asyncio TCP peer; existing live Network v2 evidence remains the proxy/TLS/reconnect qualification. Ordivon continues to own venue semantics, health policy, route authority, and evidence.",
+      "decision": "Historical R17: retain websockets 17.1 only for bounded WebSocket protocol/client mechanics. R17 independently falsified wire behavior with a raw asyncio TCP peer; existing live Network v2 evidence remains the proxy/TLS/reconnect qualification. Ordivon continues to own venue semantics, health policy, route authority, and evidence.",
       "qualificationContract": "contracts/websocket-client-mechanics-v1.json"
     },
     {
@@ -1785,8 +1801,8 @@
       },
       "externalCandidate": {
         "name": "NumPy",
-        "version": "2.5.3",
-        "releaseDate": "2026-09-06"
+        "version": "2.5.5",
+        "releaseDate": "2026-11-15"
       },
       "standing": "NUMPY_RETAIN_AS_NUMERICAL_PRIMITIVE_OWNER",
       "externalOwnerAdmitted": true
