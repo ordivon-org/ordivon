@@ -1,7 +1,11 @@
 //! Recognize only Rust compiler incremental state. This is an observation,
 //! not a release grant; the caller still owns the PG effect fence.
 use std::fs;
-use std::os::unix::{ffi::OsStringExt, fs::MetadataExt};
+use std::io::Read;
+use std::os::unix::{
+    ffi::OsStringExt,
+    fs::{MetadataExt, OpenOptionsExt},
+};
 use std::path::{Path, PathBuf};
 
 const PATH_ERROR: &str = "incremental cache path is unqualified";
@@ -46,10 +50,50 @@ fn regular(path: &Path) -> Result<fs::Metadata, &'static str> {
     Ok(m)
 }
 
+// Preserve the installed pressure controller's stricter compiler proof for
+// budgeted crate effects, not merely a filename extension.
+fn strict_compiler_file(
+    path: &Path,
+    name: &str,
+    expected: &fs::Metadata,
+) -> Result<(), &'static str> {
+    if matches!(
+        name,
+        "dep-graph.bin" | "dep-graph.part.bin" | "query-cache.bin" | "work-products.bin"
+    ) {
+        return Ok(());
+    }
+    let magic = if name == "metadata.rmeta" {
+        b"rust"
+    } else if name
+        .strip_suffix(".o")
+        .is_some_and(|stem| (16..=32).contains(&stem.len()) && lower_token(stem))
+    {
+        b"\x7fELF"
+    } else {
+        return Err(CONTENT_ERROR);
+    };
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| CONTENT_ERROR)?;
+    let m = file.metadata().map_err(|_| CONTENT_ERROR)?;
+    if !m.is_file() || m.nlink() != 1 || (m.dev(), m.ino()) != (expected.dev(), expected.ino()) {
+        return Err(CONTENT_ERROR);
+    }
+    let mut header = [0u8; 4];
+    file.read_exact(&mut header).map_err(|_| CONTENT_ERROR)?;
+    if &header != magic {
+        return Err(CONTENT_ERROR);
+    }
+    Ok(())
+}
+
 fn compiler_file(name: &str) -> bool {
     matches!(
         name,
-        "dep-graph.bin" | "query-cache.bin" | "work-products.bin"
+        "dep-graph.bin" | "dep-graph.part.bin" | "query-cache.bin" | "work-products.bin"
     ) || name.rsplit_once('.').is_some_and(|(stem, extension)| {
         matches!(extension, "o" | "rmeta")
             && !stem.is_empty()
@@ -149,7 +193,7 @@ pub(super) fn inspect_incremental_crate(
         return Err("invalid incremental crate scope or budget");
     }
     let target = incremental_root(cache)?.join(name);
-    let bytes = validate_crate_contents(&target, budget, true)?;
+    let bytes = validate_crate_contents(&target, budget, true, true)?;
     if bytes == 0 {
         return Err("incremental crate has no allocated bytes");
     }
@@ -172,7 +216,7 @@ pub(super) fn validate_incremental_contents(target: &Path) -> Result<(), &'stati
         if !crate_dir.file_name().to_str().is_some_and(valid_crate_name) {
             return Err(CONTENT_ERROR);
         }
-        validate_crate_contents(&crate_dir.path(), u64::MAX, false)?;
+        validate_crate_contents(&crate_dir.path(), u64::MAX, false, false)?;
     }
     Ok(())
 }
@@ -184,6 +228,7 @@ pub(super) fn validate_crate_contents(
     target: &Path,
     budget: u64,
     require_markers: bool,
+    strict: bool,
 ) -> Result<u64, &'static str> {
     direct(target)?;
     let mut total = 0;
@@ -222,7 +267,11 @@ pub(super) fn validate_crate_contents(
             if !compiler_file(name) {
                 return Err(CONTENT_ERROR);
             }
-            charge(&mut total, &regular(&entry.path())?, budget)?;
+            let metadata = regular(&entry.path())?;
+            if strict {
+                strict_compiler_file(&entry.path(), name, &metadata)?;
+            }
+            charge(&mut total, &metadata, budget)?;
             graph |= name == "dep-graph.bin";
             products |= name == "work-products.bin";
         }
@@ -276,6 +325,13 @@ mod tests {
         fs::write(session.join("dep-graph.bin"), vec![1; 8192]).unwrap();
         assert!(inspect_incremental_crate(&cache, "fixture-123abc", MAX_CRATE_BUDGET).is_err());
         fs::write(session.join("work-products.bin"), b"products").unwrap();
+        let object = session.join("abcdefghijklmnop.o");
+        fs::write(&object, b"not-a-compiler-object").unwrap();
+        assert!(inspect_incremental_crate(&cache, "fixture-123abc", MAX_CRATE_BUDGET).is_err());
+        fs::write(&object, b"\x7fELF").unwrap();
+        fs::write(session.join("metadata.rmeta"), b"rust").unwrap();
+        fs::write(session.join("dep-graph.part.bin"), b"partial").unwrap();
+
         fs::create_dir_all(incremental.join("neighbor-456def")).unwrap();
         fs::write(
             incremental.join("neighbor-456def/unique-report.json"),

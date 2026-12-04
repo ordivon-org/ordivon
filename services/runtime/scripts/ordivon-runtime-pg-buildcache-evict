@@ -301,6 +301,37 @@ def effective_environment(base: Path, overlays: list[Path]) -> dict[str, str]:
     return env
 
 
+class NativeIncrementalNoEffect(RuntimeError):
+    """Terminal child refusal before any durable plan or detached object."""
+
+
+def native_plan_absent(root: Path, operation: uuid.UUID) -> bool:
+    receipts = root / "lifecycle-receipts"
+    detached = root / "cache/.native-incremental-detached"
+    for parent in (root, receipts, root / "cache"):
+        direct_directory(parent)
+        meta = parent.lstat()
+        if meta.st_uid != os.geteuid() or meta.st_mode & 0o022:
+            return False
+    for parent in (receipts / f"native-incremental-{operation}", detached):
+        if parent.is_symlink():
+            return False
+        if parent.exists():
+            direct_directory(parent)
+            meta = parent.lstat()
+            if meta.st_uid != os.geteuid() or meta.st_mode & 0o077:
+                return False
+    journal = receipts / f"native-incremental-{operation}"
+    for path in (journal / "plan.json", journal / "detached.json",
+                 journal / "result.json", detached / str(operation)):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return False
+    return True
+
+
 def native_incremental_apply(args, environment: dict[str, str]) -> dict:
     """The operator owns the same intent on every retry; Rust owns the effect."""
     raw = getattr(args, "operation_id", None)
@@ -322,11 +353,23 @@ def native_incremental_apply(args, environment: dict[str, str]) -> dict:
         if not re.fullmatch(r"[A-Za-z0-9_]+-[a-z0-9]+", crate) or not 0 < budget <= 2 * 1024**3:
             raise ValueError("invalid crate scope or budget")
         command.extend([crate, str(budget)])
+    lock_fd = getattr(args, "cycle_lock_fd", None)
+    if lock_fd is not None:
+        if type(lock_fd) is not int or lock_fd < 0:
+            raise ValueError("invalid cache cycle lock descriptor")
+        os.fstat(lock_fd)
     result = subprocess.run(
         command,
         capture_output=True, text=True, env=child_env, timeout=180,
+        pass_fds=() if lock_fd is None else (lock_fd,),
     )
     if result.returncode:
+        # subprocess.run has reaped this child. Absence alone is NOT enough
+        # after a timeout, lost response, or a concurrent independent caller.
+        # The single pressure service holds its cycle lock across invocation.
+        if lock_fd is not None and result.returncode == 1 and native_plan_absent(
+                Path(environment["ORDIVON_PG_STORE_ROOT"]), operation):
+            raise NativeIncrementalNoEffect("native refusal before durable plan")
         raise RuntimeError("native incremental retirement requires reconciliation")
     value = json.loads(result.stdout)
     if (not isinstance(value, dict) or

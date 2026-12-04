@@ -640,7 +640,7 @@ impl PgRuntime {
                 if bytes == 0 || bytes > selection.budget {
                     return Err(uncertain("invalid crate allocation witness"));
                 }
-                validate_crate_contents(&detached, bytes, false).map_err(io)?;
+                validate_crate_contents(&detached, bytes, false, true).map_err(io)?;
             } else {
                 validate_incremental_contents(&detached).map_err(io)?;
             }

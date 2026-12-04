@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""Cache-only pressure cycle for the live PostgreSQL Runtime."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import stat
+import subprocess
+import sys
+import uuid
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+GIB = 1024**3
+MIB = 1024**2
+WK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+REBUILDABLE = {
+    "python-bytecode": "cache/workspaces/{wid}/python-bytecode",
+    "rust-incremental": "cache/build/{wid}/cargo/debug/incremental",
+}
+CRATE_DIR = re.compile(r"[a-zA-Z0-9_]+-[a-z0-9]{13}")
+PUBLIC_SKIP = {
+    "admission-busy", "cache-in-use", "cache-observation-lost", "cache-source-changed",
+    "held-workspace-claim", "invalid-workspace-record", "missing-incremental-metadata",
+    "mounted-cache", "non-generated-file", "not-an-open-workspace", "not-direct-directory", "over-cycle-budget",
+    "unexpected-cache-route", "unexpected-source-repo", "unproven-cache",
+    "workspace-not-quiet", "workspace-not-registered",
+}
+COMPILER_BIN = {"dep-graph.bin", "dep-graph.part.bin", "query-cache.bin", "work-products.bin"}
+
+
+def direct(p: Path) -> os.stat_result:
+    info = p.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError("not-direct-directory")
+    return info
+
+
+def fail_walk(error):
+    raise error
+
+
+def prove_leaf(p: Path, kind: str) -> int:
+    direct(p)
+    if any(t == str(p) or t.startswith(str(p) + "/")
+           for line in Path("/proc/self/mountinfo").read_text().splitlines()
+           if (t := line.split()[4])):
+        raise ValueError("mounted-cache")
+    blocks, markers = direct(p).st_blocks, set()
+    for where, dirs, names in os.walk(p, followlinks=False, onerror=fail_walk):
+        for name in dirs:
+            blocks += direct(Path(where) / name).st_blocks
+        for name in names:
+            f = Path(where) / name
+            info = f.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("non-generated-file")
+            if kind == "rust-incremental" and name in COMPILER_BIN:
+                markers.add(name)
+            elif kind == "rust-incremental" and info.st_size == 0 and re.fullmatch(r"s-[a-z0-9-]+\.lock", name):
+                pass
+            elif ((kind == "python-bytecode" and f.suffix == ".pyc")
+                  or (kind == "rust-incremental" and
+                      (re.fullmatch(r"[a-z0-9]{16,32}\.o", name) or name == "metadata.rmeta"))):
+                with os.fdopen(os.open(f, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+                    magic = stream.read(4)
+                if not ((kind == "python-bytecode" and len(magic) == 4 and magic[2:] == b"\r\n")
+                        or (kind == "rust-incremental" and
+                            magic == (b"rust" if name == "metadata.rmeta" else b"\x7fELF"))):
+                    raise ValueError("non-generated-file")
+            else:
+                raise ValueError("non-generated-file")
+            blocks += info.st_blocks
+    if kind == "rust-incremental" and not {"dep-graph.bin", "work-products.bin"} <= markers:
+        raise ValueError("missing-incremental-metadata")
+    # Conservative allocation charge; links can reduce actual physical yield.
+    return blocks * 512
+
+
+def in_use(p: Path, kind: str, inspect):
+    if kind == "rust-incremental":
+        # The runner can present the complete target under an alias. Scan
+        # its parent workspace-cache directory, which owns the cargo target.
+        leaf = p.parent if p.parent.name == "incremental" else p
+        p = leaf.parents[2]
+    return bool(inspect(p))
+
+
+def scope_key(row):
+    _, path, kind, wid = row
+    return [kind, wid, path.name if kind == "rust-incremental" else "python-bytecode"]
+
+
+def cycle(free, inventory, evict, trigger, target, budget, apply, ledger=None):
+    before = free()
+    skipped = Counter()
+    outcomes = ledger["outcomes"] if ledger is not None else []
+    spent = sum(x["allocatedBytes"] for x in outcomes)
+    candidates = sum(x["allocatedBytes"] > 0 for x in outcomes)
+    report = {"skipReasons": {}, "freeBefore": before, "freeAfter": before, "eligibleBytes": spent, "evicted": candidates,
+              "protected": 0, "mode": "apply" if apply else "plan", "status": "ready"}
+    if before >= trigger and not outcomes:
+        report["status"] = "above-trigger"
+        return report
+    for row in inventory():
+        if free() >= target or candidates >= 12 or len(outcomes) >= 80:
+            break
+        if ledger is not None and any(x["scope"] == scope_key(row) for x in outcomes):
+            continue
+        remaining = budget - report["eligibleBytes"]
+        if row[0] > remaining:
+            skipped["over-cycle-budget"] += 1
+            continue
+        try:
+            size = evict(row, apply, remaining)
+        except ValueError as err:
+            reason = str(err)
+            skipped[reason if reason in PUBLIC_SKIP else "unqualified-cache"] += 1
+            report["protected"] += 1
+            continue
+        if size <= 0:
+            continue
+        if size > remaining:
+            raise RuntimeError("effect exceeds cycle allocation budget")
+        report["eligibleBytes"] += size
+        report["evicted"] += int(apply)
+        candidates += 1
+    report["skipReasons"] = dict(skipped)
+    report["freeAfter"] = free()
+    if not candidates:
+        report["status"] = "no-qualified-cache"
+    return report
+
+
+def valid_scope(scope):
+    return (isinstance(scope, list) and len(scope) == 3 and
+            isinstance(scope[1], str) and WK.fullmatch(scope[1]) and
+            ((scope[0] == "rust-incremental" and isinstance(scope[2], str) and CRATE_DIR.fullmatch(scope[2])) or
+             (scope[0] == "python-bytecode" and scope[2] == "python-bytecode")))
+
+
+def load_cycle(path, budget):
+    if not os.path.lexists(path):
+        return None
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1:
+        raise RuntimeError("invalid cache pressure cycle journal")
+    value = json.loads(path.read_text())
+    if (not isinstance(value, dict) or value.get("schemaVersion") != 1 or
+            value.get("budgetBytes") != budget or not isinstance(value.get("outcomes"), list) or
+            len(value["outcomes"]) > 80 or "pending" not in value):
+        raise RuntimeError("invalid cache pressure cycle journal")
+    outcomes = value["outcomes"]
+    for entry in outcomes:
+        if (type(entry.get("allocatedBytes")) is not int or not 0 <= entry["allocatedBytes"] <= budget or
+                not valid_scope(entry.get("scope")) or
+                str(uuid.UUID(entry["operationId"])) != entry["operationId"]):
+            raise RuntimeError("invalid cache pressure cycle outcome")
+    if (len({x["operationId"] for x in outcomes}) != len(outcomes) or
+            len({tuple(x["scope"]) for x in outcomes}) != len(outcomes) or
+            sum(x["allocatedBytes"] for x in outcomes) > budget or
+            sum(x["allocatedBytes"] > 0 for x in outcomes) > 12):
+        raise RuntimeError("inconsistent cache pressure cycle allocation")
+    pending = value["pending"]
+    if pending is not None:
+        if (not isinstance(pending, dict) or str(uuid.UUID(pending["operationId"])) != pending["operationId"] or
+                pending["operationId"] in {x["operationId"] for x in outcomes} or
+                not valid_scope(pending.get("scope")) or
+                type(pending.get("budgetBytes")) is not int or
+                pending["budgetBytes"] != budget - sum(x["allocatedBytes"] for x in outcomes) or
+                not 0 < pending["budgetBytes"] <= budget):
+            raise RuntimeError("invalid pending cache pressure operation")
+    return value
+
+
+def begin_pending(ledger, save, row, remaining, **identity):
+    if ledger["pending"] is not None:
+        raise RuntimeError("previous cache operation still unresolved")
+    if remaining != ledger["budgetBytes"] - sum(x["allocatedBytes"] for x in ledger["outcomes"]):
+        raise RuntimeError("cache pressure remaining budget drift")
+    scope = scope_key(row)
+    if not valid_scope(scope) or any(x["scope"] == scope for x in ledger["outcomes"]):
+        raise RuntimeError("invalid or repeated cache scope")
+    ledger["pending"] = {"operationId": str(uuid.uuid4()), "scope": scope,
+                         "budgetBytes": remaining, **identity}
+    save()
+    return ledger["pending"]
+
+
+def finish_pending(ledger, save, size):
+    pending = ledger["pending"]
+    if pending is None or type(size) is not int or not 0 <= size <= pending["budgetBytes"]:
+        raise RuntimeError("invalid cache operation completion")
+    ledger["outcomes"].append({"operationId": pending["operationId"], "scope": pending["scope"],
+                               "allocatedBytes": size})
+    ledger["pending"] = None
+    save()
+    return size
+
+
+def fingerprint(p: Path):
+    s = direct(p)
+    return s.st_dev, s.st_ino, s.st_mtime_ns
+
+
+def measured(items):
+    if not items:
+        return []
+    out = subprocess.run(["du", "-sxB1", "--files0-from=-"],
+                         input=b"".join(os.fsencode(x) + b"\0" for x in items),
+                         capture_output=True, check=False, timeout=100)
+    # Incomplete inventory is actionable, not an empty eligible set.
+    if out.returncode:
+        raise RuntimeError("incomplete-cache-inventory")
+    results = []
+    for line in out.stdout.decode().splitlines():
+        size, path = line.split("\t", 1)
+        if path in items and int(size) >= 2*MIB:
+            results.append((int(size), *items[path]))
+    return results
+
+
+def inventory(root: Path, budget=2*GIB, *, crate_only=False):
+    items = {}
+    for kind, pattern in REBUILDABLE.items():
+        rel = pattern.replace("{wid}", "*")
+        for p in root.glob(rel):
+            wid = p.parent.name if kind == "python-bytecode" else p.parents[2].name
+            if not WK.fullmatch(wid):
+                continue
+            try:
+                for path in (p, *p.parents):
+                    if path == root:
+                        break
+                    direct(path)
+            except (FileNotFoundError, ValueError):
+                continue
+            items[str(p)] = (p, kind, wid)
+    ranked, children = [], {}
+    for size, p, kind, wid in measured(items):
+        if kind == "rust-incremental" and (crate_only or size > budget):
+            try:
+                for child in p.iterdir():
+                    if CRATE_DIR.fullmatch(child.name) and not child.is_symlink() and child.is_dir():
+                        children[str(child)] = (child, kind, wid)
+            except FileNotFoundError:
+                continue
+        else:
+            ranked.append((size, p, kind, wid))
+    ranked.extend(measured(children))
+    return sorted(ranked, key=lambda row: (-row[0], str(row[1])))[:80]
+
+
+def effective_files():
+    out = subprocess.check_output(
+        ["systemctl", "show", "ordivon-runtime.service", "-p", "EnvironmentFiles"], text=True, timeout=10)
+    lines = [l for l in out.splitlines() if l.startswith("EnvironmentFiles=")]
+    names = [re.fullmatch(r"EnvironmentFiles=(/etc/ordivon/[A-Za-z0-9._-]+) \(ignore_errors=no\)", l)
+             for l in lines]
+    if not names or not all(names):
+        raise ValueError("unknown-runtime-env-files")
+    return [Path(n[1]) for n in names]
+
+
+def run(args):
+    import psycopg
+    from psycopg import sql
+
+    native = runpy.run_path(str(HERE / "ordivon-runtime-pg-buildcache-evict"))
+    pressure = runpy.run_path(str(HERE / "ordivon-runtime-pressure-control"))
+    files = effective_files()
+    env = native["effective_environment"](files[0], files[1:])
+    root = Path(env["ORDIVON_PG_STORE_ROOT"])
+    if root != Path("/var/lib/ordivon/pg-candidate"):
+        raise ValueError("unexpected-runtime-store")
+    for p in (root, root / "cache", root / "cache/.prune-detached", root / "workspaces",
+              root / "workspace-records", root / "lifecycle-receipts"):
+        direct(p)
+    policy = json.loads(args.policy_file.read_text())
+    if Path(policy["hostStoragePath"]) != root:
+        raise ValueError("pressure-policy-samples-wrong-filesystem")
+    observer = [sys.executable, "-B", str(HERE / "ordivon-runtime-pressure-control"), "observe-pg",
+                "--env-file", str(files[0]), "--policy-file", str(args.policy_file),
+                "--state-file", str(args.state_file)]
+    for path in files[1:]:
+        observer.extend(["--env-overlay", str(path)])
+    seen = subprocess.run(observer, capture_output=True, text=True, timeout=25)
+    if seen.returncode != 0 or not isinstance(json.loads(seen.stdout), dict):
+        raise RuntimeError("unqualified-pg-observation")
+    root_name = str(root)
+    schema = env["ORDIVON_PG_SCHEMA"]
+    claims = sql.SQL("SELECT count(*) FROM {}.workspace_consumer_claims "
+                     "WHERE store_root=%s AND workspace_id=%s AND state='held'").format(sql.Identifier(schema))
+    registered = {}
+    cycle_path = root / "lifecycle-receipts/cache-pressure-cycle.json"
+    budget = 2*GIB
+    ledger = None
+
+    def save():
+        pressure["write_json_atomic"](cycle_path, ledger)
+
+    def recover_rust(pending):
+        kind, wid, crate = pending["scope"]
+        if kind != "rust-incremental" or not WK.fullmatch(wid) or not CRATE_DIR.fullmatch(crate):
+            raise RuntimeError("invalid persisted Rust cache scope")
+        native["validate_identity"](wid, pending["head"], pending["digest"])
+        # Before a Plan exists, an intent may be abandoned only when the
+        # original generation changed. An already-detached generation must
+        # be reconciled by the native transaction, not by live-path checks.
+        if native["native_plan_absent"](root, uuid.UUID(pending["operationId"])):
+            path = root / REBUILDABLE[kind].format(wid=wid) / crate
+            try:
+                observed = list(fingerprint(path))
+            except FileNotFoundError:
+                observed = None
+            if observed != pending["fingerprint"]:
+                finish_pending(ledger, save, 0)
+                return 0
+        call = SimpleNamespace(workspace_id=wid, expected_head=pending["head"],
+                               expected_source_state_digest=pending["digest"],
+                               operation_id=pending["operationId"], crate_name=crate,
+                               budget_bytes=pending["budgetBytes"], cycle_lock_fd=lock.fileno())
+        try:
+            result = native["native_incremental_apply"](call, env)
+        except native["NativeIncrementalNoEffect"]:
+            finish_pending(ledger, save, 0)
+            return 0
+        return finish_pending(ledger, save, result["allocatedBytes"])
+
+    def recover_pending():
+        pending = ledger["pending"]
+        if pending is None:
+            return
+        if pending["scope"][0] == "rust-incremental":
+            recover_rust(pending)
+            return
+        # Legacy bytecode effects already have immutable plan/result
+        # receipts. Only acknowledge an independently matching completed
+        # effect; missing/corrupt evidence blocks rather than guessing.
+        kind, wid, crate = pending["scope"]
+        if kind != "python-bytecode" or crate != "python-bytecode" or not WK.fullmatch(wid):
+            raise RuntimeError("invalid persisted bytecode scope")
+        where = root / "cache/.prune-detached" / ("pg-pressure-" + uuid.UUID(pending["operationId"]).hex)
+        receipt = root / "lifecycle-receipts" / where.name
+        # The existing cycle lock also remains inherited by native children.
+        # An earlier cycle cannot continue an effect after this lock is acquired. No plan means no
+        # legacy detach was admitted; a present plan without result is held.
+        absent = True
+        for path in (receipt, where):
+            try:
+                path.lstat()
+                absent = False
+            except FileNotFoundError:
+                pass
+        if absent:
+            finish_pending(ledger, save, 0)
+            return
+        direct(receipt)
+        for item in (receipt / "plan.json", receipt / "result.json"):
+            meta = item.lstat()
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid() or meta.st_nlink != 1:
+                raise RuntimeError("invalid legacy bytecode receipt")
+        plan = json.loads((receipt / "plan.json").read_text())
+        result = json.loads((receipt / "result.json").read_text())
+        expected = {"workspaceId": wid, "cacheClass": kind, "detachedPath": str(where),
+                    "allocatedBytes": pending["allocatedBytes"]}
+        if (plan.get("effect") != "prepared" or result.get("effect") != "evicted" or
+                any(plan.get(k) != v or result.get(k) != v for k, v in expected.items()) or
+                os.path.lexists(where)):
+            raise RuntimeError("legacy bytecode effect requires reconciliation")
+        finish_pending(ledger, save, expected["allocatedBytes"])
+    def free():
+        s = os.statvfs(root)
+        return s.f_bavail * s.f_frsize
+
+    def evict(candidate, apply, remaining):
+        estimate, p, kind, wid = candidate
+        base = root / REBUILDABLE[kind].format(wid=wid)
+        is_crate = kind == "rust-incremental" and p.parent == base and CRATE_DIR.fullmatch(p.name)
+        if p != base and not is_crate:
+            raise ValueError("unexpected-cache-route")
+        carrier = root / "workspaces" / wid
+        rec = root / "workspace-records" / (wid + ".json")
+        try:
+            for part in (carrier, p, *list(p.parents)[:len(p.relative_to(root).parts)-1]):
+                direct(part)
+            if rec.is_symlink() or not rec.is_file():
+                raise ValueError("invalid-workspace-record")
+            record_bytes = rec.read_bytes()
+            data = json.loads(record_bytes)
+            if data.get("workspaceId", wid) != wid or data.get("state", "open") != "open":
+                raise ValueError("not-an-open-workspace")
+            repo = Path(data["sourceRepo"]).resolve(strict=True)
+            if not repo.is_relative_to("/root/projects") or not re.fullmatch(r"[a-f0-9]{40}", data["sourceRevision"]):
+                raise ValueError("unexpected-source-repo")
+            if repo not in registered:
+                records = native["git"](repo, "worktree", "list", "--porcelain", "-z")
+                registered[repo] = {line[9:] for line in records.split("\0") if line.startswith("worktree ")}
+            if str(carrier) not in registered[repo]:
+                raise ValueError("workspace-not-registered")
+            identity = fingerprint(p)
+            size = prove_leaf(p, kind)
+            if not size or size > estimate:
+                return 0
+        except (FileNotFoundError, PermissionError) as error:
+            raise ValueError("unproven-cache") from error
+
+        if kind == "rust-incremental" and apply:
+            if not is_crate:
+                raise ValueError("unexpected-cache-route")
+            client = native["connect_compatible"](
+                "http://" + env["ORDIVON_PG_BIND"] + "/mcp", env["ORDIVON_PG_TOKEN"],
+                client_name="ordivon-runtime-cache-pressure", timeout=18.0)
+            value = client.call_tool("workspace.get", {"workspaceId": wid, "schemaVersion": 1})
+            head, digest = value.get("currentHeadRevision"), value.get("sourceStateDigest")
+            if (value.get("workspaceId") != wid or value.get("activeJobIds") != [] or
+                    value.get("sourceRepo") != str(repo) or type(value.get("dirty")) is not bool):
+                raise ValueError("workspace-not-quiet")
+            native["validate_identity"](wid, head, digest)
+            pending = begin_pending(ledger, save, candidate, remaining, head=head, digest=digest,
+                                    fingerprint=list(identity))
+            return recover_rust(pending)
+
+        where = None
+        receipt = None
+        with psycopg.connect(env["ORDIVON_PG_DSN"], connect_timeout=8) as conn, conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            conn.execute("SET LOCAL lock_timeout='2s'")
+            conn.execute("SET LOCAL statement_timeout='6s'")
+            try:
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (native["ADMISSION_LOCK"],))
+                native["pg_qualification"](conn, schema, env["ORDIVON_PG_SOURCE_SHA256"], wid)
+            except psycopg.errors.LockNotAvailable as error:
+                raise ValueError("admission-busy") from error
+            except RuntimeError as error:
+                if str(error).startswith("Workspace has recent, unresolved"):
+                    raise ValueError("workspace-not-quiet") from error
+                raise
+            if conn.execute(claims, (root_name, wid)).fetchone()[0]:
+                raise ValueError("held-workspace-claim")
+            try:
+                if fingerprint(p) != identity or hashlib.sha256(rec.read_bytes()).digest() != hashlib.sha256(record_bytes).digest():
+                    raise ValueError("cache-source-changed")
+                if in_use(p, kind, native["external_processes_using"]):
+                    raise ValueError("cache-in-use")
+            except (FileNotFoundError, PermissionError) as error:
+                raise ValueError("cache-observation-lost") from error
+            if not apply:
+                return size
+            # Re-measure under the existing PG fence, after process/identity
+            # checks, rather than charging stale inventory estimates.
+            size = prove_leaf(p, kind)
+            if size > remaining or size == 0:
+                raise ValueError("over-cycle-budget")
+            pending = begin_pending(ledger, save, candidate, remaining, allocatedBytes=size)
+            where = root / "cache/.prune-detached" / ("pg-pressure-" + uuid.UUID(pending["operationId"]).hex)
+            receipt = root / "lifecycle-receipts" / where.name
+            evidence = {"workspaceId":wid, "cacheClass":kind, "allocatedBytes":size, "detachedPath":str(where)}
+            native["atomic_receipt"](receipt / "plan.json", {**evidence, "effect":"prepared"})
+            os.rename(p, where)
+            for parent in (p.parent, where.parent):
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        shutil.rmtree(where)
+        native["atomic_receipt"](receipt / "result.json", {**evidence, "effect":"evicted", "freeAfter":free()})
+        return finish_pending(ledger, save, size)
+
+    with args.lock_file.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"status":"already-running","evicted":0}
+        if args.apply:
+            receipts = cycle_path.parent.lstat()
+            if receipts.st_uid != os.geteuid() or receipts.st_mode & 0o077:
+                raise RuntimeError("cache cycle receipts are not owner-private")
+            ledger = load_cycle(cycle_path, budget)
+            if ledger is None:
+                if free() >= int(policy["softTriggerBytes"]):
+                    return cycle(free, lambda: (), evict, int(policy["softTriggerBytes"]), 60*GIB, budget, True)
+                ledger = {"schemaVersion": 1, "budgetBytes": budget, "pending": None, "outcomes": []}
+                save()
+            recover_pending()
+        if any((root / "cache/.prune-detached").glob("pg-pressure-*")):
+            return {"status":"detached-reconciliation-required","evicted":0}
+        report = cycle(free, lambda: inventory(root, crate_only=True), evict,
+                       int(policy["softTriggerBytes"]), 60*GIB, budget, args.apply, ledger)
+        if args.apply:
+            if ledger["pending"] is not None:
+                raise RuntimeError("cache pressure cycle still unresolved")
+            # Completion and deletion are after the durable accounting update.
+            cycle_path.unlink()
+            pressure["fsync_directory"](cycle_path.parent)
+        return report
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--policy-file", type=Path, required=True)
+    cli.add_argument("--state-file", type=Path, required=True)
+    cli.add_argument("--lock-file", type=Path, required=True)
+    cli.add_argument("--apply", action="store_true")
+    args = cli.parse_args()
+    try:
+        print(json.dumps(run(args), sort_keys=True), flush=True)
+        return 0
+    except Exception as error:
+        # DSN/client exceptions can contain credentials.
+        print(json.dumps({"status":"stopped", "reasonClass":type(error).__name__}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -566,6 +566,21 @@ allocation to the immutable receipt. Deduplicate `allocatedBytes` by
 filesystem free-space gain. Whole incremental scope remains available for
 the existing explicit operator contract, not the budgeted scheduler.
 
+The existing cache-pressure service consumes the scoped native operation
+through its original local operator. Its owner-private
+`lifecycle-receipts/cache-pressure-cycle.json` is written atomically before
+a candidate effect and after its result, using the existing cycle lock.
+The native child inherits the lock descriptor; parent death cannot release
+the lock while that child still runs. Resume the durable pending UUID before
+new candidates, even above the soft trigger. The accumulated allocation
+charge is deduplicated by operation and capped at 2 GiB, with at most 12
+successful effects. A terminal native refusal with no durable plan or
+detached object is a zero-charge outcome; ambiguous failures retain intent.
+Completed legacy bytecode receipts can be reconciled; unresolved legacy
+detaches require explicit recovery, not a repeated deletion. The source
+change alone does not authorize installation or switching the live timer.
+
+
 The current separate live pressure timer is not qualified by this local
 operator contract alone; it must persist caller intent and consume the native
 receipt before claiming a new automatic effect.
