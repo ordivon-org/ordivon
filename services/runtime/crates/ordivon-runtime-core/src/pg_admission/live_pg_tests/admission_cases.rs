@@ -724,13 +724,20 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
         Err(PgAdmissionError::Unqualified)
     ));
     assert!(matches!(
-        owner.admit_release_effect(&second, &second_request, Path::new(&second_receipt_path)),
+        owner.admit_release_effect(
+            &second,
+            &second_request,
+            Path::new(&second_receipt_path),
+            &|| { panic!("revoked admission must not evaluate Workspace") }
+        ),
         Err(PgAdmissionError::Unqualified)
     ));
     // Historical replay survives revocation; ordinary work is unaffected.
     assert_eq!(
         owner
-            .admit_release_effect(&release, &request, Path::new(&receipt_path))
+            .admit_release_effect(&release, &request, Path::new(&receipt_path), &|| {
+                panic!("historical replay after fencing must not re-evaluate Workspace")
+            })
             .unwrap(),
         PgAdmissionOutcome::Existing(release.job_id.clone())
     );
