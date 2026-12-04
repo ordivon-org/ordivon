@@ -141,3 +141,6 @@ pub use runtime::{
     WindowsElevatedCommandProfile, WindowsElevatedExecutionProfile, WindowsExecutionConfig,
     WindowsPrivilegedBrokerConfig,
 };
+
+#[cfg(all(feature = "postgres-registry-admission", target_os = "linux"))]
+pub use runtime::pg_runtime::root_bundle;
