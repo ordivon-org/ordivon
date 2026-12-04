@@ -357,6 +357,30 @@ impl RootBundleIntent {
         Ok(sha256_bytes(&read_private(&parent, journal)?))
     }
 
+    /// Recover physical namespace truth only for the exact journal owning the
+    /// durable PG upgrade fence. A replacement connection must not interpret a
+    /// locally readable journal as ownership of a disabled qualification row.
+    /// This observation neither exchanges directories nor restores admission.
+    pub fn observe_fenced(
+        store: &mut crate::pg_admission::PgAdmissionStore,
+        expected_source: &str,
+        journal: &Path,
+    ) -> Result<io::Result<RootBundlePhase>, crate::pg_admission::PgAdmissionError> {
+        let digest = match Self::journal_digest(journal) {
+            Ok(digest) => digest,
+            Err(error) => return Ok(Err(error)),
+        };
+        store.with_release_operator_upgrade_fence(expected_source, &digest, || {
+            let phase = Self::observe(journal)?;
+            if Self::journal_digest(journal)? != digest {
+                return Err(invalid(
+                    "upgrade journal identity changed during observation",
+                ));
+            }
+            Ok(phase)
+        })
+    }
+
     /// Join the native PG admission fence to the existing durable namespace
     /// transaction. The existing independent release owner must still verify
     /// source authorization, hold its exclusive lock and quiesce systemd before
