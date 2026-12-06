@@ -1066,6 +1066,37 @@ class ScannerCoverageBoundaryTests(unittest.TestCase):
             self.assertTrue(record.explicit_invocation)
             self.assertEqual(catalog.view(invocation_mode="implicit").records, ())
 
+    def test_resource_metadata_failure_cannot_receive_clean_scan(self) -> None:
+        from unittest import mock
+
+        from ordivon_skills.scanner import ScanState, scan_skill_package
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resource = root / "guide.txt"
+            resource.write_text("ordinary fixture", encoding="utf-8")
+            original_stat = Path.stat
+
+            def fail_resource_stat(path, *args, **kwargs):
+                if path == resource:
+                    raise OSError("synthetic metadata failure")
+                return original_stat(path, *args, **kwargs)
+
+            original_lstat = Path.lstat
+
+            def fail_resource_lstat(path):
+                if path == resource:
+                    raise OSError("synthetic metadata failure")
+                return original_lstat(path)
+
+            with (
+                mock.patch.object(Path, "stat", fail_resource_stat),
+                mock.patch.object(Path, "lstat", fail_resource_lstat),
+            ):
+                scan = scan_skill_package(root)
+            self.assertEqual(scan.state, ScanState.WARN)
+            self.assertIn("UNSCANNED_RESOURCE", scan.risk_tags)
+
     def test_small_clean_resource_remains_scannable(self) -> None:
         from ordivon_skills.scanner import ScanState, scan_skill_package
 
