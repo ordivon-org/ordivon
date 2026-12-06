@@ -103,3 +103,42 @@ def test_cli_stdout_never_contains_raw_private_account_payload(monkeypatch, caps
     reported = json.loads(output)
     assert reported["standing"] == "READ_ONLY_PRIVATE_REALITY_PARTIAL"
     assert "calls" not in reported
+
+def test_cli_prefers_systemd_bound_credentials(monkeypatch, capsys):
+    import sys
+
+    from ordivon_capital.trading import binance_usdm_private_capture as m
+
+    observed = []
+
+    def capture(**kwargs):
+        observed.append(kwargs["credential_dir"])
+        return {"symbol": "TEST", "standing": "READ_ONLY_PRIVATE_REALITY_PARTIAL", "calls": {}}
+
+    monkeypatch.setattr(m, "capture", capture)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", "/synthetic/operator-bound")
+    monkeypatch.setattr(sys, "argv", ["capture", "--symbol", "TEST"])
+    assert m.main() == 3
+    assert observed[-1] == Path("/synthetic/operator-bound")
+
+    monkeypatch.setattr(sys, "argv", ["capture", "--credential-dir", "/synthetic/explicit"])
+    assert m.main() == 3
+    assert observed[-1] == Path("/synthetic/explicit")
+
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY")
+    monkeypatch.setattr(sys, "argv", ["capture"])
+    assert m.main() == 3
+    assert observed[-1] == Path("/run/ordivon/inputs/binance-observer")
+    assert "calls" not in capsys.readouterr().out
+
+def test_permission_gate_preserves_unknown_write_permissions():
+    base = {"enable_reading": True, **dict.fromkeys(WRITE_CAPABLE_PERMISSION_FIELDS, False)}
+    for field in WRITE_CAPABLE_PERMISSION_FIELDS:
+        missing = dict(base)
+        del missing[field]
+        assert permission_gate(missing)["safe"] is False, field
+        assert permission_gate(missing)["writeCapablePermissions"][field] is None
+        for invalid in (None, 0, "false"):
+            row = {**base, field: invalid}
+            assert permission_gate(row)["safe"] is False, (field, invalid)
+            assert permission_gate(row)["writeCapablePermissions"][field] is None
