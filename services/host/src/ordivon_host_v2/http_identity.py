@@ -95,12 +95,12 @@ class HostServiceTokenVerifier:
             expected = data.decode("utf-8").strip()
         except UnicodeDecodeError as exc:
             raise ValueError("Host bearer credential must be valid UTF-8") from exc
-        if len(expected) < 32 or any(ch.isspace() for ch in expected):
+        if len(expected) < 32 or not expected.isascii() or any(ch.isspace() for ch in expected):
             raise ValueError("Host bearer credential is invalid")
         return expected
 
     async def verify_token(self, token: str) -> AccessToken | None:
-        if not isinstance(token, str) or not token:
+        if not isinstance(token, str) or not token or not token.isascii():
             return None
         # Read on every verification for operational rotation. A missing or
         # corrupted operator credential never turns into anonymous access.
