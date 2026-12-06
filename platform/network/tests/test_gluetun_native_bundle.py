@@ -262,12 +262,17 @@ def test_existing_installer_controls_timer_and_restores_preimage(tmp_path, monke
     from native_generation import GenerationStore
     root=tmp_path/"store"; root.mkdir()
     store=GenerationStore(root, tmp_path/"publish.lock")
-    unit=tmp_path/"original.service";unit.write_bytes(b"legacy service")
+    unit=tmp_path/"original.service";unit.write_bytes(b"legacy service");unit.chmod(0o600)
     timer=tmp_path/"original.timer";timer.write_bytes(b"legacy timer")
     pending=tmp_path/"unresolved-put"
     old=store.stage({"native_switch.py":b"old"})
     if scenario!="legacy_pending":
         store.activate(old)
+        # The existing reader accepts surrounding whitespace; establish that
+        # rollback restores the original bytes and mode rather than normalizing.
+        pointer=root/"active"
+        pointer.write_text(" "+old+"\n")
+        pointer.chmod(0o600)
     pending.write_bytes(b"unchanged provider outcome")
     monkeypatch.setattr(bundle,"DEST",root)
     monkeypatch.setattr(bundle,"INSTALLED_SVC",unit)
@@ -303,6 +308,9 @@ def test_existing_installer_controls_timer_and_restores_preimage(tmp_path, monke
         with pytest.raises(ValueError):bundle.install()
         assert store.token()==(old if scenario=="verify_failure" else None)
         assert unit.read_bytes()==b"legacy service" and timer.read_bytes()==b"legacy timer"
+        assert unit.stat().st_mode & 0o777 == 0o600
+        if scenario=="verify_failure":
+            assert pointer.read_text()==" "+old+"\n" and pointer.stat().st_mode & 0o777 == 0o600
         assert not (root/"native_generation.py").exists()
     assert pending.read_bytes()==b"unchanged provider outcome"
     commands=[x[1] for x in tracked if x[0]=="/usr/bin/systemctl"]
@@ -310,3 +318,107 @@ def test_existing_installer_controls_timer_and_restores_preimage(tmp_path, monke
         assert all(x=="show" for x in commands)
     else:
         assert "stop" in commands and commands[-1] in ("start","show")
+
+
+@pytest.mark.parametrize("bad", ["admission", "epoch", "unit", "mode", "symlink"])
+def test_prepaused_receipt_requires_durable_private_valid_preimages(tmp_path, monkeypatch, bad):
+    import base64
+    import json
+    from types import SimpleNamespace
+
+    import native_bundle as b
+
+    # The fixture is safe on non-root CI: emulate only the receipt owner UID.
+    actual_fstat = b.os.fstat
+
+    def owner(fd):
+        found = actual_fstat(fd)
+        return SimpleNamespace(st_uid=0, st_mode=found.st_mode)
+
+    real_os = b.os
+
+    class ReceiptOS:
+        def __getattr__(self, name):
+            return owner if name == "fstat" else getattr(real_os, name)
+
+    monkeypatch.setattr(b, "os", ReceiptOS())
+    receipt = {
+        "version": 1, "bootId": "01234567-89ab-cdef-0123-456789abcdef",
+        "fencedAtTicks": 12, "oldProvider": [40, 11, 101], "provider": [41, 13, 102],
+        "legacyAdmissionsClosed": True, "lastAttemptSha256": None,
+        "legacyUnits": {name: {"bytes": base64.b64encode(("old " + name).encode()).decode(),
+                               "mode": 0o600, "uid": 0, "gid": 0}
+                        for name in (b.SVC_NAME, b.TIMER_NAME)},
+    }
+    p = tmp_path / "first-cut.json"
+    p.write_text(json.dumps(receipt))
+    p.chmod(0o600)
+    parsed = b.load_prepaused_receipt(p)
+    assert parsed["legacyUnits"][b.SVC_NAME] == (("old " + b.SVC_NAME).encode(), 0o600, 0, 0)
+    if bad == "admission":
+        receipt["legacyAdmissionsClosed"] = False
+    elif bad == "epoch":
+        receipt["provider"][1] = receipt["fencedAtTicks"]
+    elif bad == "unit":
+        receipt["legacyUnits"][b.SVC_NAME]["bytes"] = "not-base64!"
+    elif bad == "mode":
+        p.chmod(0o644)
+    elif bad == "symlink":
+        original = p
+        p = tmp_path / "authority-link"
+        p.symlink_to(original)
+    if bad in ("admission", "epoch", "unit"):
+        p.write_text(json.dumps(receipt))
+    with pytest.raises((ValueError, OSError)):
+        b.load_prepaused_receipt(p)
+
+
+def test_prepaused_stage_verifies_bundle_without_admitting_shared_launcher(tmp_path, monkeypatch):
+    import json
+
+    import native_generation as generation
+
+    root = tmp_path / "releases"
+    store = generation.GenerationStore(root, tmp_path / "publish.lock")
+    unit = tmp_path / "installed.service"
+    timer = tmp_path / "installed.timer"
+    for p in (unit, timer):
+        p.write_bytes(b"old")
+    monkeypatch.setattr(bundle, "DEST", root)
+    monkeypatch.setattr(bundle, "INSTALLED_SVC", unit)
+    monkeypatch.setattr(bundle, "INSTALLED_TIMER", timer)
+    monkeypatch.setattr(bundle, "PENDING_PUT", tmp_path / "pending")
+    monkeypatch.setattr(bundle, "EFFECT_LOCK", tmp_path / "effects.lock")
+    monkeypatch.setattr(bundle, "GenerationStore", lambda _root: store)
+    monkeypatch.setattr(bundle.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(bundle, "require_prepaused", lambda *args, **kw: None)
+
+    def commands(*argv, **kw):
+        if argv[-2:] == ("MainPID", "--value"):
+            return "42"
+        if argv[-1] == "--preflight":
+            return json.dumps({"standing": "NATIVE_API_AUTHORIZED_READONLY"})
+        if argv[-2:] == ("ActiveState", "--value"):
+            return "inactive"
+        assert "start" not in argv and "stop" not in argv
+        return ""
+
+    monkeypatch.setattr(bundle, "run", commands)
+
+    def verify_stage(*, staged_generation):
+        assert store.verify_generation(staged_generation).is_dir()
+        assert store.token() is None
+        return {"standing": "NATIVE_BUNDLE_INSTALLED_SOURCE_MATCH"}
+
+    monkeypatch.setattr(bundle, "verify", verify_stage)
+    receipt = bundle.install(prepaused={})
+    assert receipt["timerResumed"] is False and receipt["writerAdmitted"] is False
+    monkeypatch.setattr(generation, "GenerationStore", lambda: store)
+    monkeypatch.setattr(generation.sys, "argv", ["native_generation.py", "--recover"])
+    calls = []
+    monkeypatch.setattr(generation.os, "execve", lambda *args: calls.append(args))
+    assert generation.main() == 1
+    assert not calls
+    store.activate(receipt["generation"])
+    assert generation.main() == 0
+    assert len(calls) == 1

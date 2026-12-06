@@ -8,16 +8,20 @@ not create a new WireGuard tunnel, daemon, proxy or source of credentials.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import contextlib
 import fcntl
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import subprocess
 import sys
 import time
 
-from native_generation import GenerationStore, atomic_file
+from native_generation import GenerationStore, atomic_file, digest, directory_sync
 
 from release_unit_evidence import (UNIT_PROPERTIES, require_calendar,
                                    require_command, require_loaded_identity)
@@ -45,6 +49,8 @@ FILES = (
 )
 EFFECT = str(DEST / "native_generation.py")
 PENDING_PUT = Path("/run/network-v2-gluetun-native-pending-put")
+LEGACY_ATTEMPT = Path("/run/network-v2-gluetun-native-switch-last-attempt")
+PROC = Path("/proc")
 EFFECT_LOCK = Path("/run/network-v2-gluetun-native-switch.lock")
 
 
@@ -142,11 +148,14 @@ def copy_payload(dest: Path = DEST) -> None:
         )
 
 
-def verify(*, dest: Path = DEST, verify_systemd: bool = True) -> dict[str, object]:
+def verify(*, dest: Path = DEST, verify_systemd: bool = True,
+           staged_generation: str | None = None) -> dict[str, object]:
     validate_source()
     if verify_systemd:
         require_equal_bytes(SOURCE / "native_generation.py", dest / "native_generation.py")
-        dest = GenerationStore(dest).snapshot()
+        store = GenerationStore(dest)
+        dest = (store.snapshot() if staged_generation is None
+                else store.verify_generation(staged_generation))
     for relative in FILES:
         require_equal_bytes(payload_file(SOURCE, relative), payload_file(dest, relative))
     if verify_systemd:
@@ -168,10 +177,156 @@ def verify(*, dest: Path = DEST, verify_systemd: bool = True) -> dict[str, objec
             "consumerExecutionProved": False}
 
 
-def install() -> dict[str, object]:
+def load_prepaused_receipt(path: Path) -> dict:
+    """Read the operator's durable preimages and caller-fence assertion.
+
+    Root ownership authorizes the assertion; it is not proof that an arbitrary
+    privileged client cannot contact the API. Provider turnover is rechecked.
+    """
+    import native_profile as profile
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o077:
+            raise ValueError("First-cut evidence must be a root-private regular file")
+        raw = stream.read(1048577)
+    if len(raw) > 1048576:
+        raise ValueError("First-cut evidence exceeds size limit")
+    receipt = profile._strict_json_mapping(raw.decode(), "prepaused provider cutoff")
+    if (set(receipt) != {"version", "bootId", "fencedAtTicks", "oldProvider", "provider",
+                         "legacyAdmissionsClosed", "lastAttemptSha256", "legacyUnits"}
+            or type(receipt["version"]) is not int or receipt["version"] != 1
+            or receipt["legacyAdmissionsClosed"] is not True
+            or not isinstance(receipt["bootId"], str)
+            or not re.fullmatch(r"[a-f0-9-]{36}", receipt["bootId"])
+            or not isinstance(receipt["legacyUnits"], dict)
+            or set(receipt["legacyUnits"]) != {SVC_NAME, TIMER_NAME}):
+        raise ValueError("Invalid prepaused first-cut evidence")
+    for key in ("oldProvider", "provider"):
+        epoch = receipt[key]
+        if (not isinstance(epoch, list) or len(epoch) != 3
+                or any(type(value) is not int or value <= 0 for value in epoch)
+                or epoch[0] < 2):
+            raise ValueError("Invalid provider process epoch")
+    before, current = receipt["oldProvider"], receipt["provider"]
+    if (type(receipt["fencedAtTicks"]) is not int
+            or not before[1] <= receipt["fencedAtTicks"] < current[1]):
+        raise ValueError("Expected replacement provider after legacy admission closed")
+    mark = receipt["lastAttemptSha256"]
+    if mark is not None and (not isinstance(mark, str) or not re.fullmatch(r"[a-f0-9]{64}", mark)):
+        raise ValueError("Invalid legacy last-attempt commitment")
+    for unit, entry in receipt["legacyUnits"].items():
+        if (not isinstance(entry, dict) or set(entry) != {"bytes", "mode", "uid", "gid"}
+                or any(type(entry[k]) is not int or entry[k] < 0
+                       for k in ("mode", "uid", "gid"))
+                or entry["mode"] > 0o777):
+            raise ValueError("Invalid first-cut unit preimage metadata")
+        try:
+            receipt["legacyUnits"][unit] = (
+                base64.b64decode(entry["bytes"], validate=True), entry["mode"],
+                entry["uid"], entry["gid"],
+            )
+        except (TypeError, ValueError, binascii.Error):
+            raise ValueError("Invalid first-cut unit preimage") from None
+    return receipt
+
+
+def read_preimage(path: Path) -> tuple[bytes, int, int, int] | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Unexpected native release preimage type")
+        return stream.read(), stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
+
+
+def restore_preimage(path: Path, saved: tuple[bytes, int, int, int] | None) -> None:
+    if saved is None:
+        if os.path.lexists(path):
+            path.unlink()
+            directory_sync(path.parent)
+        return
+    data, mode, uid, gid = saved
+    atomic_file(path, data, mode, owner=(uid, gid))
+
+
+def start_ticks(pid: int) -> int:
+    fields = (PROC / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+    return int(fields[19])
+
+
+def legacy_manual_visible() -> bool:
+    # Detect known executable entrypoints, not arbitrary privileged API use.
+    for proc in PROC.iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if not (proc / "comm").read_text().startswith("python"):
+                continue
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if any(arg.rsplit(b"/", 1)[-1] == b"native_switch.py" for arg in argv) and (
+            b"--recover" in argv or (b"--internal-api" in argv and b"PUT" in argv)
+        ):
+            return True
+    return False
+
+
+def require_prepaused(receipt: dict, store: GenerationStore, *, initial: bool) -> None:
+    if (run("/usr/bin/systemctl", "show", TIMER_NAME, "-p", "ActiveState", "--value") != "inactive"
+            or run("/usr/bin/systemctl", "show", TIMER_NAME, "-p", "UnitFileState", "--value") != "enabled"
+            or run("/usr/bin/systemctl", "show", SVC_NAME, "-p",
+                   "ActiveState", "--value") not in ("inactive", "failed")):
+        raise ValueError("Expect enabled but paused timer and drained legacy recovery")
+    owned = {TIMER_NAME, SVC_NAME, "network-v2-gluetun-owned.service",
+             "network-v2-gluetun-owned-adapter.service"}
+    jobs = [line.split() for line in run("/usr/bin/systemctl", "list-jobs", "--no-legend",
+                                         "--no-pager", "--plain").splitlines()]
+    if (any(len(row) > 1 and row[1] in owned for row in jobs)
+            or os.path.lexists(PENDING_PUT) or legacy_manual_visible()):
+        raise ValueError("Legacy recovery admission or pending outcome is ambiguous")
+    mark = None
+    if os.path.lexists(LEGACY_ATTEMPT):
+        fd = os.open(LEGACY_ATTEMPT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or meta.st_size > 512:
+                raise ValueError("Legacy last-attempt identity is not qualified")
+            mark = digest(stream.read(513))
+    if mark != receipt["lastAttemptSha256"]:
+        raise ValueError("Legacy recovery attempted after the operator cutoff")
+    pid = int(run("/usr/bin/podman", "inspect", "network-v2-gluetun-owned-r1",
+                  "--format", "{{.State.Pid}}"))
+    if (pid < 2 or (PROC / "sys/kernel/random/boot_id").read_text().strip() != receipt["bootId"]
+            or [pid, start_ticks(pid), (PROC / str(pid) / "ns/net").stat().st_ino]
+            != receipt["provider"]):
+        raise ValueError("Current native provider epoch differs from cutoff evidence")
+    old_pid, old_ticks, _ = receipt["oldProvider"]
+    try:
+        if start_ticks(old_pid) == old_ticks:
+            raise ValueError("Pre-fence provider process still exists")
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    if initial:
+        if os.path.lexists(store.root / "active") or os.path.lexists(store.root / "native_generation.py"):
+            raise ValueError("Prepaused entry is for a first cut with no prior launcher or pointer")
+        for unit, path in ((SVC_NAME, INSTALLED_SVC), (TIMER_NAME, INSTALLED_TIMER)):
+            if read_preimage(path) != receipt["legacyUnits"][unit]:
+                raise ValueError("Live legacy unit differs from durable cutoff preimage")
+
+
+def install(*, prepaused: dict | None = None) -> dict[str, object]:
     if os.geteuid() != 0:
         raise ValueError("Native provider recovery installation requires root")
     validate_source()
+    store = GenerationStore(DEST)
+    assert store.root == DEST
+    if prepaused is not None:
+        require_prepaused(prepaused, store, initial=True)
     # An installed credential file is not enough: require the running
     # official upstream process to actually accept authenticated GET.
     run("/usr/bin/python3", str(SOURCE / "native_profile.py"), "--verify")
@@ -183,33 +338,32 @@ def install() -> dict[str, object]:
                  "network-v2-gluetun-owned.service", "-p", "MainPID", "--value")
     if not before.isdigit() or int(before) < 2:
         raise ValueError("Provider main process not active")
-    if run("/usr/bin/systemctl", "show", TIMER_NAME, "-p", "ActiveState", "--value") != "active":
+    if (prepaused is None
+            and run("/usr/bin/systemctl", "show", TIMER_NAME, "-p", "ActiveState", "--value") != "active"):
         raise ValueError("Existing native recovery timer is not already active")
-    store = GenerationStore(DEST)
-    assert store.root == DEST
     with store.lock(exclusive=True):
         # During migration the running timer may still point at the legacy flat
         # tree. Stop admission to that timer, then let its service drain.
         # Never stop the VPN provider, adapter, mobile service, or their tasks.
         store.setup()
         token = store.stage({name: payload_file(SOURCE, name).read_bytes() for name in FILES})
-        previous = store.token()
+        launcher = DEST / "native_generation.py"
+        pointer = store.root / "active"
+        paths = (launcher, INSTALLED_SVC, INSTALLED_TIMER, pointer)
+        preimages = {path: read_preimage(path) for path in paths}
+        previous = preimages[pointer]
         if previous is not None:
-            store.snapshot()
+            store.verify_generation(previous[0].decode("ascii").strip())
         elif PENDING_PUT.exists():
             raise ValueError("Legacy recovery migration cannot preserve an unresolved write")
-        launcher = DEST / "native_generation.py"
-        paths = (launcher, INSTALLED_SVC, INSTALLED_TIMER)
-        if any(path.is_symlink() for path in paths):
-            raise ValueError("Unexpected native release symlink")
-        preimages = {path: path.read_bytes() if path.exists() else None for path in paths}
         started = False
         paused = False
         changed = False
         effects_gate = contextlib.ExitStack()
         try:
-            run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
-            paused = True
+            if prepaused is None:
+                run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
+                paused = True
             until = time.monotonic() + 15
             while run("/usr/bin/systemctl", "show", SVC_NAME, "-p",
                       "ActiveState", "--value") not in ("inactive", "failed"):
@@ -223,32 +377,38 @@ def install() -> dict[str, object]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if previous is None and PENDING_PUT.exists():
                 raise ValueError("Legacy recovery did not drain to a known outcome")
+            if prepaused is not None:
+                require_prepaused(prepaused, store, initial=True)
             changed = True
             atomic_file(launcher, payload_file(SOURCE, "native_generation.py").read_bytes())
             atomic_file(INSTALLED_SVC, SOURCE_SVC.read_bytes())
             atomic_file(INSTALLED_TIMER, SOURCE_TIMER.read_bytes())
-            store.activate(token)
+            if prepaused is None:
+                store.activate(token)
             run("/usr/bin/systemctl", "daemon-reload", timeout=25)
-            receipt = verify()
+            receipt = verify() if prepaused is None else verify(staged_generation=token)
             after = run("/usr/bin/systemctl", "show",
                         "network-v2-gluetun-owned.service", "-p", "MainPID", "--value")
             if before != after:
                 raise ValueError("Provider PID changed during source-only activation")
-            # A newly resumed tick may briefly lose the nonblocking launch
-            # lock; it cannot use an unverified generation.
-            run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
-            started = True
-            if run("/usr/bin/systemctl", "show", TIMER_NAME, "-p",
-                   "ActiveState", "--value") != "active":
-                raise ValueError("Recovery timer did not resume")
+            if prepaused is not None:
+                require_prepaused(prepaused, store, initial=False)
+                if os.path.lexists(store.root / "active"):
+                    raise ValueError("Prepaused staging must not admit a recovery writer")
+            else:
+                # A newly resumed tick may briefly lose the nonblocking launch
+                # lock; it cannot use an unverified generation.
+                run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
+                started = True
+                if run("/usr/bin/systemctl", "show", TIMER_NAME, "-p",
+                       "ActiveState", "--value") != "active":
+                    raise ValueError("Recovery timer did not resume")
         except (OSError, ValueError, subprocess.SubprocessError):
             if started or changed:
                 run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
             if changed:
-                store.restore_pointer(previous)
-                for path, data in preimages.items():
-                    if data is None: path.unlink(missing_ok=True)
-                    else: atomic_file(path, data)
+                for path, saved in preimages.items():
+                    restore_preimage(path, saved)
                 run("/usr/bin/systemctl", "daemon-reload", timeout=25)
             # A flat legacy consumer may not know how to preserve a pending
             # PUT. Do not restore its timer if the outcome is still unknown.
@@ -259,7 +419,10 @@ def install() -> dict[str, object]:
             effects_gate.close()
     receipt["generation"] = token
     return receipt | {
-        "standing": "EXISTING_NATIVE_TIMER_CONSUMER_INSTALLED_LOADED",
+        "standing": ("PREPAUSED_NATIVE_TIMER_CONSUMER_INSTALLED_LOADED"
+                     if prepaused is not None else "EXISTING_NATIVE_TIMER_CONSUMER_INSTALLED_LOADED"),
+        "timerResumed": prepaused is None,
+        "writerAdmitted": prepaused is None,
         "providerRestarted": False,
         "newTimerCreated": False,
         "newVpnSessionCreated": False,
@@ -272,10 +435,17 @@ def main() -> int:
     options.add_argument("--validate", action="store_true")
     options.add_argument("--verify", action="store_true")
     options.add_argument("--install", action="store_true")
+    options.add_argument("--install-prepaused", type=Path, metavar="ROOT_PRIVATE_RECEIPT")
     args = parser.parse_args()
     try:
-        result = (validate_source() if args.validate else
-                  install() if args.install else verify())
+        if args.validate:
+            result = validate_source()
+        elif args.install_prepaused:
+            result = install(prepaused=load_prepaused_receipt(args.install_prepaused))
+        elif args.install:
+            result = install()
+        else:
+            result = verify()
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         result = {"standing": "NATIVE_BUNDLE_UNKNOWN", "reasonClass": type(exc).__name__,
                   "effectConfirmed": False}
