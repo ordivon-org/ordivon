@@ -34,6 +34,7 @@ API_URL = "http://127.0.0.1:8000/v1/vpn/settings"
 CONTAINER = "network-v2-gluetun-owned-r1"
 LOCK = Path("/run/network-v2-gluetun-native-switch.lock")
 LAST_SWITCH = Path("/run/network-v2-gluetun-native-switch-last-attempt")
+PENDING_PUT = Path("/run/network-v2-gluetun-native-pending-put")
 COOLDOWN = timedelta(minutes=10)
 
 
@@ -123,13 +124,45 @@ def container_pid() -> str:
     return data
 
 
+def process_start_ticks(pid: str) -> str:
+    # Linux proc stat field 22 is starttime. The executable name may contain
+    # spaces and parentheses. /run and these process identities share a boot.
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return str(int(stat.rsplit(")", 1)[1].split()[19]))
+
+
+def reserve_put(pid: str) -> None:
+    """Called under the recovery flock before sending to the provider."""
+    generation = f"{pid} {process_start_ticks(pid)}"
+    try:
+        pending = PENDING_PUT.read_text(encoding="ascii")
+    except FileNotFoundError:
+        pending = None
+    if pending is not None:
+        parts = pending.split()
+        if len(parts) != 2 or not all(part.isdecimal() for part in parts):
+            raise ValueError("Malformed unresolved native PUT record")
+        previous_pid, previous_start = parts
+        try:
+            if process_start_ticks(previous_pid) == previous_start:
+                raise ValueError("Previous native PUT unresolved for a live provider process")
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    temporary = PENDING_PUT.with_suffix(".tmp")
+    temporary.write_text(generation, encoding="ascii")
+    temporary.replace(PENDING_PUT)
+
+
 def api_call(method: str, payload: dict | None = None) -> dict:
     pid = container_pid()
     cmd = ["/usr/bin/nsenter", "-t", pid, "-n",
            "/usr/bin/python3", str(SOURCE_SCRIPT),
            "--internal-api", method]
+    body = json.dumps(payload) if payload is not None else ""
+    if method == "PUT":
+        reserve_put(pid)
     receipt = subprocess.run(
-        cmd, input=json.dumps(payload) if payload is not None else "",
+        cmd, input=body,
         capture_output=True, text=True, timeout=25,
     )
     # The internal worker deliberately redacts any Gluetun private key from
@@ -141,7 +174,14 @@ def api_call(method: str, payload: dict | None = None) -> dict:
     if not isinstance(data, dict):
         raise ValueError("Native VPN API returned no inspectable receipt")
     if receipt.returncode != 0:
+        if method == "PUT" and data.get("standing") == "AUTH_NOT_CONFIGURED":
+            # The worker returns this verdict before constructing its request.
+            PENDING_PUT.unlink()
         raise ValueError("Native VPN API not authorized or unavailable: "+str(data.get("standing","UNKNOWN")))
+    if method == "PUT":
+        if data.get("status") != 200:
+            raise ValueError("Missing native PUT acknowledgement")
+        PENDING_PUT.unlink()
     return data
 
 
