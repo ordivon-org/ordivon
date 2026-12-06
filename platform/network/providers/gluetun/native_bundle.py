@@ -8,11 +8,16 @@ not create a new WireGuard tunnel, daemon, proxy or source of credentials.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
+
+from native_generation import GenerationStore, atomic_file
 
 from release_unit_evidence import (UNIT_PROPERTIES, require_calendar,
                                    require_command, require_loaded_identity)
@@ -38,7 +43,9 @@ FILES = (
     "config/exit-selector.json",
     "config/recovery-hints.json",
 )
-EFFECT = str(DEST / "native_switch.py")
+EFFECT = str(DEST / "native_generation.py")
+PENDING_PUT = Path("/run/network-v2-gluetun-native-pending-put")
+EFFECT_LOCK = Path("/run/network-v2-gluetun-native-switch.lock")
 
 
 def run(*args: str, timeout: int = 25) -> str:
@@ -137,6 +144,9 @@ def copy_payload(dest: Path = DEST) -> None:
 
 def verify(*, dest: Path = DEST, verify_systemd: bool = True) -> dict[str, object]:
     validate_source()
+    if verify_systemd:
+        require_equal_bytes(SOURCE / "native_generation.py", dest / "native_generation.py")
+        dest = GenerationStore(dest).snapshot()
     for relative in FILES:
         require_equal_bytes(payload_file(SOURCE, relative), payload_file(dest, relative))
     if verify_systemd:
@@ -175,25 +185,79 @@ def install() -> dict[str, object]:
         raise ValueError("Provider main process not active")
     if run("/usr/bin/systemctl", "show", TIMER_NAME, "-p", "ActiveState", "--value") != "active":
         raise ValueError("Existing native recovery timer is not already active")
-    copy_payload()
-    # Change service bytes only after all script/config payload is installed.
-    subprocess.run(
-        ["/usr/bin/install", "-m", "0644", str(SOURCE_SVC), str(INSTALLED_SVC)],
-        check=True, capture_output=True, timeout=15,
-    )
-    subprocess.run(
-        ["/usr/bin/install", "-m", "0644", str(SOURCE_TIMER), str(INSTALLED_TIMER)],
-        check=True, capture_output=True, timeout=15,
-    )
-    run("/usr/bin/systemctl", "daemon-reload", timeout=25)
-    # Restart ONLY the native timer to recalculate the new calendar.
-    # Never restart the Gluetun, WireGuard or mobile Exit Node process.
-    run("/usr/bin/systemctl", "restart", TIMER_NAME, timeout=25)
-    receipt = verify()
-    after = run("/usr/bin/systemctl", "show",
-                "network-v2-gluetun-owned.service", "-p", "MainPID", "--value")
-    if before != after:
-        raise ValueError("Provider PID changed during source-only recovery activation")
+    store = GenerationStore(DEST)
+    assert store.root == DEST
+    with store.lock(exclusive=True):
+        # During migration the running timer may still point at the legacy flat
+        # tree. Stop admission to that timer, then let its service drain.
+        # Never stop the VPN provider, adapter, mobile service, or their tasks.
+        store.setup()
+        token = store.stage({name: payload_file(SOURCE, name).read_bytes() for name in FILES})
+        previous = store.token()
+        if previous is not None:
+            store.snapshot()
+        elif PENDING_PUT.exists():
+            raise ValueError("Legacy recovery migration cannot preserve an unresolved write")
+        launcher = DEST / "native_generation.py"
+        paths = (launcher, INSTALLED_SVC, INSTALLED_TIMER)
+        if any(path.is_symlink() for path in paths):
+            raise ValueError("Unexpected native release symlink")
+        preimages = {path: path.read_bytes() if path.exists() else None for path in paths}
+        started = False
+        paused = False
+        changed = False
+        effects_gate = contextlib.ExitStack()
+        try:
+            run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
+            paused = True
+            until = time.monotonic() + 15
+            while run("/usr/bin/systemctl", "show", SVC_NAME, "-p",
+                      "ActiveState", "--value") not in ("inactive", "failed"):
+                if time.monotonic() >= until:
+                    raise ValueError("Recovery service has not drained")
+                time.sleep(0.25)
+            fd = os.open(EFFECT_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            effects_gate.callback(os.close, fd)
+            # Serialize the first transition with any legacy manual caller
+            # using the original native switch lock as well as the timer.
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if previous is None and PENDING_PUT.exists():
+                raise ValueError("Legacy recovery did not drain to a known outcome")
+            changed = True
+            atomic_file(launcher, payload_file(SOURCE, "native_generation.py").read_bytes())
+            atomic_file(INSTALLED_SVC, SOURCE_SVC.read_bytes())
+            atomic_file(INSTALLED_TIMER, SOURCE_TIMER.read_bytes())
+            store.activate(token)
+            run("/usr/bin/systemctl", "daemon-reload", timeout=25)
+            receipt = verify()
+            after = run("/usr/bin/systemctl", "show",
+                        "network-v2-gluetun-owned.service", "-p", "MainPID", "--value")
+            if before != after:
+                raise ValueError("Provider PID changed during source-only activation")
+            # A newly resumed tick may briefly lose the nonblocking launch
+            # lock; it cannot use an unverified generation.
+            run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
+            started = True
+            if run("/usr/bin/systemctl", "show", TIMER_NAME, "-p",
+                   "ActiveState", "--value") != "active":
+                raise ValueError("Recovery timer did not resume")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            if started or changed:
+                run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
+            if changed:
+                store.restore_pointer(previous)
+                for path, data in preimages.items():
+                    if data is None: path.unlink(missing_ok=True)
+                    else: atomic_file(path, data)
+                run("/usr/bin/systemctl", "daemon-reload", timeout=25)
+            # A flat legacy consumer may not know how to preserve a pending
+            # PUT. Do not restore its timer if the outcome is still unknown.
+            if paused and (previous is not None or not PENDING_PUT.exists()):
+                run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
+            raise
+        finally:
+            effects_gate.close()
+    receipt["generation"] = token
     return receipt | {
         "standing": "EXISTING_NATIVE_TIMER_CONSUMER_INSTALLED_LOADED",
         "providerRestarted": False,

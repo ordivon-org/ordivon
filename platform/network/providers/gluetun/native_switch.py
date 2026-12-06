@@ -10,6 +10,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
@@ -36,6 +37,9 @@ LOCK = Path("/run/network-v2-gluetun-native-switch.lock")
 LAST_SWITCH = Path("/run/network-v2-gluetun-native-switch-last-attempt")
 PENDING_PUT = Path("/run/network-v2-gluetun-native-pending-put")
 COOLDOWN = timedelta(minutes=10)
+RELEASE_ROOT = Path("/usr/local/libexec/network-v2/gluetun-native")
+RELEASE_LOCK = Path("/run/network-v2-gluetun-native-release.lock")
+RELEASE_TOKEN = re.compile(r"[a-f0-9]{64}")
 
 
 def last_attempt() -> datetime | None:
@@ -444,6 +448,23 @@ def main() -> int:
         return internal_http(args.internal_api)
     if not (args.preflight or args.recover):
         parser.error("select --preflight (default) or --recover")
+    if args.recover:
+        # The launcher retains a shared lock across exec; recovery must not
+        # enter mutable paths from the source checkout or a legacy flat tree.
+        try:
+            fd = int(os.environ["ORDIVON_GLUE_RELEASE_LOCK_FD"])
+            ref = RELEASE_ROOT / "generations"
+            if fd < 3 or SOURCE_DIR.parent != ref or not RELEASE_TOKEN.fullmatch(SOURCE_DIR.name):
+                raise ValueError("Recovery generation was not pinned")
+            expect = RELEASE_LOCK.stat()
+            actual = os.fstat(fd)
+            if (expect.st_dev, expect.st_ino) != (actual.st_dev, actual.st_ino):
+                raise ValueError("Recovery release lock identity mismatch")
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except (KeyError, OSError, ValueError):
+            print(json.dumps({"standing": "HOLD_UNPINNED_NATIVE_RECOVERY",
+                              "effectAttempted": False}))
+            return 1
     with LOCK.open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:

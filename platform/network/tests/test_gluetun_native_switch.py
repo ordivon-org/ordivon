@@ -168,7 +168,17 @@ def test_guarded_native_switch_rolls_back_if_trial_never_qualifies(monkeypatch):
     ]
 
 
-def test_recover_benign_policy_hold_is_process_success_but_auth_unknown_is_failure(monkeypatch,capsys,tmp_path):
+def test_recover_benign_policy_hold_is_process_success_but_auth_unknown_is_failure(monkeypatch,capsys,tmp_path,request):
+    # Give this policy unit an actual inherited-lock shape. The source
+    # checkout no longer acts as an unrestricted recovery entry point.
+    release = tmp_path/"release"
+    monkeypatch.setattr(switch,"RELEASE_ROOT",release)
+    monkeypatch.setattr(switch,"SOURCE_DIR",release/"generations"/("a"*64))
+    lockpath=tmp_path/"generation.lock"
+    held=lockpath.open("a+b")
+    request.addfinalizer(held.close)
+    monkeypatch.setattr(switch,"RELEASE_LOCK",lockpath)
+    monkeypatch.setenv("ORDIVON_GLUE_RELEASE_LOCK_FD",str(held.fileno()))
     # Non-root GitHub CI must never open the production /run lock path.
     monkeypatch.setattr(switch,"LOCK",tmp_path/"native-recover.lock")
     monkeypatch.setattr(sys,"argv",["native_switch.py","--recover"])

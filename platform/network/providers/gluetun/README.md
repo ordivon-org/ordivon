@@ -150,7 +150,7 @@ The existing `network-v2-gluetun-owned-reconcile.timer` has a source-bound
 **one-minute** cadence (previously two minutes). It remains the same native
 systemd timer and oneshot with exactly one physical Gluetun instance. The selected source adds exactly one
 `ExecStartPost` action to that same service:
-`/usr/bin/python3 /usr/local/libexec/network-v2/gluetun-native/native_switch.py --recover`.
+`/usr/bin/python3 /usr/local/libexec/network-v2/gluetun-native/native_generation.py --recover`.
 No new daemon, timer, WireGuard interface or proxy is created. The native
 Gluetun internal healthcheck remains responsible for prompt tunnel reconnect;
 our existing systemd timer is only a secondary quality-aware escalation.
@@ -613,3 +613,5 @@ that Gluetun internally selected exactly the same upstream, that every
 future query succeeds, or that an iPhone/iPad used its expected Exit Node.
 Provider DNS consumer answers, remote DoT transport, carrier HTTPS
 readiness, and device-origin receipts remain distinct evidence.
+
+The existing timer launches a digest-pinned, retained recovery generation. Publication stages the full bundle, pauses the existing timer, waits for its oneshot to drain, and validates the loaded unit before resuming it. Both the timer and manual recovery use the stable launcher. An unresolved PUT record belongs to the host runtime state, not to a release; generation changes must never remove it. This candidate intentionally does not remove legacy flat files during migration or add a separate service. Use the actual installer and production readbacks, not source validity alone, to judge release completion.
