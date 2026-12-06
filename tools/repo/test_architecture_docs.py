@@ -49,6 +49,67 @@ def test_entrypoint_link_cannot_leak_outside_checkout(tmp_path: Path) -> None:
         module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
 
 
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "[empty](   )\n",
+        "[empty]()\n",
+        "`[example](ignored.md)`\n",
+        "``[example](ignored.md)`literal``\n",
+        "```md\n[example](ignored.md)\n```\n",
+        "~~~markdown\n[example](ignored.md)\n~~~~\n",
+        "````md\n```\n[example](ignored.md)\n````\n",
+    ],
+)
+def test_entrypoint_navigation_ignores_nonlinks(
+    tmp_path: Path, markdown: str
+) -> None:
+    (tmp_path / "README.md").write_text(markdown, encoding="utf-8")
+    module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_still_checks_prose_after_examples(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "```md\n[example](ignored.md)\n```\n"
+        "`[example](ignored2.md)` [real](missing.md)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(module.ArchitectureDocsError, match=r"-> missing\.md$"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+@pytest.mark.parametrize(
+    ("markdown", "message"),
+    [
+        ("[empty](   ) [real](missing.md)\n", "navigation target missing"),
+        ("~~~markdown\n[example](ignored.md)\n~~~~\n[escape](../outside.md)\n",
+         "navigation escapes repository"),
+    ],
+)
+def test_entrypoint_navigation_nonlinks_do_not_hide_real_failures(
+    tmp_path: Path, markdown: str, message: str
+) -> None:
+    (tmp_path / "README.md").write_text(markdown, encoding="utf-8")
+    with pytest.raises(module.ArchitectureDocsError, match=message):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_unclosed_inline_delimiter_is_prose(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "` unmatched [real](missing.md)\n", encoding="utf-8"
+    )
+    with pytest.raises(module.ArchitectureDocsError, match=r"-> missing\.md$"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_encoded_traversal_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "[escape](%2e%2e/%2e%2e/outside.md)\n", encoding="utf-8"
+    )
+    with pytest.raises(module.ArchitectureDocsError, match="navigation escapes repository"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
 def test_readme_owner_navigation_matches_mechanical_owner_source() -> None:
     module.validate_owner_navigation(ROOT)
 

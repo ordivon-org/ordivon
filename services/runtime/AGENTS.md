@@ -1,18 +1,12 @@
 ## Ephemeral Runtime Workspaces (Linux PG)
 
-On workspace.open, first allocate and persist a unique stable workspaceId in the owning Agent/Run; omission is invalid, and response loss requires workspace.get readback on the same ID (never a fresh ID). Read the returned retentionNotice. The installed
-ordivon-runtime-lifecycle.timer is an **operator-configured periodic timer**:
-read the actual systemd unit and latest receipts before assuming its cadence
-or whether physical reclamation is installed and successful. The **4 hours
-since latest Runtime Job activity** is a minimum quiet period, not a
-guaranteed Workspace lease. Native close also checks Git source/dirty state,
-live or held Jobs and installed retention policy. A terminal Job or one
-caller's consumerReleased=true does not prove other Agents or external
-consumers have relinquished the Workspace.
-Git commits, published artifacts, and durable Work records are the deliverables;
-Workspace directories are disposable execution environments. Explicitly use
-workspace.close after completed work and handoff, or create a fresh Workspace
-when continuing. No force-close of dirty or unintegrated source.
+Follow the live `workspace.open` and `workspace.close` contracts and
+returned `retentionNotice`; observe the installed timer and receipts before
+claiming reclamation. A caller's `consumerReleased=true` does not establish
+release by other consumers. Publish deliverables to Git, Artifact or durable
+Work; close completed and handed-off Workspaces, or open a fresh Workspace
+when continuing. Never force-close dirty or unintegrated source.
+
 
 # Ordivon Runtime Agent Entry
 
