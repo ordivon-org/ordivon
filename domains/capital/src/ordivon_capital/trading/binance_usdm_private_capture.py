@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,9 +27,13 @@ class BinanceUsdmPrivateCaptureError(RuntimeError):
 
 
 def permission_gate(permission: dict[str, Any]) -> dict[str, Any]:
-    reading = permission.get("enable_reading") is True
-    writes = {name: permission.get(name) is True for name in WRITE_CAPABLE_PERMISSION_FIELDS}
-    safe = reading and not any(writes.values())
+    def explicit_bool(name: str) -> bool | None:
+        value = permission.get(name)
+        return value if isinstance(value, bool) else None
+
+    reading = explicit_bool("enable_reading")
+    writes = {name: explicit_bool(name) for name in WRITE_CAPABLE_PERMISSION_FIELDS}
+    safe = reading is True and all(value is False for value in writes.values())
     return {
         "safe": safe,
         "enableReading": reading,
@@ -108,11 +113,14 @@ def capture(
     }
 
     if not gate["safe"]:
-        envelope["standing"] = (
-            "PERMISSION_NOT_READ_ONLY"
-            if permission_call.get("ok")
-            else "PERMISSION_QUERY_FAILED"
-        )
+        if not permission_call.get("ok"):
+            envelope["standing"] = "PERMISSION_QUERY_FAILED"
+        elif gate["enableReading"] is False or any(
+            value is True for value in gate["writeCapablePermissions"].values()
+        ):
+            envelope["standing"] = "PERMISSION_NOT_READ_ONLY"
+        else:
+            envelope["standing"] = "PERMISSION_NOT_VERIFIED"
         return envelope
 
     # Only after the API key is proven read-only do we touch USD-M private USER_DATA.
@@ -251,10 +259,11 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", default="SNDKUSDT")
+    bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     parser.add_argument(
         "--credential-dir",
         type=Path,
-        default=Path("/run/ordivon/inputs/binance-observer"),
+        default=Path(bound_dir) if bound_dir else Path("/run/ordivon/inputs/binance-observer"),
     )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
