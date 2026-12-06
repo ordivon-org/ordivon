@@ -151,57 +151,139 @@ def test_mobile_systemd_uses_bounded_native_backoff():
 
 
 @pytest.mark.parametrize(
-    ("health_exit", "expected_standing"),
-    ((0, "READY"), (1, "PROVIDER_HEALTH_NOT_READY")),
+    ("change", "health_exit", "expected_standing"),
+    (("", 0, "READY"), ("", 1, "PROVIDER_HEALTH_NOT_READY"),
+     ("container", 0, "SNAPSHOT_STALE"), ("provider-start", 0, "SNAPSHOT_STALE"),
+     ("daemon-start", 0, "SNAPSHOT_STALE"), ("service-start", 0, "SNAPSHOT_STALE"),
+     ("namespace", 0, "SNAPSHOT_STALE"), ("socket", 0, "SNAPSHOT_STALE"),
+     ("pid-owner", 0, "SNAPSHOT_UNAVAILABLE"), ("daemon-cgroup", 0, "SNAPSHOT_UNAVAILABLE"),
+     ("resolver", 0, "RESOLVER_UNVERIFIED"),
+     ("resolver-replaced", 0, "SNAPSHOT_STALE")),
 )
-def test_mobile_readiness_uses_native_provider_health_without_business_origins(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    health_exit: int,
-    expected_standing: str,
-) -> None:
-    """Real ready.py decision, stubbed transport: vendor health is the sole
-    physical provider dependency, not OKX/LLM/registry availability."""
+def test_mobile_native_health_is_fenced(monkeypatch, capsys, change, health_exit, expected_standing):
     main = runpy.run_path(str(MOBILE / "ready.py"))["main"]
     scope = main.__globals__
-    calls: list[tuple[str, ...]] = []
+    calls = []
+    after_health = False
+    container_id = "a" * 64
 
-    def fake_run(*args: str, timeout: int = 8) -> subprocess.CompletedProcess[str]:
+    def fake_run(*args, timeout=8):
+        nonlocal after_health
         calls.append(args)
-        if args[:2] == ("/usr/bin/systemctl", "is-active"):
-            return subprocess.CompletedProcess(args, 0, "", "")
-        if args[:2] == ("/usr/bin/podman", "inspect"):
-            return subprocess.CompletedProcess(args, 0, "4101", "")
+
+        def result(stdout="", rc=0):
+            return subprocess.CompletedProcess(args, rc, stdout, "")
+
+        if args[:2] == ("/usr/bin/systemctl", "show"):
+            return result("ActiveState=active\nMainPID=4100\n")
+        if args[:3] == ("/usr/bin/podman", "container", "inspect"):
+            observed = "b" * 64 if after_health and change == "container" else container_id
+            return result(f"{observed} 4101\n")
         if args[:2] == ("/usr/bin/podman", "exec"):
-            assert args == (
-                "/usr/bin/podman", "exec", "network-v2-gluetun-owned-r1",
-                "/gluetun-entrypoint", "healthcheck",
-            )
-            return subprocess.CompletedProcess(args, health_exit, "", "")
+            assert args == ("/usr/bin/podman", "exec", container_id, "/gluetun-entrypoint", "healthcheck")
+            after_health = True
+            return result(rc=health_exit)
         if args[0] == "/usr/bin/tailscale" and args[2] == "status":
-            return subprocess.CompletedProcess(
-                args, 0, json.dumps({
-                    "BackendState": "Running",
-                    "Self": {"Online": True, "ExitNodeOption": True, "HostName": "test-exit"},
-                }), "",
-            )
+            return result(json.dumps({
+                "BackendState": "Running",
+                "Self": {"Online": True, "ExitNodeOption": True, "HostName": "test-exit"},
+            }))
         if args[0] == "/usr/bin/tailscale" and args[2] == "debug":
-            return subprocess.CompletedProcess(
-                args, 0, json.dumps({"AdvertiseRoutes": ["0.0.0.0/0", "::/0"]}), "",
-            )
+            return result(json.dumps({"AdvertiseRoutes": ["0.0.0.0/0", "::/0"]}))
         raise AssertionError(f"unexpected external dependency: {args}")
+
+    def generation(pid):
+        component = {4100: "service-start", 4101: "provider-start", 4102: "daemon-start"}[pid]
+        return f"boot:{pid}:{'new' if after_health and change == component else 'old'}"
+
+    def resolver_binding(pid):
+        assert pid == 4102
+        if change == "resolver":
+            return None
+        return (1, 3 if after_health and change == "resolver-replaced" else 2, 1, 0, 0)
 
     monkeypatch.setitem(scope, "run", fake_run)
     monkeypatch.setitem(scope, "read_pid", lambda _: 4102)
-    monkeypatch.setitem(scope, "netns", lambda pid: "net:[100]" if pid in (4101, 4102) else None)
+    monkeypatch.setitem(scope, "daemon_generation", generation)
+    monkeypatch.setitem(scope, "netns", lambda pid: "net:[200]" if after_health and change == "namespace" and pid == 4101 else "net:[100]")
+    monkeypatch.setitem(scope, "same_systemd_cgroup", lambda *_: change != "daemon-cgroup")
+    monkeypatch.setitem(scope, "socket_owner", lambda: (
+        4222 if change == "pid-owner" else 4102,
+        (1, 3 if after_health and change == "socket" else 2),
+    ))
+    monkeypatch.setitem(scope, "resolver_binding", resolver_binding)
+
     result = main()
-    receipt = json.loads(capsys.readouterr().out)
-    assert receipt["standing"] == expected_standing
-    assert result == (0 if health_exit == 0 else 3)
-    assert calls[-1][:2] == ("/usr/bin/podman", "exec")
-    if health_exit == 0:
-        assert receipt["providerHealth"] == "NATIVE_OK"
-        assert receipt["clientPublicExit"] == "NOT_EVALUATED"
+    report = json.loads(capsys.readouterr().out)
+    assert (report["standing"], result) == (expected_standing, 0 if health_exit == 0 and not change else 3)
+    assert report["clientPathSLO"]["standing"] == "UNKNOWN"
+    if expected_standing == "READY":
+        assert report["providerHealth"] == "NATIVE_OK"
+        assert report["resolverBinding"] == "MATCH"
+        assert report["clientPublicExit"] == "NOT_EVALUATED"
+    else:
+        assert "providerHealth" not in report
+        assert "clientPublicExit" not in report
+
+
+def test_mobile_external_resolver_identity_rejects_missing_and_stale(tmp_path, monkeypatch):
+    import os
+
+    scope = runpy.run_path(str(MOBILE / "ready.py"))["main"].__globals__
+    source = tmp_path / "source"
+    mounted = tmp_path / "mounted"
+    monkeypatch.setitem(scope, "RESOLVER_SOURCE", source)
+    monkeypatch.setitem(scope, "RESOLVER_OWNER_UID", os.getuid())
+    monkeypatch.setitem(scope, "resolver_destination", lambda _pid: scope["resolver_identity"](mounted)[:2])
+
+    assert scope["resolver_binding"](4102) is None
+    source.write_text("test fixture, not resolver policy\n")
+    os.link(source, mounted)  # same file identity as a mount, without mount privileges
+    assert scope["resolver_binding"](4102) is not None
+    source.unlink()
+    source.write_text("test fixture, not resolver policy\n")
+    assert scope["resolver_binding"](4102) is None  # same bytes, stale inode
+    source.unlink()
+    source.symlink_to(mounted)
+    assert scope["resolver_binding"](4102) is None
+    source.unlink()
+    os.link(mounted, source)
+    source.chmod(0o666)
+    assert scope["resolver_binding"](4102) is None
+
+
+
+def test_mobile_control_socket_peer_is_kernel_observed(tmp_path, monkeypatch):
+    import os
+    import socket
+
+    observe = runpy.run_path(str(MOBILE / "ready.py"))["socket_owner"]
+    path = tmp_path / "local.sock"
+    monkeypatch.setitem(observe.__globals__, "SOCKET", path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen()
+        peer, identity = observe()
+    assert peer == os.getpid()
+    assert identity == (path.stat().st_dev, path.stat().st_ino)
+
+
+def test_mobile_resolver_prerequisite_is_classified_without_writes(tmp_path, monkeypatch):
+    import os
+
+    verify = runpy.run_path(str(MOBILE / "ready.py"))["verify_resolver_source"]
+    source = tmp_path / "operator-provisioned"
+    monkeypatch.setitem(verify.__globals__, "RESOLVER_SOURCE", source)
+    monkeypatch.setitem(verify.__globals__, "RESOLVER_OWNER_UID", os.getuid())
+    assert verify() == 2 and not source.exists()
+    source.write_text("owner fixture\n")
+    assert verify() == 0
+    source.chmod(0o666)
+    assert verify() == 2
+    tasks = (MOBILE / "Taskfile.yml").read_text()
+    assert "ready.py --verify-resolver-source || unknown" in tasks
+    verify_task = tasks.split("  consumer:mobile-tailnet-exit:verify:", 1)[1]
+    assert "- task: consumer:mobile-tailnet-exit:sourcecut" in verify_task
 
 
 def test_missing_mobile_receipt_is_independent_of_ready(capsys):

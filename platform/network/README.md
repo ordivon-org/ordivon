@@ -97,6 +97,9 @@ Codex and mobile Tailscale Exit Node keep separate readiness contracts.
 # Source/config validation
 task core:validate
 
+# Qualify a rules-only candidate offline; never apply or reload it
+task core:rules:stage
+
 # Verify the currently installed live generation
 task core:verify
 
@@ -112,6 +115,11 @@ task accept:live
 # Full local WSL graduation
 task accept:local
 ```
+
+For rules-only work, an offline pass is not proof that Prometheus loaded the
+new rules. Use no broad Core convergence as a substitute: the install guard
+rejects differences in an existing monitoring SourceCut, and its first-install
+path has wider system effects.
 
 Optional provider and consumer surfaces use their own namespaces, for example `provider:gluetun:*, provider:surfshark:*` and `consumer:finance:*, consumer:codex:* and consumer:mobile-tailnet-exit:*`. They are not generic Network graduation prerequisites.
 

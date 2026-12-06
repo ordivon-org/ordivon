@@ -2107,6 +2107,81 @@ def validate_architecture_consumer_witnesses(document: str, *, root: Path = ROOT
 NAVIGATION_LINK_PATTERN = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)")
 
 
+_NAVIGATION_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
+_NAVIGATION_CODE_RUN = re.compile(r"`+")
+
+
+def _mask_navigation_code_spans(text: str) -> str:
+    """Mask closed equal-width code delimiters without removing line breaks."""
+    runs = list(_NAVIGATION_CODE_RUN.finditer(text))
+    next_equal: dict[int, int] = {}
+    next_index: dict[int, int] = {}
+    for i in range(len(runs) - 1, -1, -1):
+        width = len(runs[i][0])
+        if width in next_equal:
+            next_index[i] = next_equal[width]
+        next_equal[width] = i
+
+    chunks: list[str] = []
+    cursor = i = 0
+    while i < len(runs):
+        opening = runs[i]
+        escape_start = opening.start()
+        while escape_start > 0 and text[escape_start - 1] == "\\":
+            escape_start -= 1
+        escaped = (opening.start() - escape_start) % 2
+        closing_index = next_index.get(i)
+        if escaped or closing_index is None:
+            i += 1
+            continue
+        end = runs[closing_index].end()
+        chunks.append(text[cursor:opening.start()])
+        chunks.append(re.sub(r"[^\r\n]", " ", text[opening.start():end]))
+        cursor = end
+        i = closing_index + 1
+    chunks.append(text[cursor:])
+    return "".join(chunks)
+
+
+def _navigation_prose(text: str) -> str:
+    """Exclude fenced examples and inline code from this bounded link checker.
+
+    This is not a general Markdown renderer. Blank lines and fenced blocks
+    delimit the prose chunks in which equal-width code spans can match.
+    """
+    result: list[str] = []
+    prose: list[str] = []
+    fence: str | None = None
+
+    def flush() -> None:
+        if prose:
+            result.append(_mask_navigation_code_spans("".join(prose)))
+            prose.clear()
+
+    for line in text.splitlines(keepends=True):
+        match = _NAVIGATION_FENCE.fullmatch(line.rstrip("\r\n"))
+        if fence is not None:
+            if (
+                match
+                and match[1][0] == fence[0]
+                and len(match[1]) >= len(fence)
+                and not match[2].strip()
+            ):
+                fence = None
+            result.append(re.sub(r"[^\r\n]", " ", line))
+        elif match and (match[1][0] != "`" or "`" not in match[2]):
+            flush()
+            fence = match[1]
+            result.append(re.sub(r"[^\r\n]", " ", line))
+        elif not line.strip():
+            flush()
+            result.append(line)
+        else:
+            prose.append(line)
+    flush()
+    return "".join(result)
+
+
 def validate_entrypoint_links(
     root: Path, *, entrypoints: tuple[Path, ...] | None = None
 ) -> None:
@@ -2132,8 +2207,12 @@ def validate_entrypoint_links(
         path = root / relative
         if not path.is_file():
             continue
-        for raw in NAVIGATION_LINK_PATTERN.findall(path.read_text(encoding="utf-8")):
-            target_url = raw.strip().split(maxsplit=1)[0].strip("<>")
+        prose = _navigation_prose(path.read_text(encoding="utf-8"))
+        for raw in NAVIGATION_LINK_PATTERN.findall(prose):
+            fields = raw.split(maxsplit=1)
+            if not fields:
+                continue
+            target_url = fields[0].strip("<>")
             if not target_url or target_url.startswith(("#", "/")):
                 continue
             # These are external references, not links to tracked repo files.

@@ -15,14 +15,16 @@ BUSINESS_ROLES = ("ordinary_https", "github_https")
 def parse_curl_receipt(raw: str) -> tuple[bool, float]:
     parts = raw.strip().split()
     if len(parts) != 4:
-        return False, 0.0
+        raise ValueError("Malformed active curl receipt")
     try:
         http, connect = int(parts[0]), int(parts[1])
         tls, total = float(parts[2]), float(parts[3])
     except ValueError:
-        return False, 0.0
-    if not math.isfinite(tls) or not math.isfinite(1000 * total) or total < 0:
-        raise ValueError("Nonfinite or negative active observation timing")
+        raise ValueError("Malformed active curl receipt") from None
+    if any(code != 0 and not 100 <= code <= 599 for code in (http, connect)):
+        raise ValueError("Malformed active curl status")
+    if not math.isfinite(tls) or not math.isfinite(1000 * total) or tls < 0 or total < 0 or tls > total:
+        raise ValueError("Invalid active observation timing")
     return http == 200 and connect == 200 and 0 < tls <= total, total
 
 
@@ -100,6 +102,8 @@ def receive_observation(stdout: str, returncode: int) -> dict:
         receipt = business[role]
         if not isinstance(receipt, dict):
             raise ValueError("Malformed active observation business receipt")
+        if receipt.get("observation", "OBSERVED") != "OBSERVED":
+            raise ValueError("Active observation verdict requires complete role evidence")
         ok, duration = receipt.get("httpTlsAndConnect"), receipt.get("totalMs")
         if type(ok) is not bool or type(duration) is not int or duration < 0:
             raise ValueError("Malformed active observation business evidence")

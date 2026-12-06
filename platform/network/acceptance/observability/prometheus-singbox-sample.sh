@@ -1,26 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Read exactly one instant-vector Prometheus response from stdin. A string
-# search cannot establish sample identity or freshness. The caller chooses
-# the earliest acceptable sample time (milliseconds since Unix epoch).
-if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then
-  echo 'expected minimum Prometheus observation timestamp in milliseconds' >&2
+if [ "$#" -ne 2 ] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+  echo 'expected Prometheus URL and minimum observation timestamp (milliseconds)' >&2
   exit 2
 fi
 
-jq -s -e --argjson minimum_ms "$1" --argjson current_ms "$(date +%s%3N)" '
+# The instant API tuple timestamp is the evaluation time. Encode the selected
+# raw sample timestamp as the value; a non-success becomes 0, without dropping
+# its series and hiding an ambiguous source. Both selectors see the same instant.
+selector='probe_success{job="blackbox-singbox"}'
+payload=$(curl -fsS --connect-timeout 1 --max-time 3 --get \
+  --data-urlencode "query=timestamp($selector) * ($selector == bool 1)" "$1/api/v1/query") || exit 1
+
+jq -s -e --argjson minimum_ms "$2" --argjson current_ms "$(date +%s%3N)" '
   length == 1 and
   .[0].status == "success" and
   .[0].data.resultType == "vector" and
-  any(.[0].data.result[]?;
-    .metric.__name__ == "probe_success" and
-    .metric.job == "blackbox-singbox" and
-    .metric.instance == "127.0.0.1:28080" and
-    (.value | type == "array" and length == 2) and
-    (.value[0] | type == "number") and
-    (.value[0] * 1000 >= $minimum_ms) and
-    (.value[0] * 1000 <= $current_ms + 2000) and
-    .value[1] == "1"
+  (.[0].data.result | type == "array" and length == 1) and
+  (.[0].data.result[0] |
+    (try (.value[1] | tonumber * 1000 | round) catch null) as $sample_ms |
+    .metric == {job: "blackbox-singbox", instance: "127.0.0.1:28080"} and
+    (.value | type == "array" and length == 2 and
+      (.[0] | type == "number") and (.[1] | type == "string")) and
+    ($sample_ms | type == "number") and
+    ($sample_ms > $minimum_ms) and
+    ($sample_ms >= $current_ms - 20000) and
+    ($sample_ms <= $current_ms) and
+    ($sample_ms <= (.value[0] * 1000 | round))
   )
-' >/dev/null
+' >/dev/null <<<"$payload"
