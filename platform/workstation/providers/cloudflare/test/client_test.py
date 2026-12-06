@@ -194,6 +194,38 @@ class ClientTests(unittest.TestCase):
                     client.command_artifact_get(self.config, args)
             self.assertEqual(destination.read_bytes(), b"existing")
 
+    def test_artifact_declared_length_must_match_before_replacing_destination(self) -> None:
+        body = b"verified-artifact"
+        digest = hashlib.sha256(body).hexdigest()
+        for declared in (None, "", "0", "999", "-1", "1.0", " 17", "17, 17", "９"):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as directory:
+                destination = pathlib.Path(directory) / "artifact.bin"
+                destination.write_bytes(b"existing")
+                headers = {"X-Ordivon-Sha256": digest}
+                if declared is not None:
+                    headers["Content-Length"] = declared
+                args = argparse.Namespace(key="fetch/v2/request/g1/body", output=str(destination), sha256=digest)
+                with mock.patch.object(client, "request", return_value=(200, headers, body)):
+                    with self.assertRaisesRegex(client.ClientError, "Content-Length|byte count"):
+                        client.command_artifact_get(self.config, args)
+                self.assertEqual(destination.read_bytes(), b"existing")
+                self.assertEqual(list(pathlib.Path(directory).glob(".*.tmp")), [])
+
+    def test_empty_artifact_is_valid_when_length_and_digest_match(self) -> None:
+        body = b""
+        digest = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            destination = pathlib.Path(directory) / "empty.bin"
+            args = argparse.Namespace(key="fetch/v2/request/g1/body", output=str(destination), sha256=digest)
+            with (
+                mock.patch.object(client, "request", return_value=(
+                    200, {"Content-Length": "0", "X-Ordivon-Sha256": digest}, body,
+                )),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(client.command_artifact_get(self.config, args), 0)
+            self.assertEqual(destination.read_bytes(), body)
+
     def test_artifact_download_is_verified_atomic_and_private(self) -> None:
         body = b"verified-artifact"
         digest = hashlib.sha256(body).hexdigest()
@@ -209,6 +241,7 @@ class ClientTests(unittest.TestCase):
                         200,
                         {
                             "X-Ordivon-Sha256": digest,
+                            "Content-Length": str(len(body)),
                             "X-Ordivon-Media-Type": "text/plain",
                             "Content-Type": "application/octet-stream",
                         },
