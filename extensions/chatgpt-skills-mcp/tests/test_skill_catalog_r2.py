@@ -1014,6 +1014,58 @@ class ScannerCoverageBoundaryTests(unittest.TestCase):
             self.assertTrue(record.explicit_invocation)
             self.assertEqual(catalog.view(invocation_mode="implicit").records, ())
 
+    def test_unreadable_resource_cannot_receive_clean_scan(self) -> None:
+        from unittest import mock
+
+        from ordivon_skills.scanner import ScanState, scan_skill_package
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            resource = root / "guide.txt"
+            resource.write_text("ordinary synthetic resource", encoding="utf-8")
+            original_read = Path.read_bytes
+
+            def fail_resource_read(path):
+                if path == resource:
+                    raise OSError("synthetic read failure")
+                return original_read(path)
+
+            with mock.patch.object(Path, "read_bytes", fail_resource_read):
+                scan = scan_skill_package(root)
+            self.assertEqual(scan.state, ScanState.WARN)
+            self.assertIn("UNSCANNED_RESOURCE", scan.risk_tags)
+
+    def test_catalog_blocks_implicit_on_scan_read_failure(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "skills"
+            instruction = write_skill(root, "alpha", "alpha", "Alpha")
+            resource = instruction.parent / "guide.txt"
+            resource.write_text("ordinary synthetic resource", encoding="utf-8")
+            original_read = Path.read_bytes
+            resource_reads = 0
+
+            def fail_scan_read(path):
+                nonlocal resource_reads
+                if path == resource:
+                    resource_reads += 1
+                    if resource_reads == 2:
+                        raise OSError("synthetic scanner read failure")
+                return original_read(path)
+
+            with mock.patch.object(Path, "read_bytes", fail_scan_read):
+                catalog = SkillCatalog.scan([
+                    SkillSource("demo", root, "user", 1, TrustState.APPROVED)
+                ])
+            self.assertGreaterEqual(resource_reads, 2)
+            [record] = catalog.inventory
+            self.assertEqual(record.scan_state, "WARN")
+            self.assertIn("UNSCANNED_RESOURCE", record.risk_tags)
+            self.assertFalse(record.implicit_invocation)
+            self.assertTrue(record.explicit_invocation)
+            self.assertEqual(catalog.view(invocation_mode="implicit").records, ())
+
     def test_small_clean_resource_remains_scannable(self) -> None:
         from ordivon_skills.scanner import ScanState, scan_skill_package
 
