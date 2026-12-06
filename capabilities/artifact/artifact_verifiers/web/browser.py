@@ -11,7 +11,7 @@ from artifact_core.contracts import file_fact
 from .toolchain import node_executable, node_package_root, web_verifier_runner
 
 
-def verify_web_local(path: Path) -> dict[str, Any]:
+def verify_web_local(path: Path, *, offline_document: bool = False) -> dict[str, Any]:
     artifact = file_fact(path)
     node = node_executable()
     verifier = web_verifier_runner()
@@ -28,8 +28,11 @@ def verify_web_local(path: Path) -> dict[str, Any]:
         if package_root is not None:
             node_env["ARTIFACT_NODE_PACKAGE_ROOT"] = str(package_root)
 
+    command = [str(node), str(verifier), str(path.resolve())]
+    if offline_document:
+        command.append("--offline-document")
     proc = subprocess.run(
-        [str(node), str(verifier), str(path.resolve())],
+        command,
         cwd=verifier.parent,
         text=True,
         stdout=subprocess.PIPE,
