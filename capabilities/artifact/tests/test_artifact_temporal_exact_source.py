@@ -31,6 +31,13 @@ def test_materialized_release_rejects_content_and_extra_file(tmp_path):
         root = deploy.materialize(rev)
         deploy.verify_source(root, rev)
         assert not (root / "a.py").stat().st_mode & 0o222
+        assert deploy.materialize(rev) == root
+        wrapper = root.parent.parent
+        assert not wrapper.stat().st_mode & 0o222
+        wrapper.chmod(0o755)
+        with pytest.raises(ValueError, match="writable release ancestor"):
+            deploy.materialize(rev)
+        wrapper.chmod(0o555)
         (root / "a.py").chmod(0o644)
         (root / "a.py").write_text("print(2)\n")
         with pytest.raises(ValueError):

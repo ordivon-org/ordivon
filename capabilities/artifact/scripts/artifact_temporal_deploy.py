@@ -157,11 +157,18 @@ def materialize(revision: str)->Path:
                     if not path.is_file() or path.is_symlink():
                         raise ValueError('unsupported release archive entry')
                     path.chmod(0o555 if path.stat().st_mode&0o111 else 0o444)
-                Path(directory).chmod(0o555)
+                # Moving a directory across parents updates its '..' entry.
+                # Keep only the private staging wrapper writable until rename;
+                # the exact Artifact subtree is already sealed and verified.
+                if Path(directory)!=stage:
+                    Path(directory).chmod(0o555)
             verify_source(stage/SUBTREE,revision)
             os.rename(stage,destination)
+            destination.chmod(0o555)
     if destination.is_symlink() or root.parent.is_symlink():
         raise ValueError('release ancestor is a symlink')
+    if destination.stat().st_mode&0o222 or root.parent.stat().st_mode&0o222:
+        raise ValueError('writable release ancestor')
     verify_source(root,revision)
     return root
 
