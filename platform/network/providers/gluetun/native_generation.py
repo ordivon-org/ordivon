@@ -32,12 +32,14 @@ def directory_sync(path):
     finally:
         os.close(fd)
 
-def atomic_file(path, data, mode=0o644):
+def atomic_file(path, data, mode=0o644, *, owner=None):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         temp = Path(f.name)
         try:
             f.write(data)
             f.flush()
+            if owner is not None:
+                os.fchown(f.fileno(), *owner)
             os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
             os.replace(temp, path)
@@ -124,8 +126,14 @@ class GenerationStore:
 
     def snapshot(self):
         token = self.token()
-        if token is None or not TOKEN.fullmatch(token):
+        if token is None:
             raise ValueError("No published recovery generation")
+        return self.verify_generation(token)
+
+    def verify_generation(self, token):
+        # Named immutable content can be verified separately from publication.
+        if not TOKEN.fullmatch(token):
+            raise ValueError("Invalid recovery generation")
         if self.generations.is_symlink() or self.root.is_symlink():
             raise ValueError("Invalid recovery root")
         return self.verify(self.generations / token, token)

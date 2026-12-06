@@ -615,3 +615,17 @@ Provider DNS consumer answers, remote DoT transport, carrier HTTPS
 readiness, and device-origin receipts remain distinct evidence.
 
 The existing timer launches a digest-pinned, retained recovery generation. Publication stages the full bundle, pauses the existing timer, waits for its oneshot to drain, and validates the loaded unit before resuming it. Both the timer and manual recovery use the stable launcher. An unresolved PUT record belongs to the host runtime state, not to a release; generation changes must never remove it. This candidate intentionally does not remove legacy flat files during migration or add a separate service. Use the actual installer and production readbacks, not source validity alone, to judge release completion.
+
+A first publication after a separately authorized legacy admission cutoff can use
+`native_bundle.py --install-prepaused ROOT_PRIVATE_RECEIPT`. The existing
+timer must already be enabled but inactive, its service drained, and the old
+provider process replaced after the cutoff. Capture the two exact original unit
+files in a durable root-private receipt outside the installed release. The
+receipt binds the boot, provider identities, cutoff and legacy attempt marker;
+external authority for disabling all legacy/manual writes is an operator
+obligation, not proved by the receipt. This path exercises the same native
+release and effect locks and leaves the timer paused after success or rollback.
+It verifies the staged generation without publishing the active pointer, so
+neither the timer nor the manual launcher can execute recovery. A separate
+acceptance decision is required to activate it. Do not start the old
+timer merely to run an installer.
