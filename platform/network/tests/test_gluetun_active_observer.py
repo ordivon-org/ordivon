@@ -57,6 +57,49 @@ def test_forbidden_or_unknown_endpoint_cannot_qualify():
 
 def test_https_receipt_requires_tunnel_tls_and_origin():
     assert observer.parse_curl_receipt("200 200 0.9 1.2") == (True, 1.2)
-    for receipt in ("200 0 0.9 1.2", "403 200 0.9 1.2",
-                    "200 200 0 1", "200 200 2 1", "junk"):
+    for receipt in ("200 0 0.9 1.2", "403 200 0.9 1.2", "200 200 0 1"):
         assert observer.parse_curl_receipt(receipt)[0] is False
+    for receipt in ("200 200 2 1", "junk"):
+        with pytest.raises(ValueError):
+            observer.parse_curl_receipt(receipt)
+
+
+@pytest.mark.parametrize(("first_outcome", "expected"), [
+    (28, "TARGET_TRANSPORT_FAILED"), (7, "TARGET_TRANSPORT_FAILED"),
+    (2, "UNKNOWN_OBSERVER"), ("invalid", "UNKNOWN_OBSERVER"),
+])
+def test_failed_curl_role_does_not_erase_other_role_or_authorize_fallback(
+    monkeypatch, first_outcome, expected,
+):
+    import subprocess
+    import json
+
+    def run(*args, **kwargs):
+        if args[0] == "/usr/bin/python3":
+            return ""
+        if args[1] == "inspect":
+            return "99"
+        if args[0] == "/usr/bin/nsenter":
+            return "wg0 PUB 192.0.2.11:51820"
+        if args[-1].endswith("servers.json"):
+            return json.dumps({"surfshark": {"servers": [
+                {"vpn":"wireguard", "ips":["192.0.2.11"], "country":"Japan"},
+            ]}})
+        if args[-1].endswith("/status"):
+            return '{"status":"running"}'
+        if args[-1].endswith("trace"):
+            return "loc=JP"
+        if args[-1] == "https://example.com/":
+            if isinstance(first_outcome, int):
+                raise subprocess.CalledProcessError(first_outcome, args)
+            return first_outcome
+        assert args[-1] == "https://github.com/"
+        return "200 200 0.1 0.3"
+
+    monkeypatch.setattr(observer, "run", run)
+    monkeypatch.setattr(observer.native, "read_selector_policy",
+                        lambda: {"selectedCountries": ["Japan"]})
+    receipt = observer.observe()
+    assert receipt["standing"] == "UNKNOWN"
+    assert receipt["business"]["ordinary_https"]["observation"] == expected
+    assert receipt["business"]["github_https"]["httpTlsAndConnect"] is True
