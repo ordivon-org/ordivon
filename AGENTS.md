@@ -1,15 +1,8 @@
 # Ordivon Monorepo Agent Rules
 
-**Linux PG Runtime Workspace lifecycle:** On `workspace.open`, read the returned
-`retentionNotice`. The installed `ordivon-runtime-lifecycle.timer` has an
-**operator-configured cadence**; do not assume an hourly sweep from the
-repository template. Four hours after the latest Runtime Job is a minimum
-quiet period, **not** a promised lease or automatic closure time. Native
-reclamation must independently qualify the installed policy, current Git
-source and dirty state, active/held Jobs, and other observed consumers.
-Publish deliverables to Git or Artifact; a Workspace is not durable storage.
-Do not force-close dirty or unintegrated Workspaces. For operational details,
-use [Runtime's current Agent entry](services/runtime/AGENTS.md).
+**Linux PG Runtime Workspaces:** follow the live `workspace.open`
+`retentionNotice`. Do not force-close dirty or unintegrated Workspaces.
+Use [Runtime's current Agent entry](services/runtime/AGENTS.md) for scoped operations.
 
 First session in this repository? Use
 [Agent first verified task](docs/start/agent-first-run.md) and
