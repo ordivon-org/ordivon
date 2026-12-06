@@ -312,71 +312,126 @@ def test_retired_network_capability_router_stays_retired():
         assert (ROOT / "consumers" / consumer / "config" / "egress.json").is_file()
 
 
-@pytest.mark.parametrize(
-    ("receipt", "okx_receipt", "expected_ready"),
-    [
-        ("407", "200 200", False),      # Proxy denial is not a healthy tunnel.
-        ("401 407", "200 200", False),  # Origin-looking status with denied CONNECT.
-        ("502 200", "200 200", False),  # A broken upstream is not application readiness.
-        ("401 200", "200 407", False),  # Successful probes cannot override failed OKX.
-        ("401 200", "200 000", False),  # OKX direct/bypassed route is not proxy evidence.
-        ("401 200", "200 200", True),   # Anonymous challenge through valid CONNECT.
-    ],
-)
-def test_browserless_shared_provider_requires_real_tunnel_and_origin_evidence(
-    tmp_path: Path, receipt: str, okx_receipt: str, expected_ready: bool
-) -> None:
-    """Physical Bash consumer; substitute only provider config and external tools."""
+def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
+                       openai="401 200", registry="401 200", anthropic="401 200",
+                       okx="200 200", hang=False):
+    """Exercise the physical Bash witness with no systemd, DNS or network effects."""
     import os
+    import re
     import subprocess
 
     script = (SHARED_EGRESS / "carrier-ready.sh").read_text()
-    # Keep the physical provider session external; substitute only the
-    # presence of its namespace and the systemd/ip/curl witnesses.
+    proxy = "192.0.2.70:40143"
+    script, replaced = re.subn(r"^PROXY=\S+$", f"PROXY=http://{proxy}", script, flags=re.M)
+    assert replaced == 1
+    for role in ("openai", "registry", "anthropic", "okx"):
+        name = f"{role.upper()}_ORIGIN"
+        script, replaced = re.subn(
+            rf"^{name}=\S+$", f"{name}=https://{role}.test/", script, flags=re.M,
+        )
+        assert replaced == 1
     namespace = tmp_path / "network-namespace"
     namespace.touch()
     script = script.replace("/run/netns/$NS", str(namespace))
-    assert str(namespace) in script
     selected = tmp_path / "ready.sh"
     selected.write_text(script)
     tools = tmp_path / "bin"
     tools.mkdir()
     for name, body in {
         "systemctl": "#!/bin/sh\nexit 0\n",
-        "ip": "#!/bin/sh\ncase \"$*\" in\n  *\"ss -ltn\"*) echo 'LISTEN 10.252.246.2:19680';;\n  *) :;;\nesac\n",
+        "ip": (
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            f"  *'ss -ltn'*) echo 'LISTEN {proxy}'; exit 0;;\n"
+            "  *'ip -4 route show default'*) route=$PROVIDER_IPV4;;\n"
+            "  *'ip -6 route show default'*) route=$PROVIDER_IPV6;;\n"
+            "  *) exit 89;;\n"
+            "esac\n"
+            "case \"$route\" in\n"
+            "  full) echo 'default dev unexpected';;\n"
+            "  error) exit 71;;\n"
+            "  partial_error) echo 'default dev stale'; exit 71;;\n"
+            "  empty) :;;\n"
+            "  *) exit 90;;\n"
+            "esac\n"
+        ),
         "sleep": "#!/bin/sh\nexit 0\n",
+        "timeout": (
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"$PROVIDER_TIMEOUT_LOG\"\n"
+            "if [ \"$PROVIDER_HANG\" = 1 ]; then\n"
+            "  shift 2\n"
+            "  exec /usr/bin/timeout --kill-after=1s 1s \"$@\"\n"
+            "fi\n"
+            "exec /usr/bin/timeout \"$@\"\n"
+        ),
         "curl": (
             "#!/usr/bin/env python3\n"
-            "import os, sys\n"
+            "import json, os, sys, time\n"
             "args = sys.argv[1:]\n"
             "with open(os.environ['PROVIDER_CURL_LOG'], 'a') as stream:\n"
-            "    print(' '.join(args), file=stream)\n"
-            "if any('openapi.okx.com' in arg for arg in args):\n"
-            "    if '-o' in args:\n"
+            "    print(json.dumps(args), file=stream)\n"
+            "if os.environ['PROVIDER_HANG'] == '1':\n"
+            "    time.sleep(8)\n"
+            "for origin in ('openai', 'registry', 'anthropic', 'okx'):\n"
+            "    if args[-1] != f'https://{origin}.test/':\n"
+            "        continue\n"
+            "    if origin == 'okx':\n"
             "        with open(args[args.index('-o')+1], 'w') as dest:\n"
             "            dest.write('{\"code\":\"0\",\"data\":[{}]}')\n"
-            "    if '-w' in args:\n"
-            "        print(os.environ['PROVIDER_OKX_RECEIPT'], end='')\n"
-            "    sys.exit(0)\n"
-            "print(os.environ['PROVIDER_RECEIPT'], end='')\n"
+            "    print(os.environ[f'PROVIDER_{origin.upper()}'], end='')\n"
+            "    break\n"
+            "else:\n"
+            "    sys.exit(93)\n"
         ),
     }.items():
         path = tools / name
         path.write_text(body)
         path.chmod(0o755)
     curl_log = tmp_path / "curl.log"
+    timeout_log = tmp_path / "timeout.log"
     process = subprocess.run(
-        ["/usr/bin/bash", str(selected)],
+        ["/usr/bin/bash", str(selected), *args],
         env={
             **os.environ,
             "PATH": f"{tools}:{os.environ.get('PATH','')}",
-            "PROVIDER_RECEIPT": receipt,
-            "PROVIDER_OKX_RECEIPT": okx_receipt,
+            "PROVIDER_IPV4": ipv4,
+            "PROVIDER_IPV6": ipv6,
+            "PROVIDER_OPENAI": openai,
+            "PROVIDER_REGISTRY": registry,
+            "PROVIDER_ANTHROPIC": anthropic,
+            "PROVIDER_OKX": okx,
+            "PROVIDER_HANG": "1" if hang else "0",
             "PROVIDER_CURL_LOG": str(curl_log),
+            "PROVIDER_TIMEOUT_LOG": str(timeout_log),
         },
         capture_output=True,
         text=True,
-        timeout=9,
+        timeout=4 if hang else 9,
+    )
+    return (
+        process,
+        [json.loads(line) for line in curl_log.read_text().splitlines()] if curl_log.exists() else [],
+        timeout_log.read_text().splitlines() if timeout_log.exists() else [],
+    )
+
+
+@pytest.mark.parametrize(
+    ("receipt", "okx_receipt", "expected_ready", "attempts"),
+    [
+        ("407", "200 200", False, 3),
+        ("401 407", "200 200", False, 3),
+        ("502 200", "200 200", False, 3),
+        ("401 200", "200 407", False, 6),
+        ("401 200", "200 000", False, 6),
+        ("401 200", "200 200", True, 4),
+    ],
+)
+def test_browserless_shared_provider_requires_real_tunnel_and_origin_evidence(
+    tmp_path: Path, receipt: str, okx_receipt: str, expected_ready: bool, attempts: int,
+) -> None:
+    process, calls, deadlines = run_shared_carrier(
+        tmp_path, openai=receipt, registry=receipt, anthropic=receipt, okx=okx_receipt,
     )
     assert (process.returncode == 0) is expected_ready, (
         receipt, process.stdout, process.stderr
@@ -387,12 +442,74 @@ def test_browserless_shared_provider_requires_real_tunnel_and_origin_evidence(
         assert result["mechanism"] == "gluetun"
         assert result["ipv4DefaultRoute"] == "ABSENT"
         assert result["ipv6DefaultRoute"] == "ABSENT"
+        assert result["okx"] == "PASS"
+        assert result["kind"] == "ordivon.network-v2.shared-provider-readiness"
     else:
         assert '"standing":"READY"' not in process.stdout
-    calls = curl_log.read_text()
-    assert "api.openai.com" in calls
-    assert "--noproxy" in calls and "-q" in calls
-    assert "%{http_connect}" in calls
+    if expected_ready:
+        origins = ["openai", "registry", "anthropic", "okx"]
+    elif attempts == 6:
+        origins = ["openai", "registry", "anthropic", "okx", "okx", "okx"]
+    else:
+        origins = ["openai", "openai", "openai"]
+    assert [call[-1] for call in calls] == [f"https://{origin}.test/" for origin in origins]
+    assert all(call[:4] == ["-q", "-4", "--noproxy", ""] for call in calls)
+    assert all(call[call.index("-w") + 1] == "%{http_code} %{http_connect}" for call in calls)
+    assert len(deadlines) == 1 and deadlines[0].startswith("--kill-after=1s 195s ")
+
+
+@pytest.mark.parametrize(("family", "present_exit"), [(4, 42), (6, 43)])
+@pytest.mark.parametrize("route", ["full", "error", "partial_error"])
+def test_shared_carrier_does_not_confuse_a_route_query_error_with_absence(
+    tmp_path: Path, family: int, present_exit: int, route: str,
+) -> None:
+    process, calls, _ = run_shared_carrier(tmp_path, **{f"ipv{family}": route})
+    assert "READY" not in process.stdout
+    assert not calls
+    if route == "full":
+        assert process.returncode == present_exit
+    else:
+        assert process.returncode == 44
+        assert f"IPv{family} default route UNKNOWN" in process.stderr
+
+
+def test_transport_readiness_preserves_origin_scope_and_skips_finance(
+    tmp_path: Path,
+) -> None:
+    process, calls, deadlines = run_shared_carrier(
+        tmp_path, args=("--transport",), openai="401 407", okx="502 200",
+    )
+    assert process.returncode == 0, process.stderr
+    result = json.loads(process.stdout)
+    assert result["kind"] == "ordivon.network-v2.shared-provider-transport-readiness"
+    assert result["standing"] == "READY"
+    assert result["witness"] == "registry"
+    assert result["originHttp"] == 401
+    assert [call[-1] for call in calls] == ["https://openai.test/", "https://registry.test/"]
+    assert len(deadlines) == 1 and deadlines[0].startswith("--kill-after=1s 50s ")
+
+
+def test_transport_keeps_unknown_if_no_genuine_origin_receipt(tmp_path: Path) -> None:
+    process, calls, _ = run_shared_carrier(
+        tmp_path, args=("--transport",), openai="401 407", registry="502 200",
+        anthropic="401 000",
+    )
+    assert process.returncode != 0
+    assert json.loads(process.stdout)["standing"] == "UNKNOWN"
+    assert [call[-1] for call in calls] == [
+        "https://openai.test/", "https://registry.test/", "https://anthropic.test/",
+    ]
+
+
+@pytest.mark.parametrize("args", [(), ("--transport",)])
+def test_shared_carrier_deadline_terminates_blocked_transport(
+    tmp_path: Path, args: tuple[str, ...],
+) -> None:
+    process, calls, deadlines = run_shared_carrier(tmp_path, args=args, hang=True)
+    assert process.returncode == 124
+    assert "UNKNOWN" in process.stderr
+    assert "READY" not in process.stdout
+    assert len(calls) == len(deadlines) == 1
 
 
 def test_dns_and_tunnel_carriers_have_exact_native_consumer_bindings():
