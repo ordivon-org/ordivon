@@ -1,27 +1,12 @@
 # Software release reference
 
-## Bounded proven profile
+Select the bounded profile from the [software-release taxonomy](../../../../capabilities/artifact/artifact-delivery/taxonomy-v1.json). The native ProfileRegistry resolves the exact canonical profile and its required evidence:
 
-`software-release-oci-image-r1`
+- [OCI image](../../../../capabilities/artifact/artifact-delivery/shadow-v2/examples/software-release-oci-image-r1-v2.json)
+- [Linux ELF executable](../../../../capabilities/artifact/artifact-delivery/shadow-v2/examples/software-release-linux-elf-executable-r1-v2.json)
 
-- OCI Image Layout / OCI image manifest
-- OCI Image Format 1.1 semantics
-- linux/amd64, single manifest
-- object contract binds final manifest identity, platform, entrypoint/rootfs/runtime/security facts
-- Standing: `SHADOW_PROFILE_LIVE_PROVEN`
+Both are shadow profiles, not production release authority. Prior local tool and read-back evidence is recorded in the [OCI binding](../../../../capabilities/artifact/artifact-delivery/shadow-bindings/software-release-oci-image-local-r1.json) and [ELF binding](../../../../capabilities/artifact/artifact-delivery/shadow-bindings/software-release-linux-elf-executable-local-r1.json); verify current provider identity and the selected object contract.
 
-## Prior proven providers
+Artifact verifies final release bytes, not software construction, deployment authorization or complete security. Compose separate trust/policy evidence when required.
 
-- Skopeo — final OCI layout normalization/read-back
-- Syft 1.50.0 — SBOM evidence
-- Trivy — vulnerability/secret evidence
-- Podman — network-disabled runtime read-back acceptance
-- in-toto/SLSA/Sigstore/OPA — generic trust/policy substrate when release requirements call for it
-
-## Boundary
-
-This profile validates a software release artifact; it does not build the software or replace Software Engineering. Structurally valid OCI bytes are insufficient for security/runtime contract acceptance.
-
-## Source evidence
-
-[Historical family evidence](../../../../capabilities/artifact/docs/ARTIFACT_FAMILY_SOFTWARE_RELEASE_R1.md)
+[Historical OCI family evidence](../../../../capabilities/artifact/docs/ARTIFACT_FAMILY_SOFTWARE_RELEASE_R1.md)
