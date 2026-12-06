@@ -1,32 +1,10 @@
 from pathlib import Path
 
 from ordivon_capital.trading.binance_usdm_private_capture import (
-    WRITE_CAPABLE_PERMISSION_FIELDS,
-    permission_gate,
     qualification_summary,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def test_permission_gate_requires_reading_and_zero_write_capabilities():
-    base = {
-        "enable_reading": True,
-        "ip_restrict": True,
-        "create_time": 1,
-    }
-    for field in WRITE_CAPABLE_PERMISSION_FIELDS:
-        base[field] = False
-    assert permission_gate(base)["safe"] is True
-
-    for field in WRITE_CAPABLE_PERMISSION_FIELDS:
-        row = dict(base)
-        row[field] = True
-        assert permission_gate(row)["safe"] is False, field
-
-
-def test_permission_gate_fails_when_reading_is_missing():
-    assert permission_gate({"enable_reading": False})["safe"] is False
 
 
 def test_private_capture_source_has_no_trade_or_mutation_calls():
@@ -54,7 +32,6 @@ def test_qualification_summary_omits_account_values_and_order_trade_details():
     result = {
         "symbol": "SNDKUSDT",
         "standing": "READ_ONLY_PRIVATE_REALITY_CAPTURED",
-        "permissionGate": {"safe": True, "enableReading": True},
         "privateAccountDataUsed": True,
         "calls": {
             "account_information_v3": {"ok": True, "data": {"total_wallet_balance": "SECRETISH"}},
@@ -131,14 +108,17 @@ def test_cli_prefers_systemd_bound_credentials(monkeypatch, capsys):
     assert observed[-1] == Path("/run/ordivon/inputs/binance-observer")
     assert "calls" not in capsys.readouterr().out
 
-def test_permission_gate_preserves_unknown_write_permissions():
-    base = {"enable_reading": True, **dict.fromkeys(WRITE_CAPABLE_PERMISSION_FIELDS, False)}
-    for field in WRITE_CAPABLE_PERMISSION_FIELDS:
-        missing = dict(base)
-        del missing[field]
-        assert permission_gate(missing)["safe"] is False, field
-        assert permission_gate(missing)["writeCapablePermissions"][field] is None
-        for invalid in (None, 0, "false"):
-            row = {**base, field: invalid}
-            assert permission_gate(row)["safe"] is False, (field, invalid)
-            assert permission_gate(row)["writeCapablePermissions"][field] is None
+def test_observer_has_no_wallet_permission_precondition():
+    import ast
+    source = (ROOT / "src/ordivon_capital/trading/binance_usdm_private_capture.py").read_text()
+    module = ast.parse(source)
+    assert "get_api_key_permission" not in source
+    assert "permission_gate" not in {n.name for n in module.body if isinstance(n, ast.FunctionDef)}
+    expected = {"account_information_v3", "futures_account_balance_v3",
+                "futures_account_configuration", "get_current_multi_assets_mode",
+                "get_current_position_mode", "notional_and_leverage_brackets",
+                "position_adl_quantile_estimation", "position_information_v3",
+                "current_all_open_orders", "account_trade_list"}
+    actual = {n.attr for n in ast.walk(module) if isinstance(n, ast.Attribute)
+              and isinstance(n.value, ast.Name) and n.value.id == "usdm"}
+    assert actual == expected

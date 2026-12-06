@@ -113,3 +113,14 @@ def test_binance_usdm_observer_never_upgrades_unverified_permission():
     x=normalize_binance_usdm_observer(env)
     assert x['permissionStanding']=='NOT_VERIFIED'
     assert x['executionAdmitted'] is False
+
+
+def test_binance_usdm_get_is_not_credential_read_only_or_execution_admission():
+    env = {"standing": "READ_ONLY_PRIVATE_REALITY_PARTIAL",
+           "externalFinancialWriteAttempted": False,
+           "calls": {"account_information_v3": {"ok": True, "data": {}}}}
+    x = normalize_binance_usdm_observer(env)
+    assert x["permissionStanding"] == "USER_DATA_GET_VERIFIED"
+    assert x["executionAdmitted"] is False
+    env["calls"]["account_information_v3"]["ok"] = False
+    assert normalize_binance_usdm_observer(env)["permissionStanding"] == "NOT_VERIFIED"
