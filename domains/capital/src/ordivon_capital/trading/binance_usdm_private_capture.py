@@ -9,6 +9,7 @@ from typing import Any
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
 
+
 class BinanceUsdmPrivateCaptureError(RuntimeError):
     pass
 
