@@ -231,6 +231,7 @@ def scan_skill_package(root: Path) -> ScanResult:
         try:
             raw = candidate.read_bytes()
         except OSError:
+            flag("UNSCANNED_RESOURCE", f"resource could not be read: {relative}")
             continue
         if _PRIVATE_KEY_BLOCK_RE.search(raw):
             quarantined = True
