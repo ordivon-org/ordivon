@@ -13,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = ROOT / "config/prometheus/consumer.rules.yml"
+PYPI_TARGET = "https://pypi.org/simple/pip-audit/"
 ROLES = (
     "blackbox-vpn-pypi",
     "blackbox-scoped-codex-mcp",
@@ -55,8 +56,13 @@ def fixture(rules=RULES):
         inputs = []
         for role, state in zip(ROLES, case, strict=True):
             for index, value in enumerate(STATES[state]):
+                labels = f'job="{role}",instance="synthetic-{index}"'
+                if role == "blackbox-vpn-pypi":
+                    # Keep the configured target even for duplicates; only the
+                    # synthetic replica label differs between its raw series.
+                    labels = f'job="{role}",instance="{PYPI_TARGET}",replica="synthetic-{index}"'
                 inputs.append({
-                    "series": f'probe_success{{job="{role}",instance="synthetic-{index}"}}',
+                    "series": f"probe_success{{{labels}}}",
                     "values": f"{value}x4",
                 })
         checks = []

@@ -1,6 +1,9 @@
 """Consumer contract: prevent an old repo Network source from erasing live monitors."""
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -113,6 +116,45 @@ def test_core_install_checks_drift_before_any_live_writes():
     assert core.index(guard) < core.index("install -d")
     assert core.index(guard) < core.index("install -m")
 
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_rules_stage_offline_uses_native_task_and_promtool(tmp_path, valid):
+    task = shutil.which("task")
+    if task is None or shutil.which("promtool") is None:
+        pytest.skip("requires the native Go Task and Promtool used for Network release")
+
+    stage = tmp_path / "network"
+    # Keep the actual public Taskfile and its eagerly read includes/lockfiles.
+    shutil.copytree(ROOT, stage, ignore=shutil.ignore_patterns(".pytest_cache", ".task", "__pycache__"))
+    rules = stage / "config/prometheus/consumer.rules.yml"
+    with rules.open("a", encoding="utf-8") as output:
+        output.write("\n# planned rules-only change\n" if valid else "\ngroups: invalid-test-shape\n")
+
+    # No live release tools may be called even on validation failure.
+    tripwires = tmp_path / "bin"
+    tripwires.mkdir()
+    attempts = tmp_path / "effects.log"
+    for name in ("systemctl", "sysctl", "install", "curl", "dig", "kill", "prometheus"):
+        witness = tripwires / name
+        witness.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> "$NETWORK_EFFECTS"\nexit 99\n')
+        witness.chmod(0o755)
+    env = dict(os.environ, NETWORK_EFFECTS=str(attempts))
+    env["PATH"] = f"{tripwires}{os.pathsep}{Path(task).parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(
+        [task, "core:rules:stage"], cwd=stage, env=env,
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        check=False,
+    )
+    assert not attempts.exists(), attempts.read_text() if attempts.exists() else ""
+    verdict = "NETWORK_RULES=OFFLINE_VALIDATED LIVE_RULES=NOT_EVALUATED"
+    if valid:
+        assert result.returncode == 0, result.stdout
+        assert verdict in result.stdout
+    else:
+        assert result.returncode != 0, result.stdout
+        assert "consumer.rules.yml" in result.stdout and "does not exist" not in result.stdout
+        assert verdict not in result.stdout
 
 
 def test_checked_in_monitoring_probes_have_bound_modules_and_targets():
