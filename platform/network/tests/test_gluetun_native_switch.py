@@ -106,7 +106,13 @@ def test_cooldown_state_roundtrip(monkeypatch,tmp_path):
     assert not (f.stat().st_mode&0o077)
 
 
-def test_guarded_native_switch_success_only_after_real_consumer_receipt(monkeypatch):
+@pytest.mark.parametrize(("carrier","lanes","expected"), [
+    ("QUALIFIED_ACTIVE_SAMPLE", "PASS", "NATIVE_SWITCH_CONSUMED"),
+    ("QUALIFIED_ACTIVE_SAMPLE", "UNKNOWN", "NATIVE_SWITCH_RECOVERY_UNVERIFIED"),
+    ("UNKNOWN", "PASS", "NATIVE_SWITCH_FAILED"),
+    ("REJECTED_FORBIDDEN_EXIT", "PASS", "NATIVE_SWITCH_FAILED"),
+])
+def test_guarded_native_switch_success_only_after_real_consumer_receipt(monkeypatch, carrier, lanes, expected):
     from datetime import datetime,timezone
     calls=[]
     before={"type":"wireguard","provider":{"name":"surfshark",
@@ -114,27 +120,39 @@ def test_guarded_native_switch_success_only_after_real_consumer_receipt(monkeypa
     after={"type":"wireguard","provider":{"name":"surfshark",
         "server_selection":{"countries":["Japan"],"regions":[],"cities":[],"hostnames":[]}}}
     active=[{"standing":"NOT_QUALIFIED"},
-            {"standing":"QUALIFIED_ACTIVE_SAMPLE","currentCatalogCountry":"Japan"}]
+            {"standing":carrier,
+             "currentCatalogCountry":"Japan"}]
     monkeypatch.setattr(switch.quality,"observe",lambda hours:{
         "recommended":{"decision":"TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF",
                        "trialCountry":"Japan"}})
     monkeypatch.setattr(switch.quality,"recent_failure_witness",lambda now:True)
+    monkeypatch.setattr(switch.quality, "recovery_lane_sample", lambda after, now: lanes)
     monkeypatch.setattr(switch,"initial_preflight",lambda:{"standing":"NATIVE_API_AUTHORIZED_READONLY"})
     monkeypatch.setattr(switch,"last_attempt",lambda:None)
     monkeypatch.setattr(switch,"mark_attempt",lambda:None)
     monkeypatch.setattr(switch,"bounded_consumer_observe",lambda seconds=25:active.pop(0))
-    monkeypatch.setattr(switch.time,"monotonic",lambda:100.0)
+    monkeypatch.setattr(switch.time,"monotonic",iter((100.,100.,100.,100.,150.,150.)).__next__)
     def api(method,payload=None):
         calls.append((method,payload))
         if method=="GET":
-            return before if len([c for c in calls if c[0]=="GET"])==1 else after
+            return before if len([c for c in calls if c[0]=="GET"]) in (1,3) else after
         return {"status":200,"outcome":"settings updated"}
     monkeypatch.setattr(switch,"api_call",api)
     result=switch.guarded_recover()
-    assert result["standing"]=="NATIVE_SWITCH_CONSUMED"
-    assert result["country"]=="Japan"
-    assert [c for c in calls if c[0]=="PUT"]==[
-        ("PUT",{"provider":{"server_selection":{"countries":["Japan"]}}})]
+    assert result["standing"]==expected
+    puts = [c[1]["provider"]["server_selection"]["countries"] for c in calls if c[0]=="PUT"]
+    if expected == "NATIVE_SWITCH_FAILED":
+        final = result["trials"][0]
+        assert result["rollback"] == "SELECTION_READBACK_VERIFIED"
+        assert puts == [["Japan"], ["Singapore"]]
+    else:
+        final = result
+        assert result["country"] == "Japan"
+        assert result["realSessionRecovery"] == "UNKNOWN"
+        assert puts == [["Japan"]]
+    assert final["carrierRecovered"] is (True if carrier == "QUALIFIED_ACTIVE_SAMPLE" else None)
+    assert final["carrierStanding"] == carrier
+    assert final["outageLaneSample"] == lanes
 
 
 def test_guarded_native_switch_rolls_back_if_trial_never_qualifies(monkeypatch):
@@ -147,6 +165,7 @@ def test_guarded_native_switch_rolls_back_if_trial_never_qualifies(monkeypatch):
         "recommended":{"decision":"TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF",
                        "trialCountry":"Japan"}})
     monkeypatch.setattr(switch.quality,"recent_failure_witness",lambda now:True)
+    monkeypatch.setattr(switch.quality, "recovery_lane_sample", lambda after, now: "FAIL")
     monkeypatch.setattr(switch,"initial_preflight",lambda:{})
     monkeypatch.setattr(switch,"last_attempt",lambda:None)
     monkeypatch.setattr(switch,"mark_attempt",lambda:None)
@@ -168,23 +187,34 @@ def test_guarded_native_switch_rolls_back_if_trial_never_qualifies(monkeypatch):
     ]
 
 
-def test_recover_benign_policy_hold_is_process_success_but_auth_unknown_is_failure(monkeypatch,capsys,tmp_path):
+def test_recover_benign_policy_hold_is_process_success_but_auth_unknown_is_failure(monkeypatch,capsys,tmp_path,request):
+    # Give this policy unit an actual inherited-lock shape. The source
+    # checkout no longer acts as an unrestricted recovery entry point.
+    release = tmp_path/"release"
+    monkeypatch.setattr(switch,"RELEASE_ROOT",release)
+    monkeypatch.setattr(switch,"SOURCE_DIR",release/"generations"/("a"*64))
+    lockpath=tmp_path/"generation.lock"
+    held=lockpath.open("a+b")
+    request.addfinalizer(held.close)
+    monkeypatch.setattr(switch,"RELEASE_LOCK",lockpath)
+    monkeypatch.setenv("ORDIVON_GLUE_RELEASE_LOCK_FD",str(held.fileno()))
     # Non-root GitHub CI must never open the production /run lock path.
     monkeypatch.setattr(switch,"LOCK",tmp_path/"native-recover.lock")
     monkeypatch.setattr(sys,"argv",["native_switch.py","--recover"])
+    monkeypatch.setattr(switch, "reconcile_deadline", lambda started: 234.)
     monkeypatch.setattr(switch,"guarded_recover",
-      lambda:{"standing":"HOLD_WORKING_ACTIVE","effectAttempted":False})
+      lambda **kwargs:{"standing":"HOLD_WORKING_ACTIVE","effectAttempted":False})
     assert switch.main()==0
     assert "HOLD_WORKING_ACTIVE" in capsys.readouterr().out
     monkeypatch.setattr(switch,"guarded_recover",
-      lambda:{"standing":"HOLD_NATIVE_API_NOT_READY","effectAttempted":False})
+      lambda **kwargs:{"standing":"HOLD_NATIVE_API_NOT_READY","effectAttempted":False})
     assert switch.main()==1
     assert "HOLD_NATIVE_API_NOT_READY" in capsys.readouterr().out
     monkeypatch.setattr(switch,"guarded_recover",
-      lambda:{"standing":"NATIVE_SWITCH_FAILED","effectAttempted":True})
+      lambda **kwargs:{"standing":"NATIVE_SWITCH_FAILED","effectAttempted":True})
     assert switch.main()==1
     monkeypatch.setattr(switch,"guarded_recover",
-      lambda:{"standing":"NATIVE_SWITCH_RESTART_CONSUMED",
+      lambda **kwargs:{"standing":"NATIVE_SWITCH_RESTART_CONSUMED",
               "effectAttempted":True,"recoveryProved":True})
     assert switch.main()==0
 
@@ -225,6 +255,7 @@ def test_recovery_next_distinct_historical_country_after_first_fails(monkeypatch
         "recommended":{"decision":"TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF",
           "trialCountry":"Singapore","trialCountries":["Singapore","Japan"]}})
     monkeypatch.setattr(switch.quality,"recent_failure_witness",lambda now:True)
+    monkeypatch.setattr(switch.quality, "recovery_lane_sample", lambda after, now: "PASS" if len([c for c in calls if c[0]=="PUT"])>=2 else "FAIL")
     monkeypatch.setattr(switch,"initial_preflight",lambda:{})
     monkeypatch.setattr(switch,"last_attempt",lambda:None)
     monkeypatch.setattr(switch,"mark_attempt",lambda:None)
@@ -283,6 +314,7 @@ def test_expired_quality_plus_native_catalog_cold_candidates_reaches_second_busi
         raise AssertionError("Unexpected external subprocess")
     monkeypatch.setattr(switch.quality.subprocess,"run",native_run)
     monkeypatch.setattr(switch.quality,"recent_failure_witness",lambda now:True)
+    monkeypatch.setattr(switch.quality, "recovery_lane_sample", lambda after, now: "PASS" if len(puts)>1 else "FAIL")
     monkeypatch.setattr(switch.quality,"current_catalog_country",lambda catalog:"Malaysia")
     # The previous verified quality hint has expired and grants no quality.
     monkeypatch.setattr(switch.quality,"source_trial_hints",lambda *a,**kw:[])
@@ -465,6 +497,7 @@ def _failed_native_api_scenario(monkeypatch, *, direct=True, recovered=False,
         "recommended":{"decision":"TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF",
                        "trialCountry":"Singapore",
                        "trialCountries":["Singapore"]}})
+    monkeypatch.setattr(switch.quality, "recovery_lane_sample", lambda after, now: "PASS")
     monkeypatch.setattr(switch.quality, "direct_underlay_witness", lambda: direct)
     monkeypatch.setattr(switch, "initial_preflight", lambda: {"standing":"NATIVE_API_AUTHORIZED_READONLY"})
     monkeypatch.setattr(switch, "last_attempt", lambda: None)
@@ -536,7 +569,7 @@ def test_api_trial_unknown_restart_timeout_is_not_proved(monkeypatch):
 
 def test_api_trial_fallback_outside_budget_is_skipped(monkeypatch):
     effects=_failed_native_api_scenario(monkeypatch)
-    ticks=iter([0.0,0.0,0.0,180.0])
+    ticks=iter([0.0,0.0,180.0])
     monkeypatch.setattr(switch.time,"monotonic",lambda: next(ticks))
     result=switch.guarded_recover()
     assert result["standing"]=="NATIVE_SWITCH_FAILED"
@@ -696,3 +729,104 @@ def test_unanswered_put_blocks_later_writes_until_provider_replaced(tmp_path, mo
     assert switch.api_call("PUT", {"trial": 3})["status"] == 200
     assert len(writes) == 3
     assert not marker.exists()
+
+
+@pytest.mark.parametrize(('preflight', 'mark'), [(0., 0.), (60., 0.), (0., 60.)])
+def test_recovery_budget_includes_pre_effect_work(monkeypatch, preflight, mark):
+    effects = _failed_native_api_scenario(monkeypatch)
+    # Isolate time consumed by plan/readback/pre-effect qualification from the
+    # experimental loop clock. A fully bounded trial is still reachable.
+    clock = [100.]
+    def prepare():
+        clock[0] += preflight
+    def mark_attempt():
+        clock[0] += mark
+        effects.append('cooldown')
+    monkeypatch.setattr(switch, 'initial_preflight', prepare)
+    monkeypatch.setattr(switch, 'mark_attempt', mark_attempt)
+    monkeypatch.setattr(switch.time, 'monotonic', lambda: clock[0])
+    outcome = switch.guarded_recover(deadline=300.)
+    if preflight or mark:
+        assert outcome['standing'] == 'HOLD_RECOVERY_BUDGET_EXHAUSTED'
+        assert effects == (['cooldown'] if mark else [])
+    else:
+        assert 'native_api_put_unknown' in effects
+
+
+def test_reconcile_clock_uses_current_activation_not_elapsed_since_python(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(switch.Path, 'read_text', lambda *a, **kw:
+                        '0::/system.slice/network-v2-gluetun-owned-reconcile.service\n')
+    monkeypatch.setenv('INVOCATION_ID', 'proof-current')
+    monkeypatch.setattr(switch.time, 'monotonic', lambda: 125.)
+    def run(args, **kwargs):
+        assert args[:3] == ['/usr/bin/systemctl', 'show', switch.RECONCILE]
+        return subprocess.CompletedProcess(args, 0, '''ActiveState=activating
+InvocationID=proof-current
+InactiveExitTimestampMonotonic=100000000
+TimeoutStartUSec=4min
+''', '')
+    monkeypatch.setattr(switch.subprocess, 'run', run)
+    assert switch.reconcile_deadline(started=124.) == 335.
+    monkeypatch.setenv('INVOCATION_ID', 'stale')
+    with pytest.raises(ValueError):
+        switch.reconcile_deadline(started=124.)
+    monkeypatch.setattr(switch.Path, 'read_text', lambda *a, **kw: '0::/user.slice/manual.scope\n')
+    assert switch.reconcile_deadline(started=124.) == 359.
+
+
+def test_late_failed_first_trial_does_not_consume_rollback_reserve(monkeypatch):
+    _failed_native_api_scenario(monkeypatch)
+    clock = [100.]
+    monkeypatch.setattr(switch.time, 'monotonic', lambda: clock[0])
+    plan = {'recommended': {
+        'decision': 'TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF',
+        'trialCountries': ['Singapore', 'Japan'],
+    }}
+    monkeypatch.setattr(switch.quality, 'observe', lambda **kwargs: plan)
+    selected = ['Malaysia']
+    puts = []
+    def api(method, payload=None):
+        if method == 'PUT':
+            country = payload['provider']['server_selection']['countries'][0]
+            puts.append(country)
+            selected[0] = country
+            if country == 'Singapore':
+                clock[0] += 40
+                raise ValueError('Ambiguous trial fixture')
+            return {'status': 200}
+        return {'type': 'wireguard', 'provider': {'name': 'surfshark',
+                'server_selection': {'countries': selected[:], 'regions': []}}}
+    monkeypatch.setattr(switch, 'api_call', api)
+    outcome = switch.guarded_recover(deadline=300.)
+    assert puts == ['Singapore', 'Malaysia']  # Never starts the second trial.
+    assert outcome['rollback'] == 'SELECTION_READBACK_VERIFIED'
+
+
+def test_insufficient_backoff_budget_does_not_spin_active_observer(monkeypatch):
+    _failed_native_api_scenario(monkeypatch)
+    clock = [100.]
+    monkeypatch.setattr(switch.time, 'monotonic', lambda: clock[0])
+    selected = ['Malaysia']
+    def api(method, payload=None):
+        if method == 'PUT':
+            selected[:] = payload['provider']['server_selection']['countries']
+            if selected == ['Singapore']:
+                clock[0] = 167.  # 100s remains; enough for 99s sample+rollback, not 3s retry delay.
+            return {'status': 200}
+        return {'type': 'wireguard', 'provider': {'name': 'surfshark',
+                'server_selection': {'countries': selected[:], 'regions': []}}}
+    monkeypatch.setattr(switch, 'api_call', api)
+    checks = []
+    def observe(seconds=25):
+        checks.append(seconds)
+        assert len(checks) <= 2, 'no back-to-back probe after allowance ran out'
+        if seconds == switch.TRIAL_OBSERVER_TIMEOUT:
+            return {'standing': 'QUALIFIED_ACTIVE_SAMPLE', 'currentCatalogCountry': 'Singapore'}
+        return {'standing': 'NOT_QUALIFIED'}
+    monkeypatch.setattr(switch, 'bounded_consumer_observe', observe)
+    monkeypatch.setattr(switch.quality, 'recovery_lane_sample', lambda *a: 'UNKNOWN')
+    outcome = switch.guarded_recover(deadline=267.)
+    assert checks == [25, switch.TRIAL_OBSERVER_TIMEOUT]
+    assert outcome['standing'] == 'NATIVE_SWITCH_RECOVERY_UNVERIFIED'

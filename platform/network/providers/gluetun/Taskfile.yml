@@ -159,7 +159,7 @@ tasks:
   provider:gluetun:native-recover:
     desc: One-shot only when actual consumers failed, physical underlay is reachable and recent candidate evidence exists; uses authenticated Gluetun official settings PUT with bounded rollback
     cmds:
-      - python3 providers/gluetun/native_switch.py --recover
+      - /usr/bin/python3 /usr/local/libexec/network-v2/gluetun-native/native_generation.py --recover
 
   provider:gluetun:quality-history:
     desc: One-shot historical Gluetun country and actual consumer quality evidence; NOT verified hot standbys or autonomous switching
