@@ -144,7 +144,6 @@ without treating Runtime service restart as native Job termination.
 
 ## PostgreSQL resource scheduler (2026-11-08)
 
-The Linux PG execution path persists every valid request before scheduling. `globalExecutionLimit` is null: neither global Job counts nor per-Workspace Job counts govern dispatch. `concurrency_reservations` retains durable lifecycle/idempotency ownership; `job_allocations` records physical resource and Workspace-access reservations. Pending work has no physical allocation. Terminal commit releases both atomically with its evidence and Artifacts. Cancellation and native reconciliation operate independently of ordinary resource admission.
 For precise startup diagnostics, native PG Job inspection/observation may carry
 `scheduling.allocationObservation` for the same exact Attempt. Its
 `acquiredAtMs` and optional `releasedAtMs` are committed PG allocation-row
