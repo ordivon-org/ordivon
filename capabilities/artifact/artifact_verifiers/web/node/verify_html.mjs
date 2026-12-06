@@ -30,6 +30,8 @@ if (!input) {
 const inputPath = path.resolve(input);
 const bytes = fs.readFileSync(inputPath);
 const html = bytes.toString('utf8');
+const offlineDocument = process.argv[3] === '--offline-document';
+const offlineUrl = 'https://artifact-verification.invalid/document.html';
 const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
 
 async function checkBrowser(name, browserType, { axe = false } = {}) {
@@ -40,10 +42,33 @@ async function checkBrowser(name, browserType, { axe = false } = {}) {
   let browser;
   try {
     browser = await browserType.launch({ headless: true });
-    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 },
+      ...(offlineDocument ? { serviceWorkers: 'block' } : {}) });
     try {
       const page = await context.newPage();
-      await page.setContent(html, { waitUntil: 'load' });
+      let served = 0;
+      let blocked = 0;
+      if (offlineDocument) {
+        // Serve the exact observed bytes without a file origin or a listening server.
+        // Request interception is not a sandbox for arbitrary hostile HTML.
+        await context.route('**/*', route => {
+          const request = route.request();
+          if (served === 0 && request.method() === 'GET' &&
+              request.url() === offlineUrl && request.isNavigationRequest() &&
+              request.frame() === page.mainFrame()) {
+            served++;
+            return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: bytes });
+          }
+          blocked++;
+          return route.abort();
+        });
+        await page.goto(offlineUrl, { waitUntil: 'load' });
+        if (served !== 1 || blocked !== 0 || page.url() !== offlineUrl) {
+          throw new Error('offline document navigation or resource request rejected');
+        }
+      } else {
+        await page.setContent(html, { waitUntil: 'load' });
+      }
       const result = {
         name,
         status: 'PASS',
@@ -51,6 +76,7 @@ async function checkBrowser(name, browserType, { axe = false } = {}) {
         executable,
         title: await page.title(),
         headingCount: await page.locator('h1').count(),
+        ...(offlineDocument ? { transport: 'intercepted-offline-document', served, blocked } : {}),
       };
       if (axe) {
         const report = await new AxeBuilder({ page }).analyze();
@@ -63,6 +89,9 @@ async function checkBrowser(name, browserType, { axe = false } = {}) {
             nodes: item.nodes.length,
           })),
         };
+      }
+      if (offlineDocument && (served !== 1 || blocked !== 0 || page.url() !== offlineUrl)) {
+        throw new Error('offline document navigation or resource request rejected');
       }
       return result;
     } finally {
