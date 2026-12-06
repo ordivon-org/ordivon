@@ -367,14 +367,14 @@ def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
         ),
         "curl": (
             "#!/usr/bin/env python3\n"
-            "import os, sys, time\n"
+            "import json, os, sys, time\n"
             "args = sys.argv[1:]\n"
             "with open(os.environ['PROVIDER_CURL_LOG'], 'a') as stream:\n"
-            "    print(' '.join(args), file=stream)\n"
+            "    print(json.dumps(args), file=stream)\n"
             "if os.environ['PROVIDER_HANG'] == '1':\n"
             "    time.sleep(8)\n"
             "for origin in ('openai', 'registry', 'anthropic', 'okx'):\n"
-            "    if origin not in args[-1]:\n"
+            "    if args[-1] != f'https://{origin}.test/':\n"
             "        continue\n"
             "    if origin == 'okx':\n"
             "        with open(args[args.index('-o')+1], 'w') as dest:\n"
@@ -411,7 +411,7 @@ def run_shared_carrier(tmp_path: Path, *, args=(), ipv4="empty", ipv6="empty",
     )
     return (
         process,
-        curl_log.read_text().splitlines() if curl_log.exists() else [],
+        [json.loads(line) for line in curl_log.read_text().splitlines()] if curl_log.exists() else [],
         timeout_log.read_text().splitlines() if timeout_log.exists() else [],
     )
 
@@ -446,10 +446,15 @@ def test_browserless_shared_provider_requires_real_tunnel_and_origin_evidence(
         assert result["kind"] == "ordivon.network-v2.shared-provider-readiness"
     else:
         assert '"standing":"READY"' not in process.stdout
-    assert len(calls) == attempts
-    assert "https://openai.test/" in calls[0]
-    assert all(call.startswith("-q ") and "--noproxy" in call for call in calls)
-    assert all("%{http_connect}" in call for call in calls)
+    if expected_ready:
+        origins = ["openai", "registry", "anthropic", "okx"]
+    elif attempts == 6:
+        origins = ["openai", "registry", "anthropic", "okx", "okx", "okx"]
+    else:
+        origins = ["openai", "openai", "openai"]
+    assert [call[-1] for call in calls] == [f"https://{origin}.test/" for origin in origins]
+    assert all(call[:4] == ["-q", "-4", "--noproxy", ""] for call in calls)
+    assert all(call[call.index("-w") + 1] == "%{http_code} %{http_connect}" for call in calls)
     assert len(deadlines) == 1 and deadlines[0].startswith("--kill-after=1s 195s ")
 
 
@@ -480,9 +485,7 @@ def test_transport_readiness_preserves_origin_scope_and_skips_finance(
     assert result["standing"] == "READY"
     assert result["witness"] == "registry"
     assert result["originHttp"] == 401
-    assert len(calls) == 2
-    assert "https://openai.test/" in calls[0]
-    assert "https://registry.test/" in calls[1]
+    assert [call[-1] for call in calls] == ["https://openai.test/", "https://registry.test/"]
     assert len(deadlines) == 1 and deadlines[0].startswith("--kill-after=1s 50s ")
 
 
@@ -493,8 +496,9 @@ def test_transport_keeps_unknown_if_no_genuine_origin_receipt(tmp_path: Path) ->
     )
     assert process.returncode != 0
     assert json.loads(process.stdout)["standing"] == "UNKNOWN"
-    assert len(calls) == 3
-    assert not any("okx" in call for call in calls)
+    assert [call[-1] for call in calls] == [
+        "https://openai.test/", "https://registry.test/", "https://anthropic.test/",
+    ]
 
 
 @pytest.mark.parametrize("args", [(), ("--transport",)])

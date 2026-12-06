@@ -141,7 +141,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
   fi
   # One envelope includes namespace/daemon queries, curl, retry waits and jq.
   # Keep the old default's request/retry behavior; TERM, then KILL after 1s.
-  if timeout --kill-after=1s "$deadline" "$BASH" -c 'source "$1"; check_carrier "$2"' carrier-readiness "$0" "$mode"; then
+  if timeout --kill-after=1s "$deadline" "$BASH" -c "source \"\$1\"; check_carrier \"\$2\"" carrier-readiness "$0" "$mode"; then
     exit 0
   else
     rc=$?
