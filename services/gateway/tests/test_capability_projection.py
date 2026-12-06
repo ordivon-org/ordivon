@@ -472,26 +472,36 @@ def test_pure_search_projection_does_not_confer_execution_authority() -> None:
 
 
 def test_execution_projection_cannot_promote_ambiguous_or_malformed_runtime_targets() -> None:
-    """An untrusted Owner inventory is not an ordered preference list."""
+    """Exercise the target guards, not merely the versioned envelope guard."""
     for capability in ("execution.linux", "execution.windows"):
         route = default_routes()[capability]
         target_name = route.execution_target
         ready_target = {"target": target_name, "configured": True, "available": True}
-        for targets in (
-            None,
-            {"target": target_name},
-            "not-a-target-list",
-            [ready_target, ready_target],
-            [ready_target, {"target": target_name, "configured": False, "available": False}],
-        ):
-            item = project_execution_capability(
-                route,
-                configured_at_gateway=True,
-                owner_response={"targets": targets},
+        sibling = {"target": "other", "configured": True, "available": True}
+        envelope = {"schemaVersion": 1, "node": {"nodeId": "runtime-owner"}}
+
+        def observe(targets):
+            return project_execution_capability(
+                route, configured_at_gateway=True, owner_response={**envelope, "targets": targets}
             )
+
+        assert observe([ready_target]).readiness_state == "ready"
+        assert observe([ready_target, sibling]).readiness_state == "ready"
+        for targets, error in (
+            (None, "invalid versioned Runtime status envelope"),
+            ({"target": target_name}, "invalid versioned Runtime status envelope"),
+            ("not-a-target-list", "invalid versioned Runtime status envelope"),
+            ([ready_target, ready_target], "owner advertised duplicate execution-target identities"),
+            ([ready_target, {**ready_target, "configured": False, "available": False}],
+             "owner advertised duplicate execution-target identities"),
+            ([ready_target, sibling, sibling], "owner returned invalid execution-target inventory"),
+            ([ready_target, {**sibling, "configured": 1}], "owner returned invalid execution-target inventory"),
+            ([ready_target, {**sibling, "configured": False}], "owner returned invalid execution-target inventory"),
+        ):
+            item = observe(targets)
             assert item.available is False
             assert item.readiness_state == "unknown"
-            assert item.observation_error
+            assert item.observation_error == error
 
 
 def test_bad_runtime_inventory_does_not_hide_an_independent_healthy_runtime() -> None:

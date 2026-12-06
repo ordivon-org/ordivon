@@ -173,14 +173,10 @@ Gateway source in the cleanup branch; natural PG Owner state belongs to
 Runtime/Host. Keep system directories and live service data intact. Use the Linux deployment procedure and verify the real affected MCP calls.
 
 ## B03 strict Owner observation
-Runtime configured/available fields must be literal JSON booleans;
-contradictory or malformed values are UNKNOWN, with an observation error.
-The B03 TLA+ model and original bounded Python consumer now additionally
-require a list-valued target inventory, exactly one matching target identity
-and list-valued explicitly provided context inventories before READY.
-The checker covers 100 status pairs plus nine real Python inventory/Context
-cases. Run both gateway:formal:verify and gateway:verify; neither establishes
-live Runtime readiness or a universal Python-to-TLA+ refinement proof.
+Use [Capability observation lifecycle](README.md#capability-observation-lifecycle),
+`src/ordivon_gateway/logic/runtime_status.py` and the existing formal and native
+consumer gates. Malformed Owner observations remain UNKNOWN; neither source
+tests nor finite model checks establish installed readiness or general refinement.
 
 ## R04 Owner HTTP pool (MCP SDK native)
 McpOwnerCaller uses a process-scoped per-Owner HTTP connection pool and a
@@ -441,11 +437,7 @@ transport failure. Invalid node identity or boolean status is UNKNOWN.
 The MCP source tool input/output contract does not change for a new metadata
 route, but normal routeDigest and source package version do change.
 Exercise test_runtime_release_discovery.py plus gateway:verify and true
-post-deployment readback before claiming readiness. Ordinary execution
-readiness must also be grounded in one unambiguous Runtime target with typed
-context inventories: refer to README.md "Capability observation lifecycle"
-and test_capability_projection.py; malformed Owner data is UNKNOWN rather
-than a positive READY or a global discovery exception.
+post-deployment readback before claiming readiness. Ordinary execution readiness follows the B03 contract above.
 
 
 ## R37 Thought → Logic → Capability boundaries (source candidate)
