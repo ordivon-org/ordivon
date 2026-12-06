@@ -653,3 +653,46 @@ def test_observer_receipt_accepts_coherent_producer_contract(monkeypatch, qualif
     monkeypatch.setattr(switch.subprocess, "run", lambda *a, **kw:
         subprocess.CompletedProcess(a, code, json.dumps(raw), ""))
     assert switch.bounded_consumer_observe() == raw
+
+
+@pytest.mark.parametrize("failure", ["worker_deadline", "transport_unknown", "invalid_receipt"])
+def test_unanswered_put_blocks_later_writes_until_provider_replaced(tmp_path, monkeypatch, failure):
+    import json
+    import os
+    import subprocess
+
+    marker = tmp_path / "pending"
+    monkeypatch.setattr(switch, "PENDING_PUT", marker, raising=False)
+    writes = []
+
+    def send(cmd, **kwargs):
+        if cmd[-1] == "PUT":
+            writes.append(kwargs["input"])
+            if len(writes) == 1:
+                if failure == "worker_deadline":
+                    raise subprocess.TimeoutExpired(cmd, 16)
+                if failure == "invalid_receipt":
+                    return subprocess.CompletedProcess(cmd, 0, "{}", "")
+                return subprocess.CompletedProcess(cmd, 3, '{"standing":"NATIVE_API_UNKNOWN"}', "")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"status": 200}), "")
+
+    provider = subprocess.Popen(["sleep", "30"])
+    try:
+        monkeypatch.setattr(switch, "container_pid", lambda: str(provider.pid))
+        monkeypatch.setattr(switch.subprocess, "run", send)
+        with pytest.raises((ValueError, subprocess.TimeoutExpired)):
+            switch.api_call("PUT", {"trial": 1})
+        assert switch.api_call("GET")["status"] == 200
+        with pytest.raises(ValueError, match="unresolved"):
+            switch.api_call("PUT", {"rollback": True})
+        monkeypatch.setattr(switch, "container_pid", lambda: str(os.getpid()))
+        with pytest.raises(ValueError, match="unresolved"):
+            switch.api_call("PUT", {"next_candidate": True})
+        assert len(writes) == 1
+    finally:
+        provider.terminate()
+        provider.wait(timeout=5)
+    assert switch.api_call("PUT", {"trial": 2})["status"] == 200
+    assert switch.api_call("PUT", {"trial": 3})["status"] == 200
+    assert len(writes) == 3
+    assert not marker.exists()
