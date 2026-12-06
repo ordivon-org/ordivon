@@ -1,6 +1,6 @@
 ---
 name: artifact-work
-description: Create, transform, validate, package, or verify digital artifacts such as PPTX presentations, documents/PDF, images, datasets, audio/video, GeoPackage, glTF/3D, and OCI software releases. Use when an artifact must be produced or checked against native standards, target applications, conformance validators, visual/semantic checks, or exact read-back evidence.
+description: Create, transform, validate, package, or verify digital artifacts such as PPTX presentations, documents/PDF, images, datasets, audio/video, GeoPackage, glTF/3D, and OCI or Linux ELF software releases. Use when an artifact must be produced or checked against native standards, target applications, conformance validators, visual/semantic checks, or exact read-back evidence.
 compatibility: Requires filesystem access. Executable providers may be exposed through MCP, CLI, APIs, local applications, or workflow systems; some target validation requires Windows/PowerPoint or specialist validators.
 metadata:
   source-authority: ordivon-artifact-v2
@@ -58,7 +58,7 @@ For claim completeness and no-false-PASS promotion, read [Artifact formal claim 
 - Moving image / Matroska + FFV1: [references/moving-image.md](references/moving-image.md)
 - Geospatial / GeoPackage: [references/geospatial.md](references/geospatial.md)
 - Design / 3D / glTF: [references/design-3d.md](references/design-3d.md)
-- Software release / OCI image: [references/software-release.md](references/software-release.md)
+- Software release / OCI image or Linux ELF executable: [references/software-release.md](references/software-release.md)
 
 If the requested family is not covered, use external standards and mature tools to establish a new bounded profile first. Do not widen an existing profile by analogy.
 
