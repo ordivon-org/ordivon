@@ -124,3 +124,13 @@ def test_binance_usdm_get_is_not_credential_read_only_or_execution_admission():
     assert x["executionAdmitted"] is False
     env["calls"]["account_information_v3"]["ok"] = False
     assert normalize_binance_usdm_observer(env)["permissionStanding"] == "NOT_VERIFIED"
+
+
+def test_legacy_sdk_list_wrapper_and_plain_rows_normalize_identically():
+    rows = [{"asset": "USDT", "balance": "10", "available_balance": "8"}]
+    def normalize(data):
+        return normalize_binance_usdm_observer({
+            "externalFinancialWriteAttempted": False,
+            "calls": {"futures_account_balance_v3": {"ok": True, "data": data}},
+        })
+    assert normalize(rows) == normalize({"actual_instance": rows})
