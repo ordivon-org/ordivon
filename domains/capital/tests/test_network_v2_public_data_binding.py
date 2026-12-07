@@ -22,6 +22,7 @@ def test_public_data_binding_delegates_to_network_owner():
 def test_owner_sourcecut_and_running_generation_fail_closed(monkeypatch, tmp_path):
     m = runpy.run_path(str(ROOT / "scripts/check-network-v2-public-data"))
     check = m["require_owner_match"]
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/task")
     for failure in ("DRIFT", "UNKNOWN", ""):
         monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=failure))
         with pytest.raises(RuntimeError):
@@ -70,3 +71,33 @@ def test_authority_requires_current_exact_bytes_and_consumer_semantics(tmp_path)
     spec["host"] = "example.invalid"
     with pytest.raises(RuntimeError, match="semantic"):
         check("binanceUsdmRest", spec, cfg, source.parent)
+
+def test_owner_task_resolves_installed_mise_tool_without_path(monkeypatch, tmp_path):
+    m = runpy.run_path(str(ROOT / "scripts/check-network-v2-public-data"))
+    task = tmp_path / "task"
+    task.write_text("#!/bin/sh\n")
+    task.chmod(0o755)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        if args == ["mise", "which", "task"]:
+            return SimpleNamespace(returncode=0, stdout=str(task) + "\n")
+        assert args[0] == str(task)
+        assert kwargs["env"]["PATH"].split(":")[0] == str(tmp_path)
+        return SimpleNamespace(returncode=0, stdout="MATCH\n")
+    monkeypatch.setattr("subprocess.run", run)
+    m["require_owner_match"](tmp_path)
+    assert [c[-1] for c in calls[1:]] == ["consumer:finance:classify", "consumer:finance:process-fresh"]
+
+def test_owner_task_rejects_unavailable_mise_resolution(monkeypatch, tmp_path):
+    m = runpy.run_path(str(ROOT / "scripts/check-network-v2-public-data"))
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    for result in (
+        SimpleNamespace(returncode=1, stdout=""),
+        SimpleNamespace(returncode=0, stdout="relative/task"),
+        SimpleNamespace(returncode=0, stdout=str(tmp_path / "missing")),
+    ):
+        monkeypatch.setattr("subprocess.run", lambda *a, **k: result)
+        with pytest.raises(RuntimeError, match="Task executable unavailable"):
+            m["require_owner_match"](tmp_path)
