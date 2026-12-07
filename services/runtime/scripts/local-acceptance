@@ -59,7 +59,7 @@ case "$mode" in
     export ORDIVON_RUN_INTEGRATION=1
     export ORDIVON_RUNNER_PATH="$target_dir/debug/ordivon-runtime-runner"
     test -x "$ORDIVON_RUNNER_PATH"
-    cargo test -p ordivon-runtime-core --no-default-features --features transactional-runtime,systemd-supervisor \
+    cargo test -p ordivon-runtime-core --no-default-features --features systemd-supervisor --features transactional-runtime \
       --test systemd_supervisor -- --ignored --test-threads=1 --nocapture
     cargo test -p ordivon-runtime-core --no-default-features --features transactional-runtime runtime::integration_tests:: -- \
       --ignored --test-threads=1 --nocapture
