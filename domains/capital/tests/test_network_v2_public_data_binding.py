@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-NETWORK = ROOT.parents[1] / "platform/network"
 
 
 def test_public_data_binding_delegates_to_network_owner():
@@ -20,22 +19,23 @@ def test_public_data_binding_delegates_to_network_owner():
     assert all("digest" not in a for a in cfg["authorities"].values())
 
 
-def test_owner_sourcecut_and_running_generation_fail_closed(monkeypatch):
+def test_owner_sourcecut_and_running_generation_fail_closed(monkeypatch, tmp_path):
     m = runpy.run_path(str(ROOT / "scripts/check-network-v2-public-data"))
     check = m["require_owner_match"]
     for failure in ("DRIFT", "UNKNOWN", ""):
         monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=failure))
         with pytest.raises(RuntimeError):
-            check(NETWORK)
+            check(tmp_path)
     monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=2, stdout="MATCH"))
     with pytest.raises(RuntimeError):
-        check(NETWORK)
+        check(tmp_path)
     calls = []
     def run(args, **kwargs):
+        assert kwargs["cwd"] == tmp_path
         calls.append(args[-1])
         return SimpleNamespace(returncode=0, stdout="MATCH\n")
     monkeypatch.setattr("subprocess.run", run)
-    check(NETWORK)
+    check(tmp_path)
     assert calls == ["consumer:finance:classify", "consumer:finance:process-fresh"]
 
 
@@ -44,7 +44,19 @@ def test_authority_requires_current_exact_bytes_and_consumer_semantics(tmp_path)
     check = m["verify_authority"]
     cfg = json.loads((ROOT / "config/network_v2_public_data.json").read_text())
     spec = dict(cfg["authorities"]["binanceUsdmRest"])
-    source = NETWORK / "consumers/finance/config" / Path(spec["file"]).name
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    source = source_dir / Path(spec["file"]).name
+    source.write_text(json.dumps({
+        "kind": "ordivon.network-v2.scoped-egress-authority",
+        "profile": spec["profile"],
+        "proxy": spec["proxy"],
+        "destination": {"host": spec["host"], "port": spec["port"]},
+        "directFallback": False,
+        "serviceUnit": cfg["serviceUnit"],
+        "targetUnit": cfg["targetUnit"],
+        "selectionPolicy": cfg["providerSelection"],
+    }))
     installed = tmp_path / source.name
     spec["file"] = str(installed)
     installed.write_bytes(source.read_bytes())
