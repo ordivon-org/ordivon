@@ -53,15 +53,15 @@ case "$mode" in
     acceptance_target_dir=$(mktemp -d "${TMPDIR:-/tmp}/ordivon-local-acceptance-target.XXXXXX")
     trap 'rm -rf "$acceptance_target_dir"' EXIT
     export CARGO_TARGET_DIR="$acceptance_target_dir"
-    cargo build -p ordivon-runtime-core --bin ordivon-runtime-runner
+    cargo build -p ordivon-runtime-core --no-default-features --features transactional-runtime --bin ordivon-runtime-runner
     target_dir=$(cargo metadata --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
     export ORDIVON_RUN_SYSTEMD_SPIKE=1
     export ORDIVON_RUN_INTEGRATION=1
     export ORDIVON_RUNNER_PATH="$target_dir/debug/ordivon-runtime-runner"
     test -x "$ORDIVON_RUNNER_PATH"
-    cargo test -p ordivon-runtime-core --features systemd-supervisor \
+    cargo test -p ordivon-runtime-core --no-default-features --features systemd-supervisor --features transactional-runtime \
       --test systemd_supervisor -- --ignored --test-threads=1 --nocapture
-    cargo test -p ordivon-runtime-core runtime::integration_tests:: -- \
+    cargo test -p ordivon-runtime-core --no-default-features --features transactional-runtime runtime::integration_tests:: -- \
       --ignored --test-threads=1 --nocapture
     output_args=()
     if [[ -n ${ORDIVON_ACCEPTANCE_OUTPUT:-} ]]; then
