@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,9 +20,24 @@ def sha(data: bytes) -> str:
 
 
 def require_owner_match(network: Path) -> None:
+    task_bin = shutil.which("task")
+    env = os.environ.copy()
+    if task_bin is None:
+        resolved = subprocess.run(
+            ["mise", "which", "task"], cwd=network,
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        candidate = Path(resolved.stdout.strip())
+        if (
+            resolved.returncode != 0 or not candidate.is_absolute()
+            or not candidate.is_file() or not os.access(candidate, os.X_OK)
+        ):
+            raise RuntimeError("Network owner Task executable unavailable")
+        task_bin = str(candidate)
+        env["PATH"] = str(candidate.parent) + os.pathsep + env.get("PATH", "")
     for task in ("consumer:finance:classify", "consumer:finance:process-fresh"):
         p = subprocess.run(
-            ["task", "--silent", task], cwd=network,
+            [task_bin, "--silent", task], cwd=network, env=env,
             capture_output=True, text=True, timeout=30, check=False,
         )
         if p.returncode != 0 or p.stdout.strip() != "MATCH":
