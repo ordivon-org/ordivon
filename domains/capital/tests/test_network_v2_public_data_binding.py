@@ -1,36 +1,60 @@
 from __future__ import annotations
 
 import json
+import runpy
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+NETWORK = ROOT.parents[1] / "platform/network"
 
 
-def test_public_data_binding_pins_live_transport_and_protected_endpoints():
+def test_public_data_binding_delegates_to_network_owner():
     cfg = json.loads((ROOT / "config/network_v2_public_data.json").read_text())
-    transport = cfg["transportConfig"]
-    assert transport["file"] == "/etc/network-v2/finance/egress.json"
-    assert transport["digest"].startswith("sha256:")
-    assert transport["requiredDnsResponseRace"] is True
-    assert [server["tag"] for server in transport["requiredDnsServers"]] == [
-        "provider-dns-1",
-        "provider-dns-2",
-    ]
-
-    endpoints = cfg["providerEndpoints"]
-    assert endpoints["file"] == "/etc/network-v2/finance/provider-endpoints.json"
-    assert endpoints["digest"].startswith("sha256:")
-    assert endpoints["sensitive"] is True
-    assert endpoints["contentDisclosureAllowed"] is False
+    assert cfg["transportConfig"]["file"] == "/etc/network-v2/finance/egress.json"
+    assert cfg["providerSelection"] == "fixed-shared-provider-carrier"
+    assert "providerEndpoints" not in cfg
+    assert "digest" not in cfg["transportConfig"]
+    assert all("digest" not in a for a in cfg["authorities"].values())
 
 
-def test_binding_checker_fails_closed_on_transport_or_endpoint_drift():
-    script = (ROOT / "scripts/check-network-v2-public-data").read_text()
-    assert "transport config digest drift" in script
-    assert "transport DNS response-race drift" in script
-    assert "provider endpoints digest drift" in script
-    assert "endpoint_tags" not in script
-    assert "endpoints_path.read_text" not in script
-    assert "contentDisclosed" in script
-    assert "transportConfig" in script
-    assert "providerEndpoints" in script
+def test_owner_sourcecut_and_running_generation_fail_closed(monkeypatch):
+    m = runpy.run_path(str(ROOT / "scripts/check-network-v2-public-data"))
+    check = m["require_owner_match"]
+    for failure in ("DRIFT", "UNKNOWN", ""):
+        monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=failure))
+        with pytest.raises(RuntimeError):
+            check(NETWORK)
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=2, stdout="MATCH"))
+    with pytest.raises(RuntimeError):
+        check(NETWORK)
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args[-1])
+        return SimpleNamespace(returncode=0, stdout="MATCH\n")
+    monkeypatch.setattr("subprocess.run", run)
+    check(NETWORK)
+    assert calls == ["consumer:finance:classify", "consumer:finance:process-fresh"]
+
+
+def test_authority_requires_current_exact_bytes_and_consumer_semantics(tmp_path):
+    m = runpy.run_path(str(ROOT / "scripts/check-network-v2-public-data"))
+    check = m["verify_authority"]
+    cfg = json.loads((ROOT / "config/network_v2_public_data.json").read_text())
+    spec = dict(cfg["authorities"]["binanceUsdmRest"])
+    source = NETWORK / "consumers/finance/config" / Path(spec["file"]).name
+    installed = tmp_path / source.name
+    spec["file"] = str(installed)
+    installed.write_bytes(source.read_bytes())
+    out = check("binanceUsdmRest", spec, cfg, source.parent)
+    assert out["proxy"] == spec["proxy"]
+    assert out["authorityDigest"].startswith("sha256:")
+    installed.write_bytes(source.read_bytes() + b" ")
+    with pytest.raises(RuntimeError, match="drift"):
+        check("binanceUsdmRest", spec, cfg, source.parent)
+    installed.write_bytes(source.read_bytes())
+    spec["host"] = "example.invalid"
+    with pytest.raises(RuntimeError, match="semantic"):
+        check("binanceUsdmRest", spec, cfg, source.parent)

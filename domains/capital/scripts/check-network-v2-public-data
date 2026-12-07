@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+"""Consume the current Network owner SourceCut, not historical provider internals."""
 from __future__ import annotations
 
 import hashlib
@@ -8,109 +9,102 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[1]
-CFG=ROOT/'config/network_v2_public_data.json'
+ROOT = Path(__file__).resolve().parents[1]
+NETWORK = ROOT.parents[1] / "platform/network"
+CFG = ROOT / "config/network_v2_public_data.json"
 
-def sha(path:Path)->str:
-    return 'sha256:'+hashlib.sha256(path.read_bytes()).hexdigest()
 
-def main()->int:
-    cfg=json.loads(CFG.read_text())
-    if cfg.get('kind')!='ordivon.capital.markets.network-v2-public-data-authority-set': raise RuntimeError('unexpected Network v2 authority-set kind')
-    if cfg.get('directFallback') is not False or cfg.get('publicReadOnly') is not True: raise RuntimeError('Network v2 public-data policy weakened')
-    for unit in (cfg['serviceUnit'],cfg['targetUnit']):
-        p=subprocess.run(['/usr/bin/systemctl','is-active','--quiet',unit],check=False)
-        if p.returncode!=0: raise RuntimeError(f'Network v2 unit inactive: {unit}')
-    readiness=Path(cfg['readinessCommand'])
-    if not readiness.is_file() or not os.access(readiness,os.X_OK):
-        raise RuntimeError(f'Network v2 readiness owner unavailable: {readiness}')
+def sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
-    transport_spec=cfg['transportConfig']
-    transport_path=Path(transport_spec['file'])
-    if not transport_path.is_file():
-        raise RuntimeError(f'missing Network v2 transport config: {transport_path}')
-    transport_digest=sha(transport_path)
-    if transport_digest!=transport_spec['digest']:
-        raise RuntimeError(
-            f'transport config digest drift: {transport_digest}'
+
+def require_owner_match(network: Path) -> None:
+    for task in ("consumer:finance:classify", "consumer:finance:process-fresh"):
+        p = subprocess.run(
+            ["task", "--silent", task], cwd=network,
+            capture_output=True, text=True, timeout=30, check=False,
         )
-    transport=json.loads(transport_path.read_text())
-    observed_dns=[
-        {
-            'tag':server.get('tag'),
-            'server':server.get('server'),
-            'serverPort':server.get('server_port'),
-            'detour':server.get('detour'),
-        }
-        for server in (transport.get('dns') or {}).get('servers',[])
-    ]
-    if observed_dns!=transport_spec['requiredDnsServers']:
-        raise RuntimeError(f'transport DNS server drift: {observed_dns!r}')
-    dns_rules=(transport.get('dns') or {}).get('rules',[])
-    expected_race=[
-        {'action':'evaluate','server':'provider-dns-1','tag':'provider-dns-1-eval'},
-        {'match_response':'provider-dns-1-eval','ip_accept_any':True,'action':'respond','race':True},
-        {'action':'evaluate','server':'provider-dns-2','tag':'provider-dns-2-eval','speculative':True},
-        {'match_response':'provider-dns-2-eval','ip_accept_any':True,'action':'respond','race':True},
-    ]
-    if transport_spec.get('requiredDnsResponseRace') is not True or dns_rules!=expected_race:
-        raise RuntimeError('transport DNS response-race drift')
-    route_rules=(transport.get('route') or {}).get('rules',[])
-    if not route_rules or route_rules[0].get('action')!='resolve' or 'server' in route_rules[0]:
-        raise RuntimeError('transport route resolve no longer enters DNS race engine')
+        if p.returncode != 0 or p.stdout.strip() != "MATCH":
+            raise RuntimeError(f"Network owner {task} not MATCH")
 
-    endpoints_spec=cfg['providerEndpoints']
-    endpoints_path=Path(endpoints_spec['file'])
-    if not endpoints_path.is_file():
-        raise RuntimeError(f'missing protected provider endpoints: {endpoints_path}')
-    endpoints_digest=sha(endpoints_path)
-    if endpoints_digest!=endpoints_spec['digest']:
-        raise RuntimeError(
-            f'provider endpoints digest drift: {endpoints_digest}'
-        )
-    bindings={}
-    for name,spec in cfg['authorities'].items():
-        path=Path(spec['file'])
-        if not path.is_file(): raise RuntimeError(f'missing Network v2 authority: {path}')
-        actual=sha(path)
-        if actual!=spec['digest']: raise RuntimeError(f'authority digest drift: {name}: {actual}')
-        a=json.loads(path.read_text())
-        expected={'profile':spec['profile'],'proxy':spec['proxy'],'host':spec['host'],'port':spec['port']}
-        observed={'profile':a.get('profile'),'proxy':a.get('proxy'),'host':(a.get('destination') or {}).get('host'),'port':(a.get('destination') or {}).get('port')}
-        if observed!=expected: raise RuntimeError(f'authority semantic drift: {name}: {observed!r}')
-        if a.get('directFallback') is not False or a.get('serviceUnit')!=cfg['serviceUnit'] or a.get('targetUnit')!=cfg['targetUnit']:
-            raise RuntimeError(f'authority fail-closed/service binding drift: {name}')
-        bindings[name]={'authorityFile':str(path),'authorityDigest':actual,**expected}
-    body={
-        'schemaVersion':2,
-        'kind':'ordivon.capital.markets.network-v2-public-data-binding',
-        'providerSelection':cfg['providerSelection'],
-        'readinessCommand':str(readiness),
-        'directFallback':False,
-        'publicReadOnly':True,
-        'transportConfig':{
-            'file':str(transport_path),
-            'digest':transport_digest,
-            'dnsResponseRace':'DUAL_PROVIDER_RESPONSE_RACE',
-        },
-        'providerEndpoints':{
-            'file':str(endpoints_path),
-            'digest':endpoints_digest,
-            'sensitive':True,
-            'contentDisclosed':False,
-        },
-        'authorities':bindings,
-        'brokerCredentialsUsed':False,
-        'privateAccountDataUsed':False,
-        'externalFinancialWritesAttempted':False,
-        'demoExecutionAttempted':False,
-        'liveExecutionAttempted':False,
+
+def verify_authority(name: str, spec: dict, cfg: dict, source_dir: Path) -> dict:
+    path = Path(spec["file"])
+    source = source_dir / path.name
+    data = path.read_bytes()
+    if data != source.read_bytes():
+        raise RuntimeError(f"Network authority source drift: {name}")
+    a = json.loads(data)
+    expected = {k: spec[k] for k in ("profile", "proxy", "host", "port")}
+    destination = a.get("destination") or {}
+    observed = {
+        "profile": a.get("profile"), "proxy": a.get("proxy"),
+        "host": destination.get("host"), "port": destination.get("port"),
     }
-    canonical=json.dumps(body,sort_keys=True,separators=(',',':')).encode(); body['bindingDigest']='sha256:'+hashlib.sha256(canonical).hexdigest()
-    print(json.dumps(body,sort_keys=True))
+    if observed != expected:
+        raise RuntimeError(f"Network authority semantic drift: {name}")
+    if (
+        a.get("kind") != "ordivon.network-v2.scoped-egress-authority"
+        or a.get("directFallback") is not False
+        or a.get("serviceUnit") != cfg["serviceUnit"]
+        or a.get("targetUnit") != cfg["targetUnit"]
+        or a.get("selectionPolicy") != cfg["providerSelection"]
+    ):
+        raise RuntimeError(f"Network authority fail-closed/service binding drift: {name}")
+    return {"authorityFile": str(path), "authorityDigest": sha(data), **expected}
+
+
+def main() -> int:
+    cfg = json.loads(CFG.read_text())
+    if cfg.get("kind") != "ordivon.capital.markets.network-v2-public-data-authority-set":
+        raise RuntimeError("unexpected Network v2 authority-set kind")
+    if cfg.get("directFallback") is not False or cfg.get("publicReadOnly") is not True:
+        raise RuntimeError("Network v2 public-data policy weakened")
+
+    require_owner_match(NETWORK)
+    for unit in (cfg["serviceUnit"], cfg["targetUnit"]):
+        p = subprocess.run(
+            ["/usr/bin/systemctl", "is-active", "--quiet", unit], check=False,
+        )
+        if p.returncode != 0:
+            raise RuntimeError(f"Network v2 unit inactive: {unit}")
+    readiness = Path(cfg["readinessCommand"])
+    if not readiness.is_file() or not os.access(readiness, os.X_OK):
+        raise RuntimeError("Network v2 readiness owner unavailable")
+
+    source_dir = NETWORK / "consumers/finance/config"
+    transport_path = Path(cfg["transportConfig"]["file"])
+    transport = transport_path.read_bytes()
+    if transport != (source_dir / "egress.json").read_bytes():
+        raise RuntimeError("Network transport source drift")
+    bindings = {
+        name: verify_authority(name, spec, cfg, source_dir)
+        for name, spec in cfg["authorities"].items()
+    }
+    require_owner_match(NETWORK)
+    body = {
+        "schemaVersion": 2,
+        "kind": "ordivon.capital.markets.network-v2-public-data-binding",
+        "providerSelection": cfg["providerSelection"],
+        "readinessCommand": str(readiness),
+        "directFallback": False,
+        "publicReadOnly": True,
+        "transportConfig": {"file": str(transport_path), "digest": sha(transport)},
+        "authorities": bindings,
+        "brokerCredentialsUsed": False,
+        "privateAccountDataUsed": False,
+        "externalFinancialWritesAttempted": False,
+        "demoExecutionAttempted": False,
+        "liveExecutionAttempted": False,
+    }
+    body["bindingDigest"] = sha(json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
+    print(json.dumps(body, sort_keys=True))
     return 0
 
-if __name__=='__main__':
-    try: raise SystemExit(main())
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
     except Exception as exc:
-        print(f'network-v2 public-data authority check failed: {type(exc).__name__}: {exc}',file=sys.stderr); raise SystemExit(2)
+        print(f"network-v2 public-data authority check failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        raise SystemExit(2)
