@@ -15,6 +15,7 @@ from nautilus_trader.model import (
     BarType,
     Money,
     OmsType,
+    OrderFilled,
     OrderSide,
     Price,
     Quantity,
@@ -36,6 +37,7 @@ class ScenarioStrategy(Strategy):
         self.bar_type = None
         self.scenario = None
         self.events: list[dict[str, Any]] = []
+        self.fills: list[OrderFilled] = []
         self.order_id = None
         self.bar_count = 0
 
@@ -81,7 +83,9 @@ class ScenarioStrategy(Strategy):
     def on_order_denied(self, event): self._event("DENIED", event, reason=str(event.reason))
     def on_order_pending_cancel(self, event): self._event("PENDING_CANCEL", event)
     def on_order_canceled(self, event): self._event("CANCELED", event)
-    def on_order_filled(self, event): self._event("FILLED", event, lastQty=str(event.last_qty), lastPx=str(event.last_px))
+    def on_order_filled(self, event):
+        self.fills.append(event)
+        self._event("FILLED", event, lastQty=str(event.last_qty), lastPx=str(event.last_px))
 
 
 def _bars(bar_type: BarType, volume: str):
@@ -111,7 +115,7 @@ def _fee_model():
     raise RuntimeError("Nautilus fee model behavior is unqualified for this version")
 
 
-def run_episode(scenario: str) -> dict[str, Any]:
+def run_episode(scenario: str, *, fee_model=None) -> dict[str, Any]:
     instrument = TestInstrumentProvider.btcusdt_binance()
     venue = Venue("BINANCE")
     bar_type = BarType.from_str("BTCUSDT.BINANCE-1-MINUTE-LAST-EXTERNAL")
@@ -122,7 +126,7 @@ def run_episode(scenario: str) -> dict[str, Any]:
         oms_type=OmsType.NETTING,
         account_type=AccountType.CASH,
         starting_balances=[Money.from_str(starting)],
-        fee_model=_fee_model(),
+        fee_model=_fee_model() if fee_model is None else fee_model,
         liquidity_consumption=(scenario == "PARTIAL_FILL_SLICES"),
     )
     engine.add_instrument(instrument)
@@ -133,11 +137,32 @@ def run_episode(scenario: str) -> dict[str, Any]:
     strategy.scenario = scenario
     engine.add_strategy(strategy)
     engine.run()
+    # Use native events for exact Money and nanosecond values; the report is
+    # independent evidence of the same simulated fill, not a second fee model.
+    fills = _frame(engine.generate_fills_report())
+    events = {(str(e.client_order_id), str(e.trade_id)): e for e in strategy.fills}
+    if len(events) != len(strategy.fills) or len(fills) != len(events):
+        raise ValueError("native fill event/report cardinality mismatch")
+    for row in fills:
+        key = (row["client_order_id"], row["trade_id"])
+        event = events.pop(key)
+        if (str(event.venue_order_id) != row["venue_order_id"]
+                or str(event.instrument_id) != row["instrument_id"]
+                or str(event.last_qty) != row["last_qty"]
+                or str(event.last_px) != row["last_px"]
+                or Money.from_str(row["commission"]) != event.commission):
+            raise ValueError("native fill event/report facts differ")
+        row["commission_amount"] = str(event.commission.as_decimal())
+        row["commission_currency"] = event.commission.currency.code
+        row["ts_event_ns"] = event.ts_event
+    if events:
+        raise ValueError("native fill report omitted events")
     episode = {
         "scenario": scenario,
         "events": strategy.events,
         "orders": _frame(engine.generate_orders_report()),
-        "fills": _frame(engine.generate_fills_report()),
+        "fills": fills,
+        "positions": _frame(engine.generate_positions_report()),
         "accounts": _frame(engine.generate_account_report(venue=venue)),
     }
     engine.dispose()

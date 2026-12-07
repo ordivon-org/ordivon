@@ -58,6 +58,59 @@ def test_python315_rc9_native_nonlive_reconciliation() -> None:
     assert payload["partialFillSliceCount"] >= 2
     assert payload["externalFinancialWriteAttempted"] is False
     assert payload["realMoney"] is False
+    from decimal import Decimal
+
+    from nautilus_trader.model import Money
+
+    for name in ("FILL", "PARTIAL_FILL_SLICES", "CANCEL", "DENY"):
+        scenario = payload["scenarios"][name]
+        episode = scenario["episode"]
+        reality = scenario["reality"]
+        assert len(episode["fills"]) == len(reality["fills"])
+        for native, projected in zip(episode["fills"], reality["fills"], strict=True):
+            commission = Money.from_str(native["commission"])
+            assert commission.as_decimal() == Decimal(projected["commission"])
+            assert commission.currency.code == projected["commissionAsset"]
+            assert native["ts_event_ns"] // 1_000_000 == projected["venueTimestampMs"]
+            assert native["trade_id"] == projected["venueTradeId"]
+            assert native["venue_order_id"] == projected["venueOrderId"]
+        assert sum((Decimal(f["qty"]) for f in reality["fills"]), Decimal(0)) == Decimal(
+            episode["orders"][-1]["filled_qty"]
+        )
+        assert reality["coverage"]["positionsComplete"] is False
+        assert reality["coverage"]["accountComplete"] is False
+        assert bool(episode["positions"]) == bool(episode["fills"])
+
+
+@pytest.mark.provider_qualification
+@pytest.mark.native_nonlive
+def test_rc9_native_nonzero_fee_projection(monkeypatch):
+    from decimal import Decimal
+
+    from nautilus_trader import __version__
+    from nautilus_trader.execution import MakerTakerFeeModel
+    from nautilus_trader.model import Money
+
+    assert __version__ == "2.0.0rc9"
+    monkeypatch.syspath_prepend(str(ROOT / "tools/nautilus_rc4"))
+    from nonlive_effect_matrix import run_episode
+    from nonlive_effect_qualification import reconcile_nautilus_episode
+
+    # Explicit synthetic fee schedule, not a claim about exchange tariff.
+    for name in ("FILL", "PARTIAL_FILL_SLICES"):
+        episode = run_episode(name, fee_model=MakerTakerFeeModel(Decimal("0.001"), Decimal("0.001")))
+        reality = reconcile_nautilus_episode(episode)["reality"]
+        fees = [Money.from_str(row["commission"]) for row in episode["fills"]]
+        assert fees and all(fee.as_decimal() > 0 for fee in fees)
+        assert [fee.as_decimal() for fee in fees] == [
+            Decimal(row["commission"]) for row in reality["fills"]
+        ]
+        assert [fee.currency.code for fee in fees] == [row["commissionAsset"] for row in reality["fills"]]
+        assert len(episode["positions"]) == 1
+        position_fees = [Money.from_str(v) for v in episode["positions"][0]["commissions"]]
+        assert sum((f.as_decimal() for f in fees), Decimal(0)) == sum(
+            (f.as_decimal() for f in position_fees), Decimal(0)
+        )
 
 
 if __name__ == "__main__":
