@@ -77,8 +77,20 @@ def test_python315_rc9_native_nonlive_reconciliation() -> None:
         assert sum((Decimal(f["qty"]) for f in reality["fills"]), Decimal(0)) == Decimal(
             episode["orders"][-1]["filled_qty"]
         )
-        assert reality["coverage"]["positionsComplete"] is False
-        assert reality["coverage"]["accountComplete"] is False
+        assert reality["coverage"]["positionsComplete"] is True
+        assert reality["coverage"]["accountComplete"] is True
+        native_account = episode["nativeAccount"]
+        assert reality["accountId"] == native_account["accountId"]
+        native_balances = {b["currency"]: (b["total"], b["free"], b["locked"]) for b in native_account["balances"]}
+        projected_balances = {b["asset"]: (b["total"], b["available"], b["locked"]) for b in reality["balances"]}
+        assert native_balances == projected_balances
+        latest = {b["currency"]: b for b in episode["accounts"]}
+        assert native_balances == {k: (b["total"], b["free"], b["locked"]) for k,b in latest.items()}
+        assert {p["position_id"]: (p["account_id"], p["instrument_id"], p["quantity"], p["side"])
+                for p in native_account["openPositions"]} == {
+                    p["positionId"]: (p["accountId"], p["instrumentId"], p["quantity"], p["positionSide"])
+                    for p in reality["positions"]
+                }
         assert bool(episode["positions"]) == bool(episode["fills"])
 
 

@@ -157,8 +157,20 @@ def run_episode(scenario: str, *, fee_model=None) -> dict[str, Any]:
         row["ts_event_ns"] = event.ts_event
     if events:
         raise ValueError("native fill report omitted events")
+    account = engine.cache.account_for_venue(venue)
+    if account is None:
+        raise ValueError("native simulated account missing")
+    open_positions = engine.cache.positions_open()
+    if any(p.account_id != account.id for p in open_positions):
+        raise ValueError("native position outside simulated account")
     episode = {
         "scenario": scenario,
+        "nativeAccount": {
+            "accountId": str(account.id),
+            "tsEventNs": account.last_event.ts_event,
+            "balances": [b.to_dict() for b in account.balances().values()],
+            "openPositions": [p.to_dict() for p in open_positions],
+        },
         "events": strategy.events,
         "orders": _frame(engine.generate_orders_report()),
         "fills": fills,
