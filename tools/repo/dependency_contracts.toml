@@ -420,3 +420,13 @@ allowed_fragment = "services/host/src/ordivon_host_v2/postgres_bounds.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/postgres_bounds.py"
+
+# Capital's Network binding regression reads the canonical public Finance
+# SourceCut fixture. Test-only source dependency; no runtime authority transfer.
+[[seams]]
+from_owner = "capital"
+to_owner = "network"
+source_glob = "domains/capital/tests/test_network_v2_public_data_binding.py"
+allowed_fragment = 'NETWORK = ROOT.parents[1] / "platform/network"'
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/config/network_v2_public_data.json"
