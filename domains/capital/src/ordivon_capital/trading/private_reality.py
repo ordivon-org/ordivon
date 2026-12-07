@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from ordivon_capital.binance_sdk import unwrap_sdk_oneof
+
 
 class PrivateRealityError(ValueError):
     pass
@@ -252,11 +254,11 @@ def _sdk_data(call: Any) -> Any:
 
 
 def _as_rows(value: Any) -> list[dict[str, Any]]:
-    if isinstance(value, list):
-        return [r for r in value if isinstance(r, dict)]
+    # Historical envelopes can still contain the generated SDK's oneOf wrapper.
+    rows = unwrap_sdk_oneof(value) if isinstance(value, dict) else value
+    if isinstance(rows, list):
+        return [r for r in rows if isinstance(r, dict)]
     if isinstance(value, dict):
-        if isinstance(value.get('actual_instance'), list):
-            return [r for r in value['actual_instance'] if isinstance(r, dict)]
         return [value]
     return []
 
