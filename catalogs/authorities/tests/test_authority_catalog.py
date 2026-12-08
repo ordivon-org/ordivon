@@ -271,6 +271,152 @@ class AuthorityCatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "observation source differs"):
                 catalog.validate_catalog_semantics(catalog.records())
 
+    def test_registration_cli_reuses_same_objects_across_cuts(self):
+        import contextlib
+        import io
+        import subprocess
+        from unittest.mock import patch
+
+        from catalogs.authorities.scripts import (
+            check_historical_registration as history,
+        )
+
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        out = io.StringIO()
+        with (
+            patch("sys.argv", ["history", "--base", head, "--head", head]),
+            patch.object(history.subprocess, "Popen", wraps=subprocess.Popen) as native,
+            contextlib.redirect_stdout(out),
+        ):
+            self.assertEqual(history.main(), 0)
+        self.assertIn("existing records", out.getvalue())
+        self.assertLessEqual(native.call_count, 3)
+
+    def test_registration_native_git_failure_and_reuse(self):
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+
+        from catalogs.authorities.scripts import (
+            check_historical_registration as history,
+        )
+
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+
+            def git(*args):
+                return (
+                    subprocess.check_output(
+                        ["git", "-C", temp, *args], stderr=subprocess.PIPE
+                    )
+                    .decode()
+                    .strip()
+                )
+
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            folder = repo / history.RECORDS
+            folder.mkdir(parents=True)
+            record = {
+                "id": "a",
+                "provenance": {
+                    "registeredDate": "2026-01-01",
+                    "registrationBasis": ["origin"],
+                },
+            }
+            path = folder / "a.json"
+            path.write_text(json.dumps(record), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            oid = git("rev-parse", f"HEAD:{history.RECORDS}a.json")
+            path.rename(folder / "renamed.json")
+            git("add", "-A")
+            git("commit", "-qm", "rename")
+            renamed = git("rev-parse", "HEAD")
+            with patch.object(history, "ROOT", repo):
+                cache = {}
+                before = history.registered_at(base, cache=cache)
+                with patch.object(
+                    history.subprocess, "Popen", wraps=subprocess.Popen
+                ) as native:
+                    after = history.registered_at(renamed, cache=cache)
+                self.assertEqual(native.call_count, 1)  # tree only
+                self.assertNotEqual(before["a"]["path"], after["a"]["path"])
+                self.assertEqual(history.changed_history(before, after), [])
+                # The size limit is checked before allocating the body.
+                with patch.object(history, "MAX_RECORD_BYTES", 4):
+                    with self.assertRaisesRegex(ValueError, "raw byte budget"):
+                        history.registered_at(base)
+                # Same blob under another path must not hide a duplicate ID.
+                path.write_text(json.dumps(record), encoding="utf-8")
+                git("add", ".")
+                git("commit", "-qm", "duplicate")
+                with self.assertRaisesRegex(ValueError, "duplicate Authority"):
+                    history.registered_at(git("rev-parse", "HEAD"))
+                path.unlink()
+                record["provenance"]["registeredDate"] = "2026-01-02"
+                (folder / "renamed.json").write_text(
+                    json.dumps(record), encoding="utf-8"
+                )
+                git("add", "-A")
+                git("commit", "-qm", "rewrite")
+                changed = history.registered_at(git("rev-parse", "HEAD"), cache=cache)
+                self.assertEqual(
+                    history.changed_history(before, changed),
+                    ["a: historic provenance.registeredDate changed"],
+                )
+                (folder / "renamed.json").unlink()
+                git("add", "-A")
+                git("commit", "-qm", "delete")
+                self.assertEqual(
+                    history.changed_history(
+                        before,
+                        history.registered_at(git("rev-parse", "HEAD"), cache=cache),
+                    ),
+                    ["a: registered Authority identity removed"],
+                )
+                # Physical missing loose object in this disposable fixture.
+                (repo / ".git" / "objects" / oid[:2] / oid[2:]).unlink()
+                with self.assertRaisesRegex(
+                    ValueError, "Unexpected Authority Git batch"
+                ):
+                    history.registered_at(base)
+
+    def test_registration_native_batch_framing_fails_closed(self):
+        import io
+        from unittest.mock import patch
+
+        from catalogs.authorities.scripts import (
+            check_historical_registration as history,
+        )
+
+        oid = b"a" * 40
+        body = b'{"id":"a","provenance":{"registeredDate":"2026-01-01","registrationBasis":[]}}'
+        frame = oid + b" blob " + str(len(body)).encode() + b"\n" + body + b"\n"
+        for invalid in (
+            oid + b" missing\n",
+            b"b" * 40 + frame[40:],
+            frame[:-1],
+            frame + b"unexpected",
+            frame.replace(b" blob ", b" tree ", 1),
+            oid + b" blob " + str(history.MAX_RECORD_BYTES + 1).encode() + b"\n",
+        ):
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(history.subprocess, "Popen") as popen,
+            ):
+                child = popen.return_value.__enter__.return_value
+                child.stdin = io.BytesIO()
+                child.stdout = io.BytesIO(invalid)
+                child.poll.return_value = 0
+                child.wait.return_value = 0
+                with self.assertRaises(ValueError):
+                    history.read_projections([oid], {})
+
     def test_registration_history_is_not_a_live_link(self):
         from catalogs.authorities.scripts.check_historical_registration import (
             changed_history,
