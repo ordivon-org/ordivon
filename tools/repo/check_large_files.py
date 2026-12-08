@@ -6,7 +6,9 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Collection
+from enum import Enum
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).with_name("large_files_allowlist.toml")
@@ -77,24 +79,52 @@ def load_allowlist(
     return limit, allowed
 
 
-def check(sizes: dict[str, int], limit: int, allowed: dict[str, int]) -> list[str]:
-    errors: list[str] = []
+class SizeViolationKind(Enum):
+    UNLISTED = "unlisted"
+    GROWTH = "growth"
+    MISSING = "missing"
+    WITHIN_LIMIT = "within_limit"
+
+
+class SizeViolation(NamedTuple):
+    kind: SizeViolationKind
+    path: str
+    actual: int | None
+    bound: int
+
+
+def check(sizes: dict[str, int], limit: int, allowed: dict[str, int]) -> list[SizeViolation]:
+    errors: list[SizeViolation] = []
     for name, size in sorted(sizes.items()):
         if size <= limit:
             continue
         if name not in allowed:
-            errors.append(
-                f"{name}: {size} bytes exceeds {limit}; keep large files out of Git "
-                "(artifact store or release asset) or add a typed allowlist entry"
-            )
+            errors.append(SizeViolation(SizeViolationKind.UNLISTED, name, size, limit))
         elif size > allowed[name]:
-            errors.append(f"{name}: grew to {size} bytes, allowlisted up to {allowed[name]}")
+            errors.append(SizeViolation(SizeViolationKind.GROWTH, name, size, allowed[name]))
     for name in sorted(allowed):
         if name not in sizes:
-            errors.append(f"{name}: allowlist entry is stale (file is not tracked)")
+            errors.append(SizeViolation(SizeViolationKind.MISSING, name, None, allowed[name]))
         elif sizes[name] <= limit:
-            errors.append(f"{name}: allowlist entry is stale (file is within {limit} bytes)")
+            errors.append(SizeViolation(SizeViolationKind.WITHIN_LIMIT, name, sizes[name], limit))
     return errors
+
+
+def render_violation(error: SizeViolation) -> str:
+    name, size, bound = error.path, error.actual, error.bound
+    match error.kind:
+        case SizeViolationKind.UNLISTED:
+            return (
+                f"{name}: {size} bytes exceeds {bound}; keep large files out of Git "
+                "(artifact store or release asset) or add a typed allowlist entry"
+            )
+        case SizeViolationKind.GROWTH:
+            return f"{name}: grew to {size} bytes, allowlisted up to {bound}"
+        case SizeViolationKind.MISSING:
+            return f"{name}: allowlist entry is stale (file is not tracked)"
+        case SizeViolationKind.WITHIN_LIMIT:
+            return f"{name}: allowlist entry is stale (file is within {bound} bytes)"
+    raise AssertionError(error.kind)
 
 
 def main() -> int:
@@ -106,7 +136,7 @@ def main() -> int:
         return 1
     errors = check(sizes, limit, allowed)
     for error in errors:
-        print(f"large-file check: {error}", file=sys.stderr)
+        print(f"large-file check: {render_violation(error)}", file=sys.stderr)
     if errors:
         return 1
     print(f"large-file check passed: limit {limit} bytes, {len(allowed)} allowlisted")

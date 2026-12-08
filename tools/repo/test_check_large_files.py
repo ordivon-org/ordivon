@@ -1,4 +1,3 @@
-"""Tracked-file size guard: unlisted large files, growth and stale entries fail."""
 from __future__ import annotations
 
 import importlib.util
@@ -23,7 +22,7 @@ class CheckTests(unittest.TestCase):
     def test_unlisted_large_file_fails(self) -> None:
         errors = module.check({"big.bin": 101}, LIMIT, {})
         self.assertEqual(len(errors), 1)
-        self.assertIn("big.bin", errors[0])
+        self.assertEqual(errors[0], module.SizeViolation(module.SizeViolationKind.UNLISTED, "big.bin", 101, LIMIT))
 
     def test_listed_file_within_max_passes(self) -> None:
         self.assertEqual(module.check({"big.bin": 150}, LIMIT, {"big.bin": 150}), [])
@@ -31,17 +30,43 @@ class CheckTests(unittest.TestCase):
     def test_listed_file_that_grew_fails(self) -> None:
         errors = module.check({"big.bin": 151}, LIMIT, {"big.bin": 150})
         self.assertEqual(len(errors), 1)
-        self.assertIn("grew", errors[0])
+        self.assertEqual(errors[0], module.SizeViolation(module.SizeViolationKind.GROWTH, "big.bin", 151, 150))
 
     def test_stale_entry_for_missing_file_fails(self) -> None:
         errors = module.check({}, LIMIT, {"gone.bin": 150})
         self.assertEqual(len(errors), 1)
-        self.assertIn("stale", errors[0])
+        self.assertEqual(errors[0], module.SizeViolation(module.SizeViolationKind.MISSING, "gone.bin", None, 150))
 
     def test_stale_entry_for_shrunk_file_fails(self) -> None:
         errors = module.check({"small.bin": 50}, LIMIT, {"small.bin": 150})
         self.assertEqual(len(errors), 1)
-        self.assertIn("stale", errors[0])
+        self.assertEqual(errors[0], module.SizeViolation(module.SizeViolationKind.WITHIN_LIMIT, "small.bin", 50, LIMIT))
+
+    def test_ordered_multiple_violations(self) -> None:
+        self.assertEqual(
+            module.check({"b": 151, "a": 101, "small": 50}, LIMIT, {"b": 150, "gone": 150, "small": 150}),
+            [
+                module.SizeViolation(module.SizeViolationKind.UNLISTED, "a", 101, LIMIT),
+                module.SizeViolation(module.SizeViolationKind.GROWTH, "b", 151, 150),
+                module.SizeViolation(module.SizeViolationKind.MISSING, "gone", None, 150),
+                module.SizeViolation(module.SizeViolationKind.WITHIN_LIMIT, "small", 50, LIMIT),
+            ],
+        )
+
+    def test_cli_projection_is_not_the_decision_authority(self) -> None:
+        cases = (
+            (module.SizeViolationKind.UNLISTED, "a", 101, 100,
+             "a: 101 bytes exceeds 100; keep large files out of Git (artifact store or release asset) or add a typed allowlist entry"),
+            (module.SizeViolationKind.GROWTH, "a", 151, 150,
+             "a: grew to 151 bytes, allowlisted up to 150"),
+            (module.SizeViolationKind.MISSING, "a", None, 150,
+             "a: allowlist entry is stale (file is not tracked)"),
+            (module.SizeViolationKind.WITHIN_LIMIT, "a", 50, 100,
+             "a: allowlist entry is stale (file is within 100 bytes)"),
+        )
+        for kind, path, actual, bound, expected in cases:
+            with self.subTest(kind=kind):
+                self.assertEqual(module.render_violation(module.SizeViolation(kind, path, actual, bound)), expected)
 
 
 class AllowlistTests(unittest.TestCase):
