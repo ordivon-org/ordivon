@@ -233,7 +233,16 @@ def measured(items):
 
 
 def inventory(root: Path, budget=2*GIB, *, crate_only=False):
-    items = {}
+    items, children = {}, {}
+
+    def collect_crates(p, kind, wid):
+        try:
+            for child in p.iterdir():
+                if CRATE_DIR.fullmatch(child.name) and not child.is_symlink() and child.is_dir():
+                    children[str(child)] = (child, kind, wid)
+        except FileNotFoundError:
+            return
+
     for kind, pattern in REBUILDABLE.items():
         rel = pattern.replace("{wid}", "*")
         for p in root.glob(rel):
@@ -247,16 +256,17 @@ def inventory(root: Path, budget=2*GIB, *, crate_only=False):
                     direct(path)
             except (FileNotFoundError, ValueError):
                 continue
-            items[str(p)] = (p, kind, wid)
-    ranked, children = [], {}
+            if kind == "rust-incremental" and crate_only:
+                # The native actuator consumes a crate, not its parent.
+                # Rank exactly those leaves without recursively measuring
+                # the enclosing tree first. The effect requalifies bytes.
+                collect_crates(p, kind, wid)
+            else:
+                items[str(p)] = (p, kind, wid)
+    ranked = []
     for size, p, kind, wid in measured(items):
-        if kind == "rust-incremental" and (crate_only or size > budget):
-            try:
-                for child in p.iterdir():
-                    if CRATE_DIR.fullmatch(child.name) and not child.is_symlink() and child.is_dir():
-                        children[str(child)] = (child, kind, wid)
-            except FileNotFoundError:
-                continue
+        if kind == "rust-incremental" and size > budget:
+            collect_crates(p, kind, wid)
         else:
             ranked.append((size, p, kind, wid))
     ranked.extend(measured(children))

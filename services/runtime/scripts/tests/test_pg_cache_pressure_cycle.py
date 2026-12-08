@@ -210,6 +210,23 @@ class PressureCacheCycle(unittest.TestCase):
         self.assertEqual(result["protected"], 2)
         self.assertEqual(result["skipReasons"], {"over-cycle-budget": 1, "held-workspace-claim": 1, "unqualified-cache": 1})
 
+    def test_crate_only_inventory_measures_each_candidate_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = root / "cache/build/ws/cargo/debug/incremental"
+            a = base / "test_one-0emnz97o1r8r8"
+            b = base / "test_two-0ai6djjw7ajbj"
+            bytecode = root / "cache/workspaces/other/python-bytecode"
+            for candidate in (a, b, bytecode):
+                candidate.mkdir(parents=True)
+                (candidate / "payload").write_bytes(bytes(3 * self.g.MIB))
+            with patch.object(self.g, "measured", wraps=self.g.measured) as observe:
+                ranked = self.g.inventory(root, crate_only=True)
+            self.assertEqual({row[1] for row in ranked}, {a, b, bytecode})
+            paths = [Path(path) for call in observe.call_args_list for path in call.args[0]]
+            self.assertNotIn(base, paths)
+            self.assertCountEqual(paths, [a, b, bytecode])
+
     def test_oversized_rust_cache_is_ranked_as_disjoint_crates(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
