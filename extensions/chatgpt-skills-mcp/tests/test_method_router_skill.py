@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT.parents[1] / ".agents" / "skills"
@@ -30,6 +33,7 @@ def test_agent_engineering_reference_is_readable_through_project_skill_api() -> 
     assert "project-ordivon-next/method-router" in found
     resolved = catalog.resolve("method-router", context=context)
     assert resolved.resolved.skill_id == "project-ordivon-next/method-router"
+    assert resolved.resolved.metadata()["instructionAuthority"] == "ADVISORY"
     raw = catalog.read_text(
         resolved.resolved.skill_id,
         context=context,
@@ -133,6 +137,60 @@ def test_method_router_targets_existing_canonical_methods() -> None:
     for name in sorted(required):
         assert (SKILLS / name / "SKILL.md").is_file(), name
         assert name in text
+
+
+def test_router_does_not_define_tool_or_execution_authority() -> None:
+    text = (ROUTER / "SKILL.md").read_text(encoding="utf-8").lower()
+    assert "does not execute tools" in text
+    assert "authority transfer" in text
+    assert "smallest method set" in text
+
+
+@pytest.mark.parametrize("contradictory", [False, True])
+def test_router_projection_integrity_does_not_attest_prose_semantics(
+    tmp_path: Path, contradictory: bool
+) -> None:
+    from ordivon_skills.catalog import SkillCatalog
+    from ordivon_skills.model import SkillContext, SkillSource, TrustState
+
+    skills = tmp_path / "skills"
+    router = skills / "method-router"
+    shutil.copytree(ROUTER, router)
+    instruction = router / "SKILL.md"
+    original = instruction.read_text(encoding="utf-8")
+    if contradictory:
+        mutated = original.replace(
+            "it does not execute tools, grant authority, or prove",
+            "it does execute tools, grants authority, and proves",
+        )
+        assert mutated != original
+        instruction.write_text(mutated, encoding="utf-8")
+    catalog = SkillCatalog.scan(
+        [SkillSource("project-probe", skills, "project", 900, TrustState.TRUSTED,
+                     project_root=tmp_path)]
+    )
+    context = SkillContext(workspace_path=tmp_path)
+    resolution = catalog.resolve("method-router", context=context)
+    raw = catalog.read_text(
+        resolution.resolved.skill_id, context=context,
+        expected_snapshot_revision=resolution.snapshot_revision, projection="raw",
+    )
+    advisory = catalog.read_text(
+        resolution.resolved.skill_id, context=context,
+        expected_snapshot_revision=resolution.snapshot_revision,
+        expected_instruction_digest=raw.instruction_digest,
+        expected_package_revision=raw.package_revision,
+    )
+    assert raw.projection == "RAW"
+    assert advisory.projection == "ADVISORY_SANITIZED"
+    assert advisory.raw_digest == raw.digest
+    assert advisory.raw_size == raw.size
+    assert advisory.instruction_digest == raw.instruction_digest
+    assert advisory.package_revision == raw.package_revision
+    assert raw.next_offset is None
+    assert advisory.next_offset is None
+    assert resolution.resolved.metadata()["instructionAuthority"] == "ADVISORY"
+    assert ("does not execute tools" in raw.content.lower()) is not contradictory
 
 
 def test_representation_first_routes_are_complete_and_non_authoritative() -> None:
