@@ -136,26 +136,13 @@ def validate_source() -> dict[str, object]:
     return {"standing": "NATIVE_BUNDLE_SOURCE_VALID", "nonsecretFileCount": len(FILES)}
 
 
-def copy_payload(dest: Path = DEST) -> None:
-    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
-        raise ValueError("Unexpected native recovery bundle directory")
-    for relative in FILES:
-        path = dest / relative
-        path.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
-        subprocess.run(
-            ["/usr/bin/install", "-m", "0644", str(SOURCE / relative), str(path)],
-            check=True, capture_output=True, timeout=15,
-        )
-
-
 def verify(*, dest: Path = DEST, verify_systemd: bool = True,
            staged_generation: str | None = None) -> dict[str, object]:
     validate_source()
-    if verify_systemd:
-        require_equal_bytes(SOURCE / "native_generation.py", dest / "native_generation.py")
-        store = GenerationStore(dest)
-        dest = (store.snapshot() if staged_generation is None
-                else store.verify_generation(staged_generation))
+    require_equal_bytes(SOURCE / "native_generation.py", dest / "native_generation.py")
+    store = GenerationStore(dest)
+    dest = (store.snapshot() if staged_generation is None
+            else store.verify_generation(staged_generation))
     for relative in FILES:
         require_equal_bytes(payload_file(SOURCE, relative), payload_file(dest, relative))
     if verify_systemd:

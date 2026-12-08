@@ -12,6 +12,21 @@ bundle=importlib.util.module_from_spec(spec)
 sys.modules[spec.name]=bundle
 spec.loader.exec_module(bundle)
 
+import native_generation
+
+
+def source_payload():
+    return {name: (DIR / name).read_bytes() for name in bundle.FILES}
+
+
+@pytest.fixture
+def published_bundle(tmp_path):
+    store = native_generation.GenerationStore(tmp_path / "bundle", tmp_path / "test-lock")
+    store.activate(store.stage(source_payload()))
+    native_generation.atomic_file(store.root / "native_generation.py",
+                                  (DIR / "native_generation.py").read_bytes())
+    return store
+
 
 def test_reconciler_keeps_original_native_owner_and_one_recovery_consumer():
     result=bundle.validate_source()
@@ -24,12 +39,11 @@ def test_reconciler_keeps_original_native_owner_and_one_recovery_consumer():
     assert "ExecStart=/usr/bin/systemctl start network-v2-gluetun-owned.service" in data
 
 
-def test_source_payload_is_installable_without_credentials_or_live_effect(tmp_path):
+def test_source_payload_is_installable_without_credentials_or_live_effect(published_bundle):
     assert all("auth/config.toml" not in name for name in bundle.FILES)
     assert all("private_key" not in name for name in bundle.FILES)
-    dest=tmp_path/"gluetun-native"
-    bundle.copy_payload(dest)
-    assert bundle.verify(dest=dest,verify_systemd=False)["nonsecretFileCount"]==11
+    assert bundle.verify(dest=published_bundle.root, verify_systemd=False)["nonsecretFileCount"] == 11
+    dest = published_bundle.snapshot()
     assert (dest/"native_switch.py").is_file()
     assert (dest/"historical_observation.py").is_file()
     assert (dest/"native_selection.py").is_file()
@@ -53,33 +67,32 @@ def test_loaded_timer_source_keeps_single_native_unit_and_minute_cadence():
     assert bundle.TIMER_NAME=="network-v2-gluetun-owned-reconcile.timer"
 
 
-def test_repeated_readback_rejects_same_size_same_mtime_corruption(tmp_path):
+def test_repeated_readback_rejects_same_size_same_mtime_corruption(published_bundle):
     import os
-    dest = tmp_path / "bundle"
-    bundle.copy_payload(dest)
-    bundle.verify(dest=dest, verify_systemd=False)
-    path = dest / "quality_history.py"
+
+    bundle.verify(dest=published_bundle.root, verify_systemd=False)
+    path = published_bundle.snapshot() / "quality_history.py"
     before = path.stat()
     original = path.read_bytes()
+    path.chmod(0o644)
     path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     with pytest.raises(ValueError, match="mismatch"):
-        bundle.verify(dest=dest, verify_systemd=False)
+        bundle.verify(dest=published_bundle.root, verify_systemd=False)
 
 
 @pytest.mark.parametrize("relative", ["quality_history.py", "config"])
-def test_readback_rejects_symlinked_payload_even_if_bytes_match(tmp_path, relative):
+def test_readback_rejects_symlinked_payload_even_if_bytes_match(published_bundle, relative):
     import shutil
-    dest = tmp_path / "bundle"
-    bundle.copy_payload(dest)
-    path = dest / relative
+
+    path = published_bundle.snapshot() / relative
     if path.is_dir():
         shutil.rmtree(path)
     else:
         path.unlink()
-    path.symlink_to(bundle.SOURCE / relative, target_is_directory=relative=="config")
+    path.symlink_to(bundle.SOURCE / relative, target_is_directory=relative == "config")
     with pytest.raises(ValueError):
-        bundle.verify(dest=dest, verify_systemd=False)
+        bundle.verify(dest=published_bundle.root, verify_systemd=False)
 
 
 @pytest.mark.parametrize("target", ["service", "timer"])
@@ -91,13 +104,8 @@ def test_readback_rejects_symlinked_payload_even_if_bytes_match(tmp_path, relati
     ("NeedDaemonReload",None),
     ("LoadState","loaded\nLoadState=loaded"),
 ])
-def test_loaded_identity_does_not_accept_unqualified_metadata(tmp_path, monkeypatch, field, value, target):
-    dest = tmp_path / "bundle"
-    from native_generation import GenerationStore, atomic_file
-    store = GenerationStore(dest, tmp_path/"test-lock")
-    token = store.stage({name:(DIR/name).read_bytes() for name in bundle.FILES})
-    store.activate(token)
-    atomic_file(dest/"native_generation.py", (DIR/"native_generation.py").read_bytes())
+def test_loaded_identity_does_not_accept_unqualified_metadata(published_bundle, monkeypatch, field, value, target):
+    dest = published_bundle.root
     monkeypatch.setattr(bundle,"INSTALLED_SVC",bundle.SOURCE_SVC)
     monkeypatch.setattr(bundle,"INSTALLED_TIMER",bundle.SOURCE_TIMER)
     def fake_run(*args, **kwargs):
@@ -119,13 +127,8 @@ def test_loaded_identity_does_not_accept_unqualified_metadata(tmp_path, monkeypa
     with pytest.raises(ValueError):
         bundle.verify(dest=dest)
 
-def test_native_loaded_identity_accepts_exact_metadata_without_claiming_execution(tmp_path, monkeypatch):
-    dest = tmp_path / "bundle"
-    from native_generation import GenerationStore, atomic_file
-    store = GenerationStore(dest, tmp_path/"test-lock")
-    token = store.stage({name:(DIR/name).read_bytes() for name in bundle.FILES})
-    store.activate(token)
-    atomic_file(dest/"native_generation.py", (DIR/"native_generation.py").read_bytes())
+def test_native_loaded_identity_accepts_exact_metadata_without_claiming_execution(published_bundle, monkeypatch):
+    dest = published_bundle.root
     monkeypatch.setattr(bundle, "INSTALLED_SVC", bundle.SOURCE_SVC)
     monkeypatch.setattr(bundle, "INSTALLED_TIMER", bundle.SOURCE_TIMER)
     def fake_run(*args, **kwargs):
@@ -143,53 +146,48 @@ def test_native_loaded_identity_accepts_exact_metadata_without_claiming_executio
     receipt = bundle.verify(dest=dest)
     assert receipt["loadedIdentityChecked"] is True
     assert receipt["consumerExecutionProved"] is False
-    bundle.copy_payload(dest)
     assert bundle.verify(dest=dest, verify_systemd=False)["loadedIdentityChecked"] is False
 
 
-@pytest.mark.parametrize("cut", range(len(bundle.FILES)+1))
-def test_native_copy_interruption_is_not_complete_readback(tmp_path, monkeypatch, cut):
-    """Native copy fault cut, not power-loss or atomicity proof."""
-    import subprocess
-    dest = tmp_path / "bundle"
-    bundle.copy_payload(dest)
-    for relative in bundle.FILES:
-        path = dest / relative
-        path.write_bytes(b"old-generation\n" + path.read_bytes())
-    original_run = subprocess.run
+@pytest.mark.parametrize("cut", range(len(bundle.FILES) + 2))
+def test_native_staging_write_interruption_keeps_published_generation(published_bundle, monkeypatch, cut):
+    """A failed write to any payload file or manifest cannot publish a partial generation."""
+    store = published_bundle
+    old_payload = {name: b"previous generation\n" + content
+                   for name, content in source_payload().items()}
+    old_token = store.stage(old_payload)
+    store.activate(old_token)
+
+    # Stage a new generation distinct from both the fixture's existing
+    # source-matched generation and the currently active one.
+    candidate = old_payload | {"native_switch.py": b"candidate generation\n"}
+    original_write = native_generation.atomic_file
     completed = 0
+
     def interrupted(*args, **kwargs):
         nonlocal completed
         if completed == cut:
-            raise subprocess.CalledProcessError(1, args[0])
-        result = original_run(*args, **kwargs)
+            raise OSError("injected native recovery write interruption")
+        original_write(*args, **kwargs)
         completed += 1
-        return result
-    with monkeypatch.context() as m:
-        m.setattr(bundle.subprocess, "run", interrupted)
-        if cut < len(bundle.FILES):
-            with pytest.raises(subprocess.CalledProcessError):
-                bundle.copy_payload(dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(native_generation, "atomic_file", interrupted)
+        if cut < len(candidate) + 1:
+            with pytest.raises(OSError, match="injected native recovery write interruption"):
+                store.stage(candidate)
         else:
-            bundle.copy_payload(dest)
-    matched = sum((dest / r).read_bytes() == (bundle.SOURCE / r).read_bytes()
-                  for r in bundle.FILES)
-    assert matched == cut
-    if cut < len(bundle.FILES):
-        with pytest.raises(ValueError):
-            bundle.verify(dest=dest, verify_systemd=False)
-    else:
-        assert bundle.verify(dest=dest, verify_systemd=False)["consumerExecutionProved"] is False
+            staged = store.stage(candidate)
+            assert store.verify_generation(staged).is_dir()
+    assert completed == cut
+    assert store.token() == old_token
+    assert {name: (store.snapshot() / name).read_bytes() for name in old_payload} == old_payload
+    assert not list(store.generations.glob(".staging-*"))
 
 
 @pytest.mark.parametrize("defect", ["extra-argument","extra-command","wrong-binary","ignore-errors","extra-calendar","wrong-calendar"])
-def test_loaded_contract_rejects_substring_only_match(tmp_path, monkeypatch, defect):
-    dest = tmp_path / "bundle"
-    from native_generation import GenerationStore, atomic_file
-    store = GenerationStore(dest, tmp_path/"test-lock")
-    token = store.stage({name:(DIR/name).read_bytes() for name in bundle.FILES})
-    store.activate(token)
-    atomic_file(dest/"native_generation.py", (DIR/"native_generation.py").read_bytes())
+def test_loaded_contract_rejects_substring_only_match(published_bundle, monkeypatch, defect):
+    dest = published_bundle.root
     monkeypatch.setattr(bundle, "INSTALLED_SVC", bundle.SOURCE_SVC)
     monkeypatch.setattr(bundle, "INSTALLED_TIMER", bundle.SOURCE_TIMER)
     row = ["/usr/bin/python3", ["/usr/bin/python3",bundle.EFFECT,"--recover"],False,0,0,0,0,0,0,0]
@@ -248,7 +246,6 @@ def test_direct_unpinned_recovery_rejected_before_any_network_calls(tmp_path):
 
 
 def test_manual_and_timer_recover_share_only_the_generation_launcher():
-    from pathlib import Path
     units=bundle.SOURCE_SVC.read_text()
     task=(DIR/"Taskfile.yml").read_text()
     assert sum(l.strip().endswith("native_generation.py --recover") for l in units.splitlines())==1
