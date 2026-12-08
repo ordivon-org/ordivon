@@ -183,27 +183,20 @@ class Segment:
         return (self.end - self.start).total_seconds() / 60
 
 
-def endpoint_countries(raw: str) -> dict[str, str | None]:
-    rows: dict[str, set[str]] = {}
+def endpoint_identities(raw: str) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    """Return catalog country and hostname independently; neither proves reachability."""
+    countries: dict[str, set[str]] = {}
+    hostnames: dict[str, set[str]] = {}
     for item in json.loads(raw)["surfshark"]["servers"]:
         if not isinstance(item, dict) or item.get("vpn") != "wireguard":
             continue
         for ip in item.get("ips", []):
-            rows.setdefault(ip, set()).add(item.get("country", ""))
-    return {ip: next(iter(names)) if len(names) == 1 else None
-            for ip, names in rows.items()}
-
-
-def endpoint_hostnames(raw: str) -> dict[str, str | None]:
-    """A public Surfshark hostname is a catalog identity, not current reachability."""
-    rows: dict[str, set[str]] = {}
-    for item in json.loads(raw)["surfshark"]["servers"]:
-        if not isinstance(item, dict) or item.get("vpn") != "wireguard":
-            continue
-        for ip in item.get("ips", []):
-            rows.setdefault(ip, set()).add(item.get("hostname", ""))
-    return {ip: next(iter(names)) if len(names) == 1 else None
-            for ip, names in rows.items()}
+            countries.setdefault(ip, set()).add(item.get("country", ""))
+            hostnames.setdefault(ip, set()).add(item.get("hostname", ""))
+    return (
+        {ip: next(iter(values)) if len(values) == 1 else None for ip, values in countries.items()},
+        {ip: next(iter(values)) if len(values) == 1 else None for ip, values in hostnames.items()},
+    )
 
 
 def segments(
@@ -550,9 +543,9 @@ def observe(*, hours: int) -> dict[str, object]:
              "--output=cat", "--no-pager"],
             check=True, capture_output=True, text=True, timeout=30,
         ).stdout
-        relevant = [s for s in segments(
-            log, endpoint_countries(catalog), now, endpoint_hostnames(catalog),
-        ) if s.country in allowed and s.minutes >= 18][-8:]
+        countries, hostnames = endpoint_identities(catalog)
+        relevant = [s for s in segments(log, countries, now, hostnames)
+                    if s.country in allowed and s.minutes >= 18][-8:]
         if relevant:
             # Query the monitoring service just twice, rather than 2*8
             # individual range requests when several historical nodes exist.
