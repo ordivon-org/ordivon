@@ -344,13 +344,14 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
         elif PENDING_PUT.exists():
             raise ValueError("Legacy recovery migration cannot preserve an unresolved write")
         started = False
-        paused = False
+        pause_requested = False
         changed = False
         effects_gate = contextlib.ExitStack()
         try:
             if prepaused is None:
+                # systemd may stop the timer even if systemctl loses its reply.
+                pause_requested = True
                 run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
-                paused = True
             until = time.monotonic() + 15
             while run("/usr/bin/systemctl", "show", SVC_NAME, "-p",
                       "ActiveState", "--value") not in ("inactive", "failed"):
@@ -399,7 +400,7 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
                 run("/usr/bin/systemctl", "daemon-reload", timeout=25)
             # A flat legacy consumer may not know how to preserve a pending
             # PUT. Do not restore its timer if the outcome is still unknown.
-            if paused and (previous is not None or not PENDING_PUT.exists()):
+            if pause_requested and (previous is not None or not PENDING_PUT.exists()):
                 run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
             raise
         finally:

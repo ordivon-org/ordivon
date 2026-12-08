@@ -317,6 +317,65 @@ def test_existing_installer_controls_timer_and_restores_preimage(tmp_path, monke
         assert "stop" in commands and commands[-1] in ("start","show")
 
 
+@pytest.mark.parametrize(
+    ("existing_generation", "pending_after_stop", "resumes"),
+    [(False, False, True), (False, True, False), (True, True, True)],
+)
+def test_lost_timer_stop_response_respects_pending_outcome(
+    tmp_path, monkeypatch, existing_generation, pending_after_stop, resumes,
+):
+    import json
+    import subprocess
+
+    store = native_generation.GenerationStore(tmp_path / "bundle", tmp_path / "release.lock")
+    previous = store.stage(source_payload()) if existing_generation else None
+    if previous is not None:
+        store.activate(previous)
+    service = tmp_path / bundle.SVC_NAME
+    timer = tmp_path / bundle.TIMER_NAME
+    service.write_bytes(b"legacy reconcile service")
+    timer.write_bytes(b"legacy reconcile timer")
+    pending = tmp_path / "pending-put"
+    monkeypatch.setattr(bundle, "DEST", store.root)
+    monkeypatch.setattr(bundle, "INSTALLED_SVC", service)
+    monkeypatch.setattr(bundle, "INSTALLED_TIMER", timer)
+    monkeypatch.setattr(bundle, "PENDING_PUT", pending)
+    monkeypatch.setattr(bundle, "GenerationStore", lambda _root: store)
+    monkeypatch.setattr(bundle.os, "geteuid", lambda: 0)
+
+    timer_active = True
+
+    def run_with_lost_response(*argv, **_kwargs):
+        nonlocal timer_active
+        if argv[-1] == "--verify":
+            return ""
+        if argv[-1] == "--preflight":
+            return json.dumps({"standing": "NATIVE_API_AUTHORIZED_READONLY"})
+        if argv[-2:] == ("MainPID", "--value"):
+            return "42"
+        if argv[1:] == ("show", bundle.TIMER_NAME, "-p", "ActiveState", "--value"):
+            return "active" if timer_active else "inactive"
+        if argv[1:] == ("stop", bundle.TIMER_NAME):
+            timer_active = False
+            if pending_after_stop:
+                pending.write_bytes(b"unresolved legacy or generation outcome")
+            raise subprocess.TimeoutExpired(argv, 25)
+        assert argv[1:] == ("start", bundle.TIMER_NAME)
+        timer_active = True
+        return ""
+
+    monkeypatch.setattr(bundle, "run", run_with_lost_response)
+    with pytest.raises(subprocess.TimeoutExpired):
+        bundle.install()
+
+    assert timer_active is resumes
+    assert pending.exists() is pending_after_stop
+    assert service.read_bytes() == b"legacy reconcile service"
+    assert timer.read_bytes() == b"legacy reconcile timer"
+    assert store.token() == previous
+    assert not (store.root / "native_generation.py").exists()
+
+
 @pytest.mark.parametrize("bad", ["admission", "epoch", "unit", "mode", "symlink"])
 def test_prepaused_receipt_requires_durable_private_valid_preimages(tmp_path, monkeypatch, bad):
     import base64
