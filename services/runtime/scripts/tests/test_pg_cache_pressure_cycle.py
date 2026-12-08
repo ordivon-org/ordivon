@@ -145,6 +145,27 @@ class PressureCacheCycle(unittest.TestCase):
     def setUpClass(cls):
         cls.g = load()
 
+    def test_completed_cycle_never_inventories_again(self):
+        for count, size in ((12, 1), (80, 0)):
+            with self.subTest(count=count):
+                outcomes = [{"allocatedBytes": size, "scope": str(i)} for i in range(count)]
+                ledger = {"outcomes": outcomes}
+                def forbidden():
+                    self.fail("terminal cycle must not scan the filesystem")
+                report = self.g.cycle(lambda: 1, forbidden, forbidden, 2, 3, 100, True, ledger)
+                self.assertEqual(report["eligibleBytes"], count * size)
+                self.assertEqual(report["evicted"], count if size else 0)
+                self.assertEqual(report["freeAfter"], 1)
+
+    def test_recovered_cycle_at_target_never_inventories_again(self):
+        ledger = {"outcomes": [{"allocatedBytes": 1, "scope": "recovered"}]}
+        def forbidden():
+            self.fail("already satisfied target must not scan the filesystem")
+        report = self.g.cycle(lambda: 3, forbidden, forbidden, 2, 3, 100, True, ledger)
+        self.assertEqual(report["eligibleBytes"], 1)
+        self.assertEqual(report["evicted"], 1)
+        self.assertEqual(report["freeAfter"], 3)
+
     def test_unrelated_or_linked_file_prevents_detach(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp)
@@ -175,6 +196,107 @@ class PressureCacheCycle(unittest.TestCase):
             (c / "abcdefghijklmnop.o").write_bytes(b"not-a-compiler-object")
             with self.assertRaises(ValueError):
                 self.g.prove_leaf(c, "rust-incremental")
+
+    def test_new_cycle_respects_native_cooldown_but_not_pending_or_hard_floor(self):
+        policy = {"hardFloorBytes": 20, "softTriggerBytes": 48}
+        observation = {"decision": {"action": False, "reason": "SOFT_PRESSURE_COOLDOWN"},
+                       "policy": policy}
+        self.assertFalse(self.g.admit_new_cycle(observation, 25, False))
+        self.assertTrue(self.g.admit_new_cycle(observation, 20, False))
+        self.assertTrue(self.g.admit_new_cycle(observation, 25, True))
+        observation["decision"]["action"] = True
+        self.assertTrue(self.g.admit_new_cycle(observation, 25, False))
+        observation["decision"]["action"] = "false"
+        with self.assertRaises(RuntimeError):
+            self.g.admit_new_cycle(observation, 25, False)
+
+    def test_native_observation_has_one_total_deadline(self):
+        import subprocess
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "ordivon-runtime-pressure-control").write_text(
+                "import time; time.sleep(5)")
+            args = SimpleNamespace(policy_file=root / "policy", state_file=root / "state")
+            with patch.object(self.g, "HERE", root):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.g.qualified_observation(args, [root / "env"], timeout=0.15)
+            self.assertFalse(args.state_file.exists())
+
+    def test_actual_cycle_consumer_persists_backoff_and_skips_new_inventory(self):
+        import os
+        from types import SimpleNamespace
+
+        pressure = runpy.run_path(str(PATH.with_name("ordivon-runtime-pressure-control")))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for rel in ("cache/.prune-detached", "workspaces", "workspace-records",
+                        "lifecycle-receipts"):
+                (root / rel).mkdir(parents=True, mode=0o700)
+            binary = root / "ordivon-runtime-pg"
+            binary.touch()
+            binary.chmod(0o755)
+            policy = {**pressure["DEFAULT_POLICY"], "hostStoragePath": str(root),
+                      "hardFloorBytes": 20, "softTriggerBytes": 48}
+            policy_file = root / "policy.json"
+            policy_file.write_text(json.dumps(policy))
+            state_file = root / "state.json"
+            args = SimpleNamespace(policy_file=policy_file, state_file=state_file,
+                                   lock_file=root / "lock", apply=True)
+            native = {"effective_environment": lambda *args: {
+                "ORDIVON_PG_STORE_ROOT": str(root), "ORDIVON_PG_SCHEMA": "test",
+                "ORDIVON_PG_BIND": "127.0.0.1:1", "ORDIVON_PG_TOKEN": "fixture",
+            }}
+            available = [25]
+            def observe(_args):
+                state = pressure["load_state"](state_file)
+                action = not state.get("lastExpensiveProbeAtMs")
+                return {"policy": policy, "state": state, "observedAtMs": 1000,
+                        "decision": {"action": action, "reason": "fixture-decision"}}
+            # This fixture substitutes only the native observation and PG
+            # connection, not the cache-cycle consumer or atomic state writes.
+            actual_pressure = {**pressure, "observe": observe}
+            def load_script(path):
+                return native if str(path).endswith("buildcache-evict") else actual_pressure
+            fixture_sql = SimpleNamespace(SQL=str, Identifier=str)
+            with patch.dict(sys.modules, {"psycopg": SimpleNamespace(sql=fixture_sql)}), \
+                 patch.dict(os.environ), \
+                 patch.object(self.g, "HERE", root), \
+                 patch.object(self.g, "STORE_ROOT", root), \
+                 patch.object(self.g, "effective_files", return_value=[root / "fixture.env"]), \
+                 patch.object(self.g, "runpy", SimpleNamespace(run_path=load_script)), \
+                 patch.object(self.g.os, "statvfs", side_effect=lambda _: SimpleNamespace(
+                     f_bavail=available[0], f_frsize=1)), \
+                 patch.object(self.g.subprocess, "run", side_effect=lambda *a, **k: SimpleNamespace(
+                     returncode=0, stdout=json.dumps(observe(args)))), \
+                 patch.object(self.g, "inventory", return_value=[]) as inventory:
+                self.assertEqual(self.g.run(args)["status"], "no-qualified-cache")
+                self.assertEqual(pressure["load_state"](state_file)["zeroYieldStreak"], 1)
+                self.assertEqual(self.g.run(args)["status"], "pressure-deferred")
+                self.assertEqual(inventory.call_count, 1)
+                # Hard floor takes precedence over a stale cooldown decision.
+                available[0] = 20
+                self.assertEqual(self.g.run(args)["status"], "no-qualified-cache")
+                self.assertEqual(inventory.call_count, 2)
+                self.assertEqual(pressure["load_state"](state_file)["zeroYieldStreak"], 2)
+                # An unresolved detached generation cannot be hidden by cooldown.
+                available[0] = 25
+                detached = root / "cache/.prune-detached/pg-pressure-fixture"
+                detached.mkdir()
+                self.assertEqual(self.g.run(args)["status"], "detached-reconciliation-required")
+                self.assertEqual(inventory.call_count, 2)
+                detached.rmdir()
+                journal = root / "lifecycle-receipts/cache-pressure-cycle.json"
+                pressure["write_json_atomic"](journal, {"schemaVersion": 1,
+                    "budgetBytes": 2*self.g.GIB, "pending": None, "outcomes": []})
+                self.assertEqual(self.g.run(args)["status"], "no-qualified-cache")
+                self.assertEqual(inventory.call_count, 3)
+                self.assertFalse(journal.exists())
+                before = state_file.read_bytes()
+                args.apply = False
+                self.assertEqual(self.g.run(args)["mode"], "plan")
+                self.assertEqual(inventory.call_count, 4)
+                self.assertEqual(state_file.read_bytes(), before)
 
     def test_idle_above_trigger_and_budget_and_plan(self):
         calls = []
