@@ -215,10 +215,16 @@ def fingerprint(p: Path):
     return s.st_dev, s.st_ino, s.st_mtime_ns
 
 
-def measured(items):
+def measured(items, *, count_links=False):
     if not items:
         return []
-    out = subprocess.run(["du", "-sxB1", "--files0-from=-"],
+    # The pressure consumer charges every path, not unique physical inodes.
+    # In crate mode a link in a different scope must not hide a candidate or
+    # understate its budget. The native effect still checks actual eligibility.
+    command = ["du", "-sxB1", "--files0-from=-"]
+    if count_links:
+        command.append("--count-links")
+    out = subprocess.run(command,
                          input=b"".join(os.fsencode(x) + b"\0" for x in items),
                          capture_output=True, check=False, timeout=100)
     # Incomplete inventory is actionable, not an empty eligible set.
@@ -233,7 +239,16 @@ def measured(items):
 
 
 def inventory(root: Path, budget=2*GIB, *, crate_only=False):
-    items = {}
+    items, children = {}, {}
+
+    def collect_crates(p, kind, wid):
+        try:
+            for child in p.iterdir():
+                if CRATE_DIR.fullmatch(child.name) and not child.is_symlink() and child.is_dir():
+                    children[str(child)] = (child, kind, wid)
+        except FileNotFoundError:
+            return
+
     for kind, pattern in REBUILDABLE.items():
         rel = pattern.replace("{wid}", "*")
         for p in root.glob(rel):
@@ -247,19 +262,20 @@ def inventory(root: Path, budget=2*GIB, *, crate_only=False):
                     direct(path)
             except (FileNotFoundError, ValueError):
                 continue
-            items[str(p)] = (p, kind, wid)
-    ranked, children = [], {}
-    for size, p, kind, wid in measured(items):
-        if kind == "rust-incremental" and (crate_only or size > budget):
-            try:
-                for child in p.iterdir():
-                    if CRATE_DIR.fullmatch(child.name) and not child.is_symlink() and child.is_dir():
-                        children[str(child)] = (child, kind, wid)
-            except FileNotFoundError:
-                continue
+            if kind == "rust-incremental" and crate_only:
+                # The native actuator consumes a crate, not its parent.
+                # Rank exactly those leaves without recursively measuring
+                # the enclosing tree first. The effect requalifies bytes.
+                collect_crates(p, kind, wid)
+            else:
+                items[str(p)] = (p, kind, wid)
+    ranked = []
+    for size, p, kind, wid in measured(items, count_links=crate_only):
+        if kind == "rust-incremental" and size > budget:
+            collect_crates(p, kind, wid)
         else:
             ranked.append((size, p, kind, wid))
-    ranked.extend(measured(children))
+    ranked.extend(measured(children, count_links=crate_only))
     return sorted(ranked, key=lambda row: (-row[0], str(row[1])))[:80]
 
 
