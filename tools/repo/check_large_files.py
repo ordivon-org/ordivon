@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -40,7 +41,7 @@ def tracked_sizes(root: Path) -> dict[str, int]:
 
 
 def load_allowlist(
-    path: Path, *, tracked_paths: Collection[str] | None = None,
+    path: Path, *, tracked_paths: Collection[str] | None = None, root: Path = ROOT,
 ) -> tuple[int, dict[str, int]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if set(data) - {"limit_bytes", "file"}:
@@ -78,6 +79,24 @@ def load_allowlist(
                 raise AllowlistError(f"{name}: invalid retention reference {ref!r}")
         if len(set(references)) != len(references):
             raise AllowlistError(f"{name}: duplicate retention reference")
+        if basis == "manifest_member":
+            target = root / name
+            for ref in references:
+                manifest = root / ref
+                if not all(p.resolve().is_relative_to(root.resolve()) for p in (target, manifest)):
+                    raise AllowlistError(f"{name}: manifest binding escapes repository")
+                if not target.is_relative_to(manifest.parent):
+                    raise AllowlistError(f"{name}: outside manifest scope")
+                member = target.relative_to(manifest.parent).as_posix()
+                matches = [
+                    digest for line in manifest.read_text(encoding="utf-8").splitlines()
+                    for digest, sep, relative in [line.partition("  ")]
+                    if sep and relative == member
+                ]
+                with target.open("rb") as stream:
+                    observed = hashlib.file_digest(stream, "sha256").hexdigest()
+                if matches != [observed]:
+                    raise AllowlistError(f"{name}: manifest membership or digest mismatch")
         if name in allowed:
             raise AllowlistError(f"{name}: listed more than once")
         allowed[name] = max_bytes

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import subprocess
 import tempfile
@@ -123,6 +124,30 @@ class AllowlistTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(module.AllowlistError):
                 module.load_allowlist(self.write(text))
+
+    def test_manifest_member_requires_exact_path_and_digest(self) -> None:
+        config = self.write(
+            'limit_bytes = 10\n[[file]]\npath = "render/a.bin"\nmax_bytes = 20\n'
+            'basis = "manifest_member"\nreferences = ["manifest.sha256"]\n'
+        )
+        root = config.parent
+        (root / "render").mkdir()
+        (root / "render/a.bin").write_bytes(b"x" * 20)
+        manifest = root / "manifest.sha256"
+        digest = hashlib.sha256(b"x" * 20).hexdigest()
+        line = f"{digest}  render/a.bin\n"
+        tracked = {"render/a.bin", "manifest.sha256"}
+        manifest.write_text(line)
+        self.assertEqual(module.load_allowlist(config, tracked_paths=tracked, root=root), (10, {"render/a.bin": 20}))
+        for content in (
+            f"{digest}  render/b.bin\n",
+            f"{'0' * 64}  render/a.bin\n",
+            line + line,
+            f"{digest}  elsewhere/a.bin\n",
+        ):
+            manifest.write_text(content)
+            with self.subTest(content=content), self.assertRaises(module.AllowlistError):
+                module.load_allowlist(config, tracked_paths=tracked, root=root)
 
     def test_empty_allowlist_is_valid(self) -> None:
         self.assertEqual(module.load_allowlist(self.write("limit_bytes = 10\n")), (10, {}))
