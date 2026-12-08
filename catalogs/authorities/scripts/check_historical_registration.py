@@ -22,6 +22,10 @@ GIT = shutil.which("git")
 
 # Per-object raw payload budget, not a bound on the whole parsed catalogue.
 MAX_RECORD_BYTES = 8 * 1024 * 1024
+# Optional cross-cut memo only; exhaustion must never reject a valid record.
+# Charge the raw source size and a fixed metadata allowance per entry.
+MAX_REUSE_BYTES = 8 * 1024 * 1024
+MEMO_ENTRY_OVERHEAD = 256
 
 
 def git(*args: str) -> bytes:
@@ -69,6 +73,7 @@ def read_projections(oids: list[bytes], cache: dict[bytes, tuple]) -> None:
                     record["id"],
                     record["provenance"]["registeredDate"],
                     record["provenance"]["registrationBasis"],
+                    size,
                 )
             child.stdin.close()
             if child.stdout.read(1):
@@ -86,8 +91,6 @@ def registered_at(
 ) -> dict[str, dict]:
     if not REVISION.fullmatch(revision):
         raise ValueError("Git source revision must be an explicit hexadecimal commit")
-    if cache is None:
-        cache = {}
     entries = []
     for row in git("ls-tree", "-r", "-z", revision, "--", RECORDS).split(b"\0"):
         if not row:
@@ -99,12 +102,23 @@ def registered_at(
         if kind != b"blob" or not re.fullmatch(rb"[0-9a-f]{40}|[0-9a-f]{64}", oid):
             raise ValueError("Authority record is not a Git blob")
         entries.append((name.decode("utf-8"), oid))
-    read_projections(
-        list(dict.fromkeys(oid for _, oid in entries if oid not in cache)), cache
-    )
+    # Required output is proportional to the catalogue. The optional
+    # cross-cut memo may retain only a bounded raw-source charge.
+    ids = list(dict.fromkeys(oid for _, oid in entries))
+    projections = {oid: cache[oid] for oid in ids if cache is not None and oid in cache}
+    missing = [oid for oid in ids if oid not in projections]
+    read_projections(missing, projections)
+    if cache is not None:
+        charged = sum(value[3] + MEMO_ENTRY_OVERHEAD for value in cache.values())
+        for oid in missing:
+            value = projections[oid]
+            cost = value[3] + MEMO_ENTRY_OVERHEAD
+            if charged + cost <= MAX_REUSE_BYTES:
+                cache[oid] = value
+                charged += cost
     records = {}
     for path, oid in entries:
-        identifier, date, basis = cache[oid]
+        identifier, date, basis, _ = projections[oid]
         if identifier in records:
             raise ValueError(f"duplicate Authority identity: {identifier}")
         records[identifier] = {

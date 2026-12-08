@@ -386,6 +386,31 @@ class AuthorityCatalogTests(unittest.TestCase):
                 ):
                     history.registered_at(base)
 
+    def test_registration_memo_budget_does_not_change_consumer_result(self):
+        import subprocess
+        from unittest.mock import patch
+
+        from catalogs.authorities.scripts import (
+            check_historical_registration as history,
+        )
+
+        head = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        expected = history.registered_at(head)
+        cache = {}
+        with patch.object(history, "MAX_REUSE_BYTES", 0, create=True):
+            self.assertEqual(history.registered_at(head, cache=cache), expected)
+            self.assertEqual(cache, {})
+            self.assertEqual(history.registered_at(head, cache=cache), expected)
+        with patch.object(history, "MAX_REUSE_BYTES", 4096):
+            self.assertEqual(history.registered_at(head, cache=cache), expected)
+            self.assertGreater(len(cache), 0)
+            self.assertLessEqual(
+                sum(v[3] + history.MEMO_ENTRY_OVERHEAD for v in cache.values()), 4096
+            )
+            self.assertEqual(history.registered_at(head, cache=cache), expected)
+
     def test_registration_native_batch_framing_fails_closed(self):
         import io
         from unittest.mock import patch
