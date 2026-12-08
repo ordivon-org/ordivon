@@ -8,7 +8,7 @@ import math
 import re
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote
 
 import tomllib
@@ -247,11 +247,14 @@ OWNER_LEGO_PLANS = (
 # Other already-consumed Owner versions and named carriers do not share the R1
 # node/edge/slice graph schema. Register their physical source declarations,
 # not a fabricated universal LEGO schema or duplicate Owner implementation.
-OWNER_LEGO_PLAN_PROJECTIONS = {
-    "capabilities/artifact/planning/lego-plan-r2.json": 2,
-    "services/host/planning/lego-plan-r3.json": 3,
-    # The named Windows R2 carrier deliberately retains its original schema v1.
-    "services/gateway/planning/lego-plan-windows-carrier-r2.json": 1,
+ProjectionTruthRole = Literal[
+    "planning-projection-not-project-truth",
+    "source-current-owner-map-not-runtime-truth",
+]
+OWNER_LEGO_PLAN_PROJECTIONS: dict[str, tuple[int, ProjectionTruthRole]] = {
+    "capabilities/artifact/planning/lego-plan-r2.json": (2, "planning-projection-not-project-truth"),
+    "services/host/planning/lego-plan-r3.json": (3, "source-current-owner-map-not-runtime-truth"),
+    "services/gateway/planning/lego-plan-windows-carrier-r2.json": (1, "planning-projection-not-project-truth"),
 }
 
 
@@ -362,7 +365,7 @@ def validate_owner_plan_projection_carriers(root: Path) -> None:
     contain canonical JSON and a typed Owner/SourceCut envelope. This is not a
     claim that arbitrary R2/R3 semantics or real consumers are verified.
     """
-    for relative, version in OWNER_LEGO_PLAN_PROJECTIONS.items():
+    for relative, (version, truth_role) in OWNER_LEGO_PLAN_PROJECTIONS.items():
         projection = _load_json(
             _source_bound_file(root, relative, "registered Owner plan projection")
         )
@@ -370,8 +373,8 @@ def validate_owner_plan_projection_carriers(root: Path) -> None:
             raise ArchitectureDocsError(f"Owner plan projection schemaVersion drift: {relative}")
         if projection.get("kind") != "ordivon.project-lego-plan":
             raise ArchitectureDocsError(f"Owner plan projection kind drift: {relative}")
-        if not isinstance(projection.get("truthRole"), str) or not projection["truthRole"].strip():
-            raise ArchitectureDocsError(f"Owner plan projection truthRole missing: {relative}")
+        if projection.get("truthRole") != truth_role:
+            raise ArchitectureDocsError(f"Owner plan projection truthRole drift: {relative}")
         project = projection.get("project")
         if not isinstance(project, dict) or not isinstance(project.get("id"), str) or not project["id"].strip():
             raise ArchitectureDocsError(f"Owner plan projection identity missing: {relative}")
