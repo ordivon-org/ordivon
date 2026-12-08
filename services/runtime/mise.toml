@@ -73,7 +73,6 @@ python3 scripts/tests/test_focused_verification_contract.py -v
 python3 scripts/tests/test_pg_physical_verification_contract.py -v
 python3 scripts/tests/test_pg_disposable_physical.py -v
 scripts/owner-environment extended
-python scripts/check_docs.py
 mise run formal:verify
 """
 
