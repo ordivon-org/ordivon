@@ -114,7 +114,7 @@ mod resident_credit_tests {
             pids: 16,
             ..Default::default()
         };
-        let result = (|| {
+        let result = {
             std::fs::write(root.join("memory.current"), "640\n").unwrap();
             std::fs::write(root.join("pids.current"), "3\n").unwrap();
             std::fs::write(
@@ -128,7 +128,7 @@ mod resident_credit_tests {
             std::fs::write(root.join("memory.stat"), "anon invalid\nshmem 0\n").unwrap();
             assert!(unspent_native_allocation(&root, &request).is_err());
             observed
-        })();
+        };
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(result, (832, 13));
     }
