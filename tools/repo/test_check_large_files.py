@@ -114,6 +114,20 @@ class AllowlistTests(unittest.TestCase):
             (10, {"a": 20}),
         )
 
+    def test_top_level_prose_and_invalid_container_are_rejected(self) -> None:
+        for text in (
+            'limit_bytes = 10\ndescription = "anything"\n',
+            'limit_bytes = 10\nfile = ""\n',
+            'limit_bytes = 10\nfile = [1]\n',
+            'limit_bytes = 10\n[file]\npath = "a"\n',
+        ):
+            with self.subTest(text=text), self.assertRaises(module.AllowlistError):
+                module.load_allowlist(self.write(text))
+
+    def test_empty_allowlist_is_valid(self) -> None:
+        self.assertEqual(module.load_allowlist(self.write("limit_bytes = 10\n")), (10, {}))
+        self.assertEqual(module.load_allowlist(self.write("limit_bytes = 10\nfile = []\n")), (10, {}))
+
     def test_duplicate_path_is_rejected(self) -> None:
         entry = '[[file]]\npath = "a"\nmax_bytes = 20\nbasis = "production_output"\nreferences = ["evidence.json"]\n'
         path = self.write("limit_bytes = 10\n" + entry + entry)

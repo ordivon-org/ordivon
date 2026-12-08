@@ -43,11 +43,16 @@ def load_allowlist(
     path: Path, *, tracked_paths: Collection[str] | None = None,
 ) -> tuple[int, dict[str, int]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if set(data) - {"limit_bytes", "file"}:
+        raise AllowlistError("invalid allowlist fields")
+    rows = data.get("file", [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise AllowlistError("file must be an array of tables")
     limit = data.get("limit_bytes")
     if type(limit) is not int or limit <= 0:
         raise AllowlistError("limit_bytes must be a positive integer")
     allowed: dict[str, int] = {}
-    for row in data.get("file", []):
+    for row in rows:
         name = row.get("path")
         max_bytes = row.get("max_bytes")
         basis = row.get("basis")
