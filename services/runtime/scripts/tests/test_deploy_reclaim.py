@@ -864,6 +864,124 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertIn(b"37", stderr)
             self.assertFalse(manifest.exists())
 
+    def test_prepare_transfers_exclusive_private_artifacts_without_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            cargo = fake_cargo_for_default_release(root)
+            with cargo.open("a") as stream:
+                stream.write(
+                    'stat -c "%d:%i" "$target/release/ordivon-runtime" > "'
+                    + str(root / "staged-inode") + '"\n'
+                )
+            candidate = repo / "target" / "release"
+            manifest = root / "candidate-manifest.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                    "--source-repo", str(repo), "--commit", commit,
+                    "--candidate-dir", str(candidate),
+                    "--candidate-manifest", str(manifest), "--cargo", str(cargo),
+                ],
+                cwd=REPO, check=True, text=True, capture_output=True,
+            )
+            artifact = candidate / "ordivon-runtime"
+            st = artifact.stat()
+            self.assertEqual(f"{st.st_dev}:{st.st_ino}", (root / "staged-inode").read_text().strip())
+            self.assertEqual(st.st_nlink, 1)
+            report = json.loads(completed.stdout)
+            record = next(item for item in report["artifacts"] if item["name"] == artifact.name)
+            self.assertEqual(record["digest"], "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest())
+            self.assertEqual(list(candidate.parent.glob(".build-*")), [])
+
+    def test_prepare_retires_private_cargo_aliases_before_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            cargo = fake_cargo_for_default_release(root)
+            with cargo.open("a") as stream:
+                stream.write(
+                    'mkdir -p "$target/release/deps"\n'
+                    'ln "$target/release/ordivon-runtime" "$target/release/deps/runtime-hash"\n'
+                    'stat -c "%d:%i" "$target/release/ordivon-runtime" > "'
+                    + str(root / "staged-inode") + '"\n'
+                    'ln "$target/release/ordivon-runtime-runner" "'
+                    + str(root / "external-alias") + '"\n'
+                )
+            candidate = repo / "target" / "release"
+            manifest = root / "candidate-manifest.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                    "--source-repo", str(repo), "--commit", commit,
+                    "--candidate-dir", str(candidate),
+                    "--candidate-manifest", str(manifest), "--cargo", str(cargo),
+                ],
+                cwd=REPO, check=True, text=True, capture_output=True,
+            )
+            runtime = candidate / "ordivon-runtime"
+            st = runtime.stat()
+            self.assertEqual(f"{st.st_dev}:{st.st_ino}", (root / "staged-inode").read_text().strip())
+            self.assertEqual(st.st_nlink, 1)
+            runner = candidate / "ordivon-runtime-runner"
+            alias = root / "external-alias"
+            self.assertNotEqual(runner.stat().st_ino, alias.stat().st_ino)
+            original = runner.read_bytes()
+            alias.write_bytes(b"external mutation")
+            self.assertEqual(runner.read_bytes(), original)
+            records = json.loads(completed.stdout)["artifacts"]
+            for record in records:
+                self.assertEqual(record["digest"], "sha256:" + hashlib.sha256(
+                    (candidate / record["name"]).read_bytes()).hexdigest())
+            self.assertEqual(list(candidate.parent.glob(".build-*")), [])
+
+    def test_private_artifact_publication_preserves_copy_fallbacks(self) -> None:
+        import errno
+        import stat
+
+        scripts_path = str(REPO / "scripts")
+        sys.path.insert(0, scripts_path)
+        try:
+            module = runpy.run_path(str(REPO / "scripts/ordivon-runtime-deploy"))
+        finally:
+            sys.path.remove(scripts_path)
+        publish = module["publish_private_artifact"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            destination = root / "destination"
+            source.write_bytes(b"validated")
+            source.chmod(0o755)
+            alias = root / "external-alias"
+            os.link(source, alias)
+            publish(source, destination, mode=0o755)
+            self.assertEqual(destination.read_bytes(), b"validated")
+            self.assertNotEqual(destination.stat().st_ino, alias.stat().st_ino)
+            alias.write_bytes(b"modified")
+            self.assertEqual(destination.read_bytes(), b"validated")
+            alias.unlink()
+            source.write_bytes(b"cross-device")
+            replace = os.replace
+
+            def cross_device(src, dst):
+                if src == source:
+                    raise OSError(errno.EXDEV, "cross device")
+                return replace(src, dst)
+
+            with patch.object(os, "replace", side_effect=cross_device):
+                publish(source, destination, mode=0o755)
+            self.assertTrue(source.exists())
+            self.assertEqual(destination.read_bytes(), b"cross-device")
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o755)
+            source.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, "changed type or mode"):
+                publish(source, destination, mode=0o755)
+            self.assertEqual(destination.read_bytes(), b"cross-device")
+
     def test_default_prepare_binds_complete_release_artifact_set(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
