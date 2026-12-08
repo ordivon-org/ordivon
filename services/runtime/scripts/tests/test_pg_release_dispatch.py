@@ -1,8 +1,10 @@
 """Independent host-operator release dispatcher: no new Registry or scheduler."""
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -269,7 +271,11 @@ class PgReleaseDispatchTests(unittest.TestCase):
              patch.object(dispatcher.operator,"pg_connection",return_value=context),\
              patch.object(dispatcher.operator,"qualified_operator") as qualify,\
              patch.object(dispatcher.operator,"apply_release") as apply:
-            self.assertEqual(dispatcher.sweep(config),0)
+            with contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(dispatcher.sweep(config),0)
+        record=json.loads(stream.getvalue())
+        self.assertIs(type(record["pending"]),int)
+        self.assertEqual(record, {"pending": 0, "effect": "none"})
         qualify.assert_called_once()
         apply.assert_not_called()
 
@@ -291,7 +297,12 @@ class PgReleaseDispatchTests(unittest.TestCase):
             patch.object(dispatcher.operator,"apply_release",
                 return_value={"status":"deployed","pgTerminal":"succeeded"}) as apply,
         ):
-            self.assertEqual(dispatcher.sweep(config),0)
+            with contextlib.redirect_stdout(io.StringIO()) as stream:
+                self.assertEqual(dispatcher.sweep(config),0)
+        record=json.loads(stream.getvalue())
+        self.assertIs(type(record["pending"]),int)
+        self.assertEqual(record, {"pending": 1, "effectId": row["effect_id"],
+                                  "status": "deployed", "pgTerminal": "succeeded"})
         qualify.assert_called_once()
         apply.assert_called_once()
         exact=apply.call_args.args[0]
@@ -309,8 +320,10 @@ class PgReleaseDispatchTests(unittest.TestCase):
              patch.object(dispatcher.operator,"pg_connection",return_value=context),\
              patch.object(dispatcher.operator,"qualified_operator"),\
              patch.object(dispatcher.operator,"apply_release") as apply:
-            with self.assertRaisesRegex(RuntimeError,"more than one"):
-                dispatcher.sweep(config)
+            with contextlib.redirect_stdout(io.StringIO()) as stream:
+                with self.assertRaisesRegex(RuntimeError,"more than one"):
+                    dispatcher.sweep(config)
+        self.assertEqual(stream.getvalue(), "")
         apply.assert_not_called()
 
 
