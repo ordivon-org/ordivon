@@ -189,6 +189,19 @@ class PressureCacheCycle(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.g.admit_new_cycle(observation, 25, False)
 
+    def test_native_observation_has_one_total_deadline(self):
+        import subprocess
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "ordivon-runtime-pressure-control").write_text(
+                "import time; time.sleep(5)")
+            args = SimpleNamespace(policy_file=root / "policy", state_file=root / "state")
+            with patch.object(self.g, "HERE", root):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    self.g.qualified_observation(args, [root / "env"], timeout=0.15)
+            self.assertFalse(args.state_file.exists())
+
     def test_actual_cycle_consumer_persists_backoff_and_skips_new_inventory(self):
         import os
         from types import SimpleNamespace
