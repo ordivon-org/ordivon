@@ -111,7 +111,10 @@ def cycle(free, inventory, evict, trigger, target, budget, apply, ledger=None):
     if before >= trigger and not outcomes:
         report["status"] = "above-trigger"
         return report
-    for row in inventory():
+    # A recovered ledger can already satisfy the cycle termination contract.
+    # Do not materialize an expensive inventory before checking that contract.
+    rows = () if before >= target or candidates >= 12 or len(outcomes) >= 80 else inventory()
+    for row in rows:
         if free() >= target or candidates >= 12 or len(outcomes) >= 80:
             break
         if ledger is not None and any(x["scope"] == scope_key(row) for x in outcomes):

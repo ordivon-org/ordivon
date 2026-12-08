@@ -145,6 +145,27 @@ class PressureCacheCycle(unittest.TestCase):
     def setUpClass(cls):
         cls.g = load()
 
+    def test_completed_cycle_never_inventories_again(self):
+        for count, size in ((12, 1), (80, 0)):
+            with self.subTest(count=count):
+                outcomes = [{"allocatedBytes": size, "scope": str(i)} for i in range(count)]
+                ledger = {"outcomes": outcomes}
+                def forbidden():
+                    self.fail("terminal cycle must not scan the filesystem")
+                report = self.g.cycle(lambda: 1, forbidden, forbidden, 2, 3, 100, True, ledger)
+                self.assertEqual(report["eligibleBytes"], count * size)
+                self.assertEqual(report["evicted"], count if size else 0)
+                self.assertEqual(report["freeAfter"], 1)
+
+    def test_recovered_cycle_at_target_never_inventories_again(self):
+        ledger = {"outcomes": [{"allocatedBytes": 1, "scope": "recovered"}]}
+        def forbidden():
+            self.fail("already satisfied target must not scan the filesystem")
+        report = self.g.cycle(lambda: 3, forbidden, forbidden, 2, 3, 100, True, ledger)
+        self.assertEqual(report["eligibleBytes"], 1)
+        self.assertEqual(report["evicted"], 1)
+        self.assertEqual(report["freeAfter"], 3)
+
     def test_unrelated_or_linked_file_prevents_detach(self):
         with tempfile.TemporaryDirectory() as temp:
             p = Path(temp)
