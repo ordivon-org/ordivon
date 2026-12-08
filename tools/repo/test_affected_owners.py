@@ -425,6 +425,27 @@ class AffectedOwnersTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "duplicate root"):
                     read()
 
+    def test_source_region_cannot_admit_unregistered_executable_path(self) -> None:
+        text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
+        path = "services/zero-prose-fixture/probe.py"
+        row = (
+            '\nname = "zero-prose-fixture"\n'
+            'root = "services/zero-prose-fixture/"\n'
+            'verify_task = "zero-prose-fixture:verify"\n'
+        )
+        region_text = text + "\n[[source_regions]]" + row + 'paths = ["services/zero-prose-fixture/"]\n'
+        region = MODULE.parse_owners(region_text)
+        self.assertEqual(region, MODULE.OWNERS)
+        self.assertEqual(MODULE.owners_for_paths([path], owners=region), ())
+        with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+            MODULE.require_registered_execution_paths([path], owners=region)
+        registered = MODULE.parse_owners(text + "\n[[owners]]" + row)
+        MODULE.require_registered_execution_paths([path], owners=registered)
+        self.assertEqual(
+            [o.name for o in MODULE.owners_for_paths([path], owners=registered)],
+            ["zero-prose-fixture"],
+        )
+
     def test_manifest_rejects_duplicate_names(self) -> None:
         content = """schema_version = 1
 kind = "ordivon.repo-owner-manifest"
