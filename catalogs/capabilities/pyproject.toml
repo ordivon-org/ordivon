@@ -2,7 +2,7 @@
 name = "ordivon-capability-catalog-verification"
 version = "0.1.0"
 description = "Native dependency environment for capability catalog verification"
-requires-python = "==3.15.1"
+requires-python = "==3.15.2"
 dependencies = []
 
 [dependency-groups]
