@@ -27,6 +27,30 @@ pub struct ExecutionBudget {
 }
 
 impl ExecutionBudget {
+    /// For new admission only: when the caller supplies hard ceilings but
+    /// no separate estimate, reserve those ceilings instead of pretending a
+    /// potentially multi-GiB workload fits the legacy 128 MiB default.
+    /// Explicit estimates remain intentional; the existing admission checks
+    /// require them to fit their ceilings. Persisted plans are not rewritten.
+    pub(crate) fn effective_resource_scheduling(
+        &self,
+    ) -> crate::resource_scheduling::ResourceScheduling {
+        if let Some(spec) = &self.scheduling {
+            return spec.clone();
+        }
+        let mut spec = crate::resource_scheduling::ResourceScheduling::default();
+        if let Some(max) = self.memory_max_bytes {
+            spec.resources.memory_bytes = max;
+        }
+        if let Some(max) = self.tasks_max {
+            spec.resources.pids = max;
+        }
+        if let Some(max) = self.cpu_quota_percent {
+            spec.resources.cpu_millis = max.saturating_mul(10);
+        }
+        spec
+    }
+
     pub fn is_empty(&self) -> bool {
         self.scheduling.is_none()
             && self.memory_max_bytes.is_none()
@@ -154,4 +178,49 @@ pub(crate) struct SubmitRequest {
     pub host_dependencies: Vec<HostDependencyBinding>,
     pub plan: RuntimeExecutionPlan,
     pub global_limit: u32,
+}
+
+#[cfg(test)]
+mod resource_admission_budget_tests {
+    use super::*;
+    use crate::resource_scheduling::ResourceScheduling;
+
+    #[test]
+    fn omitted_estimates_reserve_explicit_native_ceilings() {
+        let budget = ExecutionBudget {
+            memory_max_bytes: Some(2 * 1024 * 1024 * 1024),
+            tasks_max: Some(64),
+            cpu_quota_percent: Some(150),
+            ..Default::default()
+        };
+        let spec = budget.effective_resource_scheduling();
+        assert_eq!(spec.resources.memory_bytes, 2 * 1024 * 1024 * 1024);
+        assert_eq!(spec.resources.pids, 64);
+        assert_eq!(spec.resources.cpu_millis, 1500);
+        let small = ExecutionBudget {
+            memory_max_bytes: Some(64 * 1024 * 1024),
+            tasks_max: Some(4),
+            cpu_quota_percent: Some(5),
+            ..Default::default()
+        }
+        .effective_resource_scheduling();
+        assert_eq!(small.resources.memory_bytes, 64 * 1024 * 1024);
+        assert_eq!(small.resources.pids, 4);
+        assert_eq!(small.resources.cpu_millis, 50);
+    }
+
+    #[test]
+    fn explicit_estimates_and_legacy_defaults_are_unchanged() {
+        let explicit = ResourceScheduling::default();
+        let budget = ExecutionBudget {
+            scheduling: Some(explicit.clone()),
+            memory_max_bytes: Some(2 * 1024 * 1024 * 1024),
+            ..Default::default()
+        };
+        assert_eq!(budget.effective_resource_scheduling(), explicit);
+        assert_eq!(
+            ExecutionBudget::default().effective_resource_scheduling(),
+            explicit
+        );
+    }
 }
