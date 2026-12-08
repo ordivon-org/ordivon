@@ -135,6 +135,13 @@ fn native_allocation_missing_unit_reserves_full_budget_but_malformed_is_unknown(
     assert_eq!(error.code, RuntimeErrorCode::ToolFailed);
     fs::write(group.join("memory.current"), "128\n").unwrap();
     assert_eq!(
+        unspent_native_allocation(&group, &request)
+            .expect_err("missing memory.stat is UNKNOWN")
+            .code,
+        RuntimeErrorCode::ToolFailed
+    );
+    fs::write(group.join("memory.stat"), "anon 128\nshmem 0\n").unwrap();
+    assert_eq!(
         unspent_native_allocation(&group, &request).unwrap(),
         (896, 13)
     );

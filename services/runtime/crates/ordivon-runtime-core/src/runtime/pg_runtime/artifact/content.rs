@@ -3,8 +3,8 @@
 use super::PathBuf;
 use super::{
     io, require_pg_artifact_identity, require_pg_artifact_origin, universal,
-    ArtifactContentMetadata, ArtifactContentReadResult, ArtifactContentRequest, PgRuntime,
-    RuntimeError, RuntimeErrorCode, RuntimeResult,
+    ArtifactContentMetadata, ArtifactContentReadResult, ArtifactContentRequest, PgAdmissionStore,
+    PgRuntime, RuntimeError, RuntimeErrorCode, RuntimeResult,
 };
 use std::path::Path;
 
@@ -14,17 +14,21 @@ impl PgRuntime {
         principal: &str,
         request: &ArtifactContentRequest,
     ) -> RuntimeResult<ArtifactContentReadResult> {
-        if request.schema_version != 1
-            || request.max_bytes == 0
-            || request.max_bytes > 4 * 1024 * 1024
-        {
-            return Err(RuntimeError::invalid(
-                "invalid artifact content bound",
-                "maxBytes",
-            ));
-        }
+        validate_content_request(request)?;
         let mut db = self.store()?;
-        self.authorize(&mut db, &request.job_id, principal)?;
+        self.read_artifact_content_in_store(&mut db, principal, request)
+    }
+
+    // The caller already owns a qualified connection. Authorization and
+    // fresh registration observation remain identical to the public reader.
+    pub(in crate::runtime::pg_runtime) fn read_artifact_content_in_store(
+        &self,
+        db: &mut PgAdmissionStore,
+        principal: &str,
+        request: &ArtifactContentRequest,
+    ) -> RuntimeResult<ArtifactContentReadResult> {
+        validate_content_request(request)?;
+        self.authorize(db, &request.job_id, principal)?;
         let row=db.client.query_opt(
             "SELECT a.bundle_path,r.relative_path,r.digest,r.byte_length,r.media_type,r.truncated,a.job_id              FROM artifacts r JOIN attempts a ON a.attempt_id=r.attempt_id              WHERE r.job_id=$1 AND r.artifact_id=$2",
             &[&request.job_id,&request.artifact_id]
@@ -68,4 +72,15 @@ impl PgRuntime {
             bytes,
         })
     }
+}
+
+fn validate_content_request(request: &ArtifactContentRequest) -> RuntimeResult<()> {
+    if request.schema_version != 1 || request.max_bytes == 0 || request.max_bytes > 4 * 1024 * 1024
+    {
+        return Err(RuntimeError::invalid(
+            "invalid artifact content bound",
+            "maxBytes",
+        ));
+    }
+    Ok(())
 }
