@@ -19,21 +19,21 @@ import stat
 from pathlib import Path
 import subprocess
 import sys
-import time
 
-from native_generation import GenerationStore, atomic_file, digest, directory_sync
+from native_generation import (EFFECT_LOCK, PENDING_PUT, SVC_NAME, TIMER_NAME, UNIT_DIR,
+                               GenerationStore, atomic_file, digest, drain_recovery_service,
+                               finish_publication, read_preimage, restore_release, resume_recovery_timer,
+                               rollback_publication, write_publication)
 
 from release_unit_evidence import (UNIT_PROPERTIES, require_calendar,
                                    require_command, require_loaded_identity)
 
 SOURCE = Path(__file__).resolve().parent
 DEST = Path("/usr/local/libexec/network-v2/gluetun-native")
-SVC_NAME = "network-v2-gluetun-owned-reconcile.service"
 SOURCE_SVC = SOURCE / "systemd" / SVC_NAME
-INSTALLED_SVC = Path("/etc/systemd/system") / SVC_NAME
-TIMER_NAME = "network-v2-gluetun-owned-reconcile.timer"
+INSTALLED_SVC = UNIT_DIR / SVC_NAME
 SOURCE_TIMER = SOURCE / "systemd" / TIMER_NAME
-INSTALLED_TIMER = Path("/etc/systemd/system") / TIMER_NAME
+INSTALLED_TIMER = UNIT_DIR / TIMER_NAME
 FILES = (
     "native_profile.py",
     "observe_active.py",
@@ -48,16 +48,21 @@ FILES = (
     "config/recovery-hints.json",
 )
 EFFECT = str(DEST / "native_generation.py")
-PENDING_PUT = Path("/run/network-v2-gluetun-native-pending-put")
+PUBLISH_UNIT = "network-v2-gluetun-native-publish"
+MAINTENANCE_CONDITION = ["/usr/bin/systemctl", "is-enabled", "--quiet", "network-v2-gluetun-owned.target"]
+PUBLICATION_CONDITION = ["/usr/bin/python3", EFFECT, "--recover-publication"]
 LEGACY_ATTEMPT = Path("/run/network-v2-gluetun-native-switch-last-attempt")
 PROC = Path("/proc")
-EFFECT_LOCK = Path("/run/network-v2-gluetun-native-switch.lock")
 
 
 def run(*args: str, timeout: int = 25) -> str:
     return subprocess.run(
         list(args), check=True, capture_output=True, text=True, timeout=timeout,
     ).stdout.strip()
+
+
+def systemctl(*args: str) -> str:
+    return run("/usr/bin/systemctl", *args)
 
 
 def read_unit_property(unit: str, interface: str, prop: str) -> object:
@@ -110,6 +115,10 @@ def validate_source() -> dict[str, object]:
     clause = f"ExecStartPost=/usr/bin/python3 {EFFECT} --recover"
     if content.splitlines().count(clause) != 1:
         raise ValueError("Native reconcile does not invoke exactly one official-switch consumer")
+    conditions = [line.removeprefix("ExecCondition=") for line in content.splitlines()
+                  if line.startswith("ExecCondition=")]
+    if conditions != [" ".join(MAINTENANCE_CONDITION), " ".join(PUBLICATION_CONDITION)]:
+        raise ValueError("Unexpected native recovery publication conditions")
     if "TimeoutStartSec=4min" not in content:
         raise ValueError("Native one-shot timeout cannot cover bounded recovery trial")
     if content.count("ExecStart=/usr/bin/systemctl start network-v2-gluetun-owned.service network-v2-gluetun-owned-adapter.service") != 1:
@@ -141,6 +150,8 @@ def verify(*, dest: Path = DEST, verify_systemd: bool = True,
     validate_source()
     require_equal_bytes(SOURCE / "native_generation.py", dest / "native_generation.py")
     store = GenerationStore(dest)
+    if staged_generation is None and os.path.lexists(store.publication):
+        raise ValueError("Native release publication is unfinished")
     dest = (store.snapshot() if staged_generation is None
             else store.verify_generation(staged_generation))
     for relative in FILES:
@@ -153,6 +164,12 @@ def verify(*, dest: Path = DEST, verify_systemd: bool = True,
             for prop in UNIT_PROPERTIES:
                 args.extend(("-p", prop))
             require_loaded_identity(run(*args), fragment)
+        conditions = read_unit_property(SVC_NAME, "Service", "ExecCondition")
+        rows = conditions.get("data") if isinstance(conditions, dict) else None
+        if not isinstance(rows, list) or len(rows) != 2:
+            raise ValueError("Unexpected loaded recovery conditions")
+        for row, argv in zip(rows, (MAINTENANCE_CONDITION, PUBLICATION_CONDITION), strict=True):
+            require_command(conditions | {"data": [row]}, argv)
         require_command(read_unit_property(SVC_NAME, "Service", "ExecStartPost"),
                         ["/usr/bin/python3", EFFECT, "--recover"])
         require_calendar(read_unit_property(TIMER_NAME, "Timer", "TimersCalendar"),
@@ -216,28 +233,6 @@ def load_prepaused_receipt(path: Path) -> dict:
         except (TypeError, ValueError, binascii.Error):
             raise ValueError("Invalid first-cut unit preimage") from None
     return receipt
-
-
-def read_preimage(path: Path) -> tuple[bytes, int, int, int] | None:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("Unexpected native release preimage type")
-        return stream.read(), stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
-
-
-def restore_preimage(path: Path, saved: tuple[bytes, int, int, int] | None) -> None:
-    if saved is None:
-        if os.path.lexists(path):
-            path.unlink()
-            directory_sync(path.parent)
-        return
-    data, mode, uid, gid = saved
-    atomic_file(path, data, mode, owner=(uid, gid))
 
 
 def start_ticks(pid: int) -> int:
@@ -332,6 +327,8 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
         # During migration the running timer may still point at the legacy flat
         # tree. Stop admission to that timer, then let its service drain.
         # Never stop the VPN provider, adapter, mobile service, or their tasks.
+        if os.path.lexists(store.publication):
+            raise ValueError("Previous native release publication is unfinished")
         store.setup()
         token = store.stage({name: payload_file(SOURCE, name).read_bytes() for name in FILES})
         launcher = DEST / "native_generation.py"
@@ -341,9 +338,10 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
         previous = preimages[pointer]
         if previous is not None:
             store.verify_generation(previous[0].decode("ascii").strip())
-        elif PENDING_PUT.exists():
+        elif os.path.lexists(PENDING_PUT):
             raise ValueError("Legacy recovery migration cannot preserve an unresolved write")
-        started = False
+        if prepaused is None:
+            write_publication(store, preimages.values())
         pause_requested = False
         changed = False
         effects_gate = contextlib.ExitStack()
@@ -352,18 +350,13 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
                 # systemd may stop the timer even if systemctl loses its reply.
                 pause_requested = True
                 run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
-            until = time.monotonic() + 15
-            while run("/usr/bin/systemctl", "show", SVC_NAME, "-p",
-                      "ActiveState", "--value") not in ("inactive", "failed"):
-                if time.monotonic() >= until:
-                    raise ValueError("Recovery service has not drained")
-                time.sleep(0.25)
+            drain_recovery_service(systemctl)
             fd = os.open(EFFECT_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             effects_gate.callback(os.close, fd)
             # Serialize the first transition with any legacy manual caller
             # using the original native switch lock as well as the timer.
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if previous is None and PENDING_PUT.exists():
+            if previous is None and os.path.lexists(PENDING_PUT):
                 raise ValueError("Legacy recovery did not drain to a known outcome")
             if prepaused is not None:
                 require_prepaused(prepaused, store, initial=True)
@@ -374,7 +367,9 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
             if prepaused is None:
                 store.activate(token)
             run("/usr/bin/systemctl", "daemon-reload", timeout=25)
-            receipt = verify() if prepaused is None else verify(staged_generation=token)
+            if prepaused is None and store.token() != token:
+                raise ValueError("Native recovery pointer differs from staged generation")
+            receipt = verify(staged_generation=token)
             after = run("/usr/bin/systemctl", "show",
                         "network-v2-gluetun-owned.service", "-p", "MainPID", "--value")
             if before != after:
@@ -387,22 +382,24 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
                 # A newly resumed tick may briefly lose the nonblocking launch
                 # lock; it cannot use an unverified generation.
                 run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
-                started = True
                 if run("/usr/bin/systemctl", "show", TIMER_NAME, "-p",
                        "ActiveState", "--value") != "active":
                     raise ValueError("Recovery timer did not resume")
         except (OSError, ValueError, subprocess.SubprocessError):
-            if started or changed:
+            if changed:
                 run("/usr/bin/systemctl", "stop", TIMER_NAME, timeout=25)
             if changed:
-                for path, saved in preimages.items():
-                    restore_preimage(path, saved)
-                run("/usr/bin/systemctl", "daemon-reload", timeout=25)
+                restore_release(preimages, systemctl)
             # A flat legacy consumer may not know how to preserve a pending
             # PUT. Do not restore its timer if the outcome is still unknown.
-            if pause_requested and (previous is not None or not PENDING_PUT.exists()):
-                run("/usr/bin/systemctl", "start", TIMER_NAME, timeout=25)
+            if pause_requested and (previous is not None or not os.path.lexists(PENDING_PUT)):
+                resume_recovery_timer(systemctl)
+            if prepaused is None:
+                finish_publication(store)
             raise
+        else:
+            if prepaused is None:
+                finish_publication(store)
         finally:
             effects_gate.close()
     receipt["generation"] = token
@@ -417,12 +414,29 @@ def install(*, prepaused: dict | None = None) -> dict[str, object]:
     }
 
 
+def install_supervised() -> dict[str, object]:
+    if os.geteuid() != 0:
+        raise ValueError("Native provider recovery installation requires root")
+    # The manager retains responsibility for rollback if the install process dies.
+    response = run(
+        "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+        "--unit", PUBLISH_UNIT, "--property=Type=exec", "--property=RuntimeMaxSec=8min",
+        "--property=TimeoutStopSec=3min",
+        "--property=ExecStopPost=/usr/bin/python3 -E -B -m native_generation --rollback-install",
+        "--working-directory", str(SOURCE),
+        "/usr/bin/python3", "-E", "-B", "-m", "native_bundle", "--install-worker",
+        timeout=720,
+    )
+    return json.loads(response)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     options = parser.add_mutually_exclusive_group(required=True)
     options.add_argument("--validate", action="store_true")
     options.add_argument("--verify", action="store_true")
     options.add_argument("--install", action="store_true")
+    options.add_argument("--install-worker", action="store_true", help=argparse.SUPPRESS)
     options.add_argument("--install-prepaused", type=Path, metavar="ROOT_PRIVATE_RECEIPT")
     args = parser.parse_args()
     try:
@@ -431,6 +445,9 @@ def main() -> int:
         elif args.install_prepaused:
             result = install(prepaused=load_prepaused_receipt(args.install_prepaused))
         elif args.install:
+            result = install_supervised()
+        elif args.install_worker:
+            rollback_publication(GenerationStore(DEST))
             result = install()
         else:
             result = verify()

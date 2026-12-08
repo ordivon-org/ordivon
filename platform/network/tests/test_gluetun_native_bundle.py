@@ -15,6 +15,11 @@ spec.loader.exec_module(bundle)
 import native_generation
 
 
+def typed_commands(*commands):
+    return {"type": "a(sasbttttuii)",
+            "data": [[argv[0], list(argv), False, 0, 0, 0, 0, 0, 0, 0] for argv in commands]}
+
+
 def source_payload():
     return {name: (DIR / name).read_bytes() for name in bundle.FILES}
 
@@ -139,10 +144,14 @@ def test_native_loaded_identity_accepts_exact_metadata_without_claiming_executio
         fragment = bundle.INSTALLED_SVC if args[2] == bundle.SVC_NAME else bundle.INSTALLED_TIMER
         return f"NeedDaemonReload=no\nDropInPaths=\nFragmentPath={fragment}\nLoadState=loaded"
     monkeypatch.setattr(bundle, "run", fake_run)
-    monkeypatch.setattr(bundle, "read_unit_property", lambda unit, interface, prop:
-        {"type":"a(sasbttttuii)", "data":[["/usr/bin/python3",
-         ["/usr/bin/python3",bundle.EFFECT,"--recover"],False,0,0,0,0,0,0,0]]}
-        if prop=="ExecStartPost" else {"type":"a(sst)","data":[["OnCalendar","*-*-* *:*:00",0]]})
+    def typed_property(unit, interface, prop):
+        if prop == "ExecCondition":
+            return typed_commands(bundle.MAINTENANCE_CONDITION, bundle.PUBLICATION_CONDITION)
+        if prop == "ExecStartPost":
+            return typed_commands(["/usr/bin/python3", bundle.EFFECT, "--recover"])
+        return {"type": "a(sst)", "data": [["OnCalendar", "*-*-* *:*:00", 0]]}
+
+    monkeypatch.setattr(bundle, "read_unit_property", typed_property)
     receipt = bundle.verify(dest=dest)
     assert receipt["loadedIdentityChecked"] is True
     assert receipt["consumerExecutionProved"] is False
@@ -185,7 +194,8 @@ def test_native_staging_write_interruption_keeps_published_generation(published_
     assert not list(store.generations.glob(".staging-*"))
 
 
-@pytest.mark.parametrize("defect", ["extra-argument","extra-command","wrong-binary","ignore-errors","extra-calendar","wrong-calendar"])
+@pytest.mark.parametrize("defect", ["extra-argument","extra-command","wrong-binary","ignore-errors","extra-calendar","wrong-calendar",
+    "reordered-conditions","missing-condition","ignore-condition"])
 def test_loaded_contract_rejects_substring_only_match(published_bundle, monkeypatch, defect):
     dest = published_bundle.root
     monkeypatch.setattr(bundle, "INSTALLED_SVC", bundle.SOURCE_SVC)
@@ -193,12 +203,16 @@ def test_loaded_contract_rejects_substring_only_match(published_bundle, monkeypa
     row = ["/usr/bin/python3", ["/usr/bin/python3",bundle.EFFECT,"--recover"],False,0,0,0,0,0,0,0]
     commands = [row]
     calendar = [["OnCalendar","*-*-* *:*:00",0]]
+    conditions = typed_commands(bundle.MAINTENANCE_CONDITION, bundle.PUBLICATION_CONDITION)
     if defect == "extra-argument": row[1].append("--unexpected")
     elif defect == "extra-command": commands.append(row.copy())
     elif defect == "wrong-binary": row[0] += "-other"
     elif defect == "ignore-errors": row[2] = True
     elif defect == "extra-calendar": calendar.append(["OnCalendar","daily",0])
     elif defect == "wrong-calendar": calendar[0][1] += " UTC"
+    elif defect == "reordered-conditions": conditions["data"].reverse()
+    elif defect == "missing-condition": conditions["data"].pop()
+    elif defect == "ignore-condition": conditions["data"][1][2] = True
     def fake_run(*args, **kwargs):
         if args[-1] == "ExecStartPost":
             return "ExecStartPost=" + bundle.EFFECT + " --recover"
@@ -209,7 +223,8 @@ def test_loaded_contract_rejects_substring_only_match(published_bundle, monkeypa
     monkeypatch.setattr(bundle, "run", fake_run)
     monkeypatch.setattr(bundle, "read_unit_property",
         lambda unit, interface, prop: {"type":"a(sasbttttuii)","data":commands}
-        if prop=="ExecStartPost" else {"type":"a(sst)","data":calendar}, raising=False)
+        if prop=="ExecStartPost" else conditions if prop=="ExecCondition"
+        else {"type":"a(sst)","data":calendar}, raising=False)
     with pytest.raises(ValueError):
         bundle.verify(dest=dest)
 
@@ -290,7 +305,8 @@ def test_existing_installer_controls_timer_and_restores_preimage(tmp_path, monke
         assert args[1]=="daemon-reload" or args[2]==bundle.TIMER_NAME
         return ""
     monkeypatch.setattr(bundle,"run",mock_run)
-    def real_gate():
+    def real_gate(*, staged_generation):
+        assert store.token() == staged_generation
         assert store.token()!=old
         assert unit.read_bytes()==bundle.SOURCE_SVC.read_bytes()
         assert pending.read_bytes()==b"unchanged provider outcome"
@@ -478,3 +494,66 @@ def test_prepaused_stage_verifies_bundle_without_admitting_shared_launcher(tmp_p
     store.activate(receipt["generation"])
     assert generation.main() == 0
     assert len(calls) == 1
+
+
+def test_unfinished_publication_blocks_verify_and_generation_launch(published_bundle, monkeypatch):
+    store = published_bundle
+    assert bundle.verify(dest=store.root, verify_systemd=False)["nonsecretFileCount"] == len(bundle.FILES)
+    native_generation.write_publication(store, (None, None, None, None))
+
+    with pytest.raises(ValueError, match="publication is unfinished"):
+        bundle.verify(dest=store.root, verify_systemd=False)
+
+    def unexpected_execution(*_args):
+        pytest.fail("Uncommitted recovery generation was executed")
+
+    monkeypatch.setattr(native_generation, "GenerationStore", lambda: store)
+    monkeypatch.setattr(native_generation.sys, "argv", ["native_generation.py", "--recover"])
+    monkeypatch.setattr(native_generation.os, "execve", unexpected_execution)
+    assert native_generation.main() == 1
+
+
+@pytest.mark.parametrize("defect", ["public-receipt", "extra-preimage", "invalid-base64"])
+def test_invalid_publication_receipt_holds_without_touching_timer(tmp_path, monkeypatch, defect):
+    import json
+
+    store = native_generation.GenerationStore(tmp_path / "release", tmp_path / "release.lock")
+    store.setup()
+    preimages = [None, None, None, None]
+    if defect == "extra-preimage":
+        preimages.append(None)
+    if defect == "invalid-base64":
+        preimages[0] = ["invalid!", 0o644, 0, 0]
+    store.publication.touch()
+    contents = json.dumps({"version": 1, "preimages": preimages}).encode()
+    monkeypatch.setattr(native_generation, "read_preimage",
+                        lambda path: (contents, 0o644 if defect == "public-receipt" else 0o600, 0, 0))
+
+    def unexpected_effect(*_args):
+        pytest.fail("Invalid rollback receipt changed a systemd unit")
+
+    monkeypatch.setattr(native_generation, "systemctl", unexpected_effect)
+    with pytest.raises(ValueError):
+        native_generation.rollback_publication(store)
+    assert store.publication.exists()
+
+
+def test_install_uses_native_supervisor_for_its_publication_worker(tmp_path, monkeypatch):
+    source = tmp_path / "network checkout"
+    monkeypatch.setattr(bundle, "SOURCE", source)
+
+    def run(*argv, **_kwargs):
+        assert argv[0] == "/usr/bin/systemd-run"
+        assert "--wait" in argv and "--collect" in argv
+        assert argv[argv.index("--working-directory") + 1] == str(source)
+        assert argv[-3:] == ("-m", "native_bundle", "--install-worker")
+        assert "--property=ExecStopPost=/usr/bin/python3 -E -B -m native_generation --rollback-install" in argv
+        return '{"standing":"EXISTING_NATIVE_TIMER_CONSUMER_INSTALLED_LOADED"}'
+
+    monkeypatch.setattr(bundle, "run", run)
+    monkeypatch.setattr(bundle.os, "geteuid", lambda: 1000)
+    with pytest.raises(ValueError, match="requires root"):
+        bundle.install_supervised()
+
+    monkeypatch.setattr(bundle.os, "geteuid", lambda: 0)
+    assert bundle.install_supervised()["standing"] == "EXISTING_NATIVE_TIMER_CONSUMER_INSTALLED_LOADED"

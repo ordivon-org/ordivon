@@ -4,6 +4,7 @@ No process of its own. Mutable recovery state remains outside the release tree.
 """
 from __future__ import annotations
 import argparse
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -12,12 +13,21 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path("/usr/local/libexec/network-v2/gluetun-native")
 RELEASE_LOCK = Path("/run/network-v2-gluetun-native-release.lock")
 TOKEN = re.compile(r"[a-f0-9]{64}")
+SVC_NAME = "network-v2-gluetun-owned-reconcile.service"
+TIMER_NAME = "network-v2-gluetun-owned-reconcile.timer"
+UNIT_DIR = Path("/etc/systemd/system")
+PENDING_PUT = Path("/run/network-v2-gluetun-native-pending-put")
+EFFECT_LOCK = Path("/run/network-v2-gluetun-native-switch.lock")
+RECEIPT_LIMIT = 1048576
 
 def canonical(value):
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
@@ -58,12 +68,14 @@ class GenerationStore:
         self.root = Path(root)
         self.lock_file = Path(lock_file)
         self.generations = self.root / "generations"
+        self.publication = self.root / ".publication.json"
 
     @contextlib.contextmanager
-    def lock(self, *, exclusive):
+    def lock(self, *, exclusive, wait=False):
         fd = os.open(self.lock_file, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
-            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+            fcntl.flock(fd, mode if wait else mode | fcntl.LOCK_NB)
             yield fd
         finally:
             os.close(fd)
@@ -149,19 +161,147 @@ class GenerationStore:
             (self.root / "active").unlink(missing_ok=True)
             directory_sync(self.root)
 
+def read_preimage(path: Path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > RECEIPT_LIMIT:
+            raise ValueError("Unexpected native release preimage")
+        data = stream.read(RECEIPT_LIMIT + 1)
+        if len(data) > RECEIPT_LIMIT:
+            raise ValueError("Native release preimage exceeds receipt limit")
+        return data, stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid
+
+
+def restore_preimage(path: Path, saved):
+    if saved is None:
+        if os.path.lexists(path):
+            path.unlink()
+            directory_sync(path.parent)
+        return
+    data, mode, uid, gid = saved
+    atomic_file(path, data, mode, owner=(uid, gid))
+
+
+def write_publication(store, saved):
+    files = [None if item is None else [base64.b64encode(item[0]).decode("ascii"), *item[1:]]
+             for item in saved]
+    contents = canonical({"version": 1, "preimages": files})
+    if len(contents) > RECEIPT_LIMIT:
+        raise ValueError("Native release preimages exceed receipt limit")
+    atomic_file(store.publication, contents, 0o600)
+
+
+def read_publication(store):
+    item = read_preimage(store.publication)
+    if item is None:
+        return None
+    raw, mode, uid, _ = item
+    if mode != 0o600 or uid != 0:
+        raise ValueError("Native release receipt must be root private")
+    document = json.loads(raw)
+    if (not isinstance(document, dict) or set(document) != {"version", "preimages"}
+            or type(document["version"]) is not int or document["version"] != 1
+            or not isinstance(document["preimages"], list) or len(document["preimages"]) != 4):
+        raise ValueError("Invalid native release receipt")
+    result = []
+    for entry in document["preimages"]:
+        if entry is None:
+            result.append(None)
+            continue
+        if (not isinstance(entry, list) or len(entry) != 4 or not isinstance(entry[0], str)
+                or any(type(v) is not int or v < 0 for v in entry[1:])
+                or entry[1] > 0o7777 or any(v >= 2**32 - 1 for v in entry[2:])):
+            raise ValueError("Invalid native release preimage metadata")
+        result.append((base64.b64decode(entry[0], validate=True), *entry[1:]))
+    return result
+
+
+def finish_publication(store):
+    store.publication.unlink()
+    directory_sync(store.root)
+
+
+def systemctl(*argv):
+    return subprocess.run(["/usr/bin/systemctl", *argv], check=True,
+                          capture_output=True, text=True, timeout=25).stdout.strip()
+
+
+def drain_recovery_service(command=systemctl):
+    deadline = time.monotonic() + 15
+    while command("show", SVC_NAME, "-p", "ActiveState", "--value") not in ("inactive", "failed"):
+        if time.monotonic() >= deadline:
+            raise ValueError("Recovery service has not drained")
+        time.sleep(0.25)
+
+
+def restore_release(preimages, command=systemctl):
+    # Restore the pointer and units before retiring the boot recovery entry.
+    for path, saved in reversed(preimages.items()):
+        restore_preimage(path, saved)
+    command("daemon-reload")
+
+
+def resume_recovery_timer(command=systemctl):
+    command("start", TIMER_NAME)
+    if command("show", TIMER_NAME, "-p", "ActiveState", "--value") != "active":
+        raise ValueError("Recovery timer did not resume")
+
+
+def rollback_publication(store, *, from_timer=False):
+    if not os.path.lexists(store.publication):
+        return False
+    with store.lock(exclusive=True, wait=not from_timer):
+        saved = read_publication(store)
+        if saved is None:
+            return False
+        if from_timer and systemctl("show", SVC_NAME, "-p", "ControlPID", "--value") != str(os.getpid()):
+            raise ValueError("Publication condition is outside the reconcile service")
+        launcher = store.root / "native_generation.py"
+        pointer = store.root / "active"
+        paths = (launcher, UNIT_DIR / SVC_NAME, UNIT_DIR / TIMER_NAME, pointer)
+        if saved[-1] is not None:
+            store.verify_generation(saved[-1][0].decode("ascii").strip())
+        systemctl("stop", TIMER_NAME)
+        if not from_timer:
+            drain_recovery_service()
+        fd = os.open(EFFECT_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            restore_release(dict(zip(paths, saved, strict=True)), systemctl)
+            if saved[-1] is not None or not os.path.lexists(PENDING_PUT):
+                resume_recovery_timer(systemctl)
+            finish_publication(store)
+        finally:
+            os.close(fd)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--recover", action="store_true", required=True)
-    parser.parse_args()
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--recover", action="store_true")
+    modes.add_argument("--recover-publication", action="store_true", help=argparse.SUPPRESS)
+    modes.add_argument("--rollback-install", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
     store = GenerationStore()
     try:
+        if args.recover_publication or args.rollback_install:
+            restored = rollback_publication(store, from_timer=args.recover_publication)
+            # A condition running from the replaced unit skips this invocation.
+            return int(args.recover_publication and restored)
         with store.lock(exclusive=False) as fd:
+            if os.path.lexists(store.publication):
+                raise ValueError("Native release publication is unfinished")
             script = store.snapshot() / "native_switch.py"
             # The new Python process holds the shared flock until it terminates.
             os.set_inheritable(fd, True)
             env = os.environ | {"ORDIVON_GLUE_RELEASE_LOCK_FD": str(fd), "PYTHONDONTWRITEBYTECODE": "1"}
             os.execve("/usr/bin/python3", ["/usr/bin/python3", "-B", str(script), "--recover"], env)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         print(json.dumps({"standing": "HOLD_NATIVE_RECOVERY_GENERATION_UNAVAILABLE",
                           "effectAttempted": False, "reasonClass": type(exc).__name__}))
         return 1
