@@ -54,17 +54,43 @@ class AllowlistTests(unittest.TestCase):
 
     def test_valid_allowlist(self) -> None:
         path = self.write(
-            'limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = 20\nreason = "why"\n'
+            'limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = 20\nbasis = "production_output"\nreferences = ["evidence.json"]\n'
         )
         self.assertEqual(module.load_allowlist(path), (10, {"a": 20}))
 
-    def test_reason_is_required(self) -> None:
+    def test_basis_and_references_are_required(self) -> None:
         path = self.write('limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = 20\n')
         with self.assertRaises(module.AllowlistError):
             module.load_allowlist(path)
 
+    def test_invalid_typed_retention_basis_is_rejected(self) -> None:
+        for fields in (
+            'basis = "anything"\nreferences = ["evidence.json"]\n',
+            'basis = "production_output"\nreferences = []\n',
+            'basis = "production_output"\nreferences = ["../escape"]\n',
+            'basis = "production_output"\nreferences = ["evidence.json", "evidence.json"]\n',
+            'basis = "production_output"\nreferences = ["a"]\n',
+            'reason = "why"\n',
+        ):
+            with self.subTest(fields=fields):
+                path = self.write('limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = 20\n' + fields)
+                with self.assertRaises(module.AllowlistError):
+                    module.load_allowlist(path)
+
+    def test_reference_must_be_tracked(self) -> None:
+        path = self.write(
+            'limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = 20\n'
+            'basis = "production_output"\nreferences = ["evidence.json"]\n'
+        )
+        with self.assertRaises(module.AllowlistError):
+            module.load_allowlist(path, tracked_paths={"a"})
+        self.assertEqual(
+            module.load_allowlist(path, tracked_paths={"a", "evidence.json"}),
+            (10, {"a": 20}),
+        )
+
     def test_duplicate_path_is_rejected(self) -> None:
-        entry = '[[file]]\npath = "a"\nmax_bytes = 20\nreason = "why"\n'
+        entry = '[[file]]\npath = "a"\nmax_bytes = 20\nbasis = "production_output"\nreferences = ["evidence.json"]\n'
         path = self.write("limit_bytes = 10\n" + entry + entry)
         with self.assertRaises(module.AllowlistError):
             module.load_allowlist(path)
@@ -75,7 +101,7 @@ class AllowlistTests(unittest.TestCase):
             module.load_allowlist(path)
 
     def test_boolean_max_bytes_is_rejected(self) -> None:
-        path = self.write('limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = true\nreason = "why"\n')
+        path = self.write('limit_bytes = 10\n[[file]]\npath = "a"\nmax_bytes = true\nbasis = "production_output"\nreferences = ["evidence.json"]\n')
         with self.assertRaises(module.AllowlistError):
             module.load_allowlist(path)
 
@@ -99,8 +125,9 @@ class TrackedSizesTests(unittest.TestCase):
 
 class CurrentTreeTests(unittest.TestCase):
     def test_current_tree_satisfies_the_allowlist(self) -> None:
-        limit, allowed = module.load_allowlist(module.ALLOWLIST)
-        self.assertEqual(module.check(module.tracked_sizes(module.ROOT), limit, allowed), [])
+        sizes = module.tracked_sizes(module.ROOT)
+        limit, allowed = module.load_allowlist(module.ALLOWLIST, tracked_paths=sizes)
+        self.assertEqual(module.check(sizes, limit, allowed), [])
 
 
 if __name__ == "__main__":

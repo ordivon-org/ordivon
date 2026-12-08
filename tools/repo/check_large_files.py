@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
-"""Fail when a tracked file exceeds the size limit without an allowlist entry.
-
-Large media and build output belong in an artifact store or release asset, not
-in Git history. Files that are already accepted are listed with an exact
-``max_bytes`` so they cannot silently grow, and stale entries fail so the list
-stays honest. The check reads tracked bytes in the working tree only; it does
-not rewrite or judge history.
-"""
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
 import tomllib
-from pathlib import Path
+from collections.abc import Collection
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).with_name("large_files_allowlist.toml")
+RETENTION_BASES = frozenset({
+    "manifest_member", "production_output", "production_input",
+    "catalog_consumer", "scene_resource",
+})
 
 
 class AllowlistError(ValueError):
@@ -40,7 +37,9 @@ def tracked_sizes(root: Path) -> dict[str, int]:
     return sizes
 
 
-def load_allowlist(path: Path) -> tuple[int, dict[str, int]]:
+def load_allowlist(
+    path: Path, *, tracked_paths: Collection[str] | None = None,
+) -> tuple[int, dict[str, int]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     limit = data.get("limit_bytes")
     if type(limit) is not int or limit <= 0:
@@ -49,13 +48,29 @@ def load_allowlist(path: Path) -> tuple[int, dict[str, int]]:
     for row in data.get("file", []):
         name = row.get("path")
         max_bytes = row.get("max_bytes")
-        reason = row.get("reason")
+        basis = row.get("basis")
+        references = row.get("references")
         if not isinstance(name, str) or not name:
             raise AllowlistError("every [[file]] needs a path")
         if type(max_bytes) is not int or max_bytes <= 0:
             raise AllowlistError(f"{name}: max_bytes must be a positive integer")
-        if not isinstance(reason, str) or not reason.strip():
-            raise AllowlistError(f"{name}: reason is required")
+        if set(row) != {"path", "max_bytes", "basis", "references"}:
+            raise AllowlistError(f"{name}: invalid allowlist fields")
+        if not isinstance(basis, str) or basis not in RETENTION_BASES:
+            raise AllowlistError(f"{name}: invalid retention basis")
+        if not isinstance(references, list) or not references:
+            raise AllowlistError(f"{name}: references are required")
+        for ref in references:
+            if (
+                not isinstance(ref, str) or not ref or ref == name
+                or "\\" in ref or PurePosixPath(ref).is_absolute()
+                or ".." in PurePosixPath(ref).parts
+                or PurePosixPath(ref).as_posix() != ref
+                or (tracked_paths is not None and ref not in tracked_paths)
+            ):
+                raise AllowlistError(f"{name}: invalid retention reference {ref!r}")
+        if len(set(references)) != len(references):
+            raise AllowlistError(f"{name}: duplicate retention reference")
         if name in allowed:
             raise AllowlistError(f"{name}: listed more than once")
         allowed[name] = max_bytes
@@ -70,7 +85,7 @@ def check(sizes: dict[str, int], limit: int, allowed: dict[str, int]) -> list[st
         if name not in allowed:
             errors.append(
                 f"{name}: {size} bytes exceeds {limit}; keep large files out of Git "
-                "(artifact store or release asset) or add an allowlist entry with a reason"
+                "(artifact store or release asset) or add a typed allowlist entry"
             )
         elif size > allowed[name]:
             errors.append(f"{name}: grew to {size} bytes, allowlisted up to {allowed[name]}")
@@ -84,11 +99,12 @@ def check(sizes: dict[str, int], limit: int, allowed: dict[str, int]) -> list[st
 
 def main() -> int:
     try:
-        limit, allowed = load_allowlist(ALLOWLIST)
+        sizes = tracked_sizes(ROOT)
+        limit, allowed = load_allowlist(ALLOWLIST, tracked_paths=sizes)
     except (AllowlistError, tomllib.TOMLDecodeError, OSError) as exc:
         print(f"large-file check: invalid allowlist: {exc}", file=sys.stderr)
         return 1
-    errors = check(tracked_sizes(ROOT), limit, allowed)
+    errors = check(sizes, limit, allowed)
     for error in errors:
         print(f"large-file check: {error}", file=sys.stderr)
     if errors:
