@@ -21,6 +21,12 @@ if __name__ == "__main__":
 
 import ordivon_runtime_pg_operator as operator
 
+class AmbiguousPendingReleases(RuntimeError):
+    def __init__(self, pending_lower_bound: int) -> None:
+        self.pending_lower_bound = pending_lower_bound
+        super().__init__("more than one pending PG Runtime ReleaseEffect")
+
+
 _SAFE_SERVICE = re.compile(r"^ordivon-[A-Za-z0-9-]+[.]service$")
 
 # A PG Runtime release always publishes BOTH native executable consumers.
@@ -156,7 +162,7 @@ def sweep(config: dict[str, object]) -> int:
             "WHERE j.resolution IS NULL ORDER BY j.created_at_ms,j.job_id LIMIT 2"
         ).fetchall()
     if len(rows) > 1:
-        raise RuntimeError("more than one pending PG Runtime ReleaseEffect")
+        raise AmbiguousPendingReleases(len(rows))
     if not rows:
         print(json.dumps({"pending": 0, "effect": "none"}))
         return 0
