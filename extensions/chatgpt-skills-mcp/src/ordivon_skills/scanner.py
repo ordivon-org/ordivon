@@ -230,8 +230,8 @@ def scan_skill_package(root: Path) -> ScanResult:
                 findings.append(f"credential-like file name: {relative}")
         size = metadata.st_size
         if size > _MAX_SCAN_FILE_BYTES:
-            # Uninspected bytes cannot receive a clean scan verdict.
-            # Keep explicit discovery, but block automatic routing until reviewed.
+
+
             flag("UNSCANNED_RESOURCE", f"resource exceeds scanner inspection limit: {relative}")
             continue
         try:
