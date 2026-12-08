@@ -447,13 +447,22 @@ impl PgRuntime {
             );
         }
         plan.budget.scheduling = Some(contract);
+        let provider_digest = universal::sha256_file(runner).map_err(io)?;
+        #[cfg(not(windows))]
+        if e.budget.scheduling.is_none() {
+            if let Some(memory) = self.calibrate_unbounded_memory(&mut db, &plan, &provider_digest)
+            {
+                if let Some(spec) = plan.budget.scheduling.as_mut() {
+                    spec.resources.memory_bytes = memory;
+                }
+            }
+        }
         let plan_json = encode(&plan)?;
         let plan_digest = universal::sha256_bytes(plan_json.as_bytes());
         // An Operation commits to the resolved execution world and native
         // provider. The proposal identity remains stable for exact replay.
         // Use the existing canonical Job identity contract rather than a
         // PostgreSQL-specific digest scheme.
-        let provider_digest = universal::sha256_file(runner).map_err(io)?;
         let operation_digest = JobIdentityContract::operation_digest(
             &identity,
             &plan_digest,
