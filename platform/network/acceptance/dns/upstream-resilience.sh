@@ -23,12 +23,25 @@ test "$UP_PORT" != "$DEAD_PORT"; test "$UP_PORT" != "$DP_PORT"; test "$DEAD_PORT
 start_up(){
   systemd-run --quiet --unit="$UP" --property=Type=simple --property=Restart=no \
     /usr/bin/dnsmasq --no-daemon --no-resolv --bind-interfaces --listen-address=127.0.0.1 --port="$UP_PORT" \
-    --address=/resilience.test/203.0.113.7 --local-ttl=2
+    --address=/resilience.test/203.0.113.7 --address=/resilience.test/2001:db8::7 --local-ttl=2
   for _ in $(seq 1 40); do
     if dig +time=1 +tries=1 @127.0.0.1 -p "$UP_PORT" warm.resilience.test A +short 2>/dev/null | grep -qx '203.0.113.7'; then return 0; fi
     sleep 0.1
   done
   return 1
+}
+
+expect_answer(){
+  local name=$1 kind=$2 address=$3
+  shift 3
+  test "$(dig "$@" +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" "$name.resilience.test" "$kind" +short)" = "$address"
+}
+
+expect_servfail(){
+  local name=$1 kind=$2 status
+  status=$(dig +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" "$name.resilience.test" "$kind" +comments |
+    awk '/status:/{gsub(/,/, "", $6); print $6; exit}')
+  test "$status" = SERVFAIL
 }
 
 start_up
@@ -42,28 +55,41 @@ test "$proxy_pid_before" -gt 0
 
 # One of two parallel upstreams is absent from the beginning.
 for proto in udp tcp; do
-  extra=; [ "$proto" = tcp ] && extra=+tcp
-  ans=$(dig $extra +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" "partial-$proto.resilience.test" A +short)
-  test "$ans" = 203.0.113.7
+  extra=()
+  if [ "$proto" = tcp ]; then extra=(+tcp); fi
+  expect_answer "partial-$proto" A 203.0.113.7 "${extra[@]}"
+  expect_answer "partial-$proto" AAAA 2001:db8::7 "${extra[@]}"
   echo partial_failure_${proto}=PASS
 done
 
-test "$(dig +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" warm.resilience.test A +short)" = 203.0.113.7
+expect_answer warm A 203.0.113.7
+expect_answer warm AAAA 2001:db8::7
+expect_answer only-a A 203.0.113.7
+expect_answer only-aaaa AAAA 2001:db8::7
 
 # All upstreams fail while the proxy process and listener remain alive.
 systemctl stop "$UP"
 test "$(systemctl is-active "$DP")" = active
 ss -luntH | awk '{print $5}' | grep -Eq "(^|[.:])$DP_PORT$"
 # A valid cached answer is allowed until its TTL expires.
-test "$(dig +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" warm.resilience.test A +short)" = 203.0.113.7
+expect_answer warm A 203.0.113.7
+expect_answer warm AAAA 2001:db8::7 +tcp
 echo cached_answer_during_upstream_outage=PASS
+
+# The same hostname can have one warm family and one uncached family.
+expect_servfail only-a AAAA
+expect_answer only-a A 203.0.113.7
+expect_servfail only-aaaa A
+expect_answer only-aaaa AAAA 2001:db8::7
+echo a_aaaa_cache_keys_independent=PASS
+
 # A never-seen key must not pass merely because the listener is up.
-status=$(dig +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" cold.resilience.test A +comments | awk '/status:/{gsub(/,/,"",$6); print $6; exit}')
-test "$status" = SERVFAIL
+expect_servfail cold A
+expect_servfail cold AAAA
 echo all_upstreams_down_uncached_servfail=PASS
 sleep 3
-status2=$(dig +time=2 +tries=1 @127.0.0.1 -p "$DP_PORT" warm.resilience.test A +comments | awk '/status:/{gsub(/,/,"",$6); print $6; exit}')
-test "$status2" = SERVFAIL
+expect_servfail warm A
+expect_servfail warm AAAA
 echo cache_expiry_fail_closed=PASS
 
 # Restore one upstream. dnsproxy itself must recover without restart.
@@ -75,6 +101,7 @@ for _ in $(seq 1 20); do
   sleep 0.25
 done
 test "$recovered" = 203.0.113.7
+expect_answer recovered AAAA 2001:db8::7 +tcp
 proxy_pid_after=$(systemctl show -p MainPID --value "$DP")
 test "$proxy_pid_after" = "$proxy_pid_before"
 echo dns_upstream_recovery_without_dnsproxy_restart=PASS
