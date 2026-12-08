@@ -227,6 +227,36 @@ class PressureCacheCycle(unittest.TestCase):
             self.assertNotIn(base, paths)
             self.assertCountEqual(paths, [a, b, bytecode])
 
+    def test_crate_inventory_charge_matches_per_path_blocks_with_links(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = root / "cache/build/ws/cargo/debug/incremental"
+            a = base / "test_one-0emnz97o1r8r8"
+            b = base / "test_two-0ai6djjw7ajbj"
+            bytecode = root / "cache/workspaces/other/python-bytecode"
+            for candidate in (a, b, bytecode):
+                candidate.mkdir(parents=True)
+            payload = a / "payload"
+            payload.write_bytes(bytes(3 * self.g.MIB))
+            os.link(payload, b / "payload")
+            os.link(payload, bytecode / "one.pyc")
+            os.link(payload, bytecode / "two.pyc")
+            ignored = base / "not-a-crate"
+            ignored.mkdir()
+            (ignored / "payload").write_bytes(bytes(5 * self.g.MIB))
+            ranked = self.g.inventory(root, budget=4*self.g.MIB, crate_only=True)
+            expected = {
+                p: sum(x.stat().st_blocks * 512 for x in (p, *p.iterdir()))
+                for p in (a, b, bytecode)
+            }
+            self.assertEqual({row[1]: row[0] for row in ranked}, expected)
+            # Inventory is an estimate only: an oversized candidate cannot
+            # spend the cycle budget, and ignored siblings are never ranked.
+            self.assertGreater(expected[bytecode], 4*self.g.MIB)
+            self.assertLess(expected[a], 4*self.g.MIB)
+
     def test_oversized_rust_cache_is_ranked_as_disjoint_crates(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
