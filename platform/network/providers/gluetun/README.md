@@ -122,15 +122,16 @@ source URLs, module mapping and credential boundaries. Other Codex and
 Supply Chain jobs remain at their existing intervals. No new monitor,
 extra API listener, control agent or VPN identity is created.
 
-The three-lane failure gate still requires three original raw scrape
-samples per lane, aligned and recent, and an independent physical underlay
-before any official Gluetun API country trial. With reliable 30-second
-sampling and a 60-second timer, the scheduling-only worst-case before the
-recovery decision is approximated by three probes (up to 90s after failure)
-plus a next timer (up to 60s plus native timer jitter); this is **not** a
-real-world failover-time SLA or an estimate of the following API trial. The
-normal healthy consumer no-op has been observed below 0.2 seconds; direct
-and VPN probes must continue proving the physical WAN distinction.
+A country trial requires fresh, aligned failure samples from all three lanes
+and separate host-direct reachability evidence. The two direct HTTPS targets
+can share one physical WAN. On an awake host with reliable
+30-second sampling and an idle reconciliation service, allow about 90s for
+three samples and up to one 60s calendar interval plus jitter for the next
+activation opportunity. This is not a bound on decision or user recovery time.
+If the previous oneshot is still running, the timer does not start a second
+copy. A long run can be followed immediately by another; missed minutes are
+not a queue of separate jobs. Losing the WAN does not by itself stop the timer.
+The normal healthy consumer no-op has been observed below 0.2 seconds.
 
 This targeted probe-rate increase costs six samples per minute rather than
 three across the failure-detection lanes. Recent healthy 30min observed
@@ -155,13 +156,14 @@ No new daemon, timer, WireGuard interface or proxy is created. The native
 Gluetun internal healthcheck remains responsible for prompt tunnel reconnect;
 our existing systemd timer is only a secondary quality-aware escalation.
 
-The one-shot first reads existing Prometheus Blackbox samples for Claude,
-Codex and PyPI. When all three consumers are healthy or the observations
-are UNKNOWN, it exits 0 immediately without costly whole-history scans,
-extra HTTPS requests or any API GET/PUT. Only a fresh correlated failure
-enters the bounded live quality/history/underlay and official authenticated
-Gluetun API trial. The timer's `TimeoutStartSec=4min` accommodates the
-two distinct bounded API trials and selection rollback.
+The recovery script first checks the Claude, Codex and PyPI samples. If the
+three-lane witness is unknown, it holds without a VPN effect. If the samples do
+not show all three failing, it checks Gluetun's own health: a healthy result
+holds, but a persistent native HTTP 500 can lead to a restart of the **same**
+provider after the direct-underlay, cooldown and time-budget checks. Green
+application probes alone do not rule out this path. A country trial instead
+requires a fresh correlated failure and its own checks. The oneshot service's
+`TimeoutStartSec=4min` budgets work and rollback, not user recovery time.
 
 `task provider:gluetun:native-bundle:validate` checks source only;
 `...:install` checks source-vs-loaded Gluetun configuration and an actually
