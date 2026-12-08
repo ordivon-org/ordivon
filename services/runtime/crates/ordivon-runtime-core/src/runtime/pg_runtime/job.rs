@@ -107,10 +107,10 @@ use environment::{pg_contained_workspace_environment, pg_workspace_tool_environm
 use ingress_policy::{authorize_new_execution_profile, preserve_qualified_issuer_environment};
 
 mod admission;
-#[cfg(not(windows))]
-mod resource_history;
 mod observation;
 mod readback;
+#[cfg(not(windows))]
+mod resource_history;
 
 #[cfg(test)]
 mod committed_observation_tests {
