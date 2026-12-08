@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import ctypes
 import fcntl
 import hashlib
@@ -1538,7 +1539,7 @@ def prepare_candidate(args: argparse.Namespace) -> dict[str, object]:
                 raise RuntimeError("candidate build changed the detached release source")
             staged = candidate_artifacts(staged_args)
         for item in staged:
-            atomic_copy(
+            publish_private_artifact(
                 Path(str(item["path"])), args.candidate_dir / str(item["name"]),
                 mode=int(item["mode"]),
             )
@@ -1915,6 +1916,27 @@ def wait_for_service_mcp_ready(
                 raise RuntimeError(f"service stopped before MCP readiness: {service}") from error
             if time.monotonic() >= deadline:
                 raise RuntimeError(str(error)) from error
+
+
+def publish_private_artifact(source: Path, destination: Path, *, mode: int) -> None:
+    """Consume an exclusive, validated artifact from prepare's private build."""
+    observed = source.lstat()
+    if not stat.S_ISREG(observed.st_mode) or stat.S_IMODE(observed.st_mode) != mode:
+        raise RuntimeError(f"staged release artifact changed type or mode: {source}")
+    # Cargo may hardlink binaries to its dependency directory. Preserve the
+    # previous independent-inode contract for any multiply linked artifact.
+    if observed.st_nlink != 1:
+        atomic_copy(source, destination, mode=mode)
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as handle:
+        os.fsync(handle.fileno())
+    try:
+        os.replace(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        atomic_copy(source, destination, mode=mode)
 
 
 def atomic_copy(source: Path, destination: Path, *, mode: int = 0o755) -> None:
