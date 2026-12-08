@@ -321,8 +321,10 @@ class PgReleaseDispatchTests(unittest.TestCase):
              patch.object(dispatcher.operator,"qualified_operator"),\
              patch.object(dispatcher.operator,"apply_release") as apply:
             with contextlib.redirect_stdout(io.StringIO()) as stream:
-                with self.assertRaisesRegex(RuntimeError,"more than one"):
+                with self.assertRaises(dispatcher.AmbiguousPendingReleases) as observed:
                     dispatcher.sweep(config)
+        self.assertEqual(observed.exception.pending_lower_bound, 2)
+        conn.execute.return_value.fetchall.assert_called_once_with()
         self.assertEqual(stream.getvalue(), "")
         apply.assert_not_called()
 
