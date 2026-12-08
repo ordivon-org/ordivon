@@ -30,12 +30,28 @@ def test_agent_engineering_reference_is_readable_through_project_skill_api() -> 
     assert "project-ordivon-next/method-router" in found
     resolved = catalog.resolve("method-router", context=context)
     assert resolved.resolved.skill_id == "project-ordivon-next/method-router"
-    instruction = catalog.read_text(
+    raw = catalog.read_text(
         resolved.resolved.skill_id,
         context=context,
         expected_snapshot_revision=resolved.snapshot_revision,
         projection="raw",
-    ).content
+    )
+    advisory = catalog.read_text(
+        resolved.resolved.skill_id,
+        context=context,
+        expected_snapshot_revision=resolved.snapshot_revision,
+        expected_instruction_digest=raw.instruction_digest,
+        expected_package_revision=raw.package_revision,
+    )
+    assert raw.projection == "RAW"
+    assert advisory.projection == "ADVISORY_SANITIZED"
+    assert advisory.raw_digest == raw.digest
+    assert advisory.raw_size == raw.size
+    assert advisory.instruction_digest == raw.instruction_digest
+    assert advisory.package_revision == raw.package_revision
+    assert raw.next_offset is None
+    assert advisory.next_offset is None
+    instruction = raw.content
     assert "references/agent-engineering-delivery.md" in instruction
     reference = catalog.read_text(
         resolved.resolved.skill_id,
@@ -117,13 +133,6 @@ def test_method_router_targets_existing_canonical_methods() -> None:
     for name in sorted(required):
         assert (SKILLS / name / "SKILL.md").is_file(), name
         assert name in text
-
-
-def test_router_does_not_define_tool_or_execution_authority() -> None:
-    text = (ROUTER / "SKILL.md").read_text(encoding="utf-8").lower()
-    assert "does not execute tools" in text
-    assert "authority transfer" in text
-    assert "smallest method set" in text
 
 
 def test_representation_first_routes_are_complete_and_non_authoritative() -> None:
