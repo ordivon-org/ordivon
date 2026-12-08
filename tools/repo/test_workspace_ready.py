@@ -233,6 +233,55 @@ class WorkspaceReadyTests(unittest.TestCase):
                 self.assertEqual(package["packageManager"], f"pnpm@{owner['pnpm']}")
                 self.assertEqual(package["engines"]["node"], owner["node"])
 
+    def test_package_manager_description_without_pin_reaches_locked_consumer(self):
+        import json
+
+        node_path = shutil.which("node")
+        if node_path is None:
+            self.skipTest("requires native Node to interpret a real package manifest")
+        nested = self.scope / "node"
+        nested.mkdir()
+        manifest = nested / "package.json"
+        manifest.write_text('{"name":"nested","description":"Optional packageManager documentation"}\n')
+        (nested / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        toolbin = self.root / "toolbin"
+        toolbin.mkdir()
+        (toolbin / "node").symlink_to(Path(node_path).resolve())
+        pnpm = toolbin / "pnpm"
+        pnpm.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo 12.16.1; exit 0; fi\n'
+            'printf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
+        )
+        pnpm.chmod(0o755)
+        self.env["MISE_INSTALLED"] = "true"
+        self.env["MISE_SELECTED_BIN"] = str(toolbin)
+        self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
+        result = self.run_ready("services/harness/node", "--", "/usr/bin/printf", "ready")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "ready")
+        self.assertIn("pnpm:install --frozen-lockfile --offline", self.events())
+
+        # Equivalent spellings of non-ASCII metadata both inherit the owner.
+        # With no candidate field or escape the native parser fast path remains.
+        doc = {"name": "nested", "description": "Résumé"}
+        for ascii_only in (False, True):
+            with self.subTest(ascii_only=ascii_only):
+                self.log.unlink()
+                manifest.write_text(json.dumps(doc, ensure_ascii=ascii_only))
+                result = self.run_ready("services/harness/node", "--", "/usr/bin/printf", "ready")
+                self.assertEqual((result.returncode, result.stdout), (0, "ready"), result.stderr)
+                self.assertEqual(any("node -e " in line for line in self.events()), ascii_only)
+                self.assertFalse(any("pnpm --version" in line for line in self.events()))
+
+        # A malformed declared pin is not equivalent to an absent optional field.
+        self.log.unlink()
+        manifest.write_text('{"name":"nested","packageManager":null}\n')
+        rejected = self.run_ready("services/harness/node", "--", "/usr/bin/true")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("packageManager", rejected.stderr)
+        self.assertNotIn("pnpm:install", self.log.read_text())
+
     def test_nested_pnpm_version_must_match_owner_selection_before_install(self):
         # Historical local c582107 consumer condition, now at workspace-ready.
         # A real packageManager override must not select an older pnpm binary
