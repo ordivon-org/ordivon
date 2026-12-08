@@ -26,6 +26,7 @@ def test_python_carrier_has_one_version_authority() -> None:
     expected = owner["python"]
     assert (ROOT / ".python-version").read_text().strip() == expected
     assert lock["pythonRuntime"].startswith(expected + ".")
+    assert (PROJECT.parent / ".python-version").read_text().strip() == lock["pythonRuntime"]
     compatible = SpecifierSet(project["requires-python"])
     assert lock["pythonRuntime"] in compatible
     locked_compatibility = SpecifierSet(uv_lock["requires-python"])
