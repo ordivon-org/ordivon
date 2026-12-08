@@ -367,17 +367,11 @@ impl PgRuntime {
         }
 
         if e.budget.scheduling.is_none() {
-            if let Some(max) = plan.budget.memory_max_bytes {
-                contract.resources.memory_bytes = contract.resources.memory_bytes.min(max);
-            }
-            if let Some(max) = plan.budget.tasks_max {
-                contract.resources.pids = contract.resources.pids.min(max);
-            }
-            if let Some(max) = plan.budget.cpu_quota_percent {
-                contract.resources.cpu_millis =
-                    contract.resources.cpu_millis.min(max.saturating_mul(10));
-            }
+            contract.resources = plan.budget.effective_resource_scheduling().resources;
         }
+        contract
+            .validate()
+            .map_err(|e| RuntimeError::invalid(e, "execution.budget.scheduling"))?;
         if plan
             .budget
             .memory_max_bytes
