@@ -66,6 +66,11 @@ async def resolve_research_capability(
                         f"skills/{skill_ref}: owner response omitted resolved binding"
                     )
                     continue
+                if resolved.get("instructionAuthority") != "ADVISORY":
+                    observation_errors.append(
+                        f"skills/{skill_ref}: unqualified instructionAuthority"
+                    )
+                    continue
                 try:
                     selected_skill = CapabilitySkillBinding(
                         ref=skill_ref,
@@ -74,7 +79,7 @@ async def resolve_research_capability(
                         instruction_digest=_required_str(resolved, "instructionDigest"),
                         package_revision=_required_str(resolved, "packageRevision"),
                         snapshot_revision=_required_str(result, "snapshotRevision"),
-                        instruction_authority=_required_str(resolved, "instructionAuthority"),
+                        instruction_authority="ADVISORY",
                     )
                 except GatewayError as exc:
                     observation_errors.append(f"skills/{skill_ref}: {exc}")
