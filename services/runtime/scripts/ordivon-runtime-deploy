@@ -1514,30 +1514,39 @@ def prepare_candidate(args: argparse.Namespace) -> dict[str, object]:
     with tempfile.TemporaryDirectory(
         prefix=".build-", dir=args.candidate_dir.parent.resolve()
     ) as temporary:
-        staged_args = argparse.Namespace(
-            **{**vars(args), "candidate_dir": Path(temporary) / "release"}
-        )
-        print("prepare: materializing exact source", file=sys.stderr, flush=True)
-        with exact_source_checkout(args.source_repo, args.commit) as build_source:
-            stage_operator_artifacts(staged_args, build_source)
-            if args.binaries is None:
-                runtime_policy = candidate_runtime_policy(build_source)
-            commands = candidate_build_commands(
-                args.cargo, staged_args.candidate_dir, binary_names,
-                explicit_binary_selection=args.binaries is not None,
+        retained = Path(temporary) / "validated"
+        retained.mkdir()
+        with tempfile.TemporaryDirectory(prefix="cargo-", dir=temporary) as build_temporary:
+            staged_args = argparse.Namespace(
+                **{**vars(args), "candidate_dir": Path(build_temporary) / "release"}
             )
-            for index, command in enumerate(commands, start=1):
-                print(f"prepare: building native candidate {index}/{len(commands)}", file=sys.stderr, flush=True)
-                run_candidate_build(command, cwd=build_source, env=build_env)
-            print("prepare: validating source and artifact identities", file=sys.stderr, flush=True)
-            post_build_status = git_text(
-                Path("/usr/bin/git"),
-                build_source,
-                ["status", "--porcelain", "--untracked-files=all"],
-            )
-            if post_build_status:
-                raise RuntimeError("candidate build changed the detached release source")
-            staged = candidate_artifacts(staged_args)
+            print("prepare: materializing exact source", file=sys.stderr, flush=True)
+            with exact_source_checkout(args.source_repo, args.commit) as build_source:
+                stage_operator_artifacts(staged_args, build_source)
+                if args.binaries is None:
+                    runtime_policy = candidate_runtime_policy(build_source)
+                commands = candidate_build_commands(
+                    args.cargo, staged_args.candidate_dir, binary_names,
+                    explicit_binary_selection=args.binaries is not None,
+                )
+                for index, command in enumerate(commands, start=1):
+                    print(f"prepare: building native candidate {index}/{len(commands)}", file=sys.stderr, flush=True)
+                    run_candidate_build(command, cwd=build_source, env=build_env)
+                print("prepare: validating source and artifact identities", file=sys.stderr, flush=True)
+                post_build_status = git_text(
+                    Path("/usr/bin/git"),
+                    build_source,
+                    ["status", "--porcelain", "--untracked-files=all"],
+                )
+                if post_build_status:
+                    raise RuntimeError("candidate build changed the detached release source")
+                staged = candidate_artifacts(staged_args)
+            for item in staged:
+                path = retained / str(item["name"])
+                os.replace(Path(str(item["path"])), path)
+                item["path"] = str(path)
+        # All private build aliases have now been retired. Any remaining
+        # hardlink is still isolated by publish_private_artifact's copy path.
         for item in staged:
             publish_private_artifact(
                 Path(str(item["path"])), args.candidate_dir / str(item["name"]),
