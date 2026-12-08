@@ -781,7 +781,7 @@ jobs:
           # Only resolve native tool manifests for the exact selected tasks.
           selected_roots="$RUNNER_TEMP/ordivon-selected-owner-toolroots.txt"
           # Source-qualify the selector before using it for native installs.
-          for source in tools/repo/ci_owner_toolroots.py tools/repo/affected_owners.py tools/repo/owners.toml; do
+          for source in tools/repo/ci_owner_toolroots.py tools/repo/ci_mise_source_witness.py tools/repo/affected_owners.py tools/repo/owners.toml; do
             if [[ ! -f "$source" || -L "$source" ]] ||
                ! git --no-replace-objects ls-tree HEAD -- "$source" | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' ||
                ! git --no-replace-objects show "HEAD:$source" | cmp -s - "$source"; then

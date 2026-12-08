@@ -15,6 +15,32 @@ import subprocess
 import sys
 
 
+def load_git_blobs(git, ids: list[bytes], blobs: dict[bytes, bytes]) -> None:
+    pending = list(dict.fromkeys(x for x in ids if x not in blobs))
+    if not pending:
+        return
+    data = git("cat-file", "--batch", input=b"\n".join(pending) + b"\n")
+    offset = 0
+    for expected in pending:
+        end = data.find(b"\n", offset)
+        if end < 0:
+            raise ValueError("incomplete Git batch header")
+        fields = data[offset:end].split()
+        if (
+            len(fields) != 3 or fields[:2] != [expected, b"blob"]
+            or not fields[2].isdigit()
+        ):
+            raise ValueError("unexpected Git batch object")
+        size = int(fields[2])
+        offset = end + 1
+        if data[offset + size:offset + size + 1] != b"\n":
+            raise ValueError("incomplete Git batch body")
+        blobs[expected] = data[offset:offset + size]
+        offset += size + 1
+    if offset != len(data):
+        raise ValueError("unexpected trailing Git batch data")
+
+
 def qualify(repo: Path) -> None:
     repo = repo.resolve()
 
@@ -49,29 +75,7 @@ def qualify(repo: Path) -> None:
     blobs: dict[bytes, bytes] = {}
 
     def load(ids: list[bytes]) -> None:
-        pending = list(dict.fromkeys(x for x in ids if x not in blobs))
-        if not pending:
-            return
-        data = git("cat-file", "--batch", input=b"\n".join(pending) + b"\n")
-        offset = 0
-        for expected in pending:
-            end = data.find(b"\n", offset)
-            if end < 0:
-                raise ValueError("incomplete Git batch header")
-            fields = data[offset:end].split()
-            if (
-                len(fields) != 3 or fields[:2] != [expected, b"blob"]
-                or not fields[2].isdigit()
-            ):
-                raise ValueError("unexpected Git batch object")
-            size = int(fields[2])
-            offset = end + 1
-            if data[offset + size:offset + size + 1] != b"\n":
-                raise ValueError("incomplete Git batch body")
-            blobs[expected] = data[offset:offset + size]
-            offset += size + 1
-        if offset != len(data):
-            raise ValueError("unexpected trailing Git batch data")
+        load_git_blobs(git, ids, blobs)
 
     def check(relative: str) -> None:
         identity = oid(relative)
