@@ -128,12 +128,10 @@ exclude = [".agents/skills/recursive-lego-calculus/"]
 name = "knowledge-catalog-source"
 paths = ["catalogs/knowledge/"]
 
-# Mechanical source navigation only; not a semantic Owner or proof authority.
 [[source_regions]]
 name = "formal-verification-source"
 paths = ["tools/formal/"]
 
-# Existing repo:ci/migration consumers; source navigation, not Owner authority.
 [[source_regions]]
 name = "repository-mechanics-source"
 paths = ["tools/repo/"]
