@@ -293,6 +293,22 @@ def effective_files():
     return [Path(n[1]) for n in names]
 
 
+def qualified_observation(args, files, *, timeout=25):
+    command = [sys.executable, "-B", str(HERE / "ordivon-runtime-pressure-control"),
+               "observe-pg", "--qualified-state",
+               "--env-file", str(files[0]), "--policy-file", str(args.policy_file),
+               "--state-file", str(args.state_file)]
+    for path in files[1:]:
+        command.extend(["--env-overlay", str(path)])
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError("unqualified-pg-observation")
+    observation = json.loads(result.stdout)
+    if not isinstance(observation, dict):
+        raise RuntimeError("unqualified-pg-observation")
+    return observation
+
+
 def admit_new_cycle(observation, current_free, has_ledger):
     decision = observation["decision"]["action"]
     if type(decision) is not bool:
@@ -509,11 +525,9 @@ def run(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {"status":"already-running","evicted":0}
-        # Reuse the existing carrier-qualified observer under the cycle lock.
-        # observe(cycle-pg) returns the sampled state without an effect or write.
-        observation = pressure["observe"](SimpleNamespace(
-            command="cycle-pg", policy_file=args.policy_file, state_file=args.state_file,
-            env_file=files[0], env_overlay=files[1:]))
+        # Keep the read-only observer under the cycle lock and one bounded
+        # subprocess deadline. Its state is persisted only by this consumer.
+        observation = qualified_observation(args, files)
         policy = observation["policy"]
         if Path(policy["hostStoragePath"]) != root:
             raise RuntimeError("pressure-policy-samples-wrong-filesystem")
