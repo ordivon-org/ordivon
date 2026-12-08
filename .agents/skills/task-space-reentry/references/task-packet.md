@@ -95,11 +95,12 @@ The helper enforces wire validity and the native Host revision bounds;
 malformed input is rejected, not repaired. Its executable contract and
 Host parity tests are the authority for numeric and text limits.
 
-Helper success means only **NAVIGATION_COVERED** for the caller-supplied versions.
-It **does not verify semantic equivalence** between the strings, current
-versions at the Host, permission, source identity, implementation proof, or
-technical completion. Re-read native Host versions before using the result;
-if a receiver changed, re-evaluate and report `UNKNOWN`.
+**NAVIGATION_COVERED** means `navigationCovered=true` on caller-supplied
+snapshots. Consume `semanticEquivalence`, `ownerCurrentness`,
+`technicalCompletion` and `effectAuthority` from the receipt; semantic equivalence
+and source identity/implementation proof require independent owner evidence.
+Re-read native Host
+versions; changed receivers remain `UNKNOWN` until re-evaluated.
 
 For separately verified **resolved** or **superseded** obligations, cite the
 actual owner-qualified receipt and explicit disposition in the *current*
@@ -108,11 +109,7 @@ solely to turn the helper green. Leave any unmapped or contested item
 `UNKNOWN` and post a bounded handoff into the existing canonical Task Control
 Topic. This does not reopen a terminal Work or create another task registry.
 
-Negative controls: missing old obligation, stale receiver revision,
-receiver already terminal, duplicate mapping, self-referential successor,
-out-of-scope task and missing owner receipt must never be reported as
-semantically complete. This procedure is advisory and never authorizes
-an external effect.
+Out-of-scope tasks or missing owner receipts remain `UNKNOWN`.
 
 If an actual Host Work lists the same unresolved text more than once, it is
 **not** a set: the list preserves distinct occurrence positions. For any link
