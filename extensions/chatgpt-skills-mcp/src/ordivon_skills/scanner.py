@@ -138,7 +138,7 @@ def project_advisory_skill_text(text: str) -> AdvisoryProjection:
     model consumption only; raw bytes remain available behind explicit raw
     revision-bound resource semantics.
     """
-    # First remove whole self-serving attribution/citation sections structurally.
+
     prefiltered: list[str] = []
     removed: list[str] = []
     skip_section_level: int | None = None
