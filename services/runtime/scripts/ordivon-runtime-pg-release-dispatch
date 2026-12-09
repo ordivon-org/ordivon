@@ -29,44 +29,6 @@ class AmbiguousPendingReleases(RuntimeError):
 
 _SAFE_SERVICE = re.compile(r"^ordivon-[A-Za-z0-9-]+[.]service$")
 
-# A PG Runtime release always publishes BOTH native executable consumers.
-# Reject subsets before connecting to PostgreSQL or issuing a dispatch:
-# a qualified PG MainPID without the actual Runner is not a release.
-_REQUIRED_NATIVE_BINARIES = frozenset({
-    "ordivon-runtime-pg", "ordivon-runtime-runner",
-})
-
-
-def require_complete_native_binary_set(binaries: object) -> None:
-    if (
-        not isinstance(binaries, list)
-        or len(binaries) != len(_REQUIRED_NATIVE_BINARIES)
-        or not all(isinstance(name, str) for name in binaries)
-        or set(binaries) != _REQUIRED_NATIVE_BINARIES
-    ):
-        raise RuntimeError("complete native PG and Runner release binary set required")
-
-
-
-def qualified_operator_opt_in(config: dict[str, object], key: str) -> bool:
-    value = config.get(key, False)
-    if type(value) is not bool:
-        raise RuntimeError(f"{key} must be an exact boolean")
-    return value
-
-
-def qualified_reclaimer_opt_in(config: dict[str, object]) -> bool:
-    return qualified_operator_opt_in(config, "includePgReclaimer")
-
-
-def qualified_buildcache_evictor_opt_in(config: dict[str, object]) -> bool:
-    return qualified_operator_opt_in(config, "includePgBuildcacheEvictor")
-
-
-def qualified_cache_pressure_opt_in(config: dict[str, object]) -> bool:
-    return qualified_operator_opt_in(config, "includePgCachePressure")
-
-
 def load_owner_config(path: Path) -> dict[str, object]:
     if not path.is_absolute() or path.is_symlink() or not path.is_file():
         raise RuntimeError("operator config must be an absolute regular file")
@@ -86,12 +48,9 @@ def load_owner_config(path: Path) -> dict[str, object]:
             raise RuntimeError(f"invalid independently configured {name}")
     if not _SAFE_SERVICE.fullmatch(value["service"]):
         raise RuntimeError("operator service is not a safe systemd name")
-    require_complete_native_binary_set(value["binaries"])
-    # A support-script release is a root-owned opt-in, never a caller/Effect
-    # argument. Old operator configs retain their exact binary-only behavior.
-    qualified_reclaimer_opt_in(value)
-    qualified_buildcache_evictor_opt_in(value)
-    qualified_cache_pressure_opt_in(value)
+    # The same selection is used by candidate preparation. Authority stays
+    # in the independently owned config, not in an Effect's caller payload.
+    operator.DEPLOY["pg_operator_release_selection"](value)
     if not isinstance(value["requiredTools"], list) or not all(
         isinstance(tool, str) and tool in {"runtime.describe", "job.observe", "release.get", "release.apply"}
         for tool in value["requiredTools"]
@@ -107,10 +66,10 @@ def release_effect_to_args(
 ) -> argparse.Namespace:
     # The selected row is the durable intent identity, not an agent-supplied
     # filesystem path or service name. All host authority is operator-owned.
-    require_complete_native_binary_set(config["binaries"])
+    selection = operator.DEPLOY["pg_operator_release_selection"](config)
     commit = operator.qualify(row["commit_revision"], operator.COMMIT, "release commit")
     effect = operator.qualify(row["effect_id"], operator.EFFECT, "effect ID")
-    candidate = config["sourceRepo"] / "target" / "ordivon-release-candidates" / commit / "release"
+    candidate = operator.DEPLOY["pg_release_candidate_path"](config["sourceRepo"], commit)
     return argparse.Namespace(
         pg_dsn=os.environ["ORDIVON_PG_RELEASE_OPERATOR_DSN"],
         pg_schema=config["pgSchema"],
@@ -130,10 +89,7 @@ def release_effect_to_args(
         env_file=config["envFile"],
         service=config["service"],
         required_tools=config["requiredTools"],
-        binaries=config["binaries"],
-        include_pg_reclaimer=qualified_reclaimer_opt_in(config),
-        include_pg_buildcache_evictor=qualified_buildcache_evictor_opt_in(config),
-        include_pg_cache_pressure=qualified_cache_pressure_opt_in(config),
+        **selection,
         require_ref=config.get("requiredRef", "origin/main"),
         drain_seconds=float(config.get("drainSeconds", 30)),
         wait_seconds=float(config.get("waitSeconds", 60)),
@@ -145,10 +101,7 @@ def release_effect_to_args(
 
 def sweep(config: dict[str, object]) -> int:
     # This importable native entry must not bypass main()'s file qualification.
-    require_complete_native_binary_set(config["binaries"])
-    qualified_reclaimer_opt_in(config)
-    qualified_buildcache_evictor_opt_in(config)
-    qualified_cache_pressure_opt_in(config)
+    operator.DEPLOY["pg_operator_release_selection"](config)
     dsn = os.environ.get("ORDIVON_PG_RELEASE_OPERATOR_DSN", "")
     if not dsn:
         raise RuntimeError("independent PG operator DSN is unavailable")
