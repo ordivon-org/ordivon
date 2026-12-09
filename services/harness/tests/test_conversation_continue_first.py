@@ -8,6 +8,8 @@ from unittest import mock
 
 import pytest
 
+from tests.conversation_binding_fixtures import config
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -22,37 +24,6 @@ from agent_automation_browserless import (  # noqa: E402
 CAMPAIGN_REF = "sha256:" + "a" * 64
 SESSION_ID = "019a9af0-7b00-7000-8000-000000000001"
 TURN_ID = "019a9af0-7b00-7000-8000-000000000011"
-
-
-def config(root: Path) -> dict:
-    token = root / "browserless.token"
-    token.write_text("secret-token-value-long-enough-for-test")
-    return {
-        "schemaVersion": 1,
-        "stateRoot": str(root / "state"),
-        "playwrightPython": "/venv/bin/python",
-        "browserlessSubmitScript": str(ROOT / "scripts/playwright_browserless_chatgpt_submit.py"),
-        "browserlessReconcileScript": str(
-            ROOT / "scripts/playwright_browserless_binding_reconcile.py"
-        ),
-        "browserlessTurnScript": str(ROOT / "scripts/playwright_browserless_turn_once.py"),
-        "browserlessPreflightScript": str(
-            ROOT / "scripts/playwright_browserless_provider_preflight.py"
-        ),
-        "temporalPython": "/temporal/bin/python",
-        "temporalLaunchScript": str(ROOT / "scripts/temporal_agent_automation_launch.py"),
-        "browserSubstrate": {
-            "kind": "browserless",
-            "endpoints": [
-                {
-                    "id": "carrier-a",
-                    "websocketEndpoint": "ws://127.0.0.1:3011/chromium",
-                    "httpEndpoint": "http://127.0.0.1:3011",
-                    "tokenFile": str(token),
-                }
-            ],
-        },
-    }
 
 
 def spec_path(root: Path) -> Path:
