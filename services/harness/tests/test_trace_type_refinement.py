@@ -96,3 +96,35 @@ def test_canonical_payload_snapshot_preserves_exact_json_scalar_types() -> None:
     assert HarnessRunEvent.from_dict(event.to_dict()).to_dict() == event.to_dict()
     with pytest.raises(ValueError, match="floating-point values are forbidden"):
         HarnessRunEvent(1, "run_started", 0, {"fraction": 1.0})
+
+
+def test_live_sink_failure_diagnosis_preserves_canonical_trace(caplog):
+    from harness_otel_event_sink import OpenTelemetryHarnessEventSink
+
+    class TransientTracer:
+        attempts = 0
+
+        def start_span(self, *args, **kwargs):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("PRIVATE_PROVIDER_PAYLOAD")
+            from opentelemetry.trace import INVALID_SPAN
+            return INVALID_SPAN
+
+    tracer = TransientTracer()
+    sink = OpenTelemetryHarnessEventSink("harness-run:target", tracer=tracer)
+    actual = TraceRecorder("harness-run:target", clock_ms=lambda: 100, event_sink=sink)
+    expected = TraceRecorder("harness-run:target", clock_ms=lambda: 100)
+    identity = {"toolCallId": "tool:one", "toolName": "read_value"}
+    with caplog.at_level("WARNING", logger="ordivon_harness.ordivon.events"):
+        for kind in ("tool_call_dispatched", "tool_call_observed", "run_stopped"):
+            actual.record(kind, identity)
+            expected.record(kind, identity)
+    assert actual.freeze().to_dict() == expected.freeze().to_dict()
+    assert actual.freeze().digest == expected.freeze().digest
+    assert tracer.attempts == 2
+    records = [r for r in caplog.records if r.name == "ordivon_harness.ordivon.events"]
+    assert len(records) == 1
+    assert "tool_call_dispatched" in records[0].getMessage()
+    assert "RuntimeError" in records[0].getMessage()
+    assert "PRIVATE_PROVIDER_PAYLOAD" not in caplog.text
