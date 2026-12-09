@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tests.test_conversation_adopt import config, exact_match, proof, session, spec_path
+from tests.conversation_binding_fixtures import config, exact_match, proof, session, spec_path
 
 import agent_automation_browserless as browserless
 

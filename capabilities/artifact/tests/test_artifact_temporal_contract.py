@@ -24,15 +24,17 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
             if isinstance(node,ast.ClassDef) and node.name=='ArtifactWorkflow':
                 seg=ast.get_source_segment(text,node) or ''
                 for forbidden in ('subprocess.','Path(','open(','read_text(','write_text('):self.assertNotIn(forbidden,seg)
-    def test_temporal_sdk_pin(self):
-        # Both owner environments must consume the same supported SDK revision.
-        for relative in ('pyproject.toml', 'artifact-delivery/python-uv/pyproject.toml'):
+    def test_temporal_sdk_resolution_is_shared_by_both_environments(self):
+        from importlib.metadata import version
+
+        carrier = json.loads((ROOT / "artifact-delivery/artifact-python-runtime-v1.lock.json").read_text())
+        expected = carrier["pythonPackages"]["temporalio"]
+        for relative in ("uv.lock", "artifact-delivery/python-uv/uv.lock"):
             with self.subTest(environment=relative):
-                project = tomllib.loads((ROOT / relative).read_text())
-                self.assertIn('temporalio==1.34.0', project['project']['dependencies'])
-        carrier = json.loads((ROOT / 'artifact-delivery/artifact-python-runtime-v1.lock.json').read_text())
-        plan = json.loads((ROOT / 'artifact-delivery/toolchain-v1.plan.json').read_text())
-        self.assertEqual(plan['shared']['workflow']['version'], carrier['pythonPackages']['temporalio'])
+                lock = tomllib.loads((ROOT / relative).read_text())
+                resolved = {row["name"]: row["version"] for row in lock["package"]}
+                self.assertEqual(resolved["temporalio"], expected)
+        self.assertEqual(version("temporalio"), expected)
     def test_launcher_duplicate_policy(self):
         text=(ROOT/'scripts/artifact_temporal_launch.py').read_text();self.assertIn('WorkflowIDReusePolicy.REJECT_DUPLICATE',text);self.assertIn('WorkflowIDConflictPolicy.FAIL',text);self.assertIn('signal-trust',text)
     def test_receipt_fence_replays_same_build(self):
@@ -91,13 +93,14 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
         )
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        with patch.object(module, 'MAIN', module.ROOT), patch.object(module, 'active', return_value=True):
-            with patch.object(module, 'temporal_sdk_version', return_value='1.32.0'):
-                previous = module.plan()
+        with patch.object(module, 'protected_revision', return_value=True), patch.object(module, 'active', return_value=True), patch.object(module, 'git', return_value=(ROOT / 'artifact-delivery/artifact-python-runtime-v1.lock.json').read_bytes()):
+            with patch.object(module, 'temporal_sdk_version', return_value='0.0.0'):
+                previous = module.plan('a' * 40)
                 self.assertFalse(previous['temporalSdkPinned'])
                 self.assertFalse(previous['applyEligible'])
-            with patch.object(module, 'temporal_sdk_version', return_value='1.34.0'):
-                current = module.plan()
+            expected = json.loads((ROOT / 'artifact-delivery/artifact-python-runtime-v1.lock.json').read_text())['pythonPackages']['temporalio']
+            with patch.object(module, 'temporal_sdk_version', return_value=expected):
+                current = module.plan('a' * 40)
                 self.assertTrue(current['temporalSdkPinned'])
                 self.assertTrue(current['applyEligible'])
 
@@ -110,6 +113,7 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
             root=Path(scratch);(root/'source-unit').write_text('known')
             with (
                 patch.object(module,'plan',return_value={'applyEligible':True}),
+                patch.object(module,'materialize',return_value=root),
                 patch.object(module,'ensure_no_running_artifact_workflows',
                              side_effect=RuntimeError('active Artifact workflow')),
                 patch.object(module,'STATE',root/'state'),
@@ -118,7 +122,7 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
                 patch.object(module.subprocess,'run') as systemctl,
             ):
                 with self.assertRaisesRegex(RuntimeError,'active Artifact workflow'):
-                    module.apply()
+                    module.apply('a' * 40)
                 systemctl.assert_not_called()
                 self.assertFalse((root/'installed-unit').exists())
                 self.assertFalse((root/'state').exists())
@@ -147,7 +151,7 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
                 module.ensure_no_running_artifact_workflows()
 
     def test_deployment_is_main_source_fenced_and_hardened(self):
-        deploy=(ROOT/'scripts/artifact_temporal_deploy.py').read_text();unit=(ROOT/'systemd/ordivon-artifact-temporal-worker.service').read_text();self.assertIn("MAIN=Path('/root/projects/ordivon/capabilities/artifact')",deploy);self.assertIn("main_source=ROOT.resolve()==MAIN.resolve()",deploy);self.assertIn("WorkingDirectory=/root/projects/ordivon/capabilities/artifact",unit);self.assertIn("/root/projects/ordivon/capabilities/artifact/scripts/artifact_temporal_worker.py",unit);self.assertNotIn("/root/projects/ordivon-artifact-v2",unit);self.assertIn("if not current['applyEligible']",deploy);self.assertNotIn('artifact_python_probe',deploy);self.assertNotIn('--artifact-python',unit);self.assertIn("SERVER_UNIT='temporal.service'",deploy);self.assertIn('/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python',deploy);self.assertIn('/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python',unit);self.assertNotIn('temporal-agent-automation/.venv/bin/python',unit);self.assertIn('sys.path.insert(0, str(ROOT))',(ROOT/'scripts/artifact_temporal_launch.py').read_text());self.assertIn('ProtectSystem=strict',unit);self.assertIn('NoNewPrivileges=true',unit);self.assertIn('ReadWritePaths=/root/.local/state/ordivon-workstation/artifact-temporal',unit)
+        deploy=(ROOT/'scripts/artifact_temporal_deploy.py').read_text();unit=(ROOT/'systemd/ordivon-artifact-temporal-worker.service').read_text();self.assertIn("MAIN=Path('/root/projects/ordivon/capabilities/artifact')",deploy);self.assertIn("protected_revision(revision)",deploy);self.assertIn("WorkingDirectory=/root/projects/ordivon/capabilities/artifact",unit);self.assertIn("/root/projects/ordivon/capabilities/artifact/scripts/artifact_temporal_worker.py",unit);self.assertNotIn("/root/projects/ordivon-artifact-v2",unit);self.assertIn("if not current['applyEligible']",deploy);self.assertNotIn('artifact_python_probe',deploy);self.assertNotIn('--artifact-python',unit);self.assertIn("SERVER_UNIT='temporal.service'",deploy);self.assertIn('/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python',deploy);self.assertIn('/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python',unit);self.assertNotIn('temporal-agent-automation/.venv/bin/python',unit);self.assertIn('sys.path.insert(0, str(ROOT))',(ROOT/'scripts/artifact_temporal_launch.py').read_text());self.assertIn('ProtectSystem=strict',unit);self.assertIn('NoNewPrivileges=true',unit);self.assertIn('ReadWritePaths=/root/.local/state/ordivon-workstation/artifact-temporal',unit)
 
     def test_trust_material_rejects_secret_fields(self):
         m=load_support()

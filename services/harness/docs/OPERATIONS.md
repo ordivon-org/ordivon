@@ -201,6 +201,17 @@ identity, domain acceptance, SEND authority, release authorization, or an
 authenticated public output endpoint. A subsequent consumer must qualify the
 same carrier and target before reading, and separately acknowledge the result.
 
+### Continuation replay identity
+
+Temporal workflow ID reuse alone does not establish continuation equivalence.
+The launcher verifies the exact existing run's first history event and decoded
+input (campaign, agent, frozen spec, turn ID and prompt) before acknowledging
+replay or attempting a failed-run retry. A missing or different history input
+withholds admission. Running/concurrent identical replays return existing,
+not a new provider SEND. An already claimed turn must also agree with its
+durable prompt digest. Temporal admission, the effect receipt and the eventual
+assistant output remain distinct evidence boundaries.
+
 ### PG-only Browserless identity/effect consumer selection
 
 The deployed Browserless owner has **three independent identity/effect seams**:

@@ -2,7 +2,7 @@ version: '3'
 
 tasks:
   consumer:claude:validate:
-    desc: Validate the Claude Code Anthropic-only HTTPS authority plus isolated client namespace
+    desc: Validate the Claude Code carrier-only route and isolated client namespace
     cmds:
       - /usr/bin/sing-box check -c consumers/claude/config/sing-box.json
       - /usr/bin/systemd-analyze verify consumers/claude/systemd/network-v2-claude-proxy.service consumers/claude/systemd/network-v2-claude-relay.service consumers/claude/systemd/network-v2-claude.target consumers/claude/systemd/network-v2-claude-client-netns.service consumers/claude/systemd/network-v2-claude-client-bridge.service consumers/claude/systemd/network-v2-claude-client.target
@@ -78,7 +78,7 @@ tasks:
       - systemctl start network-v2-claude-client.target
 
   consumer:claude:ready:
-    desc: Prove client transport and no direct route; policy no-forward is independently qualified by consumer:claude:verify
+    desc: Check client transport and no direct route; consumer:claude:verify also samples carrier forwarding
     cmds:
       - /usr/local/libexec/network-v2/claude-ready
 

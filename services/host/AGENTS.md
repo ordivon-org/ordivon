@@ -16,7 +16,7 @@ This file is a **scoped navigation pointer**, not a new policy registry, databas
 - **Work semantic state:** `src/ordivon_host_v2/work_store.py` (CAS), `work_queries.py` (explicitly composed read capability and same-transaction `read_work_in_tx`), `work_revision_logic.py` (pure bounded revision successor), `work_relation_commands.py` (explicitly composed internal DAG mutation; same native checkout and transaction). Work commands use conn-scoped reference checks directly, not inherited reference mixins. ActorRef declaration/existence is shared by `references/actor_refs.py`, a social-reference prerequisite **not** a Principal, IAM grant or owner permission.
 - **Message search:** Native GIN array_ops on Unicode codepoint 3-grams for 3+ CJK, with exact strpos post-filter; short CJK still uses strpos and other terms FTS. See migrations/versions/0013_unicode_substring_gin.py and the Owner Guide.
 - **Collaboration:** `social_store.py` composes `social_space_*`, `social_topic_*`, `social_message_*` and `coordination_intent_commands.py`; `social_message_records.py` is the explicit conn-scoped Message integrity/lookup helper shared by commands and queries.
-- **Attention:** `attention_store.py` (subscriptions/acks), `attention_projections.py` and `attention_sql.py` (rebuildable navigation). `health/diagnostics.py` queries the existing three domains read-only for Host status/Doctor; `service.py` owns only the public façade and schema readiness. Dual-cursor positive/negative recovery and false-empty-page counterexample: [Host Dual Cursor Evidence R1](docs/DUAL_CURSOR_EVIDENCE_R1.md). Never mix Attention change sequences and Topic Message sequences or interpret ACK as semantic acceptance.
+- **Attention:** `attention_store.py` (subscriptions/acks), `attention_delta_queries.py`, `attention_reentry_queries.py`, `attention_subscription_queries.py` and `attention_sql.py` (rebuildable navigation). `health/diagnostics.py` queries the existing three domains read-only for Host status/Doctor; `service.py` owns only the public façade and schema readiness. Dual-cursor positive/negative recovery and false-empty-page counterexample: [Host Dual Cursor Evidence R1](docs/DUAL_CURSOR_EVIDENCE_R1.md). Never mix Attention change sequences and Topic Message sequences or interpret ACK as semantic acceptance.
 - **MCP business surface:** `mcp_server.py`, `mcp_tool_registration.py`, `mcp_*_tools.py`; do not invent additional northbound tools.
 - **HTTP access boundary:** `http_transport.py` owns loopback/origin/legacy-vs-bearer ingress setup and composes the existing `http_identity.py` native MCP workload credential verifier. Neither component decides Work/Topic/Message business semantics or equates Social `ActorRef` with authenticated Principal.
 - **MCP response wire ownership:** `work_contracts.py` (Actor/Work), `social_contracts.py` (Space/Topic/Message/Coordination), `attention_contracts.py` (Subscription/Attention); `wire_common.py` only shares the existing admission vocabulary. The native `mcp-surface.json`/official SDK digest, not module locations, owns the public contract.
@@ -56,24 +56,10 @@ Security decision is bound to Host object/actor/effect, leave
 issuer for the operator-local service token; for real federated OAuth use
 the upstream SDK's \`AuthSettings\` and IdP-backed verifier.
 
-## Host workload-credential FD continuity
-
-**Human:** the Host HTTP bearer credential is acquired from the service-private
-operator/systemd credential directory. Token verification re-reads the exact
-opened file descriptor per request with POSIX no-follow and nonblocking flags;
-regular-file mode, size and same-inode metadata continuity must hold before
-the native MCP/Starlette bearer middleware authenticates the Gateway workload.
-An unexpected FIFO or in-place mutation fails closed. This is M2M transport
-authentication only, never Human/Agent identity or object-level Actor/Grant
-authorization. The trusted credential directory is configured by the OS.
-
-**Agent:** exercise test_http_identity.py with the actual TokenVerifier and
-native Host HTTP app, then run host:verify. Rejection of substituted FIFO,
-mutable credential bytes and wrong service bearer must not be downgraded by
-an outer Gateway ALLOW. Distinguish Linux verified source behavior, unrun
-Windows source behavior (Host HTTP remains POSIX only), installed service
-credentials and authoritative Actor resource policy. Do not leak credential
-values into evidence.
+Use an OS-controlled credential directory. The POSIX-only continuity contract is enforced by
+`http_identity.py` and the native consumer tests above; do not downgrade its
+rejection through an outer Gateway ALLOW. Distinguish source verification
+from installed credentials and Actor authorization. Never disclose credentials.
 
 ## Native Tool schema currentness
 

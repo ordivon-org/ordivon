@@ -1,6 +1,7 @@
 use super::types::PgJobSnapshot;
 use crate::pg_admission::{
-    pg_artifact_manifest_digest, valid_pg_artifacts, PgAdmissionError, PgArtifactRegistration,
+    pg_artifact_manifest_digest, pre_dispatch_cancel_evidence, pre_dispatch_stop_fence,
+    valid_pg_artifacts, PgAdmissionError, PgArtifactRegistration,
 };
 use postgres::Transaction;
 use sha2::{Digest, Sha256};
@@ -121,6 +122,44 @@ pub(super) fn terminal_events_coherent(
                     && release.is_none()
                     && resolution == "cancelled"
                     && snapshot.desired_state == "cancelled"
+                    && detail.get("dispatchIssued").and_then(|v| v.as_bool()) == Some(false) =>
+            {
+                let Some(finished_at) = snapshot.finished_at_ms else {
+                    return Ok(false);
+                };
+                let (_, expected) = pre_dispatch_cancel_evidence(
+                    &snapshot.job_id,
+                    &snapshot.attempt_id,
+                    finished_at,
+                )
+                .map_err(|_| PgAdmissionError::InvalidInput)?;
+                if terminal_source_observed
+                    || snapshot.termination_intent != "stop_requested"
+                    || snapshot.started_at_ms.is_some()
+                    || artifacts.as_slice() != std::slice::from_ref(&expected)
+                    || snapshot.result_digest.as_deref() != Some(expected.digest.as_str())
+                    || detail.get("resultDigest").and_then(|v| v.as_str())
+                        != snapshot.result_digest.as_deref()
+                    || detail.get("artifactSetDigest").and_then(|v| v.as_str())
+                        != expected_manifest.as_deref()
+                    || detail.get("nativeCallIssued").and_then(|v| v.as_bool()) != Some(false)
+                    || !pre_dispatch_stop_fence(
+                        tx,
+                        &snapshot.job_id,
+                        &snapshot.attempt_id,
+                        finished_at,
+                        Some(source_sequence),
+                    )?
+                {
+                    return Ok(false);
+                }
+                terminal_source_observed = true;
+            }
+            "NATIVE_HANDOFF_PREVENTED"
+                if origin == "SYSTEM_DERIVED"
+                    && release.is_none()
+                    && resolution == "cancelled"
+                    && snapshot.desired_state == "cancelled"
                     && artifacts.is_empty() =>
             {
                 // This is a positive issuer-before-OS-call cancellation,
@@ -135,18 +174,16 @@ pub(super) fn terminal_events_coherent(
                 {
                     return Ok(false);
                 }
-                let issued: i64 = tx.query_one(
-                    "SELECT COUNT(*) FROM job_events WHERE job_id=$1 AND attempt_id=$2                      AND event_type='DISPATCH_ISSUED' AND origin='SYSTEM_DERIVED'                      AND reason_code='AT_MOST_ONCE_BOUNDARY_COMMITTED'",
+                let counts = tx.query_one(
+                    "SELECT COUNT(*) FILTER (WHERE event_type='DISPATCH_ISSUED' AND origin='SYSTEM_DERIVED' AND reason_code='AT_MOST_ONCE_BOUNDARY_COMMITTED'),
+                            COUNT(*) FILTER (WHERE event_type='STOP_REQUESTED'),
+                            COUNT(*) FILTER (WHERE event_type='RUNNER_BOUND')
+                     FROM job_events WHERE job_id=$1 AND attempt_id=$2",
                     &[&snapshot.job_id, &snapshot.attempt_id],
-                )?.get(0);
-                let stopped: i64 = tx.query_one(
-                    "SELECT COUNT(*) FROM job_events WHERE job_id=$1 AND attempt_id=$2                      AND event_type='STOP_REQUESTED'",
-                    &[&snapshot.job_id, &snapshot.attempt_id],
-                )?.get(0);
-                let runner_bound: i64 = tx.query_one(
-                    "SELECT COUNT(*) FROM job_events WHERE job_id=$1 AND attempt_id=$2                      AND event_type='RUNNER_BOUND'",
-                    &[&snapshot.job_id, &snapshot.attempt_id],
-                )?.get(0);
+                )?;
+                let issued: i64 = counts.get(0);
+                let stopped: i64 = counts.get(1);
+                let runner_bound: i64 = counts.get(2);
                 if issued != 1 || stopped != 1 || runner_bound != 0 {
                     return Ok(false);
                 }

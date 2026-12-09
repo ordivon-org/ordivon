@@ -67,6 +67,21 @@ def test_native_token_verifier_preserves_resource_and_scope(tmp_path):
     assert asyncio.run(verifier.verify_token("forged")) is None
 
 
+def test_non_ascii_bearer_is_rejected_by_native_http_gate(tmp_path):
+    file, resource = provision(tmp_path)
+    app = protect_host_http_app(responder, credential_file=str(file), resource_url=resource)
+    malformed = [(b"authorization", b"Bearer " + b"s" * 47 + bytes([0xe9]))]
+    assert asyncio.run(request(app, malformed)).status_code == 401
+    assert asyncio.run(request(app, {"Authorization": "Bearer " + "s" * 48})).status_code == 204
+
+
+def test_non_ascii_credential_rejected_before_binding(tmp_path):
+    file, resource = provision(tmp_path)
+    file.write_text("s" * 47 + "é", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid"):
+        HostServiceTokenVerifier(str(file), resource)
+
+
 def test_host_credential_source_rejects_unsafe_paths_and_file_modes(tmp_path):
     file, resource = provision(tmp_path)
     with pytest.raises(ValueError, match="absolute"):
@@ -199,6 +214,8 @@ def test_explicit_legacy_loopback_http_compatibility_preserves_existing_live_cli
 ) -> None:
     """A schema-only upgrade must not silently break the existing direct Host client."""
     from ordivon_host_v2 import http_transport, mcp_server
+
+    monkeypatch.setattr(mcp_server.HostV2, "initialize", lambda self: None)
     from ordivon_host_v2.http_identity import AuthenticatedHostApp
 
     monkeypatch.setenv("ORDIVON_HOST_V2_TRANSPORT", "streamable-http")
@@ -223,6 +240,8 @@ def test_legacy_http_compatibility_never_overrides_declared_host_bearer(
 ) -> None:
     from ordivon_host_v2 import http_transport, mcp_server
 
+    monkeypatch.setattr(mcp_server.HostV2, "initialize", lambda self: None)
+
     credential, _ = provision(tmp_path)
     monkeypatch.setenv("ORDIVON_HOST_V2_TRANSPORT", "streamable-http")
     monkeypatch.setenv("ORDIVON_HOST_V2_DSN", "postgresql://invalid-host-test-dsn")
@@ -236,7 +255,10 @@ def test_legacy_http_compatibility_never_overrides_declared_host_bearer(
 def test_http_cli_refuses_missing_credential_before_network_bind(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from ordivon_host_v2.mcp_server import main
+    from ordivon_host_v2 import mcp_server
+
+    monkeypatch.setattr(mcp_server.HostV2, "initialize", lambda self: None)
+    main = mcp_server.main
 
     monkeypatch.setenv("ORDIVON_HOST_V2_TRANSPORT", "streamable-http")
     monkeypatch.setenv("ORDIVON_HOST_V2_DSN", "postgresql://invalid-host-test-dsn")
@@ -265,6 +287,8 @@ def test_host_http_main_installs_native_bearer_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from ordivon_host_v2 import http_transport, mcp_server
+
+    monkeypatch.setattr(mcp_server.HostV2, "initialize", lambda self: None)
     from ordivon_host_v2.http_identity import AuthenticatedHostApp
 
     credential, _resource = provision(tmp_path)

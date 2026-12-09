@@ -151,7 +151,7 @@ class CatalogProvider:
         path = None
         if workspace_id is not None:
             if workspace_id not in self._workspace_roots:
-                raise ValueError(f"unknown pre-registered workspaceId: {workspace_id}")
+                raise ValueError(f"unknown pre-registered workspaceId: {workspace_id}; supply the configured project scope identity, not an ephemeral Runtime workspace ID")
             path = self._workspace_roots[workspace_id]
         return SkillContext(workspace_path=path, workspace_id=workspace_id, agent_id=agent_id)
 
@@ -306,7 +306,14 @@ def build_server(provider: CatalogProvider) -> MCPServer:
     @server.tool(
         name="skills.list",
         title="List available Skills",
-        description=("List lightweight model-visible Skill metadata only; blocked/untrusted Skill descriptions are never returned. " + SKILL_CONTENT_AUTHORITY_NOTICE),
+        description=(
+            "List lightweight model-visible Skill metadata only; blocked/untrusted Skill descriptions are never returned. "
+            "Legacy nextCursor is an offset, not a snapshot-bound cursor: when paginating, retain the first page "
+            "snapshotRevision and compare it with every later page before accepting the combined result; if it changes, "
+            "discard the paginated result and restart from cursor 0. Use standard skills/list when protocol-level stale-cursor "
+            "rejection is required. "
+            + SKILL_CONTENT_AUTHORITY_NOTICE
+        ),
         annotations=annotations,
     )
     async def skills_list(
@@ -361,7 +368,7 @@ def build_server(provider: CatalogProvider) -> MCPServer:
     @server.tool(
         name="skills.search",
         title="Search available Skills",
-        description=("Search model-visible metadata; this ranks candidates but does not execute or force-select a Skill. " + SKILL_CONTENT_AUTHORITY_NOTICE),
+        description=("Search model-visible metadata in the implicit view by default; request explicit mode for explicitly resolvable Skills. Short queries may return partial name matches. This ranks candidates but does not execute or force-select a Skill. " + SKILL_CONTENT_AUTHORITY_NOTICE),
         annotations=annotations,
     )
     async def skills_search(
@@ -370,19 +377,20 @@ def build_server(provider: CatalogProvider) -> MCPServer:
         agentId: str | None = None,
         forceRefresh: bool = False,
         limit: int = 20,
+        invocationMode: Literal["explicit", "implicit"] = "implicit",
     ) -> CallToolResult:
         try:
             if not query.strip() or not (1 <= limit <= 20):
                 raise ValueError("query must be nonblank and limit in [1,20]")
             catalog = provider.get(force_refresh=forceRefresh)
             context = provider.context(workspaceId, agentId)
-            view = catalog.view(context=context, invocation_mode="implicit")
-            rows = catalog.search(query, context=context, invocation_mode="implicit", limit=limit)
+            view = catalog.view(context=context, invocation_mode=invocationMode)
+            rows = catalog.search(query, context=context, invocation_mode=invocationMode, limit=limit)
             return _result(
                 {
                     "catalogRevision": catalog.catalog_revision,
                     "snapshotRevision": view.snapshot_revision,
-                    "snapshotInvocationMode": "implicit",
+                    "snapshotInvocationMode": invocationMode,
                     "skills": [_model_metadata(catalog, row, context) for row in rows],
                 }
             )

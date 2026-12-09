@@ -22,7 +22,11 @@ from ..contracts import (
     ReadinessInquiry,
     ReadinessOwnerStatusWitness,
 )
-from .runtime_status import valid_runtime_status_envelope, valid_runtime_target_inventory
+from .runtime_status import (
+    valid_runtime_execution_context_inventory,
+    valid_runtime_status_envelope,
+    valid_runtime_target_inventory,
+)
 
 OwnerObservation = tuple[dict[str, Any] | None, str | None]
 OwnerConfiguration = tuple[bool, str | None]
@@ -253,19 +257,11 @@ def _runtime_facts(
                 )
             )
             unresolved.append(f"{owner_id}: reported available=True with configured=False")
-        contexts = (
-            ("windowsContexts", "windowsAuthorities")
-            if target_name == "windows_native"
-            else ("executionProfiles",)
-        )
-        for field in contexts:
-            if field in target and not isinstance(target[field], list):
-                facts.append(
-                    _fact(
-                        owner_id, f"owner.context_inventory:{field}", "invalid", "runtime.describe"
-                    )
-                )
-                unresolved.append(f"{owner_id}: invalid context inventory {field}")
+        if not valid_runtime_execution_context_inventory(target, label):
+            facts.append(
+                _fact(owner_id, f"owner.context_inventory:{label}", "invalid", "runtime.describe")
+            )
+            unresolved.append(f"{owner_id}: invalid context inventory {label}")
 
     if len(matches) > 16:
         unresolved.append(f"{owner_id}: additional target rows omitted from bounded inquiry")
@@ -281,6 +277,36 @@ def _runtime_facts(
                 "runtime.describe",
                 "Confirm target identity and strict boolean/status contract",
                 request={"schemaVersion": 1},
+            )
+        )
+
+
+def _record_invalid_payload_witness(
+    observations: list[ReadinessOwnerStatusWitness],
+    owner_observations: Mapping[str, OwnerObservation],
+    facts: list[ReadinessFact],
+    unresolved: list[str],
+    checks: list[ReadinessCheck],
+) -> None:
+    for witness in observations:
+        response, _error = owner_observations.get(witness.owner_id, (None, None))
+        if witness.disposition != "no_result" or response is None:
+            continue
+        predicate = "owner.status_payload_canonicalizable"
+        facts.append(_fact(witness.owner_id, predicate, "invalid", witness.tool_name))
+        unresolved.append(
+            f"{witness.owner_id}: {predicate} failed; a response was received "
+            "but cannot be bound to a JSON digest"
+        )
+        checks.append(
+            _check(
+                "reverse",
+                witness.owner_id,
+                witness.tool_name,
+                "Canonicalizable native status JSON",
+                request={"detail": "summary"}
+                if witness.tool_name == "host.status"
+                else {"schemaVersion": 1},
             )
         )
 
@@ -567,6 +593,8 @@ def project_readiness_inquiry(
             _fact(route.owner_id, "owner.readiness", "unobserved", "route_without_adapter")
         )
         unresolved.append("No Owner-specific readiness observer is implemented")
+
+    _record_invalid_payload_witness(observations, owner_observations, facts, unresolved, checks)
 
     # A status-only "ready" must not silently drop an unsatisfied proof
     # obligation. Do not create a second classifier: enumerate each existing

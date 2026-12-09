@@ -161,15 +161,14 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             release = Path(td)
             (release / "scripts").mkdir()
+            freeze = release / "config/agent-automation-temporal-requirements.txt"
+            freeze.parent.mkdir()
+            freeze.write_bytes((ROOT / "config/agent-automation-temporal-requirements.txt").read_bytes())
+            frozen = r.expected_runtime_versions(freeze)
             completed = subprocess.CompletedProcess(
                 [],
                 0,
-                stdout=json.dumps({
-                    "rfc8785": "0.1.4",
-                    "temporalio": "1.34.0",
-                    "mcp": "2.3.0",
-                    "httpx": "0.28.1",
-                }) + "\n",
+                stdout=json.dumps({name: frozen[name] for name in r.WORKER_RUNTIME_PACKAGES}) + "\n",
                 stderr="",
             )
             with patch.object(r, "run", return_value=completed) as invoked:

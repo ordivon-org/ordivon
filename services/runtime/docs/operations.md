@@ -227,6 +227,8 @@ Host-key encryption is a deployment choice, not a universal security claim. Veri
 
 On Linux, a successful Runner may write `resource-receipt.json` beside `result.json`. Runtime treats receipt collection as best-effort so an unavailable counter does not reinterpret the execution result; when a receipt exists, Runtime strictly validates schema, Job/Attempt/launch-token identity, scope, and provider before registering it as an immutable `resource_receipt` Artifact. The R1 scope string remains `attempt_cgroup_including_runner`, but its exact semantics are a terminal pre-result snapshot: it includes Runner overhead and descendants observed up to sampling and does not claim the tiny post-sampling result-write/Runner-teardown tail or payload-only attribution.
 
+CPU `usageUsec` is cumulative cgroup CPU time, not a CPU rate. Do not divide it by Job-list `durationMs`, step duration, or the resource request to infer utilization: those quantities do not establish the cgroup counter's measurement interval. Even the Runner result's elapsed time starts after request loading and does not establish the complete cgroup accounting interval. A CPU rate requires counter deltas and a matching elapsed interval for the same cgroup; without that evidence it is unknown. Memory peak is not a time average, and a peak above the requested memory is not by itself a hard-limit violation. Keep these observations separate from admission and reservation authority.
+
 Workload profiling is deliberately read-side and non-authoritative. Export or otherwise materialize a caller-bounded set of receipt JSON files, then run:
 
 ```bash
@@ -236,7 +238,7 @@ python3 scripts/resource_workload_profile.py \
   /path/to/receipt-export
 ```
 
-The script scans only explicitly supplied files/directories, fails closed when the file bound is exceeded or a candidate receipt violates the R1 identity/value contract, and emits deterministic JSON with receipt count, P50/P95/P99 CPU usage, memory peak, read/write/total I/O bytes, optional swap coverage, memory-event totals, and observation window. `--expected-attempts` is the caller-owned terminal-Attempt denominator; only when it is supplied does `coverage.basisPoints` claim receipt coverage. Without it, coverage is marked `receipt_files_only` and no missing-receipt rate is invented. The script does not open or mutate the Runtime Registry, rank machines/providers, price cloud resources, or create a second scheduler/telemetry authority.
+The script scans only explicitly supplied files/directories, fails closed when the file bound is exceeded or a candidate receipt violates the R1 identity/value contract, and emits deterministic JSON with unique-Attempt receipt count, P50/P95/P99 CPU usage, memory peak, read/write/total I/O bytes, optional swap coverage, memory-event totals, and observation window. Receipt identity is `(jobId, attemptId)`: identical validated payloads for the same identity are idempotently counted once, while conflicting copies of one identity are rejected rather than silently inflating coverage or event totals. `--expected-attempts` is the caller-owned terminal-Attempt denominator; only when it is supplied does `coverage.basisPoints` claim unique-Attempt receipt coverage. Without it, coverage is marked `receipt_files_only` and no missing-receipt rate is invented. The script does not open or mutate the Runtime Registry, rank machines/providers, price cloud resources, or create a second scheduler/telemetry authority.
 
 ## Local deployment
 
@@ -327,7 +329,7 @@ Runtime discovery is server truth, not proof of what a remote controller can inv
 
 For the current ChatGPT custom-app model, approved MCP app changes are not automatically applied: the app owner/admin refreshes the action set and reviews newly discovered actions in ChatGPT before they become effective. This is external client state, not Runtime Registry or deployment state, and Runtime must not fabricate it. When the controlling client does not expose `release.apply` and `release.get`, self-release is `HOLD_CONNECTOR_REFRESH_REQUIRED`. Do not invoke `ordivon-runtime-deploy apply` through generic `workspace.exec` as a substitute: the low-level command remains available for explicit operator maintenance, but it does not give that controller the structured `release.apply`/`release.get` effect boundary or make transport loss safe to interpret.
 
-A drain timeout leaves both the running installed release and the environment file untouched; it does not cancel another Agent's work. The drain window is deliberately bounded: increasing it allows already-admitted long Jobs to finish naturally under the fence, but does not create a cancel-active-work override or permit new admissions during the cutover. For the one-time bootstrap from an older Runtime that does not yet participate in `admission.lock`, moving full plan revalidation after ingress stop reduces the unavoidable zero-active→stop race to the `systemctl stop` transition itself; the post-stop Registry check still fails closed and restarts the original service if a Job entered that window. After the fenced Runtime is deployed, future cutovers no longer depend on winning a plan→apply idle-window race. Successful standard-layout deployment keeps the current and immediately previous candidate build trees and removes older exact-commit candidate directories; rollback remains receipt-owned and does not depend on those build trees. A newly installed candidate may not pass through the legacy fallback. Recovery of an uncommitted replacement and explicit rollback probe modern discovery first but may use the previous service's 2025 `initialize` Session lifecycle. A failure after replacement automatically restores the receipt-local previous artifact set and, for full releases, the previous candidate-owned Runtime-policy keys. There is no cancel-active-work override in the normal deployment contract.
+A drain timeout leaves both the running installed release and the environment file untouched; it does not cancel another Agent's work. The drain window is deliberately bounded: increasing it allows already-admitted long Jobs to finish naturally under the fence, but does not create a cancel-active-work override or permit new admissions during the cutover. For the one-time bootstrap from an older Runtime that does not yet participate in `admission.lock`, moving full plan revalidation after ingress stop reduces the unavoidable zero-active→stop race to the `systemctl stop` transition itself; the post-stop Registry check still fails closed and restarts the original service if a Job entered that window. After the fenced Runtime is deployed, future cutovers no longer depend on winning a plan→apply idle-window race. The source deployer projects current and previous candidate retention preferences without deleting older candidates: candidate-retention-inspect exposes missing retirement evidence, not deletion authority. Rollback remains receipt-owned. A newly installed candidate may not pass through the legacy fallback. Recovery of an uncommitted replacement and explicit rollback probe modern discovery first but may use the previous service's 2025 `initialize` Session lifecycle. A failure after replacement automatically restores the receipt-local previous artifact set and, for full releases, the previous candidate-owned Runtime-policy keys. There is no cancel-active-work override in the normal deployment contract.
 
 Rollback is explicit and receipt-bound:
 
@@ -353,7 +355,7 @@ The probe identifies itself as `ordivon-mcp-probe/1` instead of inheriting Pytho
 
 ## Runtime history archival inspection
 
-`scripts/ordivon-runtime-archive` is currently a **repository-owned read-only planning surface** for the append-oriented Runtime Registry and immutable Attempt bundles. It is deliberately not part of the stable schema-v2 installed release artifact set yet: adding an artifact to that set requires its own additive-install/rollback contract instead of weakening the current deployer's pre-install completeness check. The Python surface owns policy and report presentation only; Registry capability validation, classification, closure counts, and sample selection come from the Rust `ordivon-runtime-inspect registry-archive` projection. The inspector does not export an archive, delete hot rows, move bundles, VACUUM SQLite, or establish deletion authority. The default seven-day policy classifies only stable terminal Jobs (`succeeded`, `failed`, `timed_out`, `cancelled`) as candidates. `lost` and `orphaned` remain excluded because Runtime repair semantics can still strengthen those states; Jobs with Runtime release effects, active/held reservations, or residual supervisor ownership are also excluded. Historical Jobs whose `current_attempt_id` is null use the same latest-`attempt_number` fallback as Runtime Core rather than being misclassified as corrupt.
+`scripts/ordivon-runtime-archive` is currently a **repository-owned read-only planning surface** for the append-oriented Runtime Registry and immutable Attempt bundles. It is deliberately not part of the stable schema-v2 installed release artifact set yet: adding an artifact to that set requires its own additive-install/rollback contract instead of weakening the current deployer's pre-install completeness check. The Python surface owns policy and report presentation only; Registry capability validation, classification, closure counts, and sample selection come from the Rust `ordivon-runtime-inspect registry-archive` projection. The inspector does not export an archive, delete hot rows, move bundles, VACUUM SQLite, or establish deletion authority. The default seven-day policy classifies only stable terminal Jobs (`succeeded`, `failed`, `timed_out`, `cancelled`) as candidates. `lost` and `orphaned` remain excluded because Runtime repair semantics can still strengthen those states; Jobs with Runtime release effects, active/held reservations, or residual supervisor ownership are also excluded. Every Attempt must have exactly one recorded released reservation; missing, duplicate or unrecognized reservation evidence and null Attempt states exclude the Job from candidates. This is not consumer release or deletion authority. Historical Jobs whose `current_attempt_id` is null use the same latest-`attempt_number` fallback as Runtime Core rather than being misclassified as corrupt.
 
 ```bash
 scripts/ordivon-runtime-archive \
@@ -548,6 +550,60 @@ recoverable plan receipt; do not assume the caller's error means no effects.
 
 Example (use the exact current values returned by `workspace.get`):
 
+For scoped `--incremental-only --apply`, persist one non-nil canonical
+operation UUID before invocation and pass it as `--operation-id`. On response
+loss or operator death, repeat the same exact Workspace/head/source-digest and
+UUID; never generate a replacement identity for the ambiguous effect.
+The installed native PG executable owns the physical transaction and its
+immutable plan/detached/result receipts. The scoped apply has no Python
+physical fallback. Whole-cache retirement remains the existing legacy path.
+For a budgeted pressure cycle, pass the exact compiler crate basename
+(`--crate-name`) and the remaining cycle budget (`--budget-bytes`, maximum
+2 GiB) together. The Rust effect remeasures allocated blocks under the
+existing PG fence, requires compiler metadata, and binds scope, budget and
+allocation to the immutable receipt. Deduplicate `allocatedBytes` by
+`operationId` on retries; it is an allocation charge, not an observed
+filesystem free-space gain. Whole incremental scope remains available for
+the existing explicit operator contract, not the budgeted scheduler.
+
+The existing cache-pressure service consumes the scoped native operation
+through its original local operator. Its owner-private
+`lifecycle-receipts/cache-pressure-cycle.json` is written atomically before
+a candidate effect and after its result, using the existing cycle lock.
+The native child inherits the lock descriptor; parent death cannot release
+the lock while that child still runs. Resume the durable pending UUID before
+new candidates, even above the soft trigger. The accumulated allocation
+charge is deduplicated by operation and capped at 2 GiB, with at most 12
+successful effects. A terminal native refusal with no durable plan or
+detached object is a zero-charge outcome; ambiguous failures retain intent.
+Completed legacy bytecode receipts can be reconciled; unresolved legacy
+detaches require explicit recovery, not a repeated deletion. The source
+change alone does not authorize installation or switching the live timer.
+
+The explicit `--include-pg-cache-pressure` release profile adds the existing
+cache-pressure script, PG buildcache evictor, pressure observer and MCP helper
+to the native PG/Runner candidate manifest, together with the two existing
+PG qualification imports (the operator module and deploy script). Their
+bytes/modes are taken from the same source release; they do not create a
+second release-dispatch service or change the independent root bundle
+authority. The root-owned dispatcher opt-in
+is `includePgCachePressure`; absent/false retains the existing profile.
+The scheduler requires the adjacent native PG binary for observation and
+effects, not an independently installed sidecar. The existing payload
+operator also holds the original pressure cycle lock and requires the
+existing service to use that same payload carrier and its timer to be
+persistently disabled/inactive. Missing installed preimages still block.
+The independent outer release owner must perform the initial qualified
+migration of the existing service path and its preimage/restore transaction;
+this profile neither changes a Unit nor enables/disables a timer, and does
+not change the existing root-owned storage pressure policy.
+
+
+
+The current separate live pressure timer is not qualified by this local
+operator contract alone; it must persist caller intent and consume the native
+receipt before claiming a new automatic effect.
+
 ```bash
 python3 scripts/ordivon-runtime-pg-buildcache-evict \
   --env-file /etc/ordivon/ordivon-runtime-pg-only.env \
@@ -582,7 +638,34 @@ scripts/ordivon-runtime-cache prune \
 
 ## Capacity acceptance
 
-`scripts/ordivon-runtime-pressure-control` is a thin feedback controller over existing Runtime-owned cache and Workspace-reclaim actuators. Its cheap observation path reads host free bytes plus the bounded Runtime Core `registry-status` projection and persists a bounded sample/backoff state; it does not interpret Registry tables or gain Workspace deletion authority. The default policy separates a 20 GiB hard floor from a 28 GiB soft trigger, estimates time-to-floor from recent physical free-space consumption, wakes on material Registry activity, and exponentially backs off after low-yield expensive probes. Cache pruning runs before semantic Workspace reclaim; the latter is attempted only when physical free space remains below the soft trigger. Subordinate cache/reclaim receipts remain the effect authority. The packaged five-minute timer is therefore a cheap sampling cadence, not a five-minute full semantic scan.
+`scripts/ordivon-runtime-pressure-control` reuses Runtime-owned observation,
+pressure decisions, bounded samples and backoff. The packaged PG policy binds
+its storage path to the actual PG store root; the 20 GiB hard floor and 28 GiB
+soft trigger are unchanged. The five-minute timer is a sampling cadence, not
+an unconditional semantic sweep. Host backing-carrier capacity remains a
+separate admission concern.
+
+`observe-pg` is read-only; `sample-pg` persists qualified carrier/epoch samples
+without reclamation. `cycle-pg` additionally invokes the existing native PG
+reclaimer only when the pressure decision requests action, with the shared
+reclaim lock, exact ordered environment overlays, and mandatory
+`--require-owner-disposition`. It records partial/unknown subordinate effects
+without asserting consumer release or retrying them in the same cycle. It
+requalifies the writer epoch and physical carrier around reclamation; observed
+free-space deltas can include concurrent activity. No-action samples need no
+per-cycle receipt directory. The initial PG actuator is limited to certified
+Workspace retirement (including its native cache retirement); it does not
+sweep private build caches independently or erase ignored/unknown outputs.
+The old `cycle` and its cache-first SQLite actuators remain legacy-only and
+refuse the live PG service. They are not the packaged PG timer path.
+
+Do not enable the PG pressure or lifecycle timer until the exact guarded
+reclaimer, pressure executable/support modules, systemd units and policy have
+been installed through the existing qualified release/maintenance path, and
+actual paused/held-consumer refusal and delivered-consumer reclamation are
+independently verified. Exact owner disposition is a transitional requirement;
+quiet successful Jobs alone cannot establish legacy external consumer release.
+
 
 ### Storage-pressure input/type refinement (LEGO R2.1 / CEGAR)
 
@@ -688,6 +771,15 @@ guard replay, unknown commit, restart recovery, rollback and readback.
 No additional Registry, workflow engine or scheduler is introduced.
 
 Production installation is NOT performed by checking in this source.
+Here "Root operator" names the privileged execution control plane, not a
+separate human product role or an additional discretionary approval
+committee. The goal is an evidence-driven, automated release through the
+existing authorized mechanism: exact protected source, relevant passing
+tests, candidate identity, physical preimage, admission fencing, durable
+receipt and independent consumer readback. Test success establishes a
+correctness qualification; it neither changes the execution identity nor
+proves that a production effect has occurred. Until the control-plane
+upgrader is implemented and qualified, staging alone cannot perform it.
 The separately controlled Root release-operator bundle (dispatcher,
 its Python operator module, the existing ordivon-runtime-deploy helper and
 mcp_probe.py) is installed together under
@@ -750,9 +842,13 @@ committed candidate files and its optional stage manifest may occupy the
 NEW Root directory before activation; the old directory can retain its
 separate historical artifacts as a protected rollback preimage. Python
 normally creates __pycache__ on first import: the packaged one-shot
-dispatcher therefore runs its interpreter with the native -B flag, so
-the future Root bundle stays a closed five-file import namespace. The
-physical Root owner must compare the **effective installed systemd ExecStart**
+dispatcher therefore runs its interpreter with the native -B flag. Root
+administrator CLI entrypoints must also set native Python
+sys.dont_write_bytecode before their first bundled local import: a simple
+Deployer/Operator --help invocation must not regenerate an unqualified
+__pycache__ in an already qualified Root install. Both paths are tested
+against real isolated Python program invocation with host cache redirects
+unset. The physical Root owner must compare the **effective installed systemd ExecStart**
 to this package definition before applying/accepting a switch; changing
 the package source alone cannot update a running unit. On unsupported
 Linux filesystems there is **no non-atomic fallback**.
@@ -853,9 +949,11 @@ restores the original bytes; uncertainty suppresses unsafe rollback.
 An unknown dispatch COMMIT or missing result receipt is NEVER
 auto-redispatched. A verified immutable operator result is committed as
 the distinct RELEASE_EFFECT_RECEIPTED event rather than pretending
-the normal Runner observed a PROCESS_EXITED event. PG terminalization
-requires exact installed artifact digests and live MCP tool catalog;
-release.get is a separate authenticated read/receipt verification.
+the normal Runner observed a PROCESS_EXITED event. PG terminalization of a successful installation requires exact installed
+artifact digests and live MCP tool catalog. A qualified deterministic
+pre-dispatch refusal has a distinct no-install failure receipt; uncertain
+physical effects still require reconciliation. In both cases release.get
+is a separate authenticated read/receipt verification.
 An already-terminal exact replay does not repeat systemd or reinstall,
 including if new-release qualification was later revoked.
 
@@ -876,9 +974,12 @@ partial file replace, systemd start failure and exact replay.
 Runtime can report `structuredReleaseConfigured=true` and accept a
 `release.apply` as one durable ReleaseEffect while the independent Root
 dispatcher is configured, without replacing the live Server/Runner. The
-existing PostgreSQL admission transaction already cordons **new** Jobs
-while that Effect is pending; do not create a second cordon or hold its
-source/transaction lock while older Jobs need to terminalize. A release
+source candidate distinguishes durable release intent from the independent
+operator's dispatch boundary: before that boundary ordinary Jobs can
+continue; after it new ordinary admission is fenced until qualified
+settlement. This candidate contract must not be mistaken for installed
+production behavior. Do not create a second cordon or hold the source/
+transaction lock while older Jobs need to terminalize. A release
 can still finish `not_committed` when previously admitted Agent Jobs
 exceed the Root Operator's finite `drainSeconds` budget.
 
@@ -936,7 +1037,7 @@ That proof exercises launcher mechanics only. The Runtime acceptance boundary is
 
 For a release/cutover acceptance, preserve evidence for all of the following:
 
-1. `OrdivonRuntimeR6Candidate` (or its promoted successor) is `Running` with automatic SCM start.
+1. The PostgreSQL service `OrdivonRuntimePg` is `Running` with automatic SCM start.
 2. Windows `runtime.describe` reports a native Windows node and only the `windows_native` execution target.
 3. A limited native execution succeeds and commits launcher/target identity evidence.
 4. An elevated native execution succeeds only through configured, already-present elevated provider authority.
@@ -948,7 +1049,7 @@ For a release/cutover acceptance, preserve evidence for all of the following:
 
 `ORDIVON_WINDOWS_WSL_DISTRIBUTION`, `WSL_INTEROP`, `\\wsl.localhost` path projection, the WSL systemd Windows carrier, and the old WSL restart watchdog/supervisor are retired. Historical destructive-WSL evidence remains useful as migration evidence, but it is not part of the current operational procedure.
 
-See `RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md` for the migration/acceptance ledger and `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
+See `RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md` for the historical R6 migration ledger and `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
 
 ## Contained-local acceptance
 
@@ -1002,3 +1103,37 @@ Use the owner-native `cargo test -p ordivon-runtime-mcp --features postgres-runt
 `--test pg_vertical -- --ignored --test-threads=1` after building the native Runner
 for disposable PostgreSQL lifecycle verification. A transport repair does not
 import historical state or authorize a schema epoch transition.
+
+### PostgreSQL Artifact Job lookup index (additive R1)
+
+The fresh-epoch schema includes `idx_artifacts_job`, a non-unique B-tree
+on `artifacts(job_id)`. It is a derived query access path, not new execution,
+retention, or Artifact authority. The existing Attempt composite unique index
+continues to serve the reverse lookup.
+
+For an **existing, operator-approved active Runtime schema**, use
+`crates/ordivon-runtime-core/sql/pg_artifact_job_lookup_r1.sql` with native
+`psql -X -w -v ON_ERROR_STOP=1` in autocommit mode, explicitly supplying
+`search_path`, `ordivon.runtime_schema`, and `ordivon.source_sha256` as
+connection/session settings (for example via approved PGOPTIONS). Connect using the approved
+operator DSN through the normal secret handling; never place credentials
+in logs. Do not use `--single-transaction`. Set bounded lock/statement
+timeouts appropriate to the measured table size and active workload.
+Do not apply to a historical staging schema, restored unqualified epoch,
+public or Harness. The operator must separately exclude concurrent schema
+administration, source/epoch cutover and maintenance conflicts; the script's
+preflight is not a lock spanning concurrent index construction.
+
+The migration verifies current source and native physical epoch both before
+and after DDL, uses `CREATE INDEX CONCURRENTLY`, and accepts an existing
+same-name object only if PostgreSQL catalogs verify the exact usable
+index (default B-tree, one key, no predicate, expression or INCLUDE).
+No automatic DROP/REINDEX is performed. An interrupted build can leave an
+invalid index: inspect the native catalog and `pg_stat_progress_create_index`,
+resolve the incomplete object under the operator's own approved maintenance
+procedure, then rerun. A successful psql exit and native catalog readback
+are required; a matching name alone is not acceptance. Reverify the qualified
+epoch and actual consumer plans after the operation. Measure write overhead,
+index space and both read directions before claiming a performance win.
+Reverting this derived access path is a separate operator-approved
+`DROP INDEX CONCURRENTLY` of the exact qualified index, not data retirement.

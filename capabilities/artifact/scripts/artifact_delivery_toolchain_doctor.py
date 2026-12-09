@@ -25,11 +25,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import artifact_trust.vsa as artifact_trust_vsa
+from artifact_core.external_toolchain import artifact_toolchain_root
 from artifact_core.profile_v1 import validate_profile_v1
 from artifact_operations.providers import DirectPythonOperationProvider
 from scripts.artifact_oci_package import execute_oci_package_stage
 
-GLOBAL_ARTIFACT_TOOLCHAIN_ROOT = Path(os.environ.get("ARTIFACT_TOOLCHAIN_ROOT", "/opt/ordivon/external/artifact-toolchain"))
+GLOBAL_ARTIFACT_TOOLCHAIN_ROOT = artifact_toolchain_root()
 GLOBAL_PANDOC = GLOBAL_ARTIFACT_TOOLCHAIN_ROOT / "pandoc/3.10.2/bin/pandoc"
 GLOBAL_VERAPDF = GLOBAL_ARTIFACT_TOOLCHAIN_ROOT / "verapdf/1.30.2/verapdf"
 GLOBAL_VNU = GLOBAL_ARTIFACT_TOOLCHAIN_ROOT / "vnu/26.9.7/vnu.jar"
@@ -37,6 +38,7 @@ GLOBAL_COSIGN = GLOBAL_ARTIFACT_TOOLCHAIN_ROOT / "cosign/3.1.3/bin/cosign"
 GLOBAL_NODE_PACKAGE_ROOT = GLOBAL_ARTIFACT_TOOLCHAIN_ROOT / "node/1.63.0"
 LOCK = json.loads((ROOT / "artifact-delivery/toolchain-v1.lock.json").read_text())
 OPENXML_LOCK = json.loads((ROOT / "artifact-delivery/openxml-runtime-v1.lock.json").read_text())
+PYTHON_LOCK = json.loads((ROOT / "artifact-delivery/artifact-python-runtime-v1.lock.json").read_text())
 
 
 def run(
@@ -98,10 +100,10 @@ def main() -> int:
     if proc.returncode == 0:
         observed = json.loads(proc.stdout)
         expected = {
-            "jsonschema": LOCK["python"]["jsonschema"],
-            "python-pptx": LOCK["python"]["python-pptx"],
-            "XlsxWriter": LOCK["python"]["XlsxWriter"],
-            "opentelemetry-sdk": LOCK["python"]["opentelemetry-sdk"],
+            "jsonschema": PYTHON_LOCK["pythonPackages"]["jsonschema"],
+            "python-pptx": PYTHON_LOCK["pythonPackages"]["python-pptx"],
+            "XlsxWriter": PYTHON_LOCK["pythonPackages"]["XlsxWriter"],
+            "opentelemetry-sdk": PYTHON_LOCK["pythonPackages"]["opentelemetry-sdk"],
         }
         record(checks, "python-packages", observed == expected, observed=observed, expected=expected)
     else:

@@ -3,6 +3,7 @@ from datetime import datetime,timedelta,timezone
 import importlib.util
 from pathlib import Path
 import sys
+import pytest
 
 DIR=Path(__file__).resolve().parents[1]/"providers/gluetun"
 sys.path.insert(0,str(DIR))
@@ -16,9 +17,23 @@ def t(h=0):return datetime(2026,11,13,15,0,tzinfo=timezone.utc)+timedelta(hours=
 def seg(country="Japan",end_h=0):
     return history.Segment(t(end_h)-timedelta(hours=2),t(end_h),country,"192.0.2.1")
 
+def observations(segment, values=None, delays=None):
+    start = (segment.start + history.WARMUP).timestamp()
+    end = (segment.end - timedelta(minutes=1)).timestamp()
+    if values is None:
+        values = [1.0]*int((end-start)/30)
+    if delays is None:
+        delays = [.12]*len(values)
+    rows = []
+    for metric, data in (("probe_success",values),("probe_duration_seconds",delays)):
+        rows.append([{"metric":{"job":j,"__name__":metric,"instance":j},
+                      "values":[[start+30*i,str(v)] for i,v in enumerate(data)]}
+                     for j in history.JOBS])
+    return history.paired_matrix(*rows, datetime.fromtimestamp(start,timezone.utc),
+                                 datetime.fromtimestamp(end,timezone.utc))
+
 def evidence(segment,now=t()):
-    return history.qualify(segment, {j:[1.0]*32 for j in history.JOBS},
-             {j:[.12]*32 for j in history.JOBS},now,{"Japan","Mexico"})
+    return history.qualify(segment, observations(segment),now,{"Japan","Mexico"})
 
 def test_endpoint_catalog_and_stable_session_requires_dwell():
     raw='{"surfshark":{"servers":[{"vpn":"wireguard","ips":["192.0.2.1"],"country":"Japan"},{"vpn":"wireguard","ips":["192.0.2.2"],"country":"Mexico"}]}}'
@@ -43,15 +58,15 @@ def test_history_does_not_promote_hot_backup():
 
 def test_country_forbidden_and_missing_evidence():
     assert evidence(seg("Hong Kong"),t())["standing"]=="REJECTED_NOT_ALLOWED"
-    res=history.qualify(seg(),{j:[1.0]*5 for j in history.JOBS},
-        {j:[.1]*5 for j in history.JOBS},t(),{"Japan"})
+    segment=history.Segment(t()-timedelta(minutes=21),t(),"Japan","192.0.2.1")
+    res=history.qualify(segment, observations(segment,[1.0]*5),t(),{"Japan"})
     assert res["standing"]=="UNKNOWN_INSUFFICIENT_CONSUMER_EVIDENCE"
-    x={j:[1.0]*33+[0.0] for j in history.JOBS}
-    y=history.qualify(seg(),x,{j:[.1]*34 for j in history.JOBS},t(),{"Japan"})
+    y=history.qualify(segment,observations(segment,[1.0]*33+[0.0]),t(),{"Japan"})
     assert y["standing"]=="RECENT_HISTORICAL_CONSUMER_SUCCESS"
-    x={j:[1.0]*32+[0.0,0.0] for j in history.JOBS}
-    y=history.qualify(seg(),x,{j:[.1]*32 for j in history.JOBS},t(),{"Japan"})
+    y=history.qualify(segment,observations(segment,[1.0]*32+[0.0,0.0]),t(),{"Japan"})
     assert y["standing"]=="OBSERVED_CONSUMER_DEGRADED"
+    assert y["consumers"][0]["failedProbeLatency"]["samples"] == 2
+
 
 def test_only_true_failures_and_reachable_underlay_allow_trial():
     row=evidence(seg(),t())
@@ -93,7 +108,7 @@ def test_recent_failure_requires_three_observed_consecutive_zeros(monkeypatch):
 def test_sparse_query_never_becomes_success():
     start=t()-timedelta(hours=1)
     r=[{"metric":{"job":history.JOBS[0]},"values":[[start.timestamp()+10,"1"],[start.timestamp()+20,"NaN"]]}]
-    assert history.parse_matrix(r,"probe_success",start,t())[history.JOBS[0]]==[1.0]
+    assert list(history.parse_matrix(r,"probe_success",start,t())[history.JOBS[0]].samples.values())==[1.0]
 
 
 def test_recovery_candidates_are_distinct_countries_sorted_by_real_consumer_quality():
@@ -206,7 +221,7 @@ def test_correlated_outage_can_try_allowed_history_even_without_kernel_endpoint(
     def stub_run(args,**kw):
         calls.append(args[0])
         if args[:2]==["/usr/bin/podman","exec"]:
-            return Result('{"surfshark":{"servers":[]}}')
+            return Result('{"surfshark":{"servers":[{"vpn":"wireguard","country":"Japan","ips":["192.0.2.99"]}]}}')
         if args[0]=="/usr/bin/journalctl":return Result("")
         if args[0]=="/usr/bin/curl":return Result("200")
         raise AssertionError("unexpected subprocess")
@@ -514,3 +529,182 @@ def test_recent_slow_country_cannot_return_as_cold_or_from_old_fast_session():
     plan = history.decision(active_healthy=False, underlay_reachable=True,
                             evidence=rows, now=t())
     assert plan["trialCountries"] == ["Malaysia", "Singapore"]
+
+def test_history_duplicate_roles_never_choose_last_series():
+    start = t() - timedelta(hours=1)
+    job = history.JOBS[0]
+    a = {"metric": {"job": job, "instance": "a"},
+         "values": [[start.timestamp()+30*i, "0"] for i in range(1,13)]}
+    b = {"metric": {"job": job, "instance": "b"},
+         "values": [[start.timestamp()+30*i, "1"] for i in range(1,13)]}
+    for rows in ([a,b], [b,a]):
+        assert not history.parse_matrix(rows, "probe_success", start, t()).get(job)
+
+
+def test_history_duplicate_timestamps_and_nonbinary_samples_are_not_evidence():
+    start = t() - timedelta(hours=1)
+    job = history.JOBS[0]
+    for samples in (
+        [[start.timestamp()+30, "1"]]*12,
+        [[start.timestamp()+30*i, "2"] for i in range(1,13)],
+    ):
+        rows = [{"metric":{"job":job}, "values":samples}]
+        assert not history.parse_matrix(rows,"probe_success",start,t()).get(job)
+
+
+def test_history_reads_original_range_vector_not_evaluation_grid(monkeypatch):
+    from urllib.parse import urlsplit, parse_qs
+    import io, json
+    start = t() - timedelta(hours=1)
+    calls = []
+    class Wire:
+        def __enter__(self):
+            return io.BytesIO(json.dumps({"status":"success","data":{
+                "resultType":"matrix","result":[]}}).encode())
+        def __exit__(self,*args): return False
+    def fake_urlopen(url, timeout):
+        calls.append(url)
+        return Wire()
+    monkeypatch.setattr(history,"urlopen",fake_urlopen)
+    assert history.http_query("probe_success",start,t()) == []
+    assert len(calls) == 1
+    parsed = urlsplit(calls[0])
+    assert parsed.path.endswith("/api/v1/query")
+    q = parse_qs(parsed.query)
+    assert "step" not in q and "time" in q
+    assert q["query"][0].endswith("s]")
+
+def test_historical_pairing_preserves_identity_and_exact_scrape_coordinates():
+    start = t() - timedelta(hours=1)
+    job = history.JOBS[0]
+    def row(metric, instance="a", offset=0):
+        return {"metric":{"__name__":metric,"job":job,"instance":instance},
+                "values":[[start.timestamp()+30*i+offset,
+                            "1" if metric=="probe_success" else ".1"]
+                          for i in range(1,13)]}
+    successes = [row("probe_success")]
+    good = [row("probe_duration_seconds")]
+    paired = history.paired_matrix(successes,good,start,t())[job]
+    assert [s.success for s in paired.samples] == [1.0]*12
+    assert [s.duration for s in paired.samples] == [.1]*12
+    assert [s.timestamp for s in paired.samples] == [start.timestamp()+30*i for i in range(1,13)]
+    for bad in ([row("probe_duration_seconds",instance="b")],
+                [row("probe_duration_seconds",offset=1)],
+                [{"metric":good[0]["metric"],"values":good[0]["values"][:-1]}]):
+        assert job not in history.paired_matrix(successes,bad,start,t())
+
+
+def test_history_duplicate_nan_coordinate_and_outside_segment_identity():
+    start = t() - timedelta(hours=1)
+    job = history.JOBS[0]
+    current = {"metric":{"job":job,"instance":"a"},
+               "values":[[start.timestamp()+30*i,"1"] for i in range(1,13)]}
+    outside = {"metric":{"job":job,"instance":"b"},
+               "values":[[start.timestamp()-30,"0"]]}
+    assert len(history.parse_matrix([outside,current],"probe_success",start,t())[job].samples)==12
+    bad = {"metric":current["metric"],"values":[
+        [start.timestamp()+30,"NaN"],*current["values"]]}
+    assert job not in history.parse_matrix([bad],"probe_success",start,t())
+
+def test_native_promql_raw_and_grid_evaluation_are_not_equivalent():
+    import shutil
+    import subprocess
+    import pytest
+    promtool = shutil.which("promtool")
+    if promtool is None:
+        pytest.skip("native Prometheus oracle unavailable")
+    fixture = Path(__file__).resolve().parent / "fixtures/historical-observation.test.yml"
+    result = subprocess.run([promtool,"test","rules",str(fixture)],
+                            capture_output=True,text=True,timeout=30)
+    assert result.returncode == 0, result.stdout+result.stderr
+
+
+def test_bunched_history_cannot_certify_whole_session():
+    segment = seg()
+    start = segment.start + history.WARMUP
+    end = segment.end - timedelta(minutes=1)
+    # 32 genuine, correctly paired scrapes, but only the first 16 minutes
+    # of the 116-minute eligible window were observed.
+    def rows(metric):
+        return [{"metric":{"job":j,"__name__":metric,"instance":j},
+                 "values":[[start.timestamp()+30*i,
+                            "1" if metric=="probe_success" else ".12"]
+                           for i in range(32)]} for j in history.JOBS]
+    paired = history.paired_matrix(rows("probe_success"),rows("probe_duration_seconds"),start,end)
+    result = history.qualify(segment,paired,t(),{"Japan"})
+    assert result["standing"] == "UNKNOWN_INSUFFICIENT_TEMPORAL_COVERAGE"
+
+
+@pytest.mark.parametrize("failed", ["journal", "duration"])
+@pytest.mark.parametrize("catalog_eligible", [True, False])
+def test_optional_history_failure_does_not_veto_live_cold_plan(monkeypatch, failed, catalog_eligible):
+    """Diagnostic failure does not turn known outage into UNKNOWN or grant a candidate."""
+    import json
+    import subprocess
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    catalog = json.dumps({"surfshark": {"servers": [
+        {"vpn": "wireguard", "country": "Singapore" if catalog_eligible else "Malaysia",
+         "ips": ["192.0.2.1"]},
+    ]}})
+
+    def run(args, **kwargs):
+        if args[0] == "/usr/bin/podman":
+            return subprocess.CompletedProcess(args, 0, catalog, "")
+        assert args[0] == "/usr/bin/journalctl"
+        if failed == "journal":
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        stamp = (now - timedelta(minutes=60)).isoformat().replace("+00:00", "Z")
+        return subprocess.CompletedProcess(args, 0, stamp + " [wireguard] Connecting to 192.0.2.1:9", "")
+
+    def query(metric, start, end):
+        if failed == "duration" and metric == "probe_duration_seconds":
+            raise ValueError("Malformed optional duration envelope")
+        return []
+
+    monkeypatch.setattr(history.subprocess, "run", run)
+    monkeypatch.setattr(history, "http_query", query)
+    monkeypatch.setattr(history, "recent_failure_witness", lambda now: True)
+    monkeypatch.setattr(history, "direct_underlay_witness", lambda: True)
+    monkeypatch.setattr(history, "current_catalog_country", lambda raw: "Malaysia")
+    # A time-bounded source hint cannot bypass the absent official catalog entry.
+    hint = {"standing": "SOURCE_TIME_BOUNDED_CONSUMER_TRIAL_HINT",
+            "catalogCountry": "Singapore", "medianOfConsumerP90Ms": 800}
+    monkeypatch.setattr(history, "source_trial_hints", lambda *args: [] if catalog_eligible else [hint])
+    receipt = history.observe(hours=48)
+    assert receipt["historyStanding"] == "UNAVAILABLE"
+    assert receipt["active"]["threeLaneConsecutiveFailure"] is True
+    assert (receipt["recommended"]["decision"] ==
+            "TRIAL_ONLY_REQUIRES_NATIVE_AUTH_AND_POST_SWITCH_CONSUMER_PROOF") is catalog_eligible
+    if catalog_eligible:
+        assert receipt["recommended"]["trialCountries"] == ["Singapore"]
+    assert receipt["certifiedHotStandbyCount"] == 0
+
+
+@pytest.mark.parametrize(("offsets", "values", "expected"), [
+    ((1, 2, 3), (1, 1, 1), "PASS"),
+    ((0, 2, 3), (1, 1, 1), "UNKNOWN"),
+    ((-1, 2, 3), (1, 1, 1), "UNKNOWN"),
+    ((1, 2, 3), (None, 1, 1), "UNKNOWN"),
+    ((1, 2, 3), (1, 0, 1), "FAIL"),
+    ((1, 2, 3), (1, 2, 1), "UNKNOWN"),
+    ((1, 2, 48), (1, 1, 1), "UNKNOWN"),
+])
+def test_recovery_requires_aligned_post_readback_samples_from_all_outage_lanes(
+    monkeypatch, offsets, values, expected,
+):
+    from datetime import timedelta
+
+    after = t()
+    now = after + timedelta(seconds=65)
+    rows = [{"metric": {"job": job, "instance": job},
+             "values": [[after.timestamp()+offset, str(value)]]}
+            for job, offset, value in zip(history.JOBS, offsets, values)
+            if value is not None]
+    def raw(metric, end):
+        assert metric == "probe_success"
+        assert end == now
+        return rows
+    monkeypatch.setattr(history, "http_raw_samples", raw)
+    assert history.recovery_lane_sample(after, now) == expected

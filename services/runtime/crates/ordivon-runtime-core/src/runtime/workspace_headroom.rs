@@ -1,4 +1,5 @@
 //! Storage-neutral Workspace carrier capacity contract for legacy and PG.
+use super::error::nonretryable_io_error as io_error;
 use super::{RuntimeError, RuntimeErrorCode, RuntimeResult};
 use std::path::{Path, PathBuf};
 
@@ -8,17 +9,8 @@ pub struct WorkspaceHeadroomConfig {
     pub minimum_free_bytes: u64,
 }
 
-fn io_error(context: &str, cause: std::io::Error) -> RuntimeError {
-    RuntimeError::new(
-        RuntimeErrorCode::IoError,
-        format!("{context}: {cause}"),
-        None,
-        false,
-    )
-}
-
 #[cfg(unix)]
-fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
+pub(super) fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let encoded = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
@@ -43,7 +35,7 @@ fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
 }
 
 #[cfg(windows)]
-fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
+pub(super) fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let mut encoded = path.as_os_str().encode_wide().collect::<Vec<_>>();
@@ -67,7 +59,7 @@ fn filesystem_available_bytes(path: &Path) -> RuntimeResult<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn filesystem_available_bytes(_path: &Path) -> RuntimeResult<u64> {
+pub(super) fn filesystem_available_bytes(_path: &Path) -> RuntimeResult<u64> {
     Err(RuntimeError::new(
         RuntimeErrorCode::ToolUnavailable,
         "workspace carrier free-space observation is unavailable on this platform",

@@ -82,7 +82,7 @@ The `agent_surface_contracts.tool_definitions()` schema is the wire contract; di
 
 ## Composition and evidence
 
-Use the existing R2.1 definition `ell=(I,O,S,pre,post,inv,eff,c,epsilon,prov,unfold)` when a LEGO is formally admitted. For formal-first change selection, inspect `formal/README.md` and `tools/formal/verify.py` first. Use existing Lean and Z3 sources; name source-bound SPECIFICATION, MODEL, PROOF, implementation-refinement witness and actual consumer separately. A formal model result alone does not authorize deletion of an external-effect or unrefined Python regression. For an actual selected composition, check at least: For selected caption delivery, source ticks remain canonical while SRT/WebVTT has only millisecond precision. Call `timed_text.validate_timed_text_delivery`, reject collapsed output intervals, preserve source cues, and keep Lean model proof distinct from native FFprobe/ttconv and semantic caption evidence.
+Use OL with the mathematical structure needed by the selected media property; no universal declaration is required. For formal-first change selection, inspect `formal/README.md` and `tools/formal/verify.py` first. Use existing Lean and Z3 sources; name source-bound SPECIFICATION, MODEL, PROOF, implementation-refinement witness and actual consumer separately. A formal model result alone does not authorize deletion of an external-effect or unrefined Python regression. For an actual selected composition, check at least: For selected caption delivery, source ticks remain canonical while SRT/WebVTT has only millisecond precision. Call `timed_text.validate_timed_text_delivery`, reject collapsed output intervals, preserve source cues, and keep Lean model proof distinct from native FFprobe/ttconv and semantic caption evidence.
 
 - `pre`: source identity/currentness, chosen input bytes, compatible profile and installed tool or explicitly UNKNOWN readiness.
 - `post`: exact output/receipt observed by the selected consumer; do not upgrade process exit to consumer acceptance.
@@ -182,7 +182,7 @@ publication. Use `tests/test_operation_impact.py` for independent falsifiers.
 productions/convergence-sonic-ident` and inspect `operationLineage`. Change
 one source in an isolated test workspace to see the scoped effects. The
 current `generate.py` can reproduce `render/convergence-source.wav` in a
-temporary directory under the selected Python 3.15.1 environment, but
+temporary directory under the owner-selected Python environment, but
 historical SoX/FLAC/Vorbis/FFmpeg invocation parameter closure is not yet
 qualified. See `productions/convergence-sonic-ident/README.md`.
 

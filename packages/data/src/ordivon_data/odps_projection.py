@@ -13,6 +13,7 @@ from typing import Any
 from uuid import UUID
 
 from .local_evidence import LocalEvidenceBinding, qualified_local_distribution
+from .metadata_json import read_metadata
 
 _FORMATS = {
     "file/json": "application/json",
@@ -29,6 +30,16 @@ def _uuid_uri(value: str) -> str | None:
         return None
 
 
+def _identity_key(value: str) -> tuple[str, str]:
+    """Compare the identity actually emitted by this projection.
+
+    UUID spellings can normalize to one RDF URI (RFC 9562); opaque source
+    IDs retain exact spelling. The tags prevent collisions across kinds.
+    """
+    uri = _uuid_uri(value)
+    return ("uuid", uri) if uri is not None else ("opaque", value)
+
+
 def _text(value: Any, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"ODPS missing nonempty {field}")
@@ -36,11 +47,20 @@ def _text(value: Any, *, field: str) -> str:
 
 
 def project_odps(
-    source: Path, *, bindings: tuple[LocalEvidenceBinding, ...] = ()
+    source: Path | bytes, *, bindings: tuple[LocalEvidenceBinding, ...] = ()
 ) -> tuple[dict[str, Any], str]:
-    """Project ONE owner-declared DataProduct, never its physical availability."""
-    raw = source.read_bytes()
-    product = json.loads(raw)
+    """Project one ODPS metadata blob, never its physical availability.
+
+    Bytes may originate from an exact Git commit, while Path remains the
+    explicit live/local mode consumed by existing owner workflows.
+    """
+    if isinstance(source, Path):
+        raw = source.read_bytes()
+    elif isinstance(source, bytes):
+        raw = source
+    else:
+        raise TypeError("ODPS input must be a Path or immutable bytes")
+    product = read_metadata(raw)
     if not isinstance(product, dict):
         raise TypeError("ODPS document must be an object")
     if product.get("apiVersion") != "v1.1.0" or product.get("kind") != "DataProduct":
@@ -59,7 +79,7 @@ def project_odps(
         raise ValueError("ODPS active product must declare nonempty outputPorts")
     distributions = []
     seen_ports: set[tuple[str, str | None]] = set()
-    seen_port_ids: set[str] = set()
+    seen_port_ids: set[tuple[str, str]] = set()
     for port in outputs:
         if not isinstance(port, dict):
             raise TypeError("ODPS outputPort must be an object")
@@ -78,9 +98,10 @@ def project_odps(
         port_id = port.get("id")
         if port_id is not None:
             port_id = _text(port_id, field="outputPort.id")
-            if port_id in seen_port_ids:
-                raise ValueError("ODPS duplicate output port id")
-            seen_port_ids.add(port_id)
+            identity = _identity_key(port_id)
+            if identity in seen_port_ids:
+                raise ValueError("ODPS duplicate output port id after projection")
+            seen_port_ids.add(identity)
             stable_uri = _uuid_uri(port_id)
             if stable_uri:
                 entry["@id"] = stable_uri
@@ -135,7 +156,7 @@ def project_odps(
 
 
 def project_catalog(
-    sources: list[Path], *, bindings: tuple[LocalEvidenceBinding, ...] = ()
+    sources: list[Path | bytes], *, bindings: tuple[LocalEvidenceBinding, ...] = ()
 ) -> dict[str, Any]:
     """Build an immutable-source-fingerprinted DCAT discovery view, not a registry."""
     if not sources:
@@ -147,7 +168,10 @@ def project_catalog(
             raise ValueError(
                 "local evidence binding refers to unprojected owner product"
             )
-    keys = [(entry["dct:identifier"], entry["dcat:version"]) for entry in datasets]
+    keys = [
+        (_identity_key(entry["dct:identifier"]), entry["dcat:version"])
+        for entry in datasets
+    ]
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate owner product identifier and version")
     datasets.sort(key=lambda entry: (entry["dct:identifier"], entry["dcat:version"]))

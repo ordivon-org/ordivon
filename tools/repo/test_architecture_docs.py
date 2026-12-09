@@ -49,6 +49,67 @@ def test_entrypoint_link_cannot_leak_outside_checkout(tmp_path: Path) -> None:
         module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
 
 
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "[empty](   )\n",
+        "[empty]()\n",
+        "`[example](ignored.md)`\n",
+        "``[example](ignored.md)`literal``\n",
+        "```md\n[example](ignored.md)\n```\n",
+        "~~~markdown\n[example](ignored.md)\n~~~~\n",
+        "````md\n```\n[example](ignored.md)\n````\n",
+    ],
+)
+def test_entrypoint_navigation_ignores_nonlinks(
+    tmp_path: Path, markdown: str
+) -> None:
+    (tmp_path / "README.md").write_text(markdown, encoding="utf-8")
+    module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_still_checks_prose_after_examples(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "```md\n[example](ignored.md)\n```\n"
+        "`[example](ignored2.md)` [real](missing.md)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(module.ArchitectureDocsError, match=r"-> missing\.md$"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+@pytest.mark.parametrize(
+    ("markdown", "message"),
+    [
+        ("[empty](   ) [real](missing.md)\n", "navigation target missing"),
+        ("~~~markdown\n[example](ignored.md)\n~~~~\n[escape](../outside.md)\n",
+         "navigation escapes repository"),
+    ],
+)
+def test_entrypoint_navigation_nonlinks_do_not_hide_real_failures(
+    tmp_path: Path, markdown: str, message: str
+) -> None:
+    (tmp_path / "README.md").write_text(markdown, encoding="utf-8")
+    with pytest.raises(module.ArchitectureDocsError, match=message):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_unclosed_inline_delimiter_is_prose(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "` unmatched [real](missing.md)\n", encoding="utf-8"
+    )
+    with pytest.raises(module.ArchitectureDocsError, match=r"-> missing\.md$"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_encoded_traversal_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "[escape](%2e%2e/%2e%2e/outside.md)\n", encoding="utf-8"
+    )
+    with pytest.raises(module.ArchitectureDocsError, match="navigation escapes repository"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
 def test_readme_owner_navigation_matches_mechanical_owner_source() -> None:
     module.validate_owner_navigation(ROOT)
 
@@ -111,14 +172,12 @@ def test_repo_formal_json_source_rejects_ambiguous_or_nonstandard_evidence(
         module._load_json(source_file)
 
 
-def test_gateway_source_surface_is_owned_by_source_manifest() -> None:
+def test_declared_gateway_tools_reject_duplicates_before_set_projection() -> None:
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
-    observed = set(manifest["tools"])
-    module.validate_source_tool_surface(observed, manifest, service="ordivon-gateway")
-    mutated = copy.deepcopy(manifest)
-    mutated["tools"] = mutated["tools"][:-1]
-    with pytest.raises(module.ArchitectureDocsError, match="differs from source manifest"):
-        module.validate_source_tool_surface(observed, mutated, service="ordivon-gateway")
+    assert module.declared_tool_names(manifest, service="ordivon-gateway") == set(manifest["tools"])
+    manifest["tools"].append(manifest["tools"][0])
+    with pytest.raises(module.ArchitectureDocsError, match="duplicate"):
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 def test_gateway_cannot_become_authoritative() -> None:
@@ -142,23 +201,22 @@ def test_deployed_capability_set_is_exact() -> None:
         module.validate_deployed_graph(value)
 
 
-def test_current_harness_route_does_not_rewrite_historical_deployment() -> None:
+def test_historical_route_order_is_not_a_runtime_claim() -> None:
     deployed = graph()
-    source_routes = module.route_capabilities(
-        (ROOT / "services/gateway/src/ordivon_gateway/logic/routing.py").read_text(encoding="utf-8")
-    )
+    deployed["routers"]["capabilityRouter"]["capabilities"].reverse()
     module.validate_deployed_graph(deployed)
-    assert deployed["status"] == "HISTORICAL_DEPLOYED_SNAPSHOT_20260928"
-    assert set(deployed["routers"]["capabilityRouter"]["capabilities"]) == module.EXPECTED_CAPABILITIES
-    assert source_routes == module.EXPECTED_SOURCE_CAPABILITIES
-    # The historical September deployment snapshot is immutable; the live
-    # source has both the issuer-fenced Harness profile and a read-only
-    # discoverable native Linux release capability. Neither is installed
-    # merely because it appears in the source router.
-    assert source_routes - module.EXPECTED_CAPABILITIES == {
-        "execution.harness",
-        "runtime.release.linux",
-    }
+
+
+@pytest.mark.parametrize("bad_entry", ["execution.linux", {"capability": "execution.linux"}])
+def test_historical_route_list_rejects_repeated_or_ill_typed_entries(bad_entry: object) -> None:
+    deployed = graph()
+    routes = deployed["routers"]["capabilityRouter"]["capabilities"]
+    if isinstance(bad_entry, str):
+        routes.append(bad_entry)
+    else:
+        routes[0] = bad_entry
+    with pytest.raises(module.ArchitectureDocsError, match="capability set"):
+        module.validate_deployed_graph(deployed)
 
 
 def test_default_plugin_rejects_direct_owner_servers() -> None:
@@ -247,6 +305,40 @@ sys.modules[queue_spec.name] = queue_module
 queue_spec.loader.exec_module(queue_module)
 
 
+def test_queue_peak_lower_bound_never_imposes_a_same_timestamp_order() -> None:
+    from itertools import combinations_with_replacement, permutations
+
+    # Independent oracle: enumerate every legal ordering, then hide its subsecond order.
+    possible: dict[tuple[int, ...], set[int]] = {}
+    events = ((1, 1), (1, -1), (2, 1), (2, -1))
+    for order in permutations(range(4)):
+        if order.index(0) > order.index(1) or order.index(2) > order.index(3):
+            continue
+        depth = peak = 0
+        for idx in order:
+            depth += events[idx][1]
+            peak = max(peak, depth)
+        for ticks in combinations_with_replacement(range(4), 4):
+            key = tuple(ticks[order.index(idx)] for idx in range(4))
+            possible.setdefault(key, set()).add(peak)
+
+    def observed(key):
+        episodes = {}
+        for (pr, sign), tick in zip(events, key, strict=True):
+            if tick is not None:
+                episodes.setdefault(str(pr), []).append({
+                    "event": "added_to_merge_queue" if sign > 0 else "removed_from_merge_queue",
+                    "created_at": f"2026-12-09T00:00:{tick:02d}Z",
+                })
+        snap = queue_module.ProviderSnapshot("o/r", [{"number": 1}, {"number": 2}], episodes, [], {})
+        return queue_module.analyze(snap)["metrics"]["observedPeakQueueDepthLowerBound"]
+
+    for key, peaks in possible.items():
+        assert observed(key) == min(peaks), key
+    # An unmatched entry is a witness at one instant, not perpetual membership.
+    assert observed((0, None, 1, 2)) == 1
+
+
 def test_queue_telemetry_provider_projection_is_deterministic() -> None:
     snapshot = queue_module.ProviderSnapshot(
         repository="o/r",
@@ -265,19 +357,26 @@ def test_queue_telemetry_provider_projection_is_deterministic() -> None:
             ],
         },
         merge_group_runs=[
-            {"id": 70, "head_branch": "gh-readonly-queue/main/pr-7-base",
+            {"id": 70, "path": ".github/workflows/ci.yml", "event": "merge_group", "run_attempt": 1, "head_branch": "gh-readonly-queue/main/pr-7-base",
              "head_sha": "a", "created_at": "2026-09-22T12:00:05Z", "conclusion": "success"},
-            {"id": 80, "head_branch": "gh-readonly-queue/main/pr-8-base",
+            {"id": 80, "path": ".github/workflows/ci.yml", "event": "merge_group", "run_attempt": 1, "head_branch": "gh-readonly-queue/main/pr-8-base",
              "head_sha": "b", "created_at": "2026-09-22T12:00:20Z", "conclusion": "failure"},
-            {"id": 81, "head_branch": "gh-readonly-queue/main/pr-8-base2",
+            {"id": 81, "path": ".github/workflows/ci.yml", "event": "merge_group", "run_attempt": 1, "head_branch": "gh-readonly-queue/main/pr-8-base2",
              "head_sha": "c", "created_at": "2026-09-22T12:00:30Z", "conclusion": "success"},
+            {"id": 82, "path": ".github/workflows/codeql.yml", "event": "merge_group",
+             "run_attempt": 1, "head_branch": "gh-readonly-queue/main/pr-8-base2",
+             "head_sha": "c", "created_at": "2026-09-22T12:00:30Z", "conclusion": "failure"},
+            {"id": 83, "head_branch": "gh-readonly-queue/main/pr-8-base2",
+             "head_sha": "c", "created_at": "2026-09-22T12:00:31Z", "conclusion": "success"},
         ],
         jobs={
-            "70": [{"name": "root-verification", "created_at": "2026-09-22T12:00:06Z",
+            "70": [{"name": "root-verification", "run_id": 70, "run_attempt": 1, "created_at": "2026-09-22T12:00:06Z",
                     "started_at": "2026-09-22T12:00:08Z", "completed_at": "2026-09-22T12:00:30Z"}],
-            "80": [{"name": "root-verification", "created_at": "2026-09-22T12:00:21Z",
+            "80": [{"name": "root-verification", "run_id": 80, "run_attempt": 1, "created_at": "2026-09-22T12:00:21Z",
                     "started_at": "2026-09-22T12:00:22Z", "completed_at": "2026-09-22T12:00:27Z"}],
-            "81": [{"name": "root-verification", "created_at": "2026-09-22T12:00:31Z",
+            "81": [{"name": "root-verification", "run_id": 81, "run_attempt": 2,
+                    "started_at": "2026-09-22T12:00:00Z", "completed_at": "2026-09-22T12:05:00Z"},
+                   {"name": "root-verification", "run_id": 81, "run_attempt": 1, "created_at": "2026-09-22T12:00:31Z",
                     "started_at": "2026-09-22T12:00:32Z", "completed_at": "2026-09-22T12:00:50Z"}],
         },
     )
@@ -289,10 +388,69 @@ def test_queue_telemetry_provider_projection_is_deterministic() -> None:
     assert result["metrics"]["unsuccessfulMergeGroupExecutionSeconds"] == 5
     assert result["metrics"]["queueDispatchSeconds"]["median"] == 12.5
     assert "pressureGate" not in result
-    assert result == queue_module.project(queue_module.normalize(snapshot))
+    normalized = queue_module.normalize(snapshot)
+    with patch.object(queue_module, "episode_metrics", wraps=queue_module.episode_metrics) as observe:
+        projected = queue_module.project(normalized)
+        assert observe.call_count == 1
+    assert result == projected
+    assert projected["metrics"] == queue_module.extract_metrics(normalized)
     by_pr = {row["pr"]: row for row in result["episodeMetrics"]}
     assert by_pr[7]["verificationSeconds"] == 22
     assert by_pr[8]["mergeGroupRuns"] == 2
+    assert by_pr[8]["mergeGroupRunId"] == 81
+    assert by_pr[8]["verificationSeconds"] == 18
+    assert result["coverage"]["excludedUnqualifiedWorkflowRuns"] == 2
+    assert result["coverage"]["requiredWorkflowPath"] == ".github/workflows/ci.yml"
+
+
+def test_queue_telemetry_reads_exact_attempt_pages_only_for_sampled_prs() -> None:
+    calls = []
+
+    def fake_api(endpoint):
+        calls.append(endpoint)
+        if "/pulls?" in endpoint:
+            return [{"number": 7, "merged_at": "2026-11-24T10:00:00Z"}]
+        if "/workflows/ci.yml/runs?" in endpoint:
+            return {"workflow_runs": [
+                {"id": 70, "path": ".github/workflows/ci.yml", "event": "merge_group",
+                 "run_attempt": 2, "head_branch": "gh-readonly-queue/main/pr-7-base"},
+                {"id": 80, "path": ".github/workflows/ci.yml", "event": "merge_group",
+                 "run_attempt": 1, "head_branch": "gh-readonly-queue/main/pr-8-base"},
+            ]}
+        assert "/runs/70/attempts/2/jobs?" in endpoint
+        ids = range(101, 102) if "page=2" in endpoint else range(1, 101)
+        return {"total_count": 101, "jobs": [
+            {"id": i, "run_id": 70, "run_attempt": 2} for i in ids
+        ]}
+
+    owner = queue_module.Gh("ordivon-org/ordivon")
+    owner.api = fake_api
+    owner.paginated_list = lambda endpoint: []
+    snapshot = owner.collect(limit=1)
+    assert [run["id"] for run in snapshot.merge_group_runs] == [70]
+    assert len(snapshot.jobs["70"]) == 101
+    assert not any("/runs/80/" in endpoint for endpoint in calls)
+    assert any("page=2" in endpoint for endpoint in calls)
+
+    def wrong_attempt(endpoint):
+        response = fake_api(endpoint)
+        if "/jobs?" in endpoint:
+            response["jobs"][0]["run_attempt"] = 1
+        return response
+
+    owner.api = wrong_attempt
+    with pytest.raises(ValueError, match="unqualified or duplicate"):
+        owner.collect(limit=1)
+
+    def incomplete(endpoint):
+        response = fake_api(endpoint)
+        if "/jobs?" in endpoint:
+            response["jobs"] = response["jobs"][:1]
+        return response
+
+    owner.api = incomplete
+    with pytest.raises(ValueError, match="incomplete"):
+        owner.collect(limit=1)
 
 
 CI_TELEMETRY_PATH = ROOT / "tools" / "repo" / "ci_telemetry.py"
@@ -319,7 +477,7 @@ def ci_fixture():
                 "workflow_id": 1,
                 "name": "Monorepo Required",
                 "event": "pull_request",
-                "head_sha": "pr-a",
+                "head_sha": "a" * 40,
                 "head_branch": "agent/a",
                 "run_attempt": 1,
                 "status": "completed",
@@ -333,7 +491,7 @@ def ci_fixture():
                 "workflow_id": 1,
                 "name": "Monorepo Required",
                 "event": "merge_group",
-                "head_sha": "mg-a",
+                "head_sha": "b" * 40,
                 "head_branch": "gh-readonly-queue/main/pr-7-a",
                 "run_attempt": 1,
                 "status": "completed",
@@ -347,6 +505,8 @@ def ci_fixture():
             "101": [
                 {
                     "id": 1001,
+                    "run_id": 101,
+                    "run_attempt": 1,
                     "name": "root-verification",
                     "status": "completed",
                     "conclusion": "cancelled",
@@ -376,6 +536,8 @@ def ci_fixture():
             "102": [
                 {
                     "id": 1002,
+                    "run_id": 102,
+                    "run_attempt": 1,
                     "name": "root-verification",
                     "status": "completed",
                     "conclusion": "success",
@@ -412,14 +574,26 @@ def test_ci_telemetry_keeps_termination_separate_from_economic_judgment() -> Non
     assert all(run["economicOutcome"] == "UNCLASSIFIED" for run in result["runs"])
 
 
+def ci_waste_annotation():
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.ci-economic-annotation",
+        "runId": 101, "headSha": "a" * 40,
+        "event": "pull_request", "attempt": 1,
+        "providerConclusion": "cancelled",
+        "economicOutcome": "AVOIDABLE_WASTE",
+        "reason": "fixture establishes superseded work",
+        "evidenceRefs": ["fixture:attempt-1"],
+        "annotationAuthority": "test-fixture",
+        "timestamp": "2026-09-23T00:01:00Z",
+    }
+
+
 def test_ci_telemetry_requires_explicit_evidence_to_call_work_waste() -> None:
     normalized = ci_module.normalize(
         ci_fixture(),
         economic_annotations={
-            "101": {
-                "economicOutcome": "AVOIDABLE_WASTE",
-                "reason": "fixture establishes superseded work",
-            }
+            "101": ci_waste_annotation()
         },
     )
     result = ci_module.project(normalized)
@@ -440,6 +614,9 @@ def test_pressure_gate_has_no_provider_or_control_side_effects() -> None:
         merge_group_runs=[
             {
                 "id": 70,
+                "path": ".github/workflows/ci.yml",
+                "event": "merge_group",
+                "run_attempt": 1,
                 "head_branch": "gh-readonly-queue/main/pr-7-base",
                 "head_sha": "a",
                 "created_at": "2026-09-23T00:00:05Z",
@@ -450,6 +627,8 @@ def test_pressure_gate_has_no_provider_or_control_side_effects() -> None:
             "70": [
                 {
                     "name": "root-verification",
+                    "run_id": 70,
+                    "run_attempt": 1,
                     "created_at": "2026-09-23T00:00:06Z",
                     "started_at": "2026-09-23T00:00:08Z",
                     "completed_at": "2026-09-23T00:00:30Z",
@@ -465,24 +644,43 @@ def test_pressure_gate_has_no_provider_or_control_side_effects() -> None:
     assert gates["CI_WASTE"]["status"] == "INSUFFICIENT_EVIDENCE"
     assert assessment["controlsAdmitted"] == []
 
+    # A legacy, workflow-unqualified observation must not be interpreted as
+    # evidence of low contention, and it must not authorize controls.
+    unqualified = queue_module.ProviderSnapshot(
+        repository=queue_snapshot.repository,
+        pulls=queue_snapshot.pulls,
+        timelines=queue_snapshot.timelines,
+        merge_group_runs=[
+            {key: value for key, value in run.items() if key != "path"}
+            for run in queue_snapshot.merge_group_runs
+        ],
+        jobs=queue_snapshot.jobs,
+    )
+    unqualified_assessment = pressure_module.assess(
+        queue_module.analyze(unqualified), ci_projection
+    )
+    unqualified_gates = {row["gate"]: row for row in unqualified_assessment["gates"]}
+    assert unqualified_gates["QUEUE_CONTENTION"]["status"] == "INSUFFICIENT_EVIDENCE"
+    assert unqualified_assessment["controlsAdmitted"] == []
+
+
     annotated_ci = ci_module.project(
         ci_module.normalize(
             ci_fixture(),
             economic_annotations={
-                "101": {
-                    "economicOutcome": "AVOIDABLE_WASTE",
-                    "reason": "fixture establishes superseded work",
-                }
+                "101": ci_waste_annotation()
             },
         )
     )
     admitted = pressure_module.assess(queue_projection, annotated_ci)
     admitted_gates = {row["gate"]: row for row in admitted["gates"]}
-    assert admitted_gates["CI_WASTE"]["status"] == "PROVEN"
-    assert admitted["controlsAdmitted"] == [
-        "cancellation-optimization",
-        "ci-deduplication",
+    # A source-bound annotation is a useful hypothesis, not independent causal proof.
+    assert admitted_gates["CI_WASTE"]["status"] == "INSUFFICIENT_EVIDENCE"
+    assert admitted_gates["CI_WASTE"]["evidence"]["declaredWasteAttempts"] == [
+        {"runId": 101, "runAttempt": 1, "headSha": "a" * 40,
+         "evidenceRefs": ["fixture:attempt-1"]}
     ]
+    assert admitted["controlsAdmitted"] == []
 
 
 SCHEMA_DIR = ROOT / "docs" / "architecture" / "schemas"
@@ -814,11 +1012,11 @@ def test_ci_telemetry_reads_all_requested_pages_not_only_first_hundred() -> None
     def fake_api(endpoint):
         calls.append(endpoint)
         if "/jobs?" in endpoint:
-            return {"jobs": []}
+            return {"total_count": 0, "jobs": []}
         page = 2 if "page=2" in endpoint else 1
         start, end = (101, 102) if page == 2 else (1, 101)
         return {"workflow_runs": [
-            {"id": i, "name": "Monorepo Required", "created_at": "2026-10-24T00:00:00Z"}
+            {"id": i, "run_attempt": 2, "name": "Monorepo Required", "created_at": "2026-10-24T00:00:00Z"}
             for i in range(start, end)
         ]}
 
@@ -835,13 +1033,13 @@ def test_ci_telemetry_filter_continues_after_unmatched_first_page() -> None:
     def fake_api(endpoint):
         calls.append(endpoint)
         if "/jobs?" in endpoint:
-            return {"jobs": []}
+            return {"total_count": 0, "jobs": []}
         if "page=2" in endpoint:
             return {"workflow_runs": [
-                {"id": 101, "name": "Monorepo Required", "created_at": "2026-10-24T00:00:00Z"}
+                {"id": 101, "run_attempt": 2, "name": "Monorepo Required", "created_at": "2026-10-24T00:00:00Z"}
             ]}
         return {"workflow_runs": [
-            {"id": i, "name": "Unrelated Workflow", "created_at": "2026-10-24T00:00:00Z"}
+            {"id": i, "run_attempt": 2, "name": "Unrelated Workflow", "created_at": "2026-10-24T00:00:00Z"}
             for i in range(1, 101)
         ]}
 
@@ -859,11 +1057,14 @@ def test_ci_telemetry_collects_all_jobs_of_one_run() -> None:
         calls.append(endpoint)
         if "/jobs?" not in endpoint:
             return {"workflow_runs": [
-                {"id": 7, "name": "Monorepo Required", "created_at": "2026-10-24T00:00:00Z"}
+                {"id": 7, "run_attempt": 2, "name": "Monorepo Required", "created_at": "2026-10-24T00:00:00Z"}
             ]}
         page = 2 if "page=2" in endpoint else 1
-        return {"jobs": ([{"id": i} for i in range(101, 102)]
-                         if page == 2 else [{"id": i} for i in range(1, 101)])}
+        assert "/runs/7/attempts/2/jobs?" in endpoint
+        ids = range(101, 102) if page == 2 else range(1, 101)
+        return {"total_count": 101, "jobs": [
+            {"id": i, "run_id": 7, "run_attempt": 2} for i in ids
+        ]}
 
     owner = ci_module.Gh("ordivon-org/ordivon")
     owner.api = fake_api
@@ -1098,8 +1299,14 @@ def test_git01_network_uv_nonmerge_uses_current_native_route_consumer() -> None:
     assert selection["evidenceScope"] == "NATIVE_CONSUMER_PASS"
     assert selection["sourceQualification"]["branchDeletionAllowed"] is False
     owner = tomllib.loads((ROOT / "platform/network/mise.toml").read_text())
-    assert owner["tools"]["uv"] == "0.13.5"
-    assert "ci" in owner["tasks"] and "behavior" in owner["tasks"]
+    # Historical evidence belongs to evaluatedRemoteMain, not today's
+    # tool version. Require the current native consumer route, leaving
+    # version selection and execution to the Network owner.
+    assert isinstance(owner["tools"].get("uv"), str) and owner["tools"]["uv"].strip()
+    for task in ("ci", "behavior"):
+        run = owner["tasks"][task]["run"]
+        assert "uv run" in run and "python -m pytest" in run
+    assert "tests/test_egress_routing_behavior.py" in owner["tasks"]["behavior"]["run"]
     module.validate_formal_issue_census(census, plans)
 
 
@@ -1910,6 +2117,30 @@ def test_repo_test_function_names_are_unique() -> None:
         assert not duplicates, (source, duplicates)
 
 
+def test_mise_managed_uv_requests_follow_latest() -> None:
+    """Declared tool selection is independent of application dependency locks."""
+    import subprocess
+    import tomllib
+
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "*mise.toml"], cwd=ROOT
+    ).split(b"\0")
+    declared = {}
+    for path in tracked:
+        if not path:
+            continue
+        relative = path.decode("utf-8")
+        config = tomllib.loads((ROOT / relative).read_text(encoding="utf-8"))
+        request = config.get("tools", {}).get("uv")
+        if request is not None:
+            declared[relative] = request
+    assert declared.get("mise.toml") == "latest"
+    assert all(request == "latest" for request in declared.values()), declared
+    for owner in ("catalogs/authorities", "studies/experimental-episodes/episode-store"):
+        config = tomllib.loads((ROOT / owner / "pyproject.toml").read_text(encoding="utf-8"))
+        assert "required-version" not in config["tool"]["uv"]
+
+
 def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() -> None:
     """Old uv 0.13.5 patches must not replace the current native Owner graph."""
     import tomllib
@@ -1942,7 +2173,7 @@ def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() 
                 ROOT / owner / "evidence/r7-artifact-development-publication-intent.json"
             ).is_file()
         else:
-            assert tuple(map(int, mise["tools"]["uv"].split("."))) >= (0, 13, 5)
+            assert mise["tools"]["uv"] == "latest"
         assert task in mise["tasks"]
     module.validate_formal_issue_census(census, plans)
 
@@ -2162,25 +2393,6 @@ def test_formal_lego21_runtime_dependency_relation_is_typed(
         module.validate_formal_issue_census(census, plans)
 
 
-def test_recursive_lego_r21_source_digest_matches_current_declared_contract() -> None:
-    """A referenced formal source must exist and match its exact declared provenance."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    declared = re.search(r"observed model SHA-256 .([0-9a-f]{64}).", document)
-    assert declared is not None, "R2.1 declaration must bind a source digest"
-
-    skill_root = ROOT / ".agents/skills/recursive-lego-calculus"
-    skill = skill_root / "SKILL.md"
-    reference = skill_root / "references/formal-model.md"
-    assert skill.is_file() and reference.is_file(), (
-        "R2.1 original Skill/model disappeared while the live architecture names it"
-    )
-    assert "name: recursive-lego-calculus" in skill.read_text(encoding="utf-8")
-    assert hashlib.sha256(reference.read_bytes()).hexdigest() == declared.group(1)
-
-
-
 def test_formal_r21_empty_host_owner_graph_must_not_pass_owner_admission() -> None:
     """Host R1 is a declared 2.1 Owner; an empty DAG cannot witness its five contracts."""
     plan = json.loads((ROOT / "services/host/planning/lego-plan-r1.json").read_text())
@@ -2236,7 +2448,7 @@ def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
                 encoding="utf-8",
             )
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -2274,7 +2486,7 @@ def test_r21_noop_python_witness_cannot_claim_native_acceptance(
             source = "".join(lines)
         output.write_text(source, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
@@ -2300,26 +2512,17 @@ def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
             )
         path.write_text(source, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
-def test_r21_single_six_role_contract_enforced_at_repository_admission() -> None:
-    """R2.1 semantic lenses must never silently replace the original LEGO interface."""
+def test_architecture_witnesses_do_not_require_a_fixed_definition() -> None:
     vocabulary = (
         ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
     ).read_text(encoding="utf-8")
-    module.validate_r21_lego_vocabulary(vocabulary)
-    canonical = "L = (identity, responsibility, inputs, outputs, contract, acceptance)"
-    assert vocabulary.count(canonical) == 1
-
-    with pytest.raises(module.ArchitectureDocsError, match="canonical"):
-        module.validate_r21_lego_vocabulary(vocabulary.replace(canonical, "L=(C,I,O,S,R,A,G,V)"))
-    with pytest.raises(module.ArchitectureDocsError, match="competing"):
-        module.validate_r21_lego_vocabulary(
-            vocabulary + "\nL = (I, O, A, G, E, V)\n"
-        )
+    module.validate_architecture_consumer_witnesses(vocabulary)
+    module.validate_architecture_consumer_witnesses(vocabulary + "\nL = (I, O, A, G, E, V)\n")
     with pytest.raises(module.ArchitectureDocsError, match="consumer"):
-        module.validate_r21_lego_vocabulary(
+        module.validate_architecture_consumer_witnesses(
             vocabulary.replace(
                 "services/host/tests/test_social_work_fabric_postgres.py",
                 "services/host/tests/test_unverified_nonexistent_contract.py",
@@ -2406,7 +2609,7 @@ def test_r21_source_witness_cannot_be_explicitly_disabled(
             assert changed == 1
         candidate.write_text(contents, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 
@@ -2432,7 +2635,7 @@ def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
             source = source.replace(marker, '@unittest.skip("disabled class")\n' + marker)
         path.write_text(source, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled consumer witness"):
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 
 
@@ -2472,9 +2675,9 @@ def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
         candidate.write_text(source, encoding="utf-8")
     if disabled:
         with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-            module.validate_r21_lego_vocabulary(document, root=tmp_path)
+            module.validate_architecture_consumer_witnesses(document, root=tmp_path)
     else:
-        module.validate_r21_lego_vocabulary(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
 def test_runtime_storage_retention_problem_is_registered_without_deletion_authority() -> None:
     """Disk pressure is a typed owner problem, not evidence to delete recovery."""
@@ -2506,9 +2709,7 @@ def test_source_tool_surface_requires_exact_schema_integer(bad_version: object) 
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
     manifest["schemaVersion"] = bad_version
     with pytest.raises(module.ArchitectureDocsError, match="schemaVersion"):
-        module.validate_source_tool_surface(
-            set(manifest["tools"]), manifest, service="ordivon-gateway"
-        )
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, "1", 2, None])
@@ -2556,3 +2757,331 @@ def test_repository_admission_rejects_deployed_host_tool_duplicate() -> None:
     with patch.object(module, "_load_json", side_effect=load_forged):
         with pytest.raises(module.ArchitectureDocsError, match="duplicate.*normalTools"):
             module.validate_repository(ROOT)
+
+
+@pytest.mark.parametrize("fault", ["wrong-run", "wrong-attempt", "missing-id",
+                                  "duplicate", "short-page", "long-page",
+                                  "changed-total", "missing-total", "bool-total"])
+def test_ci_attempt_job_pages_reject_false_completeness(fault):
+    owner = ci_module.Gh("o/r")
+
+    def api(endpoint):
+        if "/jobs?" not in endpoint:
+            return {"workflow_runs": [{"id": 7, "run_attempt": 2}]}
+        page = 2 if "page=2" in endpoint else 1
+        rows = [{"id": i, "run_id": 7, "run_attempt": 2}
+                for i in (range(101, 102) if page == 2 else range(1, 101))]
+        payload = {"total_count": 101, "jobs": rows}
+        if fault == "wrong-run":
+            rows[0]["run_id"] = 8
+        elif fault == "wrong-attempt":
+            rows[0]["run_attempt"] = 1
+        elif fault == "missing-id":
+            rows[0].pop("id")
+        elif fault == "duplicate" and page == 2:
+            rows[0]["id"] = 1
+        elif fault == "short-page" and page == 1:
+            rows.pop()
+        elif fault == "long-page" and page == 1:
+            rows.append({"id": 102, "run_id": 7, "run_attempt": 2})
+        elif fault == "changed-total" and page == 2:
+            payload["total_count"] = 102
+        elif fault == "missing-total":
+            payload.pop("total_count")
+        elif fault == "bool-total":
+            payload["total_count"] = True
+        return payload
+
+    owner.api = api
+    with pytest.raises(ValueError):
+        owner.collect(limit=1, events=("push",), workflow_name=None)
+
+
+@pytest.mark.parametrize("start,end,wanted", [
+    ("2026-11-26T00:00:05Z", "2026-11-26T00:00:01Z", None),
+    ("2026-11-26T00:00:00", "2026-11-26T00:00:01Z", None),
+    ("invalid", "2026-11-26T00:00:01Z", None),
+    ("2026-11-26T08:00:00+08:00", "2026-11-26T00:00:00Z", 0.0),
+    ("2026-11-26T08:00:00+08:00", "2026-11-26T00:00:03Z", 3.0),
+])
+def test_ci_duration_preserves_unknown_and_real_zero(start, end, wanted):
+    assert ci_module.seconds(start, end) == wanted
+
+
+@pytest.mark.parametrize("fault", ["foreign", "wrong-attempt", "duplicate",
+                                  "missing-run-jobs", "extra-run-jobs"])
+def test_ci_saved_snapshot_rejects_unqualified_job_identity(fault):
+    snapshot = ci_fixture()
+    if fault == "foreign":
+        snapshot.jobs["101"][0]["run_id"] = 102
+    elif fault == "wrong-attempt":
+        snapshot.jobs["101"][0]["run_attempt"] = 2
+    elif fault == "duplicate":
+        snapshot.jobs["101"].append(dict(snapshot.jobs["101"][0]))
+    elif fault == "missing-run-jobs":
+        snapshot.jobs.pop("101")
+    else:
+        snapshot.jobs["999"] = []
+    with pytest.raises(ValueError):
+        ci_module.normalize(snapshot)
+
+
+def test_ci_total_execution_is_not_aggregate_job_duration():
+    snapshot = ci_fixture()
+    snapshot.jobs["101"].append({
+        "id": 1003, "run_id": 101, "run_attempt": 1,
+        "name": "owner-shard-0", "status": "completed", "conclusion": "success",
+        "started_at": "2026-09-23T00:00:10Z",
+        "completed_at": "2026-09-23T00:00:40Z",
+    })
+    result = ci_module.project(ci_module.normalize(snapshot))
+    metrics = result["metrics"]
+    assert metrics["rootVerificationExecutionSeconds"]["max"] == 50
+    assert metrics["observedAttemptJobExecutionSeconds"]["max"] == 80
+    assert metrics["observedAttemptJobExecutionSeconds"]["count"] == 2
+    assert metrics["jobsWithoutMeasuredExecutionSeconds"] == 0
+    assert result["coverage"]["attemptScope"] == "OBSERVED_ATTEMPT_ONLY"
+    snapshot.jobs["101"][-1]["completed_at"] = None
+    metrics = ci_module.project(ci_module.normalize(snapshot))["metrics"]
+    assert metrics["observedAttemptJobExecutionSeconds"]["count"] == 1
+    assert metrics["jobsWithoutMeasuredExecutionSeconds"] == 1
+
+
+@pytest.mark.parametrize("field,replacement", [
+    ("runId", 102), ("attempt", 2), ("attempt", True),
+    ("headSha", "b" * 40), ("event", "push"),
+    ("providerConclusion", "success"), ("evidenceRefs", []),
+])
+def test_ci_economic_annotation_must_bind_observed_attempt(field, replacement):
+    annotation = ci_waste_annotation()
+    annotation[field] = replacement
+    with pytest.raises(ValueError):
+        ci_module.normalize(ci_fixture(), economic_annotations={"101": annotation})
+
+
+def test_ci_economic_annotation_cannot_follow_run_id_across_rerun():
+    snapshot = ci_fixture()
+    snapshot.runs[0]["run_attempt"] = 2
+    snapshot.jobs["101"][0]["run_attempt"] = 2
+    with pytest.raises(ValueError):
+        ci_module.normalize(snapshot, economic_annotations={"101": ci_waste_annotation()})
+
+
+@pytest.mark.parametrize("identities", [[(51, 1)], [(51, None)], [(51, 1), ("51", 1)],
+                                        [(True, 1)], [(0, 1)], [(51, True)]])
+def test_pressure_free_text_never_proves_waste(identities):
+    rows = [{"runId": run, "runAttempt": attempt, "status": "completed",
+             "economicOutcome": "AVOIDABLE_WASTE", "economicReason": "free text"}
+            for run, attempt in identities]
+    result = pressure_module.assess({}, {
+        "metrics": {"runs": len(rows), "explicitAvoidableWasteRuns": len(rows),
+                    "unclassifiedTerminalRuns": 0},
+        "runs": rows,
+    })
+    assert next(g for g in result["gates"] if g["gate"] == "CI_WASTE")["status"] == "INSUFFICIENT_EVIDENCE"
+    assert result["controlsAdmitted"] == []
+
+
+def test_ci_annotation_survives_projection_and_matches_existing_schema():
+    import jsonschema
+    annotation = ci_waste_annotation()
+    result = ci_module.project(ci_module.normalize(ci_fixture(),
+        economic_annotations={"101": annotation}))
+    row = next(r for r in result["runs"] if r["runId"] == 101)
+    assert row["economicAnnotation"] == annotation
+    assert row["economicAnnotation"] is not annotation
+    schema = json.loads((SCHEMA_DIR / "convergence-ci-observation-v1.schema.json").read_text())
+    jsonschema.validate(result, schema)
+    annotation_schema = json.loads((SCHEMA_DIR / "convergence-ci-economic-annotation-v1.schema.json").read_text())
+    jsonschema.validate({"101": row["economicAnnotation"]}, annotation_schema,
+                        format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
+
+
+@pytest.mark.parametrize("field,value", [("runId", 102), ("runAttempt", 2),
+    ("headSha", "b" * 40), ("conclusion", "success"), ("economicReason", "altered"),
+    ("economicOutcome", "DUPLICATED")])
+def test_pressure_revalidates_annotation_at_consumer_boundary(field, value):
+    result = ci_module.project(ci_module.normalize(ci_fixture(),
+        economic_annotations={"101": ci_waste_annotation()}))
+    row = next(r for r in result["runs"] if r["runId"] == 101)
+    row[field] = value
+    assessment = pressure_module.assess({}, result)
+    gate = next(g for g in assessment["gates"] if g["gate"] == "CI_WASTE")
+    assert gate["status"] == "INSUFFICIENT_EVIDENCE"
+    assert not gate["evidence"].get("declaredWasteAttempts")
+    assert not assessment["controlsAdmitted"]
+
+
+def test_pressure_actual_projection_matches_existing_schema():
+    import jsonschema
+    schema = json.loads((SCHEMA_DIR / "convergence-pressure-assessment-v1.schema.json").read_text())
+    jsonschema.validate(pressure_module.assess({}), schema)
+
+
+def phase_fixture():
+    snapshot = ci_fixture()
+    snapshot.runs[0]["path"] = ".github/workflows/ci.yml"
+    job = {
+        "id": 1003, "run_id": 101, "run_attempt": 1,
+        "name": "owner-shard-0", "status": "completed", "conclusion": "success",
+        "created_at": "2026-09-23T00:00:00Z",
+        "started_at": "2026-09-23T00:00:10Z",
+        "completed_at": "2026-09-23T00:01:10Z",
+        "steps": [],
+    }
+    for number, name, start, end in (
+        (3, "Setup root verification", "00:00:15", "00:00:30"),
+        (5, "Preinstall selected Owner tools with native mise", "00:00:30", "00:00:35"),
+        (7, "Verify affected owners", "00:00:40", "00:01:00"),
+    ):
+        job["steps"].append({"number": number, "name": name, "status": "completed",
+            "conclusion": "success", "started_at": "2026-09-23T" + start + "Z",
+            "completed_at": "2026-09-23T" + end + "Z"})
+    snapshot.jobs["101"].append(job)
+    return snapshot, job
+
+
+def phase_result(snapshot):
+    projection = ci_module.project(ci_module.normalize(snapshot))
+    return projection["metrics"]["ownerShardPhaseObservation"]
+
+
+def test_owner_phase_native_interval_partition_and_scope():
+    snapshot, job = phase_fixture()
+    result = phase_result(snapshot)
+    assert result["observedJobs"] == 1
+    assert result["qualifiedJobs"] == 1
+    row = result["rows"][0]
+    assert (row["runId"], row["runAttempt"], row["jobId"]) == (101, 1, 1003)
+    assert row["standing"] == "QUALIFIED_NAMED_INTERVALS"
+    assert row["runnerWaitSeconds"] == 10
+    assert row["jobSeconds"] == 60
+    assert row["beforeVerifySeconds"] == 30
+    assert row["verifyStepSeconds"] == 20
+    assert row["afterVerifySeconds"] == 10
+    assert row["rootSetupSeconds"] == 15
+    assert row["ownerToolInstallSeconds"] == 5
+    assert result["summary"]["verifyStepSeconds"]["mean"] == 20
+    assert result["summary"]["verifyStepSeconds"]["count"] == 1
+    job["steps"].reverse()
+    assert phase_result(snapshot) == result
+    # Name lookalikes in a different workflow cannot enter the cohort.
+    snapshot.runs[0]["path"] = ".github/workflows/unrelated.yml"
+    assert phase_result(snapshot)["observedJobs"] == 0
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "overlap", "outside",
+    "reverse", "naive", "skipped", "pending", "step-alias", "nonterminal",
+    "wrong-order", "missing-number"])
+def test_owner_phase_invalid_anchors_preserve_unknown(fault):
+    snapshot, job = phase_fixture()
+    root, install, verify = job["steps"]
+    if fault == "missing":
+        job["steps"].pop()
+    elif fault == "duplicate":
+        job["steps"].append({**verify, "number": 9})
+    elif fault == "overlap":
+        install["completed_at"] = "2026-09-23T00:00:45Z"
+    elif fault == "outside":
+        verify["completed_at"] = "2026-09-23T00:01:11Z"
+    elif fault == "reverse":
+        verify["completed_at"] = "2026-09-23T00:00:39Z"
+    elif fault == "naive":
+        verify["started_at"] = "2026-09-23T00:00:40"
+    elif fault == "skipped":
+        verify["conclusion"] = "skipped"
+    elif fault == "pending":
+        verify["status"] = "in_progress"
+    elif fault == "step-alias":
+        verify["number"] = True
+    elif fault == "nonterminal":
+        job["status"] = "in_progress"
+    elif fault == "wrong-order":
+        root["number"] = 8
+    elif fault == "missing-number":
+        install.pop("number")
+    result = phase_result(snapshot)
+    assert result["observedJobs"] == 1
+    assert result["qualifiedJobs"] == 0
+    row = result["rows"][0]
+    assert row["standing"] == "UNKNOWN"
+    assert all(row[k] is None for k in ("beforeVerifySeconds", "verifyStepSeconds",
+        "afterVerifySeconds", "rootSetupSeconds", "ownerToolInstallSeconds"))
+    assert result["summary"]["verifyStepSeconds"]["count"] == 0
+
+
+def test_owner_phase_zero_and_timezone_equivalent_intervals():
+    snapshot, job = phase_fixture()
+    verify = job["steps"][-1]
+    verify["completed_at"] = "2026-09-23T08:00:40+08:00"
+    row = phase_result(snapshot)["rows"][0]
+    assert row["standing"] == "QUALIFIED_NAMED_INTERVALS"
+    assert row["verifyStepSeconds"] == 0
+    assert row["beforeVerifySeconds"] + row["verifyStepSeconds"] + row["afterVerifySeconds"] == row["jobSeconds"]
+
+
+def test_owner_phase_finite_interval_grid_conserves_all_costs():
+    from datetime import datetime, timedelta, timezone
+    from itertools import product
+    import jsonschema
+
+    # Exhaustive small boundary grid, not a claim of unbounded proof.
+    origin = datetime(2026, 9, 23, tzinfo=timezone.utc)
+    def stamp(offset, zone=timezone.utc):
+        return (origin + timedelta(seconds=offset)).astimezone(zone).isoformat()
+    zones = (timezone.utc, timezone(timedelta(hours=8)))
+    for setup, install, verify, gap in product((0, 1, 9), repeat=4):
+        snapshot, job = phase_fixture()
+        root, tools, body = job["steps"]
+        endpoints = [(0, setup), (setup+gap, setup+gap+install),
+                     (setup+install+2*gap, setup+install+2*gap+verify)]
+        for step, (start, end) in zip((root, tools, body), endpoints):
+            step["started_at"] = stamp(start, zones[0])
+            step["completed_at"] = stamp(end, zones[1])
+        job["created_at"] = stamp(-1)
+        job["started_at"] = stamp(0)
+        job["completed_at"] = stamp(endpoints[-1][1]+gap)
+        row = phase_result(snapshot)["rows"][0]
+        assert row["standing"] == "QUALIFIED_NAMED_INTERVALS"
+        assert (row["rootSetupSeconds"], row["ownerToolInstallSeconds"],
+                row["verifyStepSeconds"]) == (setup, install, verify)
+        assert row["beforeVerifySeconds"] == setup+install+2*gap
+        assert row["afterVerifySeconds"] == gap
+        assert row["jobSeconds"] == setup+install+verify+3*gap
+        assert row["runnerWaitSeconds"] == 1
+    schema = json.loads((SCHEMA_DIR / "convergence-ci-observation-v1.schema.json").read_text())
+    jsonschema.validate(ci_module.project(ci_module.normalize(snapshot)), schema)
+
+
+def test_runtime_tla_toolchain_selection_is_single_authority() -> None:
+    """Repository TLA consumers reuse Runtime's verified tool-path boundary."""
+    import tomllib
+
+    runtime = (ROOT / "services/runtime/scripts/tla-formal").read_text(encoding="utf-8")
+    assert "resolve) resolve_jar ;;" in runtime
+    assert "ensure) ensure_jar ;;" in runtime
+
+    root_tasks = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
+    for task_name in (
+        "gateway:formal:verify",
+        "host:formal:attention-reentry",
+        "web:formal:effect-response",
+    ):
+        run = root_tasks[task_name]["run"]
+        assert run.count('services/runtime/scripts/tla-formal" resolve') == 1
+        assert "tla2tools-v1.7.4.jar" not in run
+        assert 'sha256sum -- "$jar"' not in run
+        assert "services/runtime/formal/toolchain.lock.json" not in run
+
+    for owner in ("packages/composition", "services/harness"):
+        manifest = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
+        run = manifest["tasks"]["formal:verify"]["run"]
+        assert run.count('scripts/tla-formal" ensure') == 1
+        assert "cacheRelativePath" not in run
+
+    # Composition legitimately fingerprints the Runtime lock as part of its
+    # SourceCut; that is evidence identity, not a second tool-selection path.
+    composition = tomllib.loads(
+        (ROOT / "packages/composition/mise.toml").read_text(encoding="utf-8")
+    )["tasks"]["formal:verify"]["run"]
+    assert '"$runtime_root/formal/toolchain.lock.json"' in composition

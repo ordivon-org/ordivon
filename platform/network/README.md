@@ -97,6 +97,9 @@ Codex and mobile Tailscale Exit Node keep separate readiness contracts.
 # Source/config validation
 task core:validate
 
+# Qualify a rules-only candidate offline; never apply or reload it
+task core:rules:stage
+
 # Verify the currently installed live generation
 task core:verify
 
@@ -112,6 +115,11 @@ task accept:live
 # Full local WSL graduation
 task accept:local
 ```
+
+For rules-only work, an offline pass is not proof that Prometheus loaded the
+new rules. Use no broad Core convergence as a substitute: the install guard
+rejects differences in an existing monitoring SourceCut, and its first-install
+path has wider system effects.
 
 Optional provider and consumer surfaces use their own namespaces, for example `provider:gluetun:*, provider:surfshark:*` and `consumer:finance:*, consumer:codex:* and consumer:mobile-tailnet-exit:*`. They are not generic Network graduation prerequisites.
 
@@ -158,7 +166,10 @@ Cross-platform kernel fidelity is expressed separately under `reference/linux/`.
 ### Owner-native test selection
 
 The source-local `mise run ci` runs upstream ShellCheck **and** the Network
-Owner's checked-in Python pytest suite using Python 3.15 and pytest 9.1.1.
+Owner's checked-in Python pytest suite using the mise-selected Python 3.15
+patch release and the owner-local locked uv environment (pytest and Z3).
+The uv executable tracks upstream stable; update dependencies through the
+existing native uv lock and qualify the exact resolved toolchain.
 It must fail when either native tool fails. These tests protect the exact
 source currently present in this repository; their PASS does **not** certify
 real-network/provider behavior, a full external Gluetun cutover, or additional

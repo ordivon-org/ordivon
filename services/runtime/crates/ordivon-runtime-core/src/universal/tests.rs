@@ -225,6 +225,17 @@ fn interrupted_open_reuses_durable_intent_and_real_git_without_second_add() {
         }),
     )
     .unwrap();
+    // An opening intent is a valid intermediate state, not corrupt metadata.
+    let pending = load_workspace_record(&config, workspace_id).unwrap_err();
+    assert_eq!(pending.code, UniversalExecErrorCode::WorkspaceStateMismatch);
+    assert!(pending.retryable);
+    // A malformed record that merely claims "opening" must remain corruption.
+    let original = fs::read(&record).unwrap();
+    write_json_atomic(&record, &serde_json::json!({"state": "opening"})).unwrap();
+    let malformed = load_workspace_record(&config, workspace_id).unwrap_err();
+    assert_eq!(malformed.code, UniversalExecErrorCode::MetadataCorrupt);
+    assert!(!malformed.retryable);
+    fs::write(&record, original).unwrap();
     // An actual Git worktree add happened before this process disappeared.
     run_git(
         &source,
@@ -237,7 +248,22 @@ fn interrupted_open_reuses_durable_intent_and_real_git_without_second_add() {
         ],
     );
     let before = fs::read(target.join(".git")).unwrap();
+    // The physical inventory is the actual workspace.list consumer seam.
+    // An interrupted OPENING is visible as a pending issue, never as OPEN.
+    let inventory = list_open_workspace_record_inventory(&config).unwrap();
+    assert!(inventory.records.is_empty());
+    assert_eq!(inventory.issues.len(), 1);
+    assert_eq!(inventory.issues[0].workspace_id, workspace_id);
+    assert_eq!(
+        inventory.issues[0].error.code,
+        UniversalExecErrorCode::WorkspaceStateMismatch
+    );
+    assert!(inventory.issues[0].error.retryable);
     let opened = create_git_workspace(&config, &request).unwrap();
+    let inventory = list_open_workspace_record_inventory(&config).unwrap();
+    assert!(inventory.issues.is_empty());
+    assert_eq!(inventory.records.len(), 1);
+    assert_eq!(inventory.records[0].workspace_id, workspace_id);
     assert_eq!(opened.source_revision, commit);
     assert_eq!(fs::read(target.join(".git")).unwrap(), before);
     let recovered = load_workspace_record(&config, workspace_id).unwrap();
@@ -245,6 +271,80 @@ fn interrupted_open_reuses_durable_intent_and_real_git_without_second_add() {
     assert_eq!(recovered.source_revision, commit);
     let duplicate = create_git_workspace(&config, &request).unwrap_err();
     assert_eq!(duplicate.code, UniversalExecErrorCode::WorkspaceExists);
+}
+
+#[test]
+fn interrupted_open_dependency_scope_is_not_global() {
+    let sandbox = Sandbox::new("workspace-opening-dependency-scope");
+    let source = sandbox.root.join("source");
+    init_git_repo(&source);
+    let config = sandbox.config();
+    config.ensure_store().unwrap();
+    let parent_id = "workspace-opening-parent";
+    let peer_id = "workspace-opening-peer";
+    let parent = create_git_workspace(
+        &config,
+        &GitWorkspaceCreateRequest {
+            schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
+            workspace_id: parent_id.to_string(),
+            source_repo: source.to_string_lossy().into_owned(),
+            source_revision: "HEAD".to_string(),
+        },
+    )
+    .unwrap();
+    let commit = git_text(&source, ["rev-parse", "HEAD"]);
+    let record = config.workspace_record_path(peer_id);
+    let mut intent = serde_json::json!({
+        "schemaVersion": UNIVERSAL_EXEC_SCHEMA_VERSION,
+        "state": "opening",
+        "sourceRepo": source.to_string_lossy(),
+        "sourceRevision": commit,
+        "requestedRevision": commit,
+        "createdUnixMs": 99
+    });
+    write_json_atomic(&record, &intent).unwrap();
+    assert!(workspace_cleanup_dependents(&config, parent_id)
+        .unwrap()
+        .is_empty());
+    let target = config.workspace_path(peer_id);
+    run_git(
+        &source,
+        [
+            "worktree",
+            "add",
+            "--detach",
+            target.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    assert!(workspace_cleanup_dependents(&config, parent_id)
+        .unwrap()
+        .is_empty());
+    let unique = target.join("unshipped.txt");
+    fs::write(&unique, b"unique unshipped content").unwrap();
+    assert!(workspace_cleanup_dependents(&config, parent_id).is_err());
+    assert_eq!(fs::read(&unique).unwrap(), b"unique unshipped content");
+    fs::remove_file(unique).unwrap();
+    run_git(&source, ["worktree", "remove", target.to_str().unwrap()]);
+    // A real independent Git source inside the parent remains a dependency.
+    let nested = config
+        .workspace_path(&parent.workspace_id)
+        .join("nested-source");
+    fs::create_dir_all(&nested).unwrap();
+    init_git_repo(&nested);
+    let nested_commit = git_text(&nested, ["rev-parse", "HEAD"]);
+    intent["sourceRepo"] = serde_json::json!(nested.to_string_lossy());
+    intent["sourceRevision"] = serde_json::json!(nested_commit);
+    intent["requestedRevision"] = serde_json::json!(nested_commit);
+    write_json_atomic(&record, &intent).unwrap();
+    assert_eq!(
+        workspace_cleanup_dependents(&config, parent_id).unwrap(),
+        vec![peer_id.to_string()]
+    );
+    // Missing source authority is UNKNOWN and must block closure.
+    intent["sourceRepo"] = serde_json::json!(sandbox.root.join("missing-source").to_string_lossy());
+    write_json_atomic(&record, &intent).unwrap();
+    assert!(workspace_cleanup_dependents(&config, parent_id).is_err());
 }
 
 #[test]
@@ -1912,6 +2012,7 @@ fn runner_rejects_workspace_source_drift_before_spawning_target() {
     fs::create_dir_all(&task_dir).unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -1972,6 +2073,7 @@ fn runner_projects_private_build_target_through_stable_inherited_fd() {
     .unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2033,6 +2135,7 @@ fn runner_rejects_host_dependency_drift_before_spawning_target() {
     fs::create_dir_all(&task_dir).unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2101,6 +2204,7 @@ fn runner_fails_when_host_dependency_drifts_after_target_start() {
     fs::create_dir_all(&task_dir).unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2193,6 +2297,7 @@ fn runner_ignores_ancestor_metadata_event_when_host_dependency_identity_is_uncha
     let task_dir = sandbox.root.join("task-host-dependency-ancestor-metadata");
     fs::create_dir_all(&task_dir).unwrap();
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2282,6 +2387,7 @@ fn runner_ignores_ancestor_metadata_event_when_executable_identity_is_unchanged(
     let task_dir = sandbox.root.join("task-script-ancestor-metadata");
     fs::create_dir_all(&task_dir).unwrap();
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2372,6 +2478,7 @@ fn runner_fails_when_symlinked_executable_target_is_modified_in_place() {
     let task_dir = sandbox.root.join("task-symlink-target-runtime-modify");
     fs::create_dir_all(&task_dir).unwrap();
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2450,6 +2557,7 @@ fn runner_preserves_shebang_path_semantics_but_fails_on_runtime_executable_drift
     let task_dir = sandbox.root.join("task-script-runtime-drift");
     fs::create_dir_all(&task_dir).unwrap();
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2535,6 +2643,7 @@ fn runner_rejects_immutable_input_drift_before_spawning_target() {
     fs::create_dir_all(&task_dir).unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -2603,6 +2712,7 @@ fn runner_rejects_undeclared_input_directory_before_spawning_target() {
     fs::create_dir_all(&task_dir).unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -3962,6 +4072,7 @@ fn runner_executes_model_authored_script_and_bounds_output() {
     .unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -4027,6 +4138,7 @@ fn runner_shared_overall_deadline_is_independent_of_step_timeout_sum() {
         continue_on_error: false,
     };
     let fast = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -4098,6 +4210,7 @@ fn runner_timeout_is_a_durable_failed_result() {
     fs::write(workspace.join("tool.py"), "import time\ntime.sleep(5)\n").unwrap();
     let executable = real_executable("/usr/bin/python3");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -4141,6 +4254,7 @@ fn runner_timeout_terminates_descendant_pipe_holders_before_result() {
     fs::create_dir_all(&task_dir).unwrap();
     let executable = real_executable("/usr/bin/bash");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: None,
@@ -4725,6 +4839,7 @@ fn resource_receipt_writer_binds_attempt_identity_and_writes_separate_file() {
     .unwrap();
     let executable = real_executable("/usr/bin/true");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: Some("job-resource-receipt".to_string()),
@@ -4784,6 +4899,7 @@ fn runner_result_wire_shape_remains_legacy_with_best_effort_resource_observation
     fs::create_dir_all(&workspace).unwrap();
     let executable = real_executable("/usr/bin/true");
     let request = RunnerRequest {
+        issuer_spawn_fence: None,
         workspace_read_paths: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         job_id: Some("job-separate-resource-receipt".to_string()),
@@ -4817,6 +4933,115 @@ fn runner_result_wire_shape_remains_legacy_with_best_effort_resource_observation
     let result_value: serde_json::Value =
         serde_json::from_slice(&fs::read(task_dir.join("result.json")).unwrap()).unwrap();
     assert!(result_value.get("resourceReceipt").is_none());
+}
+
+// Physical, root-owned PG Attempt control test. Not a PG issuer-revoke ACK:
+// the native Manager may still create a Unit after the marker, but the original
+// Runner must never start a new target after the marker wins its spawn fence.
+#[cfg(unix)]
+#[test]
+#[ignore = "requires native root-owned PG Attempt control directory"]
+fn pg_native_runner_cancel_wins_after_step_preparation_before_spawn() {
+    assert_eq!(unsafe { libc::geteuid() }, 0, "explicit native root test");
+    let sandbox = Sandbox::new("pg-native-late-spawn");
+    let task_dir = sandbox.root.join("task");
+    let workspace = sandbox.root.join("workspace");
+    fs::create_dir_all(&task_dir).unwrap();
+    fs::set_permissions(&task_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let executable = real_executable("/usr/bin/python3");
+    let request = RunnerRequest {
+        issuer_spawn_fence: None,
+        workspace_read_paths: None,
+        schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
+        job_id: Some("job-native-late-spawn".to_string()),
+        attempt_id: Some("attempt-native-late-spawn".to_string()),
+        launch_token: Some("launch-token-native-late-spawn".to_string()),
+        unit_name: Some("ordivon-native-late-spawn.service".to_owned()),
+        payload: None,
+        inherit_host_environment: true,
+        task_id: "attempt-native-late-spawn".to_string(),
+        workspace_id: "workspace-native-late-spawn".to_string(),
+        workspace_path: workspace.to_string_lossy().into_owned(),
+        workspace_source_digest: None,
+        build_target_backing: None,
+        input_presentation_root: None,
+        input_commitments: Vec::new(),
+        executable: executable.to_string_lossy().into_owned(),
+        executable_digest: sha256_file(&executable).unwrap(),
+        args: vec![
+            "-c".to_owned(),
+            "from pathlib import Path; Path('effect-marker').write_text('spawned')".to_owned(),
+        ],
+        cwd: workspace.to_string_lossy().into_owned(),
+        env: BTreeMap::new(),
+        steps: Vec::new(),
+        timeout_ms: 5_000,
+        stdout_limit_bytes: 1024,
+        stderr_limit_bytes: 1024,
+        host_dependencies: Vec::new(),
+    };
+    write_json_atomic(&task_dir.join("request.json"), &request).unwrap();
+    // Positive control: the exact command really can produce its effect.
+    let positive_dir = sandbox.root.join("positive");
+    fs::create_dir_all(&positive_dir).unwrap();
+    fs::set_permissions(&positive_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    write_json_atomic(&positive_dir.join("request.json"), &request).unwrap();
+    run_job_runner(&positive_dir).unwrap();
+    let positive: RunnerResult =
+        serde_json::from_slice(&fs::read(positive_dir.join("result.json")).unwrap()).unwrap();
+    assert_eq!(
+        positive.status,
+        RunnerTerminalStatus::Completed,
+        "positive native result: {positive:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("effect-marker")).unwrap(),
+        "spawned"
+    );
+    fs::remove_file(workspace.join("effect-marker")).unwrap();
+
+    // Hold the exact original lock while the original Runner enters step
+    // preparation, then publish the marker before releasing the lock.
+    let fence = lock_attempt_spawn_fence(&task_dir).unwrap();
+    let runner_dir = task_dir.clone();
+    let runner = thread::spawn(move || run_job_runner(&runner_dir).unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut prepared = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(bytes) = fs::read(task_dir.join("progress.json")) {
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if value.get("currentStepId").and_then(|v| v.as_str()) == Some("command") {
+                    prepared = true;
+                    break;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Always release the lock before joining or asserting, even on failure.
+    write_json_atomic(
+        &task_dir.join("cancel-requested.json"),
+        &serde_json::json!({"requestedAtMs":1}),
+    )
+    .unwrap();
+    drop(fence);
+    runner.join().unwrap();
+    assert!(
+        prepared,
+        "runner never entered the original step preparation boundary"
+    );
+    let result: RunnerResult =
+        serde_json::from_slice(&fs::read(task_dir.join("result.json")).unwrap()).unwrap();
+    assert_eq!(result.status, RunnerTerminalStatus::Cancelled);
+    assert!(
+        result.steps.is_empty(),
+        "must not fabricate an executed child"
+    );
+    assert!(
+        !workspace.join("effect-marker").exists(),
+        "post-marker native payload spawned"
+    );
 }
 
 #[cfg(unix)]

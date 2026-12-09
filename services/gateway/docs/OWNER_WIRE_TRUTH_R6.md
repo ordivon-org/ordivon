@@ -1,5 +1,8 @@
 # Gateway R6: Native Owner Result Truth and Agent Consumers
 
+> Historical record. The Gateway-specific Linux publisher and its classifiers
+> have been retired. See [current Linux deployment](../README.md#linux-deployment-and-rollback).
+
 Source-oriented architecture note (2026-11-14). The source revision is bound by
 the Git commit that contains this file. This note is **not** installed-service
 or domain-success evidence.

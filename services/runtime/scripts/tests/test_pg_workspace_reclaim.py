@@ -18,51 +18,33 @@ loader.exec_module(mod)
 
 
 class PgWorkspaceReclaimTests(unittest.TestCase):
-    def setUp(self):
-        self.params = dict(now_ms=10_000_000, created_ms=1_000_000,
-                           latest_job_ms=5_000_000, latest_resolution="succeeded",
-                           unresolved=0, min_age_ms=3_000_000)
-
-    def test_reclaims_only_old_terminal_success(self):
-        self.assertTrue(mod.eligible(**self.params))
-
-    def test_terminal_failure_is_reclaimable_only_after_independent_guards(self):
-        # Git value, process and NativeClose checks remain separate guards.
-        for resolution in ("failed", "timed_out", "cancelled"):
-            self.assertTrue(mod.eligible(**{**self.params, "latest_resolution": resolution}))
-
-    def test_lost_or_unknown_job_never_becomes_a_reclaim_hint(self):
-        for resolution in ("lost", "orphaned", "running", None):
-            self.assertFalse(mod.eligible(**{**self.params, "latest_resolution": resolution}))
-
-    def test_active_job_blocks(self):
-        self.assertFalse(mod.eligible(**{**self.params, "unresolved": 1}))
-
-    def test_no_job_is_not_permanently_pinned_by_missing_success(self):
-        self.assertTrue(mod.eligible(**{
-            **self.params, "latest_job_ms": None, "latest_resolution": None,
-        }))
-        self.assertFalse(mod.eligible(**{
-            **self.params, "latest_job_ms": None, "latest_resolution": "succeeded",
-        }))
-        self.assertFalse(mod.eligible(**{
-            **self.params, "latest_job_ms": None, "latest_resolution": None,
-            "created_ms": 9_000_000,
-        }))
-
-    def test_grace_counts_last_job_not_only_creation(self):
-        self.assertFalse(mod.eligible(**{**self.params, "latest_job_ms": 8_000_000}))
-
-    def test_boolean_and_future_creation_not_valid_times(self):
-        self.assertFalse(mod.eligible(**{**self.params, "created_ms": True}))
-        self.assertFalse(mod.eligible(**{**self.params, "created_ms": 20_000_000}))
-
-    def test_identity_must_precede_job(self):
-        self.assertFalse(mod.eligible(**{**self.params, "created_ms": 6_000_000}))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_quiet_candidate_boundary(self):
+        # Independent examples of the policy contract; all are only hints,
+        # not authorization to close a Workspace.
+        base = dict(now_ms=10_000_000, created_ms=1_000_000,
+                    latest_job_ms=5_000_000, latest_resolution="succeeded",
+                    unresolved=0, min_age_ms=3_000_000)
+        cases = [
+            ("quiet success", {}, True),
+            ("quiet boundary", {"latest_job_ms": 7_000_000}, True),
+            ("just too recent", {"latest_job_ms": 7_000_001}, False),
+            ("unresolved", {"unresolved": 1}, False),
+            ("quiet no job", {"latest_job_ms": None, "latest_resolution": None}, True),
+            ("inconsistent no job", {"latest_job_ms": None}, False),
+            ("recent no job", {"latest_job_ms": None, "latest_resolution": None,
+                               "created_ms": 9_000_000}, False),
+            ("recent job", {"latest_job_ms": 8_000_000}, False),
+            ("boolean creation", {"created_ms": True}, False),
+            ("future creation", {"created_ms": 20_000_000}, False),
+            ("job predates identity", {"created_ms": 6_000_000}, False),
+        ]
+        cases += [(f"quiet {resolution}", {"latest_resolution": resolution}, True)
+                  for resolution in ("failed", "timed_out", "cancelled")]
+        cases += [(f"unknown {resolution}", {"latest_resolution": resolution}, False)
+                  for resolution in ("lost", "orphaned", "running", None)]
+        for label, changes, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(mod.eligible(**(base | changes)), expected)
 
 
 class PgOperatorRetentionPolicyTests(unittest.TestCase):
@@ -204,6 +186,24 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             )
         self.assertEqual(self.git("rev-parse", ref), self.base)
 
+    def test_git_inventory_excludes_locked_worktrees_with_or_without_reason(self):
+        for reason in (None, "consumer retained", "line one\nline two"):
+            args = ["worktree", "lock"]
+            if reason is not None:
+                args.extend(("--reason", reason))
+            self.git(*args, str(self.workspace))
+            try:
+                self.assertNotIn(
+                    (self.workspace, self.head),
+                    mod._worktrees(self.repo, self.workspaces),
+                )
+            finally:
+                self.git("worktree", "unlock", str(self.workspace))
+            self.assertIn(
+                (self.workspace, self.head),
+                mod._worktrees(self.repo, self.workspaces),
+            )
+
     def test_git_queries_remain_bound_to_owner_despite_foreign_git_environment(self):
         import subprocess
         from unittest.mock import patch
@@ -269,7 +269,10 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           job_case: str = "succeeded",
                           owner_released: bool = False,
                           active_at_get: bool = False,
-                          integration_ref: str = "refs/remotes/origin/main"):
+                          job_changes_before_close: bool = False,
+                          integration_ref: str = "refs/remotes/origin/main",
+                          second_success: bool = False,
+                          require_owner_disposition: bool = False):
         import argparse
         from unittest.mock import patch
         import time
@@ -278,8 +281,12 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         policy_path = self.policy_file(
             allow, pinned=pinned, released=owner_released
         )
+        second = self.workspaces / "ws-z-success"
+        if second_success and not second.exists():
+            self.git("worktree", "add", "--detach", str(second), self.head)
         args = argparse.Namespace(
             env_file=self.root / "mock-env",
+            env_overlay=[],
             source_repo=self.repo,
             workspace_root=self.workspaces,
             min_age_hours=4,
@@ -287,6 +294,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             apply=apply,
             policy_file=policy_path,
             integration_ref=integration_ref,
+            require_owner_disposition=require_owner_disposition,
         )
         # Isolated PG projection only. Real Git worktrees, status, commits and
         # durable retention refs are used. Native PG close is a separate owner.
@@ -297,13 +305,15 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
 
             def call_tool(self, name, parameters):
                 self.calls.append(name)
+                workspace_id = parameters["workspaceId"]
+                workspace_path = self.enclosing.workspaces / workspace_id
                 if name == "workspace.get":
                     if process_enters_during_get:
                         process_cwd_after_get.append(str(self.enclosing.workspace / "source"))
                     if ignored_emerges_during_get:
                         (self.enclosing.workspace / "ignored-cache").mkdir(exist_ok=True)
                         (self.enclosing.workspace / "ignored-cache" / "result").write_text("keep")
-                    if revoke_during_get:
+                    if revoke_during_get and workspace_path == self.enclosing.workspace:
                         policy_path.write_text(
                             __import__("json").dumps({
                                 "schemaVersion": 1,
@@ -316,7 +326,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                             })
                         )
                     return {
-                        "workspaceId": self.enclosing.workspace.name,
+                        "workspaceId": workspace_id,
                         "dirty": False,
                         "activeJobIds": (["job-new"] if active_at_get else []),
                         "sourceRepo": str(self.enclosing.repo.resolve()),
@@ -331,7 +341,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                     if close_transport_uncertain:
                         raise TimeoutError("the test transport has no effect receipt")
                     self.enclosing.git(
-                        "worktree", "remove", str(self.enclosing.workspace),
+                        "worktree", "remove", str(workspace_path),
                     )
                     return {"closureDisposition": "removed"}
                 raise AssertionError("unexpected call")
@@ -347,20 +357,39 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 1 if job_case == "active" else 0,
             )
         }
+        if second_success:
+            job_rows[second.name] = (future_ms - 5 * 3600 * 1000, "succeeded", 0)
         with (
             patch.object(mod, "WORKSPACE_ROOT", self.workspaces.resolve()),
             patch.object(
                 mod, "load_environment_file",
                 return_value={"ORDIVON_PG_BIND": "127.0.0.1:0", "ORDIVON_PG_TOKEN": "test"},
             ),
-            patch.object(mod, "_jobs", return_value=job_rows),
+            patch.object(mod, "_jobs", side_effect=lambda env, ids: {
+                k: ((future_ms, "succeeded", 0)
+                    if job_changes_before_close and client.calls and k == self.workspace.name
+                    else v)
+                for k, v in job_rows.items() if k in ids
+            }) as jobs_projection,
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
             patch.object(mod.time, "time", return_value=future_ms / 1000),
             patch.object(mod, "connect_compatible", return_value=client),
         ):
             report = mod.run(args)
+        self.assertGreaterEqual(jobs_projection.call_count, 1)
+        for call in jobs_projection.call_args_list[1:]:
+            self.assertEqual(len(call.args[1]), 1)
         return report, client
+
+    def test_job_admitted_and_finished_after_scan_blocks_close(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, job_changes_before_close=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(report["closed"], [])
+        self.assertEqual(report["skipped"].get("job_activity_changed_at_close"), 1)
+        self.assertTrue(self.workspace.exists())
 
     def test_real_git_dry_run_respects_installed_unintegrated_policy(self):
         disabled, _ = self.run_operator_plan(allow=False)
@@ -402,6 +431,41 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 self.assertEqual(client.calls, [])
                 self.assertTrue(self.workspace.exists())
 
+    def test_automatic_sweep_requires_exact_disposition_even_after_success(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        # A historical PAUSED consumer can have a quiet, successful last Job
+        # but no Runtime-owned Claim. No exact release means no close.
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            second_success=True,
+        )
+        self.assertEqual(report["eligible"], 0)
+        self.assertEqual(report["skipped"].get("needs_owner_disposition"), 2)
+        self.assertEqual(client.calls, [])
+        self.assertTrue(self.workspace.exists())
+        self.assertTrue((self.workspaces / "ws-z-success").exists())
+
+        # An exact owner disposition authorizes only this subject, not its
+        # sibling. The real native Close remains the authority on held Claims.
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            owner_released=True, second_success=True,
+        )
+        self.assertEqual(report["closed"], [self.workspace.name], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertTrue((self.workspaces / "ws-z-success").exists())
+
+    def test_automatic_sweep_rechecks_successful_owner_disposition(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            owner_released=True, revoke_during_get=True,
+        )
+        self.assertEqual(report["closed"], [], report)
+        self.assertEqual(report["skipped"].get("owner_disposition_revoked"), 1)
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertTrue(self.workspace.exists())
+
     def test_broad_prefix_cannot_assert_consumer_released(self):
         import json
         policy = self.policy_file(True)
@@ -430,12 +494,13 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
         report, client = self.run_operator_plan(
             allow=False, job_case="no_job", owner_released=True,
-            revoke_during_get=True, apply=True,
+            revoke_during_get=True, apply=True, second_success=True,
         )
-        self.assertEqual(report["closed"], [])
-        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(report["closed"], ["ws-z-success"], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.get", "workspace.close"])
         self.assertEqual(report["skipped"].get("owner_disposition_revoked"), 1)
         self.assertTrue(self.workspace.exists())
+        self.assertFalse((self.workspaces / "ws-z-success").exists())
 
     def test_no_job_merged_clean_carrier_is_closed_only_through_runtime(self):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
@@ -512,24 +577,52 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["eligible"], 0)
         self.assertEqual(report["skipped"].get("head_not_in_main"), 1)
 
-    def test_installed_service_source_scans_three_git_roots(self):
-        unit = (Path(__file__).resolve().parents[2] /
-                "packaging/systemd/ordivon-runtime-lifecycle.service").read_text()
-        starts = [line for line in unit.splitlines()
-                  if line.startswith("ExecStart=")]
-        self.assertEqual(len(starts), 3)
-        self.assertIn("--source-repo /root/projects/ordivon ",
-                      starts[0])
-        self.assertIn("--source-repo /root/projects/ordivon-research-v2 ",
-                      starts[1])
-        self.assertIn("--source-repo /root/projects/ordivon-paper2 ",
-                      starts[2])
-        for line in starts:
-            self.assertIn("--policy-file /etc/ordivon/workspace-retention.json ", line)
-        for line in starts[1:]:
-            self.assertIn("--integration-ref refs/heads/main ", line)
-            self.assertIn("--min-age-hours 4 ", line)
-            self.assertNotIn("--force", line)
+    def test_packaged_lifecycle_routes_required_git_authorities_through_pg(self):
+        import shlex
+        import subprocess
+
+        runtime = Path(__file__).resolve().parents[2]
+        packaging = runtime / "packaging/systemd"
+        unit = (packaging / "ordivon-runtime-lifecycle.service").read_text()
+        starts = [shlex.split(line.removeprefix("ExecStart="))
+                  for line in unit.splitlines() if line.startswith("ExecStart=")]
+        required = {
+            "/root/projects/ordivon": "refs/remotes/origin/main",
+            "/root/projects/ordivon-research-v2": "refs/heads/main",
+            "/root/projects/ordivon-paper2": "refs/heads/main",
+        }
+        observed = {}
+        for argv in starts:
+            self.assertEqual(Path(argv[1]).name, "ordivon-runtime-pg-reclaim")
+            self.assertIn("--apply", argv)
+            self.assertIn("--require-owner-disposition", argv)
+            self.assertFalse(set(argv) & {
+                "--force", "--database", "--registry-root",
+                "--high-watermark-bytes", "--low-watermark-bytes",
+            })
+
+            def value(flag, default=None):
+                return argv[argv.index(flag) + 1] if flag in argv else default
+
+            repo = value("--source-repo")
+            self.assertIsNotNone(repo)
+            self.assertNotIn(repo, observed)
+            observed[repo] = value("--integration-ref", "refs/remotes/origin/main")
+            self.assertEqual(value("--workspace-root"),
+                             "/var/lib/ordivon/pg-candidate/workspaces")
+            self.assertEqual(value("--env-file"),
+                             "/etc/ordivon/ordivon-runtime-pg-only.env")
+            self.assertEqual(value("--policy-file"),
+                             "/etc/ordivon/workspace-retention.json")
+            self.assertGreaterEqual(float(value("--min-age-hours", "24")), 4)
+        for repo, ref in required.items():
+            self.assertEqual(observed.get(repo), ref)
+        self.assertNotIn("registry.sqlite3", unit)
+        timer = (packaging / "ordivon-runtime-lifecycle.timer").read_text()
+        self.assertIn("Unit=ordivon-runtime-lifecycle.service", timer)
+        self.assertIn("Persistent=true", timer)
+        subprocess.run([sys.executable, str(ENTRY), "--help"],
+                       check=True, capture_output=True, text=True)
 
     def test_other_git_source_repo_workspace_is_not_unknown_directory(self):
         """One Runtime root can host unrelated Git repos; neither is an orphan."""
@@ -546,25 +639,36 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.git("worktree", "add", "--detach", str(other_workspace), "HEAD", cwd=other)
         records = self.root / "workspace-records"
         records.mkdir()
-        (records / (other_workspace.name + ".json")).write_text(
-            json.dumps({
-                "schemaVersion": 1,
-                "workspaceId": other_workspace.name,
-                "sourceRepo": str(other.resolve()),
-                "sourceRevision": self.git("rev-parse", "HEAD", cwd=other_workspace),
-                "workspacePath": str(other_workspace.resolve()),
-                "createdUnixMs": 1,
-            })
-        )
-        report, client = self.run_operator_plan(allow=False)
-        self.assertEqual(report["otherSourceRepoManagedWorkspaceCount"], 1)
-        self.assertEqual(report["otherSourceRepoManagedWorkspaceSample"],
-                         [other_workspace.name])
-        self.assertEqual(report["unregisteredDirectoryCount"], 1)
-        self.assertEqual(report["unclassifiedDirectoryCount"], 0)
-        self.assertEqual(report["eligible"], 0)
-        self.assertTrue(other_workspace.exists())
-        self.assertEqual(client.calls, [])
+        compact = {
+            "schemaVersion": 1,
+            "sourceRepo": str(other.resolve()),
+            "sourceRevision": self.git("rev-parse", "HEAD", cwd=other_workspace),
+            "createdUnixMs": 1,
+        }
+        # Native WorkspaceRecord serializes only the compact fields. The
+        # filename and managed root bind identity; legacy explicit fields
+        # must still agree if present.
+        for label, extra, expected in (
+            ("compact", {}, 1),
+            ("legacy", {"workspaceId": other_workspace.name,
+                        "workspacePath": str(other_workspace.resolve())}, 1),
+            ("wrong-id", {"workspaceId": "ws-different"}, 0),
+            ("wrong-path", {"workspacePath": str(self.workspace)}, 0),
+            ("closed", {"state": "closed"}, 0),
+        ):
+            with self.subTest(label=label):
+                (records / (other_workspace.name + ".json")).write_text(
+                    json.dumps(compact | extra)
+                )
+                report, client = self.run_operator_plan(allow=False)
+                self.assertEqual(report["otherSourceRepoManagedWorkspaceCount"], expected)
+                self.assertEqual(report["otherSourceRepoManagedWorkspaceSample"],
+                                 [other_workspace.name] if expected else [])
+                self.assertEqual(report["unregisteredDirectoryCount"], 1)
+                self.assertEqual(report["unclassifiedDirectoryCount"], 1 - expected)
+                self.assertEqual(report["eligible"], 0)
+                self.assertTrue(other_workspace.exists())
+                self.assertEqual(client.calls, [])
 
     def test_unproven_cross_repo_record_remains_unknown_without_deletion(self):
         """An untrusted record is not enough to declare an orphan or a consumer."""
@@ -579,12 +683,15 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         foreign_repo = self.root / "unrelated-source"
         foreign_repo.mkdir()
         self.git("init", "-q", "-b", "main", cwd=foreign_repo)
+        self.git("config", "user.name", "Other Operator", cwd=foreign_repo)
+        self.git("config", "user.email", "other@example.invalid", cwd=foreign_repo)
+        self.git("commit", "--allow-empty", "-qm", "other root", cwd=foreign_repo)
         (records / (other_workspace.name + ".json")).write_text(
             json.dumps({
                 "schemaVersion": 1,
-                "workspaceId": other_workspace.name,
                 "sourceRepo": str(foreign_repo.resolve()),
-                "workspacePath": str(other_workspace.resolve()),
+                "sourceRevision": self.git("rev-parse", "HEAD", cwd=foreign_repo),
+                "createdUnixMs": 1,
             })
         )
         report, client = self.run_operator_plan(allow=True)
@@ -595,6 +702,22 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                          [other_workspace.name])
         self.assertEqual(report["eligible"], 1)  # unrelated source repo W is eligible
         self.assertTrue(other_workspace.exists())
+        self.assertEqual(client.calls, [])
+
+    def test_workspace_disappearing_after_inventory_is_a_bounded_skip(self):
+        from unittest.mock import patch
+
+        original = mod._worktrees
+
+        def inventory_then_remove(repo, root):
+            rows = original(repo, root)
+            self.git("worktree", "remove", "--force", str(self.workspace))
+            return rows
+
+        with patch.object(mod, "_worktrees", side_effect=inventory_then_remove):
+            report, client = self.run_operator_plan(allow=True)
+        self.assertEqual(report["eligible"], 0, report)
+        self.assertEqual(report["skipped"].get("workspace_disappeared"), 1)
         self.assertEqual(client.calls, [])
 
     def test_ignored_workspace_output_never_qualifies_for_deletion(self):
@@ -667,3 +790,93 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         )
         self.assertEqual(self.git("show", f"{self.head}:new-work"),
                          "valuable isolated research work")
+
+
+@unittest.skipUnless(os.environ.get("ORDIVON_PG_RECLAIM_TEST_DSN"),
+                     "requires explicit disposable socket-only PostgreSQL fixture")
+class NativeReclaimerWriterTests(unittest.TestCase):
+    def test_effective_writer_projection_rejects_stale_source(self):
+        import argparse
+        import tempfile
+        import uuid
+        import psycopg
+        from psycopg import sql
+        from psycopg.conninfo import conninfo_to_dict
+
+        dsn = os.environ["ORDIVON_PG_RECLAIM_TEST_DSN"]
+        self.assertTrue(Path(conninfo_to_dict(dsn)["host"]).is_absolute())
+        schema = "test_reclaim_" + uuid.uuid4().hex
+        with psycopg.connect(dsn, autocommit=True) as db:
+            self.assertEqual(db.info.dbname, "ordivon_reclaim_test")
+            self.assertEqual(db.execute("SHOW listen_addresses").fetchone()[0], "")
+            db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            try:
+                db.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+                ddl = ENTRY.parents[1] / "crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql"
+                db.execute(ddl.read_text(encoding="utf-8"))
+                source = "a" * 64
+                db.execute(
+                    "INSERT INTO _stage_control VALUES ('source','QUALIFIED_WRITER',%s,true)",
+                    (source,),
+                )
+                db.execute(
+                    "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+                    "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+                    "execution_plan_digest,created_at_ms,desired_state,resolution) "
+                    "VALUES('j','test','r','request','operation','ws-reclaim','{}','{}',"
+                    "'plan',1000,'run','succeeded')"
+                )
+                with tempfile.TemporaryDirectory() as temp:
+                    base, first, overlay = (Path(temp) / name for name in ("base.env", "first.env", "overlay.env"))
+                    base.write_text(
+                        f"ORDIVON_PG_DSN={dsn}\nORDIVON_PG_SCHEMA={schema}\n"
+                        f"ORDIVON_PG_SOURCE_SHA256={'b' * 64}\n"
+                    )
+                    first.write_text(f"ORDIVON_PG_SOURCE_SHA256={'c' * 64}\n")
+                    overlay.write_text(f"ORDIVON_PG_SOURCE_SHA256={source}\n")
+                    with self.assertRaisesRegex(RuntimeError, "qualified writer"):
+                        mod._jobs(mod.load_environment_file(base), {"ws-reclaim"})
+                    effective = mod._effective_environment(
+                        argparse.Namespace(env_file=base, env_overlay=[first, overlay])
+                    )
+                    self.assertEqual(mod._jobs(effective, {"ws-reclaim"}), {"ws-reclaim": (1000, "succeeded", 0)})
+                    # Exercise late events/attempts, equal creation timestamps,
+                    # unresolved Jobs, absent scope IDs and unrelated history.
+                    for job_id, workspace_id, created, resolution in (
+                        ("j-old", "ws-reclaim", 900, None),
+                        ("j-new", "ws-reclaim", 1000, "failed"),
+                        ("j-foreign", "ws-other", 9999, "succeeded"),
+                    ):
+                        db.execute(
+                            "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+                            "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+                            "execution_plan_digest,created_at_ms,desired_state,resolution) "
+                            "VALUES(%s,'test',%s,'request','operation',%s,'{}','{}','plan',%s,'run',%s)",
+                            (job_id, job_id, workspace_id, created, resolution),
+                        )
+                    db.execute(
+                        "INSERT INTO attempts(attempt_id,job_id,attempt_number,state,termination_intent,"
+                        "launch_token_digest,bundle_path,unit_name,created_at_ms,finished_at_ms) "
+                        "VALUES('a-late','j-old',1,'succeeded','natural','token','bundle','unit',900,8000)"
+                    )
+                    db.execute(
+                        "INSERT INTO job_events(event_id,job_id,event_sequence,event_type,origin,"
+                        "reason_code,detail_json,detail_digest,observed_at_ms) "
+                        "VALUES('e-late','j',1,'TEST','SYSTEM_DERIVED','TEST','{}','detail',7000)"
+                    )
+                    expected = {"ws-reclaim": (8000, "failed", 1), "ws-other": (9999, "succeeded", 0)}
+                    self.assertEqual(mod._jobs(effective, {"ws-reclaim", "missing"}),
+                                     {"ws-reclaim": expected["ws-reclaim"]})
+                    self.assertEqual(mod._jobs(effective, {"ws-other"}),
+                                     {"ws-other": expected["ws-other"]})
+                    self.assertEqual(mod._jobs(effective, set()), {})
+                    self.assertEqual(mod._jobs(effective, set(expected)), expected)
+                    db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
+                    with self.assertRaisesRegex(RuntimeError, "qualified writer"):
+                        mod._jobs(effective, {"ws-reclaim"})
+            finally:
+                db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -319,7 +319,7 @@ def test_browserless_real_pg_owner_requires_explicit_fresh_bootstrap(
     owner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The production consumer must construct and select a real PG owner."""
-    from tests.test_conversation_adopt import config
+    from tests.conversation_binding_fixtures import config
     from agent_automation_browserless import (
         BrowserlessAutomationConfig,
         BrowserlessAutomationService,
@@ -347,7 +347,7 @@ def test_browserless_real_pg_owner_adopts_only_after_exact_source_retirement(
     This exercises the production port with a physical disposable PG cluster;
     no provider SEND or production legacy database is involved.
     """
-    from tests.test_conversation_adopt import config
+    from tests.conversation_binding_fixtures import config
     from agent_automation_browserless import (
         BrowserlessAutomationConfig,
         BrowserlessAutomationService,

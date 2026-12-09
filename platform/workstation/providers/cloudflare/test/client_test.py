@@ -117,6 +117,39 @@ class ClientTests(unittest.TestCase):
                     if outcome == "success":
                         self.assertEqual(json.loads(stdout.getvalue()), {"receipt":{"status":"succeeded"}})
 
+    def test_explicit_source_cut_ignores_foreign_git_context_and_replace_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            def make_repo(name):
+                repo = root / name
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                def git(*args):
+                    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+                git("config", "user.name", "Test")
+                git("config", "user.email", "test@example.invalid")
+                (repo / "src").mkdir()
+                (repo / "src/index.ts").write_text(name)
+                (repo / "wrangler.jsonc").write_text("{}")
+                git("add", ".")
+                git("commit", "-qm", "first")
+                return repo, git
+            a, ga = make_repo("a")
+            b, gb = make_repo("b")
+            first = ga("rev-parse", "HEAD")
+            self.assertNotEqual(first, gb("rev-parse", "HEAD"))
+            original = client.release_digest(a, first)
+            with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(b / ".git"), "GIT_WORK_TREE": str(b),
+                "GIT_INDEX_FILE": str(b / ".git/index"),
+            }):
+                self.assertEqual(client.resolve_commit(a, "HEAD"), first)
+                self.assertEqual(client.release_digest(a, first), original)
+            (a / "src/index.ts").write_text("replacement")
+            ga("add", ".")
+            ga("commit", "-qm", "second")
+            ga("replace", first, ga("rev-parse", "HEAD"))
+            self.assertEqual(client.release_digest(a, first), original)
+
     def test_release_digest_uses_canonical_provider_at_selected_commit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repository = pathlib.Path(directory)
@@ -161,6 +194,38 @@ class ClientTests(unittest.TestCase):
                     client.command_artifact_get(self.config, args)
             self.assertEqual(destination.read_bytes(), b"existing")
 
+    def test_artifact_declared_length_must_match_before_replacing_destination(self) -> None:
+        body = b"verified-artifact"
+        digest = hashlib.sha256(body).hexdigest()
+        for declared in (None, "", "0", "999", "-1", "1.0", " 17", "17, 17", "９"):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as directory:
+                destination = pathlib.Path(directory) / "artifact.bin"
+                destination.write_bytes(b"existing")
+                headers = {"X-Ordivon-Sha256": digest}
+                if declared is not None:
+                    headers["Content-Length"] = declared
+                args = argparse.Namespace(key="fetch/v2/request/g1/body", output=str(destination), sha256=digest)
+                with mock.patch.object(client, "request", return_value=(200, headers, body)):
+                    with self.assertRaisesRegex(client.ClientError, "Content-Length|byte count"):
+                        client.command_artifact_get(self.config, args)
+                self.assertEqual(destination.read_bytes(), b"existing")
+                self.assertEqual(list(pathlib.Path(directory).glob(".*.tmp")), [])
+
+    def test_empty_artifact_is_valid_when_length_and_digest_match(self) -> None:
+        body = b""
+        digest = hashlib.sha256(body).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            destination = pathlib.Path(directory) / "empty.bin"
+            args = argparse.Namespace(key="fetch/v2/request/g1/body", output=str(destination), sha256=digest)
+            with (
+                mock.patch.object(client, "request", return_value=(
+                    200, {"Content-Length": "0", "X-Ordivon-Sha256": digest}, body,
+                )),
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(client.command_artifact_get(self.config, args), 0)
+            self.assertEqual(destination.read_bytes(), body)
+
     def test_artifact_download_is_verified_atomic_and_private(self) -> None:
         body = b"verified-artifact"
         digest = hashlib.sha256(body).hexdigest()
@@ -176,6 +241,7 @@ class ClientTests(unittest.TestCase):
                         200,
                         {
                             "X-Ordivon-Sha256": digest,
+                            "Content-Length": str(len(body)),
                             "X-Ordivon-Media-Type": "text/plain",
                             "Content-Type": "application/octet-stream",
                         },

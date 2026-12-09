@@ -52,6 +52,29 @@ export class WebStore {
     this.db.close();
   }
 
+  private transaction<T>(operation: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      // A failed COMMIT acknowledgement is not evidence that COMMIT did not
+      // occur. Roll back only while SQLite still reports an active transaction.
+      if (this.db.isTransaction) {
+        try {
+          this.db.exec("ROLLBACK");
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [error, rollbackError],
+            "WebStore transaction and rollback failed",
+          );
+        }
+      }
+      throw error;
+    }
+  }
+
   audit(
     eventType: string,
     now: number,
@@ -97,13 +120,15 @@ export class WebStore {
       }
       return principalFromRow(row);
     }
-    this.db
-      .prepare(
-        "INSERT INTO principals (principal_id, user_name, display_name, created_at) VALUES (?, ?, ?, ?)",
-      )
-      .run(principalId, userName, displayName, now);
-    this.audit("principal.created", now, principalId, "principal", principalId, {});
-    return { principalId, userName, displayName };
+    return this.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT INTO principals (principal_id, user_name, display_name, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .run(principalId, userName, displayName, now);
+      this.audit("principal.created", now, principalId, "principal", principalId, {});
+      return { principalId, userName, displayName };
+    });
   }
 
   getPrincipal(principalId: string): Principal {
@@ -174,32 +199,34 @@ export class WebStore {
     },
     now: number,
   ): void {
-    this.db
-      .prepare(`
-        INSERT INTO webauthn_credentials (
-          credential_id, principal_id, public_key, counter, transports_json,
-          device_type, backed_up, created_at, last_used_at, revoked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-      `)
-      .run(
-        credential.id,
+    this.transaction(() => {
+      this.db
+        .prepare(`
+          INSERT INTO webauthn_credentials (
+            credential_id, principal_id, public_key, counter, transports_json,
+            device_type, backed_up, created_at, last_used_at, revoked_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        `)
+        .run(
+          credential.id,
+          principalId,
+          Buffer.from(credential.publicKey),
+          credential.counter,
+          JSON.stringify([...credential.transports]),
+          credential.deviceType,
+          credential.backedUp ? 1 : 0,
+          now,
+          now,
+        );
+      this.audit(
+        "credential.registered",
+        now,
         principalId,
-        Buffer.from(credential.publicKey),
-        credential.counter,
-        JSON.stringify([...credential.transports]),
-        credential.deviceType,
-        credential.backedUp ? 1 : 0,
-        now,
-        now,
+        "webauthn-credential",
+        credential.id,
+        { deviceType: credential.deviceType, backedUp: credential.backedUp },
       );
-    this.audit(
-      "credential.registered",
-      now,
-      principalId,
-      "webauthn-credential",
-      credential.id,
-      { deviceType: credential.deviceType, backedUp: credential.backedUp },
-    );
+    });
   }
 
   updateCredentialCounter(
@@ -251,7 +278,9 @@ export class WebStore {
     absoluteSeconds: number,
     userAgent: string | null,
   ): { token: string; session: SessionView } {
-    return this.sessions.createSession(principalId, now, idleSeconds, absoluteSeconds, userAgent);
+    return this.transaction(
+      () => this.sessions.createSession(principalId, now, idleSeconds, absoluteSeconds, userAgent),
+    );
   }
 
   authenticateSession(
@@ -271,11 +300,11 @@ export class WebStore {
     sessionId: string,
     now: number,
   ): boolean {
-    return this.sessions.revokeSession(principalId, sessionId, now);
+    return this.transaction(() => this.sessions.revokeSession(principalId, sessionId, now));
   }
 
   revokeAllSessions(principalId: string, now: number): number {
-    return this.sessions.revokeAllSessions(principalId, now);
+    return this.transaction(() => this.sessions.revokeAllSessions(principalId, now));
   }
 
   createCanaryNote(
@@ -283,30 +312,32 @@ export class WebStore {
     content: string,
     now: number,
   ): CanaryNote {
-    const noteId = randomUUID();
-    this.db
-      .prepare(`
-        INSERT INTO canary_notes (
-          note_id, principal_id, content, state, created_at, published_at
-        ) VALUES (?, ?, ?, 'DRAFT', ?, NULL)
-      `)
-      .run(noteId, principalId, content, now);
-    this.audit(
-      "canary.note.created",
-      now,
-      principalId,
-      "canary-note",
-      noteId,
-      {},
-    );
-    return {
-      noteId,
-      principalId,
-      content,
-      state: "DRAFT",
-      createdAt: now,
-      publishedAt: null,
-    };
+    return this.transaction(() => {
+      const noteId = randomUUID();
+      this.db
+        .prepare(`
+          INSERT INTO canary_notes (
+            note_id, principal_id, content, state, created_at, published_at
+          ) VALUES (?, ?, ?, 'DRAFT', ?, NULL)
+        `)
+        .run(noteId, principalId, content, now);
+      this.audit(
+        "canary.note.created",
+        now,
+        principalId,
+        "canary-note",
+        noteId,
+        {},
+      );
+      return {
+        noteId,
+        principalId,
+        content,
+        state: "DRAFT" as const,
+        createdAt: now,
+        publishedAt: null,
+      };
+    });
   }
 
   listCanaryNotes(principalId: string): CanaryNote[] {
@@ -365,7 +396,7 @@ export class WebStore {
   }
 
   createAgentGrant(input: AgentGrantCreate, now: number): AgentGrantSnapshot {
-    return this.grants.createAgentGrant(input, now);
+    return this.transaction(() => this.grants.createAgentGrant(input, now));
   }
 
   getAgentGrant(grantId: string): AgentGrantSnapshot {
@@ -382,7 +413,9 @@ export class WebStore {
     expectedDigest: string,
     now: number,
   ): AgentGrantSnapshot {
-    return this.grants.revokeAgentGrant(principalId, grantId, expectedDigest, now);
+    return this.transaction(
+      () => this.grants.revokeAgentGrant(principalId, grantId, expectedDigest, now),
+    );
   }
 
   resolveAgentGrant(
@@ -395,11 +428,62 @@ export class WebStore {
     return this.grants.resolveAgentGrant(agentId, audience, action, resource, now);
   }
 
-  getAgentEffect(effectId: string): AgentEffectReceipt | null {
-    const row = this.db
+  private readEffectRow(effectId: string): AgentEffectRow | undefined {
+    return this.db
       .prepare("SELECT * FROM agent_effects WHERE effect_id = ?")
       .get(effectId) as AgentEffectRow | undefined;
+  }
+
+  getAgentEffect(effectId: string): AgentEffectReceipt | null {
+    const row = this.readEffectRow(effectId);
     return row === undefined ? null : effectReceiptFromRow(row);
+  }
+
+  // Shared write/audit/readback sequence for the two local business
+  // transactions. The caller retains BEGIN/COMMIT/ROLLBACK authority.
+  private recordNewEffectReceipt(expected: AgentEffectRow): AgentEffectReceipt {
+    this.db
+      .prepare(`
+        INSERT INTO agent_effects (
+          effect_id, effect_digest, principal_id, agent_id, grant_id,
+          action, resource, result_json, committed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        expected.effect_id, expected.effect_digest, expected.principal_id,
+        expected.agent_id, expected.grant_id, expected.action,
+        expected.resource, expected.result_json, expected.committed_at,
+      );
+    this.audit("agent.effect.committed", expected.committed_at, expected.principal_id,
+      "effect", expected.effect_id, {
+        agentId: expected.agent_id, grantId: expected.grant_id, action: expected.action,
+      });
+    return this.readWrittenEffectReceipt(expected);
+  }
+
+  // Owner-local write/readback invariant, not a general authenticity proof for
+  // historical receipts. Compare the exact bytes and all intended row fields
+  // while the caller still owns the business transaction.
+  private readWrittenEffectReceipt(expected: AgentEffectRow): AgentEffectReceipt {
+    const row = this.readEffectRow(expected.effect_id);
+    if (row === undefined) {
+      throw new WebProblem(500, "effect-receipt-missing", "Effect receipt missing",
+        "The newly written Effect has no readable owner receipt.");
+    }
+    const receipt = effectReceiptFromRow(row);
+    if (row.effect_id !== expected.effect_id ||
+        row.effect_digest !== expected.effect_digest ||
+        row.principal_id !== expected.principal_id ||
+        row.agent_id !== expected.agent_id ||
+        row.grant_id !== expected.grant_id ||
+        row.action !== expected.action ||
+        row.resource !== expected.resource ||
+        row.result_json !== expected.result_json ||
+        row.committed_at !== expected.committed_at) {
+      throw new WebProblem(500, "effect-receipt-mismatch", "Effect receipt mismatch",
+        "The newly written Effect does not match its intended owner receipt.");
+    }
+    return receipt;
   }
 
   resolveAgentEffectReplay(
@@ -483,6 +567,10 @@ export class WebStore {
         SELECT effect_id, effect_digest
         FROM pending_effect_approvals
         WHERE effect_id = ? AND principal_id = ? AND expires_at > ?
+          AND NOT EXISTS (
+            SELECT 1 FROM agent_effects
+            WHERE agent_effects.effect_id = pending_effect_approvals.effect_id
+          )
       `)
       .get(effectId, principalId, now) as
       | { effect_id: string; effect_digest: string }
@@ -506,19 +594,22 @@ export class WebStore {
     now: number,
     ttlSeconds = 120,
   ): void {
-    this.db
+    // Preserve terminal consumption evidence in the same native statement.
+    // A late approval must not reopen a committed effect or replace its binding.
+    const update = this.db
       .prepare(`
         INSERT INTO effect_approvals (
           effect_id, effect_digest, principal_id, credential_id,
           verified_at, expires_at, consumed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, NULL)
+        ) SELECT ?, ?, ?, ?, ?, ?, NULL
+        WHERE NOT EXISTS (SELECT 1 FROM agent_effects WHERE effect_id = ?)
         ON CONFLICT(effect_id) DO UPDATE SET
-          effect_digest = excluded.effect_digest,
-          principal_id = excluded.principal_id,
           credential_id = excluded.credential_id,
           verified_at = excluded.verified_at,
-          expires_at = excluded.expires_at,
-          consumed_at = NULL
+          expires_at = excluded.expires_at
+        WHERE effect_approvals.consumed_at IS NULL
+          AND effect_approvals.effect_digest = excluded.effect_digest
+          AND effect_approvals.principal_id = excluded.principal_id
       `)
       .run(
         effectId,
@@ -527,7 +618,14 @@ export class WebStore {
         credentialId,
         now,
         now + ttlSeconds,
+        effectId,
       );
+    if (update.changes !== 1) {
+      throw new WebProblem(
+        409, "effect-approval-closed", "Effect approval unavailable",
+        "The Effect is already committed or the approval binding is no longer writable.",
+      );
+    }
   }
 
   effectApproval(
@@ -644,31 +742,15 @@ export class WebStore {
         )
         .run(current.grantId, current.revision);
       const result = { note };
-      this.db
-        .prepare(`
-          INSERT INTO agent_effects (
-            effect_id, effect_digest, principal_id, agent_id, grant_id,
-            action, resource, result_json, committed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-        .run(
-          effect.effectId,
-          effect.effectDigest,
-          current.principalId,
-          agentId,
-          current.grantId,
-          effect.action,
-          effect.resource,
-          JSON.stringify(result),
-          now,
-        );
-      this.audit("agent.effect.committed", now, current.principalId, "effect", effect.effectId, {
-        agentId,
-        grantId: current.grantId,
-        action: effect.action,
+      // Missing, malformed or mismatched receipt rolls back the owner transaction.
+      const receipt = this.recordNewEffectReceipt({
+        effect_id: effect.effectId, effect_digest: effect.effectDigest,
+        principal_id: current.principalId, agent_id: agentId, grant_id: current.grantId,
+        action: effect.action, resource: effect.resource,
+        result_json: JSON.stringify(result), committed_at: now,
       });
       this.db.exec("COMMIT");
-      return { receipt: this.getAgentEffect(effect.effectId)!, replayed: false };
+      return { receipt, replayed: false };
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
@@ -749,31 +831,15 @@ export class WebStore {
         )
         .run(current.grantId, current.revision);
       const result = { note: noteFromRow({ ...noteRow, state: "PUBLISHED", published_at: now }) };
-      this.db
-        .prepare(`
-          INSERT INTO agent_effects (
-            effect_id, effect_digest, principal_id, agent_id, grant_id,
-            action, resource, result_json, committed_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `)
-        .run(
-          effect.effectId,
-          effect.effectDigest,
-          current.principalId,
-          agentId,
-          current.grantId,
-          effect.action,
-          effect.resource,
-          JSON.stringify(result),
-          now,
-        );
-      this.audit("agent.effect.committed", now, current.principalId, "effect", effect.effectId, {
-        agentId,
-        grantId: current.grantId,
-        action: effect.action,
+      // Missing, malformed or mismatched receipt rolls back the owner transaction.
+      const receipt = this.recordNewEffectReceipt({
+        effect_id: effect.effectId, effect_digest: effect.effectDigest,
+        principal_id: current.principalId, agent_id: agentId, grant_id: current.grantId,
+        action: effect.action, resource: effect.resource,
+        result_json: JSON.stringify(result), committed_at: now,
       });
       this.db.exec("COMMIT");
-      return { receipt: this.getAgentEffect(effect.effectId)!, replayed: false };
+      return { receipt, replayed: false };
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;

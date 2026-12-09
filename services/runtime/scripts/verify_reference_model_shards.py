@@ -76,7 +76,10 @@ def build_test_binary(timeout: int) -> str:
         resolved = REPO / "target"
     cmd = [
         env.get("CARGO_BIN") or "cargo", "test", "--locked",
+        # This historical registry property is compiled only in the test-only
+        # transactional profile; never inherit the production default.
         "-p", "ordivon-runtime-core", "--lib", "--no-run",
+        "--no-default-features", "--features", "transactional-runtime",
         "--message-format=json",
     ]
     result = subprocess.run(

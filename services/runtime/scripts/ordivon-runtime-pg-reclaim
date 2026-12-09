@@ -8,6 +8,9 @@ No-Job and definitively failed/cancelled/timed-out carriers require an exact
 operator-owned retention-policy rule on workspaceId with
 "operatorConsumerReleased": true. That is an explicit owner disposition,
 not inferred from elapsed time, a clean Git worktree or a finished PG Job.
+The packaged automatic sweep additionally requires this exact disposition for
+successful Jobs, protecting historical unclaimed Harness Runs until their
+consumer lifecycle is qualified. Native Close remains the final authority.
 """
 from __future__ import annotations
 
@@ -118,10 +121,9 @@ def _workspace_retention(
 def _operator_attests_consumer_release(
     policy: dict | None, workspace_id: str
 ) -> bool:
-    # Native Runtime currently fences PG Jobs, not an arbitrary paused
-    # Harness Run that has never issued a Job. Only a specifically authorized
-    # and revocable operator/owner disposition can extend automatic candidate
-    # discovery to no-Job or terminal non-success legacy Workspaces.
+    # Native Runtime fences PG Jobs and held Claims, not every historical
+    # unclaimed Harness Run. An exact, revocable operator/owner disposition
+    # is required where a successful Job is not sufficient evidence.
     return policy is not None and any(
         rule.get("workspaceId") == workspace_id
         and rule.get("operatorConsumerReleased") is True
@@ -176,15 +178,18 @@ def _git(repo: Path, *args: str, timeout: float = 10) -> subprocess.CompletedPro
     )
 
 def _worktrees(repo: Path, root: Path) -> list[tuple[Path, str]]:
-    output = _git(repo, "worktree", "list", "--porcelain", timeout=30)
+    output = _git(repo, "worktree", "list", "--porcelain", "-z", timeout=30)
     if output.returncode:
         raise RuntimeError("Git worktree inventory failed")
     worktrees = []
-    for part in output.stdout.strip().split("\n\n"):
-        entries = part.splitlines()
+    # Git porcelain attributes may include a value (notably lock reasons).
+    # NUL framing keeps embedded newlines in paths/reasons from becoming records.
+    for part in output.stdout.split("\0\0"):
+        entries = part.split("\0")
         location = next((line[9:] for line in entries if line.startswith("worktree ")), "")
         head = next((line[5:] for line in entries if line.startswith("HEAD ")), "")
-        if not location or not head or "locked" in entries:
+        attributes = {line.partition(" ")[0] for line in entries}
+        if not location or not head or attributes & {"locked", "prunable"}:
             continue
         path = Path(location)
         if path.parent == root and path.is_dir() and not path.is_symlink():
@@ -213,15 +218,22 @@ def _other_repo_managed_workspaces(
             continue
         try:
             record = json.loads(record_file.read_text(encoding="utf-8"))
-            if not isinstance(record, dict) or record.get("workspaceId") not in (
-                workspace_id, "",
-            ):
+            # Runtime's V1 open record derives identity/path from the filename
+            # and managed root. The two redundant legacy fields are optional.
+            if (not isinstance(record, dict)
+                    or type(record.get("schemaVersion")) is not int
+                    or record["schemaVersion"] != 1
+                    or "state" in record
+                    or record.get("workspaceId", "") not in (workspace_id, "")
+                    or not isinstance(record.get("sourceRevision"), str)
+                    or type(record.get("createdUnixMs")) is not int
+                    or record["createdUnixMs"] < 0):
                 continue
             source = record.get("sourceRepo")
-            claimed_workspace = record.get("workspacePath")
+            claimed_workspace = record.get("workspacePath", "")
             if not isinstance(source, str) or not Path(source).is_absolute():
                 continue
-            if claimed_workspace != str(root / workspace_id):
+            if claimed_workspace not in ("", str(root / workspace_id)):
                 continue
             foreign_repo = Path(source).resolve(strict=True)
             if foreign_repo == source_repo or not foreign_repo.is_dir():
@@ -241,28 +253,33 @@ def _other_repo_managed_workspaces(
     return found
 
 
-def _jobs(environment: dict[str, str]) -> dict[str, tuple[int, str | None, int]]:
+def _jobs(
+    environment: dict[str, str], workspace_ids: set[str],
+) -> dict[str, tuple[int, str | None, int]]:
     """Read a small PG projection; native close rechecks physical authority."""
     import psycopg
     from psycopg import sql
     schema = environment["ORDIVON_PG_SCHEMA"]
     query = sql.SQL("""
-        WITH activity AS (
+        WITH owned_jobs AS MATERIALIZED (
+            SELECT workspace_id, job_id, created_at_ms, resolution
+              FROM {schema}.jobs WHERE workspace_id = ANY(%s)
+        ), activity AS (
             SELECT j.workspace_id, j.job_id, j.created_at_ms, j.resolution,
                    GREATEST(
                        j.created_at_ms,
                        COALESCE(events.last_event_ms, 0),
                        COALESCE(attempts.last_finished_ms, 0)
                    ) AS last_activity_ms
-              FROM {schema}.jobs j
-              LEFT JOIN (
-                   SELECT job_id, MAX(observed_at_ms) AS last_event_ms
-                     FROM {schema}.job_events GROUP BY job_id
-              ) events ON events.job_id = j.job_id
-              LEFT JOIN (
-                   SELECT job_id, MAX(finished_at_ms) AS last_finished_ms
-                     FROM {schema}.attempts GROUP BY job_id
-              ) attempts ON attempts.job_id = j.job_id
+              FROM owned_jobs j
+              LEFT JOIN LATERAL (
+                   SELECT MAX(observed_at_ms) AS last_event_ms
+                     FROM {schema}.job_events WHERE job_id = j.job_id
+              ) events ON true
+              LEFT JOIN LATERAL (
+                   SELECT MAX(finished_at_ms) AS last_finished_ms
+                     FROM {schema}.attempts WHERE job_id = j.job_id
+              ) attempts ON true
         )
         SELECT workspace_id, MAX(last_activity_ms) AS last_ms,
                (ARRAY_AGG(resolution ORDER BY created_at_ms DESC, job_id DESC))[1]
@@ -272,8 +289,15 @@ def _jobs(environment: dict[str, str]) -> dict[str, tuple[int, str | None, int]]
     """).format(schema=sql.Identifier(schema))
     with psycopg.connect(environment["ORDIVON_PG_DSN"], connect_timeout=8) as connection:
         with connection.transaction():
+            # Bind the Writer witness and Job projection to one read-only snapshot.
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             connection.execute("SET LOCAL statement_timeout = '15000ms'")
-            rows = connection.execute(query).fetchall()
+            writer = connection.execute(sql.SQL(
+                "SELECT state,source_sha256,promotion_allowed FROM {}._stage_control WHERE id='source'"
+            ).format(sql.Identifier(schema))).fetchone()
+            if writer != ("QUALIFIED_WRITER", environment["ORDIVON_PG_SOURCE_SHA256"], True):
+                raise RuntimeError("installed PostgreSQL source has no current qualified writer")
+            rows = connection.execute(query, (sorted(workspace_ids),)).fetchall()
     return {row[0]: (row[1], row[2], row[3]) for row in rows}
 
 def _unintegrated_head(
@@ -354,8 +378,16 @@ def _store_receipt(root: Path, data: dict) -> str:
             os.unlink(temp)
     return str(target)
 
-def run(args: argparse.Namespace) -> dict:
+def _effective_environment(args: argparse.Namespace) -> dict[str, str]:
+    # Match Runtime's ordered systemd EnvironmentFile overlays, last wins.
     env = load_environment_file(args.env_file)
+    for path in args.env_overlay:
+        env.update(load_environment_file(path))
+    return env
+
+
+def run(args: argparse.Namespace) -> dict:
+    env = _effective_environment(args)
     repo, root = args.source_repo.resolve(), args.workspace_root.resolve()
     integration_ref = args.integration_ref
     if integration_ref == "refs/heads/main":
@@ -374,7 +406,7 @@ def run(args: argparse.Namespace) -> dict:
     if args.min_age_hours < 1 or args.min_age_hours > 168:
         raise ValueError("retention hours must be between 1 and 168")
     policy = _retention_policy(args.policy_file)
-    recent = _jobs(env)
+    require_owner_disposition = args.require_owner_disposition
     now = int(time.time() * 1000)
     cwd = _active_process_cwds(root)
     results = {
@@ -383,7 +415,8 @@ def run(args: argparse.Namespace) -> dict:
             "operator-installed" if policy is not None else "legacy-merged-only"
         ),
         "semanticCompletionEvaluated": False,
-        # Old no-Job/failed carriers may be source-clean but still owned by a
+        "requireOwnerDisposition": require_owner_disposition,
+        # Old carriers may be source-clean but still owned by a
         # paused Run. Surface bounded, actionable release questions instead
         # of silently accumulating them or granting deletion by age.
         "needsOwnerDisposition": [],
@@ -392,6 +425,7 @@ def run(args: argparse.Namespace) -> dict:
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
+    recent = _jobs(env, registered_ids)
     # Directories without a Git worktree identity are NOT deletion candidates.
     # Report their cardinality so persistent orphans cannot disappear from
     # resource-cost accounting just because this adapter cannot close them.
@@ -430,7 +464,11 @@ def run(args: argparse.Namespace) -> dict:
         # Linux ctime is only a cheap age filter. A no-Job Workspace has no
         # Job outcome to infer; Runtime OPEN record, source, outputs, and
         # native close decide the actual physical effect after this scan.
-        if path.stat().st_ctime * 1000 > now - retention_ms:
+        try:
+            changed_at_ms = path.stat().st_ctime * 1000
+        except FileNotFoundError:
+            skip("workspace_disappeared");continue
+        if changed_at_ms > now - retention_ms:
             skip("directory_recently_changed");continue
         # No Job and definite failed/timed-out/cancelled Jobs should not leak
         # forever purely because "succeeded" was never written. This scan
@@ -467,11 +505,12 @@ def run(args: argparse.Namespace) -> dict:
         )
         if ignored.returncode or ignored.stdout:
             skip("ignored_files_or_git_error");continue
-        if resolution != "succeeded" and not _operator_attests_consumer_release(
-            policy, path.name
+        if (
+            (require_owner_disposition or resolution != "succeeded")
+            and not _operator_attests_consumer_release(policy, path.name)
         ):
             # Even clean, fully integrated source can belong to an Agent paused
-            # before its first Job or after a failed execution. Age is not
+            # before its first Job or after a completed execution. Age is not
             # evidence of the owner's relinquishment.
             if len(results["needsOwnerDisposition"]) < args.limit:
                 results["needsOwnerDisposition"].append(path.name)
@@ -490,7 +529,7 @@ def run(args: argparse.Namespace) -> dict:
         client_name="ordivon-runtime-pg-reclaim",
         timeout=20.0,
     )
-    for path, head, info, retention_ms, unintegrated in candidates[:args.limit]:
+    for path, head, (last_ms, resolution, nonterminal), retention_ms, unintegrated in candidates[:args.limit]:
         close_requested = False
         try:
             workspace = client.call_tool("workspace.get", {"workspaceId":path.name,"schemaVersion":1})
@@ -500,8 +539,8 @@ def run(args: argparse.Namespace) -> dict:
                 or workspace.get("currentHeadRevision") != head
                 or not eligible(
                     now_ms=now,created_ms=workspace.get("createdAtMs"),
-                    latest_job_ms=info[0], latest_resolution=info[1],
-                    unresolved=info[2], min_age_ms=retention_ms,
+                    latest_job_ms=last_ms, latest_resolution=resolution,
+                    unresolved=nonterminal, min_age_ms=retention_ms,
                 )):
                 skip("runtime_authority_not_eligible");continue
             digest=workspace.get("sourceStateDigest")
@@ -523,8 +562,9 @@ def run(args: argparse.Namespace) -> dict:
             if (current_age is None or current_age > retention_ms
                     or (currently_unintegrated and not current_unintegrated_allowed)):
                 skip("retention_policy_changed");continue
-            if resolution != "succeeded" and not _operator_attests_consumer_release(
-                current_policy, path.name
+            if (
+                (require_owner_disposition or resolution != "succeeded")
+                and not _operator_attests_consumer_release(current_policy, path.name)
             ):
                 skip("owner_disposition_revoked");continue
             current_git_status = _git(path,"status","--porcelain=v1","--untracked-files=normal")
@@ -552,6 +592,12 @@ def run(args: argparse.Namespace) -> dict:
                     repo, path.name, head, digest
                 )
                 results["preserved"].append(result)
+            # Re-read only the candidate's Job history. This reduces stale
+            # observations, but does not replace an atomic native age fence.
+            if _jobs(env, {path.name}).get(path.name, (None, None, 0)) != (
+                last_ms, resolution, nonterminal
+            ):
+                skip("job_activity_changed_at_close");continue
             close_requested = True
             closed = client.call_tool(
                 "workspace.close",
@@ -588,6 +634,8 @@ def run(args: argparse.Namespace) -> dict:
 def main() -> int:
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file",required=True,type=Path)
+    parser.add_argument("--env-overlay",type=Path,action="append",default=[],
+                        help="Installed Runtime EnvironmentFile overlays in exact unit order")
     parser.add_argument("--source-repo",required=True,type=Path)
     parser.add_argument(
         "--integration-ref",
@@ -604,6 +652,10 @@ def main() -> int:
         help="Existing operator-controlled Workspace retention JSON; absent means merged-only",
     )
     parser.add_argument("--limit",type=int,default=25)
+    parser.add_argument(
+        "--require-owner-disposition", action="store_true",
+        help="Require an exact operator-certified consumer disposition for every candidate",
+    )
     parser.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     if not 1<=args.limit<=100:

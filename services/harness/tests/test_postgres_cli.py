@@ -17,9 +17,26 @@ from psycopg import sql
 
 from ordivon_harness.cli import build_parser, main
 from ordivon_harness.postgres_store import PostgresHarnessStore
+from ordivon_harness.store import HarnessEventWrite
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
 from tests.test_p0_sqlite_store import run_contract
 from tests.test_p0_sqlite_agent_loop import needs_input_result, contract
+
+
+class NativeStatusSelectionTests(unittest.TestCase):
+    def test_explicit_native_failure_never_falls_back_to_python(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            missing = str(Path(directory) / "missing-native-status")
+            with patch.dict(os.environ, {
+                "ORDIVON_HARNESS_NATIVE_STATUS_BIN": missing,
+                "ORDIVON_HARNESS_PG_DSN": "host=unused dbname=unused",
+                "ORDIVON_HARNESS_PG_SCHEMA": "harness_test",
+            }), patch("ordivon_harness.independent_cli.PostgresHarnessStore") as store:
+                store.return_value.__enter__.return_value.load_run.return_value.to_dict.return_value = {}
+                code, result, error = PgOnlyHarnessCli.invoke("status", "run:status-missing")
+            self.assertEqual((code, result), (1, None))
+            self.assertIn("native Harness status execution failed", error)
+            store.assert_not_called()
 
 
 @unittest.skipUnless(os.environ.get("HARNESS_PG_TEST_DSN"), "real PG DSN needed")
@@ -53,6 +70,57 @@ class PgOnlyHarnessCli(unittest.TestCase):
             code = main(args)
         return code, json.loads(stdout.getvalue()) if stdout.getvalue() else None, stderr.getvalue()
 
+    def test_inspect_store_only_stop_preserves_history_without_inventing_receipt(self) -> None:
+        run = run_contract()
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            store.create_run(run)
+            lease = store.acquire_run_lease(
+                run.harness_run_id, owner_id="worker:store-only-stop",
+                ttl_ms=10_000, now_ms=run.created_at_ms,
+            )
+            store.append_events(
+                harness_run_id=run.harness_run_id,
+                events=(HarnessEventWrite(
+                    event_id="event:store-only-stop",
+                    event_kind="harness.run-stopped",
+                    data={"stopReason": "stopped"},
+                    recorded_at_ms=run.created_at_ms + 1,
+                ),),
+                expected_revision=lease.run_revision, lease=lease,
+                lease_checked_at_ms=run.created_at_ms + 1,
+            )
+            before = store.load_run(run.harness_run_id)
+        code, inspected, stderr = self.invoke("inspect", run.harness_run_id)
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(inspected["run"], before.to_dict())
+        self.assertIsNone(inspected["runReceipt"])
+        self.assertIsNone(inspected["completionProposal"])
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            self.assertEqual(store.load_run(run.harness_run_id), before)
+
+    def test_inspect_does_not_disguise_a_broken_independent_stop_receipt(self) -> None:
+        run = run_contract()
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            store.create_run(run)
+            lease = store.acquire_run_lease(
+                run.harness_run_id, owner_id="worker:broken-independent-stop",
+                ttl_ms=10_000, now_ms=run.created_at_ms,
+            )
+            store.append_events(
+                harness_run_id=run.harness_run_id,
+                events=(HarnessEventWrite(
+                    event_id="event:independent-terminal:missing-evidence",
+                    event_kind="harness.run-stopped",
+                    data={"stopReason": "stopped", "runReceiptDigest": "sha256:" + "f" * 64},
+                    recorded_at_ms=run.created_at_ms + 1,
+                ),),
+                expected_revision=lease.run_revision, lease=lease,
+                lease_checked_at_ms=run.created_at_ms + 1,
+            )
+        code, inspected, stderr = self.invoke("inspect", run.harness_run_id)
+        self.assertEqual((code, inspected), (1, None))
+        self.assertIn("runReceiptObjectDigest", stderr)
+
     def test_pg_store_cli_real_create_inspect_events_and_no_sqlite_paths(self) -> None:
         code, result, error = self.invoke("store-init")
         self.assertEqual((code, error), (0, ""))
@@ -70,6 +138,32 @@ class PgOnlyHarnessCli(unittest.TestCase):
         code, result, error = self.invoke("store-doctor")
         self.assertEqual((code, error), (0, ""))
         self.assertEqual(result["store"]["runs"], 1)
+
+    @unittest.skipUnless(
+        os.environ.get("HARNESS_NATIVE_STATUS_TEST_BIN"), "native status binary required"
+    )
+    def test_native_status_cutover_uses_same_pg_run_and_never_falls_back(self) -> None:
+        binary = os.environ["HARNESS_NATIVE_STATUS_TEST_BIN"]
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            run = contract("pg-native-status-cutover")
+            store.create_run(run)
+        code, original, error = self.invoke("status", run.harness_run_id)
+        self.assertEqual((code, error), (0, ""))
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_STATUS_BIN": binary}):
+            code, native, error = self.invoke("status", run.harness_run_id)
+            self.assertEqual((code, error), (0, ""))
+            self.assertEqual(native, original)
+            code, _, error = self.invoke("status", "run:missing-native-status")
+            self.assertEqual(code, 1)
+            self.assertIn("Harness Run does not exist", error)
+        with patch.dict(
+            os.environ, {"ORDIVON_HARNESS_NATIVE_STATUS_BIN": binary + ".missing"}
+        ):
+            code, result, error = self.invoke("status", run.harness_run_id)
+            self.assertEqual((code, result), (1, None))
+            self.assertIn("native Harness status execution failed", error)
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as store:
+            self.assertEqual(store.load_run(run.harness_run_id).to_dict(), original["run"])
 
     def test_removed_sqlite_cli_surface_and_missing_pg_fail_closed(self) -> None:
         parser = build_parser()

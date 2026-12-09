@@ -51,8 +51,7 @@ prometheus_ready=no
 WITNESS="$(dirname -- "$0")/../observability/prometheus-singbox-sample.sh"
 for _ in $(seq 1 30); do
   # A success observed before recovery cannot witness the recovered process.
-  if curl -fsS --get --data-urlencode 'query=probe_success{job="blackbox-singbox"}' "$PROM/api/v1/query" |
-    "$WITNESS" "$recovered_ms"; then
+  if "$WITNESS" "$PROM" "$recovered_ms"; then
     prometheus_ready=yes
     break
   fi

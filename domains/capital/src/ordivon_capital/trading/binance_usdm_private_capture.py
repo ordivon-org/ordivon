@@ -2,58 +2,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-WRITE_CAPABLE_PERMISSION_FIELDS = (
-    "enable_withdrawals",
-    "enable_internal_transfer",
-    "enable_margin",
-    "enable_futures",
-    "permits_universal_transfer",
-    "enable_vanilla_options",
-    "enable_fix_api_trade",
-    "enable_spot_and_margin_trading",
-    "enable_portfolio_margin_trading",
-)
+from ordivon_capital.binance_sdk import unwrap_sdk_oneof
 
 
 class BinanceUsdmPrivateCaptureError(RuntimeError):
     pass
 
 
-def _dump(value: Any) -> Any:
-    if hasattr(value, "model_dump"):
-        return value.model_dump()
-    if isinstance(value, list):
-        return [_dump(v) for v in value]
-    return value
-
-
-def _oneof(value: Any) -> Any:
-    data = _dump(value)
-    if isinstance(data, dict) and "actual_instance" in data:
-        return data["actual_instance"]
-    return data
-
-
-def permission_gate(permission: dict[str, Any]) -> dict[str, Any]:
-    reading = permission.get("enable_reading") is True
-    writes = {name: permission.get(name) is True for name in WRITE_CAPABLE_PERMISSION_FIELDS}
-    safe = reading and not any(writes.values())
-    return {
-        "safe": safe,
-        "enableReading": reading,
-        "writeCapablePermissions": writes,
-        "ipRestrict": permission.get("ip_restrict"),
-        "createTime": permission.get("create_time"),
-    }
-
-
 def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
     try:
-        return {"ok": True, "data": _oneof(fn(**kwargs).data())}
+        return {"ok": True, "data": unwrap_sdk_oneof(fn(**kwargs).data())}
     except Exception as exc:
         return {
             "ok": False,
@@ -66,8 +29,6 @@ def capture(
     *,
     symbol: str,
     credential_dir: Path,
-    wallet_proxy_host: str = "127.0.0.1",
-    wallet_proxy_port: int = 19290,
     usdm_proxy_host: str = "127.0.0.1",
     usdm_proxy_port: int = 19287,
 ) -> dict[str, Any]:
@@ -75,7 +36,6 @@ def capture(
     from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
         DerivativesTradingUsdsFutures,
     )
-    from binance_sdk_wallet.wallet import Wallet
 
     api_key_path = credential_dir / "api_key"
     private_key_path = credential_dir / "private.pem"
@@ -87,20 +47,6 @@ def capture(
     if not api_key or not private_key:
         raise BinanceUsdmPrivateCaptureError("bound observer credential files are empty")
 
-    wallet = Wallet(
-        config_rest_api=ConfigurationRestAPI(
-            api_key=api_key,
-            api_secret=None,
-            private_key=private_key,
-            timeout=10_000,
-            proxy={"protocol": "http", "host": wallet_proxy_host, "port": wallet_proxy_port},
-        )
-    ).rest_api
-
-    permission_call = _call("get_api_key_permission", wallet.get_api_key_permission, recv_window=5000)
-    permission = permission_call.get("data") if permission_call.get("ok") else None
-    gate = permission_gate(permission if isinstance(permission, dict) else {})
-
     envelope: dict[str, Any] = {
         "schemaVersion": 2,
         "kind": "ordivon.capital.trading.binance-usdm-private-observer",
@@ -108,27 +54,15 @@ def capture(
         "product": "USDⓈ-M_FUTURES",
         "symbol": symbol,
         "officialSdk": {
-            "wallet": "binance-sdk-wallet==13.4.0",
             "usdm": "binance-sdk-derivatives-trading-usds-futures==17.4.0",
         },
         "credentialBinding": "RUNTIME_DIGEST_BOUND_INPUT_AUTHORITY",
-        "permission": permission_call,
-        "permissionGate": gate,
         "calls": {},
-        "standing": "PERMISSION_NOT_VERIFIED",
+        "standing": "USER_DATA_GET_PENDING",
         "privateAccountDataUsed": False,
         "externalFinancialWriteAttempted": False,
     }
 
-    if not gate["safe"]:
-        envelope["standing"] = (
-            "PERMISSION_NOT_READ_ONLY"
-            if permission_call.get("ok")
-            else "PERMISSION_QUERY_FAILED"
-        )
-        return envelope
-
-    # Only after the API key is proven read-only do we touch USD-M private USER_DATA.
     usdm = DerivativesTradingUsdsFutures(
         config_rest_api=ConfigurationRestAPI(
             api_key=api_key,
@@ -198,11 +132,12 @@ def capture(
         "position_information_v3",
         "current_all_open_orders",
     )
-    envelope["privateAccountDataUsed"] = True
+    envelope["privateAccountDataUsed"] = any(call["ok"] for call in calls.values())
     envelope["standing"] = (
         "READ_ONLY_PRIVATE_REALITY_CAPTURED"
         if all(calls[name]["ok"] for name in required)
-        else "READ_ONLY_PERMISSION_VERIFIED_PARTIAL_PRIVATE_REALITY"
+        else "READ_ONLY_PRIVATE_REALITY_PARTIAL"
+        if envelope["privateAccountDataUsed"] else "USER_DATA_GET_FAILED"
     )
     return envelope
 
@@ -210,9 +145,9 @@ def capture(
 
 def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
     calls = result.get("calls") or {}
-    position_data = (calls.get("position_information_v3") or {}).get("data")
-    if isinstance(position_data, dict) and isinstance(position_data.get("actual_instance"), list):
-        position_data = position_data["actual_instance"]
+    position_data = unwrap_sdk_oneof(
+        (calls.get("position_information_v3") or {}).get("data")
+    )
     positions = position_data if isinstance(position_data, list) else []
     orders_data = (calls.get("current_all_open_orders") or {}).get("data")
     orders = orders_data if isinstance(orders_data, list) else []
@@ -230,7 +165,6 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         "product": "USDⓈ-M_FUTURES",
         "symbol": result.get("symbol"),
         "standing": result.get("standing"),
-        "permissionGate": result.get("permissionGate"),
         "callStatus": {
             name: {
                 "ok": call.get("ok") is True,
@@ -264,10 +198,11 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", default="SNDKUSDT")
+    bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     parser.add_argument(
         "--credential-dir",
         type=Path,
-        default=Path("/run/ordivon/inputs/binance-observer"),
+        default=Path(bound_dir) if bound_dir else Path("/run/ordivon/inputs/binance-observer"),
     )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()

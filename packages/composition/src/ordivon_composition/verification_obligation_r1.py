@@ -28,6 +28,7 @@ from .cognitive_circuit_r1 import (
     canonical_digest,
     compile_manifest,
 )
+from .verification_impact import _compare_validated_gate_source_scopes
 from .verification_impact import (
     _cyclic_proof_members as _cyclic_proof_members,
 )
@@ -48,6 +49,15 @@ ROOT = Path(__file__).resolve().parent
 OBLIGATION_SET_SCHEMA = ROOT / "schemas" / "verification-obligation-set-v1.schema.json"
 BINDING_SET_SCHEMA = ROOT / "schemas" / "verifier-binding-set-v1.schema.json"
 RESOLUTION_SCHEMA = ROOT / "schemas" / "verifier-resolution-v1.schema.json"
+
+
+def _load_git_source_delta(path: Path) -> dict[str, Any]:
+    return _load_json(
+        path,
+        git_byte_path_fields=frozenset(
+            {"queryPrefix", "addedPaths", "removedPaths", "changedValuePaths"}
+        ),
+    )
 
 
 def _load_task_local_json_list(path: Path) -> list[Any]:
@@ -177,9 +187,16 @@ def compile_verification_obligations(manifest: dict[str, Any]) -> dict[str, Any]
     """Compile R1 Composition Gates into exact task-local verification obligations."""
 
     compiled = compile_manifest(manifest)
+    return _project_validated_obligations(manifest, compiled["manifestDigest"])
+
+
+def _project_validated_obligations(
+    manifest: dict[str, Any], manifest_digest: str
+) -> dict[str, Any]:
+    """Project the manifest validated in the same synchronous call."""
     circuit_ref = {
         "id": manifest["circuitId"],
-        "digest": compiled["manifestDigest"],
+        "digest": manifest_digest,
     }
     obligations = [
         _obligation_from_gate(circuit_ref=circuit_ref, gate=gate)
@@ -347,8 +364,12 @@ def select_manifest_gate_impacts(
     currentness, or verifier assumptions outside those manifests. Unchanged
     gate proofs therefore remain UNKNOWN, never proof-reuse qualified.
     """
-    previous = compile_verification_obligations(previous_manifest)
-    current = compile_verification_obligations(current_manifest)
+    previous_compiled = compile_manifest(previous_manifest)
+    previous_digest = previous_compiled["manifestDigest"]
+    previous = _project_validated_obligations(previous_manifest, previous_digest)
+    current_compiled = compile_manifest(current_manifest)
+    current_digest = current_compiled["manifestDigest"]
+    current = _project_validated_obligations(current_manifest, current_digest)
     if previous_manifest["circuitId"] != current_manifest["circuitId"]:
         raise CircuitContractError("cannot compare different circuit identities")
 
@@ -356,7 +377,9 @@ def select_manifest_gate_impacts(
     # closure already understands producer/consumer stages, incoming edges,
     # method/capability bindings and other premises of the same consumer.
     # Computing another all-non-Gate hash would invalidate unrelated branches.
-    scoped = compare_gate_source_scopes(previous_manifest, current_manifest)
+    scoped = _compare_validated_gate_source_scopes(
+        previous_manifest, current_manifest, previous_digest, current_digest
+    )
     all_current = {item["gateId"] for item in current["obligations"]}
     added = scoped["addedGateIds"]
     removed = scoped["removedGateIds"]
@@ -734,7 +757,9 @@ def main() -> int:
                 "proofReuseAdmissible": False,
             }
         elif args.command == "select-impact":
-            qualified = _requalify_git_source_delta(args.repo, _load_json(args.git_source_delta))
+            qualified = _requalify_git_source_delta(
+                args.repo, _load_git_source_delta(args.git_source_delta)
+            )
             obligations = _load_task_local_json_list(args.obligations)
             unknown = _load_task_local_json_list(args.unknown_refs) if args.unknown_refs else None
             result = select_impacted_obligations(
@@ -748,16 +773,11 @@ def main() -> int:
             # Keep all non-path JSON values on the strict Unicode-scalar lane.
             qualified = _requalify_git_source_delta(
                 args.repo,
-                _load_json(
-                    args.git_source_delta,
-                    git_byte_path_fields=frozenset(
-                        {"addedPaths", "removedPaths", "changedValuePaths"}
-                    ),
-                ),
+                _load_git_source_delta(args.git_source_delta),
             )
             evidence = _load_json(
                 args.source_readset_evidence,
-                git_byte_path_fields=frozenset({"sourcePaths"}),
+                git_byte_path_fields=frozenset({"scopePrefix", "sourcePaths"}),
             )
             result = select_source_readset_impacts(
                 git_source_delta=qualified,

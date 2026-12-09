@@ -10,6 +10,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import math
 from pathlib import Path
 import re
 import statistics
@@ -20,17 +21,18 @@ from urllib.request import urlopen
 
 import native_profile as native
 
-JOBS = (
-    "blackbox-scoped-claude-api",
-    "blackbox-scoped-codex-mcp",
-    "blackbox-vpn-pypi",
+from historical_observation import (
+    JOBS, PairedSeries, parse_matrix, paired_matrix,
+    path_compliance, summarize_samples, window_coverage,
 )
+
 PROM = "http://127.0.0.1:29090"
 # Three native Prometheus Blackbox jobs scrape every 30 seconds.
 # Keep this one-shot admission bound to genuinely fresh, contiguous raw data.
 # These thresholds fail closed on missed or stale scrapes; they are not a
 # monitoring-retention or user-facing recovery-time SLA.
 FAILURE_SCRAPE_SECONDS = 30
+RAW_SAMPLE_TIMEOUT = 11
 FAILURE_LAST_SAMPLE_AGE_SECONDS = 75
 FAILURE_MAX_SAMPLE_GAP_SECONDS = 45
 FAILURE_MAX_WINDOW_AGE_SECONDS = 165
@@ -42,6 +44,9 @@ CONNECT = re.compile(
 MIN_SESSION = timedelta(minutes=18)
 WARMUP = timedelta(minutes=3)
 WITNESS_MIN = 12
+# Historical coverage is a separate evidence policy from live failure admission.
+# Its initial tolerance is 1.5 times the declared 30s source cadence.
+HISTORICAL_MAX_SAMPLE_GAP_SECONDS = 45
 SUCCESS_FLOOR = 0.97
 HISTORICAL_TTL = timedelta(hours=24)
 SOURCE_TRIAL_HINTS = Path(__file__).resolve().parent / "config/recovery-hints.json"
@@ -120,6 +125,22 @@ def source_trial_hints(now: datetime, allowed: set[str],
 
 
 
+def catalog_trial_countries(catalog_raw: str) -> set[str]:
+    """Stored native WireGuard availability, not evidence of liveness."""
+    catalog = json.loads(catalog_raw)
+    provider = catalog.get("surfshark") if isinstance(catalog, dict) else None
+    servers = provider.get("servers") if isinstance(provider, dict) else None
+    if not isinstance(servers, list):
+        raise ValueError("Official Gluetun catalog format unknown")
+    return {
+        row["country"]
+        for row in servers
+        if isinstance(row, dict) and isinstance(row.get("country"), str)
+        and row.get("vpn") == "wireguard"
+        and isinstance(row.get("ips"), list) and row["ips"]
+    }
+
+
 def catalog_cold_trials(
     catalog_raw: str, allowed: set[str], path: Path = SOURCE_TRIAL_HINTS,
 ) -> list[dict[str, object]]:
@@ -138,16 +159,7 @@ def catalog_cold_trials(
     preference = source.get("coldTrialCountries", [])
     if not preference:
         return []
-    catalog = json.loads(catalog_raw)
-    servers = catalog.get("surfshark", {}).get("servers", [])
-    if not isinstance(servers, list):
-        raise ValueError("Official Gluetun catalog format unknown")
-    available = {
-        row.get("country")
-        for row in servers
-        if isinstance(row, dict) and row.get("vpn") == "wireguard"
-        and isinstance(row.get("ips"), list) and row["ips"]
-    }
+    available = catalog_trial_countries(catalog_raw)
     return [{
         "catalogCountry": country,
         "standing": "SOURCE_CATALOG_COLD_TRIAL_UNVERIFIED",
@@ -174,7 +186,7 @@ class Segment:
 def endpoint_countries(raw: str) -> dict[str, str | None]:
     rows: dict[str, set[str]] = {}
     for item in json.loads(raw)["surfshark"]["servers"]:
-        if item.get("vpn") != "wireguard":
+        if not isinstance(item, dict) or item.get("vpn") != "wireguard":
             continue
         for ip in item.get("ips", []):
             rows.setdefault(ip, set()).add(item.get("country", ""))
@@ -186,7 +198,7 @@ def endpoint_hostnames(raw: str) -> dict[str, str | None]:
     """A public Surfshark hostname is a catalog identity, not current reachability."""
     rows: dict[str, set[str]] = {}
     for item in json.loads(raw)["surfshark"]["servers"]:
-        if item.get("vpn") != "wireguard":
+        if not isinstance(item, dict) or item.get("vpn") != "wireguard":
             continue
         for ip in item.get("ips", []):
             rows.setdefault(ip, set()).add(item.get("hostname", ""))
@@ -215,29 +227,9 @@ def segments(
     return result
 
 
-def parse_matrix(rows: list[dict], metric: str, start: datetime, end: datetime) -> dict[str, list[float]]:
-    outputs: dict[str, list[float]] = {}
-    for row in rows:
-        job = row.get("metric", {}).get("job", "")
-        if job not in JOBS:
-            continue
-        values = []
-        for timestamp, raw in row.get("values", []):
-            if not (start.timestamp() <= float(timestamp) <= end.timestamp()):
-                continue
-            try:
-                number = float(raw)
-            except (ValueError, TypeError):
-                continue
-            if number == number and 0 <= number < float("inf"):
-                values.append(number)
-        outputs[job] = values
-    return outputs
-
-
 def qualify(
-    segment: Segment, success: dict[str, list[float]],
-    duration: dict[str, list[float]], now: datetime, allowed: set[str],
+    segment: Segment, observations: dict[str, PairedSeries],
+    now: datetime, allowed: set[str],
 ) -> dict[str, object]:
     base: dict[str, object] = {
         "catalogCountry": segment.country,
@@ -253,20 +245,21 @@ def qualify(
     if segment.country not in allowed:
         return base | {"standing": "REJECTED_NOT_ALLOWED"}
     checks: list[dict[str, object]] = []
+    start = segment.start + WARMUP
+    end = segment.end - timedelta(minutes=1)
     for job in JOBS:
-        values = success.get(job, [])
-        delays = duration.get(job, [])
-        if len(values) < WITNESS_MIN or len(delays) < WITNESS_MIN:
+        series = observations.get(job)
+        samples = series.samples if series is not None else ()
+        if len(samples) < WITNESS_MIN:
             return base | {"standing": "UNKNOWN_INSUFFICIENT_CONSUMER_EVIDENCE",
-                           "samples": {job: {"success": len(values), "latency": len(delays)}}}
-        ratio = sum(v >= 1.0 for v in values)/len(values)
-        checks.append({
-            "job": job,
-            "samples": len(values),
-            "successRatio": round(ratio, 5),
-            "medianMs": round(1000*statistics.median(delays)),
-            "p90Ms": round(1000*sorted(delays)[int(.9*(len(delays)-1))]),
-        })
+                           "samples": {job: {"paired": len(samples)}}}
+        coverage = window_coverage(samples, start, end, minimum=WITNESS_MIN,
+                                   max_gap=HISTORICAL_MAX_SAMPLE_GAP_SECONDS)
+        if not coverage.complete:
+            return base | {"standing": "UNKNOWN_INSUFFICIENT_TEMPORAL_COVERAGE",
+                           "coverage": {job: coverage.report()}}
+        checks.append({"job": job, **summarize_samples(samples),
+                       "coverage": coverage.report()})
     if any(float(c["successRatio"]) < SUCCESS_FLOOR for c in checks):
         status = "OBSERVED_CONSUMER_DEGRADED"
     elif now - segment.end > HISTORICAL_TTL:
@@ -275,6 +268,7 @@ def qualify(
         status = "RECENT_HISTORICAL_CONSUMER_SUCCESS"
     # Rank only within the evidence-compatible set. A historical sample
     # cannot be promoted to QUALIFIED_NOW_STANDBY without a live tunnel.
+    # Preserve legacy aggregate latency ranking; stratified latency is diagnostic.
     p90s = [int(c["p90Ms"]) for c in checks]
     success_floor = min(float(c["successRatio"]) for c in checks)
     return base | {
@@ -290,11 +284,15 @@ def decision(
     *, active_healthy: bool | None, underlay_reachable: bool | None,
     evidence: list[dict[str, object]], now: datetime,
     last_switch: datetime | None = None, cooldown: timedelta = timedelta(minutes=10),
-    current_country: str | None = None,
+    current_country: str | None = None, performance_ok: bool | None = None,
 ) -> dict[str, object]:
     """A bounded one-shot recommendation, never a switch authorization."""
     if active_healthy is True:
-        return {"decision": "HOLD_WORKING_ACTIVE", "trialCountry": None}
+        return {
+            "decision": "HOLD_DEGRADED" if performance_ok is False else "HOLD_WORKING_ACTIVE",
+            "trialCountry": None,
+            "performanceCompliant": performance_ok,
+        }
     if active_healthy is None:
         return {"decision": "HOLD_ACTIVE_HEALTH_UNKNOWN", "trialCountry": None}
     if underlay_reachable is not True:
@@ -343,38 +341,39 @@ def decision(
     }
 
 
-def http_query(metric: str, start: datetime, end: datetime) -> list[dict]:
-    expr = metric+'{job=~"'+ "|".join(JOBS)+'"}'
-    url = PROM + "/api/v1/query_range?" + urlencode({
-        "query": expr, "start": int(start.timestamp()),
-        "end": int(end.timestamp()), "step": "60s",
+def _http_range_vector(metric: str, end: datetime, window: str, timeout: int) -> list[dict]:
+    """The native instant range-vector API preserves original scrape timestamps."""
+    expr = metric+'{job=~"'+ "|".join(JOBS)+'"}['+window+']'
+    url = PROM + "/api/v1/query?" + urlencode({
+        "query": expr, "time": end.timestamp(),
     })
-    with urlopen(url, timeout=14) as r:
-        data = json.load(r)
-    if data.get("status") != "success" or data.get("data", {}).get("resultType") != "matrix":
-        raise ValueError("Prometheus range query is not valid")
-    return data["data"]["result"]
+    with urlopen(url, timeout=timeout) as response:
+        data = json.load(response)
+    envelope = data.get("data") if isinstance(data, dict) else None
+    if (not isinstance(envelope, dict) or data.get("status") != "success"
+            or data.get("warnings") or envelope.get("resultType") != "matrix"
+            or not isinstance(envelope.get("result"), list)):
+        raise ValueError("Raw Prometheus range-vector observation invalid")
+    return envelope["result"]
+
+
+def http_query(metric: str, start: datetime, end: datetime) -> list[dict]:
+    """Read the original historical scrape series, not lookback-replayed steps."""
+    if metric not in ("probe_success", "probe_duration_seconds"):
+        raise ValueError("Unsupported historical metric")
+    seconds = (end - start).total_seconds()
+    if not 0 <= seconds <= 168 * 3600:
+        raise ValueError("Historical range outside bounded observation window")
+    # Native range selectors are left-open/right-closed. Include the start
+    # boundary, then filter exactly to the caller's window in parse_matrix.
+    return _http_range_vector(metric, end, f"{math.ceil(seconds)+1}s", 14)
 
 
 def http_raw_samples(metric: str, now: datetime) -> list[dict]:
-    """Return actual Prometheus scrape timestamps, NEVER query_range steps.
-
-    A query_range instant selector can repeat the final failed value for up
-    to the lookback delta after scraping stops. Query a range vector at one
-    instant to receive original raw sample times and distinguish silence.
-    """
+    """Return actual Prometheus scrape timestamps, NEVER query_range steps."""
     if metric != "probe_success":
         raise ValueError("Native failure admission accepts only probe_success")
-    expr = metric + '{job=~"' + "|".join(JOBS) + '"}[7m]'
-    url = PROM + "/api/v1/query?" + urlencode({
-        "query": expr, "time": now.timestamp(),
-    })
-    with urlopen(url, timeout=11) as response:
-        data = json.load(response)
-    if (data.get("status") != "success" or
-        data.get("data", {}).get("resultType") != "matrix"):
-        raise ValueError("Raw Prometheus range-vector observation invalid")
-    return data["data"]["result"]
+    return _http_range_vector(metric, now, "7m", RAW_SAMPLE_TIMEOUT)
 
 
 def recent_failure_witness(now: datetime) -> bool | None:
@@ -425,6 +424,36 @@ def recent_failure_witness(now: datetime) -> bool | None:
     return all(all(v == 0 for _, v in values) for values in windows)
 
 
+def recovery_lane_sample(after: datetime, now: datetime) -> str:
+    """Classify one fresh post-effect sample per original outage lane.
+
+    This is the same synthetic business scope, not evidence of real Agent
+    sessions or causation. The native trial owns its endpoint check.
+    """
+    try:
+        series = parse_matrix(http_raw_samples("probe_success", now), "probe_success", after, now)
+    except (OSError, ValueError):
+        return "UNKNOWN"
+    latest = {}
+    for job in JOBS:
+        if job not in series:
+            continue
+        samples = series[job].samples
+        stamps = [stamp for stamp in samples if stamp > after.timestamp()]
+        if stamps:
+            stamp = max(stamps)
+            if now.timestamp() - stamp <= FAILURE_LAST_SAMPLE_AGE_SECONDS:
+                latest[job] = (stamp, samples[stamp])
+    # At least one fresh negative sample is a counterexample to "all recovered";
+    # simultaneous failure of the remaining lanes is not inferred.
+    if any(value == 0 for _, value in latest.values()):
+        return "FAIL"
+    if len(latest) != len(JOBS):
+        return "UNKNOWN"
+    stamps = [stamp for stamp, _ in latest.values()]
+    return "PASS" if max(stamps) - min(stamps) <= FAILURE_CROSS_LANE_SKEW_SECONDS else "UNKNOWN"
+
+
 def current_catalog_country(catalog: str) -> str | None:
     """Current kernel WG identity, independent of public HTTPS availability."""
     import observe_active
@@ -442,10 +471,14 @@ def current_catalog_country(catalog: str) -> str | None:
     return observe_active.catalog_country(catalog, observe_active.endpoint_ip(raw))
 
 
+DIRECT_UNDERLAY_COMMAND_TIMEOUT = 9
 DIRECT_UNDERLAY_HTTPS = (
     "https://example.com/",
     "https://www.apple.com/library/test/success.html",
 )
+
+
+DIRECT_UNDERLAY_BUDGET = len(DIRECT_UNDERLAY_HTTPS) * DIRECT_UNDERLAY_COMMAND_TIMEOUT
 
 
 def direct_underlay_evidence(observations: tuple[bool | None, bool | None]) -> bool | None:
@@ -470,7 +503,7 @@ def direct_underlay_witness() -> bool | None:
                 "--silent", "--show-error", "--connect-timeout", "3",
                 "--max-time", "7", "-o", "/dev/null", "-w", "%{http_code}",
                 origin,
-            ], capture_output=True, text=True, timeout=9)
+            ], capture_output=True, text=True, timeout=DIRECT_UNDERLAY_COMMAND_TIMEOUT)
             observations.append(result.returncode == 0 and result.stdout == "200")
         except (OSError, subprocess.SubprocessError):
             observations.append(None)
@@ -506,34 +539,42 @@ def observe(*, hours: int) -> dict[str, object]:
          "cat", "/gluetun/servers.json"],
         check=True, capture_output=True, text=True, timeout=18,
     ).stdout
-    log = subprocess.run(
-        ["/usr/bin/journalctl", "-u", "network-v2-gluetun-owned.service",
-         "--since", (now-timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S UTC"),
-         "--output=cat", "--no-pager"],
-        check=True, capture_output=True, text=True, timeout=30,
-    ).stdout
-    relevant = [s for s in segments(
-        log, endpoint_countries(catalog), now, endpoint_hostnames(catalog),
-    ) if s.country in allowed and s.minutes >= 18][-8:]
+    available = catalog_trial_countries(catalog)
+    relevant = []
     results: list[dict[str, object]] = []
-    if relevant:
-        # Query the monitoring service just twice, rather than 2*8
-        # individual range requests when several historical nodes exist.
-        # This keeps the outage-time decision path bounded under latency.
-        earliest = min(segment.start + WARMUP for segment in relevant)
-        latest = max(segment.end - timedelta(minutes=1) for segment in relevant)
-        successes = http_query("probe_success", earliest, latest)
-        durations = http_query("probe_duration_seconds", earliest, latest)
-        for segment in relevant:
-            start = segment.start + WARMUP
-            end = segment.end - timedelta(minutes=1)
-            success = parse_matrix(successes, "probe_success", start, end)
-            duration = parse_matrix(durations, "probe_duration_seconds", start, end)
-            results.append(qualify(segment, success, duration, now, allowed))
+    history_standing = "AVAILABLE"
+    try:
+        log = subprocess.run(
+            ["/usr/bin/journalctl", "-u", "network-v2-gluetun-owned.service",
+             "--since", (now-timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S UTC"),
+             "--output=cat", "--no-pager"],
+            check=True, capture_output=True, text=True, timeout=30,
+        ).stdout
+        relevant = [s for s in segments(
+            log, endpoint_countries(catalog), now, endpoint_hostnames(catalog),
+        ) if s.country in allowed and s.minutes >= 18][-8:]
+        if relevant:
+            # Query the monitoring service just twice, rather than 2*8
+            # individual range requests when several historical nodes exist.
+            # This keeps the outage-time decision path bounded under latency.
+            earliest = min(segment.start + WARMUP for segment in relevant)
+            latest = max(segment.end - timedelta(minutes=1) for segment in relevant)
+            successes = http_query("probe_success", earliest, latest)
+            durations = http_query("probe_duration_seconds", earliest, latest)
+            for segment in relevant:
+                start = segment.start + WARMUP
+                end = segment.end - timedelta(minutes=1)
+                observations = paired_matrix(successes, durations, start, end)
+                results.append(qualify(segment, observations, now, allowed))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Journal/long-window telemetry ranks proposals only. Keep the official
+        # catalog and bounded live admission independent of this optional data.
+        relevant, results = [], []
+        history_standing = "UNAVAILABLE"
     # Live evidence is distinct from the historical trend. Do not infer
     # active failure from a missing metric or merely an older journal session.
     import observe_active
-    failed_sample = recent_failure_witness(now)
+    failed_sample = recent_failure_witness(datetime.now(timezone.utc))
     if failed_sample is True:
         # When the 3-lane fresh failure is already proved, 3 more sequential
         # external HTTPS timeouts cannot add useful evidence to triage.
@@ -569,10 +610,24 @@ def observe(*, hours: int) -> dict[str, object]:
     # Catalog existence NEVER becomes live success or an automatic hot spare.
     cold = catalog_cold_trials(catalog, selected) if (
         active_ok is False and underlay_ok is True) else []
+    performance_ok = None
+    start = now - timedelta(minutes=10)
+    if (active_ok is True and relevant and relevant[-1].end == now
+            and relevant[-1].country == catalog_identity
+            and relevant[-1].start + WARMUP <= start):
+        try:
+            recent = paired_matrix(
+                http_query("probe_success", start, now),
+                http_query("probe_duration_seconds", start, now),
+                start, now, allow_untimed_failures=True,
+            )
+            performance_ok = path_compliance(recent, start, now, RECOVERY_P90_BUDGET_MS)
+        except (OSError, ValueError):
+            pass  # Optional performance telemetry cannot veto availability evidence.
     plan = decision(
         active_healthy=active_ok, underlay_reachable=underlay_ok,
-        evidence=recovery_evidence(results, hints, cold, selected), now=now,
-        current_country=catalog_identity,
+        evidence=recovery_evidence(results, hints, cold, selected & available), now=now,
+        current_country=catalog_identity, performance_ok=performance_ok,
     )
     # A lost kernel WG endpoint is an expected symptom of a genuine outage.
     # Safe action still requires authorized native API readback of the prior
@@ -582,6 +637,7 @@ def observe(*, hours: int) -> dict[str, object]:
         "observationUtc": now.isoformat(),
         "scope": "correlated historical endpoint dwell and VPN consumer probe quality",
         "history": results,
+        "historyStanding": history_standing,
         "sourceTrialHints": hints,
         "sourceCatalogColdTrials": cold,
         "active": {

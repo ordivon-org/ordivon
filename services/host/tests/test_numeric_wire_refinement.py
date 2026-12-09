@@ -57,34 +57,42 @@ def test_native_mcp_numeric_schema_and_invalid_inputs(monkeypatch, operation, fi
             spec = tools[operation].input_schema["properties"][field]
             if "anyOf" in spec:
                 spec = next(item for item in spec["anyOf"] if item.get("type") == "integer")
-            expected_max = SAFE - 1 if operation == "work.snapshot.commit" else SAFE
+            expected_max = ((1 << 63) - 1 if operation == "message.search"
+                            else SAFE - 1 if operation == "work.snapshot.commit" else SAFE)
             # Test the real SDK, not the annotation's appearance in a source file.
             assert spec.get("maximum") == expected_max
-            assert spec.get("minimum") == (1 if operation.startswith("work.") or operation == "message.search" else 0)
-            for invalid in (True, 1.0, "1", spec.get("minimum") - 1, expected_max + 1):
+            minimum = 1 if operation.startswith("work.") or operation == "message.search" else 0
+            assert spec.get("minimum") == minimum
+            for invalid in (
+                True, False, 0.0, 1.0, 2.0, 1.5, "0", "1", -1,
+                minimum - 1, expected_max + 1,
+            ):
                 result = await client.call_tool(operation, {**arguments, field: invalid})
                 assert result.is_error
             assert not calls
-            # Legal upper endpoint must actually cross the SDK into the store;
-            # otherwise an always-rejecting endpoint could satisfy negatives.
-            await client.call_tool(operation, {**arguments, field: expected_max})
-            assert len(calls) == 1
-            args, kwargs = calls.pop()
-            if operation == "message.post":
-                value = args[1].recorded_at_ms
-            elif operation == "work.get":
-                value = args[2]
-            else:
-                name = {
-                    "expectedHighSequence": "expected_high_sequence",
-                    "expectedRevision": "expected_revision",
-                    "afterSequence": "after_sequence",
-                    "cursor": "cursor",
-                    "beforeSequence": "before_sequence",
-                    "afterChangeSequence": "after_change_sequence",
-                }[field]
-                value = kwargs[name]
-            assert type(value) is int and value == expected_max
+            # Each legal boundary must cross the actual SDK without coercion.
+            valid = {minimum, 1, expected_max}
+            if operation == "message.search":
+                valid.update((SAFE + 1, SAFE + 2))
+            for accepted in sorted(valid):
+                await client.call_tool(operation, {**arguments, field: accepted})
+                assert len(calls) == 1
+                args, kwargs = calls.pop()
+                if operation == "message.post":
+                    value = args[1].recorded_at_ms
+                elif operation == "work.get":
+                    value = args[2]
+                else:
+                    name = {
+                        "expectedHighSequence": "expected_high_sequence",
+                        "expectedRevision": "expected_revision",
+                        "afterSequence": "after_sequence",
+                        "cursor": "cursor",
+                        "beforeSequence": "before_sequence",
+                        "afterChangeSequence": "after_change_sequence",
+                    }[field]
+                    value = kwargs[name]
+                assert type(value) is int and value == accepted
 
     asyncio.run(run())
 

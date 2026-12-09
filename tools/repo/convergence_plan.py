@@ -432,9 +432,12 @@ def build_plan(
         )
 
     affected_owners.require_registered_execution_paths(paths, owners=owners)
-    direct = affected_owners.owners_for_paths(paths, owners=owners)
+    # Preserve original changedPaths for provenance, but use the same
+    # canonical representation for every selection rule.
+    normalized_paths = tuple(affected_owners._normalize(path) for path in paths)
+    direct = affected_owners.owners_for_paths(normalized_paths, owners=owners)
     direct_names = tuple(owner.name for owner in direct)
-    cross_cutting = _is_cross_cutting(paths)
+    cross_cutting = _is_cross_cutting(normalized_paths)
     test_only_consumers: list[tuple[str, str, str, str]] = []
     graph = load_dependency_graph(
         owners=owners, path=dependency_path, test_only_consumers=test_only_consumers,
@@ -453,7 +456,7 @@ def build_plan(
                     or any(
                         path == fragment
                         or (fragment.endswith("/") and path.startswith(fragment))
-                        for path in paths
+                        for path in normalized_paths
                     )
                 )
             }
@@ -485,7 +488,7 @@ def build_plan(
     # invented domain Owner. A changed proof/checker source must still route to
     # the already declared root mise formal:verify consumer task.
     formal_source_changed = affected_owners.requires_core_formal_verification(
-        paths
+        normalized_paths
     )
     formal_tasks = ("formal:verify",) if formal_source_changed else ()
     verify_tasks = (
@@ -832,7 +835,9 @@ def assess_candidate_source_redundancy(
     # current main against an old branch head would count unrelated newer main
     # changes as if they had originated in that old PR.
     paths_raw = native(
+        # Compare literal tree membership, not the human's diff display.
         "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--ignore-submodules=none", "--no-relative",
         "--name-only", "-z", base, candidate,
     ).split(b"\0")
     paths = [os.fsdecode(path) for path in paths_raw if path]
@@ -955,7 +960,9 @@ def assess_candidate_pair_confluence(
         paths: set[str] = set()
         for base in all_bases:
             result = native(
+                # A hidden gitlink is also a hidden cross-Agent write overlap.
                 "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                "--ignore-submodules=none", "--no-relative",
                 "--name-only", "-z", base, candidate,
             )
             if result.returncode:

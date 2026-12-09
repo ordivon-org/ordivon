@@ -2,28 +2,13 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import subprocess
-from fractions import Fraction
+import tempfile
 from pathlib import Path
 from typing import Any
 
-
-def _fraction(value: str) -> Fraction:
-    try:
-        return Fraction(value)
-    except (ValueError, ZeroDivisionError) as error:
-        raise ValueError(f"invalid rational value: {value!r}") from error
-
-
-def _int_field(value: object, *, field: str) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise ValueError(f"{field} must be an integer")
-    try:
-        return int(value)
-    except (TypeError, ValueError) as error:
-        raise ValueError(f"{field} must be an integer, found {value!r}") from error
+from .qc_numeric import exact_integer, observed_rate, rates_equal
 
 
 def validate_video_probe(
@@ -68,13 +53,13 @@ def validate_video_probe(
     ]
     for field, expected in expectations:
         actual = video.get(field)
-        if actual != expected:
+        if actual != expected or (field in {"width", "height"} and type(actual) is not int):
             errors.append(f"video {field}: expected {expected!r}, found {actual!r}")
 
-    actual_rate = video.get("avg_frame_rate") or video.get("r_frame_rate")
+    actual_rate = observed_rate(video)
     if not isinstance(actual_rate, str):
         errors.append("video frame rate is missing")
-    elif _fraction(actual_rate) != _fraction(frame_rate):
+    elif not rates_equal(actual_rate, frame_rate):
         errors.append(f"video frame rate: expected {frame_rate}, found {actual_rate}")
 
     if expect_audio and not audios:
@@ -105,7 +90,7 @@ def validate_video_probe(
                 )
             if audio_sample_rate is not None:
                 try:
-                    actual_sample_rate = _int_field(audio.get("sample_rate"), field="audio sample_rate")
+                    actual_sample_rate = exact_integer(audio.get("sample_rate"), field="audio sample_rate")
                 except ValueError as error:
                     errors.append(str(error))
                 else:
@@ -115,7 +100,7 @@ def validate_video_probe(
                         )
             if audio_channels is not None:
                 try:
-                    actual_channels = _int_field(audio.get("channels"), field="audio channels")
+                    actual_channels = exact_integer(audio.get("channels"), field="audio channels")
                 except ValueError as error:
                     errors.append(str(error))
                 else:
@@ -129,8 +114,10 @@ def validate_video_probe(
     return errors
 
 
-def measure_loudness(path: Path, ffmpeg: str = "/usr/bin/ffmpeg") -> dict[str, float]:
-    """Measure the first audio programme with FFmpeg's BS.1770-family loudnorm filter.
+def measure_loudness(
+    path: Path, ffmpeg: str = "/usr/bin/ffmpeg", *, audio_stream_index: int = 0,
+) -> dict[str, float]:
+    """Measure the selected audio programme with FFmpeg's BS.1770-family loudnorm filter.
 
     This performs analysis only. The fixed filter target is used to obtain the filter's
     input measurement fields; acceptance targets remain caller/profile-owned and are
@@ -138,35 +125,32 @@ def measure_loudness(path: Path, ffmpeg: str = "/usr/bin/ffmpeg") -> dict[str, f
     """
     if not path.is_file():
         raise FileNotFoundError(path)
-    result = subprocess.run(
-        [
-            ffmpeg,
-            "-hide_banner",
-            "-nostats",
-            "-i",
-            str(path),
-            "-map",
-            "0:a:0",
-            "-af",
-            "loudnorm=I=-23:LRA=7:TP=-1:print_format=json",
-            "-f",
-            "null",
-            "-",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"ffmpeg exited {result.returncode}")
-    start = result.stderr.rfind("{")
-    end = result.stderr.rfind("}")
-    if start < 0 or end < start:
-        raise RuntimeError("ffmpeg loudnorm output did not contain a JSON measurement")
-    try:
-        raw = json.loads(result.stderr[start : end + 1])
-    except json.JSONDecodeError as error:
-        raise RuntimeError("ffmpeg loudnorm JSON measurement could not be parsed") from error
+    if type(audio_stream_index) is not int or audio_stream_index < 0:
+        raise ValueError("audio stream index must be a non-negative integer")
+    executable = shutil.which(ffmpeg)
+    if executable is None:
+        raise FileNotFoundError(ffmpeg)
+    # The input/executable identities are resolved before entering the isolated
+    # stats directory. A fixed basename never interpolates filter metacharacters.
+    with tempfile.TemporaryDirectory(prefix="ordivon-loudnorm-") as temp:
+        result = subprocess.run(
+            [
+                str(Path(executable).resolve()),
+                "-hide_banner", "-nostats", "-i", str(path.resolve()),
+                "-map", f"0:a:{audio_stream_index}",
+                "-af", "loudnorm=I=-23:LRA=7:TP=-1:print_format=json:stats_file=loudness.json",
+                "-f", "null", "-",
+            ],
+            cwd=temp, check=False, capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"ffmpeg exited {result.returncode}")
+        try:
+            raw = json.loads((Path(temp) / "loudness.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise RuntimeError("ffmpeg native loudnorm statistics unavailable or invalid") from error
+        if not isinstance(raw, dict):
+            raise RuntimeError("ffmpeg native loudnorm statistics must be an object")
 
     fields = {
         "integratedLoudnessLufs": "input_i",

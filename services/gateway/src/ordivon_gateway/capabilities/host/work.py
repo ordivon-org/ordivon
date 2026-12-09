@@ -19,7 +19,7 @@ from pydantic import (
 
 from ...logic.host_tool_contracts import HostCollectionBytes
 from ...logic.owner_protocol import OwnerCallError
-from .numeric_wire import HostAdvancableRevision, HostPositiveRevision
+from .numeric_wire import HostAdvancableRevision, HostReadBigint
 
 
 # Match the natural Host's published WorkSnapshotInput wire shape without
@@ -60,9 +60,9 @@ class WorkSnapshotInput(TypedDict):
 
 PositiveWorkListLimit = Annotated[int, Field(strict=True, ge=1, le=200)]
 
-# Preserve the historical open snapshot object and Work list ABI. Revision
-# bounds are now explicit on the native SDK wire, matching Host V1. The
-# remaining adapters check the original payload before an upstream effect.
+# Preserve the historical open snapshot and integer syntax. Numeric domain
+# checks are composed in numeric_wire; Host still owns the CAS and read horizon.
+# The remaining adapters check the original payload before an upstream effect.
 _SNAPSHOT = TypeAdapter(WorkSnapshotInput)
 _LIST_LIMIT = TypeAdapter(PositiveWorkListLimit)
 
@@ -117,9 +117,7 @@ def register_host_work_tools(
         )
 
     @server.tool(name="work.get")
-    async def work_get(
-        workRef: str, revision: HostPositiveRevision | None = None
-    ) -> dict[str, Any]:
+    async def work_get(workRef: str, revision: HostReadBigint | None = None) -> dict[str, Any]:
         return await _host("work.get", {"workRef": workRef, "revision": revision})
 
     @server.tool(name="work.list")

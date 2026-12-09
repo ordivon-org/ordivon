@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { createWebApp } from "../src/app.ts";
@@ -23,6 +26,58 @@ const config: WebConfig = {
 function effectId(label: string): string {
   return "sha256:" + createHash("sha256").update(label).digest("hex");
 }
+
+async function evaluateSecurityFixture(output: unknown) {
+  const directory = join(tmpdir(), "ordivon-web-admission-" + randomUUID());
+  mkdirSync(directory);
+  const evaluatorPath = join(directory, "evaluate.py");
+  const encoded = JSON.stringify(output);
+  writeFileSync(
+    evaluatorPath,
+    "import sys\nsys.stdin.read()\nprint(" + JSON.stringify(encoded) + ")\n",
+  );
+  try {
+    return await new SecurityContractAdmissionEvaluator(evaluatorPath).evaluate(
+      {} as never,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("Security admission response rejects malformed owner decisions at the boundary", async () => {
+  const valid = {
+    schemaVersion: 1,
+    kind: "ordivon.security.agent-admission-chain",
+    agent: {
+      outcome: "DENY",
+      reason: "fixture denial",
+      authorityProjection: null,
+    },
+    effect: null,
+  } as const;
+  assert.deepEqual(await evaluateSecurityFixture(valid), valid);
+
+  for (const malformed of [
+    { kind: valid.kind },
+    { ...valid, schemaVersion: 2 },
+    { ...valid, agent: { ...valid.agent, outcome: "UNKNOWN" } },
+    { ...valid, agent: { ...valid.agent, reason: 7 } },
+    { ...valid, agent: { ...valid.agent, authorityProjection: [] } },
+    { ...valid, effect: { admitted: "true", reason: "wrong type" } },
+    { ...valid, effect: { admitted: false } },
+  ]) {
+    await assert.rejects(
+      evaluateSecurityFixture(malformed),
+      (error: unknown) =>
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "security-admission-invalid" &&
+        "status" in error &&
+        error.status === 503,
+    );
+  }
+});
 
 class FixedAgentVerifier implements AgentRequestVerifier {
   private readonly agent: VerifiedAgent;
@@ -578,3 +633,114 @@ test("a newly ambiguous grant cannot authorize an effect after asynchronous ALLO
     f.store.close();
   }
 });
+
+test("committed approval evidence is terminal and remains consumed", async () => {
+  const f = await fixture();
+  try {
+    const note = f.store.createCanaryNote("principal:test", "approval evidence fixture", f.now());
+    const effect = {
+      effectId: effectId("terminal-approval-record"), effectDigest: effectId("terminal-approval-content"),
+      action: "canary.note.publish", resource: "/canary/notes/" + note.noteId,
+      audience: config.origin, riskClass: "R4" as const,
+      effectType: "website.canary.note.publish",
+    };
+    f.store.registerPendingEffectApproval("principal:test", effect, f.now());
+    f.store.putEffectApproval("principal:test", "credential:test", effect.effectId, effect.effectDigest, f.now());
+    const getApproval = () => f.store.db.prepare(
+      "SELECT * FROM effect_approvals WHERE effect_id = ?",
+    ).get(effect.effectId);
+    const original = getApproval();
+    assert.equal(original?.consumed_at, null);
+    assert.throws(() => f.store.putEffectApproval(
+      "principal:test", "credential:test", effect.effectId, effectId("different-approval-binding"), f.now(),
+    ), (error: unknown) => error instanceof Error && "status" in error && error.status === 409);
+    assert.deepEqual(getApproval(), original);
+    // The live, exact binding may still be refreshed before consumption.
+    f.store.putEffectApproval("principal:test", "credential:test", effect.effectId, effect.effectDigest, f.now(), 240);
+    assert.equal(getApproval()?.expires_at, f.now() + 240);
+    const committed = f.store.commitAgentCanaryPublish(f.grant, f.agent.agentId, effect, note.noteId, f.now());
+    const before = getApproval();
+    assert.equal(before?.consumed_at, f.now());
+    // A terminal owner record must not accept another approval.
+    assert.throws(() => f.store.putEffectApproval(
+      "principal:test", "credential:test", effect.effectId, effect.effectDigest, f.now(),
+    ), (error: unknown) => error instanceof Error && "status" in error && error.status === 409);
+    assert.deepEqual(getApproval(), before);
+    assert.throws(() => f.store.requirePendingEffectApproval("principal:test", effect.effectId, f.now()),
+      (error: unknown) => error instanceof Error && "status" in error && error.status === 404);
+    assert.deepEqual(f.store.resolveAgentEffectReplay(f.agent.agentId, effect), committed.receipt);
+    assert.equal(f.store.getAgentGrant(f.grant.grantId).remainingEffects, f.grant.remainingEffects - 1);
+  } finally {
+    await f.app.close();
+    f.store.close();
+  }
+});
+
+for (const kind of ["create", "publish"] as const) {
+  for (const fault of ["malformed", "missing"] as const) {
+    test("WebStore " + kind + " rolls back when the written effect receipt is " + fault, async () => {
+      const f = await fixture();
+      try {
+        const note = kind === "publish"
+          ? f.store.createCanaryNote("principal:test", "receipt fault draft", f.now())
+          : null;
+        const effect = {
+          effectId: effectId("receipt-fault-" + kind + "-" + fault),
+          effectDigest: effectId("receipt-fault-content"),
+          action: "canary.note." + kind,
+          resource: note === null ? "/canary/notes" : "/canary/notes/" + note.noteId,
+          audience: config.origin, riskClass: "R2" as const,
+          effectType: "website.canary.note." + kind,
+        };
+        if (note !== null) {
+          f.store.putEffectApproval("principal:test", "credential:test",
+            effect.effectId, effect.effectDigest, f.now());
+        }
+        // Fault injection within this isolated SQLite owner transaction, not
+        // a production trigger or an arbitrary database-writer threat model.
+        f.store.db.exec("CREATE TEMP TRIGGER fault_receipt AFTER INSERT ON agent_effects BEGIN " +
+          (fault === "malformed"
+            ? "UPDATE agent_effects SET result_json = 'not-json' WHERE effect_id = NEW.effect_id;"
+            : "DELETE FROM agent_effects WHERE effect_id = NEW.effect_id;") + " END");
+        const commit = () => note === null
+          ? f.store.commitAgentCanaryCreate(f.grant, f.agent.agentId, effect, "fault draft", f.now())
+          : f.store.commitAgentCanaryPublish(f.grant, f.agent.agentId, effect, note.noteId, f.now());
+        let failure: unknown;
+        try { commit(); } catch (error) { failure = error; }
+        const raw = f.store.db.prepare("SELECT result_json FROM agent_effects WHERE effect_id = ?")
+          .get(effect.effectId);
+        const grant = f.store.getAgentGrant(f.grant.grantId);
+        const rows = f.store.db.prepare("SELECT state FROM canary_notes ORDER BY note_id").all();
+        assert.deepEqual({
+          failure: failure instanceof SyntaxError ? "malformed-json"
+            : failure instanceof Error && "code" in failure ? failure.code
+            : failure instanceof Error ? failure.message : null,
+          rawReceipt: raw?.result_json ?? null,
+          quota: grant.remainingEffects,
+          revision: grant.revision,
+          notes: rows.map(row => row.state),
+          approvalLive: note === null ? null : f.store.effectApproval("principal:test", effect, f.now()).verified,
+        }, {
+          failure: fault === "malformed" ? "malformed-json" : "effect-receipt-missing",
+          rawReceipt: null,
+          quota: f.grant.remainingEffects,
+          revision: f.grant.revision,
+          notes: note === null ? [] : ["DRAFT"],
+          approvalLive: note === null ? null : true,
+        });
+        assert.equal(f.store.getAgentEffect(effect.effectId), null);
+        assert.deepEqual(grant, f.grant);
+        f.store.db.exec("DROP TRIGGER fault_receipt");
+        const result = commit();
+        assert.equal(result.replayed, false);
+        assert.deepEqual(f.store.getAgentEffect(effect.effectId), result.receipt);
+        assert.equal(f.store.getAgentGrant(f.grant.grantId).remainingEffects,
+          f.grant.remainingEffects - 1);
+        assert.deepEqual(commit(), {receipt: result.receipt, replayed: true});
+      } finally {
+        await f.app.close();
+        f.store.close();
+      }
+    });
+  }
+}

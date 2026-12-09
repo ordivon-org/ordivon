@@ -27,6 +27,8 @@ class OwnerToolCaller(Protocol):
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]: ...
 
+    async def list_tools(self, owner_id: str) -> list[dict[str, Any]]: ...
+
     def is_configured(self, owner_id: str) -> bool: ...
 
 
@@ -47,7 +49,7 @@ def _configuration_error(caller: OwnerToolCaller, owner_id: str) -> str | None:
 
 def _required_str(payload: dict[str, Any], key: str) -> str:
     value = payload.get(key)
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         raise GatewayError(f"owner response omitted {key}")
     return value
 

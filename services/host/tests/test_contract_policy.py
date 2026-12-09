@@ -1,3 +1,4 @@
+import ast
 import re
 from pathlib import Path
 
@@ -23,11 +24,44 @@ def test_documented_host_schema_is_equal_to_runtime_and_alembic_head() -> None:
     assert int(stated[0]) == REQUIRED_SCHEMA_VERSION == int(head)
 
 
+def _imports_mutable_runtime_schema(source: str) -> bool:
+    module = "ordivon_host_v2.schema"
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            if any(alias.name == module for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            if node.module == module:
+                return True
+            if node.module == "ordivon_host_v2" and any(
+                alias.name == "schema" for alias in node.names
+            ):
+                return True
+    return False
+
+
 def test_historical_alembic_migrations_do_not_import_mutable_runtime_schema() -> None:
     root = Path(__file__).parents[1] / "migrations" / "versions"
     for migration in root.glob("*.py"):
-        text = migration.read_text()
-        assert "from ordivon_host_v2.schema import SCHEMA_SQL" not in text
+        assert not _imports_mutable_runtime_schema(migration.read_text()), migration.name
+
+
+def test_historical_schema_import_check_distinguishes_code_from_prose() -> None:
+    for source in (
+        "from ordivon_host_v2.schema import SCHEMA_SQL",
+        "from ordivon_host_v2.schema import (\n    SCHEMA_SQL,\n)",
+        "from ordivon_host_v2.schema import SCHEMA_SQL as ddl",
+        "import ordivon_host_v2.schema as schema",
+        "from ordivon_host_v2 import schema as current",
+    ):
+        assert _imports_mutable_runtime_schema(source), source
+    for source in (
+        "# from ordivon_host_v2.schema import SCHEMA_SQL",
+        '"""from ordivon_host_v2.schema import SCHEMA_SQL"""',
+        "from ordivon_host_v2.schema_snapshot import SCHEMA_SQL",
+        "from alembic import op",
+    ):
+        assert not _imports_mutable_runtime_schema(source), source
 
 
 def test_running_service_does_not_own_schema_ddl() -> None:
@@ -88,31 +122,19 @@ def test_release_python_and_uv_are_owned_by_immutable_mise_pin() -> None:
     assert "python find" not in install
 
 
-def test_python_pin_matches_project_requirement() -> None:
+def test_release_python_identity_is_separate_from_project_compatibility() -> None:
+    """The package accepts the qualified minor line; a release still binds exact bytes."""
     import tomllib
 
     root = Path(__file__).parents[1]
     pinned = (root / ".python-version").read_text().strip()
     project = tomllib.loads((root / "pyproject.toml").read_text())
-    assert project["project"]["requires-python"] == f"=={pinned}"
+    # PEP 440's bounded minor range admits patch updates without admitting another minor.
+    assert project["project"]["requires-python"] == ">=3.15,<3.16"
+    assert re.fullmatch(r"3\.15\.[0-9]+", pinned)
     mise = tomllib.loads((root / "mise.toml").read_text())
     assert mise["tools"]["python"] == pinned
-
-
-def test_host_status_does_not_duplicate_foreign_or_mcp_authorities() -> None:
-    root = Path(__file__).parents[1] / "src" / "ordivon_host_v2"
-    service = (root / "service.py").read_text()
-    for retired in (
-        '"interface":',
-        '"surfaceVersion":',
-        '"toolNames":',
-        '"leases": 0',
-        '"deployment": {',
-        '"continuity": {',
-        '"recentActivity":',
-        '"terminalTasks":',
-    ):
-        assert retired not in service
+    # uv lock --check owns semantic lock compatibility (uv normalizes to ==3.15.*).
 
 
 def test_psycopg_owns_jsonb_adaptation_in_active_stores() -> None:

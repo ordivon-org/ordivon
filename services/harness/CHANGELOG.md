@@ -1,5 +1,7 @@
 # Changelog
 
+- Preserve confirmed model usage when a stop races a valid reply; a missing outcome still requires recovery. Classify the final allowed Runtime observation without resubmitting the job. Historical read-only runs can now be explained without granting resume.
+
 - live-verified R6.1 generic Browser Use cold-on-demand operation: Agent Automation release activation passed NO_OBSERVED_DRIFT qualification, a fresh Runtime-backed fixed click trial reconciled as BENCHMARK_EXECUTED/PASS, and browser-agent-22 returned to fully cold state after close; S5 is now blocked only by the Jev TypeSafe credential.
 
 - fixed the R6 generic Browser Use migration dependency closure: Browserless display-auth now admits production instance 22 while retaining masked legacy 21 for rollback compatibility; live activation had failed before provider effects because the immutable Agent Automation release still carried the pre-migration display instance allowlist.
@@ -22,6 +24,12 @@
 All user-visible changes to Ordivon Harness are recorded here. Release and compatibility rules are defined in `docs/RELEASES.md`.
 
 ## Unreleased
+
+- migrated the opt-in Adaptive Edit live A/B executor from disposable SQLite Harness Run stores to a schema-isolated native PostgreSQL Store, with explicit DSN authority, no legacy migration, and cleanup-on-success/failure regression tests.
+
+- converted active Adaptive Edit ToolBridge, Run Continuity port, Standalone Runner, and Runtime batch-search consumer tests from disposable SQLite state roots to isolated real PostgreSQL schemas, including concurrent Provider claims, read/edit, stale-digest rejection, Tool identity, restart, bounded search output, and response-loss reconciliation; no dual-write or compatibility store was added.
+
+- retired the SQLite-backed P0 scale-acceptance executable path in favor of isolated PostgreSQL Run/Event/CAS acceptance, including a unique temporary schema, real reopen/full-history Doctor, PostgreSQL-native object-reference closure and clean teardown; reduced the legacy SQLite source-call budget without a migration. Local acceptance now requires a real test PG DSN. Immutable SQLite scale receipts remain historical.
 
 - retained a fresh opt-in real DeepSeek Flash autonomous Coding consumer for HARNESS-EDIT-ADDRESSING-002 on exact merged PostgreSQL Harness source 659e526e: original genuine Provider calls, current authenticated Gateway execution.linux, three native Runtime Owner Jobs (public read/edit/visible test), durable PG Tool receipt and independent hidden task verifier PASS with only feature_flags.py changed; retained historical bounded evidence and source test, skipped during ordinary CI and never including a credential or hidden oracle in model-visible task source. One verified execution does not estimate broad task success rates or prove native Rust Journal/issuer-current physical launch.
 

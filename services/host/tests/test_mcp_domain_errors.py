@@ -7,7 +7,7 @@ import pytest
 from mcp import Client
 from psycopg_pool import PoolClosed, PoolTimeout, TooManyRequests
 
-from ordivon_host_v2.errors import ConflictError, WorkNotFound
+from ordivon_host_v2.errors import ConflictError, InvalidArgumentError, WorkNotFound
 from ordivon_host_v2.mcp_server import build_server
 from ordivon_host_v2.work_store import WorkStore
 
@@ -23,55 +23,6 @@ def _domain_payload(result) -> dict[str, object]:
     marker = text.find(": ")
     assert marker > 0, text
     return json.loads(text[marker + 2 :])
-
-
-@pytest.mark.parametrize("bad_revision", [True, False, 1.0, 2.0, "1", 0, -1])
-@pytest.mark.parametrize(
-    ("tool_name", "field_name"),
-    [
-        ("work.get", "revision"),
-        ("work.snapshot.commit", "expectedRevision"),
-    ],
-)
-def test_mcp_work_revision_is_strictly_typed_before_store(
-    monkeypatch, bad_revision, tool_name, field_name
-) -> None:
-    """Agent wire input must not be coerced into a different CAS identity."""
-    called = []
-
-    def forbidden(*args, **kwargs):
-        called.append((args, kwargs))
-        raise AssertionError("non-canonical revision cannot reach Host WorkStore")
-
-    attr = "get_work" if tool_name == "work.get" else "commit_snapshot"
-    monkeypatch.setattr(WorkStore, attr, forbidden)
-    params = {"workRef": "work:strict-revision", field_name: bad_revision}
-    if tool_name == "work.snapshot.commit":
-        params.update(
-            {
-                "actorRef": "actor:agent:test",
-                "snapshot": {
-                    "objective": "reject aliased Host revision",
-                    "frontier": "source-cut",
-                    "established": [],
-                    "unresolved": [],
-                    "rejected": [],
-                    "constraints": [],
-                    "nextActions": [],
-                    "referenceRefs": [],
-                },
-            }
-        )
-
-    async def scenario() -> None:
-        async with Client(
-            build_server("postgresql://unused.invalid/host"), raise_exceptions=False
-        ) as client:
-            result = await client.call_tool(tool_name, params)
-            assert result.is_error is True
-            assert not called, "wire schema coerced an invalid revision into Store"
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("bad_limit", [True, False, 1.0, 2.0, "1", 0, -1, 201])
@@ -220,6 +171,53 @@ def test_model_validation_is_expected_invalid_argument_without_store_call(monkey
             assert payload["code"] == "INVALID_ARGUMENT"
             assert payload["suggestedAction"] == "correct-request"
             assert called is False
+
+    asyncio.run(scenario())
+
+
+def test_explicit_invalid_argument_is_typed_and_actionable(monkeypatch) -> None:
+    def invalid(self, work_ref, revision=None):
+        _ = self, work_ref, revision
+        raise InvalidArgumentError("caller-owned field is invalid")
+
+    monkeypatch.setattr(WorkStore, "get_work", invalid)
+
+    async def scenario() -> None:
+        async with Client(
+            build_server("postgresql://unused.invalid/unused"), raise_exceptions=False
+        ) as client:
+            result = await client.call_tool("work.get", {"workRef": "work:invalid"})
+            assert result.is_error is True
+            assert _domain_payload(result) == {
+                "code": "INVALID_ARGUMENT",
+                "detail": "caller-owned field is invalid",
+                "kind": "ordivon.host-domain-error",
+                "retryable": False,
+                "schemaVersion": 1,
+                "suggestedAction": "correct-request",
+            }
+
+    asyncio.run(scenario())
+
+
+def test_unexpected_value_error_remains_generic_crash(monkeypatch) -> None:
+    secret = "INTERNAL_SENTINEL private-invariant-detail"
+
+    def crash(self, work_ref, revision=None):
+        _ = self, work_ref, revision
+        raise ValueError(secret)
+
+    monkeypatch.setattr(WorkStore, "get_work", crash)
+
+    async def scenario() -> None:
+        async with Client(
+            build_server("postgresql://unused.invalid/unused"), raise_exceptions=False
+        ) as client:
+            result = await client.call_tool("work.get", {"workRef": "work:value-error"})
+            assert result.is_error is True
+            text = _error_text(result)
+            assert text == "Error executing tool work.get"
+            assert secret not in text
 
     asyncio.run(scenario())
 

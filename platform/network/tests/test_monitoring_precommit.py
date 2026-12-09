@@ -1,23 +1,19 @@
 """Consumer contract: prevent an old repo Network source from erasing live monitors."""
 from __future__ import annotations
 
-import importlib.util
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+
+from monitoring_test_support import _load, _native_target_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/monitoring-sourcecut-preflight.py"
 CONFIGS = ("blackbox/blackbox.yml", "prometheus/prometheus.yml", "prometheus/consumer.rules.yml")
-
-
-def _load():
-    spec = importlib.util.spec_from_file_location("network_monitor_preflight", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _files(root: Path, *, blackbox: bytes = b"modules: {}\n", prometheus: bytes = b"scrape_configs: []\n", rules: bytes = b"groups: []\n"):
@@ -120,6 +116,45 @@ def test_core_install_checks_drift_before_any_live_writes():
     assert core.index(guard) < core.index("install -d")
     assert core.index(guard) < core.index("install -m")
 
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_rules_stage_offline_uses_native_task_and_promtool(tmp_path, valid):
+    task = shutil.which("task")
+    if task is None or shutil.which("promtool") is None:
+        pytest.skip("requires the native Go Task and Promtool used for Network release")
+
+    stage = tmp_path / "network"
+    # Keep the actual public Taskfile and its eagerly read includes/lockfiles.
+    shutil.copytree(ROOT, stage, ignore=shutil.ignore_patterns(".pytest_cache", ".task", "__pycache__"))
+    rules = stage / "config/prometheus/consumer.rules.yml"
+    with rules.open("a", encoding="utf-8") as output:
+        output.write("\n# planned rules-only change\n" if valid else "\ngroups: invalid-test-shape\n")
+
+    # No live release tools may be called even on validation failure.
+    tripwires = tmp_path / "bin"
+    tripwires.mkdir()
+    attempts = tmp_path / "effects.log"
+    for name in ("systemctl", "sysctl", "install", "curl", "dig", "kill", "prometheus"):
+        witness = tripwires / name
+        witness.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> "$NETWORK_EFFECTS"\nexit 99\n')
+        witness.chmod(0o755)
+    env = dict(os.environ, NETWORK_EFFECTS=str(attempts))
+    env["PATH"] = f"{tripwires}{os.pathsep}{Path(task).parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(
+        [task, "core:rules:stage"], cwd=stage, env=env,
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        check=False,
+    )
+    assert not attempts.exists(), attempts.read_text() if attempts.exists() else ""
+    verdict = "NETWORK_RULES=OFFLINE_VALIDATED LIVE_RULES=NOT_EVALUATED"
+    if valid:
+        assert result.returncode == 0, result.stdout
+        assert verdict in result.stdout
+    else:
+        assert result.returncode != 0, result.stdout
+        assert "consumer.rules.yml" in result.stdout and "does not exist" not in result.stdout
+        assert verdict not in result.stdout
 
 
 def test_checked_in_monitoring_probes_have_bound_modules_and_targets():
@@ -242,6 +277,11 @@ def test_duplicate_yaml_keys_cannot_launder_a_consumer_edge(tmp_path, which):
         ("wrong-exporter", "loaded Prometheus consumer graph differs"),
         ("missing-rule", "loaded Prometheus consumer graph differs"),
         ("duplicate-job", "duplicate Prometheus job name"),
+        ("timestamp-trust", "loaded Prometheus consumer graph differs"),
+        ("label-trust", "loaded Prometheus consumer graph differs"),
+        ("metric-relabel", "loaded Prometheus consumer graph differs"),
+        ("environment-proxy", "loaded Prometheus consumer graph differs"),
+        ("redirect", "loaded Prometheus consumer graph differs"),
     ],
 )
 def test_loaded_prometheus_binding_rejects_divergence(tmp_path, mutation, expected):
@@ -274,6 +314,15 @@ def test_loaded_prometheus_binding_rejects_divergence(tmp_path, mutation, expect
         source["rule_files"] = []
     elif mutation == "duplicate-job":
         source["scrape_configs"].append(copy.deepcopy(source["scrape_configs"][0]))
+    else:
+        field, value = {
+            "timestamp-trust": ("honor_timestamps", False),
+            "label-trust": ("honor_labels", True),
+            "metric-relabel": ("metric_relabel_configs", [{"action": "drop", "regex": ".*"}]),
+            "environment-proxy": ("proxy_from_environment", True),
+            "redirect": ("follow_redirects", False),
+        }[mutation]
+        source["scrape_configs"][0][field] = value
     with pytest.raises(ValueError, match=expected):
         owner.verify_loaded_prometheus(src, source)
 
@@ -351,39 +400,15 @@ def test_native_fragment_sourcecut_rejects_missing_or_altered_consumer(tmp_path)
 
 
 @pytest.mark.parametrize(
-    "mutation", ["missing-pool", "missing-target", "wrong-module", "wrong-exporter"]
+    "mutation", ["missing-pool", "missing-target", "wrong-module", "wrong-exporter", "wrong-scheme", "wrong-instance", "wrong-discovered-address", "extra-query", "duplicate-query", "wrong-direct-scheme"]
 )
 def test_native_prometheus_loaded_target_oracle_detects_counterexamples(
     mutation: str,
 ) -> None:
     """A native config check cannot certify that a running process loaded it."""
     import copy
-    from urllib.parse import urlencode
 
-    owner = _load()
-    declared = owner._all_scrape_jobs(ROOT / "config")
-    pool_data = {"data": {"scrapePools": [job["job_name"] for job in declared]}}
-    active = []
-    for job in declared:
-        target = job["static_configs"][0]["targets"][0]
-        module = (job.get("params") or {}).get("module")
-        if module:
-            exporter = next(
-                rule["replacement"] for rule in job["relabel_configs"]
-                if rule.get("target_label") == "__address__"
-            )
-            url = f"http://{exporter}/probe?" + urlencode(
-                {"module": module[0], "target": target}
-            )
-        else:
-            url = f"http://{target}/metrics"
-        active.append({
-            "scrapePool": job["job_name"],
-            "labels": {"job": job["job_name"]},
-            "discoveredLabels": {"__param_module": module[0]} if module else {},
-            "scrapeUrl": url,
-        })
-    target_data = {"data": {"activeTargets": active}}
+    owner, declared, pool_data, target_data = _native_target_fixture()
     assert owner.verify_loaded_active_targets(ROOT / "config", pool_data, target_data) == len(declared)
     pool_data = copy.deepcopy(pool_data)
     target_data = copy.deepcopy(target_data)
@@ -393,7 +418,121 @@ def test_native_prometheus_loaded_target_oracle_detects_counterexamples(
         target_data["data"]["activeTargets"].pop()
     elif mutation == "wrong-module":
         target_data["data"]["activeTargets"][0]["discoveredLabels"]["__param_module"] = "foreign"
-    else:
+    elif mutation == "wrong-exporter":
         target_data["data"]["activeTargets"][0]["scrapeUrl"] = "http://127.0.0.1:9999/probe?module=http_2xx_ipv4&target=https%3A%2F%2Fexample.com%2F"
+    else:
+        target = target_data["data"]["activeTargets"][0]
+        if mutation == "wrong-scheme":
+            target["scrapeUrl"] = target["scrapeUrl"].replace("http:", "https:", 1)
+        elif mutation == "wrong-instance":
+            target["labels"]["instance"] = "foreign"
+        elif mutation == "wrong-discovered-address":
+            target["discoveredLabels"]["__address__"] = "foreign"
+        elif mutation == "extra-query":
+            target["scrapeUrl"] += "&debug=true"
+        elif mutation == "duplicate-query":
+            target["scrapeUrl"] += "&target=foreign"
+        elif mutation == "wrong-direct-scheme":
+            direct = next(t for t in target_data["data"]["activeTargets"] if "/metrics" in t["scrapeUrl"])
+            direct["scrapeUrl"] = direct["scrapeUrl"].replace("http:", "https:", 1)
     with pytest.raises(ValueError, match="loaded|active target"):
         owner.verify_loaded_active_targets(ROOT / "config", pool_data, target_data)
+
+
+def test_loaded_graph_permutation_and_all_role_identity_properties():
+    """Finite metamorphic check across every source-declared role, no network effects."""
+    import copy
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+    owner, declared, pools, targets = _native_target_fixture()
+    actual = targets["data"]["activeTargets"]
+    # Relation order and URL parameter order are immaterial.
+    for order in (actual, list(reversed(actual)), actual[1:] + actual[:1]):
+        reordered = copy.deepcopy(order)
+        for t in reordered:
+            url = urlsplit(t["scrapeUrl"])
+            t["scrapeUrl"] = urlunsplit(url._replace(query=urlencode(
+                list(reversed(parse_qsl(url.query, keep_blank_values=True))))))
+        assert owner.verify_active_targets(list(reversed(declared)),
+            {"data": {"scrapePools": list(reversed(pools["data"]["scrapePools"]))}},
+            {"data": {"activeTargets": reordered}}) == len(declared)
+    # Every role must be independently observed; no missing identity,
+    # duplicated role, mislabeled target or undeclared request parameter.
+    for i in range(len(actual)):
+        for mutation in ("omit", "duplicate", "instance", "address", "scheme", "extra"):
+            changed = copy.deepcopy(actual)
+            t = changed[i]
+            if mutation == "omit":
+                changed.pop(i)
+            elif mutation == "duplicate":
+                changed.append(copy.deepcopy(t))
+            elif mutation == "instance":
+                t["labels"]["instance"] = "foreign"
+            elif mutation == "address":
+                t["discoveredLabels"]["__address__"] = "foreign"
+            elif mutation == "scheme":
+                t["scrapeUrl"] = t["scrapeUrl"].replace("http:", "https:", 1)
+            else:
+                t["scrapeUrl"] += ("&" if "?" in t["scrapeUrl"] else "?") + "foreign="
+            with pytest.raises(ValueError):
+                owner.verify_active_targets(declared, pools, {"data": {"activeTargets": changed}})
+
+
+@pytest.mark.parametrize("pools, targets", [
+    ({"data": None}, {"data": {}}),
+    ({"data": {"scrapePools": [[]]}}, {"data": {}}),
+    ({"data": {"scrapePools": ["only"]}}, {"data": {"activeTargets": [None]}}),
+])
+def test_loaded_graph_malformed_api_is_typed_rejection(pools, targets):
+    owner = _load()
+    with pytest.raises(ValueError):
+        owner.verify_active_targets([{"job_name": "only"}], pools, targets)
+
+@pytest.mark.parametrize("source_state", ("MATCH", "DRIFT", "UNKNOWN"))
+@pytest.mark.parametrize("external_ok", (False, True))
+def test_core_converge_reaches_verification_under_legal_source_state(tmp_path, source_state, external_ok):
+    """Run actual Task control flow with recording substitutes for physical effects."""
+    task = shutil.which("go-task") or shutil.which("task")
+    assert task, "Network CI requires native Go Task"
+    content = (ROOT / "Taskfile.yml").read_text()
+    def section(name, next_name):
+        return content.split(f"  {name}:\n", 1)[1].split(f"\n  {next_name}:", 1)[0]
+    converge = section("core:converge", "accept:connectivity")
+    sourcecut = section("core:sourcecut", "core:install")
+    # Preserve native Task status and actual source admission; replace only effects.
+    install = section("core:install", "core:verify").split("      - task: core:validate", 1)[0]
+    trace = tmp_path / "trace"
+    (tmp_path / "task").symlink_to(task)
+    fake = tmp_path / "systemctl"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$REACH_TRACE"\n')
+    fake.chmod(0o755)
+    (tmp_path / "Taskfile.yml").write_text(
+        "version: '3'\ntasks:\n"
+        "  core:converge:\n" + converge + "\n"
+        "  core:sourcecut:\n" + sourcecut + "\n"
+        "  core:install:\n" + install +
+        '      - echo install >> "$REACH_TRACE"\n'
+        '      - systemctl restart network-v2-r0.target\n'
+        '  core:classify:\n    cmds:\n      - |\n'
+        '        if [ "$SOURCE_STATE" = UNKNOWN ]; then exit 2; fi\n'
+        '        echo "$SOURCE_STATE"\n'
+        '  core:validate:\n    cmds:\n      - echo validate >> "$REACH_TRACE"\n'
+        '  core:verify:\n    cmds:\n      - echo verify >> "$REACH_TRACE"\n'
+        '      - test "$EXTERNAL_OK" = 1\n'
+    )
+    result = subprocess.run(
+        [task, "--silent", "core:converge"], cwd=tmp_path, capture_output=True,
+        text=True, timeout=15,
+        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+             "REACH_TRACE": str(trace), "SOURCE_STATE": source_state,
+             "EXTERNAL_OK": str(int(external_ok))},
+    )
+    expected = ["validate"]
+    if source_state == "DRIFT":
+        expected += ["install", "restart network-v2-r0.target"]
+    if source_state != "UNKNOWN":
+        expected += ["start network-v2-r0.target",
+                     "start network-v2-dnsproxy.service network-v2-singbox.service "
+                     "network-v2-blackbox.service network-v2-prometheus.service", "verify"]
+    assert trace.read_text().splitlines() == expected, result.stderr
+    assert (result.returncode == 0) == (source_state != "UNKNOWN" and external_ok), result.stderr

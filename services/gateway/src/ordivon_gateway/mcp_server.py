@@ -8,6 +8,7 @@ from typing import Any
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
+from pydantic import StrictInt
 
 from .capabilities.host.tools import register_host_tools
 from .contracts import (
@@ -23,6 +24,7 @@ from .contracts import (
     RuntimeReleaseProjection,
     SystemDescription,
 )
+from .logic.execution_refs import validate_artifact_cursor, validate_observation_wait
 from .security import (
     CapabilityAuthorizer,
     GatewayAuditMiddleware,
@@ -139,6 +141,13 @@ def build_server(
             agent_id=agentId,
         )
 
+    @server.tool(name="skills.call")
+    async def skills_call(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Read-only Skills owner access. Describe with {} to see current backend schemas;
+        list/search/resolve/read forward their argument object unchanged. Skills are advisory,
+        not execution authority. No other Owner or operation can be selected."""
+        return await _owner_boundary(gateway.skills_call(operation, arguments))
+
     @server.tool(name="runtime.release.apply")
     async def runtime_release_apply(
         requestId: str,
@@ -239,7 +248,7 @@ def build_server(
     async def execution_get(
         operationRef: str,
         eventLimit: int = 10,
-        waitMs: int = 0,
+        waitMs: StrictInt = 0,
         requestId: str | None = None,
         capability: str | None = None,
         ctx: Context = None,
@@ -252,6 +261,7 @@ def build_server(
         """
         if require_http_execution_identity:
             _require_http_execution_identity(ctx)
+        validate_observation_wait(waitMs)
         await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
         return await _owner_boundary(
             gateway.execution_get(operationRef, event_limit=eventLimit, wait_ms=waitMs)
@@ -279,8 +289,8 @@ def build_server(
     async def artifact_read(
         operationRef: str,
         artifactId: str,
-        offset: int = 0,
-        maxBytes: int = 1_048_576,
+        offset: StrictInt = 0,
+        maxBytes: StrictInt = 1_048_576,
         requestId: str | None = None,
         capability: str | None = None,
         ctx: Context = None,
@@ -295,6 +305,7 @@ def build_server(
         # Reuse the trusted HTTP ingress identity fence before any owner read.
         if require_http_execution_identity:
             _require_http_execution_identity(ctx)
+        validate_artifact_cursor(offset, maxBytes)
         await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
         return await _owner_boundary(
             gateway.artifact_read(operationRef, artifactId, offset=offset, max_bytes=maxBytes)

@@ -337,6 +337,88 @@ class R3SupportedAgentRunTests(PostgresAgentRunCase, unittest.TestCase):
             self.assertEqual(result.loop_result.stop_code.value, "candidate_completed")
             self.assertEqual(result.loop_result.usage["toolCalls"], 1)
 
+    def test_committed_provider_result_replays_after_clock_and_process_change(self) -> None:
+        from unittest.mock import patch
+
+        from ordivon_harness.postgres_store import PostgresHarnessStore
+        from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
+        from ordivon_harness.ordivon.provider_lifecycle import ProviderCallLifecycle
+        from ordivon_harness.ordivon.run_store_port import HarnessProviderCallRequestMismatch
+
+        value = contract("cold-provider-committed")
+        requested = []
+
+        class Tick:
+            def __init__(self, step: int):
+                self.value = 0
+                self.step = step
+
+            def __call__(self):
+                self.value += self.step
+                return self.value
+
+        class WallSensitiveAdapter(ScriptedTurnAdapter):
+            def __init__(self, profile="original"):
+                super().__init__((completed("model-call:cold-provider-committed"),))
+                self.profile = profile
+
+            def provider_request_digest(self, request):
+                return canonical_digest({"body": request.to_dict(), "profile": self.profile})
+
+            def invoke(self, request):
+                requested.append(request)
+                return super().invoke(request)
+
+        class InterruptedBeforeRunCompletion(Exception):
+            pass
+
+        complete = ProviderCallLifecycle.complete
+
+        def committed_then_interrupted(lifecycle, request, result):
+            complete(lifecycle, request, result)
+            raise InterruptedBeforeRunCompletion
+
+        messages = ({"role": "user", "content": "Finish the no-Tool canary"},)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = self.create_pg(
+                root, value, lambda _: WallSensitiveAdapter(),
+                clock_ms=FixedClock(), monotonic_ms=Tick(75),
+            )
+            with patch.object(ProviderCallLifecycle, "complete", committed_then_interrupted):
+                with self.assertRaises(InterruptedBeforeRunCompletion):
+                    first.run(messages)
+            self.assertEqual(len(requested), 1)
+            with PostgresHarnessStore(self.pg_dsn, schema=self.pg_schema) as store:
+                continuity = EventSourcedRunContinuity.open(store, value.harness_run_id)
+                charged_before_crash = continuity.load_current_provider_call().state.active_elapsed_ms
+            self.assertGreater(charged_before_crash, 100)
+
+            different_input = self.open_pg(
+                root, value.harness_run_id, lambda _: WallSensitiveAdapter(),
+                clock_ms=FixedClock(), monotonic_ms=Tick(2),
+            )
+            with self.assertRaises(HarnessProviderCallRequestMismatch):
+                different_input.run(({"role": "user", "content": "A different Run input"},))
+
+            different_adapter = self.open_pg(
+                root, value.harness_run_id, lambda _: WallSensitiveAdapter("changed"),
+                clock_ms=FixedClock(), monotonic_ms=Tick(2),
+            )
+            with self.assertRaises(HarnessProviderCallRequestMismatch):
+                different_adapter.run(messages)
+            self.assertEqual(len(requested), 1)
+
+            reopened = self.open_pg(
+                root, value.harness_run_id, lambda _: WallSensitiveAdapter(),
+                clock_ms=FixedClock(), monotonic_ms=Tick(2),
+            )
+            result = reopened.run(messages)
+            self.assertEqual(result.loop_result.stop_code.value, "candidate_completed")
+            self.assertEqual(reopened.status()["status"], "completed")
+            self.assertGreaterEqual(result.loop_result.usage["wallTimeMs"], charged_before_crash)
+            self.assertEqual(len(requested), 1)
+
     def test_concurrent_public_handles_dispatch_one_physical_provider_call(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "state"

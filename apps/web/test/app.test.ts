@@ -261,6 +261,50 @@ test("Principal can list and revoke sessions, including revoke-all", async () =>
   f.store.close();
 });
 
+test("audit failure rolls back durable principal mutation and permits evidenced retry", () => {
+  const store = new WebStore(":memory:");
+  try {
+    store.db.exec(
+      "CREATE TRIGGER reject_audit BEFORE INSERT ON audit_events " +
+      "BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END;",
+    );
+    assert.throws(
+      () => store.ensurePrincipal(
+        "principal:atomic-audit",
+        "atomic-user",
+        "Atomic User",
+        100,
+      ),
+      /synthetic audit failure/,
+    );
+    assert.equal(
+      store.db.prepare(
+        "SELECT principal_id FROM principals WHERE principal_id = ?",
+      ).get("principal:atomic-audit"),
+      undefined,
+    );
+
+    store.db.exec("DROP TRIGGER reject_audit");
+    const principal = store.ensurePrincipal(
+      "principal:atomic-audit",
+      "atomic-user",
+      "Atomic User",
+      101,
+    );
+    assert.equal(principal.principalId, "principal:atomic-audit");
+    assert.equal(
+      (
+        store.db.prepare(
+          "SELECT COUNT(*) AS n FROM audit_events WHERE principal_id = ?",
+        ).get("principal:atomic-audit") as { n: number }
+      ).n,
+      1,
+    );
+  } finally {
+    store.close();
+  }
+});
+
 test("WebAuthn challenges are one-shot even before browser ceremony tests", () => {
   const store = new WebStore(":memory:");
   store.ensurePrincipal("principal:test", "test-user", "Test User", 100);
@@ -313,6 +357,17 @@ test("operator grant view reads only the authenticated principal and renders obs
     assert.match(response.body, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
     assert.doesNotMatch(response.body, /grant:other-private/);
     assert.equal(f.store.getAgentGrant("grant:current").remainingEffects, 3);
+    const wire = await f.app.inject({
+      method: "GET", url: "/api/security/agents/grants",
+      headers: { cookie: sessionCookie(f.token) },
+    });
+    assert.equal(wire.statusCode, 200);
+    assert.equal(wire.headers["cache-control"], "no-store");
+    assert.equal(wire.json().principalId, "principal:test");
+    assert.equal(wire.json().observedAt, f.now());
+    assert.equal(wire.json().grants.length, 4);
+    assert.ok(wire.json().grants.every((g: {principalId:string}) => g.principalId === "principal:test"));
+
     const other = f.store.createSession("principal:other", f.now(), 60, 300, null);
     const otherView = await f.app.inject({
       method: "GET", url: "/operator/grants",

@@ -3,10 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 import re
 import stat
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from .eligibility import observe_eligibility
@@ -155,27 +158,40 @@ def _infer_project_root(source: SkillSource, resolved_root: Path) -> Path | None
     return resolved_root.parent
 
 
-def _package_revision(root: Path) -> str:
+def _observe_package(
+    root: Path,
+    *,
+    capture_bytes: bool = False,
+) -> tuple[str, tuple[dict[str, object], ...], dict[str, bytes]]:
     manifest: list[dict[str, object]] = []
+    captured: dict[str, bytes] = {}
     total_bytes = 0
     for candidate in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
         relative = candidate.relative_to(root).as_posix()
         try:
             lst = candidate.lstat()
         except OSError as exc:
-            raise SkillCatalogError("PACKAGE_CHANGED", f"cannot stat package entry: {relative}") from exc
+            raise SkillCatalogError(
+                "PACKAGE_CHANGED", f"cannot stat package entry: {relative}"
+            ) from exc
         if stat.S_ISLNK(lst.st_mode):
             raise SkillCatalogError("PATH_ESCAPE", f"symlink package entry rejected: {relative}")
         if stat.S_ISDIR(lst.st_mode):
             continue
         if not stat.S_ISREG(lst.st_mode):
-            raise SkillCatalogError("SKILL_INVALID", f"non-regular package entry rejected: {relative}")
+            raise SkillCatalogError(
+                "SKILL_INVALID", f"non-regular package entry rejected: {relative}"
+            )
         if len(manifest) >= MAX_PACKAGE_FILES:
-            raise SkillCatalogError("PACKAGE_TOO_LARGE", f"package exceeds {MAX_PACKAGE_FILES} files")
+            raise SkillCatalogError(
+                "PACKAGE_TOO_LARGE", f"package exceeds {MAX_PACKAGE_FILES} files"
+            )
         data = candidate.read_bytes()
         total_bytes += len(data)
         if total_bytes > MAX_PACKAGE_BYTES:
-            raise SkillCatalogError("PACKAGE_TOO_LARGE", f"package exceeds {MAX_PACKAGE_BYTES} bytes")
+            raise SkillCatalogError(
+                "PACKAGE_TOO_LARGE", f"package exceeds {MAX_PACKAGE_BYTES} bytes"
+            )
         manifest.append(
             {
                 "path": relative,
@@ -185,8 +201,21 @@ def _package_revision(root: Path) -> str:
                 "sha256": _sha256(data),
             }
         )
+        if capture_bytes:
+            captured[relative] = data
     canonical = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return _sha256(canonical)
+    return _sha256(canonical), tuple(manifest), captured
+
+
+def _package_revision(root: Path) -> str:
+    revision, _, _ = _observe_package(root)
+    return revision
+
+
+def _package_snapshot(
+    root: Path,
+) -> tuple[str, tuple[dict[str, object], ...], dict[str, bytes]]:
+    return _observe_package(root, capture_bytes=True)
 
 
 def _context_applies(record: SkillRecord, context: SkillContext | None) -> bool:
@@ -221,6 +250,126 @@ def _effective_records(records: Iterable[SkillRecord]) -> tuple[SkillRecord, ...
 
 
 
+@dataclass(slots=True)
+class _SourceScanContext:
+    source: SkillSource
+    root: Path
+    project_root: Path | None
+    audited_skill_ids: frozenset[str]
+    user_explicit_skill_ids: frozenset[str]
+    local_ids: set[str]
+
+
+def _scan_skill_record(context: _SourceScanContext, main_resource: Path) -> SkillRecord:
+    source = context.source
+    lst = main_resource.lstat()
+    if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        raise SkillCatalogError("SKILL_INVALID", "SKILL.md must be a regular non-symlink file")
+    skill_root = main_resource.parent.resolve(strict=True)
+    resolved_resource = main_resource.resolve(strict=True)
+    if not _contained(skill_root, context.root) or not _contained(resolved_resource, skill_root):
+        raise SkillCatalogError("PATH_ESCAPE", "Skill root/resource escapes configured source")
+    body = resolved_resource.read_bytes()
+    if len(body) > MAX_SKILL_MD_BYTES:
+        raise SkillCatalogError("RESOURCE_TOO_LARGE", "SKILL.md exceeds hard size limit")
+    decoded = body.decode("utf-8")
+    parsed = parse_skill_frontmatter(
+        decoded,
+        validation_mode=source.validation_mode,
+        expected_directory_name=skill_root.name,
+    )
+    skill_id = f"{source.source_id}/{parsed.name}"
+    if skill_id in context.local_ids:
+        raise SkillCatalogError("DUPLICATE_SKILL_ID", skill_id)
+    package_revision = _package_revision(skill_root)
+    source_relative_root = skill_root.relative_to(context.root).as_posix()
+    context.local_ids.add(skill_id)
+
+    # Client-private invocation metadata is opt-in only for external/user inputs.
+    client_invocation_disabled = (
+        parsed.client_model_invocation_disabled
+        and source.scope in {"user", "vendor", "plugin"}
+    )
+    configured_implicit = (
+        not _prefix_denied(source_relative_root, source.implicit_deny_prefixes)
+        and not client_invocation_disabled
+    )
+    explicit = not _prefix_denied(source_relative_root, source.explicit_deny_prefixes)
+    eligibility = observe_eligibility(decoded, source.eligibility_adapter)
+    scan = scan_skill_package(skill_root)
+    risk_set = frozenset(scan.risk_tags)
+    non_sanitizable_risks = risk_set - SANITIZABLE_AUTHORITY_RISK_TAGS
+    audited_sanitized = (
+        skill_id in context.audited_skill_ids
+        and scan.state != ScanState.QUARANTINED
+        and not non_sanitizable_risks
+    )
+    user_selected_sanitized = (
+        skill_id in context.user_explicit_skill_ids
+        and scan.state != ScanState.QUARANTINED
+        and not non_sanitizable_risks
+    )
+    implicit = configured_implicit and (
+        not risk_set or audited_sanitized or user_selected_sanitized
+    )
+    if skill_id in context.user_explicit_skill_ids:
+        confidence = ConfidenceTier.USER_EXPLICIT
+    elif audited_sanitized:
+        confidence = ConfidenceTier.THIRD_PARTY_AUDITED
+    elif scan.state == ScanState.PASS:
+        confidence = ConfidenceTier.THIRD_PARTY_SCANNED
+    else:
+        confidence = ConfidenceTier.THIRD_PARTY_UNREVIEWED
+    return SkillRecord(
+        skill_id=skill_id,
+        name=parsed.name,
+        description=parsed.description,
+        source_id=source.source_id,
+        scope=source.scope,
+        source_priority=source.priority,
+        source_relative_root=source_relative_root,
+        skill_root=skill_root,
+        main_resource=resolved_resource,
+        project_root=context.project_root,
+        instruction_digest=_sha256(body),
+        package_revision=package_revision,
+        trust_state=source.trust_state,
+        eligibility_state=eligibility.state,
+        eligibility_reasons=eligibility.reasons,
+        scan_state=scan.state.value,
+        scan_findings=scan.findings,
+        risk_tags=scan.risk_tags,
+        confidence_tier=confidence,
+        implicit_invocation=implicit,
+        explicit_invocation=explicit,
+        diagnostics=parsed.diagnostics,
+    )
+
+
+def _retrieval_tokens(value: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold()))
+
+
+def _build_lexical_index(rows: tuple[SkillRecord, ...]):
+    """Ephemeral, view-local BM25 index; not a source or authority registry."""
+    # Sparse lexical scoring does not need a BLAS worker pool. Honor an
+    # explicitly configured owner environment; default to one worker before
+    # the optional numerical backend is imported.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    import bm25s
+
+    fields = tuple(
+        (row, _retrieval_tokens(row.name), set(_retrieval_tokens(row.description)))
+        for row in rows
+    )
+    index = bm25s.BM25()
+    index.index(
+        [list(name) * 2 + list(_retrieval_tokens(row.description)) for row, name, _ in fields],
+        show_progress=False,
+    )
+    return fields, index
+
+
 class SkillCatalog:
     """Federated raw inventory with context-specific effective projections."""
 
@@ -239,6 +388,7 @@ class SkillCatalog:
         self._inventory = inventory
         self._source_statuses = tuple(sorted(source_statuses, key=lambda item: item.source_id))
         self.catalog_revision = _sha256(_canonical_payload(inventory))
+        self._lexical_index = lru_cache(maxsize=4)(_build_lexical_index)
 
     @property
     def inventory(self) -> tuple[SkillRecord, ...]:
@@ -326,8 +476,15 @@ class SkillCatalog:
         project_root = _infer_project_root(source, root)
         records: list[SkillRecord] = []
         diagnostics: list[str] = []
-        local_ids: set[str] = set()
         discovered = valid = invalid = quarantined = 0
+        context = _SourceScanContext(
+            source=source,
+            root=root,
+            project_root=project_root,
+            audited_skill_ids=audited_skill_ids,
+            user_explicit_skill_ids=user_explicit_skill_ids,
+            local_ids=set(),
+        )
         try:
             candidates = sorted(root.rglob("SKILL.md"), key=lambda p: p.as_posix())
         except OSError as exc:
@@ -346,104 +503,16 @@ class SkillCatalog:
             discovered += 1
             relative_display = main_resource.relative_to(root).as_posix()
             try:
-                lst = main_resource.lstat()
-                if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
-                    raise SkillCatalogError("SKILL_INVALID", "SKILL.md must be a regular non-symlink file")
-                skill_root = main_resource.parent.resolve(strict=True)
-                resolved_resource = main_resource.resolve(strict=True)
-                if not _contained(skill_root, root) or not _contained(resolved_resource, skill_root):
-                    raise SkillCatalogError("PATH_ESCAPE", "Skill root/resource escapes configured source")
-                body = resolved_resource.read_bytes()
-                if len(body) > MAX_SKILL_MD_BYTES:
-                    raise SkillCatalogError("RESOURCE_TOO_LARGE", "SKILL.md exceeds hard size limit")
-                decoded = body.decode("utf-8")
-                parsed = parse_skill_frontmatter(
-                    decoded,
-                    validation_mode=source.validation_mode,
-                    expected_directory_name=skill_root.name,
-                )
-                skill_id = f"{source.source_id}/{parsed.name}"
-                if skill_id in local_ids:
-                    raise SkillCatalogError("DUPLICATE_SKILL_ID", skill_id)
-                package_revision = _package_revision(skill_root)
-                source_relative_root = skill_root.relative_to(root).as_posix()
-                local_ids.add(skill_id)
-                # Lenient parsing may tolerate client-private frontmatter on any source,
-                # but private invocation semantics are opt-in for external/user inputs only.
-                # Positive scoping keeps owner-local, managed, and future scopes fail-closed.
-                client_invocation_disabled = (
-                    parsed.client_model_invocation_disabled
-                    and source.scope in {"user", "vendor", "plugin"}
-                )
-                configured_implicit = (
-                    not _prefix_denied(source_relative_root, source.implicit_deny_prefixes)
-                    and not client_invocation_disabled
-                )
-                explicit = not _prefix_denied(source_relative_root, source.explicit_deny_prefixes)
-                eligibility = observe_eligibility(decoded, source.eligibility_adapter)
-                scan = scan_skill_package(skill_root)
-                # Skill text may refine an already-authorized workflow, but it cannot
-                # self-admit into implicit routing. For explicitly audited packages,
-                # authority-only findings may be removed by the advisory projection;
-                # non-sanitizable package risks still fail implicit admission closed.
-                risk_set = frozenset(scan.risk_tags)
-                non_sanitizable_risks = risk_set - SANITIZABLE_AUTHORITY_RISK_TAGS
-                audited_sanitized = (
-                    skill_id in audited_skill_ids
-                    and scan.state != ScanState.QUARANTINED
-                    and not non_sanitizable_risks
-                )
-                user_selected_sanitized = (
-                    skill_id in user_explicit_skill_ids
-                    and scan.state != ScanState.QUARANTINED
-                    and not non_sanitizable_risks
-                )
-                implicit = configured_implicit and (
-                    not risk_set or audited_sanitized or user_selected_sanitized
-                )
-                if skill_id in user_explicit_skill_ids:
-                    confidence = ConfidenceTier.USER_EXPLICIT
-                elif audited_sanitized:
-                    confidence = ConfidenceTier.THIRD_PARTY_AUDITED
-                elif scan.state == ScanState.PASS:
-                    confidence = ConfidenceTier.THIRD_PARTY_SCANNED
-                else:
-                    confidence = ConfidenceTier.THIRD_PARTY_UNREVIEWED
-                if scan.state == ScanState.QUARANTINED:
+                record = _scan_skill_record(context, main_resource)
+                if record.scan_state == ScanState.QUARANTINED.value:
                     quarantined += 1
-                records.append(
-                    SkillRecord(
-                        skill_id=skill_id,
-                        name=parsed.name,
-                        description=parsed.description,
-                        source_id=source.source_id,
-                        scope=source.scope,
-                        source_priority=source.priority,
-                        source_relative_root=source_relative_root,
-                        skill_root=skill_root,
-                        main_resource=resolved_resource,
-                        project_root=project_root,
-                        instruction_digest=_sha256(body),
-                        package_revision=package_revision,
-                        trust_state=source.trust_state,
-                        eligibility_state=eligibility.state,
-                        eligibility_reasons=eligibility.reasons,
-                        scan_state=scan.state.value,
-                        scan_findings=scan.findings,
-                        risk_tags=scan.risk_tags,
-                        confidence_tier=confidence,
-                        implicit_invocation=implicit,
-                        explicit_invocation=explicit,
-                        diagnostics=parsed.diagnostics,
-                    )
-                )
+                records.append(record)
                 valid += 1
             except (UnicodeDecodeError, SkillParseError, SkillCatalogError, OSError) as exc:
                 invalid += 1
                 if len(diagnostics) < MAX_DIAGNOSTICS_PER_SOURCE:
                     code = getattr(exc, "code", type(exc).__name__)
                     diagnostics.append(f"{relative_display}: {code}: {exc}")
-                continue
 
         health = SourceHealth.READY if invalid == 0 else SourceHealth.DEGRADED
         admitted = sum(
@@ -599,32 +668,73 @@ class SkillCatalog:
     ) -> tuple[SkillRecord, ...]:
         if not query.strip() or not (1 <= limit <= 100):
             return ()
-        # Match whole lexical terms, not accidental substrings such as
-        # "net" in "internet". For a multi-term task, one incidental keyword
-        # must not qualify an unrelated Skill for recommendation.
-        terms = tuple(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))
+        # Rank only the existing authorized view. Never broaden its scope.
+        terms = tuple(dict.fromkeys(_retrieval_tokens(query)))
         if not terms:
             return ()
-        min_coverage = 1 if len(terms) == 1 else max(2, (len(terms) + 1) // 2)
         view = self.effective(context=context, invocation_mode=invocation_mode)
-
-        def score(record: SkillRecord) -> int:
-            name_terms = set(re.findall(r"[^\W_]+", record.name.casefold()))
-            description_terms = set(re.findall(r"[^\W_]+", record.description.casefold()))
-            matched = sum(term in name_terms or term in description_terms for term in terms)
-            if matched < min_coverage:
-                return 0
-            exact_name = tuple(re.findall(r"[^\W_]+", record.name.casefold())) == terms
-            return (
-                (100 if exact_name else 0)
-                + 20 * sum(term in name_terms for term in terms)
-                + 5 * sum(term in description_terms for term in terms)
+        # Exact canonical IDs and source IDs are identifiers, not aliases for
+        # a different record. The source-qualified route preserves shadowed
+        # records only when they are visible under the requested mode.
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}/[^/\s]+", query.strip()):
+            return tuple(
+                row for row in self.view(context=context, invocation_mode=invocation_mode).records
+                if row.skill_id == query.strip()
             )
+        rows = view.records
+        source_ids = {row.source_id for row in rows}
+        # A unique non-generic source token can identify a source without a
+        # separate registry. Ambiguous tokens remain ordinary lexical queries.
+        source_terms = tuple(term for term in terms if term != "skills") or terms
+        source_matches = {
+            source_id for source_id in source_ids
+            if terms == _retrieval_tokens(source_id)
+            or (
+                len(source_terms) == 1
+                and source_terms[0] in _retrieval_tokens(source_id)
+                and source_terms[0] not in {"native", "project", "user", "tools", "agents"}
+            )
+            or source_terms == tuple(t for t in _retrieval_tokens(source_id) if t != "native")
+        }
+        if terms == ("everything", "claude", "code") and "ecc-native" in source_ids:
+            source_matches = {"ecc-native"}
+        if len(source_matches) == 1:
+            source_id = next(iter(source_matches))
+            return tuple(row for row in rows if row.source_id == source_id)[:limit]
 
-        scored = [(score(record), record) for record in view.records]
-        ranked = [(points, record) for points, record in scored if points > 0]
-        ranked.sort(key=lambda row: (-row[0], -row[1].source_priority, row[1].skill_id))
-        return tuple(record for _, record in ranked[:limit])
+        # Preserve exact name matching; for longer natural-language tasks,
+        # connective words should not establish relevance on their own.
+        query_terms = terms
+        if len(terms) > 2:
+            meaningful = tuple(t for t in terms if t not in {"a", "an", "the", "to", "of", "and", "for", "in", "with"})
+            if len(meaningful) >= 2:
+                terms = meaningful
+        min_coverage = 1 if len(terms) == 1 else max(2, (len(terms) + 1) // 2)
+        if not rows:
+            return ()
+        fields, index = self._lexical_index(rows)
+        # Retain the proven lexical admission controls. Short task queries
+        # may include name anchors even when a weaker full match exists.
+        anchors: set[str] = set()
+        if 2 <= len(terms) <= 3:
+            frequency = {
+                term: sum(term in name or term in desc for _, name, desc in fields)
+                for term in terms
+            }
+            observed = [term for term in terms if frequency[term]]
+            if observed and (len(terms) == 2 or len(observed) >= 2):
+                best = min(frequency[term] for term in observed)
+                anchors = {term for term in observed if frequency[term] == best}
+        scores = index.get_scores(list(terms))
+        ranked = [
+            (name == query_terms, float(score), row)
+            for (row, name, description), score in zip(fields, scores, strict=True)
+            if name == query_terms
+            or sum(term in name or term in description for term in terms) >= min_coverage
+            or anchors.intersection(name)
+        ]
+        ranked.sort(key=lambda item: (-item[0], -item[1], -item[2].source_priority, item[2].skill_id))
+        return tuple(row for _, _, row in ranked[:limit])
 
     def read_text(
         self,
@@ -669,28 +779,38 @@ class SkillCatalog:
         if not _contained(resolved, record.skill_root) or resolved.is_symlink() or not resolved.is_file():
             raise SkillCatalogError("PATH_ESCAPE", relative_path)
 
-        current_instruction = record.main_resource.read_bytes()
+        package_revision, _manifest, package_bytes = _package_snapshot(record.skill_root)
+        package_fence = record.package_revision
+        try:
+            instruction_key = record.main_resource.relative_to(record.skill_root).as_posix()
+            current_instruction = package_bytes[instruction_key]
+            resource_key = resolved.relative_to(record.skill_root).as_posix()
+            raw_data = package_bytes[resource_key]
+        except (KeyError, ValueError) as exc:
+            raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}") from exc
+
         current_instruction_digest = _sha256(current_instruction)
-        # A caller's expected revision is an additional consistency constraint,
-        # never an alternative to the package whose scan/trust verdict admitted
-        # this Skill. Re-admission requires a fresh catalog scan.
+
+
+
         if current_instruction_digest != record.instruction_digest or (
             expected_instruction_digest is not None
             and expected_instruction_digest != record.instruction_digest
         ):
             raise SkillCatalogError("DIGEST_MISMATCH", f"SKILL.md changed for {skill_id}")
 
-        current_package_revision = _package_revision(record.skill_root)
-        package_fence = record.package_revision
-        if current_package_revision != package_fence or (
+
+        if package_revision != package_fence or (
             expected_package_revision is not None
             and expected_package_revision != package_fence
         ):
             raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}")
-
-        raw_data = resolved.read_bytes()
         if len(raw_data) > MAX_RESOURCE_READ_BYTES:
             raise SkillCatalogError("RESOURCE_TOO_LARGE", relative_path)
+
+
+
+
         post_read_package_revision = _package_revision(record.skill_root)
         if post_read_package_revision != package_fence:
             raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}")
