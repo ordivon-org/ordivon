@@ -25,7 +25,7 @@ impl PgRuntimeServer {
         // cannot invoke the physical relinquishment through ordinary /mcp.
         self.require_claim_release_authority(&name)?;
         claim_only_route_guard(self.claim_release_ingress, &name)?;
-        let release_ready=self.release_ready();
+        let release_ready=release_readiness_for_call(&name, || self.release_ready());
         if !Self::catalog_enabled(release_ready).iter().any(|t|t.name.as_ref()==name) {
             return Err(McpError::invalid_params("Tool is not implemented by the PG vertical", None));
         }
@@ -291,3 +291,46 @@ impl PgRuntimeServer {
             Err(e) => Ok(CallToolResult::structured_error(json!({"error":e}))),
         }
     }}
+
+// Only these two operations consume release readiness. Other tool membership
+// is independent of the release operator; avoid probing an unrelated service.
+fn release_readiness_for_call(name: &str, probe: impl FnOnce() -> bool) -> bool {
+    matches!(name, "runtime.describe" | "release.apply") && probe()
+}
+
+#[cfg(test)]
+mod release_probe_scope_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn release_probe_scope_preserves_catalog_and_skips_unrelated_calls() {
+        let off: BTreeSet<_> = PgRuntimeServer::catalog_enabled(false).into_iter()
+            .map(|t| t.name.to_string()).collect();
+        let on: BTreeSet<_> = PgRuntimeServer::catalog_enabled(true).into_iter()
+            .map(|t| t.name.to_string()).collect();
+        let difference: Vec<_> = on.difference(&off).map(String::as_str).collect();
+        assert_eq!(difference, vec!["release.apply"]);
+        assert!(off.is_subset(&on));
+        let mut names = on;
+        names.insert("unimplemented.test".into());
+        for name in names {
+            for ready in [false, true] {
+                let calls = Cell::new(0);
+                let result = release_readiness_for_call(&name, || {
+                    calls.set(calls.get() + 1);
+                    ready
+                });
+                let needs_probe = matches!(name.as_str(), "runtime.describe" | "release.apply");
+                assert_eq!(calls.get(), u32::from(needs_probe), "{name}");
+                assert_eq!(result, needs_probe && ready, "{name}");
+                let actual = PgRuntimeServer::catalog_enabled(result).iter()
+                    .any(|t| t.name.as_ref() == name.as_str());
+                let previous = PgRuntimeServer::catalog_enabled(ready).iter()
+                    .any(|t| t.name.as_ref() == name.as_str());
+                assert_eq!(actual, previous, "{name}");
+            }
+        }
+    }
+}
