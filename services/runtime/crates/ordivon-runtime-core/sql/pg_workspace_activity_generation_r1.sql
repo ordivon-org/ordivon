@@ -22,6 +22,28 @@ INSERT INTO workspace_job_activity(workspace_id,generation,last_created_at_ms)
  SELECT workspace_id,COUNT(*),MAX(created_at_ms) FROM jobs GROUP BY workspace_id;
 CREATE INDEX idx_workspace_job_activity_expiry
  ON workspace_job_activity(last_created_at_ms,workspace_id);
+-- Preserve the monotone witness even if a legacy Runtime writer has broad DML
+-- privileges. Schema owner/superuser DDL remains an operator trust boundary.
+CREATE FUNCTION runtime_workspace_activity_monotone() RETURNS trigger
+ LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP <> 'UPDATE' THEN
+   RAISE EXCEPTION 'Runtime Workspace activity cannot be discarded';
+ END IF;
+ IF NEW.workspace_id IS DISTINCT FROM OLD.workspace_id
+    OR NEW.generation < OLD.generation
+    OR NEW.last_created_at_ms < OLD.last_created_at_ms THEN
+   RAISE EXCEPTION 'Runtime Workspace activity cannot move backwards';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER runtime_workspace_activity_monotone
+ BEFORE UPDATE OR DELETE ON workspace_job_activity
+ FOR EACH ROW EXECUTE FUNCTION runtime_workspace_activity_monotone();
+CREATE TRIGGER runtime_workspace_activity_no_truncate
+ BEFORE TRUNCATE ON workspace_job_activity
+ FOR EACH STATEMENT EXECUTE FUNCTION runtime_workspace_activity_monotone();
+
 -- INSERT only: exact replay and rollback cannot advance the projection.
 -- A retired Workspace's row persists across ledger pruning and ID reuse.
 CREATE FUNCTION runtime_workspace_job_activity_insert() RETURNS trigger

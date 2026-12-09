@@ -187,7 +187,8 @@ impl PgRuntime {
             let row = tx.query_one(
                 "SELECT COALESCE(g.generation,0), g.last_created_at_ms,
                         FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint,
-                        EXISTS (SELECT 1 FROM jobs WHERE workspace_id=$1)
+                        (SELECT COUNT(*)::bigint FROM jobs WHERE workspace_id=$1),
+                        (SELECT MAX(created_at_ms) FROM jobs WHERE workspace_id=$1)
                    FROM (SELECT $1::text AS workspace_id) w
                    LEFT JOIN workspace_job_activity g USING(workspace_id)",
                 &[&request.workspace_id],
@@ -195,11 +196,12 @@ impl PgRuntime {
             let generation: i64 = row.get(0);
             let last: Option<i64> = row.get(1);
             let now: i64 = row.get(2);
-            let has_history: bool = row.get(3);
-            if has_history && generation == 0 {
+            let job_count: i64 = row.get(3);
+            let latest_job: Option<i64> = row.get(4);
+            if generation < job_count || latest_job.is_some_and(|t| last.is_none_or(|g| g < t)) {
                 return Err(RuntimeError::new(
                     RuntimeErrorCode::WorkspaceStateMismatch,
-                    "missing durable Workspace admission generation",
+                    "missing or inconsistent durable Workspace admission generation",
                     Some("age24Fence"),
                     false,
                 ));

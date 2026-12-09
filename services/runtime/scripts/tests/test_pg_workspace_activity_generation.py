@@ -67,5 +67,35 @@ class NativeWorkspaceActivityGenerationTests(unittest.TestCase):
                 admit(db,"foreign",50,"other")
                 self.assertEqual(witness(db),(6,3))
                 self.assertEqual(witness(db,"other"),(1,50))
+                # A legacy ordinary writer's DML cannot roll back the witness.
+                role = "activity_fixture_" + uuid.uuid4().hex
+                db.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(role)))
+                try:
+                    db.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                        sql.Identifier(schema), sql.Identifier(role)))
+                    db.execute(sql.SQL("GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON ALL TABLES IN SCHEMA {} TO {}").format(
+                        sql.Identifier(schema), sql.Identifier(role)))
+                    db.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(role)))
+                    try:
+                        for mutation in (
+                            "UPDATE workspace_job_activity SET generation=1 WHERE workspace_id='w'",
+                            "UPDATE workspace_job_activity SET last_created_at_ms=0 WHERE workspace_id='w'",
+                            "UPDATE workspace_job_activity SET workspace_id='changed' WHERE workspace_id='w'",
+                            "DELETE FROM workspace_job_activity WHERE workspace_id='w'",
+                            "TRUNCATE workspace_job_activity",
+                        ):
+                            with self.subTest(mutation=mutation), self.assertRaises(psycopg.Error):
+                                db.execute(mutation)
+                        self.assertEqual(witness(db),(6,3))
+                        admit(db,"role-normal",4)
+                        self.assertEqual(witness(db),(7,4))
+                        db.execute("UPDATE jobs SET resolution='failed' WHERE job_id='role-normal'")
+                        self.assertEqual(witness(db),(7,4))
+                    finally:
+                        db.execute("RESET ROLE")
+                finally:
+                    db.execute(sql.SQL("DROP OWNED BY {}").format(sql.Identifier(role)))
+                    db.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(role)))
+
             finally:
                 db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
