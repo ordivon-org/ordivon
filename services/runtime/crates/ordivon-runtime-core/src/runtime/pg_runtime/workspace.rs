@@ -490,151 +490,159 @@ mod workspace_active_consumer_tests {
         )
         .unwrap();
 
-        let exact = pg
-            .query(
-                &workspace_consumer_sql(
-                    "j.job_id",
-                    "j.workspace_id=$1",
-                    " ORDER BY j.created_at_ms DESC",
-                ),
-                &[&"ws-contract"],
-            )
-            .unwrap()
-            .iter()
-            .map(|row| row.get::<_, String>(0))
-            .collect::<Vec<_>>();
-        let ids = vec!["ws-contract".to_string()];
-        let list = pg
-            .query(
-                &workspace_consumer_sql(
-                    "j.workspace_id,j.job_id",
-                    "j.workspace_id = ANY($1::TEXT[])",
-                    " ORDER BY j.created_at_ms DESC",
-                ),
-                &[&ids],
-            )
-            .unwrap()
-            .iter()
-            .map(|row| row.get::<_, String>(1))
-            .collect::<Vec<_>>();
-        let close_count: i64 = pg
-            .query_one(
-                &workspace_consumer_sql("count(*)", "j.workspace_id=$1", ""),
-                &[&"ws-contract"],
-            )
-            .unwrap()
-            .get(0);
-        let plans = pg
-            .query(
-                &workspace_consumer_sql("j.execution_plan_json", "j.workspace_id=$1", ""),
-                &[&"ws-contract"],
-            )
-            .unwrap()
-            .iter()
-            .map(|row| row.get::<_, String>(0))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            exact,
-            vec!["pending", "held-terminal", "unsettled-terminal"]
-        );
-        assert_eq!(list, exact, "get/list must not hide PG-held consumers");
-        assert_eq!(
-            close_count, 3,
-            "close must protect every projected consumer"
-        );
-        assert_eq!(plans.len(), 3, "mutate must see the same PG consumers");
-        assert!(plans.contains(&"held-plan".to_string()));
-        assert!(!plans.contains(&"released-plan".to_string()));
-
-        // Independent counterexamples: each mutation changes the durable
-        // evidence of a previously fully settled Job, not a file layout.
-        // Every restore must remove the extra protection root again.
-        for (change, restore) in [
-            (
-                "UPDATE attempts SET state='running' WHERE attempt_id='a-released'",
-                "UPDATE attempts SET state='succeeded' WHERE attempt_id='a-released'",
-            ),
-            (
-                "UPDATE attempts SET state='future_state' WHERE attempt_id='a-released'",
-                "UPDATE attempts SET state='succeeded' WHERE attempt_id='a-released'",
-            ),
-            (
-                "UPDATE attempts SET finished_at_ms=NULL WHERE attempt_id='a-released'",
-                "UPDATE attempts SET finished_at_ms=1 WHERE attempt_id='a-released'",
-            ),
-            (
-                "UPDATE attempts SET result_digest='' WHERE attempt_id='a-released'",
-                "UPDATE attempts SET result_digest='result' WHERE attempt_id='a-released'",
-            ),
-            (
-                "DELETE FROM concurrency_reservations WHERE attempt_id='a-released'",
-                "INSERT INTO concurrency_reservations VALUES ('a-released','released',1)",
-            ),
-            (
-                "UPDATE concurrency_reservations SET state='unknown' WHERE attempt_id='a-released'",
-                "UPDATE concurrency_reservations SET state='released' WHERE attempt_id='a-released'",
-            ),
-            (
-                "UPDATE concurrency_reservations SET released_at_ms=NULL WHERE attempt_id='a-released'",
-                "UPDATE concurrency_reservations SET released_at_ms=1 WHERE attempt_id='a-released'",
-            ),
-            (
-                "INSERT INTO job_allocations VALUES ('a-released','active',NULL)",
-                "DELETE FROM job_allocations WHERE attempt_id='a-released'",
-            ),
-            (
-                "INSERT INTO job_allocations VALUES ('a-released','released',NULL)",
-                "DELETE FROM job_allocations WHERE attempt_id='a-released'",
-            ),
-            (
-                "UPDATE jobs SET current_attempt_id='a-released' WHERE job_id='released-terminal'",
-                "UPDATE jobs SET current_attempt_id=NULL WHERE job_id='released-terminal'",
-            ),
-            (
-                "UPDATE attempts SET state='failed' WHERE attempt_id='a-released'",
-                "UPDATE attempts SET state='succeeded' WHERE attempt_id='a-released'",
-            ),
-            (
-                "INSERT INTO jobs VALUES ('missing-attempt','ws-contract','succeeded','plan',5,NULL)",
-                "DELETE FROM jobs WHERE job_id='missing-attempt'",
-            ),
-        ] {
-            let count = |pg: &mut postgres::Client| -> i64 {
-                pg.query_one(
+        // Assert the observable contract, not the SQL spelling. Each projection
+        // must return exactly the same protected roots, including the plans
+        // consumed by mutation and the count consumed by retirement.
+        fn assert_projections(pg: &mut postgres::Client, expected: &[(&str, &str)]) {
+            let mut expected_ids: Vec<_> = expected.iter().map(|(id, _)| id.to_string()).collect();
+            expected_ids.sort();
+            let mut expected_plans: Vec<_> =
+                expected.iter().map(|(_, plan)| plan.to_string()).collect();
+            expected_plans.sort();
+            let exact: Vec<String> = pg
+                .query(
+                    &workspace_consumer_sql("j.job_id", "j.workspace_id=$1", " ORDER BY j.job_id"),
+                    &[&"ws-contract"],
+                )
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            let ids = vec!["ws-contract".to_string()];
+            let list: Vec<(String, String)> = pg
+                .query(
+                    &workspace_consumer_sql(
+                        "j.workspace_id,j.job_id",
+                        "j.workspace_id = ANY($1::TEXT[])",
+                        " ORDER BY j.job_id",
+                    ),
+                    &[&ids],
+                )
+                .unwrap()
+                .iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            let expected_list: Vec<_> = expected_ids
+                .iter()
+                .map(|id| ("ws-contract".to_string(), id.clone()))
+                .collect();
+            let close_count: i64 = pg
+                .query_one(
                     &workspace_consumer_sql("count(*)", "j.workspace_id=$1", ""),
                     &[&"ws-contract"],
                 )
                 .unwrap()
-                .get(0)
-            };
-            pg.batch_execute(change).unwrap();
-            assert_eq!(count(&mut pg), 4, "{change}");
-            pg.batch_execute(restore).unwrap();
-            assert_eq!(count(&mut pg), 3, "{restore}");
+                .get(0);
+            let plans: Vec<String> = pg
+                .query(
+                    &workspace_consumer_sql(
+                        "j.execution_plan_json",
+                        "j.workspace_id=$1",
+                        " ORDER BY j.execution_plan_json",
+                    ),
+                    &[&"ws-contract"],
+                )
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert_eq!(exact, expected_ids, "get");
+            assert_eq!(list, expected_list, "list");
+            assert_eq!(close_count, expected.len() as i64, "close");
+            assert_eq!(plans, expected_plans, "mutate");
         }
-    }
+        let baseline = [
+            ("pending", "pending-plan"),
+            ("held-terminal", "held-plan"),
+            ("unsettled-terminal", "unsettled-plan"),
+        ];
+        assert_projections(&mut pg, &baseline);
 
-    #[test]
-    fn workspace_consumer_sql_reuses_one_pg_ownership_predicate() {
-        for query in [
-            workspace_consumer_sql("count(*)", "j.workspace_id=$1", ""),
-            workspace_consumer_sql("j.execution_plan_json", "j.workspace_id=$1", ""),
-            workspace_consumer_sql("j.job_id", "j.workspace_id=$1", ""),
-            workspace_consumer_sql(
-                "j.workspace_id,j.job_id",
-                "j.workspace_id = ANY($1::TEXT[])",
-                "",
+        // Independent counterexamples: each mutation changes the durable
+        // evidence of a previously fully settled Job, not a file layout.
+        // Every restore must remove the extra protection root again.
+        for (change, restore, added) in [
+            (
+                "UPDATE attempts SET state='running' WHERE attempt_id='a-released'",
+                "UPDATE attempts SET state='succeeded' WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE attempts SET state='future_state' WHERE attempt_id='a-released'",
+                "UPDATE attempts SET state='succeeded' WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE attempts SET finished_at_ms=NULL WHERE attempt_id='a-released'",
+                "UPDATE attempts SET finished_at_ms=1 WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE attempts SET result_digest='' WHERE attempt_id='a-released'",
+                "UPDATE attempts SET result_digest='result' WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "DELETE FROM concurrency_reservations WHERE attempt_id='a-released'",
+                "INSERT INTO concurrency_reservations VALUES ('a-released','released',1)",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE concurrency_reservations SET state='unknown' WHERE attempt_id='a-released'",
+                "UPDATE concurrency_reservations SET state='released' WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE concurrency_reservations SET released_at_ms=NULL WHERE attempt_id='a-released'",
+                "UPDATE concurrency_reservations SET released_at_ms=1 WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "INSERT INTO job_allocations VALUES ('a-released','active',NULL)",
+                "DELETE FROM job_allocations WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "INSERT INTO job_allocations VALUES ('a-released','released',NULL)",
+                "DELETE FROM job_allocations WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE jobs SET current_attempt_id='a-released' WHERE job_id='released-terminal'",
+                "UPDATE jobs SET current_attempt_id=NULL WHERE job_id='released-terminal'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "UPDATE attempts SET state='failed' WHERE attempt_id='a-released'",
+                "UPDATE attempts SET state='succeeded' WHERE attempt_id='a-released'",
+                ("released-terminal", "released-plan"),
+            ),
+            (
+                "INSERT INTO jobs VALUES ('missing-attempt','ws-contract','succeeded','plan',5,NULL)",
+                "DELETE FROM jobs WHERE job_id='missing-attempt'",
+                ("missing-attempt", "plan"),
             ),
         ] {
-            assert!(query.contains(WORKSPACE_ACTIVE_OR_HELD));
-            assert!(query.contains("r.state IS DISTINCT FROM 'released'"));
-            assert!(query.contains("j.resolution IS NULL"));
-            // PostgreSQL can hash this ownership set once for the bounded
-            // Workspace page; a correlated EXISTS can degenerate into one
-            // nested-loop probe per historical Job under a large ledger.
-            assert!(query.contains("j.job_id IN ("));
-            assert!(query.contains("WITH scoped_jobs AS MATERIALIZED"));
+            pg.batch_execute(change).unwrap();
+            let mut expected = baseline.to_vec();
+            expected.push(added);
+            assert_projections(&mut pg, &expected);
+            pg.batch_execute(restore).unwrap();
+            assert_projections(&mut pg, &baseline);
         }
+
+        // Positive reachability: resolve each of the three protected roots
+        // using complete terminal witnesses, without changing the unrelated
+        // Workspace. All four consumers must observe the same empty set.
+        pg.batch_execute(
+            "UPDATE jobs SET resolution='succeeded' WHERE job_id='pending';
+             INSERT INTO attempts VALUES ('a-pending','pending',1,'succeeded',1,'result');
+             INSERT INTO concurrency_reservations VALUES ('a-pending','released',1);
+             UPDATE attempts SET state='succeeded' WHERE attempt_id='a-held';
+             UPDATE concurrency_reservations SET state='released',released_at_ms=1 WHERE attempt_id='a-held';
+             UPDATE attempts SET state='succeeded',finished_at_ms=1,result_digest='result' WHERE attempt_id='a-old';"
+        ).unwrap();
+        assert_projections(&mut pg, &[]);
     }
 }
 
