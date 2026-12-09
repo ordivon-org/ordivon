@@ -308,6 +308,40 @@ sys.modules[queue_spec.name] = queue_module
 queue_spec.loader.exec_module(queue_module)
 
 
+def test_queue_peak_lower_bound_never_imposes_a_same_timestamp_order() -> None:
+    from itertools import combinations_with_replacement, permutations
+
+    # Independent oracle: enumerate every legal ordering, then hide its subsecond order.
+    possible: dict[tuple[int, ...], set[int]] = {}
+    events = ((1, 1), (1, -1), (2, 1), (2, -1))
+    for order in permutations(range(4)):
+        if order.index(0) > order.index(1) or order.index(2) > order.index(3):
+            continue
+        depth = peak = 0
+        for idx in order:
+            depth += events[idx][1]
+            peak = max(peak, depth)
+        for ticks in combinations_with_replacement(range(4), 4):
+            key = tuple(ticks[order.index(idx)] for idx in range(4))
+            possible.setdefault(key, set()).add(peak)
+
+    def observed(key):
+        episodes = {}
+        for (pr, sign), tick in zip(events, key, strict=True):
+            if tick is not None:
+                episodes.setdefault(str(pr), []).append({
+                    "event": "added_to_merge_queue" if sign > 0 else "removed_from_merge_queue",
+                    "created_at": f"2026-12-09T00:00:{tick:02d}Z",
+                })
+        snap = queue_module.ProviderSnapshot("o/r", [{"number": 1}, {"number": 2}], episodes, [], {})
+        return queue_module.analyze(snap)["metrics"]["observedPeakQueueDepthLowerBound"]
+
+    for key, peaks in possible.items():
+        assert observed(key) == min(peaks), key
+    # An unmatched entry is a witness at one instant, not perpetual membership.
+    assert observed((0, None, 1, 2)) == 1
+
+
 def test_queue_telemetry_provider_projection_is_deterministic() -> None:
     snapshot = queue_module.ProviderSnapshot(
         repository="o/r",
