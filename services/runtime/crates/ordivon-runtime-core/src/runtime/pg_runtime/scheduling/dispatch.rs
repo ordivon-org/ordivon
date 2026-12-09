@@ -2,10 +2,10 @@
 use super::failure_policy::{decode_accepted_candidate, is_job_scoped_reconciliation_error};
 use super::issue_writer::record_scheduler_issue;
 use super::native_capacity::native_resource_error;
-use super::policy::{PendingCandidate, SchedulerPreflight, next_candidate};
+use super::policy::{next_candidate, PendingCandidate, SchedulerPreflight};
 use super::{
-    JobCancelRequest, PENDING_JOBS_SQL, PgAdmissionStore, PgRuntime, RuntimeErrorCode,
-    RuntimeExecutionPlan, RuntimeResult, decode, io, json,
+    decode, io, json, JobCancelRequest, PgAdmissionStore, PgRuntime, RuntimeErrorCode,
+    RuntimeExecutionPlan, RuntimeResult, PENDING_JOBS_SQL,
 };
 use crate::resource_scheduling::{
     NodeResources, ResourceRequest, ResourceScheduling, WorkspaceAccess,

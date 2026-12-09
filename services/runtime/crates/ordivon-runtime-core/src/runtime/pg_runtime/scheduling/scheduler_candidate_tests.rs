@@ -84,11 +84,9 @@ fn missing_node_observation_is_not_resource_infeasible() {
     assert!(error.retryable);
     assert_eq!(error.field.as_deref(), Some("scheduling.resources"));
     assert!(!is_job_scoped_reconciliation_error(&error));
-    assert!(
-        !error
-            .message
-            .contains("resource pressure or workspace lease")
-    );
+    assert!(!error
+        .message
+        .contains("resource pressure or workspace lease"));
 }
 
 #[test]

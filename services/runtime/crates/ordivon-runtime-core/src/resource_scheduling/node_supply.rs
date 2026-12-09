@@ -320,7 +320,7 @@ impl NodeResources {
 
 #[cfg(test)]
 mod native_allocation_scope_tests {
-    use super::{ResourceBounds, max_or_number};
+    use super::{max_or_number, ResourceBounds};
 
     #[test]
     fn execution_slice_takes_tightest_parent_limits() {
@@ -466,16 +466,12 @@ mod native_allocation_scope_tests {
             pid_capacity: 100,
             pids_available: 90,
         };
-        assert!(
-            resources
-                .constrain("100 0", "max", "0", "max", "1")
-                .is_err()
-        );
-        assert!(
-            resources
-                .constrain("unknown", "max", "0", "max", "1")
-                .is_err()
-        );
+        assert!(resources
+            .constrain("100 0", "max", "0", "max", "1")
+            .is_err());
+        assert!(resources
+            .constrain("unknown", "max", "0", "max", "1")
+            .is_err());
     }
 }
 

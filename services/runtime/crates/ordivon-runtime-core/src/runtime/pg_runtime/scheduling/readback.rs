@@ -2,8 +2,8 @@
 use super::dispatch::observe_active_preflight;
 use super::failure_policy::decode_accepted_candidate;
 use super::native_capacity::native_resource_error;
-use super::policy::{PendingCandidate, scheduling_readback};
-use super::{PgAdmissionStore, PgRuntime, RuntimeResult, SCHEDULING_READBACK_SQL, decode, io, now};
+use super::policy::{scheduling_readback, PendingCandidate};
+use super::{decode, io, now, PgAdmissionStore, PgRuntime, RuntimeResult, SCHEDULING_READBACK_SQL};
 use crate::resource_scheduling::{NodeResources, PlacementObservation, PlacementOutcome};
 
 impl PgRuntime {
@@ -158,30 +158,24 @@ mod tests {
             scheduler_issue_observation(&same, Some("a"), Some(&encoded)).unwrap(),
             Some(issue)
         );
-        assert!(
-            scheduler_issue_observation(&same, Some("a"), None)
-                .unwrap()
-                .is_none()
-        );
+        assert!(scheduler_issue_observation(&same, Some("a"), None)
+            .unwrap()
+            .is_none());
         assert!(
             scheduler_issue_observation(&same, Some("b"), Some(&encoded))
                 .unwrap()
                 .is_none()
         );
-        assert!(
-            scheduler_issue_observation(&same, None, Some(&encoded))
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            scheduler_issue_observation(
-                &json!({"attempts": [{"attemptId": "a"}, {"attemptId": "b"}]}),
-                Some("a"),
-                Some(&encoded)
-            )
+        assert!(scheduler_issue_observation(&same, None, Some(&encoded))
             .unwrap()
-            .is_none()
-        );
+            .is_none());
+        assert!(scheduler_issue_observation(
+            &json!({"attempts": [{"attemptId": "a"}, {"attemptId": "b"}]}),
+            Some("a"),
+            Some(&encoded)
+        )
+        .unwrap()
+        .is_none());
     }
 
     #[test]
@@ -202,15 +196,13 @@ mod tests {
             assert!(allocation_observation(&value, Some("a"), Some(-1), None).is_none());
         }
         assert!(allocation_observation(&json!({}), Some("a"), Some(100), None).is_none());
-        assert!(
-            allocation_observation(
-                &json!({"attempts":[{"attemptId":"a"},{"attemptId":"b"}]}),
-                Some("a"),
-                Some(100),
-                None
-            )
-            .is_none()
-        );
+        assert!(allocation_observation(
+            &json!({"attempts":[{"attemptId":"a"},{"attemptId":"b"}]}),
+            Some("a"),
+            Some(100),
+            None
+        )
+        .is_none());
     }
 }
 
@@ -280,7 +272,14 @@ mod placement_native_tests {
         let dsn = std::env::var("ORDIVON_PG_TEST_DSN").unwrap();
         let client = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
         let mut db = PgAdmissionStore { client };
-        assert!(db.client.query_one("SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''", &[]).unwrap().get::<_,bool>(0));
+        assert!(db
+            .client
+            .query_one(
+                "SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0));
         db.client.batch_execute("
             CREATE TEMP TABLE jobs(job_id text PRIMARY KEY,workspace_id text,current_attempt_id text,desired_state text,resolution text);
             CREATE TEMP TABLE attempts(attempt_id text PRIMARY KEY,job_id text,state text);

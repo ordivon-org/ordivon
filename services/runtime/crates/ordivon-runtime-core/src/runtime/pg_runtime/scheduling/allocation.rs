@@ -3,8 +3,8 @@ use super::native_capacity::native_resource_error;
 #[cfg(not(windows))]
 use super::native_capacity::unspent_native_allocation;
 use super::{
-    AttemptRecord, PgAdmissionStore, PgRuntime, RuntimeError, RuntimeExecutionPlan, RuntimeResult,
-    decode, encode, io, now,
+    decode, encode, io, now, AttemptRecord, PgAdmissionStore, PgRuntime, RuntimeError,
+    RuntimeExecutionPlan, RuntimeResult,
 };
 use crate::resource_scheduling::{
     NodeResources, ResourceRequest, ResourceScheduling, WorkspaceAccess,

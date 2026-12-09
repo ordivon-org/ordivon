@@ -22,7 +22,7 @@ use failure_policy::{decode_accepted_candidate, is_job_scoped_reconciliation_err
 #[cfg(test)]
 use native_capacity::{native_resource_error, unspent_native_allocation};
 #[cfg(test)]
-use policy::{PendingCandidate, SchedulerPreflight, next_candidate};
+use policy::{next_candidate, PendingCandidate, SchedulerPreflight};
 #[cfg(test)]
 use std::collections::BTreeMap;
 
