@@ -59,8 +59,18 @@ proptest::proptest! {
     }
 }
 
+// The two formal obligations share one oracle but execute disjoint resolution domains.
 #[test]
-fn readback_coherence_matches_independent_state_and_evidence_matrix() {
+fn terminal_requires_corresponding_attempt_evidence_and_released_capacity() {
+    assert_readback_coherence_matrix(false);
+}
+
+#[test]
+fn orphan_never_projects_as_released_capacity() {
+    assert_readback_coherence_matrix(true);
+}
+
+fn assert_readback_coherence_matrix(orphaned_resolution: bool) {
     let active = ["accepted", "starting", "running", "stopping", "recovering"];
     let terminal = [
         "succeeded",
@@ -78,6 +88,9 @@ fn readback_coherence_matches_independent_state_and_evidence_matrix() {
         .chain([Some("running"), Some(""), Some("LOST")]);
     for state in states {
         for resolution in resolutions.clone() {
+            if (resolution == Some("orphaned")) != orphaned_resolution {
+                continue;
+            }
             for current in [None, Some("a"), Some("other")] {
                 for reservation in ["active", "released", "held_orphaned", "", "unknown"] {
                     for result in [None, Some(""), Some("sha256:receipt")] {
@@ -117,6 +130,9 @@ fn readback_coherence_matches_independent_state_and_evidence_matrix() {
                 }
             }
         }
+    }
+    if orphaned_resolution {
+        return;
     }
     for bad in ["", "RUN", " run", "unknown"] {
         let mut s = snapshot();
