@@ -189,9 +189,11 @@ jobs:
               has_owner_tasks=true
             fi
           done
-          printf 'has_owner_tasks=%s\n' "$has_owner_tasks" >> "$GITHUB_OUTPUT"
-          printf 'gateway_observation_formal=%s\n' "$gateway_witness" >> "$GITHUB_OUTPUT"
-          printf 'owners=%s\n' "$(IFS=,; echo "${owners[*]-}")" >> "$GITHUB_OUTPUT"
+          {
+            printf 'has_owner_tasks=%s\n' "$has_owner_tasks"
+            printf 'gateway_observation_formal=%s\n' "$gateway_witness"
+            printf 'owners=%s\n' "$(IFS=,; echo "${owners[*]-}")"
+          } >> "$GITHUB_OUTPUT"
           runtime=false
           for selected in "${owners[@]-}"; do
             [[ "$selected" == "runtime" ]] && runtime=true
