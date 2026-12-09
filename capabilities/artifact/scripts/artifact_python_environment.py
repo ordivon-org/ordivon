@@ -237,7 +237,7 @@ def plan()->dict[str,Any]:
         and current.get('ready')
         and current.get('generationId')==desired_generation_id
     )
-    return {'schemaVersion':1,'kind':'artifact-python-environment-plan','mainSourceAuthority':ROOT.resolve()==MAIN.resolve(),'stableRoot':lock['stableRoot'],'stablePython':lock['stablePython'],'uvProjectReady':project is not None,'pythonReady':python is not None,'generationSpec':spec,'desiredGenerationId':desired_generation_id,'current':current,'currentMatchesDesired':current_matches_desired,'issues':issues,'applyEligible':ROOT.resolve()==MAIN.resolve() and project is not None and python is not None}
+    return {'schemaVersion':1,'kind':'artifact-python-environment-plan','mainSourceAuthority':ROOT.resolve()==MAIN.resolve(),'stableRoot':lock['stableRoot'],'stablePython':current['stablePython'],'uvProjectReady':project is not None,'pythonReady':python is not None,'generationSpec':spec,'desiredGenerationId':desired_generation_id,'current':current,'currentMatchesDesired':current_matches_desired,'issues':issues,'applyEligible':ROOT.resolve()==MAIN.resolve() and project is not None and python is not None}
 
 
 def main()->int:
