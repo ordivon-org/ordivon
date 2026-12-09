@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data import git_sources, git_transport
+from test_git_blob_plan import make_repo
 
 
 class GitTransportTests(unittest.TestCase):
@@ -111,27 +112,8 @@ class GitTransportTests(unittest.TestCase):
             with self.subTest(algorithm=algorithm), TemporaryDirectory() as tmp:
                 repo = Path(tmp)
 
-                def git(*args):
-                    return subprocess.check_output(
-                        ["/usr/bin/git", "-C", tmp, *args]
-                    ).strip()
-
-                git("init", "-q", "--object-format=" + algorithm)
-                path = repo / "owner" / "odps.json"
-                path.parent.mkdir()
                 payload = b"metadata\n\0"
-                path.write_bytes(payload)
-                git("add", ".")
-                git(
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@example.invalid",
-                    "commit",
-                    "-qm",
-                    "fixture",
-                )
-                commit = git("rev-parse", "HEAD").decode("ascii")
+                commit = make_repo(repo, algorithm, {"owner": payload})
                 observations = []
                 actual_capture = git_transport.capture_git_output
 
