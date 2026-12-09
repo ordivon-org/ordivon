@@ -1,8 +1,8 @@
 # Native PG payload from the qualified installed source cut f90954599a9ed4136ecc8f688d3c52a0be229077
 pkgname=ordivon-runtime-pg-payload
 pkgver=0.1.2.rf90954599a9e
-pkgrel=1
-pkgdesc='Ordivon PostgreSQL Runtime payload and native workspace lifecycle'
+pkgrel=2
+pkgdesc='Ordivon PostgreSQL Runtime binary pair and shared support'
 arch=('x86_64')
 license=('Apache-2.0')
 depends=('glibc' 'gcc-libs' 'python' 'python-psycopg' 'systemd' 'postgresql')
@@ -14,10 +14,7 @@ package() {
   local dest="$pkgdir/usr/local/libexec/ordivon"
   install -d "$dest"
   install -m755 "$src/ordivon-runtime-pg" "$src/ordivon-runtime-runner" "$dest/"
-  install -m750 "$src/ordivon-runtime-pg-reclaim" "$dest/"
   install -m644 "$src/mcp_probe.py" "$dest/"
-  install -Dm644 "$src/ordivon-runtime-lifecycle.service" "$pkgdir/usr/lib/systemd/system/ordivon-runtime-lifecycle.service"
-  install -Dm644 "$src/ordivon-runtime-lifecycle.timer" "$pkgdir/usr/lib/systemd/system/ordivon-runtime-lifecycle.timer"
   install -Dm644 "$src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$src/input-identity.json" "$pkgdir/usr/share/doc/$pkgname/input-identity.json"
 }
