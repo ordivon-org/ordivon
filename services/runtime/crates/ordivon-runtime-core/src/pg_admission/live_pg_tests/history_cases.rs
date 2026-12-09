@@ -152,6 +152,45 @@ fn concurrent_history_oracle_rejects_two_terminal_winners_and_stale_cas() {
         ]));
 }
 
+#[test]
+fn confirmed_abort_erasure_preserves_observable_serial_history() {
+    // Aborted is a proven server rollback, not an unknown commit.
+    // Inserting such an operation at any actor position cannot change
+    // the set of possible committed observations. Count multiplicity
+    // is irrelevant: the extra actor creates redundant permutations.
+    const REPLIES: [Reply; 6] = [
+        Reply::Recorded,
+        Reply::Committed,
+        Reply::Existing,
+        Reply::Conflict,
+        Reply::Blocked,
+        Reply::Aborted,
+    ];
+    for left in OPS {
+        for right in OPS {
+            for first in REPLIES {
+                for second in REPLIES {
+                    let original = histories([left, right], [first, second]);
+                    for aborted in OPS {
+                        for (ops, replies) in [
+                            ([aborted, left, right], [Reply::Aborted, first, second]),
+                            ([left, aborted, right], [first, Reply::Aborted, second]),
+                            ([left, right, aborted], [first, second, Reply::Aborted]),
+                        ] {
+                            let extended = histories(ops, replies);
+                            assert!(
+                                original.iter().all(|m| extended.contains(m))
+                                    && extended.iter().all(|m| original.contains(m)),
+                                "{ops:?} / {replies:?}: {original:?} != {extended:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn invoke(store: &mut PgAdmissionStore, input: &PgAdmissionInput, op: Op) -> Reply {
     let result = match op {
         Op::Cancel(at) => store
