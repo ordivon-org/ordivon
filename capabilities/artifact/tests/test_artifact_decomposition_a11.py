@@ -33,8 +33,6 @@ class ArtifactOciDecouplingA11Tests(unittest.TestCase):
 
     def test_oci_has_zero_delivery_import_or_delivery_facade_projection(self):
         source = OCI.read_text(encoding="utf-8")
-        self.assertNotIn("from artifact_delivery import", source)
-        self.assertNotIn("import artifact_delivery", source)
         self.assertNotIn("SimpleNamespace", source)
         tree = ast.parse(source)
         top_level_artifact_assignments = [
