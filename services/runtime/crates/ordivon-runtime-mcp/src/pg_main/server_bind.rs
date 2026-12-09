@@ -1,7 +1,9 @@
 //! Bind original authenticated ordinary and independent Harness Claim/Issuer ports.
 use super::{config::required_env, pg_auth};
 use ordivon_runtime_core::PgRuntime;
-use ordivon_runtime_mcp::server::{ExecutionContext, PgReleaseOperatorConfig, PgRuntimeServer};
+use ordivon_runtime_mcp::server::{
+    DispatcherProbe, ExecutionContext, PgReleaseOperatorConfig, PgRuntimeServer,
+};
 use std::path::PathBuf;
 
 pub(super) fn bind_pg_runtime_servers(
@@ -17,11 +19,38 @@ pub(super) fn bind_pg_runtime_servers(
     let release = std::env::var("ORDIVON_PG_RELEASE_SOURCE_REPO")
         .ok()
         .map(|source_repo| {
+            let dispatcher = match std::env::var("ORDIVON_PG_RELEASE_DISPATCH_HEARTBEAT") {
+                Ok(path) => {
+                    let max_age_ms: u64 =
+                        match std::env::var("ORDIVON_PG_RELEASE_DISPATCH_HEARTBEAT_MAX_AGE_MS") {
+                            Ok(value) => value.parse().map_err(|_| {
+                                std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "release dispatcher heartbeat max age must be milliseconds",
+                                )
+                            })?,
+                            Err(_) => 90_000,
+                        };
+                    DispatcherProbe::heartbeat(
+                        PathBuf::from(path),
+                        std::time::Duration::from_millis(max_age_ms),
+                    )
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "release dispatcher heartbeat path must be absolute and age positive",
+                        )
+                    })?
+                }
+                Err(_) => {
+                    DispatcherProbe::systemd_timer(required("ORDIVON_PG_RELEASE_DISPATCH_TIMER")?)
+                }
+            };
             Ok::<_, std::io::Error>(PgReleaseOperatorConfig {
                 source_repo: PathBuf::from(source_repo),
                 operator_executable: PathBuf::from(required("ORDIVON_PG_RELEASE_OPERATOR_BIN")?),
                 receipt_root: PathBuf::from(required("ORDIVON_PG_RELEASE_RECEIPT_ROOT")?),
-                dispatcher_timer: required("ORDIVON_PG_RELEASE_DISPATCH_TIMER")?,
+                dispatcher,
             })
         })
         .transpose()?;

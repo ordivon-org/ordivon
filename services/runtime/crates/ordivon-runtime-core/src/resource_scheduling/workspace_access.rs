@@ -111,7 +111,9 @@ mod scoped_workspace_business_tests {
             || b.starts_with(&(a + "/"))
     }
     fn reference_conflicts(a: &WorkspaceAccess, other: &WorkspaceAccess) -> bool {
-        if a.exclusive() || other.exclusive() {
+        if (!a.read_only && a.write_paths.is_empty())
+            || (!other.read_only && other.write_paths.is_empty())
+        {
             return true;
         }
         if a.read_only && other.read_only {
@@ -142,7 +144,8 @@ mod scoped_workspace_business_tests {
     fn access_strategy() -> impl proptest::strategy::Strategy<Value = WorkspaceAccess> {
         use proptest::prelude::*;
         let path = || {
-            prop::sample::select(vec![
+            prop_oneof![
+                3 => prop::sample::select(vec![
                 ".".to_string(),
                 "./a".to_string(),
                 "a//b".to_string(),
@@ -160,7 +163,10 @@ mod scoped_workspace_business_tests {
                 "".to_string(),
                 "a\\b".to_string(),
                 "a\\b/c".to_string(),
-            ])
+                ]),
+                2 => prop::collection::vec("[a-zA-Z0-9_-]{1,8}", 1..5)
+                    .prop_map(|components| components.join("/")),
+            ]
         };
         (
             any::<bool>(),
@@ -178,10 +184,46 @@ mod scoped_workspace_business_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(2048))]
         #[test]
         fn borrowed_operator_preserves_previous_conflict_relation(
-            a in access_strategy(), b in access_strategy()
+            a in access_strategy(),
+            b in access_strategy(),
+            prefix in proptest::collection::vec("[a-z]{1,6}", 3..9),
         ) {
-            proptest::prop_assert_eq!(a.conflicts(&b), reference_conflicts(&a, &b));
-            proptest::prop_assert_eq!(a.conflicts(&b), b.conflicts(&a));
+            let expected = reference_conflicts(&a, &b);
+            proptest::prop_assert_eq!(a.exclusive(), !a.read_only && a.write_paths.is_empty());
+            proptest::prop_assert_eq!(b.exclusive(), !b.read_only && b.write_paths.is_empty());
+            proptest::prop_assert_eq!(a.conflicts(&b), expected);
+            proptest::prop_assert_eq!(b.conflicts(&a), expected);
+
+            // Generate related paths rather than hoping independent random paths
+            // share a deep prefix. Siblings commute; ancestors conflict.
+            let parent = prefix.join("/");
+            let writer = |path: String| WorkspaceAccess {
+                read_paths: vec!["input".into()],
+                write_paths: vec![path],
+                ..Default::default()
+            };
+            let left = writer(format!("{parent}/left"));
+            let right = writer(format!("{parent}/right"));
+            let ancestor = writer(parent);
+            proptest::prop_assert!(!left.conflicts(&right));
+            proptest::prop_assert!(!right.conflicts(&left));
+            proptest::prop_assert!(ancestor.conflicts(&left));
+            proptest::prop_assert!(right.conflicts(&ancestor));
+
+            // Path declarations denote sets, not ordered or multiplicity-sensitive lists.
+            // Preserve empty-set/wildcard semantics and test the actual conflict predicate.
+            let reorder_and_repeat = |mut access: WorkspaceAccess| {
+                access.read_paths.reverse();
+                access.write_paths.reverse();
+                access.read_paths.extend(access.read_paths.clone());
+                access.write_paths.extend(access.write_paths.clone());
+                access
+            };
+            let a_equivalent = reorder_and_repeat(a.clone());
+            let b_equivalent = reorder_and_repeat(b.clone());
+            proptest::prop_assert_eq!(a_equivalent.conflicts(&b), expected);
+            proptest::prop_assert_eq!(a.conflicts(&b_equivalent), expected);
+            proptest::prop_assert_eq!(a_equivalent.conflicts(&b_equivalent), expected);
         }
     }
 
