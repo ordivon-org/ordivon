@@ -14,7 +14,7 @@
         "crates/ordivon-runtime-core/src/runtime/tests.rs::workspace_get_distinguishes_opening_revision_from_current_head",
         "crates/ordivon-runtime-mcp/src/server/tests/projection_contract.rs::workspace_projection_output_schema_distinguishes_lineage_from_current_head",
         "crates/ordivon-runtime-core/src/runtime/tests.rs::workspace_get_and_list_reflect_real_git_head_mode_after_branch_switch",
-        "crates/ordivon-runtime-core/src/universal/tests.rs::workspace_head_and_dirty_probe_combines_detached_head_and_worktree_state"
+        "crates/ordivon-runtime-core/src/universal/tests/workspace_inventory.rs::workspace_head_and_dirty_probe_combines_detached_head_and_worktree_state"
       ]
     },
     {
