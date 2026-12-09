@@ -77,6 +77,52 @@ class DisposablePg18Contract(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "dependencies unavailable"):
                 module.prepare_harness_python(original, Path("/unused"))
 
+    def test_explicit_physical_lane_uses_same_qualified_harness_environment(self) -> None:
+        for lane, variable, opposite, identity in (
+            ("--physical", "ORDIVON_PG_TEST_DSN", "ORDIVON_PG_STAGE_TEST_DSN", None),
+            ("--stage", "ORDIVON_PG_STAGE_TEST_DSN", "ORDIVON_PG_TEST_DSN", module.STAGE_CASE),
+        ):
+            with self.subTest(lane=lane), patch.dict(
+                module.os.environ, {variable: "isolated", opposite: "unrelated"}, clear=True
+            ), patch.object(module.shutil, "which", return_value="cargo"), patch.object(
+                module, "prepare_harness_python"
+            ) as prepare, patch.object(module, "compile_pg_test_binary") as compile_binary, patch.object(
+                module, "verify_native_selection", return_value=1
+            ) as verify:
+                prepare.side_effect = lambda env, root: {
+                    **env, "HARNESS_PG_PYTHON": str(root / "venv/bin/python")
+                }
+                self.assertEqual(module.explicit_lane(lane), 0)
+                compile_env = compile_binary.call_args.args[1]
+                self.assertEqual(compile_env[variable], "isolated")
+                self.assertNotIn(opposite, compile_env)
+                if identity is None:
+                    prepare.assert_called_once()
+                    self.assertIn("HARNESS_PG_PYTHON", compile_env)
+                else:
+                    prepare.assert_not_called()
+                self.assertEqual(verify.call_args.args[1], compile_env)
+                self.assertEqual(verify.call_args.kwargs.get("identity"), identity)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux native Runner acceptance")
+    def test_native_root_witness_retains_identity_without_database_authority(self) -> None:
+        original = {"ORDIVON_PG_TEST_DSN": "unrelated", "ORDIVON_PG_STAGE_TEST_DSN": "stage"}
+        with patch.dict(module.os.environ, original, clear=True), patch.object(
+            module.os, "geteuid", return_value=1000
+        ), patch.object(module, "compile_pg_test_binary") as compile_binary:
+            with self.assertRaisesRegex(RuntimeError, "explicit Linux root acceptance"):
+                module.native_root_lane()
+            compile_binary.assert_not_called()
+        with patch.dict(module.os.environ, original, clear=True), patch.object(
+            module.os, "geteuid", return_value=0
+        ), patch.object(module.shutil, "which", return_value="cargo"), patch.object(
+            module, "compile_pg_test_binary"
+        ) as compile_binary, patch.object(module, "verify_native_selection", return_value=1) as verify:
+            self.assertEqual(module.native_root_lane(), 0)
+            self.assertEqual(compile_binary.call_args.args[1], {})
+            self.assertEqual(verify.call_args.args[1], {})
+            self.assertEqual(verify.call_args.kwargs["identity"], module.NATIVE_ROOT_CASE)
+
     def test_pg18_extended_owner_inventory_is_not_a_stale_literal_count(self) -> None:
         names = [
             *[f"pg_admission::live_pg_tests::pg18_case_{i}" for i in range(22)],
