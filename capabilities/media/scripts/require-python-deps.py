@@ -41,7 +41,7 @@ def main() -> int:
         if recorded.get(name) != current:
             return fail(f"{name} differs from the materialized receipt")
     probe = environment_probe()
-    result = subprocess.run([str(PYTHON), "-c", probe], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
+    result = subprocess.run([str(PYTHON), "-I", "-c", probe], cwd=ROOT, capture_output=True, text=True, timeout=30, check=False)
     if result.returncode != 0:
         return fail("installed Python package state does not satisfy the expected versions")
     print("studio_python_dependencies=ready")
