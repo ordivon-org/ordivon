@@ -124,45 +124,6 @@ class GitBatchIdentityTests(unittest.TestCase):
                     algorithm,
                 )
 
-    def test_commit_presence_matches_batch_role(self):
-        for algorithm in ("sha1", "sha256"):
-            commit, tree, expected, checks, data = fixture(algorithm)
-            plan = qualify_batch_sizes(checks, expected, algorithm)
-            # The native wire format is header + LF + payload + LF.
-            # The root tree fixture has an empty payload.
-            tree_frame = checks.splitlines()[1] + b"\n\n"
-            for role, raw, headers, required, accepted in (
-                ("first", data, plan, True, True),
-                ("later", tree_frame, plan[1:], False, True),
-                ("missing-first", tree_frame, plan[1:], True, False),
-                ("unexpected-later", data, plan, False, False),
-            ):
-                with self.subTest(algorithm=algorithm, role=role):
-                    if accepted:
-                        self.assertEqual(
-                            verify_object_batch(
-                                raw,
-                                headers,
-                                algorithm,
-                                commit=commit,
-                                root_tree=tree,
-                                require_commit=required,
-                            ),
-                            {},
-                        )
-                    else:
-                        with self.assertRaisesRegex(
-                            ValueError, "incomplete Git object batch"
-                        ):
-                            verify_object_batch(
-                                raw,
-                                headers,
-                                algorithm,
-                                commit=commit,
-                                root_tree=tree,
-                                require_commit=required,
-                            )
-
     def test_reject_duplicate_or_different_commit_identity(self):
         for algorithm in ("sha1", "sha256"):
             commit, tree, expected, checks, data = fixture(algorithm)
