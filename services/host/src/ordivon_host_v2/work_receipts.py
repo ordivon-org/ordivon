@@ -34,11 +34,11 @@ def replay_work_receipt(
     actor_ref: str | None = None,
     state: str | None = None,
 ) -> dict[str, Any]:
-    """Decode a tagged receipt; full legacy receipts keep their existing semantics."""
-    if replay.get("kind") == "ordivon.host-work":
-        return replay
-    envelope = _validated_envelope(
-        replay,
+    """Qualify either response against its request, without a DB lookup for full receipts."""
+    full = replay.get("kind") == "ordivon.host-work"
+    envelope = replay if full else _compact_envelope(replay)
+    _check_coordinates(
+        envelope,
         work_ref=work_ref,
         work_kind=work_kind,
         revision=revision,
@@ -46,6 +46,11 @@ def replay_work_receipt(
         actor_ref=actor_ref,
         state=state,
     )
+    if full:
+        payload = replay.get("snapshot")
+        if not isinstance(payload, dict) or canonical_digest(payload) != envelope["snapshotDigest"]:
+            raise RuntimeError("full Work receipt snapshot digest differs")
+        return replay
     row = conn.execute(
         "SELECT snapshot_digest,payload,writer_actor_ref FROM work_snapshots "
         "WHERE work_ref=%s AND revision=%s",
@@ -64,12 +69,22 @@ def replay_pinned_work_receipt(
     """Validate a receipt using the exact native root and joined target."""
     if not isinstance(work_ref, str) or type(revision) is not int:
         raise RuntimeError("invalid native Work receipt root")
-    envelope = _validated_envelope(replay, work_ref=work_ref, revision=revision)
+    envelope = _compact_envelope(replay)
+    _check_coordinates(envelope, work_ref=work_ref, revision=revision)
     return _hydrate(replay, envelope, target)
 
 
-def _validated_envelope(
-    replay: dict[str, Any],
+def _compact_envelope(replay: dict[str, Any]) -> dict[str, Any]:
+    if replay.get("kind") != _WORK_RECEIPT_REF:
+        raise RuntimeError("unknown Work receipt format")
+    envelope = replay.get("envelope")
+    if not isinstance(envelope, dict) or "snapshot" in envelope:
+        raise RuntimeError("invalid Work receipt envelope")
+    return envelope
+
+
+def _check_coordinates(
+    envelope: dict[str, Any],
     *,
     work_ref: str,
     work_kind: str | None = None,
@@ -77,12 +92,7 @@ def _validated_envelope(
     snapshot_digest: str | None = None,
     actor_ref: str | None = None,
     state: str | None = None,
-) -> dict[str, Any]:
-    if replay.get("kind") != _WORK_RECEIPT_REF:
-        raise RuntimeError("unknown Work receipt format")
-    envelope = replay.get("envelope")
-    if not isinstance(envelope, dict):
-        raise RuntimeError("invalid Work receipt envelope")
+) -> None:
     rev = envelope.get("revision")
     digest = envelope.get("snapshotDigest")
     writer = envelope.get("writerActorRef")
@@ -96,7 +106,6 @@ def _validated_envelope(
         or not isinstance(digest, str)
         or not isinstance(writer, str)
         or envelope.get("admission") != "existing"
-        or "snapshot" in envelope
         or (work_kind is not None and envelope.get("workKind") != work_kind)
         or (revision is not None and rev != revision)
         or (snapshot_digest is not None and digest != snapshot_digest)
@@ -104,7 +113,6 @@ def _validated_envelope(
         or (state is not None and envelope.get("state") != state)
     ):
         raise RuntimeError("Work receipt reference differs from committed request")
-    return envelope
 
 
 def _hydrate(
