@@ -64,5 +64,42 @@ class ServiceProfileTests(unittest.TestCase):
         self.assertNotIn("Ensure Grafana OCI service remains started", grafana)
 
 
+    def test_grafana_explicit_acceptance_has_a_start_path(self) -> None:
+        import yaml
+
+        tasks = yaml.safe_load(
+            (ROOT / "ansible/observability-grafana.yml").read_text()
+        )[0]["tasks"]
+        opt_in = "ordivon_heavy_observability_acceptance | bool"
+        cold = []
+        starts = []
+        target_checks = []
+        health_checks = []
+        for index, task in enumerate(tasks):
+            service = task.get("ansible.builtin.systemd_service", {})
+            if service.get("name") == "ordivon-grafana.service":
+                if service.get("state") == "stopped":
+                    cold.append((index, task.get("when")))
+                elif service.get("state") == "started":
+                    starts.append((index, task.get("when")))
+            argv = task.get("ansible.builtin.command", {}).get("argv", [])
+            if argv == ["/usr/bin/systemctl", "is-active", "--quiet",
+                        "ordivon-observability-heavy.target"]:
+                target_checks.append((index, task.get("when")))
+            uri = task.get("ansible.builtin.uri", {})
+            if uri.get("url") == "http://127.0.0.1:3000/api/health":
+                health_checks.append((index, task.get("when")))
+
+        self.assertEqual(len(cold), 1)
+        self.assertEqual(cold[0][1], "not (" + opt_in + ")")
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0][1], opt_in)
+        self.assertEqual(len(target_checks), 1)
+        self.assertEqual(target_checks[0][1], opt_in)
+        self.assertEqual(len(health_checks), 2)
+        self.assertTrue(all(condition == opt_in for _, condition in health_checks))
+        self.assertLess(target_checks[0][0], starts[0][0])
+        self.assertTrue(all(starts[0][0] < index for index, _ in health_checks))
+
 if __name__ == "__main__":
     unittest.main()
