@@ -12,6 +12,9 @@ use crate::resource_scheduling::{
 };
 use std::collections::BTreeMap;
 
+// Snapshot of allocated CPU millis, memory bytes, and PIDs by owner.
+pub(super) type OwnerResourceUsage = BTreeMap<String, (u64, u64, u64)>;
+
 impl PgRuntime {
     /// Resource-aware admission is independent of the caller's observation loop.
     /// Finite scan batches bound control-plane work, not running Job capacity.
@@ -163,7 +166,7 @@ impl PgRuntime {
 /// Same active PG Allocation snapshot as normal scheduling; no writes.
 pub(super) fn observe_active_preflight(
     db: &mut PgAdmissionStore,
-) -> RuntimeResult<(SchedulerPreflight, BTreeMap<String, (u64, u64, u64)>)> {
+) -> RuntimeResult<(SchedulerPreflight, OwnerResourceUsage)> {
     let active = db
             .client
             .query(
@@ -171,7 +174,7 @@ pub(super) fn observe_active_preflight(
                 &[],
             )
             .map_err(io)?;
-    let mut usage: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let mut usage: OwnerResourceUsage = BTreeMap::new();
     let mut preflight = SchedulerPreflight::default();
     for row in active {
         let r: ResourceRequest = decode(&row.get::<_, String>(1))?;
