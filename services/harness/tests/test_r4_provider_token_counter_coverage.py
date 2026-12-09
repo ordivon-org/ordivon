@@ -32,65 +32,50 @@ from tests.test_r3_supported_agent_run import (
 
 
 class ProviderTokenCounterCoverageTests(unittest.TestCase):
-    def test_no_completed_calls_is_not_a_zero_cost_invoice(self) -> None:
-        self.assertEqual(
-            _provider_token_counter_coverage([]),
-            {
-                "status": "no_completed_calls",
-                "completedCalls": 0,
-                "countableCalls": 0,
-                "uncountableCalls": 0,
-            },
-        )
-
-    def test_explicit_zero_is_countable_but_missing_is_not(self) -> None:
-        self.assertEqual(
-            _provider_token_counter_coverage([{"totalTokens": 0}, {}, {"inputTokens": 2}]),
-            {
-                "status": "partially_countable",
-                "completedCalls": 3,
-                "countableCalls": 1,
-                "uncountableCalls": 2,
-            },
-        )
-
-    def test_complete_pair_is_countable_and_subsets_are_not_added(self) -> None:
-        usage = {
-            "totalTokens": 0,
-            "inputTokens": 90,
-            "outputTokens": 60,
-            "cacheReadTokens": 80,
-            "reasoningTokens": 30,
-        }
+    def test_coverage_observation_matrix(self) -> None:
+        usage = {"totalTokens": 0, "inputTokens": 90, "outputTokens": 60,
+                 "cacheReadTokens": 80, "reasoningTokens": 30}
         self.assertEqual(_usage_total_tokens(usage), 150)
-        self.assertEqual(
-            _provider_token_counter_coverage([usage]),
-            {
-                "status": "all_countable",
-                "completedCalls": 1,
-                "countableCalls": 1,
-                "uncountableCalls": 0,
-            },
-        )
+        unusable = [{"totalTokens": True}, {"total_tokens": -1},
+                    {"inputTokens": 1}, {"outputTokens": 1},
+                    {"cacheReadTokens": 11, "reasoningTokens": 3},
+                    {"usage": {"totalTokens": 15}}]
+        for reports, status, known in (
+            ([], "no_completed_calls", 0),
+            ([{"totalTokens": 0}, {}, {"inputTokens": 2}], "partially_countable", 1),
+            ([usage], "all_countable", 1),
+            (unusable, "none_countable", 0),
+        ):
+            with self.subTest(status=status):
+                self.assertEqual(_provider_token_counter_coverage(reports), {
+                    "status": status, "completedCalls": len(reports),
+                    "countableCalls": known, "uncountableCalls": len(reports) - known,
+                })
 
-    def test_bool_negative_partial_and_nested_only_are_not_reported_zero(self) -> None:
-        unusable = [
-            {"totalTokens": True},
-            {"total_tokens": -1},
-            {"inputTokens": 1},
-            {"outputTokens": 1},
-            {"cacheReadTokens": 11, "reasoningTokens": 3},
-            {"usage": {"totalTokens": 15}},
-        ]
-        self.assertEqual(
-            _provider_token_counter_coverage(unusable),
-            {
-                "status": "none_countable",
-                "completedCalls": len(unusable),
-                "countableCalls": 0,
-                "uncountableCalls": len(unusable),
-            },
-        )
+    def test_coverage_composes_over_completed_report_partitions(self) -> None:
+        # Independent finite alphabet: expected countability is fixture data,
+        # not a second call to the production usage normalizer.
+        alphabet = (({}, 0), ({"totalTokens": 0}, 1),
+                    ({"inputTokens": 2, "outputTokens": 3}, 1),
+                    ({"inputTokens": 2}, 0), ({"totalTokens": True}, 0))
+        fields = ("completedCalls", "countableCalls", "uncountableCalls")
+        for length in range(5):
+            for rows in product(alphabet, repeat=length):
+                reports = [report for report, _ in rows]
+                known = sum(flag for _, flag in rows)
+                whole = _provider_token_counter_coverage(reports)
+                self.assertEqual(tuple(whole[k] for k in fields),
+                                 (length, known, length - known))
+                status = ("no_completed_calls" if not length else
+                          "none_countable" if not known else
+                          "all_countable" if known == length else "partially_countable")
+                self.assertEqual(whole["status"], status)
+                self.assertEqual(_provider_token_counter_coverage(reports[::-1]), whole)
+                for cut in range(length + 1):
+                    left = _provider_token_counter_coverage(reports[:cut])
+                    right = _provider_token_counter_coverage(reports[cut:])
+                    self.assertEqual(tuple(left[k] + right[k] for k in fields),
+                                     tuple(whole[k] for k in fields))
 
 
 class ProviderTokenCounterCoveragePgTests(PostgresAgentRunCase, unittest.TestCase):
