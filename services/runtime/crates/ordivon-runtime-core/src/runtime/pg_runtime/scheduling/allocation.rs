@@ -3,8 +3,8 @@ use super::native_capacity::native_resource_error;
 #[cfg(not(windows))]
 use super::native_capacity::unspent_native_allocation;
 use super::{
-    decode, encode, io, now, AttemptRecord, PgAdmissionStore, PgRuntime, RuntimeError,
-    RuntimeExecutionPlan, RuntimeResult,
+    AttemptRecord, PgAdmissionStore, PgRuntime, RuntimeError, RuntimeExecutionPlan, RuntimeResult,
+    decode, encode, io, now,
 };
 use crate::resource_scheduling::{
     NodeResources, ResourceRequest, ResourceScheduling, WorkspaceAccess,
@@ -66,7 +66,7 @@ impl PgRuntime {
         }
         let node = NodeResources::observe()
             .map_err(|e| native_resource_error(e).with_operation_id(&a.job_id))?;
-        if !node.pressure_allows(&spec.resources) {
+        if node.pressure_decision(&spec.resources).is_err() {
             return Ok(false);
         }
         let rows=tx.query("SELECT x.attempt_id,x.resources_json,x.workspace_access_json,j.workspace_id FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id JOIN jobs j ON j.job_id=a.job_id WHERE x.state='active'",&[]).map_err(io)?;
@@ -98,7 +98,10 @@ impl PgRuntime {
             unspent_memory = unspent_memory.saturating_add(memory);
             unspent_pids = unspent_pids.saturating_add(pids);
         }
-        if !node.fits(cpu, &spec.resources, unspent_memory, unspent_pids) {
+        if node
+            .capacity_decision(cpu, &spec.resources, unspent_memory, unspent_pids)
+            .is_err()
+        {
             return Ok(false);
         }
         tx.execute("INSERT INTO job_allocations(attempt_id,resources_json,workspace_access_json,owner,state,acquired_at_ms) VALUES($1,$2,$3,$4,'active',$5)",

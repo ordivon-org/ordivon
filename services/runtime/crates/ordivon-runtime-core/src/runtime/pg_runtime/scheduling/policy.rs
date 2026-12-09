@@ -33,26 +33,27 @@ pub(super) struct SchedulerPreflight {
     pub(super) leases: BTreeMap<String, Vec<WorkspaceAccess>>,
 }
 
+pub(super) use crate::resource_scheduling::PreflightBlocker;
+
 impl SchedulerPreflight {
-    pub(super) fn allows(&self, candidate: &PendingCandidate, node: &NodeResources) -> bool {
-        // An accepted Attempt may already hold a durable Allocation across a
-        // crash/restart. Let the existing idempotent claim resume that exact
-        // Attempt; its own CPU and Workspace lease must not block recovery.
+    pub(super) fn decision(
+        &self,
+        candidate: &PendingCandidate,
+        node: &NodeResources,
+    ) -> Result<(), PreflightBlocker> {
         if self.active_attempts.contains(&candidate.attempt_id) {
-            return true;
+            return Ok(());
         }
-        if !node.pressure_allows(&candidate.spec.resources) {
-            return false;
-        }
-        if !node.fits(
+        node.pressure_decision(&candidate.spec.resources)
+            .map_err(PreflightBlocker::Pressure)?;
+        node.capacity_decision(
             self.reserved_cpu,
             &candidate.spec.resources,
             self.newly_reserved_memory,
             self.newly_reserved_pids,
-        ) {
-            return false;
-        }
-        !self
+        )
+        .map_err(PreflightBlocker::Capacity)?;
+        if self
             .leases
             .get(&candidate.workspace_id)
             .is_some_and(|active| {
@@ -60,6 +61,14 @@ impl SchedulerPreflight {
                     .iter()
                     .any(|lease| lease.conflicts(&candidate.spec.workspace_access))
             })
+        {
+            return Err(PreflightBlocker::WorkspaceLease);
+        }
+        Ok(())
+    }
+
+    pub(super) fn allows(&self, candidate: &PendingCandidate, node: &NodeResources) -> bool {
+        self.decision(candidate, node).is_ok()
     }
 
     /// One-pass filter of candidates already known to be infeasible in the

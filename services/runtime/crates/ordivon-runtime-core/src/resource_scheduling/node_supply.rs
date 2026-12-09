@@ -93,6 +93,67 @@ impl ResourceBounds {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PressureDimension {
+    Memory,
+    Cpu,
+    Io,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
+pub enum PressureBlocker {
+    KernelLowMemory,
+    Missing {
+        dimension: PressureDimension,
+    },
+    Threshold {
+        dimension: PressureDimension,
+        observed: f64,
+        limit: f64,
+    },
+    Unordered {
+        dimension: PressureDimension,
+    },
+}
+
+fn pressure_check(
+    dimension: PressureDimension,
+    observed: Option<f64>,
+    limit: f64,
+) -> Result<(), PressureBlocker> {
+    match observed {
+        None => Err(PressureBlocker::Missing { dimension }),
+        Some(value) if value < limit => Ok(()),
+        Some(value) if !value.is_finite() => Err(PressureBlocker::Unordered { dimension }),
+        Some(value) => Err(PressureBlocker::Threshold {
+            dimension,
+            observed: value,
+            limit,
+        }),
+    }
+}
+
+#[cfg(feature = "postgres-registry-admission")]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(
+    rename_all = "snake_case",
+    tag = "kind",
+    content = "detail",
+    deny_unknown_fields
+)]
+pub enum CapacityBlocker {
+    MissingPidSupply,
+    Fit(crate::resource_fit::FitBlocker),
+}
+
 impl NodeResources {
     #[cfg(not(windows))]
     pub fn observe() -> Result<Self, String> {
@@ -191,29 +252,34 @@ impl NodeResources {
             kernel_low_memory: Some(low),
         })
     }
-    pub fn pressure_allows(&self, r: &ResourceRequest) -> bool {
+    pub(crate) fn pressure_decision(&self, r: &ResourceRequest) -> Result<(), PressureBlocker> {
         match self.kernel_low_memory {
-            Some(low) => !low,
+            Some(true) => Err(PressureBlocker::KernelLowMemory),
+            Some(false) => Ok(()),
             None => {
-                self.memory_pressure.is_some_and(|v| v < 5.0)
-                    && (r.cpu_millis == 0 || self.cpu_pressure.is_some_and(|v| v < 70.0))
-                // Severe native I/O stalls are a node-wide constraint; a
-                    // caller label cannot turn missing or saturated I/O into capacity.
-                    && self.io_pressure.is_some_and(|v| v < 40.0)
+                pressure_check(PressureDimension::Memory, self.memory_pressure, 5.0)?;
+                if r.cpu_millis != 0 {
+                    pressure_check(PressureDimension::Cpu, self.cpu_pressure, 70.0)?;
+                }
+                pressure_check(PressureDimension::Io, self.io_pressure, 40.0)
             }
         }
+    }
+
+    pub fn pressure_allows(&self, r: &ResourceRequest) -> bool {
+        self.pressure_decision(r).is_ok()
     }
     /// Admit against the observed dimensions, not a fabricated Windows PID cap.
     /// Windows uses its native low-memory signal and CPU/memory; per-Job
     /// process ceilings remain a separate JobObject contract.
     #[cfg(feature = "postgres-registry-admission")]
-    pub fn fits(
+    pub(crate) fn capacity_decision(
         &self,
         cpu: u64,
         r: &ResourceRequest,
         unspent_memory: u64,
         unspent_pids: u64,
-    ) -> bool {
+    ) -> Result<(), CapacityBlocker> {
         let reserve = (self.memory_total_bytes / 20).max(64 * 1024 * 1024);
         let memory_free = self
             .memory_available_bytes
@@ -225,9 +291,9 @@ impl NodeResources {
                 pids.saturating_sub(unspent_pids).saturating_sub(64),
             ),
             None if self.kernel_low_memory.is_some() => (0, 0),
-            None => return false,
+            None => return Err(CapacityBlocker::MissingPidSupply),
         };
-        crate::resource_fit::fits(
+        crate::resource_fit::fit_decision(
             cpu,
             u64::from(r.cpu_millis),
             self.cpu_millis,
@@ -236,12 +302,25 @@ impl NodeResources {
             pids_request,
             pids_free,
         )
+        .map_err(CapacityBlocker::Fit)
+    }
+
+    #[cfg(feature = "postgres-registry-admission")]
+    pub fn fits(
+        &self,
+        cpu: u64,
+        r: &ResourceRequest,
+        unspent_memory: u64,
+        unspent_pids: u64,
+    ) -> bool {
+        self.capacity_decision(cpu, r, unspent_memory, unspent_pids)
+            .is_ok()
     }
 }
 
 #[cfg(test)]
 mod native_allocation_scope_tests {
-    use super::{max_or_number, ResourceBounds};
+    use super::{ResourceBounds, max_or_number};
 
     #[test]
     fn execution_slice_takes_tightest_parent_limits() {
@@ -387,12 +466,16 @@ mod native_allocation_scope_tests {
             pid_capacity: 100,
             pids_available: 90,
         };
-        assert!(resources
-            .constrain("100 0", "max", "0", "max", "1")
-            .is_err());
-        assert!(resources
-            .constrain("unknown", "max", "0", "max", "1")
-            .is_err());
+        assert!(
+            resources
+                .constrain("100 0", "max", "0", "max", "1")
+                .is_err()
+        );
+        assert!(
+            resources
+                .constrain("unknown", "max", "0", "max", "1")
+                .is_err()
+        );
     }
 }
 

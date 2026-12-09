@@ -1,5 +1,5 @@
 //! Typed native PG scheduling state: unknown placement is not invented pressure.
-use ordivon_runtime_core::resource_scheduling::ResourceScheduling;
+use ordivon_runtime_core::resource_scheduling::{PlacementObservation, ResourceScheduling};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +41,7 @@ struct PgSchedulerIssueObservation {
     observed_at_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PgJobSchedulingReadback {
     state: PgJobSchedulingState,
@@ -50,6 +50,8 @@ pub(super) struct PgJobSchedulingReadback {
     pending_reason: Option<PgSchedulingPendingReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     allocation_observation: Option<PgAllocationObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement_observation: Option<PlacementObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scheduler_issue_observation: Option<PgSchedulerIssueObservation>,
 }
@@ -89,6 +91,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn explicit_placement_observation_preserves_typed_reason() {
+        let request = serde_json::to_value(ResourceScheduling::default()).unwrap();
+        let valid = json!({"state":"pending","request":request,"placementObservation":{
+            "attemptId":"a","startedAtMs":1,"finishedAtMs":2,
+            "outcome":{"kind":"blocked","blocker":{"kind":"capacity","detail":{"kind":"fit","detail":{"kind":"memory","request":100,"free":90}}}}
+        }});
+        let typed: PgJobSchedulingReadback = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), valid);
+        let mut invalid = valid;
+        invalid["placementObservation"]["outcome"]["blocker"]["detail"]["detail"]["free"] =
+            json!(-1);
+        assert!(serde_json::from_value::<PgJobSchedulingReadback>(invalid).is_err());
+    }
     #[test]
     fn exact_pg_allocation_observation_remains_optional_and_typed() {
         let request = serde_json::to_value(ResourceScheduling::default()).unwrap();

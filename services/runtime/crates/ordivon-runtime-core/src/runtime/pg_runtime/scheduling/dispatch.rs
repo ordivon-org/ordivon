@@ -2,10 +2,10 @@
 use super::failure_policy::{decode_accepted_candidate, is_job_scoped_reconciliation_error};
 use super::issue_writer::record_scheduler_issue;
 use super::native_capacity::native_resource_error;
-use super::policy::{next_candidate, PendingCandidate, SchedulerPreflight};
+use super::policy::{PendingCandidate, SchedulerPreflight, next_candidate};
 use super::{
-    decode, io, json, JobCancelRequest, PgRuntime, RuntimeErrorCode, RuntimeExecutionPlan,
-    RuntimeResult, PENDING_JOBS_SQL,
+    JobCancelRequest, PENDING_JOBS_SQL, PgAdmissionStore, PgRuntime, RuntimeErrorCode,
+    RuntimeExecutionPlan, RuntimeResult, decode, io, json,
 };
 use crate::resource_scheduling::{
     NodeResources, ResourceRequest, ResourceScheduling, WorkspaceAccess,
@@ -23,34 +23,7 @@ impl PgRuntime {
             return Ok(json!({"considered":0,"attempted":0}));
         }
         let node = NodeResources::observe().map_err(native_resource_error)?;
-        let active = db
-            .client
-            .query(
-                "SELECT x.owner,x.resources_json,x.attempt_id,x.workspace_access_json,j.workspace_id FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id JOIN jobs j ON j.job_id=a.job_id WHERE x.state='active'",
-                &[],
-            )
-            .map_err(io)?;
-        let mut usage: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-        let mut preflight = SchedulerPreflight::default();
-        for row in active {
-            let r: ResourceRequest = decode(&row.get::<_, String>(1))?;
-            let access: WorkspaceAccess = decode(&row.get::<_, String>(3))?;
-            let attempt_id: String = row.get(2);
-            let workspace_id: String = row.get(4);
-            preflight.active_attempts.insert(attempt_id);
-            preflight.reserved_cpu = preflight
-                .reserved_cpu
-                .saturating_add(u64::from(r.cpu_millis));
-            preflight
-                .leases
-                .entry(workspace_id)
-                .or_default()
-                .push(access);
-            let v = usage.entry(row.get(0)).or_default();
-            v.0 = v.0.saturating_add(u64::from(r.cpu_millis));
-            v.1 = v.1.saturating_add(r.memory_bytes);
-            v.2 = v.2.saturating_add(u64::from(r.pids));
-        }
+        let (mut preflight, mut usage) = observe_active_preflight(&mut db)?;
         // A single corrupted accepted plan must not poison unrelated healthy
         // Jobs. Admission normally validates plans; corruption here is
         // injected/stale state and must stay visible, never silently repaired.
@@ -185,4 +158,39 @@ impl PgRuntime {
         }
         Ok(json!({"considered":candidates.len(),"attempted":dispatched}))
     }
+}
+
+/// Same active PG Allocation snapshot as normal scheduling; no writes.
+pub(super) fn observe_active_preflight(
+    db: &mut PgAdmissionStore,
+) -> RuntimeResult<(SchedulerPreflight, BTreeMap<String, (u64, u64, u64)>)> {
+    let active = db
+            .client
+            .query(
+                "SELECT x.owner,x.resources_json,x.attempt_id,x.workspace_access_json,j.workspace_id FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id JOIN jobs j ON j.job_id=a.job_id WHERE x.state='active'",
+                &[],
+            )
+            .map_err(io)?;
+    let mut usage: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+    let mut preflight = SchedulerPreflight::default();
+    for row in active {
+        let r: ResourceRequest = decode(&row.get::<_, String>(1))?;
+        let access: WorkspaceAccess = decode(&row.get::<_, String>(3))?;
+        let attempt_id: String = row.get(2);
+        let workspace_id: String = row.get(4);
+        preflight.active_attempts.insert(attempt_id);
+        preflight.reserved_cpu = preflight
+            .reserved_cpu
+            .saturating_add(u64::from(r.cpu_millis));
+        preflight
+            .leases
+            .entry(workspace_id)
+            .or_default()
+            .push(access);
+        let v = usage.entry(row.get(0)).or_default();
+        v.0 = v.0.saturating_add(u64::from(r.cpu_millis));
+        v.1 = v.1.saturating_add(r.memory_bytes);
+        v.2 = v.2.saturating_add(u64::from(r.pids));
+    }
+    Ok((preflight, usage))
 }
