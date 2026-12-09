@@ -143,15 +143,67 @@ def test_conflicting_identity_cannot_rebind(owner: PostgresTurnEffects, tmp_path
         owner.claim_before_send("turn:1", "sha256:" + "b" * 64, "target")
 
 
-def test_after_send_receipt_monotonic_and_replay(owner: PostgresTurnEffects, tmp_path: Path):
+@pytest.mark.parametrize("left", range(4))
+@pytest.mark.parametrize("right", range(4))
+def test_after_send_receipt_monotonic_and_replay(owner: PostgresTurnEffects, tmp_path: Path, left, right):
+    """Two writers race; the durable receipt must be one legal serial history."""
+    import json
+    from threading import Barrier
+
     owner.activate_empty_fresh(tmp_path / "absent.sqlite")
     _claim(owner)
     values = ("turn:1", "sha256:" + "a" * 64, "https://chatgpt.com/c/existing")
-    expected = owner.record_after_send(*values, "COMPLETED", {"ok": True}, now_ms=4567)
-    assert expected["safeToResend"] is False
-    owner.record_after_send(*values, "COMPLETED", {"ok": True}, now_ms=4567)
-    with pytest.raises(TurnEffectConflict, match="cannot be rebound"):
-        owner.record_after_send(*values, "UNKNOWN", {"ok": False}, now_ms=7890)
+    receipts = (
+        ("COMPLETED", {"ok": True}),
+        ("UNKNOWN", {"ok": False}),
+        ("UNKNOWN", {"providerAccepted": "uncertain"}),
+        ("COMPLETED", {"providerAccepted": "yes"}),
+    )
+    indices = (left, right)
+    barrier = Barrier(2)
+
+    def write(index):
+        state, receipt = receipts[indices[index]]
+        barrier.wait(timeout=10)
+        try:
+            return owner.record_after_send(*values, state, receipt, now_ms=(4567, 7890)[index])
+        except TurnEffectConflict as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(write, range(2)))
+    # Observe the actual database row independently of the production reader.
+    with psycopg.connect(DSN) as pg:
+        row = pg.execute(
+            "SELECT state,receipt_json,updated_at_ms FROM ordivon_harness.turn_effects "
+            "WHERE turn_request_id=%s", (values[0],),
+        ).fetchone()
+    assert row is not None
+    observed = (row[0], json.loads(row[1]))
+    winner = (4567, 7890).index(row[2])
+    assert observed == receipts[indices[winner]]
+    for index, result in enumerate(results):
+        if receipts[indices[index]] == observed:
+            assert result == {
+                "state": observed[0], "safeToResend": False, "turnRequestId": values[0]
+            }
+        else:
+            assert isinstance(result, TurnEffectConflict)
+    repeat = _claim(owner)
+    assert repeat["admittedToSend"] is False
+    assert repeat["state"] == observed[0]
+    assert json.loads(repeat["receipt_json"]) == observed[1]
+    for state, receipt in receipts:
+        if (state, receipt) == observed:
+            assert owner.record_after_send(*values, state, receipt)["safeToResend"] is False
+        else:
+            with pytest.raises(TurnEffectConflict, match="cannot be rebound"):
+                owner.record_after_send(*values, state, receipt)
+    with psycopg.connect(DSN) as pg:
+        assert pg.execute(
+            "SELECT state,receipt_json,updated_at_ms FROM ordivon_harness.turn_effects "
+            "WHERE turn_request_id=%s", (values[0],),
+        ).fetchone() == row
 
 
 def test_unclaimed_result_refused(owner: PostgresTurnEffects, tmp_path: Path):
@@ -295,18 +347,6 @@ def test_pg_receipt_corruption_rolls_back_entire_outcome(
     with psycopg.connect(DSN) as pg:
         pg.execute("DROP TRIGGER forge_effect_after_update ON ordivon_harness.turn_effects")
         pg.execute("DROP FUNCTION ordivon_harness.forge_effect()")
-
-
-def test_persisted_pg_unknown_outcome_never_resends(owner: PostgresTurnEffects, tmp_path: Path):
-    owner.activate_empty_fresh(tmp_path / "absent.sqlite")
-    _claim(owner)
-    values = ("turn:1", "sha256:" + "a" * 64, "https://chatgpt.com/c/existing")
-    owner.record_after_send(*values, "UNKNOWN", {"providerAccepted": "uncertain"})
-    repeat = _claim(owner)
-    assert repeat["admittedToSend"] is False
-    assert owner.get("turn:1")["state"] == "UNKNOWN"
-    with pytest.raises(TurnEffectConflict, match="cannot be rebound"):
-        owner.record_after_send(*values, "COMPLETED", {"providerAccepted": "yes"})
 
 
 def test_legacy_pg_effect_activation_requires_quiescence_and_source_retirement(
