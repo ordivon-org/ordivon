@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ordivon_studio.agent_dependencies import dependency_proposal
 
@@ -13,6 +14,36 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReceiptStateTests(unittest.TestCase):
+    def test_acquisition_plan_requires_owner_toolchain(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for target, args in (
+                ("python", ["exec", "--", "python3", "scripts/materialize-python.py"]),
+                ("js", ["exec", "--", "pnpm", "install", "--frozen-lockfile"]),
+            ):
+                with (
+                    self.subTest(target=target),
+                    mock.patch("ordivon_studio.agent_dependencies.shutil.which", return_value=None),
+                ):
+                    missing = dependency_proposal(target, root)
+                    self.assertEqual(missing["status"]["standing"], "not-ready")
+                    self.assertIsNone(missing["effectRequired"])
+                    self.assertIsNone(missing["plan"])
+                    self.assertEqual(missing["acquisitionStanding"], "toolchain-unavailable")
+                with (
+                    self.subTest(target=target),
+                    mock.patch(
+                        "ordivon_studio.agent_dependencies.shutil.which",
+                        return_value="/usr/bin/mise",
+                    ),
+                    mock.patch("ordivon_studio.agent_dependencies.subprocess.run") as effect,
+                ):
+                    proposal = dependency_proposal(target, root)
+                    self.assertIs(proposal["effectRequired"], True)
+                    self.assertEqual(proposal["plan"]["executable"], "/usr/bin/mise")
+                    self.assertEqual(proposal["plan"]["args"], args)
+                    effect.assert_not_called()
+
     def test_api_and_cli_recover_from_invalid_receipts(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -75,7 +106,10 @@ class ReceiptStateTests(unittest.TestCase):
                         (api["status"]["reason"], api["status"]["standing"], api["effectRequired"]),
                         (reason, "not-ready", True),
                     )
-                    self.assertEqual(api["plan"]["args"], ["scripts/materialize-python.py"])
+                    self.assertEqual(
+                        api["plan"]["args"],
+                        ["exec", "--", "python3", "scripts/materialize-python.py"],
+                    )
                     self.assertEqual(cli.returncode, 2, cli.stderr)
                     self.assertNotIn("Traceback", cli.stderr)
                 receipt.write_text(json.dumps(valid))

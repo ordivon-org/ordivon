@@ -195,12 +195,26 @@ def dependency_proposal(target: str, root: Path = ROOT) -> dict[str, Any]:
             "plan": None,
             "status": current,
         }
-    if target == "js":
-        executable = shutil.which("pnpm") or "pnpm"
-        args = ["install", "--frozen-lockfile"]
-    else:
-        executable = "/usr/bin/python3"
-        args = ["scripts/materialize-python.py"]
+    # Acquisition must use the same project toolchain as the owner CLI.
+    # A host Python or pnpm can be present yet incompatible with the lock.
+    executable = shutil.which("mise")
+    if executable is None:
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.studio-dependency-acquisition-proposal",
+            "target": target,
+            "ready": False,
+            "effectRequired": None,
+            "plan": None,
+            "status": current,
+            "acquisitionStanding": "toolchain-unavailable",
+            "authorityBoundary": "Restore the owner mise toolchain, then re-observe and propose acquisition.",
+        }
+    args = (
+        ["exec", "--", "pnpm", "install", "--frozen-lockfile"]
+        if target == "js"
+        else ["exec", "--", "python3", "scripts/materialize-python.py"]
+    )
     return {
         "schemaVersion": 1,
         "kind": "ordivon.studio-dependency-acquisition-proposal",

@@ -92,9 +92,9 @@ class AgentSurfaceTests(unittest.TestCase):
             "assert 'jsonschema' not in sys.modules; "
             "python = execute_surface_action('studio_dependencies_propose', {'target': 'python'}, root=Path(sys.argv[1])); "
             "assert python['kind'] == 'ordivon.studio-dependency-acquisition-proposal'; "
-            "assert python['effectRequired'] and python['plan']['args'] == ['scripts/materialize-python.py']; "
+            "assert python['effectRequired'] and python['plan']['args'] == ['exec', '--', 'python3', 'scripts/materialize-python.py']; "
             "js = execute_surface_action('studio_dependencies_propose', {'target': 'js'}, root=Path(sys.argv[1])); "
-            "assert js['effectRequired'] and js['plan']['args'] == ['install', '--frozen-lockfile']; "
+            "assert js['effectRequired'] and js['plan']['args'] == ['exec', '--', 'pnpm', 'install', '--frozen-lockfile']; "
             "assert 'jsonschema' not in sys.modules"
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -345,10 +345,10 @@ class AgentSurfaceTests(unittest.TestCase):
             js = dependency_proposal("js", root)
             python = dependency_proposal("python", root)
             self.assertTrue(js["effectRequired"])
-            self.assertEqual(js["plan"]["executable"], shutil.which("pnpm"))
-            self.assertEqual(js["plan"]["args"], ["install", "--frozen-lockfile"])
-            self.assertEqual(python["plan"]["executable"], "/usr/bin/python3")
-            self.assertEqual(python["plan"]["args"], ["scripts/materialize-python.py"])
+            self.assertEqual(js["plan"]["executable"], shutil.which("mise"))
+            self.assertEqual(js["plan"]["args"], ["exec", "--", "pnpm", "install", "--frozen-lockfile"])
+            self.assertEqual(python["plan"]["executable"], shutil.which("mise"))
+            self.assertEqual(python["plan"]["args"], ["exec", "--", "python3", "scripts/materialize-python.py"])
             with self.assertRaisesRegex(ValueError, "dependency target must be js or python"):
                 dependency_proposal("resolve", root)
 
