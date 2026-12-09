@@ -592,6 +592,20 @@ def _reuse_fixed_native_mise_validation(test):
 
 
 class ConvergencePlanTests(unittest.TestCase):
+    def test_original_issuer_locator_runs_once_per_graph_evaluation(self) -> None:
+        original = MODULE._original_harness_issuer_behavior_source
+        with mock.patch.object(
+            MODULE, "_original_harness_issuer_behavior_source", wraps=original,
+        ) as locate:
+            first_consumers = []
+            first = MODULE.load_dependency_graph(test_only_consumers=first_consumers)
+            self.assertEqual(locate.call_count, 1)
+            second_consumers = []
+            second = MODULE.load_dependency_graph(test_only_consumers=second_consumers)
+            self.assertEqual(locate.call_count, 2)
+        self.assertEqual(first, second)
+        self.assertEqual(first_consumers, second_consumers)
+
     @_reuse_fixed_native_mise_validation
     def test_all_native_owner_combinations_preserve_mandatory_queue_closure(self) -> None:
         """A finite consumer CDC bridge for existing R2.1 monotone-impact laws.

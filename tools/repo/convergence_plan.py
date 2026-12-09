@@ -65,6 +65,7 @@ def load_dependency_graph(
     seams = data.get("seams", [])
     if not isinstance(seams, list):
         raise ValueError("dependency contract seams must be a list")
+    original_issuer_source: Path | None = None
     for index, seam in enumerate(seams):
         if not isinstance(seam, dict):
             raise ValueError(f"dependency seam {index} must be a table")
@@ -183,7 +184,11 @@ def load_dependency_graph(
             if source == _RUNTIME_PG_CORE_ROOT:
                 # Resolve the true test by executable Cargo behavior. No
                 # exact pg_admission.rs/issuer_cases.rs file-shape assertion.
-                actual = repo / _original_harness_issuer_behavior_source(repo)
+                # All rows refer to the same unique consumer in this graph
+                # evaluation. Resolve it once; still check each row below.
+                if original_issuer_source is None:
+                    original_issuer_source = repo / _original_harness_issuer_behavior_source(repo)
+                actual = original_issuer_source
             else:
                 actual = repo / source if isinstance(source, str) else repo
             if (
