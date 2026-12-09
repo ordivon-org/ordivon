@@ -151,9 +151,65 @@ class McpCatalogTests(unittest.TestCase):
             self.assertEqual(replay.structured_content["disposition"], "existing")
 
     def test_reconcile_tool_admits_temporal_instead_of_direct_raw_reconcile(self):
-        text = (ROOT / "scripts/agent_automation_mcp.py").read_text()
-        self.assertIn("current_service().launch_reconcile", text)
-        self.assertNotIn("_invoke(current_service().reconcile", text)
+        import agent_automation_mcp as module
+        from agent_automation_mcp import CampaignSpecInput
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cp = root / "config.json"
+            cp.write_text(json.dumps(config(root)))
+            tp = root / "token"
+            tp.write_text("x" * 48)
+            tp.chmod(0o600)
+            server = build_server(McpSettings(config_file=cp, token_file=tp))
+            tools = {t.name: t for t in server._tool_manager.list_tools()}
+            registered = asyncio.run(tools["campaign.register"].fn(spec=CampaignSpecInput(
+                campaignId="campaign:reconcile-route",
+                sharedPrompt="Local test fixture.",
+                roster=[{"agentId": "A01", "roleCard": "Verifier."}],
+            )))
+            self.assertFalse(registered.is_error)
+            ref = registered.structured_content["campaignRef"]
+            path = module.CampaignRegistry(root / "state").resolve(ref)
+            cases = [
+                (None, "materialize"),
+                ("pre-effect-failed", "pre-effect-retry"),
+                ("unknown", "reconcile"),
+                ("submit-observed", "reconcile"),
+                ("bound", None),
+                ("human-required", None),
+            ]
+            effect_ids = set()
+            for standing, operation in cases:
+                with (
+                    self.subTest(standing=standing),
+                    mock.patch("agent_automation_browserless.campaign_census", return_value={
+                        "materializations": [{"agentId": "A01", "materializationStanding": standing}]
+                    }),
+                    mock.patch.object(module.BrowserlessAutomationService,
+                                      "_require_materialization_substrate_available") as substrate,
+                    mock.patch.object(module.BrowserlessAutomationService,
+                                      "_temporal_admit", return_value={"workflowId": "fixture"}) as admit,
+                ):
+                    result = asyncio.run(tools["materialization.reconcile"].fn(
+                        campaignRef=ref, agentId="A01"
+                    ))
+                    if standing == "human-required":
+                        self.assertTrue(result.is_error)
+                    else:
+                        self.assertFalse(result.is_error, result)
+                        effect_ids.add(result.structured_content["effectId"])
+                        self.assertFalse(result.structured_content["safeToResend"])
+                    if operation is None:
+                        admit.assert_not_called()
+                    else:
+                        admit.assert_called_once_with(path, operation, agent_id="A01")
+                        self.assertEqual(result.structured_content["temporal"]["workflowId"], "fixture")
+                    if standing in (None, "pre-effect-failed"):
+                        substrate.assert_called_once()
+                    else:
+                        substrate.assert_not_called()
+            self.assertEqual(len(effect_ids), 1)
 
     def test_long_lived_server_reenters_current_config_for_each_tool_call(self):
         import agent_automation_mcp as module
