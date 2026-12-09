@@ -16,40 +16,6 @@ fn initial_attempt_generation_and_default_intent_are_stable() {
 }
 
 #[test]
-fn state_transition_matrix_preserves_terminal_absorption_and_recovery_paths() {
-    assert!(AttemptLifecycleContract::can_transition(
-        AttemptState::Accepted,
-        AttemptState::Starting
-    ));
-    assert!(AttemptLifecycleContract::can_transition(
-        AttemptState::Running,
-        AttemptState::Stopping
-    ));
-    assert!(AttemptLifecycleContract::can_transition(
-        AttemptState::Recovering,
-        AttemptState::Running
-    ));
-    assert!(!AttemptLifecycleContract::can_transition(
-        AttemptState::Accepted,
-        AttemptState::Running
-    ));
-    for terminal in [
-        AttemptState::Succeeded,
-        AttemptState::Failed,
-        AttemptState::TimedOut,
-        AttemptState::Cancelled,
-        AttemptState::Lost,
-        AttemptState::Orphaned,
-    ] {
-        assert!(AttemptLifecycleContract::is_terminal(terminal));
-        assert!(!AttemptLifecycleContract::can_transition(
-            terminal,
-            AttemptState::Running
-        ));
-    }
-}
-
-#[test]
 fn durable_cancel_and_deadline_edges_are_present_in_attempt_transition_graph() {
     // Registry commits these controls while Starting; the formal graph
     // must recognize their target without assuming Running happened.
@@ -86,67 +52,74 @@ fn durable_cancel_and_deadline_edges_are_present_in_attempt_transition_graph() {
 }
 
 #[test]
-fn termination_intent_and_control_targets_preserve_first_committed_control_intent() {
-    assert!(AttemptLifecycleContract::deadline_request_is_replay(
-        AttemptState::Running,
-        AttemptTerminationIntent::StopRequested
-    ));
-    assert!(AttemptLifecycleContract::deadline_request_is_replay(
-        AttemptState::Running,
-        AttemptTerminationIntent::DeadlineExceeded
-    ));
-    assert!(!AttemptLifecycleContract::deadline_request_is_replay(
-        AttemptState::Running,
-        AttemptTerminationIntent::Natural
-    ));
-    assert!(AttemptLifecycleContract::deadline_request_is_admissible(
-        AttemptState::Stopping
-    ));
-    assert!(!AttemptLifecycleContract::deadline_request_is_admissible(
-        AttemptState::Accepted
-    ));
-    assert_eq!(
-        AttemptLifecycleContract::cancel_target_state(AttemptState::Accepted),
-        Some(AttemptState::Cancelled)
-    );
-    assert_eq!(
-        AttemptLifecycleContract::cancel_target_state(AttemptState::Running),
-        Some(AttemptState::Stopping)
-    );
-    assert_eq!(
-        AttemptLifecycleContract::cancel_target_state(AttemptState::Stopping),
-        Some(AttemptState::Stopping)
-    );
+fn control_intent_replay_and_targets_obey_complete_typed_product() {
+    use AttemptState::*;
+    use AttemptTerminationIntent::*;
+    for state in OL_ALL_ATTEMPT_STATES {
+        let terminal = TERMINAL_RESOLUTIONS.iter().any(|(s, _)| *s == state);
+        let dispatched = matches!(state, Starting | Running | Stopping | Recovering);
+        for intent in [Natural, StopRequested, DeadlineExceeded] {
+            assert_eq!(
+                AttemptLifecycleContract::deadline_request_is_replay(state, intent),
+                terminal || matches!(intent, StopRequested | DeadlineExceeded),
+                "{state:?} / {intent:?}",
+            );
+        }
+        assert_eq!(
+            AttemptLifecycleContract::deadline_request_is_admissible(state),
+            dispatched,
+            "{state:?}",
+        );
+        let cancel = if state == Accepted {
+            Some(Cancelled)
+        } else {
+            dispatched.then_some(Stopping)
+        };
+        assert_eq!(AttemptLifecycleContract::cancel_target_state(state), cancel);
+    }
 }
 
 #[test]
-fn physical_owner_binding_preserves_stopping_and_replay_identity() {
-    assert_eq!(
-        AttemptLifecycleContract::runner_identity_bound_state(AttemptState::Starting),
-        Some(AttemptState::Running)
-    );
-    assert_eq!(
-        AttemptLifecycleContract::runner_identity_bound_state(AttemptState::Stopping),
-        None
-    );
-    assert_eq!(
-        AttemptLifecycleContract::supervisor_owner_bound_state(AttemptState::Stopping),
-        Some(AttemptState::Stopping)
-    );
-    assert!(AttemptLifecycleContract::physical_owner_replay_matches(
-        AttemptState::Running,
-        "sha256:owner",
-        "sha256:owner",
-        Some("sha256:start"),
-        "sha256:start",
-    ));
-    assert!(!AttemptLifecycleContract::physical_owner_replay_matches(
-        AttemptState::Running,
-        "sha256:owner-a",
-        "sha256:owner-b",
-        Some("sha256:start"),
-        "sha256:start",
-    ));
+fn physical_owner_binding_and_replay_obey_complete_identity_product() {
+    use AttemptState::*;
+    for state in OL_ALL_ATTEMPT_STATES {
+        let runner = matches!(state, Starting | Recovering).then_some(Running);
+        let supervisor = if state == Stopping {
+            Some(Stopping)
+        } else {
+            runner
+        };
+        assert_eq!(
+            AttemptLifecycleContract::runner_identity_bound_state(state),
+            runner
+        );
+        assert_eq!(
+            AttemptLifecycleContract::supervisor_owner_bound_state(state),
+            supervisor
+        );
+        for owner_matches in [false, true] {
+            for stored_start in [None, Some("sha256:start"), Some("sha256:other-start")] {
+                let requested_owner = if owner_matches {
+                    "sha256:owner"
+                } else {
+                    "sha256:other-owner"
+                };
+                assert_eq!(
+                    AttemptLifecycleContract::physical_owner_replay_matches(
+                        state,
+                        "sha256:owner",
+                        requested_owner,
+                        stored_start,
+                        "sha256:start",
+                    ),
+                    matches!(state, Running | Stopping)
+                        && owner_matches
+                        && stored_start == Some("sha256:start"),
+                    "{state:?} / {owner_matches} / {stored_start:?}",
+                );
+            }
+        }
+    }
 }
 
 const TERMINAL_RESOLUTIONS: [(AttemptState, JobResolution); 6] = [
@@ -161,6 +134,7 @@ const TERMINAL_RESOLUTIONS: [(AttemptState, JobResolution); 6] = [
 #[test]
 fn terminal_resolution_is_total_only_for_terminal_attempt_states() {
     for (state, resolution) in TERMINAL_RESOLUTIONS {
+        assert!(AttemptLifecycleContract::is_terminal(state));
         assert_eq!(
             AttemptLifecycleContract::resolution(state),
             Some(resolution)
@@ -177,6 +151,7 @@ fn terminal_resolution_is_total_only_for_terminal_attempt_states() {
         AttemptState::Stopping,
         AttemptState::Recovering,
     ] {
+        assert!(!AttemptLifecycleContract::is_terminal(state));
         assert_eq!(AttemptLifecycleContract::resolution(state), None);
         let error = AttemptLifecycleContract::require_terminal_resolution(state).unwrap_err();
         assert_eq!(error.code, RuntimeErrorCode::InvalidRequest);
@@ -201,7 +176,11 @@ fn terminal_evidence_requires_result_finish_matching_resolution_and_no_current_a
                             AttemptLifecycleContract::terminal_evidence_complete(
                                 state, result, finished, observed, current,
                             ),
-                            terminal.is_some() && observed == terminal && result && finished && !current,
+                            terminal.is_some()
+                                && observed == terminal
+                                && result
+                                && finished
+                                && !current,
                             "state={state:?}, observed={observed:?}, result={result}, finished={finished}, current={current}"
                         );
                     }
