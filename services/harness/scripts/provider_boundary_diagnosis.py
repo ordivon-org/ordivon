@@ -8,7 +8,7 @@ executors can share one policy authority.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 POLICY_VERSION = "provider-boundary-r2"
 NEUTRAL_ATTRIBUTION_REFERENCE = "browser-security-r9"
@@ -68,16 +68,36 @@ def provider_action_for_standing(standing: str) -> str:
     return PROVIDER_ACTION_HOLD
 
 
-def _substrate_standing(observation: dict[str, Any]) -> str:
+class SubstrateObservation(TypedDict):
+    standing: Literal["UNKNOWN", "HEALTHY", "UNHEALTHY"]
+    reason: Literal[
+        "SUBSTRATE_HEALTH_MISSING", "SUBSTRATE_HEALTH_NULL",
+        "SUBSTRATE_HEALTH_INVALID", "HEALTH_FIELD_MISSING",
+        "HEALTH_NOT_OBSERVED", "HEALTH_FIELD_INVALID", "HEALTH_OBSERVED",
+    ]
+    nextAction: Literal["REOBSERVE_SUBSTRATE_HEALTH", "NONE"]
+
+
+def _substrate_observation(observation: dict[str, Any]) -> SubstrateObservation:
+    # Preserve the input shape distinction without projecting raw provider data.
     substrate = observation.get("substrateHealth")
-    if not isinstance(substrate, dict):
-        return "UNKNOWN"
-    healthy = substrate.get("healthy")
-    if healthy is True:
-        return "HEALTHY"
-    if healthy is False:
-        return "UNHEALTHY"
-    return "UNKNOWN"
+    if "substrateHealth" not in observation:
+        reason = "SUBSTRATE_HEALTH_MISSING"
+    elif substrate is None:
+        reason = "SUBSTRATE_HEALTH_NULL"
+    elif not isinstance(substrate, dict):
+        reason = "SUBSTRATE_HEALTH_INVALID"
+    elif "healthy" not in substrate:
+        reason = "HEALTH_FIELD_MISSING"
+    elif substrate["healthy"] is None:
+        reason = "HEALTH_NOT_OBSERVED"
+    elif type(substrate["healthy"]) is not bool:
+        reason = "HEALTH_FIELD_INVALID"
+    else:
+        return {"standing": "HEALTHY" if substrate["healthy"] else "UNHEALTHY",
+                "reason": "HEALTH_OBSERVED", "nextAction": "NONE"}
+    return {"standing": "UNKNOWN", "reason": reason,
+            "nextAction": "REOBSERVE_SUBSTRATE_HEALTH"}
 
 
 def _policy_metadata() -> dict[str, Any]:
@@ -124,7 +144,8 @@ def diagnose_provider_preflight(observation: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(standing, str) or not standing:
         raise ValueError("provider preflight standing is required")
 
-    substrate = _substrate_standing(observation)
+    substrate_observation = _substrate_observation(observation)
+    substrate = substrate_observation["standing"]
     provider_action = provider_action_for_standing(standing)
     carrier_routing = "PRESERVE_SELECTED_CARRIER"
     provider_admission = "UNRESOLVED"
@@ -176,6 +197,7 @@ def diagnose_provider_preflight(observation: dict[str, Any]) -> dict[str, Any]:
         "providerStanding": standing,
         "state": state,
         "substrateStanding": substrate,
+        "substrateObservation": substrate_observation,
         "providerAdmission": provider_admission,
         "providerAction": provider_action,
         "carrierRouting": carrier_routing,
