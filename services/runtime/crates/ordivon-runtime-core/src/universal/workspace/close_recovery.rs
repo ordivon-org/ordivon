@@ -1849,23 +1849,72 @@ mod durable_closing_intent_tests {
         };
         let run = |args: &[&str]| {
             let result = private_git(args);
-            assert!(result.status.success(), "{args:?}: {}", String::from_utf8_lossy(&result.stderr));
+            assert!(
+                result.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
             String::from_utf8(result.stdout).unwrap().trim().to_owned()
         };
-        assert!(workspace_git_command().args(["init", "--quiet", "--bare"])
-            .arg(&private).status().unwrap().success());
-        run(&["fetch", "--no-tags", "--depth=1", source.to_str().unwrap(), &record.source_revision]);
-        run(&["update-ref", "refs/heads/agent-work", &record.source_revision]);
+        assert!(
+            workspace_git_command()
+                .args(["init", "--quiet", "--bare"])
+                .arg(&private)
+                .status()
+                .unwrap()
+                .success()
+        );
+        run(&[
+            "fetch",
+            "--no-tags",
+            "--depth=1",
+            source.to_str().unwrap(),
+            &record.source_revision,
+        ]);
+        run(&[
+            "update-ref",
+            "refs/heads/agent-work",
+            &record.source_revision,
+        ]);
         run(&["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
         run(&["read-tree", "HEAD"]);
         let payload = b"independent recipient proof\nunique committed bytes\n";
         fs::write(workspace.join("tracked.txt"), payload).unwrap();
         run(&["add", "tracked.txt"]);
-        run(&["-c", "user.name=Private Witness", "-c", "user.email=witness@example.invalid",
-            "commit", "-qm", "unique content"]);
+        run(&[
+            "-c",
+            "user.name=Private Witness",
+            "-c",
+            "user.email=witness@example.invalid",
+            "commit",
+            "-qm",
+            "unique content",
+        ]);
         let candidate = run(&["rev-parse", "HEAD"]);
         let tree = run(&["rev-parse", "HEAD^{tree}"]);
         assert_ne!(candidate, record.source_revision);
+        // A second independent output has its own subject and ref. Neither
+        // accepting A nor an unchanged linked worktree can certify B.
+        let second_payload = b"independent second output\n";
+        fs::write(workspace.join("tracked.txt"), second_payload).unwrap();
+        run(&["add", "tracked.txt"]);
+        let second_tree = run(&["write-tree"]);
+        let second = run(&[
+            "-c",
+            "user.name=Private Witness",
+            "-c",
+            "user.email=witness@example.invalid",
+            "commit-tree",
+            &second_tree,
+            "-p",
+            &record.source_revision,
+            "-m",
+            "second independent output",
+        ]);
+        assert_ne!(second, candidate);
+        assert_ne!(second_tree, tree);
+        run(&["update-ref", "refs/ordivon/second-output", &second]);
+        run(&["read-tree", "--reset", "-u", "HEAD"]);
         let changed_digest = workspace_source_state_digest_at(workspace).unwrap();
         assert_ne!(changed_digest, original_digest);
         let mut request = WorkspaceCloseRequest {
@@ -1877,50 +1926,136 @@ mod durable_closing_intent_tests {
         };
         // A caller's consumerReleased assertion and a valid linked-source CAS
         // are NOT independent proof that a private-only commit was delivered.
-        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code,
-            UniversalExecErrorCode::WorkspaceDirty);
+        assert_eq!(
+            remove_git_workspace(&cfg, &request).unwrap_err().code,
+            UniversalExecErrorCode::WorkspaceDirty
+        );
 
         // A different Git object store is the actual recipient. Fetch by exact
         // admitted branch into its own ref; never give it an alternate store.
         let recipient = tmp.path().join("independent-recipient");
         fs::create_dir(&recipient).unwrap();
         git(&recipient, &["init", "--bare", "-q"]);
-        git(&recipient, &["fetch", "--no-tags", "--update-shallow",
-            private.to_str().unwrap(), "refs/heads/agent-work:refs/heads/delivered"]);
-        let readback = || {
-            assert_eq!(git(&recipient, &["rev-parse", "refs/heads/delivered"]), candidate);
-            assert_eq!(git(&recipient, &["rev-parse", "refs/heads/delivered^{tree}"]), tree);
-            let blob = workspace_git_command().arg("-C").arg(&recipient)
-                .args(["cat-file", "blob", "refs/heads/delivered:tracked.txt"]).output().unwrap();
-            assert!(blob.status.success());
-            assert_eq!(blob.stdout, payload);
-            assert!(!recipient.join("objects/info/alternates").exists());
-        };
-        readback();
+        git(
+            &recipient,
+            &[
+                "fetch",
+                "--no-tags",
+                "--update-shallow",
+                private.to_str().unwrap(),
+                "refs/heads/agent-work:refs/heads/delivered",
+            ],
+        );
+        let readback =
+            |reference: &str, expected_commit: &str, expected_tree: &str, expected_bytes: &[u8]| {
+                assert_eq!(git(&recipient, &["rev-parse", reference]), expected_commit);
+                assert_eq!(
+                    git(&recipient, &["rev-parse", &format!("{reference}^{{tree}}")]),
+                    expected_tree
+                );
+                let blob = workspace_git_command()
+                    .arg("-C")
+                    .arg(&recipient)
+                    .args(["cat-file", "blob", &format!("{reference}:tracked.txt")])
+                    .output()
+                    .unwrap();
+                assert!(blob.status.success());
+                assert_eq!(blob.stdout, expected_bytes);
+                assert!(!recipient.join("objects/info/alternates").exists());
+            };
+        readback("refs/heads/delivered", &candidate, &tree, payload);
+        assert!(
+            !workspace_git_command()
+                .arg("-C")
+                .arg(&recipient)
+                .args(["cat-file", "-e", &second])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
         // Delivery itself is not a destructive release authorization.
-        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code,
-            UniversalExecErrorCode::WorkspaceDirty);
-        assert!(!private_git(&["update-ref", "refs/heads/agent-work",
-            &record.source_revision, &record.source_revision]).status.success());
+        assert_eq!(
+            remove_git_workspace(&cfg, &request).unwrap_err().code,
+            UniversalExecErrorCode::WorkspaceDirty
+        );
+        assert!(
+            !private_git(&[
+                "update-ref",
+                "refs/heads/agent-work",
+                &record.source_revision,
+                &record.source_revision
+            ])
+            .status
+            .success()
+        );
         assert_eq!(run(&["rev-parse", "HEAD"]), candidate);
 
         // In this disposable fixture only, the owner explicitly disposes the
         // exact accepted candidate after independent readback. Production
         // callers must obtain their own independent recipient and disposition.
-        run(&["update-ref", "refs/heads/agent-work", &record.source_revision, &candidate]);
+        run(&[
+            "update-ref",
+            "refs/heads/agent-work",
+            &record.source_revision,
+            &candidate,
+        ]);
         run(&["read-tree", "--reset", "-u", "HEAD"]);
-        assert_eq!(workspace_source_state_digest_at(workspace).unwrap(), original_digest);
+        assert_eq!(
+            workspace_source_state_digest_at(workspace).unwrap(),
+            original_digest
+        );
+        assert!(workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
+        request.expected_source_state_digest = Some(original_digest.clone());
+        assert_eq!(
+            remove_git_workspace(&cfg, &request).unwrap_err().code,
+            UniversalExecErrorCode::WorkspaceDirty
+        );
+        assert!(workspace.exists());
+        assert_eq!(run(&["rev-parse", "refs/ordivon/second-output"]), second);
+        // Only after the independent receiver accepts the exact remaining
+        // subject may the fixture owner dispose its corresponding ref.
+        git(
+            &recipient,
+            &[
+                "fetch",
+                "--no-tags",
+                "--update-shallow",
+                private.to_str().unwrap(),
+                "refs/ordivon/second-output:refs/heads/delivered-second",
+            ],
+        );
+        readback(
+            "refs/heads/delivered-second",
+            &second,
+            &second_tree,
+            second_payload,
+        );
+        assert_eq!(
+            remove_git_workspace(&cfg, &request).unwrap_err().code,
+            UniversalExecErrorCode::WorkspaceDirty
+        );
+        run(&["update-ref", "-d", "refs/ordivon/second-output", &second]);
         assert!(!workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
+        request.expected_source_state_digest = Some(changed_digest);
         request.force = false;
-        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code,
-            UniversalExecErrorCode::RevisionMismatch);
+        assert_eq!(
+            remove_git_workspace(&cfg, &request).unwrap_err().code,
+            UniversalExecErrorCode::RevisionMismatch
+        );
         request.expected_source_state_digest = Some(original_digest);
         assert!(remove_git_workspace(&cfg, &request).unwrap().removed);
         assert!(!private.exists());
         assert!(!workspace.exists());
         assert_eq!(git(source, &["rev-parse", "HEAD"]), record.source_revision);
         // Independent recipient must actually remain readable AFTER deletion.
-        readback();
+        readback("refs/heads/delivered", &candidate, &tree, payload);
+        readback(
+            "refs/heads/delivered-second",
+            &second,
+            &second_tree,
+            second_payload,
+        );
     }
 
     fn source_workspace(
