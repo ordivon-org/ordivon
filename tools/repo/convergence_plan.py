@@ -24,6 +24,20 @@ DEPENDENCY_PATH = Path(__file__).with_name("dependency_contracts.toml")
 ROOT_TASKS_PATH = Path(__file__).resolve().parents[2] / "mise.toml"
 
 
+# Finite readset for this Owner's positive readiness witness, not a repository-wide gate.
+_GATEWAY_OBSERVATION_INPUTS = {
+    *("services/gateway/formal/GatewayOwnerObservationR1" + ext for ext in
+      (".tla", ".cfg", ".unsafe.cfg", ".reachability.cfg")),
+    "services/gateway/formal/check_owner_status_contract.py",
+    "services/gateway/src/ordivon_gateway/logic/capability_projection.py",
+    "services/gateway/src/ordivon_gateway/logic/runtime_status.py",
+    "services/gateway/src/ordivon_gateway/capabilities/discovery.py",
+    "services/gateway/src/ordivon_gateway/capabilities/owner_observation.py",
+    "services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal",
+    "mise.toml", ".github/workflows/ci.yml", "tools/repo/convergence_plan.py",
+}
+
+
 def _git(*args: str) -> str:
     proc = subprocess.run(
         # Pin SourceCut/tree identity to Git objects, not locally configured
@@ -484,6 +498,12 @@ def build_plan(
         queue_class = "REPOSITORY_ONLY"
 
     by_name = {owner.name: owner for owner in owners}
+    gateway_witness = "gateway" in by_name and not _GATEWAY_OBSERVATION_INPUTS.isdisjoint(normalized_paths)
+    if gateway_witness and "gateway" not in verification_names:
+        # A change to the shared TLC runner/pin selects its real Gateway consumer,
+        # not a new business dependency between the entire Runtime and Gateway.
+        verification_names = tuple(sorted((*verification_names, "gateway")))
+
     # Formal proofs live in the existing repository Tool source region, not an
     # invented domain Owner. A changed proof/checker source must still route to
     # the already declared root mise formal:verify consumer task.
@@ -520,6 +540,7 @@ def build_plan(
         "directOwners": list(direct_names),
         "verificationOwners": list(verification_names),
         "taskLocalTestConsumers": list(supplemental),
+        "gatewayOwnerObservationFormal": gateway_witness,
         "verifyTasks": list(verify_tasks),
         "queueVerifyTasks": list(queue_verify_tasks),
         "scopeIds": list(scope_ids),

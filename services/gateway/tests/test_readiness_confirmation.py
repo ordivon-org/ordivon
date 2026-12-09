@@ -51,6 +51,68 @@ def probe(service: GatewayService, capability: str, *, confirm: bool):
     )
 
 
+# (local completion ticks, Owner availability, admissible readiness). Eight ticks per read.
+# Model synchronous response decoding: the loop clock advances before timers can run.
+_COMPLETIONS = {
+    "before-ready": (7, True, "ready"),
+    "before-not-ready": (7, False, "not_ready"),
+    "at-deadline": (8, True, "unknown"),
+    "late-ready": (9, True, "unknown"),
+    "late-not-ready": (9, False, "unknown"),
+}
+
+
+@pytest.mark.parametrize("first", _COMPLETIONS)
+@pytest.mark.parametrize("second", _COMPLETIONS)
+def test_confirmation_uses_only_each_rounds_timely_evidence(first, second, monkeypatch):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        rows = [_COMPLETIONS[first], _COMPLETIONS[second]]
+        ticks = iter(row[0] for row in rows)
+
+        class LocalDecode(SequencedOwners):
+            async def call_tool(self, owner_id, tool_name, arguments):
+                nonlocal now
+                response = await super().call_tool(owner_id, tool_name, arguments)
+                now += next(ticks)
+                return response
+
+        responses = []
+        for _, available, _ in rows:
+            item = runtime("windows_native", available=available)
+            item["targets"][0]["windowsContexts"] = [
+                {"identity": "service", "privilege": "limited"}
+            ]
+            responses.append(item)
+        owners = LocalDecode({"runtime.windows": responses})
+        service = GatewayService(owners, projection_timeout_seconds=8)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(loop, "time", lambda: now)
+            result = await service.capability_inquire(
+                capability="execution.windows", verify_read_only=True
+            )
+
+        a, b = (row[2] for row in rows)
+        verification = result.verification
+        assert verification is not None
+        assert (verification.initial_readiness_state, result.readiness_state) == (a, b)
+        if a != b:
+            expected_verdict = "changed_observation"
+        elif b == "unknown":
+            expected_verdict = "still_unresolved"
+        else:
+            expected_verdict = "same_owner_observation_stable"
+        assert verification.verdict == expected_verdict
+        (receipt,) = verification.receipts
+        assert receipt.outcome == ("no_result" if b == "unknown" else "result_observed")
+        assert (receipt.first_payload_digest is not None) is (a != "unknown")
+        assert (receipt.latest_payload_digest is not None) is (b != "unknown")
+        assert owners.calls == [("runtime.windows", "runtime.describe", {"schemaVersion": 1})] * 2
+
+    asyncio.run(scenario())
+
+
 def test_default_does_one_status_read_and_has_no_confirmation() -> None:
     owners = SequencedOwners({"runtime.linux": [runtime("local_linux"), runtime("local_linux")]})
     result = probe(GatewayService(owners), "execution.linux", confirm=False)
