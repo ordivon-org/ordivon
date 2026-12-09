@@ -22,6 +22,11 @@ class CreativeAlphaTest(unittest.TestCase):
         self.assertEqual(protocol["primaryContrast"], {"treatment": "explicit-chain", "control": "fragmented"})
         self.assertEqual(len(protocol["mechanisms"]), 2)
 
+    def test_unrepresentable_holdout_commitments_are_rejected_at_protocol_build(self) -> None:
+        for commitment in ("sha256:" + "g" * 64, "sha256:" + "A" * 64, "sha256:" + "0" * 63, ""):
+            with self.subTest(commitment=commitment), self.assertRaisesRegex(ValueError, "SHA-256"):
+                build_visible_protocol(holdout_seed_commitment=commitment)
+
     def test_variants_have_identical_fact_sets_and_only_reorder_them(self) -> None:
         protocol = build_visible_protocol(holdout_seed_commitment=seed_commitment("holdout"))
         for item in protocol["mechanisms"]:
