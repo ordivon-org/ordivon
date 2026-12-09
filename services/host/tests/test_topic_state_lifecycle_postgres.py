@@ -300,7 +300,7 @@ def test_mcp_topic_cycle_distinguishes_new_intent_from_historical_replay() -> No
             close = {"topicRef": topic, "actorRef": actor, "expectedState": "open",
                      "state": "closed", "expectedHighSequence": 0}
             reopen = {**close, "expectedState": "closed", "state": "open"}
-            old_id, new_id = str(uuid4()), str(uuid4())
+            old_id, new_id = "ed93cdca-70a6-48a7-8575-56bdd85d1a72", str(uuid4())
 
             async def state(args):
                 result = await client.call_tool("topic.state.set", args)
@@ -316,9 +316,13 @@ def test_mcp_topic_cycle_distinguishes_new_intent_from_historical_replay() -> No
             assert first["admission"] == "committed" and await current() == "closed"
             assert (await state(reopen))["admission"] == "committed"  # existing unkeyed API
             assert await current() == "open"
-            replay = await state({**close, "clientRequestId": old_id})
-            assert replay == {**first, "admission": "existing"}
-            assert await current() == "open"  # old receipt is not a new effect
+            for spelling in (
+                old_id, old_id.upper(), old_id.replace("-", ""), "{" + old_id + "}",
+                "urn:uuid:" + old_id,
+            ):
+                replay = await state({**close, "clientRequestId": spelling})
+                assert replay == {**first, "admission": "existing"}
+                assert await current() == "open"  # old receipt is not a new effect
             # An open→open no-op has valid preconditions. Only reuse of the ID
             # with different content distinguishes this rejection.
             noop = {**close, "state": "open"}

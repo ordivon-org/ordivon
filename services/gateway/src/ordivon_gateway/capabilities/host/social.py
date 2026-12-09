@@ -9,7 +9,11 @@ from uuid import UUID
 from mcp.server import MCPServer
 from pydantic import Field, StrictInt
 
-from ...logic.host_tool_contracts import HostCollectionBytes, HostMessageBytes
+from ...logic.host_tool_contracts import (
+    HostCollectionBytes,
+    HostMessageBytes,
+    current_public_tool_call,
+)
 from .numeric_wire import HostNonnegativeInteger, HostReadBigint
 
 
@@ -140,6 +144,14 @@ def register_host_social_tools(
         clientRequestId: UUID | None = None,
     ) -> dict[str, Any]:
         """Reuse clientRequestId for retries; choose a fresh UUID for a new intent."""
+        # The SDK has validated the UUID. Preserve the bound JSON spelling and
+        # distinguish omitted from explicit null; only Host normalizes intent IDs.
+        public = current_public_tool_call()
+        wire = (
+            public[1]
+            if public is not None
+            else ({"clientRequestId": str(clientRequestId)} if clientRequestId is not None else {})
+        )
         return await _host(
             "topic.state.set",
             {
@@ -149,7 +161,9 @@ def register_host_social_tools(
                 "expectedState": expectedState,
                 "expectedHighSequence": expectedHighSequence,
                 **(
-                    {"clientRequestId": str(clientRequestId)} if clientRequestId is not None else {}
+                    {"clientRequestId": wire["clientRequestId"]}
+                    if "clientRequestId" in wire
+                    else {}
                 ),
             },
         )
