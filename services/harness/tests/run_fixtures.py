@@ -264,4 +264,3 @@ def private_tool_contract():
             allow_tool_content=True,
         ),
     )
-

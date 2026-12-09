@@ -116,4 +116,3 @@ def prepare_working_set(
     committed_a = initial.commit("initial caller-selected view")
     continuity.record_working_set(committed_a)
     return committed_a, pin_b, pin_c, source_a, source_b, source_c
-
