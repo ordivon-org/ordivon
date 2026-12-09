@@ -215,11 +215,27 @@ cd -- "$consumer"
 # Bind an explicit packageManager declaration to the actual owner-selected
 # pnpm before dependency materialization; a cached older pnpm must not win.
 # Node is already a dependency of these declared JavaScript consumers.
-if [[ -f package.json ]] && grep -q 'packageManager' package.json; then
-  if ! declared_manager=$("$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path"       node -p 'JSON.parse(require("node:fs").readFileSync("package.json","utf8")).packageManager ?? ""'); then
+declared_manager=""
+manifest_text=""
+if [[ -f package.json ]]; then
+  manifest_text=$(<package.json)
+fi
+# An unescaped JSON member name is literal. Escapes make text inconclusive;
+# in that case, let the owner's JSON parser decide rather than guessing.
+if [[ "$manifest_text" == *'"packageManager"'* || "$manifest_text" == *\\* ]]; then
+  if ! declared_manager=$("$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path" node -e '
+    const manifest = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"));
+    if (Object.hasOwn(manifest, "packageManager")) {
+      const pin = manifest.packageManager;
+      if (typeof pin !== "string" || !pin || pin !== pin.trim()) process.exit(2);
+      process.stdout.write(pin);
+    }
+  '); then
     echo "workspace-ready: invalid packageManager manifest at $scope" >&2
     exit 69
   fi
+fi
+if [[ -n "$declared_manager" ]]; then
   # pnpm can auto-select the manifest version from its cwd. Probe the
   # owner-selected tool outside the source tree so the comparison is not circular.
   if ! selected_pnpm=$(cd -- "$owner" && "$mise_bin" exec -- /usr/bin/env -C / "PATH=$owner_tool_path" pnpm --version); then

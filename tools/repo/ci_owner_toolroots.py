@@ -18,13 +18,17 @@ from typing import Callable
 ManifestReader = Callable[[str], dict | None]
 
 
-def project(tasks: object, by_task: dict[str, str], read: ManifestReader) -> list[str]:
+def validate_tasks(tasks: object, by_task: dict[str, str]) -> None:
     if not isinstance(tasks, list) or not all(isinstance(t, str) for t in tasks):
         raise ValueError("invalid selected Owner task list")
     if len(tasks) != len(set(tasks)):
         raise ValueError("duplicate selected Owner task")
     if set(tasks) - by_task.keys():
         raise ValueError("unregistered selected Owner task")
+
+
+def project(tasks: object, by_task: dict[str, str], read: ManifestReader) -> list[str]:
+    validate_tasks(tasks, by_task)
 
     roots: dict[str, None] = {}
 
@@ -68,7 +72,8 @@ def project(tasks: object, by_task: dict[str, str], read: ManifestReader) -> lis
     return list(roots)
 
 
-def read_at_checkout(repo: Path, head: str, tracked: dict[str, bytes], root: str) -> dict | None:
+def read_at_checkout(repo: Path, head: str, tracked: dict[str, bytes], root: str,
+                     *, source_reader: Callable[[str], bytes] | None = None) -> dict | None:
     relative = root + "/mise.toml"
     path = repo / relative
     if relative not in tracked:
@@ -79,9 +84,11 @@ def read_at_checkout(repo: Path, head: str, tracked: dict[str, bytes], root: str
         raise ValueError("nonregular Git native tool manifest: " + relative)
     if not path.is_file() or path.is_symlink() or path.resolve() != path:
         raise ValueError("nonregular native tool manifest: " + relative)
-    source = subprocess.check_output(
-        ["git", "--no-replace-objects", "show", f"{head}:{relative}"],
-        cwd=repo, stderr=subprocess.PIPE, timeout=15,
+    source = (
+        source_reader(relative) if source_reader is not None else subprocess.check_output(
+            ["git", "--no-replace-objects", "show", f"{head}:{relative}"],
+            cwd=repo, stderr=subprocess.PIPE, timeout=15,
+        )
     )
     if path.read_bytes() != source:
         raise ValueError("native tool manifest differs from Git HEAD: " + relative)
@@ -102,14 +109,70 @@ def main() -> int:
             cwd=repo, timeout=15,
         )
         tracked = {}
+        identities = {}
         for entry in tree.split(b"\0"):
             if entry:
                 meta, name = entry.split(b"\t", 1)
-                tracked[os.fsdecode(name)] = meta.split()[0]
+                mode, kind, oid = meta.split()
+                relative = os.fsdecode(name)
+                tracked[relative] = mode
+                if kind == b"blob" and mode in (b"100644", b"100755"):
+                    identities[relative] = oid
         from affected_owners import OWNERS
         tasks = json.loads(os.environ["OWNER_TASKS_JSON"])
         by_task = {owner.queue_task: owner.root.rstrip("/") for owner in OWNERS}
-        roots = project(tasks, by_task, lambda root: read_at_checkout(repo, head, tracked, root))
+        # Validate the selection before any content request. The original
+        # projection still decides which actual roots and dependencies qualify.
+        validate_tasks(tasks, by_task)
+
+        from ci_mise_source_witness import load_git_blobs
+
+        def git(*args, input=None):
+            return subprocess.check_output(
+                ["git", "--no-replace-objects", *args], cwd=repo,
+                input=input, stderr=subprocess.PIPE, timeout=15,
+            )
+
+        ids = list(dict.fromkeys(
+            identities[relative]
+            for task in tasks
+            if (relative := by_task[task] + "/mise.toml") in identities
+        ))
+        blobs: dict[bytes, bytes] = {}
+        batch_budget = 4 * 1024 * 1024
+        # Avoid increasing peak raw payload for unusually large manifests:
+        # use the old single-file path when the prospective batch is large.
+        if ids:
+            sizes = git("cat-file", "--batch-check", input=b"\n".join(ids) + b"\n").splitlines()
+            if len(sizes) != len(ids):
+                raise ValueError("incomplete selected Owner Git object sizes")
+            total = 0
+            for oid, header in zip(ids, sizes, strict=True):
+                fields = header.split()
+                if len(fields) != 3 or fields[:2] != [oid, b"blob"] or not fields[2].isdigit():
+                    raise ValueError("unexpected selected Owner Git object size")
+                total += int(fields[2])
+            if total <= batch_budget:
+                load_git_blobs(git, ids, blobs)
+
+        cached_bytes = sum(map(len, blobs.values()))
+
+        def source(relative: str) -> bytes:
+            nonlocal cached_bytes
+            oid = identities.get(relative)
+            if oid in blobs:
+                return blobs[oid]
+            value = git("show", f"{head}:{relative}")
+            # Reuse immutable bytes only; every working-tree file is still
+            # read and compared afresh by read_at_checkout.
+            if oid is not None and cached_bytes + len(value) <= batch_budget:
+                blobs[oid] = value
+                cached_bytes += len(value)
+            return value
+
+        roots = project(tasks, by_task, lambda root: read_at_checkout(
+            repo, head, tracked, root, source_reader=source,
+        ))
         Path(sys.argv[1]).write_text("".join(root + "\n" for root in roots), encoding="utf-8")
         return 0
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:

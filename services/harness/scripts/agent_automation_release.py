@@ -20,6 +20,11 @@ import re
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
+if __package__:
+    from .temporal_agent_automation_deploy import expected_runtime_versions
+else:
+    from temporal_agent_automation_deploy import expected_runtime_versions
+
 SOURCE_REPO = Path("/root/projects/ordivon")
 SOURCE_SUBTREE = Path("services/harness")
 RELEASE_ROOT = Path("/opt/ordivon/agent-automation/releases")
@@ -132,12 +137,7 @@ RELEASE_PATHS = (
     "systemd/ordivon-browserless-operator-proxy@.service",
 )
 GATE_SCHEMA_VERSION = 2
-WORKER_RUNTIME_VERSIONS = {
-    "temporalio": "1.34.0",
-    "rfc8785": "0.1.4",
-    "mcp": "2.3.0",
-    "httpx": "0.28.1",
-}
+WORKER_RUNTIME_PACKAGES = ("temporalio", "rfc8785", "mcp", "httpx")
 PLAYWRIGHT_RUNTIME_VERSIONS = {
     "playwright": "1.63.0",
     "rfc8785": "0.1.4",
@@ -692,6 +692,15 @@ def require_operator_carrier_available() -> None:
 
 
 def require_worker_runtime_importable(release: Path) -> None:
+    # The materialized candidate's immutable freeze is the installation
+    # contract. Do not independently pin versions in the release checker.
+    try:
+        frozen = expected_runtime_versions(
+            release / "config/agent-automation-temporal-requirements.txt"
+        )
+        expected = {name: frozen[name] for name in WORKER_RUNTIME_PACKAGES}
+    except (OSError, RuntimeError, UnicodeError) as error:
+        raise ReleaseError("candidate Temporal exact dependency freeze is invalid") from error
     scripts = release / "scripts"
     source = release / "src"
     code = (
@@ -699,7 +708,7 @@ def require_worker_runtime_importable(release: Path) -> None:
         "sys.path.insert(0,sys.argv[1]);sys.path.insert(0,sys.argv[2]);"
         "import temporal_agent_automation,windows_user_browser_materialization_target;"
         "import ordivon_harness.mcp_http_client,ordivon_harness.gateway_execution_port,ordivon_harness.user_browser_gateway;"
-        "names=['temporalio','rfc8785','mcp','httpx'];"
+        f"names={list(WORKER_RUNTIME_PACKAGES)!r};"
         "print(json.dumps({n:m.version(n) for n in names},sort_keys=True))"
     )
     p = run([str(WORKER_PY), "-c", code, str(scripts), str(source)], check=False, timeout=30)
@@ -714,7 +723,7 @@ def require_worker_runtime_importable(release: Path) -> None:
         raise ReleaseError(
             "Temporal worker runtime dependency versions are not observable"
         ) from error
-    if versions != WORKER_RUNTIME_VERSIONS:
+    if versions != expected:
         raise ReleaseError(
             f"worker runtime dependency versions differ from release contract: {versions}"
         )

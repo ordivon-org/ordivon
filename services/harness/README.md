@@ -72,6 +72,16 @@ PostgreSQL. Without PG configuration it fails; --state-root and legacy
 SQLite backup/restore are retired. No old data are migrated. The old
 direct Python API and legacy implementation are not yet fully retired;
 do not confuse CLI cutover with whole-library PG-only completion.
+
+Workspace-bearing Gateway `run` and `resume` also take
+`--runtime-claim-url http://127.0.0.1:<port>/harness/mcp` and
+`--runtime-claim-bearer-token-file <private-runtime-bearer>`. Use the Runtime
+owner for the same physical Workspace, not the Gateway bearer or a second
+registry. A fresh Run reserves the Workspace before the Harness PG commit;
+resume reads the original held claim, never adopts another Workspace
+automatically. A finished Run or Job does not release the only workspace
+copy. Model-only Runs and the read-only `gateway-profile` need neither flag.
+
 ## Backend-neutral Continuity and Bridge LEGO
 
 The reusable continuity and bridge implementations are backend-neutral:

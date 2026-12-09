@@ -76,10 +76,12 @@ class Gh(GitHubWorkflowReader):
 
 
 def termination_reason(run: dict[str, Any]) -> str:
-    if run.get("status") != "completed":
-        return "IN_PROGRESS"
-    conclusion = (run.get("conclusion") or "UNKNOWN").upper()
-    return conclusion
+    status = run.get("status")
+    if status == "completed":
+        return (run.get("conclusion") or "UNKNOWN").upper()
+    if status in ("queued", "pending", "requested", "waiting", "in_progress"):
+        return status.upper()
+    return "UNKNOWN"
 
 
 def default_economic_outcome(run: dict[str, Any], jobs: list[dict[str, Any]]) -> str:
@@ -114,7 +116,15 @@ def _normalize_job(job: dict[str, Any]) -> dict[str, Any]:
         "createdAt": job.get("created_at"),
         "startedAt": job.get("started_at"),
         "completedAt": job.get("completed_at"),
-        "runnerWaitSeconds": seconds(job.get("created_at"), job.get("started_at")),
+        # GitHub may populate started_at on queued or skipped jobs even when
+        # no runner has started. Do not turn that placeholder into zero wait.
+        "runnerWaitSeconds": (
+            seconds(job.get("created_at"), job.get("started_at"))
+            if job.get("status") in ("in_progress", "completed")
+            and job.get("conclusion") != "skipped"
+            and any(instant(step.get("started_at")) is not None for step in job.get("steps", []))
+            else None
+        ),
         "executionSeconds": (
             seconds(job.get("started_at"), job.get("completed_at"))
             if job.get("status") == "completed" and job.get("conclusion") != "skipped"

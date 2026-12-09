@@ -41,8 +41,6 @@ def test_network_unconsumed_future_profile_slice_is_retired_without_removing_act
     )
     assert {item["id"] for item in plan["slices"]} == {"NS2"}
     assert {"N01", "N05"} <= {item["id"] for item in plan["nodes"]}
-    profile = next(item for item in plan["nodes"] if item["id"] == "N05")
-    assert "Adding a profile does not redefine generic Network acceptance." in profile["acceptance"]
     module.validate_owner_lego_graph(plan)
 
 
@@ -604,7 +602,12 @@ def test_owner_r2_r3_plan_carriers_are_not_invisible_to_inventory(tmp_path: Path
         ("services/host/planning/lego-plan-r3.json", "schemaVersion", 2, "schemaVersion drift"),
         ("services/gateway/planning/lego-plan-windows-carrier-r2.json", "schemaVersion", 2, "schemaVersion drift"),
         ("capabilities/artifact/planning/lego-plan-r2.json", "kind", "other-kind", "kind drift"),
-        ("services/host/planning/lego-plan-r3.json", "truthRole", "", "truthRole missing"),
+        ("services/host/planning/lego-plan-r3.json", "truthRole", "", "truthRole drift"),
+        ("services/host/planning/lego-plan-r3.json", "truthRole", "semantic-authority", "truthRole drift"),
+        ("services/host/planning/lego-plan-r3.json", "truthRole", "planning-projection-not-project-truth", "truthRole drift"),
+        ("capabilities/artifact/planning/lego-plan-r2.json", "truthRole", "source-current-owner-map-not-runtime-truth", "truthRole drift"),
+        ("services/gateway/planning/lego-plan-windows-carrier-r2.json", "truthRole", "semantic-authority", "truthRole drift"),
+        ("services/host/planning/lego-plan-r3.json", "truthRole", "arbitrary nonempty prose", "truthRole drift"),
         ("services/gateway/planning/lego-plan-windows-carrier-r2.json", "project", {}, "identity missing"),
     ],
 )

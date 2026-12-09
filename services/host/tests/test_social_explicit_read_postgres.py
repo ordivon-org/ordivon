@@ -129,6 +129,13 @@ def test_social_reads_compose_native_checkout_and_read_only_snapshot(pooled, mon
                 == message
             ),
         ]
+        # A legacy read-only BIGINT ceiling must not narrow to the JCS domain.
+        reads.extend(
+            lambda ceiling=ceiling: reader.search_messages(
+                token, space_ref=space, topic_ref=topic, before_sequence=ceiling
+            )["messages"][0]["messageRef"] == message
+            for ceiling in (1 << 53, (1 << 53) + 1, (1 << 63) - 1)
+        )
         for i, read in enumerate(reads, 1):
             assert read()
             assert reader.count == i

@@ -197,7 +197,9 @@ impl NodeResources {
             None => {
                 self.memory_pressure.is_some_and(|v| v < 5.0)
                     && (r.cpu_millis == 0 || self.cpu_pressure.is_some_and(|v| v < 70.0))
-                    && (!r.io_intensive || self.io_pressure.is_some_and(|v| v < 40.0))
+                // Severe native I/O stalls are a node-wide constraint; a
+                    // caller label cannot turn missing or saturated I/O into capacity.
+                    && self.io_pressure.is_some_and(|v| v < 40.0)
             }
         }
     }
@@ -330,6 +332,29 @@ mod native_allocation_scope_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn severe_io_pressure_cannot_be_bypassed_by_unclassified_jobs() {
+        use super::{NodeResources, ResourceRequest};
+        let mut node = NodeResources {
+            cpu_millis: 16000,
+            memory_total_bytes: 10 * 1024 * 1024 * 1024,
+            memory_available_bytes: 2 * 1024 * 1024 * 1024,
+            pid_capacity: Some(10000),
+            pids_available: Some(9000),
+            cpu_pressure: Some(1.0),
+            memory_pressure: Some(1.0),
+            io_pressure: Some(40.0),
+            kernel_low_memory: None,
+        };
+        assert!(!node.pressure_allows(&ResourceRequest::default()));
+        node.io_pressure = Some(39.9);
+        assert!(node.pressure_allows(&ResourceRequest::default()));
+        node.io_pressure = None;
+        assert!(!node.pressure_allows(&ResourceRequest::default()));
+        node.kernel_low_memory = Some(false);
+        assert!(node.pressure_allows(&ResourceRequest::default()));
     }
 
     #[test]

@@ -25,8 +25,13 @@ The substrate verifier now composes the independent, read-only
 `task substrate:shared-egress:kernel:verify`: actual veth interface/IPv4
 addresses, the two exact `iptables-legacy -C FORWARD` exceptions, and no
 surplus rules carrying this Owner's comment marker. Unit `active` is not
-considered proof that the kernel still has those rules. The existing Carrier
-witness continues to check no default namespace route and actual HTTPS.
+considered proof that the kernel still has those rules. The default Carrier witness still requires all four origin checks for
+deployment and rollback qualification. Its optional `--transport` mode
+requires one real HTTPS receipt through an existing general-purpose origin;
+it does not check Finance or certify unobserved origins. A failed route
+query is UNKNOWN, not a route absence observation. Qualification and
+transport have one 195 s and 50 s deadline respectively, plus up to 1 s
+to terminate. Neither mode changes the provider or authorizes a restart.
 
 **Firewall succession boundary:** Production currently has Docker-managed
 legacy iptables chains and Netavark nftables tables. An nftables `accept`

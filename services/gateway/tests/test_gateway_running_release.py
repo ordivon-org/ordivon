@@ -165,3 +165,20 @@ def test_invalid_release_or_unbounded_poll_rejected(
 ) -> None:
     with pytest.raises(ValueError):
         qualified.observe(sha, None, timeout_seconds=timeout)
+
+
+def test_readiness_observer_runs_without_publisher(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+    import sys
+
+    observer = tmp_path / "check_running_release.py"
+    shutil.copyfile(PACKAGING / observer.name, observer)
+    result = subprocess.run(
+        [sys.executable, "-I", str(observer), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--expected-sourcecut" in result.stdout

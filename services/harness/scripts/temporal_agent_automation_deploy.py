@@ -26,12 +26,13 @@ RUNTIME_PACKAGES = ("temporalio", "rfc8785", "mcp", "httpx", "psycopg")
 RUNTIME_ENVIRONMENT = {"pythonVersion": "3.15.1", "sqliteVersion": "3.54.0"}
 
 
-def expected_runtime_versions() -> dict[str, str]:
+def expected_runtime_versions(requirements: Path | None = None) -> dict[str, str]:
     """Derive package versions from the one frozen installation input."""
-    if REQUIREMENTS.is_symlink() or not REQUIREMENTS.is_file():
+    requirements = REQUIREMENTS if requirements is None else requirements
+    if requirements.is_symlink() or not requirements.is_file():
         raise RuntimeError("Temporal exact dependency freeze is unavailable")
     versions: dict[str, str] = {}
-    for raw in REQUIREMENTS.read_text(encoding="utf-8").splitlines():
+    for raw in requirements.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue

@@ -550,6 +550,60 @@ recoverable plan receipt; do not assume the caller's error means no effects.
 
 Example (use the exact current values returned by `workspace.get`):
 
+For scoped `--incremental-only --apply`, persist one non-nil canonical
+operation UUID before invocation and pass it as `--operation-id`. On response
+loss or operator death, repeat the same exact Workspace/head/source-digest and
+UUID; never generate a replacement identity for the ambiguous effect.
+The installed native PG executable owns the physical transaction and its
+immutable plan/detached/result receipts. The scoped apply has no Python
+physical fallback. Whole-cache retirement remains the existing legacy path.
+For a budgeted pressure cycle, pass the exact compiler crate basename
+(`--crate-name`) and the remaining cycle budget (`--budget-bytes`, maximum
+2 GiB) together. The Rust effect remeasures allocated blocks under the
+existing PG fence, requires compiler metadata, and binds scope, budget and
+allocation to the immutable receipt. Deduplicate `allocatedBytes` by
+`operationId` on retries; it is an allocation charge, not an observed
+filesystem free-space gain. Whole incremental scope remains available for
+the existing explicit operator contract, not the budgeted scheduler.
+
+The existing cache-pressure service consumes the scoped native operation
+through its original local operator. Its owner-private
+`lifecycle-receipts/cache-pressure-cycle.json` is written atomically before
+a candidate effect and after its result, using the existing cycle lock.
+The native child inherits the lock descriptor; parent death cannot release
+the lock while that child still runs. Resume the durable pending UUID before
+new candidates, even above the soft trigger. The accumulated allocation
+charge is deduplicated by operation and capped at 2 GiB, with at most 12
+successful effects. A terminal native refusal with no durable plan or
+detached object is a zero-charge outcome; ambiguous failures retain intent.
+Completed legacy bytecode receipts can be reconciled; unresolved legacy
+detaches require explicit recovery, not a repeated deletion. The source
+change alone does not authorize installation or switching the live timer.
+
+The explicit `--include-pg-cache-pressure` release profile adds the existing
+cache-pressure script, PG buildcache evictor, pressure observer and MCP helper
+to the native PG/Runner candidate manifest, together with the two existing
+PG qualification imports (the operator module and deploy script). Their
+bytes/modes are taken from the same source release; they do not create a
+second release-dispatch service or change the independent root bundle
+authority. The root-owned dispatcher opt-in
+is `includePgCachePressure`; absent/false retains the existing profile.
+The scheduler requires the adjacent native PG binary for observation and
+effects, not an independently installed sidecar. The existing payload
+operator also holds the original pressure cycle lock and requires the
+existing service to use that same payload carrier and its timer to be
+persistently disabled/inactive. Missing installed preimages still block.
+The independent outer release owner must perform the initial qualified
+migration of the existing service path and its preimage/restore transaction;
+this profile neither changes a Unit nor enables/disables a timer, and does
+not change the existing root-owned storage pressure policy.
+
+
+
+The current separate live pressure timer is not qualified by this local
+operator contract alone; it must persist caller intent and consume the native
+receipt before claiming a new automatic effect.
+
 ```bash
 python3 scripts/ordivon-runtime-pg-buildcache-evict \
   --env-file /etc/ordivon/ordivon-runtime-pg-only.env \
@@ -584,19 +638,33 @@ scripts/ordivon-runtime-cache prune \
 
 ## Capacity acceptance
 
-`scripts/ordivon-runtime-pressure-control` is a thin feedback controller over existing Runtime-owned cache and Workspace-reclaim actuators. Its cheap observation path reads host free bytes plus the bounded Runtime Core `registry-status` projection and persists a bounded sample/backoff state; it does not interpret Registry tables or gain Workspace deletion authority. The default policy separates a 20 GiB hard floor from a 28 GiB soft trigger, estimates time-to-floor from recent physical free-space consumption, wakes on material Registry activity, and exponentially backs off after low-yield expensive probes. Cache pruning runs before semantic Workspace reclaim; the latter is attempted only when physical free space remains below the soft trigger. Subordinate cache/reclaim receipts remain the effect authority. The packaged five-minute timer is therefore a cheap sampling cadence, not a five-minute full semantic scan. The effectful cycle and its SQLite actuators are legacy-only: the effectful cycle refuses a non-legacy or unobservable running service before taking its cycle lock, and rechecks native service identity before each actuator. That point-in-time preflight is not a durable cutover fence; the operator must still quiesce the legacy carrier and keep this timer disabled on PostgreSQL Runtime until a PG-native pressure policy is independently qualified.
+`scripts/ordivon-runtime-pressure-control` reuses Runtime-owned observation,
+pressure decisions, bounded samples and backoff. The packaged PG policy binds
+its storage path to the actual PG store root; the 20 GiB hard floor and 28 GiB
+soft trigger are unchanged. The five-minute timer is a sampling cadence, not
+an unconditional semantic sweep. Host backing-carrier capacity remains a
+separate admission concern.
 
-The PostgreSQL-native observation path is explicitly read-only:
-`ordivon-runtime-pressure-control observe-pg --env-file <qualified-pg-env>
---env-overlay <effective-overlay> --policy-file <policy> --state-file <state>`.
-It reuses the existing controller decision and qualified physical writer epoch,
-does not read SQLite, and does not persist state, invoke the old actuators or
-authorize a cache/Workspace effect. PG unfinished transition attempts are a
-distinct count, not the legacy SQLite recovery-required flag. Exact global
-counts are bounded by a database statement timeout; this manual observation
-does not establish timer performance or installed release qualification.
-The current effectful `cycle` and packaged unit remain legacy-only until
-the PG cache/reclaim and cross-owner pressure maintenance contracts qualify.
+`observe-pg` is read-only; `sample-pg` persists qualified carrier/epoch samples
+without reclamation. `cycle-pg` additionally invokes the existing native PG
+reclaimer only when the pressure decision requests action, with the shared
+reclaim lock, exact ordered environment overlays, and mandatory
+`--require-owner-disposition`. It records partial/unknown subordinate effects
+without asserting consumer release or retrying them in the same cycle. It
+requalifies the writer epoch and physical carrier around reclamation; observed
+free-space deltas can include concurrent activity. No-action samples need no
+per-cycle receipt directory. The initial PG actuator is limited to certified
+Workspace retirement (including its native cache retirement); it does not
+sweep private build caches independently or erase ignored/unknown outputs.
+The old `cycle` and its cache-first SQLite actuators remain legacy-only and
+refuse the live PG service. They are not the packaged PG timer path.
+
+Do not enable the PG pressure or lifecycle timer until the exact guarded
+reclaimer, pressure executable/support modules, systemd units and policy have
+been installed through the existing qualified release/maintenance path, and
+actual paused/held-consumer refusal and delivered-consumer reclamation are
+independently verified. Exact owner disposition is a transitional requirement;
+quiet successful Jobs alone cannot establish legacy external consumer release.
 
 
 ### Storage-pressure input/type refinement (LEGO R2.1 / CEGAR)
@@ -703,6 +771,15 @@ guard replay, unknown commit, restart recovery, rollback and readback.
 No additional Registry, workflow engine or scheduler is introduced.
 
 Production installation is NOT performed by checking in this source.
+Here "Root operator" names the privileged execution control plane, not a
+separate human product role or an additional discretionary approval
+committee. The goal is an evidence-driven, automated release through the
+existing authorized mechanism: exact protected source, relevant passing
+tests, candidate identity, physical preimage, admission fencing, durable
+receipt and independent consumer readback. Test success establishes a
+correctness qualification; it neither changes the execution identity nor
+proves that a production effect has occurred. Until the control-plane
+upgrader is implemented and qualified, staging alone cannot perform it.
 The separately controlled Root release-operator bundle (dispatcher,
 its Python operator module, the existing ordivon-runtime-deploy helper and
 mcp_probe.py) is installed together under

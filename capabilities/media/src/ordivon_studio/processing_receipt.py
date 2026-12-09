@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from .agent_processing import required_source_paths
 from .assets import UnstableBlobError, hash_file
@@ -34,6 +34,12 @@ _CONTRACTS = {
         "packetEvidenceDigest": "raw/ffprobe-subtitle-packets.json",
     }),
 }
+
+
+class ReceiptResolution(TypedDict):
+    cause: Literal["exit-unobserved", "exit-outside-contract", "carrier-missing", "carrier-unstable"]
+    subject: str
+    nextObservation: str
 
 
 def _bytes_digest(raw: bytes) -> str:
@@ -80,6 +86,7 @@ def qualify_processing_receipt(
     result: dict[str, Any] = {
         "schemaVersion": 1, "kind": "ordivon.studio-processing-receipt-qualification",
         "standing": "UNKNOWN", "mechanicalOk": None, "verifiedFiles": [],
+        "observedExitCode": exit_code, "resolution": None,
         "scope": "caller-selected-plan-and-local-retained-bytes",
         "assertionScope": "selected-inventory-and-reported-fact-consistency",
         "runtimeWitness": "not-verified", "semanticQuality": "not-evaluated",
@@ -87,11 +94,20 @@ def qualify_processing_receipt(
     }
     if exit_code is None:
         result["reason"] = "exit-unobserved"
+        resolution: ReceiptResolution = {
+            "cause": "exit-unobserved", "subject": "native-exit-code",
+            "nextObservation": "read-original-native-attempt-exit-and-requalify",
+        }
+        result["resolution"] = resolution
         return result
     if type(exit_code) is not int:
         raise ValueError("exit code must be an observed integer")
     if exit_code not in (0, 2):
         result["reason"] = "native-exit-outside-receipt-contract"
+        result["resolution"] = ReceiptResolution(
+            cause="exit-outside-contract", subject="native-exit-code",
+            nextObservation="inspect-original-native-attempt-failure",
+        )
         return result
     if not is_digest(expected_receipt_digest):
         raise ValueError("expected receipt digest must be SHA-256")
@@ -132,6 +148,8 @@ def qualify_processing_receipt(
         _path(root, plan.get("expectedReceipt")) != directory / "evidence.json"
     ):
         raise ValueError("selected plan path mismatch")
+    verified: list[dict[str, str]] = result["verifiedFiles"]
+    carrier = "evidence.json"
     try:
         receipt = _bound_object(_carrier(directory, "evidence.json"), expected_receipt_digest)
         if type(receipt.get("schemaVersion")) is not int or receipt["schemaVersion"] != 1 or (
@@ -147,14 +165,18 @@ def qualify_processing_receipt(
         if (profile.get("path") != str(profile_path) or profile.get("digest") != plan["profileDigest"]
                 or profile.get("snapshotPath") != "profile.json"):
             raise ValueError("selected profile identity mismatch")
+        verified.append({"path": "evidence.json", "digest": expected_receipt_digest})
+        carrier = "profile.json"
         profile_snapshot = _bound_object(_carrier(directory, "profile.json"), plan["profileDigest"])
         if (type(profile_snapshot.get("schemaVersion")) is not int or profile_snapshot["schemaVersion"] != 1
                 or profile_snapshot.get("id") != plan.get("profileId")
                 or profile_snapshot.get("kind") != _PREFIX + kind + "-profile"):
             raise ValueError("profile snapshot identity mismatch")
+        verified.append({"path": "profile.json", "digest": plan["profileDigest"]})
         evidence = _object(receipt.get("evidence"), "evidence")
         if kind == "otio" and evidence.get("inspectionPath") != raw_files["inspectionDigest"]:
             raise ValueError("OTIO inspection carrier mismatch")
+        carrier = "assertions.json"
         assertions = _bound_object(_carrier(directory, "assertions.json"), evidence.get("assertionsDigest"))
         checks = assertions.get("checks")
         verdict = _object(receipt.get(gate_key), "mechanical gate").get("ok")
@@ -168,12 +190,9 @@ def qualify_processing_receipt(
                 or verdict != (exit_code == 0)):
             raise ValueError("assertion, native verdict or exit mismatch")
         validate_assertion_contract(kind, profile_snapshot, checks)
-        verified = [
-            {"path": "evidence.json", "digest": expected_receipt_digest},
-            {"path": "profile.json", "digest": plan["profileDigest"]},
-            {"path": "assertions.json", "digest": evidence["assertionsDigest"]},
-        ]
+        verified.append({"path": "assertions.json", "digest": evidence["assertionsDigest"]})
         for field, relative in raw_files.items():
+            carrier = relative
             actual = hash_file(_carrier(directory, relative)).digest
             if not is_digest(evidence.get(field)) or actual != evidence[field]:
                 raise ValueError(f"raw evidence digest mismatch: {relative}")
@@ -181,4 +200,13 @@ def qualify_processing_receipt(
         result.update(standing="QUALIFIED", mechanicalOk=verdict, verifiedFiles=verified)
     except (FileNotFoundError, UnstableBlobError) as exc:
         result["reason"] = f"evidence-unobserved: {exc}"
+        result["resolution"] = ReceiptResolution(
+            cause="carrier-missing" if isinstance(exc, FileNotFoundError) else "carrier-unstable",
+            subject=carrier,
+            nextObservation=(
+                "restore-exact-retained-carrier-and-requalify"
+                if isinstance(exc, FileNotFoundError)
+                else "wait-for-stable-retained-carrier-and-requalify"
+            ),
+        )
     return result

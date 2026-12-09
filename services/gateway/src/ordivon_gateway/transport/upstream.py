@@ -167,6 +167,31 @@ class McpOwnerCaller:
     def is_configured(self, owner_id: str) -> bool:
         return self.configuration_error(owner_id) is None
 
+    async def list_tools(self, owner_id: str) -> list[dict[str, Any]]:
+        """Observe the Owner's current MCP schema without caching it in Gateway."""
+        error = self.configuration_error(owner_id)
+        if error is not None:
+            raise OwnerCallError(error, owner_id=owner_id, tool_name="tools/list")
+        endpoint = self._owners[owner_id]
+        try:
+            transport = streamable_http_client(
+                endpoint.url, http_client=self._http_client(owner_id, endpoint)
+            )
+            async with Client(transport, mode=endpoint.mcp_mode, raise_exceptions=False) as client:
+                listed = await client.list_tools()
+                return [
+                    tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+                    for tool in listed.tools
+                ]
+        except OwnerCallError:
+            raise
+        except Exception as exc:
+            raise OwnerCallError(
+                "owner tools/list failed: " + _exception_summary(exc),
+                owner_id=owner_id,
+                tool_name="tools/list",
+            ) from exc
+
     async def call_tool(
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:

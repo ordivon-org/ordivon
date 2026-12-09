@@ -88,11 +88,8 @@ def main() -> int:
     if args.require_port:
         selections = []
         for product_id, version, distribution_urn in args.require_port:
-            products = [
-                p
-                for p in result["products"]
-                if p["id"] == product_id and p["version"] == version
-            ]
+            product_versions = [p for p in result["products"] if p["id"] == product_id]
+            products = [p for p in product_versions if p["version"] == version]
             matched = [
                 d
                 for p in products
@@ -102,13 +99,24 @@ def main() -> int:
             if len(matched) > 1:
                 print("ambiguous --require-port distribution identity", file=sys.stderr)
                 return 2
-            status = matched[0]["verification"] if matched else "UNKNOWN"
+            if matched:
+                status = matched[0]["verification"]
+                reason = matched[0]["reason"]
+            else:
+                status = "UNKNOWN"
+                if not product_versions:
+                    reason = "product_not_in_catalog"
+                elif not products:
+                    reason = "version_not_in_catalog"
+                else:
+                    reason = "distribution_not_in_catalog"
             selections.append(
                 {
                     "productId": product_id,
                     "productVersion": version,
                     "distributionId": distribution_urn,
                     "verification": status,
+                    "reason": reason,
                 }
             )
         result["inspection"]["selectedPorts"] = selections

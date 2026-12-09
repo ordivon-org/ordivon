@@ -345,5 +345,42 @@ class TurnToolWorkingSetTests(unittest.TestCase):
     def test_explicit_empty_selection_is_valid_narrowing(self):
         self.assertEqual(select_turn_tool_working_set(self._tools(),()),())
 
+    def test_selected_binary_failure_stops_projection(self):
+        from dataclasses import dataclass
+        from unittest.mock import patch
+        from ordivon_harness.ordivon.turn_projection import AgentTurnProjectionError
+
+        @dataclass
+        class ToolSurface:
+            catalog_digest: str = canonical_digest({"tools": "native-test"})
+            def definitions(inner_self):
+                return self._tools()
+
+        project = dict(
+            harness_run_id="harness-run:r2-native-tools",
+            turn_id="turn:r2-native-tools:1",
+            sequence=1,
+            assignment_id="assignment:r2-native-tools",
+            canonical_context_digest=canonical_digest({"context": "native-tools"}),
+            canonical_messages=({"role": "user", "content": "select observed Tools"},),
+            remaining_budget={"modelCalls": 2, "toolCalls": 1},
+            admit_runtime_tools=True,
+            transient_working_set_digest=None,
+            caller_ingress_messages=(),
+            pre_caller_tool_exchange_messages=(),
+            post_caller_tool_exchange_messages=(),
+            runtime_tool_names=("inspect_fact", "read_fact"),
+        )
+        import os
+        with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_TOOL_SELECTION_BIN": "/nonexistent/status"}):
+            with self.assertRaisesRegex(AgentTurnProjectionError, "native Tool selection failed"):
+                AgentTurnProjector(ToolSurface()).project(**project)
+        if binary := os.environ.get("HARNESS_NATIVE_STATUS_TEST_BIN"):
+            with patch.dict(os.environ, {"ORDIVON_HARNESS_NATIVE_TOOL_SELECTION_BIN": binary}):
+                result = AgentTurnProjector(ToolSurface()).project(**project)
+                self.assertEqual([tool.name for tool in result.request.tools], ["read_fact", "inspect_fact"])
+                with self.assertRaisesRegex(ValueError, "outside the admitted surface"):
+                    AgentTurnProjector(ToolSurface()).project(**{**project, "runtime_tool_names": ("invented",)})
+
 if __name__ == "__main__":
     unittest.main()

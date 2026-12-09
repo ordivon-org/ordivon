@@ -109,6 +109,27 @@ class BuildCacheEvictionContractTests(unittest.TestCase):
                     "",
                 )
 
+    def test_incremental_scope_accepts_only_known_rustc_cache_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            incremental = cache / "cargo/debug/incremental"
+            crate = incremental / "test_crate-123abc"
+            session = crate / "s-123abc-456def-789ghi"
+            session.mkdir(parents=True)
+            (crate / "s-123abc-456def.lock").touch()
+            (session / "dep-graph.bin").write_bytes(b"graph")
+            (session / "query-cache.bin").write_bytes(b"queries")
+            (session / "abc123.o").write_bytes(b"object")
+            self.assertEqual(evict.incremental_cache(cache), incremental)
+            unexpected = session / "unique-report.json"
+            unexpected.write_text("keep")
+            with self.assertRaises(RuntimeError):
+                evict.incremental_cache(cache)
+            unexpected.unlink()
+            (session / "other.o").symlink_to(session / "abc123.o")
+            with self.assertRaises(RuntimeError):
+                evict.incremental_cache(cache)
+
     def test_receipt_is_immutable_and_never_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             receipt = Path(tmp) / "owned" / "plan.json"
@@ -117,6 +138,26 @@ class BuildCacheEvictionContractTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 evict.atomic_receipt(receipt, {"effect": "overwritten"})
             self.assertEqual(receipt.read_bytes(), original)
+
+    def test_receipt_persists_file_and_both_directory_entries(self):
+        import os
+        from unittest.mock import patch
+        # A file fsync alone does not persist its name or a newly created
+        # operation directory before the irreversible cache detach.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            receipt = root / "owned" / "plan.json"
+            synced = []
+            real_fsync = os.fsync
+
+            def observe(fd):
+                synced.append(Path(os.readlink(f"/proc/self/fd/{fd}")))
+                real_fsync(fd)
+
+            with patch.object(evict.os, "fsync", side_effect=observe):
+                evict.atomic_receipt(receipt, {"effect": "prepared"})
+            self.assertEqual(synced, [receipt, receipt.parent, root])
+            self.assertEqual(receipt.read_text(), '{"effect": "prepared"}\n')
 
 
 class OpenFdConsumerTests(unittest.TestCase):
@@ -139,6 +180,78 @@ class OpenFdConsumerTests(unittest.TestCase):
             with artifact.open("rb"):
                 consumers = evict.external_processes_using(cache, proc_root)
                 self.assertIn(pid, consumers)
+
+
+    def test_executable_or_mapping_without_open_fd_is_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "build"
+            cache.mkdir()
+            artifact = cache / "held-output"
+            artifact.touch()
+            proc_root = root / "proc"
+            proc = proc_root / "123"
+            proc.mkdir(parents=True)
+            (proc / "fd").mkdir()
+            (proc / "cwd").symlink_to(root)
+            (proc / "exe").symlink_to(artifact)
+            self.assertEqual(evict.external_processes_using(cache, proc_root), ["123"])
+            (proc / "exe").unlink()
+            (proc / "maps").write_text(
+                f"0000-1000 r-xp 00000000 00:00 1 {artifact} (deleted)\n"
+            )
+            self.assertEqual(evict.external_processes_using(cache, proc_root), ["123"])
+            (proc / "maps").write_text("")
+            self.assertEqual(evict.external_processes_using(cache, proc_root), [])
+
+
+    def test_mapping_remains_a_consumer_after_fd_closes(self):
+        import mmap
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "build"
+            cache.mkdir()
+            artifact = cache / "mapped file.bin"
+            artifact.write_bytes(b"compiler-output")
+            pid = str(os.getpid())
+            proc = root / "proc" / pid
+            proc.mkdir(parents=True)
+            for name in ("cwd", "fd", "exe", "root", "maps"):
+                (proc / name).symlink_to(Path("/proc") / pid / name)
+            with artifact.open("rb") as stream:
+                mapping = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ, trackfd=False)
+            with mapping:
+                self.assertEqual(mapping[:], b"compiler-output")
+                self.assertIn(str(artifact), (proc / "maps").read_text())
+                self.assertIn(pid, evict.external_processes_using(cache, root / "proc"))
+            self.assertNotIn(pid, evict.external_processes_using(cache, root / "proc"))
+
+
+    def test_stable_cargo_presentation_matches_only_its_own_backing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "build"
+            (cache / "cargo").mkdir(parents=True)
+            other = root / "other"
+            (other / "cargo").mkdir(parents=True)
+            proc_root = root / "proc"
+            for pid, backing in (("123", cache), ("456", other)):
+                proc = proc_root / pid
+                (proc / "fd").mkdir(parents=True)
+                (proc / "cwd").symlink_to(root)
+                presentation = proc / "root" / "run" / "ordivon"
+                presentation.mkdir(parents=True)
+                (presentation / "cargo-target").symlink_to(backing / "cargo")
+                (proc / "maps").write_text(
+                    "0000-1000 r--p 00000000 00:00 1 "
+                    "/run/ordivon/cargo-target/mapped.bin\n"
+                )
+            self.assertEqual(evict.external_processes_using(cache, proc_root), ["123"])
+            self.assertEqual(evict.external_processes_using(other, proc_root), ["456"])
+            (proc_root / "123" / "maps").write_text("")
+            self.assertEqual(evict.external_processes_using(cache, proc_root), [])
 
 
 class NativePgReclamationRootTests(unittest.TestCase):
@@ -207,6 +320,36 @@ class NativePgReclamationRootTests(unittest.TestCase):
                         finally:
                             conn.execute(restore)
                         evict.pg_qualification(conn, schema, source, "ws")
+                # Exercise the actual CLI against this disposable PG, not a
+                # second mocked classifier: diagnostics must preserve the
+                # known reason while keeping database errors/DSNs private.
+                import json
+                import subprocess
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for name in ("cache/build", "workspace-records", "workspaces"):
+                        (root / name).mkdir(parents=True, exist_ok=True)
+                    env_file = root / "runtime.env"
+                    env_file.write_text(
+                        f"ORDIVON_PG_STORE_ROOT={root}\n"
+                        f"ORDIVON_PG_SOURCE_SHA256={source}\n"
+                        f"ORDIVON_PG_SCHEMA={schema}\n"
+                        f"ORDIVON_PG_DSN={dsn}\n"
+                    )
+                    conn.execute("UPDATE attempts SET state='running' WHERE attempt_id='earlier'")
+                    try:
+                        observed = subprocess.run(
+                            [sys.executable, str(SCRIPT), "--env-file", str(env_file),
+                             "--store-root", str(root), "--workspace-id", "ws",
+                             "--expected-head", HEAD, "--expected-source-state-digest", DIGEST],
+                            capture_output=True, text=True, timeout=35,
+                        )
+                        self.assertEqual(observed.returncode, 2)
+                        self.assertEqual(json.loads(observed.stderr)["reasonCode"],
+                                         "PG_ACTIVITY_NOT_QUIET")
+                        self.assertNotIn(dsn, observed.stderr)
+                    finally:
+                        conn.execute("UPDATE attempts SET state='lost' WHERE attempt_id='earlier'")
                 self.assert_post_lock_snapshot(conn, dsn, schema, source)
                 self.assert_source_identity_after_lock(conn, dsn, schema, source)
             finally:

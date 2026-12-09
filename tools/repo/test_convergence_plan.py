@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from itertools import combinations
+from functools import wraps
 import os
 import subprocess
 import sys
@@ -559,7 +560,39 @@ class SourceCutGitEnvironmentTests(unittest.TestCase):
                 os.chdir(original)
 
 
+def _reuse_fixed_native_mise_validation(test):
+    """Reuse only the identical native call during a fixed-manifest test sweep."""
+    @wraps(test)
+    def wrapped(self):
+        root_tasks = MODULE.ROOT_TASKS_PATH
+        source = root_tasks.read_bytes()
+        command = ["mise", "--cd", str(root_tasks.parent), "tasks", "validate", "--json"]
+        options = dict(capture_output=True, text=True, timeout=30, check=False)
+        run = subprocess.run
+        before = run(command, **options)
+        self.assertEqual(before.returncode, 0, before.stderr)
+
+        def run_or_reuse(*args, **kwargs):
+            if len(args) == 1 and args[0] == command and kwargs == options:
+                return subprocess.CompletedProcess(
+                    list(command), before.returncode, before.stdout, before.stderr
+                )
+            return run(*args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", new=run_or_reuse):
+            test(self)
+        self.assertEqual(root_tasks.read_bytes(), source)
+        after = run(command, **options)
+        self.assertEqual(
+            (after.returncode, after.stdout, after.stderr),
+            (before.returncode, before.stdout, before.stderr),
+        )
+
+    return wrapped
+
+
 class ConvergencePlanTests(unittest.TestCase):
+    @_reuse_fixed_native_mise_validation
     def test_all_native_owner_combinations_preserve_mandatory_queue_closure(self) -> None:
         """A finite consumer CDC bridge for existing R2.1 monotone-impact laws.
 
@@ -1439,6 +1472,7 @@ class ConvergencePlanTests(unittest.TestCase):
         all_tasks = [item.queue_task for item in MODULE.affected_owners.OWNERS]
         MODULE.validate_queue_task_selection(all_owners, all_tasks)
 
+    @_reuse_fixed_native_mise_validation
     def test_every_real_single_and_pair_owner_source_change_rejects_queue_omissions(self) -> None:
         """R2.1 finite source-consumer closure: all registered owner roots, every pair.
 

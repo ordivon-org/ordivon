@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -8,13 +10,13 @@ from anc_canonical import JsonValue, validate_json_value
 
 from .agent_run import HarnessAgentRun
 from .agent_plugin import AgentPluginMcpComponent
-from .mcp_http_client import LoopbackMcpEndpoint, OfficialMcpClient
+from .mcp_http_client import LoopbackClaimFinalizerEndpoint, LoopbackMcpEndpoint, OfficialMcpClient
 from .plugin_gateway_effect import (
     PluginGatewayExecutionBridgeFactory,
     PluginGatewayExecutionGrant,
 )
 from .core_contracts import HarnessRunContract
-from .independent_result import IndependentRunRecorder, StoredIndependentRunResult
+from .independent_result_projection import StoredIndependentRunResult, load_independent_terminal_result
 from .ordivon.deepseek import DeepSeekSettings, DeepSeekTurnAdapter
 from .ordivon.model import AgentTurnAdapter
 from .ordivon.agent_bridge import (
@@ -47,6 +49,7 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
     # Verify the selected Gateway Tool surface before touching PG. Incomplete
     # configurations cannot create a stray Run or make an ambient send.
     gateway = _gateway_factory(args) if command in {"run", "resume"} else None
+    native_claim = _native_claim_client(args, gateway) if command in {"run", "resume"} else None
     dsn, schema = configured_postgres()
 
     def store_factory() -> PostgresHarnessStore:
@@ -64,38 +67,66 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
                 "store": store.doctor(full=True),
             }
     if command == "status":
+        native = os.environ.get("ORDIVON_HARNESS_NATIVE_STATUS_BIN")
+        if native is None:
+            with store_factory() as store:
+                projection = store.load_run(args.harness_run_id).to_dict()
+        else:
+            # Explicit migration selection; a native failure cannot become a
+            # successful observation through the legacy implementation.
+            if not Path(native).is_absolute():
+                raise ValueError("native Harness status executable must be an absolute path")
+            try:
+                result = subprocess.run(
+                    [native, args.harness_run_id],
+                    env={**os.environ, "ORDIVON_HARNESS_PG_DSN": dsn,
+                         "ORDIVON_HARNESS_PG_SCHEMA": schema},
+                    capture_output=True, text=True, timeout=30, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise RuntimeError("native Harness status execution failed") from error
+            if result.returncode == 3:
+                raise KeyError(f"Harness Run does not exist: {args.harness_run_id}")
+            if result.returncode != 0:
+                raise RuntimeError("native Harness status rejected the request")
+            try:
+                projection = json.loads(result.stdout)
+            except (ValueError, UnicodeError) as error:
+                raise RuntimeError("native Harness status returned invalid JSON") from error
+            if not isinstance(projection, dict) or projection.get("harnessRunId") != args.harness_run_id:
+                raise RuntimeError("native Harness status identity mismatch")
+        return {
+            "ok": True,
+            "authority": "independent-harness-run",
+            "backend": "postgresql",
+            "stateRoot": None,
+            "storageBackend": "postgresql",
+            "schema": schema,
+            "run": projection,
+        }
+    if command in {"inspect", "explain"}:
         with store_factory() as store:
-            return {
-                "ok": True,
-                "authority": "independent-harness-run",
-                "backend": "postgresql",
-                "stateRoot": None,
-                "storageBackend": "postgresql",
-                "schema": schema,
-                "run": store.load_run(args.harness_run_id).to_dict(),
-            }
-    if command == "inspect":
-        with store_factory() as store:
-            return _inspect(
+            inspected = _inspect(
                 store, args.harness_run_id, schema=schema, clock_ms=clock_ms,
                 allow_legacy_read=True,
             )
-    if command == "explain":
-        with store_factory() as store:
-            inspected = _inspect(store, args.harness_run_id, schema=schema, clock_ms=clock_ms)
+        if command == "explain":
             inspected["proofBoundaries"] = {
-                "durable": (
+                "durable": inspected.get(
+                    "proofBoundary",
                     "Run/Contract/Provider/Snapshot/Recovery objects are exact Harness "
-                    "Journal/CAS projections"
+                    "Journal/CAS projections",
                 ),
                 "processLocal": (
+                    "Historical readback has no executable in-process composition"
+                    if inspected.get("currentAdmissionValid") is False else
                     "fresh durable inspection does not infer whether an application-owned "
                     "Adapter or Runtime client is currently live; use HarnessAgentRun.explain() "
                     "for validated in-process composition"
                 ),
                 "external": "Provider/Runtime/domain liveness and world truth are not claimed",
             }
-            return inspected
+        return inspected
     if command == "run":
         contract = _load_contract(args.contract)
         if gateway is None:
@@ -118,6 +149,7 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
             contract,
             lambda exact_contract: _adapter(exact_contract, args),
             tool_bridge_factory=gateway,
+            workspace_claim_client=native_claim,
             clock_ms=clock_ms,
             monotonic_ms=clock_ms,
         )
@@ -141,6 +173,7 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
             args.harness_run_id,
             lambda exact_contract: _adapter(exact_contract, args),
             tool_bridge_factory=gateway,
+            workspace_claim_client=native_claim,
             clock_ms=clock_ms,
             monotonic_ms=clock_ms,
         )
@@ -150,8 +183,35 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
     raise ValueError(f"unsupported independent Harness command: {command}")
 
 
+def _native_claim_client(args, gateway: PluginGatewayExecutionBridgeFactory | None):
+    """Use an independently authenticated Runtime physical owner, not Gateway routing.
+
+    No bearer or native authority is copied into the Harness PG, Gateway
+    execution projection, or the model-facing Tool grant.
+    """
+    url = getattr(args, "runtime_claim_url", None)
+    bearer = getattr(args, "runtime_claim_bearer_token_file", None)
+    if gateway is None:
+        if url is not None or bearer is not None:
+            raise ValueError("native Workspace Claim requires a Workspace-bearing Gateway Run")
+        return None
+    if not url or bearer is None:
+        raise ValueError(
+            "Gateway Workspace Run requires --runtime-claim-url and "
+            "--runtime-claim-bearer-token-file; no unprotected fallback"
+        )
+    # New Run Birth must own the Claim under the independent Finalizer principal.
+    # Neither the normal /mcp route nor an unverified remote HTTPS destination
+    # can receive this privileged bearer. Older normal-principal Claims cannot
+    # be silently adopted by substituting a token or URL.
+    component = LoopbackClaimFinalizerEndpoint(url)
+    return OfficialMcpClient(component, bearer_token_file=bearer)
+
+
 def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionBridgeFactory | None:
     url = getattr(args, "gateway_url", None)
+    selected = getattr(args, "gateway_capability", None)
+    capability = selected or "execution.linux"
     workspace = getattr(args, "gateway_workspace_id", None)
     executables = getattr(args, "gateway_executable", ())
     env_variables = getattr(args, "gateway_env_variable", ())
@@ -159,7 +219,7 @@ def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionB
     context = getattr(args, "gateway_context", None)
     timeout_ms = getattr(args, "gateway_max_timeout_ms", 300_000)
     if not url:
-        if required or workspace or executables or env_variables or bearer_file or context:
+        if required or selected is not None or workspace or executables or env_variables or bearer_file or context:
             raise ValueError(
                 "Gateway execution configuration is incomplete: --gateway-url is required"
             )
@@ -180,8 +240,10 @@ def _gateway_factory(args, *, required: bool = False) -> PluginGatewayExecutionB
             url=url,
         )
     )
+    if capability == "execution.harness" and not isinstance(component, LoopbackMcpEndpoint):
+        raise ValueError("execution.harness requires the authenticated loopback Gateway")
     grant = PluginGatewayExecutionGrant(
-        capability="execution.linux",
+        capability=capability,
         workspace_id=workspace,
         executable_allowlist=tuple(sorted(executables)),
         env_allowlist=tuple(sorted(env_variables)),
@@ -322,12 +384,6 @@ def _inspect(
                 "typed continuation, external effects and domain completion are not qualified"
             ),
         }
-    recorder = IndependentRunRecorder(
-        store,
-        continuity.contract,
-        continuity.binding,
-        clock_ms=clock_ms,
-    )
     provider: dict[str, JsonValue] | None = None
     try:
         retained_provider = continuity.load_current_provider_call()
@@ -342,7 +398,9 @@ def _inspect(
     terminal: StoredIndependentRunResult | None = None
     if projection.status.terminal:
         try:
-            terminal = recorder.load_terminal_result()
+            terminal = load_independent_terminal_result(
+                store, continuity.contract, allow_store_only_stop=True,
+            )
         except KeyError:
             pass
     run_value = projection.to_dict()

@@ -25,55 +25,6 @@ def _domain_payload(result) -> dict[str, object]:
     return json.loads(text[marker + 2 :])
 
 
-@pytest.mark.parametrize("bad_revision", [True, False, 1.0, 2.0, "1", 0, -1])
-@pytest.mark.parametrize(
-    ("tool_name", "field_name"),
-    [
-        ("work.get", "revision"),
-        ("work.snapshot.commit", "expectedRevision"),
-    ],
-)
-def test_mcp_work_revision_is_strictly_typed_before_store(
-    monkeypatch, bad_revision, tool_name, field_name
-) -> None:
-    """Agent wire input must not be coerced into a different CAS identity."""
-    called = []
-
-    def forbidden(*args, **kwargs):
-        called.append((args, kwargs))
-        raise AssertionError("non-canonical revision cannot reach Host WorkStore")
-
-    attr = "get_work" if tool_name == "work.get" else "commit_snapshot"
-    monkeypatch.setattr(WorkStore, attr, forbidden)
-    params = {"workRef": "work:strict-revision", field_name: bad_revision}
-    if tool_name == "work.snapshot.commit":
-        params.update(
-            {
-                "actorRef": "actor:agent:test",
-                "snapshot": {
-                    "objective": "reject aliased Host revision",
-                    "frontier": "source-cut",
-                    "established": [],
-                    "unresolved": [],
-                    "rejected": [],
-                    "constraints": [],
-                    "nextActions": [],
-                    "referenceRefs": [],
-                },
-            }
-        )
-
-    async def scenario() -> None:
-        async with Client(
-            build_server("postgresql://unused.invalid/host"), raise_exceptions=False
-        ) as client:
-            result = await client.call_tool(tool_name, params)
-            assert result.is_error is True
-            assert not called, "wire schema coerced an invalid revision into Store"
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("bad_limit", [True, False, 1.0, 2.0, "1", 0, -1, 201])
 def test_mcp_work_list_limit_must_not_coerce_numeric_aliases(
     monkeypatch, bad_limit

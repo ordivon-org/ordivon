@@ -441,6 +441,12 @@ def command_artifact_get(config: Config, args: argparse.Namespace) -> int:
     if args.sha256 is not None and args.sha256.lower() != local_sha256:
         raise ClientError("Artifact SHA-256 does not match the expected Receipt digest")
 
+    declared_length = normalized_headers.get("content-length")
+    if declared_length is None or not declared_length.isascii() or not declared_length.isdecimal():
+        raise ClientError("Artifact response requires a decimal Content-Length")
+    if (declared_length.lstrip("0") or "0") != str(len(body)):
+        raise ClientError("Artifact byte count does not match Content-Length")
+
     destination = pathlib.Path(args.output)
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(

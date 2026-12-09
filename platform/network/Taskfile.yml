@@ -65,6 +65,14 @@ tasks:
     cmds:
       - sing-box check -c config/sing-box/direct.json
       - prometheus-blackbox-exporter --config.file=config/blackbox/blackbox.yml --config.check
+      - task: core:rules:stage
+      - python3 scripts/monitoring-sourcecut-preflight.py --source config --check-edges
+      - /usr/bin/systemd-analyze verify systemd/network-v2-r0.target systemd/network-v2-dnsproxy.service systemd/network-v2-singbox.service systemd/network-v2-blackbox.service systemd/network-v2-prometheus.service
+
+
+  core:rules:stage:
+    desc: Stage and test Prometheus rules offline without applying changes or proving loaded state
+    cmds:
       - promtool check config config/prometheus/prometheus.yml
       - promtool check rules config/prometheus/consumer.rules.yml
       - promtool test rules tests/fixtures/consumer-prometheus-alerts.test.yml
@@ -73,9 +81,7 @@ tasks:
       - task: test:prometheus-fault-matrix
       - promtool test rules tests/fixtures/historical-observation.test.yml
       - promtool test rules tests/fixtures/systemd-target-alert.test.yml
-      - python3 scripts/monitoring-sourcecut-preflight.py --source config --check-edges
-      - /usr/bin/systemd-analyze verify systemd/network-v2-r0.target systemd/network-v2-dnsproxy.service systemd/network-v2-singbox.service systemd/network-v2-blackbox.service systemd/network-v2-prometheus.service
-
+      - echo 'NETWORK_RULES=OFFLINE_VALIDATED LIVE_RULES=NOT_EVALUATED'
 
   test:prometheus-fault-matrix:
     desc: Native differential verification of exhaustive basic states and all role-pair interactions

@@ -28,6 +28,8 @@ pub enum WriteError {
     MissingRun(String),
     Revision,
     Terminal,
+    EffectQualificationRequired,
+    TypedReference(&'static str),
     Fenced,
     Overflow,
 }
@@ -43,6 +45,12 @@ impl fmt::Display for WriteError {
             Self::MissingRun(e) => write!(f, "Run not found: {e}"),
             Self::Revision => write!(f, "Run revision conflict"),
             Self::Terminal => write!(f, "Terminal Run/Event"),
+            Self::EffectQualificationRequired => {
+                write!(f, "Original Provider/Tool effect history is unqualified")
+            }
+            Self::TypedReference(field) => {
+                write!(f, "missing or mismatched typed Event reference: {field}")
+            }
             Self::Fenced => write!(f, "Lease expired/superseded"),
             Self::Overflow => write!(f, "Journal integer overflow"),
         }
@@ -181,6 +189,33 @@ fn cas_insert(
     )?;
     cas_require(tx, digest, kind, len)?;
     Ok(inserted == 1)
+}
+
+/// Store one canonical object through the same CAS path used by Journal writes.
+pub fn put_object(
+    db: &mut Client,
+    schema: &str,
+    value: &CanonicalDocument,
+    kind: &str,
+) -> Result<StoredRef, WriteError> {
+    if kind.is_empty()
+        || kind.trim_matches(|c: char| c.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&c))
+            != kind
+    {
+        return Err(WriteError::Invalid("CAS kind"));
+    }
+    let bytes = canonical_bytes(value);
+    let digest = digest_bytes(&bytes);
+    let byte_length = i64::try_from(bytes.len()).map_err(|_| WriteError::Overflow)?;
+    let mut tx = db.transaction()?;
+    check_schema(&mut tx, schema)?;
+    cas_insert(&mut tx, &digest, kind, &bytes, 0)?;
+    tx.commit()?;
+    Ok(StoredRef {
+        digest,
+        byte_length,
+        kind: kind.to_owned(),
+    })
 }
 
 /// Atomically bind a validated Run Contract and deterministic birth Event.
@@ -493,6 +528,17 @@ pub fn append_events_with_objects(
         {
             return Err(WriteError::Invalid("id/kind/time/duplicate"));
         }
+        if let Some(field) = contract_semantics::invalid_typed_effect_reference(
+            &e.event_kind,
+            e.data.as_borrowed(),
+            |digest, kind| {
+                e.referenced_objects
+                    .iter()
+                    .any(|r| r.digest == digest && r.kind == kind)
+            },
+        ) {
+            return Err(WriteError::TypedReference(field));
+        }
         let bytes = payload(e)?;
         let digest = digest_bytes(&bytes);
         let refs: BTreeSet<_> = e
@@ -669,6 +715,35 @@ pub fn append_events_with_objects(
         for (digest, role) in edges(p) {
             tx.execute("INSERT INTO run_object_refs(harness_run_id,event_id,digest,role) VALUES($1,$2,$3,$4)",
                        &[&run,&e.event_id,&digest,&role])?;
+        }
+    }
+    if terminal.is_some() {
+        // Inspect the actual prospective state inside the original Run lock
+        // and transaction. A rejection rolls back Events, CAS and projection.
+        let prospective = super::journal_read::read_original_cut(
+            &mut tx,
+            super::RunProjection {
+                status: status.to_owned(),
+                revision: final_rev,
+                updated_at_ms: when,
+                terminal_event_id: terminal.map(str::to_owned),
+                ..current
+            },
+            super::journal_read::CutMode::ProspectiveTerminal,
+        )
+        .map_err(|error| match error {
+            ReadError::UnqualifiedProspectiveTerminal => WriteError::Terminal,
+            other => WriteError::Read(other),
+        })?;
+        match prospective.terminal_standing() {
+            super::TerminalStanding::EffectFreeNormalTerminal
+            | super::TerminalStanding::QualifiedSettledToolTerminal
+            | super::TerminalStanding::QualifiedSettledProviderTerminal
+            | super::TerminalStanding::QualifiedSettledMixedTerminal
+            | super::TerminalStanding::UnknownQuarantine => (),
+            super::TerminalStanding::PendingProviderEffects
+            | super::TerminalStanding::PendingToolEffects => return Err(WriteError::Terminal),
+            _ => return Err(WriteError::EffectQualificationRequired),
         }
     }
     if tx.execute(

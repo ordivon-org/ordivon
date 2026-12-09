@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03 — Windows PostgreSQL cancellation before dispatch
+
+- Resolve an accepted Windows Job cancelled before native dispatch using its durable stop intent and deterministic admission-cancel Artifact, without requiring a nonexistent native process drain.
+- Verify the stop-event and Artifact evidence on both terminal commit and readback, including after writer source qualification changes. Already-dispatched Windows Jobs retain the native drain requirement.
+- Reuse the existing `NATIVE_HANDOFF_PREVENTED` event for this case instead of claiming a process exit. No Tool schema or database schema change is required.
+
 ## 2026-09-21 — Bound Registry status cost at large history
 
 - Reconstruct narrow Job-resolution and Attempt-recovery status indexes without advancing the Registry migration version.

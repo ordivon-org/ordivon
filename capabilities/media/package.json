@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "packageManager": "pnpm@12.16.1",
+  "packageManager": "pnpm@12.26.0",
   "engines": {
-    "node": "26.12.1"
+    "node": "26.14.0"
   },
   "scripts": {
     "processing:smoke": "bash processing/tests/smoke.sh",
@@ -67,8 +67,8 @@
     "deps:python:check": "python3 scripts/require-python-deps.py"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2"
   }

@@ -659,8 +659,10 @@ name = "ordivon-harness-pg"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
+ "num-bigint",
  "ordivon-harness-core",
  "postgres",
+ "serde",
  "serde_json",
 ]
 

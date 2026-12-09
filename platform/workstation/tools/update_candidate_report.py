@@ -52,18 +52,20 @@ def normalize_arch(result: dict[str, Any]) -> dict[str, Any]:
     if "state" in result:
         return result
     code = result["returncode"]
-    if code == 2:
+    lines = [line.split() for line in result["stdout"].splitlines() if line.strip()]
+    if code == 2 and not lines:
         return {"state": "current", "items": []}
-    if code != 0:
+    if code not in (0, 2):
         return {"state": "unknown", "items": [], "reason": "checkupdates_exit_nonzero"}
-    rows = []
-    for line in result["stdout"].splitlines():
-        fields = line.split()
-        if len(fields) >= 4 and fields[-2] == "->":
-            rows.append({"package": fields[0], "current": fields[-3], "latest": fields[-1]})
-    if result["stdout"].strip() and not rows:
+    if code != 0 or not lines or any(len(row) != 4 or row[2] != "->" for row in lines):
         return {"state": "unknown", "items": [], "reason": "checkupdates_unrecognized_output"}
-    return {"state": "updates_available" if rows else "current", "items": rows}
+    return {
+        "state": "updates_available",
+        "items": [
+            {"package": name, "current": current, "latest": latest}
+            for name, current, _, latest in lines
+        ],
+    }
 
 
 def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:

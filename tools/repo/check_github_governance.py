@@ -117,7 +117,8 @@ def main() -> int:
     assert not nested, f"nested Dependabot configs are not active monorepo authority: {nested}"
 
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "name: root-verification" in workflow
+    jobs = yaml.safe_load(workflow)["jobs"]
+    assert jobs["root-verification"]["name"] == "root-verification"
     assert "paths:" not in workflow
     assert "merge_group:" in workflow
     assert "github.event.merge_group.base_sha" in workflow
@@ -167,7 +168,6 @@ def main() -> int:
     # Root composite is a real consumer, not a duplicate historical version
     # registry. Keep full-SHA and cross-consumer coherence; a synchronized
     # reviewed native update can change the actual dependency.
-    jobs = yaml.safe_load(workflow)["jobs"]
     setup_ref = "./.github/actions/setup-root-verification"
     setup = yaml.safe_load((ROOT / setup_ref / "action.yml").read_text(encoding="utf-8"))
     assert setup["runs"]["using"] == "composite"
@@ -249,7 +249,8 @@ def main() -> int:
 
     mise_path = ROOT / "mise.toml"
     mise = mise_path.read_text(encoding="utf-8")
-    task_config = tomllib.loads(mise).get("task_config", {})
+    mise_config = tomllib.loads(mise)
+    task_config = mise_config.get("task_config", {})
     assert task_config.get("cascade") is True, "root mise task config must cascade into owner configs"
     assert task_config.get("shell") == "bash -c", "root mise tasks must execute under Bash"
     assert 'gitleaks = "8.30.1"' in mise
@@ -257,10 +258,10 @@ def main() -> int:
     assert "gitleaks git --no-banner --redact=100 --timeout 120 ." in mise
     assert "gitleaks dir --no-banner --redact=100 --timeout 120 ." in mise
     for owner in owners:
-        assert f'[tasks."{owner.task}"]' in mise, (
+        assert owner.task in mise_config.get("tasks", {}), (
             f"owner verify task is not exposed by root mise: {owner.name}={owner.task}"
         )
-        assert f'[tasks."{owner.queue_task}"]' in mise, (
+        assert owner.queue_task in mise_config.get("tasks", {}), (
             f"owner queue task is not exposed by root mise: {owner.name}={owner.queue_task}"
         )
 

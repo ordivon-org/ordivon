@@ -6,7 +6,7 @@ evaluation_interval: 1m
 tests:
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '1 1 0 0 0'
       - series: 'probe_success{job="blackbox-vpn-finance-okx"}'
         values: '1 1 1 1 1'
@@ -30,6 +30,7 @@ tests:
         exp_alerts:
           - exp_labels:
               job: blackbox-vpn-pypi
+              instance: https://pypi.org/simple/pip-audit/
               severity: warning
             exp_annotations:
               summary: Shared VPN proxy cannot complete the PyPI HTTPS consumer
@@ -60,3 +61,300 @@ tests:
               severity: warning
             exp_annotations:
               summary: Consumer probe evidence is missing; service health UNKNOWN, not failed
+
+  # These two role/target pairs are the only host-direct DNS upstreams.
+  - name: both healthy
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '1x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: []
+
+  - name: both failed
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: &both_dns_failed
+          - exp_labels:
+              severity: warning
+              observation_plane: host_direct_udp53
+            exp_annotations:
+              summary: Both host-direct UDP/53 DNS upstream probes failed; VPN DoT state is unknown
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: []
+
+  - name: only Cloudflare failed
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: &one_dns_failed
+          - exp_labels:
+              severity: info
+              observation_plane: host_direct_udp53
+            exp_annotations:
+              summary: One host-direct UDP/53 DNS upstream failed; not evidence of VPN DoT failure
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: []
+
+  - name: Google missing
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: &dns_evidence_missing
+          - exp_labels:
+              severity: warning
+              observation_plane: host_direct_udp53
+            exp_annotations:
+              summary: One or both host-direct UDP/53 DNS observations are missing
+
+  - name: all upstream evidence missing
+    interval: 1m
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: *dns_evidence_missing
+
+  - name: two fresh Cloudflare series cannot stand in for Google
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53",replica="other"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: *dns_evidence_missing
+
+  - name: right job but wrong target cannot stand in for Google
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="9.9.9.9:53"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: *dns_evidence_missing
+
+  - name: stale additional Cloudflare series makes the role ambiguous
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53",replica="other"}'
+        values: '_ _ _ 1 _ _ _'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: *dns_evidence_missing
+
+  - name: nonbinary upstream sample is not a network outcome
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '2x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: *dns_evidence_missing
+
+  - name: previous Google success is not fresh evidence
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-dns-upstream-cloudflare",instance="1.1.1.1:53"}'
+        values: '0x6'
+      - series: 'probe_success{job="blackbox-dns-upstream-google",instance="8.8.8.8:53"}'
+        values: '1 _ _ _ _ _ _'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: NetworkDNSUpstreamUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: NetworkDNSUpstreamDegraded
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: NetworkDNSUpstreamEvidenceMissing
+        exp_alerts: *dns_evidence_missing
+
+  # One configured PyPI source must support every PyPI status conclusion.
+  - name: real successful PyPI probe stays healthy
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '1x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: []
+
+  - name: real successful PyPI probe can be slow
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '1x4'
+      - series: 'probe_duration_seconds{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '10x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: &pypi_slow
+          - labels: 'ALERTS{alertname="NetworkConsumerLatencyHigh",alertstate="firing",job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/",severity="warning"}'
+            value: 1
+
+  - name: real failed PyPI probe still alerts
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '0x4'
+      - series: 'probe_duration_seconds{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '10x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: &pypi_unavailable
+          - labels: 'ALERTS{alertname="NetworkVPNPyPIUnavailable",alertstate="firing",job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/",severity="warning"}'
+            value: 1
+
+  - name: missing PyPI probe is unknown
+    interval: 1m
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: &pypi_missing
+          - labels: 'ALERTS{alertname="NetworkConsumerEvidenceMissing",alertstate="firing",job="blackbox-vpn-pypi",severity="warning"}'
+            value: 1
+
+  - name: replicas disagree on PyPI success
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/",replica="a"}'
+        values: '0x4'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/",replica="b"}'
+        values: '1x4'
+      - series: 'probe_duration_seconds{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '10x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: *pypi_missing
+
+  - name: a nonbinary PyPI sample is unknown
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '2x4'
+      - series: 'probe_duration_seconds{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '10x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: *pypi_missing
+
+  - name: the PyPI job cannot report a different target
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/"}'
+        values: '0x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: *pypi_missing
+
+  - name: retained PyPI success cannot certify a current slow success
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '1 _ _ _ _'
+      - series: 'probe_duration_seconds{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '10x4'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: *pypi_missing
+
+  - name: retained PyPI failure cannot certify outage
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
+        values: '0 _ _ _ _'
+    promql_expr_test:
+      - expr: 'ALERTS{job="blackbox-vpn-pypi",alertstate="firing",alertname=~"NetworkVPNPyPIUnavailable|NetworkConsumerEvidenceMissing|NetworkConsumerLatencyHigh"}'
+        eval_time: 4m
+        exp_samples: *pypi_missing

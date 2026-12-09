@@ -92,6 +92,11 @@ mise run formal:verify
 env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
     -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy \
     uv run python -W error::ResourceWarning -m pytest -q -m "not node_qualification" tests
+# The repository queue already owns a disposable PG service. Run the same
+# installed-selector tests here without creating a second PG cluster.
+if [[ -n "${HARNESS_PG_TEST_DSN:-}" ]]; then
+  bash crates/harness-pg/tests/run_isolated_pg18.sh --pg-consumers
+fi
 uv run python scripts/check_dependencies.py
 # uv.lock is the single dependency authority. Export its runtime-only hashed
 # closure for official pip-audit; do not hand-maintain a second snapshot.

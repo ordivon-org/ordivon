@@ -31,6 +31,7 @@ mod terminal_contract;
 mod writer_authority;
 use cancel_contract::cancel_detail;
 pub use cancel_contract::{PgCancelIntent, PgCancelObservation, PgCancelOutcome};
+pub(crate) use cancellation::pre_dispatch_stop_fence;
 pub(crate) use dispatch::PgRunnerBound;
 pub use dispatch::{PgBundleReady, PgDispatchIssued};
 use input_contract::unambiguous_json_object;
@@ -38,7 +39,9 @@ pub use input_contract::PgAdmissionInput;
 #[cfg(any(windows, test))]
 pub(crate) use native_windows_drain::{PgNativeWindowsDrainInput, PgNativeWindowsDrainOutcome};
 use terminal_contract::terminal_transition;
-pub(crate) use terminal_contract::{pg_artifact_manifest_digest, valid_pg_artifacts};
+pub(crate) use terminal_contract::{
+    pg_artifact_manifest_digest, pre_dispatch_cancel_evidence, valid_pg_artifacts,
+};
 pub use terminal_contract::{PgArtifactRegistration, PgTerminalNoArtifacts, PgTerminalOutcome};
 pub use writer_authority::pg_writer_epoch_digest;
 pub(crate) use writer_authority::require_pg_writer_epoch;

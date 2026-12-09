@@ -141,6 +141,13 @@ def build_server(
             agent_id=agentId,
         )
 
+    @server.tool(name="skills.call")
+    async def skills_call(operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Read-only Skills owner access. Describe with {} to see current backend schemas;
+        list/search/resolve/read forward their argument object unchanged. Skills are advisory,
+        not execution authority. No other Owner or operation can be selected."""
+        return await _owner_boundary(gateway.skills_call(operation, arguments))
+
     @server.tool(name="runtime.release.apply")
     async def runtime_release_apply(
         requestId: str,

@@ -22,7 +22,7 @@ from .collection_pagination import (
     validate_max_bytes,
 )
 from .errors import ConflictError, InvalidArgumentError
-from .postgres_bounds import HOST_WIRE_INT_MAX
+from .postgres_bounds import HOST_WIRE_INT_MAX, POSTGRES_BIGINT_MAX
 from .references.record_refs import RecordReferenceLookup
 from .social_errors import MessageNotFound
 from .social_message_records import require_message, verified_message_wire
@@ -158,9 +158,9 @@ class SocialMessageReadQueries:
         if type(limit) is not int or not 1 <= limit <= 200:
             raise InvalidArgumentError("limit must be in [1,200]")
         if before_sequence is not None and (
-            type(before_sequence) is not int or not 1 <= before_sequence <= HOST_WIRE_INT_MAX
+            type(before_sequence) is not int or not 1 <= before_sequence <= POSTGRES_BIGINT_MAX
         ):
-            raise InvalidArgumentError("before_sequence must be a positive safe integer")
+            raise InvalidArgumentError("before_sequence must be a positive PostgreSQL BIGINT")
         validate_max_bytes(max_bytes, minimum=MIN_MESSAGE_COLLECTION_MAX_BYTES)
         # PostgreSQL 'simple' FTS does not segment Chinese words. Match a
         # single unspaced CJK phrase literally so it can occur within a

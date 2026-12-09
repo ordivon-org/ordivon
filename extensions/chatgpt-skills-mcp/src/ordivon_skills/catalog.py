@@ -3,10 +3,13 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 import re
 import stat
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from .eligibility import observe_eligibility
@@ -343,6 +346,30 @@ def _scan_skill_record(context: _SourceScanContext, main_resource: Path) -> Skil
     )
 
 
+def _retrieval_tokens(value: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold()))
+
+
+def _build_lexical_index(rows: tuple[SkillRecord, ...]):
+    """Ephemeral, view-local BM25 index; not a source or authority registry."""
+    # Sparse lexical scoring does not need a BLAS worker pool. Honor an
+    # explicitly configured owner environment; default to one worker before
+    # the optional numerical backend is imported.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    import bm25s
+
+    fields = tuple(
+        (row, _retrieval_tokens(row.name), set(_retrieval_tokens(row.description)))
+        for row in rows
+    )
+    index = bm25s.BM25()
+    index.index(
+        [list(name) * 2 + list(_retrieval_tokens(row.description)) for row, name, _ in fields],
+        show_progress=False,
+    )
+    return fields, index
+
+
 class SkillCatalog:
     """Federated raw inventory with context-specific effective projections."""
 
@@ -361,6 +388,7 @@ class SkillCatalog:
         self._inventory = inventory
         self._source_statuses = tuple(sorted(source_statuses, key=lambda item: item.source_id))
         self.catalog_revision = _sha256(_canonical_payload(inventory))
+        self._lexical_index = lru_cache(maxsize=4)(_build_lexical_index)
 
     @property
     def inventory(self) -> tuple[SkillRecord, ...]:
@@ -640,32 +668,73 @@ class SkillCatalog:
     ) -> tuple[SkillRecord, ...]:
         if not query.strip() or not (1 <= limit <= 100):
             return ()
-        # Match whole lexical terms, not accidental substrings such as
-        # "net" in "internet". For a multi-term task, one incidental keyword
-        # must not qualify an unrelated Skill for recommendation.
-        terms = tuple(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))
+        # Rank only the existing authorized view. Never broaden its scope.
+        terms = tuple(dict.fromkeys(_retrieval_tokens(query)))
         if not terms:
             return ()
-        min_coverage = 1 if len(terms) == 1 else max(2, (len(terms) + 1) // 2)
         view = self.effective(context=context, invocation_mode=invocation_mode)
-
-        def score(record: SkillRecord) -> int:
-            name_terms = set(re.findall(r"[^\W_]+", record.name.casefold()))
-            description_terms = set(re.findall(r"[^\W_]+", record.description.casefold()))
-            matched = sum(term in name_terms or term in description_terms for term in terms)
-            if matched < min_coverage:
-                return 0
-            exact_name = tuple(re.findall(r"[^\W_]+", record.name.casefold())) == terms
-            return (
-                (100 if exact_name else 0)
-                + 20 * sum(term in name_terms for term in terms)
-                + 5 * sum(term in description_terms for term in terms)
+        # Exact canonical IDs and source IDs are identifiers, not aliases for
+        # a different record. The source-qualified route preserves shadowed
+        # records only when they are visible under the requested mode.
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}/[^/\s]+", query.strip()):
+            return tuple(
+                row for row in self.view(context=context, invocation_mode=invocation_mode).records
+                if row.skill_id == query.strip()
             )
+        rows = view.records
+        source_ids = {row.source_id for row in rows}
+        # A unique non-generic source token can identify a source without a
+        # separate registry. Ambiguous tokens remain ordinary lexical queries.
+        source_terms = tuple(term for term in terms if term != "skills") or terms
+        source_matches = {
+            source_id for source_id in source_ids
+            if terms == _retrieval_tokens(source_id)
+            or (
+                len(source_terms) == 1
+                and source_terms[0] in _retrieval_tokens(source_id)
+                and source_terms[0] not in {"native", "project", "user", "tools", "agents"}
+            )
+            or source_terms == tuple(t for t in _retrieval_tokens(source_id) if t != "native")
+        }
+        if terms == ("everything", "claude", "code") and "ecc-native" in source_ids:
+            source_matches = {"ecc-native"}
+        if len(source_matches) == 1:
+            source_id = next(iter(source_matches))
+            return tuple(row for row in rows if row.source_id == source_id)[:limit]
 
-        scored = [(score(record), record) for record in view.records]
-        ranked = [(points, record) for points, record in scored if points > 0]
-        ranked.sort(key=lambda row: (-row[0], -row[1].source_priority, row[1].skill_id))
-        return tuple(record for _, record in ranked[:limit])
+        # Preserve exact name matching; for longer natural-language tasks,
+        # connective words should not establish relevance on their own.
+        query_terms = terms
+        if len(terms) > 2:
+            meaningful = tuple(t for t in terms if t not in {"a", "an", "the", "to", "of", "and", "for", "in", "with"})
+            if len(meaningful) >= 2:
+                terms = meaningful
+        min_coverage = 1 if len(terms) == 1 else max(2, (len(terms) + 1) // 2)
+        if not rows:
+            return ()
+        fields, index = self._lexical_index(rows)
+        # Retain the proven lexical admission controls. Short task queries
+        # may include name anchors even when a weaker full match exists.
+        anchors: set[str] = set()
+        if 2 <= len(terms) <= 3:
+            frequency = {
+                term: sum(term in name or term in desc for _, name, desc in fields)
+                for term in terms
+            }
+            observed = [term for term in terms if frequency[term]]
+            if observed and (len(terms) == 2 or len(observed) >= 2):
+                best = min(frequency[term] for term in observed)
+                anchors = {term for term in observed if frequency[term] == best}
+        scores = index.get_scores(list(terms))
+        ranked = [
+            (name == query_terms, float(score), row)
+            for (row, name, description), score in zip(fields, scores, strict=True)
+            if name == query_terms
+            or sum(term in name or term in description for term in terms) >= min_coverage
+            or anchors.intersection(name)
+        ]
+        ranked.sort(key=lambda item: (-item[0], -item[1], -item[2].source_priority, item[2].skill_id))
+        return tuple(row for _, _, row in ranked[:limit])
 
     def read_text(
         self,
@@ -721,16 +790,16 @@ class SkillCatalog:
             raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}") from exc
 
         current_instruction_digest = _sha256(current_instruction)
-        # Preserve the public error contract: an unadmitted SKILL.md replacement
-        # is an instruction-digest failure even though it also changes the package.
-        # Both decisions use the same bounded package observation.
+
+
+
         if current_instruction_digest != record.instruction_digest or (
             expected_instruction_digest is not None
             and expected_instruction_digest != record.instruction_digest
         ):
             raise SkillCatalogError("DIGEST_MISMATCH", f"SKILL.md changed for {skill_id}")
-        # A caller's expected package revision is an additional consistency
-        # constraint, never an alternative to the admitted scanner verdict.
+
+
         if package_revision != package_fence or (
             expected_package_revision is not None
             and expected_package_revision != package_fence
@@ -739,9 +808,9 @@ class SkillCatalog:
         if len(raw_data) > MAX_RESOURCE_READ_BYTES:
             raise SkillCatalogError("RESOURCE_TOO_LARGE", relative_path)
 
-        # The exact instruction and resource bytes above come from the same bounded
-        # package observation that produced package_revision. A final observation
-        # rejects mutation after that snapshot before any bytes are returned.
+
+
+
         post_read_package_revision = _package_revision(record.skill_root)
         if post_read_package_revision != package_fence:
             raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}")

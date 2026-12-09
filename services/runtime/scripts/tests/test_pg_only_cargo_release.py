@@ -18,6 +18,19 @@ finally:
 
 
 class PgOnlyReleaseBuildContract(unittest.TestCase):
+    def test_runtime_crate_defaults_select_native_pg(self) -> None:
+        import tomllib
+
+        crates = SCRIPTS.parent / "crates"
+        expected = {
+            "ordivon-runtime-mcp": ["postgres-runtime"],
+            "ordivon-runtime-core": ["postgres-registry-admission"],
+        }
+        for name, features in expected.items():
+            with self.subTest(crate=name):
+                data = tomllib.loads((crates / name / "Cargo.toml").read_text())
+                self.assertEqual(data["features"]["default"], features)
+
     def test_two_native_binaries_do_not_share_all_features_invocation(self) -> None:
         cargo = Path("/opt/cargo/bin/cargo")
         dest = Path("/var/cache/ordivon/commit/release")
@@ -86,6 +99,76 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
             source_reclaimer.symlink_to(target / "ordivon-runtime-pg-reclaim")
             with self.assertRaisesRegex(RuntimeError, "missing or unsafe"):
                 _deploy["stage_operator_artifacts"](args, source)
+
+    def test_pg_buildcache_evictor_is_an_independently_opted_in_release_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            (source / "scripts").mkdir(parents=True)
+            name = "ordivon-runtime-pg-buildcache-evict"
+            content = b"#!/usr/bin/env python3\nprint('qualified cache evictor')\n"
+            (source / "scripts" / name).write_bytes(content)
+            target = root / "release"
+            target.mkdir()
+            args = argparse.Namespace(
+                binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                include_pg_reclaimer=False, include_pg_buildcache_evictor=True,
+                candidate_dir=target,
+            )
+            specs = _deploy["release_artifact_specs"](args)
+            self.assertEqual([item["name"] for item in specs], [*args.binaries, name])
+            self.assertEqual(specs[-1]["kind"], "operator")
+            for binary in args.binaries:
+                (target / binary).write_bytes(binary.encode())
+                (target / binary).chmod(0o755)
+            _deploy["stage_operator_artifacts"](args, source)
+            self.assertEqual((target / name).read_bytes(), content)
+            artifact = next(item for item in _deploy["candidate_artifacts"](args)
+                            if item["name"] == name)
+            self.assertEqual(artifact["digest"], "sha256:" + hashlib.sha256(content).hexdigest())
+            args.include_pg_buildcache_evictor = False
+            self.assertEqual([item["name"] for item in _deploy["release_artifact_specs"](args)],
+                             args.binaries)
+            args.include_pg_buildcache_evictor = True
+            args.binaries = ["ordivon-runtime-pg"]
+            with self.assertRaisesRegex(RuntimeError, "full native PG binary pair"):
+                _deploy["release_artifact_specs"](args)
+
+    def test_cache_pressure_profile_stages_actual_existing_consumer_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            args = argparse.Namespace(
+                binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                include_pg_cache_pressure=True,
+                include_pg_buildcache_evictor=True,
+                candidate_dir=target,
+            )
+            specs = _deploy["release_artifact_specs"](args)
+            expected = [*args.binaries, "ordivon-runtime-pg-buildcache-evict",
+                        "ordivon-runtime-pg-cache-pressure", "ordivon-runtime-pressure-control", "mcp_probe.py",
+                        "ordivon-runtime-deploy", "ordivon_runtime_pg_operator.py"]
+            self.assertEqual([item["name"] for item in specs], expected)
+            for binary in args.binaries:
+                (target / binary).write_bytes(binary.encode())
+                (target / binary).chmod(0o755)
+            _deploy["stage_operator_artifacts"](args, SCRIPTS.parent)
+            artifacts = _deploy["candidate_artifacts"](args)
+            for item in specs[2:]:
+                name = item["name"]
+                source = SCRIPTS / name
+                self.assertEqual((target / name).read_bytes(), source.read_bytes())
+                self.assertEqual((target / name).stat().st_mode & 0o777, item["mode"])
+                self.assertEqual(next(a["digest"] for a in artifacts if a["name"] == name),
+                                 "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest())
+            args.include_pg_buildcache_evictor = False
+            self.assertEqual([item["name"] for item in _deploy["release_artifact_specs"](args)], expected)
+            args.include_pg_cache_pressure = False
+            self.assertEqual([item["name"] for item in _deploy["release_artifact_specs"](args)], args.binaries)
+            args.include_pg_cache_pressure = True
+            for invalid in (None, ["ordivon-runtime-pg"]):
+                args.binaries = invalid
+                with self.assertRaisesRegex(RuntimeError, "full native PG binary pair"):
+                    _deploy["release_artifact_specs"](args)
 
     def test_manifest_rejects_nonunique_or_inconsistent_artifact_records(self) -> None:
         import copy

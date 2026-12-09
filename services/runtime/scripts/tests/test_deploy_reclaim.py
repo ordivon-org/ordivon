@@ -864,6 +864,124 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertIn(b"37", stderr)
             self.assertFalse(manifest.exists())
 
+    def test_prepare_transfers_exclusive_private_artifacts_without_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            cargo = fake_cargo_for_default_release(root)
+            with cargo.open("a") as stream:
+                stream.write(
+                    'stat -c "%d:%i" "$target/release/ordivon-runtime" > "'
+                    + str(root / "staged-inode") + '"\n'
+                )
+            candidate = repo / "target" / "release"
+            manifest = root / "candidate-manifest.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                    "--source-repo", str(repo), "--commit", commit,
+                    "--candidate-dir", str(candidate),
+                    "--candidate-manifest", str(manifest), "--cargo", str(cargo),
+                ],
+                cwd=REPO, check=True, text=True, capture_output=True,
+            )
+            artifact = candidate / "ordivon-runtime"
+            st = artifact.stat()
+            self.assertEqual(f"{st.st_dev}:{st.st_ino}", (root / "staged-inode").read_text().strip())
+            self.assertEqual(st.st_nlink, 1)
+            report = json.loads(completed.stdout)
+            record = next(item for item in report["artifacts"] if item["name"] == artifact.name)
+            self.assertEqual(record["digest"], "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest())
+            self.assertEqual(list(candidate.parent.glob(".build-*")), [])
+
+    def test_prepare_retires_private_cargo_aliases_before_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            cargo = fake_cargo_for_default_release(root)
+            with cargo.open("a") as stream:
+                stream.write(
+                    'mkdir -p "$target/release/deps"\n'
+                    'ln "$target/release/ordivon-runtime" "$target/release/deps/runtime-hash"\n'
+                    'stat -c "%d:%i" "$target/release/ordivon-runtime" > "'
+                    + str(root / "staged-inode") + '"\n'
+                    'ln "$target/release/ordivon-runtime-runner" "'
+                    + str(root / "external-alias") + '"\n'
+                )
+            candidate = repo / "target" / "release"
+            manifest = root / "candidate-manifest.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                    "--source-repo", str(repo), "--commit", commit,
+                    "--candidate-dir", str(candidate),
+                    "--candidate-manifest", str(manifest), "--cargo", str(cargo),
+                ],
+                cwd=REPO, check=True, text=True, capture_output=True,
+            )
+            runtime = candidate / "ordivon-runtime"
+            st = runtime.stat()
+            self.assertEqual(f"{st.st_dev}:{st.st_ino}", (root / "staged-inode").read_text().strip())
+            self.assertEqual(st.st_nlink, 1)
+            runner = candidate / "ordivon-runtime-runner"
+            alias = root / "external-alias"
+            self.assertNotEqual(runner.stat().st_ino, alias.stat().st_ino)
+            original = runner.read_bytes()
+            alias.write_bytes(b"external mutation")
+            self.assertEqual(runner.read_bytes(), original)
+            records = json.loads(completed.stdout)["artifacts"]
+            for record in records:
+                self.assertEqual(record["digest"], "sha256:" + hashlib.sha256(
+                    (candidate / record["name"]).read_bytes()).hexdigest())
+            self.assertEqual(list(candidate.parent.glob(".build-*")), [])
+
+    def test_private_artifact_publication_preserves_copy_fallbacks(self) -> None:
+        import errno
+        import stat
+
+        scripts_path = str(REPO / "scripts")
+        sys.path.insert(0, scripts_path)
+        try:
+            module = runpy.run_path(str(REPO / "scripts/ordivon-runtime-deploy"))
+        finally:
+            sys.path.remove(scripts_path)
+        publish = module["publish_private_artifact"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            destination = root / "destination"
+            source.write_bytes(b"validated")
+            source.chmod(0o755)
+            alias = root / "external-alias"
+            os.link(source, alias)
+            publish(source, destination, mode=0o755)
+            self.assertEqual(destination.read_bytes(), b"validated")
+            self.assertNotEqual(destination.stat().st_ino, alias.stat().st_ino)
+            alias.write_bytes(b"modified")
+            self.assertEqual(destination.read_bytes(), b"validated")
+            alias.unlink()
+            source.write_bytes(b"cross-device")
+            replace = os.replace
+
+            def cross_device(src, dst):
+                if src == source:
+                    raise OSError(errno.EXDEV, "cross device")
+                return replace(src, dst)
+
+            with patch.object(os, "replace", side_effect=cross_device):
+                publish(source, destination, mode=0o755)
+            self.assertTrue(source.exists())
+            self.assertEqual(destination.read_bytes(), b"cross-device")
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o755)
+            source.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, "changed type or mode"):
+                publish(source, destination, mode=0o755)
+            self.assertEqual(destination.read_bytes(), b"cross-device")
+
     def test_default_prepare_binds_complete_release_artifact_set(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2854,9 +2972,11 @@ class DeployReclaimTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'if [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\nrelease: 1.95.0\n"; exit 0; fi\n'
                 + cargo_fixture_target_setup(root)
-                + "printf '%s\\n' \"$RUSTC\" > \"$target/release/RUSTC_USED\"\n"
-                "printf '%s\\n' \"${PATH%%:*}\" > \"$target/release/PATH_HEAD\"\n"
+                + "printf '%s\\n' \"$RUSTC\" > \"$fixture_root/RUSTC_USED\"\n"
+                "printf '%s\\n' \"${PATH%%:*}\" > \"$fixture_root/PATH_HEAD\"\n"
                 "printf 'built-from-commit\\n' > \"$target/release/runtime\"\n"
+                'mkdir -p "$target/release/deps"\n'
+                'printf intermediate > "$target/release/deps/libunused.rlib"\n'
                 'chmod 755 "$target/release/runtime"\n',
             )
             result = subprocess.run(
@@ -2886,8 +3006,10 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(report["commit"], commit)
             self.assertEqual(report["binaries"][0]["name"], "runtime")
             self.assertEqual(report["toolchain"]["host"], "x86_64-unknown-linux-gnu")
-            self.assertEqual((candidate / "RUSTC_USED").read_text().strip(), str(root / "rustc"))
-            self.assertEqual((candidate / "PATH_HEAD").read_text().strip(), str(root))
+            self.assertEqual((root / "RUSTC_USED").read_text().strip(), str(root / "rustc"))
+            self.assertEqual((root / "PATH_HEAD").read_text().strip(), str(root))
+            self.assertEqual({path.name for path in candidate.iterdir()}, {"runtime"})
+            self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
             stored = json.loads(manifest.read_text())
             self.assertEqual(stored["commit"], commit)
             self.assertEqual(stored["toolchain"]["cargo"]["version"], "cargo 1.95.0 (test)")
@@ -2908,8 +3030,8 @@ class DeployReclaimTests(unittest.TestCase):
                 'if [ "$tool" = cargo ] && [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\\nrelease: 1.95.0\\n"; exit 0; fi\n'
                 'if [ "$tool" != cargo ]; then exit 2; fi\n'
                 + cargo_fixture_target_setup(root)
-                + 'printf "%s\\n" "$RUSTC" > "$target/release/RUSTC_USED"\n'
-                'printf "%s\\n" "$RUSTDOC" > "$target/release/RUSTDOC_USED"\n'
+                + 'printf "%s\\n" "$RUSTC" > "$fixture_root/RUSTC_USED"\n'
+                'printf "%s\\n" "$RUSTDOC" > "$fixture_root/RUSTDOC_USED"\n'
                 'printf "built-from-proxy\\n" > "$target/release/runtime"\n'
                 'chmod 755 "$target/release/runtime"\n',
             )
@@ -2947,8 +3069,8 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(report["toolchain"]["rustc"]["path"], str(rustc))
             self.assertEqual(report["toolchain"]["cargo"]["resolvedPath"], str(proxy.resolve()))
             self.assertEqual(report["toolchain"]["rustc"]["resolvedPath"], str(proxy.resolve()))
-            self.assertEqual((candidate / "RUSTC_USED").read_text().strip(), str(rustc))
-            self.assertEqual((candidate / "RUSTDOC_USED").read_text().strip(), str(rustdoc))
+            self.assertEqual((root / "RUSTC_USED").read_text().strip(), str(rustc))
+            self.assertEqual((root / "RUSTDOC_USED").read_text().strip(), str(rustdoc))
 
     def test_prepare_ignores_hidden_mutable_checkout_drift_and_builds_exact_commit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -3034,6 +3156,8 @@ class DeployReclaimTests(unittest.TestCase):
             commit = initialize_git_repository(repo, remote=False)
             candidate = root / "target/release"
             manifest = root / "candidate-manifest.json"
+            candidate.mkdir(parents=True)
+            write_executable(candidate / "runtime", "previous-candidate\n")
             cargo = root / "cargo"
             write_executable(
                 root / "rustc",
@@ -3075,6 +3199,8 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("build changed the detached release source", result.stderr)
             self.assertFalse(manifest.exists())
+            self.assertEqual((candidate / "runtime").read_text(), "previous-candidate\n")
+            self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
 
     def test_reclaim_missing_workspace_with_active_job_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

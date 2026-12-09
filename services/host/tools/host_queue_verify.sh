@@ -23,7 +23,8 @@ fi
 container=""
 cleanup() {
   if [[ -n "$container" ]]; then
-    docker rm -f "$container" >/dev/null 2>&1 || true
+    # Explicit removal must release the anonymous PostgreSQL volume too.
+    docker rm -fv "$container" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT

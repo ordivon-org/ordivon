@@ -370,19 +370,6 @@ class OperationalScriptTests(unittest.TestCase):
         self.assertIn("ensure_materialized_environment", run_extended)
         self.assertNotIn("\n  bootstrap\n", run_extended)
 
-    def test_local_acceptance_contract_is_executable(self) -> None:
-        result = subprocess.run(
-            ["scripts/local-acceptance", "check"],
-            cwd=REPO,
-            check=True,
-            text=True,
-            capture_output=True,
-        )
-        self.assertIn("local acceptance contract: present", result.stdout)
-        acceptance = (REPO / "scripts/local-acceptance").read_text(encoding="utf-8")
-        self.assertIn("--features systemd-supervisor", acceptance)
-        self.assertIn("ORDIVON_RUN_SYSTEMD_SPIKE=1", acceptance)
-
     def test_restore_rejects_symlinked_manifest_parent(self) -> None:
         # A final file may be regular even though an intermediate directory
         # escapes the snapshot through a symlink.

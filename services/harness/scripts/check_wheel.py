@@ -17,6 +17,11 @@ import tempfile
 import tomllib
 from zipfile import ZipFile
 
+from packaging.markers import Marker
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_API = {
     "HarnessAgentExecution",
@@ -193,25 +198,30 @@ def validate_archive(wheel: Path) -> str:
         entries = archive.read(entry_names[0]).decode()
     if metadata.get("Name") != project["name"] or metadata.get("Version") != project["version"]:
         fail("wheel name/version differs from pyproject")
-    requirements = tuple(metadata.get_all("Requires-Dist", []))
-    expected_requirements = {
-        "httpx==0.28.1",
-        "jsonschema<5,>=4.26",
-        "psycopg[binary]>=3.3",
-        "referencing<1,>=0.37",
-        'mcp==2.3.0; extra == "mcp"',
-    }
-    if set(requirements) != expected_requirements:
-        fail(
-            "wheel dependencies must be exact base HTTPX/psycopg/jsonschema/referencing plus "
-            f"the official MCP v2 adapter extra: {requirements}"
-        )
-    if tuple(metadata.get_all("Provides-Extra", [])) != ("mcp",):
-        fail("wheel may expose only the MCP standards-adapter extra")
-    if any("ordivon-protocol" in item or "ordivon-computing" in item for item in requirements):
-        fail("wheel still exposes retired Computing/Protocol dependency")
-    if any("ordivon-host" in item for item in requirements):
-        fail("wheel metadata still exposes Host dependency")
+    # Compare the actual wheel metadata with the current manifest using
+    # PEP 508/440 parsing, not a second hardcoded set of version strings.
+    requirements = {Requirement(item) for item in metadata.get_all("Requires-Dist", [])}
+    expected_requirements = {Requirement(item) for item in project.get("dependencies", [])}
+    extras = project.get("optional-dependencies", {})
+    for extra, declared in extras.items():
+        for item in declared:
+            requirement = Requirement(item)
+            marker = f'extra == "{canonicalize_name(extra)}"'
+            requirement.marker = Marker(
+                f"({requirement.marker}) and {marker}" if requirement.marker else marker
+            )
+            expected_requirements.add(requirement)
+    if requirements != expected_requirements:
+        fail("wheel dependency metadata differs from declared manifest")
+    if {canonicalize_name(item) for item in metadata.get_all("Provides-Extra", [])} != {
+        canonicalize_name(item) for item in extras
+    }:
+        fail("wheel extras differ from declared manifest")
+    if SpecifierSet(metadata.get("Requires-Python", "")) != SpecifierSet(project["requires-python"]):
+        fail("wheel Python requirement differs from declared manifest")
+    forbidden = {"ordivon-host", "ordivon-protocol", "ordivon-computing"}
+    if {canonicalize_name(item.name) for item in requirements} & forbidden:
+        fail("wheel still exposes a retired cross-owner dependency")
     if "ordivon-harness = ordivon_harness.cli:entrypoint" not in entries:
         fail("wheel entry point differs")
     return project["version"]
@@ -345,11 +355,16 @@ def install_smoke(wheel: Path, version: str) -> dict[str, object]:
                 ]
             ).stdout
         )
-        if mcp_probe != {
-            "mcpVersion": "2.3.0",
-            "officialClient": True,
-            "pluginComposition": True,
-        }:
+        mcp_requirements = [
+            Requirement(item) for item in project["optional-dependencies"]["mcp"]
+            if canonicalize_name(Requirement(item).name) == "mcp"
+        ]
+        if (
+            len(mcp_requirements) != 1
+            or not mcp_requirements[0].specifier.contains(mcp_probe["mcpVersion"])
+            or mcp_probe["officialClient"] is not True
+            or mcp_probe["pluginComposition"] is not True
+        ):
             fail(f"MCP adapter extra installation differs: {mcp_probe}")
 
         return {

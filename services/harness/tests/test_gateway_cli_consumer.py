@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 
 from ordivon_harness.cli import build_parser
+from ordivon_harness.mcp_http_client import LoopbackClaimFinalizerEndpoint
+from tests.pg_test_support import FakeNativeWorkspaceClaimRegistry
 from ordivon_harness import independent_cli
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.postgres_store import PostgresHarnessStore
@@ -27,6 +29,21 @@ from tests.test_plugin_gateway_effect import (
 )
 
 GATEWAY = "https://gateway-mcp.ordivon.com/mcp"
+
+
+def runtime_claim_args() -> list[str]:
+    return [
+        "--runtime-claim-url", "http://127.0.0.1:18581/harness/mcp",
+        "--runtime-claim-bearer-token-file", "/tmp/test-runtime-claim-not-read",
+    ]
+
+
+def _bind_test_claim_and_gateway_clients(monkeypatch, gateway):
+    claims = FakeNativeWorkspaceClaimRegistry()
+    def select(component, **_kwargs):
+        return claims if isinstance(component, LoopbackClaimFinalizerEndpoint) else gateway
+    monkeypatch.setattr(independent_cli, "OfficialMcpClient", select)
+    return claims
 
 
 def gateway_args() -> list[str]:
@@ -69,6 +86,18 @@ def test_gateway_cli_profile_is_existing_tool_surface_and_does_not_open_pg(monke
     assert "bearer" not in json.dumps(profile).lower()
 
 
+def test_dedicated_gateway_cli_requires_local_authenticated_endpoint_before_discovery(monkeypatch):
+    def should_not_connect(*args, **kwargs):
+        raise AssertionError("must reject the endpoint before connecting")
+
+    monkeypatch.setattr(independent_cli, "OfficialMcpClient", should_not_connect)
+    args = build_parser().parse_args(
+        ["gateway-profile", *gateway_args(), "--gateway-capability", "execution.harness"]
+    )
+    with pytest.raises(ValueError, match="loopback"):
+        independent_cli.dispatch(args, clock_ms=FixedClock())
+
+
 def test_gateway_cli_uses_existing_authenticated_loopback_mcp_without_pg(monkeypatch):
     """Accept only exact first-party loopback; remote HTTP is never authorized."""
     client = GatewayExecutionFixture()
@@ -106,9 +135,7 @@ def test_gateway_cli_existing_run_retains_owner_tool_receipt_in_original_pg(
     contract_file = tmp_path / "gateway-run.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(
-        independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client, raising=False
-    )
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     monkeypatch.setattr(independent_cli, "_adapter", lambda _contract, _args: _adapter())
     args = build_parser().parse_args(
         [
@@ -116,7 +143,7 @@ def test_gateway_cli_existing_run_retains_owner_tool_receipt_in_original_pg(
             str(contract_file),
             "--message",
             "Run the admitted tool",
-            *gateway_args(),
+            *(gateway_args() + runtime_claim_args()),
         ]
     )
     result = independent_cli.dispatch(args, clock_ms=FixedClock())
@@ -250,16 +277,12 @@ def test_gateway_cli_runs_real_bounded_local_process_after_original_pg_intent(
             last,
         )
     )
-    tool_args = gateway_args()
+    tool_args = (gateway_args() + runtime_claim_args())
     tool_args[tool_args.index("/usr/bin/rg")] = sys.executable
     contract_file = tmp_path / "source-run.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(
-        independent_cli,
-        "OfficialMcpClient",
-        lambda *args, **kwargs: client,
-    )
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     monkeypatch.setattr(
         independent_cli,
         "_adapter",
@@ -322,14 +345,14 @@ def test_gateway_cli_rejects_foreign_tool_grant_before_pg_birth(
     contract_file = tmp_path / "mismatched-grant.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client)
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     args = build_parser().parse_args(
         [
             "run",
             str(contract_file),
             "--message",
             "No source grant",
-            *gateway_args(),
+            *(gateway_args() + runtime_claim_args()),
         ]
     )
     with pytest.raises(ValueError, match="source|Gateway"):
@@ -340,40 +363,83 @@ def test_gateway_cli_rejects_foreign_tool_grant_before_pg_birth(
     assert client.calls == []
 
 
+@pytest.mark.parametrize(
+    "capability",
+    [
+        pytest.param("execution.linux", id="existing-linux"),
+        pytest.param("execution.harness", id="dedicated-harness-cutover"),
+    ],
+)
 def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
     monkeypatch,
     pg_schema,
     tmp_path: Path,
+    capability: str,
 ):
     # The first live process sends a physical request, loses its reply and
     # cannot reconcile. A *new* CLI invocation must read the one original PG
     # Intent and use execution.resolve/get, never submit the same effect again.
+    from ordivon_harness.mcp_http_client import LoopbackMcpEndpoint
     from ordivon_harness.ordivon.model import ScriptedTurnAdapter
+    from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionBridgeFactory
 
     class LostUntilRestart(GatewayExecutionFixture):
         resolution_offline = True
+        admitted_request_id: str | None = None
 
         def call_tool(self, name, arguments):
+            assert arguments["capability"] == capability, "must not change the frozen owner route"
+            if name == "execution.submit":
+                assert self.admitted_request_id is None, "must not submit twice"
+                self.admitted_request_id = arguments["requestId"]
+                if capability == "execution.harness":
+                    import re
+
+                    assert re.fullmatch(r"request:harness:[0-9a-f]{32}", self.admitted_request_id)
+                    assert arguments["env"] == {}
+                else:
+                    assert self.admitted_request_id.startswith("request:harness-gateway:")
+            else:
+                assert arguments["requestId"] == self.admitted_request_id
             if name == "execution.resolve" and self.resolution_offline:
                 self.calls.append((name, dict(arguments)))
                 raise ConnectionError("owner reconciliation temporarily unreachable")
-            return super().call_tool(name, arguments)
+            error, payload = super().call_tool(name, arguments)
+            return error, {**payload, "capability": capability, "owner_id": owner}
 
+    owner = "runtime." + capability.removeprefix("execution.")
     client = LostUntilRestart(response_loss=True)
-    factory = _factory(client)
+    client.operation_ref = f"ordivon-exec:v1:{owner}:{client.native_id}"
+    ordinary = _factory(client)
+    options = (gateway_args() + runtime_claim_args())
+    component = ordinary.component
+    if capability == "execution.harness":
+        endpoint = "http://127.0.0.1:8899/mcp"
+        options[options.index(GATEWAY)] = endpoint
+        options += ["--gateway-capability", capability]
+        component = LoopbackMcpEndpoint(endpoint, name="ordivon-gateway")
+    factory = PluginGatewayExecutionBridgeFactory(
+        component,
+        client,
+        replace(ordinary.execution_grant, capability=capability),
+    )
     source = _contract(factory)
     contract_file = tmp_path / "source-resume.json"
     contract_file.write_text(json.dumps(source.to_dict()), encoding="utf-8")
     monkeypatch.setattr(independent_cli, "configured_postgres", lambda: pg_schema)
-    monkeypatch.setattr(independent_cli, "OfficialMcpClient", lambda *args, **kwargs: client)
+    _bind_test_claim_and_gateway_clients(monkeypatch, client)
     adapter_calls = {"value": 0}
 
     def scripted_provider(contract, args):
         adapter_calls["value"] += 1
         # After the source UNKNOWN is reconciled, the Caller supplies a fresh
         # Adapter capable of concluding from Owner evidence. Never blind retry.
-        turns = _adapter()._results
-        return ScriptedTurnAdapter(turns if adapter_calls["value"] == 1 else (turns[1],))
+        first_turn, last_turn = _adapter()._results
+        if capability == "execution.harness":
+            call = first_turn.tool_calls[0]
+            args = {name: value for name, value in call.arguments.items() if name != "env"}
+            first_turn = replace(first_turn, tool_calls=(replace(call, arguments=args),))
+        return ScriptedTurnAdapter((first_turn, last_turn) if adapter_calls["value"] == 1 else (last_turn,))
 
     monkeypatch.setattr(independent_cli, "_adapter", scripted_provider)
     clock = FixedClock()
@@ -383,7 +449,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
             str(contract_file),
             "--message",
             "Try the tool once",
-            *gateway_args(),
+            *options,
         ]
     )
     stopped = independent_cli.dispatch(first, clock_ms=clock)
@@ -400,11 +466,23 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
         ).load_current_tool_step()
         assert step.receipt is not None
         assert step.receipt.status.value == "unknown"
+        assert step.intent.client_request_id == client.admitted_request_id
         snapshot = EventSourcedRunContinuity.open(
             store, source.harness_run_id
         ).load_current_snapshot()
         assert snapshot.snapshot.pause_reason.value == "effect-dispatch-pending"
         assert snapshot.snapshot.active_tool_step_intent_digests == (step.intent.digest,)
+
+    if capability == "execution.harness":
+        # Same endpoint, but changing routes must not reconcile or send any
+        # physical effect from the existing durable Run under another grant.
+        previous = list(client.calls)
+        wrong = build_parser().parse_args(
+            ["resume", source.harness_run_id, *options[:-2]]
+        )
+        with pytest.raises(ValueError, match="grant differs"):
+            independent_cli.dispatch(wrong, clock_ms=clock)
+        assert client.calls == previous
 
     client.resolution_offline = False
     second = build_parser().parse_args(
@@ -413,7 +491,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
             source.harness_run_id,
             "--message",
             "Use existing Owner outcome",
-            *gateway_args(),
+            *options,
         ]
     )
     recovered = independent_cli.dispatch(second, clock_ms=clock)
@@ -532,7 +610,11 @@ def test_live_deepseek_gateway_tool_one_original_pg_run(pg_schema, monkeypatch, 
         "\"print('ORDIVON_LIVE_HARNESS_GATEWAY_TOOL_OK')\"]，"
         "cwdRelative='.'，timeoutMs=45000；等待工具结果，再提交结论。"
     )
-    requested = ["run", str(source), "--message", prompt, *gateway]
+    owner = [
+        "--runtime-claim-url", os.environ["HARNESS_REAL_RUNTIME_CLAIM_URL"],
+        "--runtime-claim-bearer-token-file", os.environ["HARNESS_REAL_RUNTIME_CLAIM_BEARER_TOKEN_FILE"],
+    ]
+    requested = ["run", str(source), "--message", prompt, *gateway, *owner]
     if secret:
         # argparse requires global options before the subcommand.
         requested = ["--deepseek-secret", secret, *requested]
