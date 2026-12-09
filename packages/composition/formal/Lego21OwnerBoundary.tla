@@ -250,4 +250,7 @@ ForeignTerminalReceiptIsUnreachable ==
 WrongSourceEvidenceIsUnreachable ==
     ~(consumerEvidence = "matching" /\ sourceEvidenceBinding = "different-source")
 
+(* Negative invariant: native TLC must reach the legitimate completion state. *)
+HostSuccessIsUnreachable == host # "accepted"
+
 =============================================================================

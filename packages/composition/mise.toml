@@ -57,6 +57,19 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tla2sany.SANY Lego21OwnerBoundary.tla
   for cfg in Lego21OwnerBoundary.cfg Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.direct-egress.cfg Lego21OwnerBoundary.harness-local.cfg; do
     java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "$cfg" Lego21OwnerBoundary.tla
+    # Check positive reachability in the same supported profile, not only safety.
+    (
+      reach="$(mktemp -d)"
+      trap 'rm -rf "$reach"' EXIT
+      cp Lego21OwnerBoundary.tla "$cfg" "$reach/"
+      printf '\nINVARIANT HostSuccessIsUnreachable\n' >> "$reach/$cfg"
+      if (cd "$reach"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "$cfg" Lego21OwnerBoundary.tla) >"$reach/output" 2>&1; then
+        echo "TLC legitimate completion is unreachable: $cfg" >&2
+        exit 1
+      fi
+      grep -Fq 'Error: Invariant HostSuccessIsUnreachable is violated.' "$reach/output"
+      grep -Fq 'host = "accepted"' "$reach/output"
+    )
   done
   # Non-vacuity: require a reachable post-admission Network degradation.
   # This intentionally false invariant must be falsified by native TLC.
