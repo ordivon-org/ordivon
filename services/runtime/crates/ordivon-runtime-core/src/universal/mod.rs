@@ -30,9 +30,9 @@ pub use projection::{
 pub use runner::run_job_runner;
 pub use types::{
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CompactWorkspaceReadResult,
-    CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, WorkspaceChangeCursor,
-    WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
-    WorkspaceChangePageResult, WorkspaceAge24Fence, WorkspaceCloseRequest, WorkspaceCloseResult,
+    CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, WorkspaceAge24Fence,
+    WorkspaceChangeCursor, WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
+    WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
     WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
     WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
     WorkspaceFileRequest, WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation,
@@ -49,7 +49,9 @@ pub(crate) use workspace::{
     create_git_workspace_record, load_workspace_record, read_workspace_text, workspace_diff,
 };
 pub use workspace::{read_workspace_content, read_workspace_file, workspace_changes_page};
-pub(crate) use workspace::{remove_git_workspace, remove_git_workspace_checked, write_workspace_text};
+pub(crate) use workspace::{
+    remove_git_workspace, remove_git_workspace_checked, write_workspace_text,
+};
 
 pub(crate) use config::canonical_directory;
 pub(crate) use fsutil::{

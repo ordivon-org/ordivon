@@ -85,10 +85,14 @@ impl WorkspaceCloseRequest {
                     "age24Fence",
                 ));
             }
-            if age.activity_generation < 0 || (age.activity_generation == 0) != age.last_created_ms.is_none()
+            if age.activity_generation < 0
+                || (age.activity_generation == 0) != age.last_created_ms.is_none()
                 || age.last_created_ms.is_some_and(|t| t < 0)
             {
-                return Err(invalid("invalid age24Fence generation witness", "age24Fence"));
+                return Err(invalid(
+                    "invalid age24Fence generation witness",
+                    "age24Fence",
+                ));
             }
         }
         Ok(())
