@@ -68,6 +68,7 @@ def load_dependency_graph(
     owners: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
     path: Path = DEPENDENCY_PATH,
     *, test_only_consumers: list[tuple[str, str, str, str]] | None = None,
+    migration_consumers: list[tuple[str, str, str, str]] | None = None,
 ) -> dict[str, set[str]]:
     names = {owner.name for owner in owners}
     graph = {name: set() for name in names}
@@ -219,6 +220,31 @@ def load_dependency_graph(
                 test_only_consumers.append(
                     (left, right, allowed_paths[fragment], "PATH")
                 )
+            continue
+        if seam.get("kind") == "NATIVE_MIGRATION_CONSUMER":
+            # The maintenance playbook consumes one immutable Runtime migration,
+            # not the whole Runtime Owner. Verify both actual participants when
+            # either endpoint changes; do not merge unrelated product scopes.
+            source = "platform/workstation/ansible/postgresql-backup.yml"
+            migration = (
+                "services/runtime/crates/ordivon-runtime-core/sql/"
+                "pg_workspace_activity_generation_r1.sql"
+            )
+            contract = "services/runtime/docs/operations.md"
+            repo = Path(__file__).resolve().parents[2]
+            if (
+                (left, right, seam.get("source_glob"), seam.get("allowed_fragment"),
+                 seam.get("contract_ref")) !=
+                ("workstation", "runtime", source, migration, contract)
+                or not all(
+                    (repo / path).is_file() and not (repo / path).is_symlink()
+                    for path in (source, migration, contract)
+                )
+                or migration not in (repo / source).read_text(encoding="utf-8")
+            ):
+                raise ValueError("unapproved native migration source contract")
+            if migration_consumers is not None:
+                migration_consumers.append((left, right, source, migration))
             continue
         if seam.get("kind") == "TEST_ONLY_SOURCE_CONTRACT":
             # One native test can consume a different Owner's actual source
@@ -458,9 +484,18 @@ def build_plan(
     direct_names = tuple(owner.name for owner in direct)
     cross_cutting = _is_cross_cutting(normalized_paths)
     test_only_consumers: list[tuple[str, str, str, str]] = []
+    migration_consumers: list[tuple[str, str, str, str]] = []
     graph = load_dependency_graph(
         owners=owners, path=dependency_path, test_only_consumers=test_only_consumers,
+        migration_consumers=migration_consumers,
     )
+    migration_owners = {
+        owner
+        for consumer, provider, source, migration in migration_consumers
+        if source in normalized_paths or migration in normalized_paths
+        for owner in (consumer, provider)
+    }
+    verification_seeds = set(direct_names) | migration_owners
     # A test-only edge is not a whole-owner product dependency. Select the
     # consumer only when its exact declared producer file (or declared
     # directory prefix) is changed, never for unrelated provider files.
@@ -487,12 +522,12 @@ def build_plan(
         scope_ids = ("owner-component:ALL",)
         queue_class = "CROSS_CUTTING"
     elif direct_names:
-        verification_names = tuple(sorted(set(connected_closure(direct_names, graph)) | set(supplemental)))
+        verification_names = tuple(sorted(set(connected_closure(verification_seeds, graph)) | set(supplemental)))
         scope_ids = tuple(
             sorted(
                 {
                     component_id(connected_closure((name,), graph))
-                    for name in direct_names
+                    for name in verification_seeds
                 }
             )
         )
