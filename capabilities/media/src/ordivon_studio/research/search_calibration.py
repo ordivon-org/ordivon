@@ -97,6 +97,8 @@ def _search_stat(
 
 def run_registered_search(registration: Mapping[str, Any], ledger: TrialLedger | None = None) -> dict[str, Any]:
     registered = validate_registration(registration)
+    if ledger is not None and ledger.search_id != registered["experimentId"]:
+        raise ValueError("search ledger search identity differs from registration")
     search = registered["search"]
     mode = str(search["mode"])
     budget = int(search["attemptBudget"])

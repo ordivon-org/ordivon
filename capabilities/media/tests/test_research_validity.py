@@ -204,6 +204,18 @@ class ResearchValidityTest(unittest.TestCase):
         finally:
             ledger.close()
 
+    @unittest.skipUnless(PG_DSN, "real PostgreSQL test DSN is required")
+    def test_search_rejects_mismatched_pg_ledger_before_append(self) -> None:
+        registration = self.registration(budget=2)
+        ledger = TrialLedger(PG_DSN, search_id=f"experiment:unrelated:{uuid4().hex}")
+        try:
+            before = ledger.summary()
+            with self.assertRaisesRegex(ValueError, "ledger search identity differs"):
+                run_registered_search(registration, ledger)
+            self.assertEqual(ledger.summary(), before)
+        finally:
+            ledger.close()
+
     def test_holdout_requires_exact_committed_seed(self) -> None:
         registration = self.registration()
         winner = run_registered_search(registration)
