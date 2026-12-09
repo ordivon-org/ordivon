@@ -1435,7 +1435,7 @@ def test_ci_formal_receipt_published_only_after_existing_scoped_validator():
     early = workflow.index(origin)
     late = workflow.index(origin, early + len(origin))
     assert early < workflow.index("mise install", early) < workflow.index(validation) < late < workflow.index(publishing)
-    assert "python3 - --check-only" in workflow[early:workflow.index("mise install", early)]
+    assert "python3 - --execution-cut --check-only" in workflow[early:workflow.index("mise install", early)]
     assert "ordivon-core-formal-report.json" in selected
     assert "if-no-files-found: error" in selected
 
