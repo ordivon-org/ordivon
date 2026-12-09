@@ -1,0 +1,389 @@
+//! Typed release-dispatch decision core and platform-neutral dispatcher probe.
+//!
+//! The ReleaseEffect is modelled as a coalgebra over durable PostgreSQL facts:
+//! admission creates the intent, a claimed dispatch event marks the physical
+//! boundary, and an immutable receipt is the only witness of an external
+//! outcome.  `decide` is the unique pure transition function over those facts;
+//! it can never redispatch a claimed effect and can never turn an unobserved or
+//! ambiguous receipt into success.
+//!
+//! This module deliberately contains no SQL, no process spawning and no
+//! filesystem mutation.  The future hosted dispatcher binds these typed
+//! decisions to PostgreSQL and to the platform deployer.
+use serde::Deserialize;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How the Runtime proves that a durable release consumer is actually alive.
+///
+/// Linux keeps its native systemd timer.  Platforms without systemd use a
+/// heartbeat written by the dispatcher itself; liveness is then a file
+/// observation, never an invocation of another platform's service manager.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DispatcherProbe {
+    SystemdTimer(String),
+    HeartbeatFile {
+        path: PathBuf,
+        max_age: Duration,
+        future_skew: Duration,
+    },
+}
+
+impl DispatcherProbe {
+    pub fn systemd_timer(name: impl Into<String>) -> Self {
+        Self::SystemdTimer(name.into())
+    }
+
+    /// Reject a non-absolute or parent-escaping heartbeat path before it is
+    /// used.  The caller decides the default age bound.
+    pub fn heartbeat(path: PathBuf, max_age: Duration) -> Option<Self> {
+        if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            return None;
+        }
+        if max_age.is_zero() {
+            return None;
+        }
+        Some(Self::HeartbeatFile {
+            path,
+            max_age,
+            future_skew: Duration::from_secs(30),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeStanding {
+    Alive,
+    Stale,
+    Missing,
+    Malformed,
+    Unreadable,
+    FutureDated,
+}
+
+impl ProbeStanding {
+    pub fn alive(self) -> bool {
+        matches!(self, Self::Alive)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Heartbeat {
+    schema_version: u32,
+    pid: u32,
+    image_sha256: String,
+    observed_at_ms: u64,
+    generation: u64,
+}
+
+fn valid_sha256(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Evaluate one heartbeat file at `now`.  Every failure mode is a distinct
+/// typed standing; callers must treat all of them as not alive.
+pub fn inspect_heartbeat(probe: &DispatcherProbe, now: SystemTime) -> ProbeStanding {
+    let DispatcherProbe::HeartbeatFile {
+        path,
+        max_age,
+        future_skew,
+    } = probe
+    else {
+        return ProbeStanding::Missing;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return ProbeStanding::Unreadable;
+    };
+    let Ok(heartbeat) = serde_json::from_slice::<Heartbeat>(&bytes) else {
+        return ProbeStanding::Malformed;
+    };
+    if heartbeat.schema_version != 1
+        || heartbeat.pid == 0
+        || heartbeat.generation == 0
+        || !valid_sha256(&heartbeat.image_sha256)
+    {
+        return ProbeStanding::Malformed;
+    }
+    let Ok(now_ms) = now.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64) else {
+        return ProbeStanding::Malformed;
+    };
+    if heartbeat.observed_at_ms > now_ms.saturating_add(future_skew.as_millis() as u64) {
+        return ProbeStanding::FutureDated;
+    }
+    if now_ms.saturating_sub(heartbeat.observed_at_ms) > max_age.as_millis() as u64 {
+        return ProbeStanding::Stale;
+    }
+    ProbeStanding::Alive
+}
+
+/// Outcome evidence read from the immutable operator receipt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptDisposition {
+    Deployed,
+    RolledBack,
+    NotCommitted,
+    RollbackFailed,
+    ReconciliationRequired,
+}
+
+/// Receipt readback is three-valued on purpose: absence and ambiguity are not
+/// failure, and neither may be coerced into a terminal success.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiptStanding {
+    Unobserved,
+    Ambiguous,
+    Observed(ReceiptDisposition),
+}
+
+/// Durable facts for exactly one ReleaseEffect Job.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EffectSnapshot {
+    /// The Job has a terminal resolution.
+    pub terminal: bool,
+    /// A `RELEASE_OPERATOR_DISPATCH_ISSUED` event was durably committed.
+    pub dispatch_issued: bool,
+    /// The admission-created reservation is still active/held.
+    pub reservation_active: bool,
+    /// Immutable receipt readback, if any.
+    pub receipt: ReceiptStanding,
+}
+
+/// The only actions the dispatcher may take.  Each is a semantics-bearing
+/// transition, not a free-form procedure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatcherAction {
+    Idle,
+    ClaimAndDispatch,
+    SettleDeployed,
+    SettleRolledBack,
+    SettleNotCommitted,
+    ReconcileOnly,
+}
+
+/// The unique pure transition function over durable facts.
+///
+/// Safety properties are structural rather than tested only:
+/// * a terminal effect is never acted on again;
+/// * a claimed effect without an observable receipt is never redispatched;
+/// * `Deployed` without dispatch evidence is contradictory and never settled;
+/// * ambiguity never yields a terminal settlement.
+pub fn decide(snapshot: EffectSnapshot) -> DispatcherAction {
+    if snapshot.terminal {
+        return DispatcherAction::Idle;
+    }
+    match (snapshot.dispatch_issued, snapshot.receipt) {
+        (true, ReceiptStanding::Observed(ReceiptDisposition::Deployed)) => {
+            DispatcherAction::SettleDeployed
+        }
+        (true, ReceiptStanding::Observed(ReceiptDisposition::RolledBack)) => {
+            DispatcherAction::SettleRolledBack
+        }
+        // A physical boundary was already crossed: absence, ambiguity and
+        // pre-dispatch outcomes can only be reconciled, never re-executed.
+        (true, ReceiptStanding::Unobserved | ReceiptStanding::Ambiguous) => {
+            DispatcherAction::ReconcileOnly
+        }
+        (
+            true,
+            ReceiptStanding::Observed(
+                ReceiptDisposition::NotCommitted
+                | ReceiptDisposition::RollbackFailed
+                | ReceiptDisposition::ReconciliationRequired,
+            ),
+        ) => DispatcherAction::ReconcileOnly,
+        // No dispatch boundary was crossed.  An authoritative pre-dispatch
+        // receipt may settle the Job without any host effect.
+        (false, ReceiptStanding::Observed(ReceiptDisposition::NotCommitted)) => {
+            DispatcherAction::SettleNotCommitted
+        }
+        (false, ReceiptStanding::Observed(ReceiptDisposition::RolledBack)) => {
+            DispatcherAction::SettleRolledBack
+        }
+        // Deployed without dispatch is impossible evidence, and ambiguity is
+        // never authority.
+        (
+            false,
+            ReceiptStanding::Observed(ReceiptDisposition::Deployed | ReceiptDisposition::RollbackFailed | ReceiptDisposition::ReconciliationRequired)
+            | ReceiptStanding::Ambiguous,
+        ) => DispatcherAction::ReconcileOnly,
+        // A missing durable reservation is corruption, not a dispatch grant.
+        (false, ReceiptStanding::Unobserved) if snapshot.reservation_active => {
+            DispatcherAction::ClaimAndDispatch
+        }
+        (false, ReceiptStanding::Unobserved) => DispatcherAction::ReconcileOnly,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn snapshot(terminal: bool, dispatch: bool, reserved: bool, receipt: ReceiptStanding) -> EffectSnapshot {
+        EffectSnapshot {
+            terminal,
+            dispatch_issued: dispatch,
+            reservation_active: reserved,
+            receipt,
+        }
+    }
+
+    #[test]
+    fn terminal_effects_are_never_acted_on_again() {
+        for receipt in [
+            ReceiptStanding::Unobserved,
+            ReceiptStanding::Ambiguous,
+            ReceiptStanding::Observed(ReceiptDisposition::Deployed),
+        ] {
+            for dispatch in [true, false] {
+                assert_eq!(
+                    decide(snapshot(true, dispatch, true, receipt)),
+                    DispatcherAction::Idle
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn claimed_effects_are_never_redispatched() {
+        for receipt in [
+            ReceiptStanding::Unobserved,
+            ReceiptStanding::Ambiguous,
+            ReceiptStanding::Observed(ReceiptDisposition::NotCommitted),
+            ReceiptStanding::Observed(ReceiptDisposition::RollbackFailed),
+            ReceiptStanding::Observed(ReceiptDisposition::ReconciliationRequired),
+        ] {
+            assert_eq!(
+                decide(snapshot(false, true, true, receipt)),
+                DispatcherAction::ReconcileOnly
+            );
+        }
+    }
+
+    #[test]
+    fn deployed_without_dispatch_is_contradictory_and_never_settled() {
+        assert_eq!(
+            decide(snapshot(
+                false,
+                false,
+                true,
+                ReceiptStanding::Observed(ReceiptDisposition::Deployed)
+            )),
+            DispatcherAction::ReconcileOnly
+        );
+    }
+
+    #[test]
+    fn pre_dispatch_no_effect_receipt_settles_without_dispatch() {
+        assert_eq!(
+            decide(snapshot(
+                false,
+                false,
+                true,
+                ReceiptStanding::Observed(ReceiptDisposition::NotCommitted)
+            )),
+            DispatcherAction::SettleNotCommitted
+        );
+        assert_eq!(
+            decide(snapshot(
+                false,
+                false,
+                true,
+                ReceiptStanding::Observed(ReceiptDisposition::RolledBack)
+            )),
+            DispatcherAction::SettleRolledBack
+        );
+    }
+
+    #[test]
+    fn only_a_live_reservation_without_boundary_can_dispatch() {
+        assert_eq!(
+            decide(snapshot(false, false, true, ReceiptStanding::Unobserved)),
+            DispatcherAction::ClaimAndDispatch
+        );
+        assert_eq!(
+            decide(snapshot(false, false, false, ReceiptStanding::Unobserved)),
+            DispatcherAction::ReconcileOnly
+        );
+    }
+
+    #[test]
+    fn observed_terminal_receipts_settle_by_disposition() {
+        assert_eq!(
+            decide(snapshot(
+                false,
+                true,
+                true,
+                ReceiptStanding::Observed(ReceiptDisposition::Deployed)
+            )),
+            DispatcherAction::SettleDeployed
+        );
+        assert_eq!(
+            decide(snapshot(
+                false,
+                true,
+                true,
+                ReceiptStanding::Observed(ReceiptDisposition::RolledBack)
+            )),
+            DispatcherAction::SettleRolledBack
+        );
+    }
+
+    fn write_heartbeat(body: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "ordivon-heartbeat-{}-{}.json",
+            std::process::id(),
+            body.len()
+        ));
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(body.as_bytes()).unwrap();
+        path
+    }
+
+    fn heartbeat_json(observed_at_ms: u64) -> String {
+        format!(
+            r#"{{"schemaVersion":1,"pid":42,"imageSha256":"sha256:{}","observedAtMs":{},"generation":7}}"#,
+            "a".repeat(64),
+            observed_at_ms
+        )
+    }
+
+    fn probe(path: PathBuf) -> DispatcherProbe {
+        DispatcherProbe::heartbeat(path, Duration::from_secs(90)).unwrap()
+    }
+
+    #[test]
+    fn heartbeat_freshness_is_bounded_and_typed() {
+        let now = UNIX_EPOCH + Duration::from_millis(1_000_000);
+        let fresh = write_heartbeat(&heartbeat_json(999_000));
+        assert_eq!(inspect_heartbeat(&probe(fresh.clone()), now), ProbeStanding::Alive);
+        let stale = write_heartbeat(&heartbeat_json(800_000));
+        assert_eq!(inspect_heartbeat(&probe(stale.clone()), now), ProbeStanding::Stale);
+        let future = write_heartbeat(&heartbeat_json(1_200_000));
+        assert_eq!(inspect_heartbeat(&probe(future.clone()), now), ProbeStanding::FutureDated);
+        let malformed = write_heartbeat("{not-json");
+        assert_eq!(inspect_heartbeat(&probe(malformed.clone()), now), ProbeStanding::Malformed);
+        let missing = std::env::temp_dir().join("ordivon-heartbeat-does-not-exist.json");
+        assert_eq!(inspect_heartbeat(&probe(missing), now), ProbeStanding::Unreadable);
+        let _ = std::fs::remove_file(fresh);
+        let _ = std::fs::remove_file(stale);
+        let _ = std::fs::remove_file(future);
+        let _ = std::fs::remove_file(malformed);
+    }
+
+    #[test]
+    fn heartbeat_path_must_be_absolute_and_bounded() {
+        let absolute = std::env::temp_dir().join("ordivon-heartbeat-path-probe.json");
+        assert!(DispatcherProbe::heartbeat(PathBuf::from("relative.json"), Duration::from_secs(9)).is_none());
+        assert!(DispatcherProbe::heartbeat(absolute.clone(), Duration::ZERO).is_none());
+        assert!(DispatcherProbe::heartbeat(
+            absolute.join("..").join("escape.json"),
+            Duration::from_secs(9)
+        )
+        .is_none());
+        assert!(DispatcherProbe::heartbeat(absolute, Duration::from_secs(9)).is_some());
+    }
+}
