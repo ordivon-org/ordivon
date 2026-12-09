@@ -105,16 +105,18 @@ tools/repo/migration/test-git-pack-preservation.sh
 """
 
 [tasks."repo:primary:verify"]
+usage = 'arg "<repo>" help="Explicit primary checkout root"'
 run = """
 set -euo pipefail
-tools/repo/migration/check-primary-main.sh /root/projects/ordivon
+tools/repo/migration/check-primary-main.sh "$usage_repo"
 """
 
 # Read-only source publication; do not push or change protected main.
 [tasks."repo:publication:inspect"]
+usage = 'arg "<repo>" help="Explicit primary checkout root"'
 run = """
 set -euo pipefail
-tools/repo/migration/check-publication-main.sh /root/projects/ordivon
+tools/repo/migration/check-publication-main.sh "$usage_repo"
 """
 
 [tasks."authority-catalog:verify"]
