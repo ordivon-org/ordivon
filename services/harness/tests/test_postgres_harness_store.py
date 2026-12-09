@@ -976,7 +976,24 @@ class PostgresHarnessStoreTests(unittest.TestCase):
             lambda _value: ScriptedTurnAdapter((supported_run_fixture.completed(),)),
             clock_ms=clock, monotonic_ms=clock,
         )
-        result = resumed.resume(additional_messages=({"role": "user", "content": "continue"},))
+        # Schedule the real independent PG writer between the two source
+        # reads. The patched call is a scheduling hook, not an evidence oracle.
+        from unittest.mock import patch
+
+        original_read = EventSourcedRunContinuity.inspect_issued_tool_sources
+        results = []
+
+        def read_after_resume(continuity):
+            results.append(resumed.resume(
+                additional_messages=({"role": "user", "content": "continue"},)
+            ))
+            return original_read(continuity)
+
+        with patch.object(EventSourcedRunContinuity, "inspect_issued_tool_sources", read_after_resume):
+            with self.assertRaises(HarnessRevisionConflict):
+                active.inspect_finalization_source()
+        self.assertEqual(len(results), 1)
+        result = results[0]
         self.assertEqual(result.loop_result.stop_code.value, "candidate_completed")
         with PostgresHarnessStore(self.dsn, schema=self.schema) as reopened:
             done = EventSourcedRunContinuity.open(
