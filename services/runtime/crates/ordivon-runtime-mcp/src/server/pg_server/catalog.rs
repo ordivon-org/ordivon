@@ -44,11 +44,7 @@ impl PgRuntimeServer {
             // dispatcher's own bounded heartbeat. A missing, stale, malformed
             // or future-dated file is never readiness.
             DispatcherProbe::HeartbeatFile { .. } => {
-                super::pg_runtime_dispatcher::inspect_heartbeat(
-                    &config.dispatcher,
-                    std::time::SystemTime::now(),
-                )
-                .alive()
+                super::inspect_heartbeat(&config.dispatcher, std::time::SystemTime::now()).alive()
             }
         }
     }

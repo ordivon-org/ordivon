@@ -37,7 +37,11 @@ impl DispatcherProbe {
     /// Reject a non-absolute or parent-escaping heartbeat path before it is
     /// used.  The caller decides the default age bound.
     pub fn heartbeat(path: PathBuf, max_age: Duration) -> Option<Self> {
-        if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return None;
         }
         if max_age.is_zero() {
@@ -206,7 +210,11 @@ pub fn decide(snapshot: EffectSnapshot) -> DispatcherAction {
         // never authority.
         (
             false,
-            ReceiptStanding::Observed(ReceiptDisposition::Deployed | ReceiptDisposition::RollbackFailed | ReceiptDisposition::ReconciliationRequired)
+            ReceiptStanding::Observed(
+                ReceiptDisposition::Deployed
+                | ReceiptDisposition::RollbackFailed
+                | ReceiptDisposition::ReconciliationRequired,
+            )
             | ReceiptStanding::Ambiguous,
         ) => DispatcherAction::ReconcileOnly,
         // A missing durable reservation is corruption, not a dispatch grant.
@@ -222,7 +230,12 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn snapshot(terminal: bool, dispatch: bool, reserved: bool, receipt: ReceiptStanding) -> EffectSnapshot {
+    fn snapshot(
+        terminal: bool,
+        dispatch: bool,
+        reserved: bool,
+        receipt: ReceiptStanding,
+    ) -> EffectSnapshot {
         EffectSnapshot {
             terminal,
             dispatch_issued: dispatch,
@@ -359,15 +372,30 @@ mod tests {
     fn heartbeat_freshness_is_bounded_and_typed() {
         let now = UNIX_EPOCH + Duration::from_millis(1_000_000);
         let fresh = write_heartbeat(&heartbeat_json(999_000));
-        assert_eq!(inspect_heartbeat(&probe(fresh.clone()), now), ProbeStanding::Alive);
+        assert_eq!(
+            inspect_heartbeat(&probe(fresh.clone()), now),
+            ProbeStanding::Alive
+        );
         let stale = write_heartbeat(&heartbeat_json(800_000));
-        assert_eq!(inspect_heartbeat(&probe(stale.clone()), now), ProbeStanding::Stale);
+        assert_eq!(
+            inspect_heartbeat(&probe(stale.clone()), now),
+            ProbeStanding::Stale
+        );
         let future = write_heartbeat(&heartbeat_json(1_200_000));
-        assert_eq!(inspect_heartbeat(&probe(future.clone()), now), ProbeStanding::FutureDated);
+        assert_eq!(
+            inspect_heartbeat(&probe(future.clone()), now),
+            ProbeStanding::FutureDated
+        );
         let malformed = write_heartbeat("{not-json");
-        assert_eq!(inspect_heartbeat(&probe(malformed.clone()), now), ProbeStanding::Malformed);
+        assert_eq!(
+            inspect_heartbeat(&probe(malformed.clone()), now),
+            ProbeStanding::Malformed
+        );
         let missing = std::env::temp_dir().join("ordivon-heartbeat-does-not-exist.json");
-        assert_eq!(inspect_heartbeat(&probe(missing), now), ProbeStanding::Unreadable);
+        assert_eq!(
+            inspect_heartbeat(&probe(missing), now),
+            ProbeStanding::Unreadable
+        );
         let _ = std::fs::remove_file(fresh);
         let _ = std::fs::remove_file(stale);
         let _ = std::fs::remove_file(future);
@@ -377,7 +405,10 @@ mod tests {
     #[test]
     fn heartbeat_path_must_be_absolute_and_bounded() {
         let absolute = std::env::temp_dir().join("ordivon-heartbeat-path-probe.json");
-        assert!(DispatcherProbe::heartbeat(PathBuf::from("relative.json"), Duration::from_secs(9)).is_none());
+        assert!(
+            DispatcherProbe::heartbeat(PathBuf::from("relative.json"), Duration::from_secs(9))
+                .is_none()
+        );
         assert!(DispatcherProbe::heartbeat(absolute.clone(), Duration::ZERO).is_none());
         assert!(DispatcherProbe::heartbeat(
             absolute.join("..").join("escape.json"),
@@ -385,5 +416,71 @@ mod tests {
         )
         .is_none());
         assert!(DispatcherProbe::heartbeat(absolute, Duration::from_secs(9)).is_some());
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn receipt_from_id(id: u8) -> ReceiptStanding {
+        match id {
+            0 => ReceiptStanding::Unobserved,
+            1 => ReceiptStanding::Ambiguous,
+            2 => ReceiptStanding::Observed(ReceiptDisposition::Deployed),
+            3 => ReceiptStanding::Observed(ReceiptDisposition::RolledBack),
+            4 => ReceiptStanding::Observed(ReceiptDisposition::NotCommitted),
+            5 => ReceiptStanding::Observed(ReceiptDisposition::RollbackFailed),
+            _ => ReceiptStanding::Observed(ReceiptDisposition::ReconciliationRequired),
+        }
+    }
+
+    /// Symbolic proof over the actual `decide` implementation: every boolean
+    /// fact and all seven receipt standings (2^3 * 7 = 56 cases).
+    #[kani::proof]
+    fn proof_release_dispatch_safety_envelope() {
+        let terminal: bool = kani::any();
+        let dispatch_issued: bool = kani::any();
+        let reservation_active: bool = kani::any();
+        let receipt_id: u8 = kani::any();
+        kani::assume(receipt_id < 7);
+        let receipt = receipt_from_id(receipt_id);
+        let action = decide(EffectSnapshot {
+            terminal,
+            dispatch_issued,
+            reservation_active,
+            receipt,
+        });
+
+        if terminal {
+            assert_eq!(action, DispatcherAction::Idle);
+        }
+        if action == DispatcherAction::ClaimAndDispatch {
+            assert!(!terminal);
+            assert!(!dispatch_issued);
+            assert!(reservation_active);
+            assert!(matches!(receipt, ReceiptStanding::Unobserved));
+        }
+        if dispatch_issued
+            && matches!(
+                receipt,
+                ReceiptStanding::Unobserved | ReceiptStanding::Ambiguous
+            )
+        {
+            assert_ne!(action, DispatcherAction::ClaimAndDispatch);
+        }
+        if action == DispatcherAction::SettleDeployed {
+            assert!(dispatch_issued);
+            assert!(matches!(
+                receipt,
+                ReceiptStanding::Observed(ReceiptDisposition::Deployed)
+            ));
+        }
+        if matches!(receipt, ReceiptStanding::Ambiguous) {
+            assert!(matches!(
+                action,
+                DispatcherAction::Idle | DispatcherAction::ReconcileOnly
+            ));
+        }
     }
 }

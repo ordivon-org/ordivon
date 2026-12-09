@@ -10,11 +10,9 @@ pub struct PgReleaseOperatorConfig {
     pub dispatcher: DispatcherProbe,
 }
 
-#[path = "pg_server/dispatcher.rs"]
-mod pg_runtime_dispatcher;
-pub use pg_runtime_dispatcher::{
-    decide, DispatcherAction, DispatcherProbe, EffectSnapshot, ProbeStanding, ReceiptDisposition,
-    ReceiptStanding,
+pub use ordivon_runtime_core::release_dispatch::{
+    decide, inspect_heartbeat, DispatcherAction, DispatcherProbe, EffectSnapshot, ProbeStanding,
+    ReceiptDisposition, ReceiptStanding,
 };
 
 use pg_runtime_ingress::{
