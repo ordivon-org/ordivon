@@ -77,9 +77,7 @@ def test_required_owner_pytest_binds_native_selection_and_plugin_policy():
         ("verify", "tests"),
         ("pacti:verify", "tests/test_pacti_timeout_obligation_r1.py"),
     ):
-        rows = [
-            row for row in _observe_task(name) if row[0] == "uv" and "pytest" in row[5:]
-        ]
+        rows = [row for row in _observe_task(name) if row[0] == "uv" and "pytest" in row[5:]]
         assert len(rows) == 1
         row = rows[0]
         assert row[1:5] == ["/selected/python", "<unset>", "<unset>", "1"]
