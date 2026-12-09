@@ -5,9 +5,7 @@ use super::engine::{
 use super::engine::{canonical_credential_binding_requests, verify_credential_snapshot};
 #[cfg(feature = "operator-tools")]
 use super::inspection::RUNTIME_INSPECTION_SCHEMA_VERSION;
-use super::registry::{
-    set_test_commit_fault, TestCommitFault, TestCommitPoint,
-};
+use super::registry::{set_test_commit_fault, TestCommitFault, TestCommitPoint};
 #[cfg(feature = "operator-tools")]
 use super::repair::{AdminRepairAudit, AdminRepairOperation};
 use super::supervisor::AttemptSupervisorOwner;
