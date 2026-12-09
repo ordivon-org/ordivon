@@ -119,7 +119,12 @@ fn check(
     }
 }
 
-fn run_trace(dsn: &str, trace: &[(usize, u8, usize)], expected: Option<&[(bool, i64)]>) {
+fn run_trace(
+    dsn: &str,
+    trace: &[(usize, u8, usize)],
+    expected: Option<&[(bool, i64)]>,
+    capture_final: bool,
+) -> Vec<(PgJobReadback, Vec<(i64, String)>)> {
     let mut scratch = Scratch::new(dsn);
     scratch.qualify();
     let mut writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
@@ -299,6 +304,17 @@ fn run_trace(dsn: &str, trace: &[(usize, u8, usize)], expected: Option<&[(bool, 
             assert_eq!(scratch.count(table), 3, "{context:?} {table}");
         }
     }
+    if !capture_final {
+        return Vec::new();
+    }
+    inputs.iter().map(|input| {
+        let snapshot = reader.observe_job_readonly(&input.job_id, &input.expected_source_sha256).unwrap();
+        let events = scratch.admin.query(
+            "SELECT event_sequence,event_type FROM job_events WHERE job_id=$1 ORDER BY event_sequence",
+            &[&input.job_id],
+        ).unwrap().iter().map(|row| (row.get(0), row.get(1))).collect();
+        (snapshot, events)
+    }).collect()
 }
 
 #[test]
@@ -316,7 +332,7 @@ fn pg18_stateful_admission_cancel_terminal_matches_independent_reference() {
     let actions = proptest::collection::vec((0usize..3, 0u8..7, 0usize..4), 8..20);
     runner
         .run(&actions, |trace| {
-            run_trace(&dsn, &trace, None);
+            run_trace(&dsn, &trace, None, false);
             completed.set(completed.get() + 1);
             Ok(())
         })
@@ -385,7 +401,7 @@ fn pg18_quint_itf_refines_admission_cancel_terminal() {
                 requested,
             ));
         }
-        run_trace(&dsn, &actions, Some(&expected));
+        run_trace(&dsn, &actions, Some(&expected), false);
     }
     // Independent finite cross-product oracle, not a generator or count
     // pinned to the sampled corpus. Irrelevant request variants collapse.
@@ -409,4 +425,77 @@ fn pg18_quint_itf_refines_admission_cancel_terminal() {
     assert_eq!(covered, required, "enabled lifecycle matrix differs");
     eprintln!("PG_QUINT_MATRIX_PASS combinations={}", covered.len());
     eprintln!("PG_QUINT_ITF_PASS traces={trace_count} steps={steps}");
+}
+
+#[test]
+#[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
+fn pg18_r4_independent_terminal_operations_commute_with_causal_controls() {
+    let dsn = physical_pg_test_dsn();
+    // Cancel intents have fixed positions in both runs. Only disjoint Job
+    // terminal receipts are swapped; no physical dispatch or shared capacity admission.
+    for a in 0..4 {
+        for b in 0..4 {
+            let aa = a as i64;
+            let left = run_trace(
+                &dsn,
+                &[
+                    (0, 2, 0),
+                    (1, 2, 0),
+                    (0, 3, a),
+                    (1, 3, b),
+                    (0, 5, 0),
+                    (1, 5, 0),
+                ],
+                Some(&[
+                    (true, -1),
+                    (true, -1),
+                    (true, aa),
+                    (true, aa),
+                    (true, aa),
+                    (true, aa),
+                ]),
+                true,
+            );
+            let right = run_trace(
+                &dsn,
+                &[
+                    (0, 2, 0),
+                    (1, 2, 0),
+                    (1, 3, b),
+                    (0, 3, a),
+                    (0, 5, 0),
+                    (1, 5, 0),
+                ],
+                Some(&[
+                    (true, -1),
+                    (true, -1),
+                    (true, -1),
+                    (true, aa),
+                    (true, aa),
+                    (true, aa),
+                ]),
+                true,
+            );
+            assert_eq!(left, right, "disjoint terminal receipts a={a} b={b}");
+        }
+    }
+    // Same Job: order changes durable cancellation standing (or, for orphan,
+    // at least the event ordering). These operations must not be identified.
+    for a in 0..4 {
+        let aa = a as i64;
+        let left = run_trace(
+            &dsn,
+            &[(0, 2, 0), (0, 3, a)],
+            Some(&[(true, -1), (true, aa)]),
+            true,
+        );
+        let right = run_trace(
+            &dsn,
+            &[(0, 3, a), (0, 2, 0)],
+            Some(&[(false, aa), (a == 3, aa)]),
+            true,
+        );
+        assert_ne!(left, right, "dependent cancel/terminal order a={a}");
+    }
+    eprintln!("PG_R4_TRACE_PASS independent_pairs=16 dependent_controls=4 traces=40 steps=208");
 }
