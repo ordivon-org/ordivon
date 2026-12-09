@@ -80,22 +80,29 @@ def test_exact_prefix_matches_independent_full_wire_oracle(items, budget, more):
 
 @given(st.lists(item, min_size=1, max_size=12))
 @settings(max_examples=80, deadline=None, derandomize=True)
-@example([
-    {"cursor": "𐀀" * 80, "payload": ["中", "\n", '"']},
-    {"cursor": "a", "payload": [None, 42]},
-    {"cursor": "z" * 12, "payload": [True, "é"]},
-])
+@example(
+    [
+        {"cursor": "𐀀" * 80, "payload": ["中", "\n", '"']},
+        {"cursor": "a", "payload": [None, 42]},
+        {"cursor": "z" * 12, "payload": [True, "é"]},
+    ]
+)
 def test_every_exact_byte_boundary_and_shrinking_cursor(items):
     # Exercise every boundary of every generated shape, not just a fixed
     # page. The existing full-wire oracle defines the first-overflow rule.
     for more in (False, True):
         sizes = (
-            len(canonical_bytes({
-                **_metadata(items[end - 1], more or end < len(items)),
-                "items": items[:end],
-            }))
+            len(
+                canonical_bytes(
+                    {
+                        **_metadata(items[end - 1], more or end < len(items)),
+                        "items": items[:end],
+                    }
+                )
+            )
             for end in range(1, len(items) + 1)
         )
+        previous = []
         for budget in sorted({size + step for size in sizes for step in (-1, 0, 1)}):
             try:
                 expected = _oracle(items, budget, more)
@@ -106,6 +113,8 @@ def test_every_exact_byte_boundary_and_shrinking_cursor(items):
                 observed = _optimized(items, budget, more)
                 assert observed == expected
                 assert len(canonical_bytes(observed)) <= budget
+                assert observed["items"][: len(previous)] == previous
+                previous = observed["items"]
 
 
 def test_empty_and_metadata_cannot_shadow_collection():
