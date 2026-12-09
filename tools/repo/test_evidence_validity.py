@@ -459,6 +459,27 @@ def test_mixed_suite_and_attempt_drift_share_one_retry_budget(native_provider_pr
     assert not result["existingCheckReceiptReusable"]
 
 
+@pytest.mark.parametrize("second_cut", ["older-pass", "absent"])
+def test_observed_generation_floor_cannot_be_forgotten(native_provider_protocol, second_cut):
+    class RegressingRead(NativeProviderFixture):
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint and self.run_reads == 2:
+                self.attempt_after = None
+                if second_cut == "absent":
+                    self.checks = []
+            return super().api(endpoint)
+
+    fixture = RegressingRead()
+    fixture.attempt_after = 3
+    fixture.checks[1] = fixture.check(101, "completed", "success")
+    fixture.jobs = [fixture.job(fixture.checks[1])]
+    result = _native_provider_decision(fixture)
+    assert result["disposition"] == "UNKNOWN_CURRENT_CHECK_PROVIDER"
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+    assert not result["existingCheckReceiptReusable"]
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+
+
 def test_regressed_attempt_is_not_retried(native_provider_protocol):
     fixture = NativeProviderFixture()
     fixture.attempt_after = 1

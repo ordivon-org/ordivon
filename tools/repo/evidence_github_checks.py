@@ -27,6 +27,14 @@ class CheckObservationError(ValueError):
 class ObservationDrift(CheckObservationError):
     """Observed change during one read-only cut; reacquire the whole cut."""
 
+    def __init__(
+        self, reason: str, detail: str, *,
+        attempt_floor: tuple[int, int, int] | None = None,
+    ):
+        super().__init__(reason, detail)
+        # Native suite, run, and latest witnessed attempt. Never infer it from IDs.
+        self.attempt_floor = attempt_floor
+
 
 def bounded_provider_rows(
     gh: GitHubWorkflowReader, endpoint: str, *, key: str, label: str, max_rows: int = MAX_CHECK_ROWS
@@ -215,6 +223,7 @@ def _native_attempt_selection(
             )
         raise ObservationDrift(
             "UNKNOWN_WORKFLOW_ATTEMPT_CHECK", "workflow attempt changed during observation",
+            attempt_floor=(suite_id, run_id, after[0]),
         )
     return candidates[0], {
         "checkSuiteId": suite_id,
@@ -293,14 +302,28 @@ def observe_check(
     *, workflow_run_id: int | None = None,
 ) -> dict[str, Any] | None:
     """Acquire one complete native cut; at most one restart after observed drift."""
-    first_drift = None
+    first_drift: ObservationDrift | None = None
     for _ in range(2):
         try:
-            return _select_check(
+            result = _select_check(
                 _provider_checks(gh, repo, sha),
                 sha=sha, check_name=check_name, gh=gh, repo=repo,
                 workflow_run_id=workflow_run_id,
             )
+            if first_drift is not None and first_drift.attempt_floor is not None:
+                suite_id, run_id, minimum_attempt = first_drift.attempt_floor
+                if (
+                    result is None
+                    or result["checkSuiteId"] != suite_id
+                    or result["workflowRunId"] != run_id
+                    or result["workflowRunAttempt"] < minimum_attempt
+                ):
+                    raise CheckObservationError(
+                        "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
+                        f"Reobservation did not preserve witnessed suite {suite_id}, "
+                        f"run {run_id}, minimum attempt {minimum_attempt}",
+                    )
+            return result
         except ObservationDrift as exc:
             if first_drift is not None:
                 raise CheckObservationError(
@@ -308,5 +331,5 @@ def observe_check(
                     f"First observation: {first_drift}; second observation: {exc}; "
                     "complete observation budget exhausted",
                 ) from exc
-            first_drift = str(exc)
+            first_drift = exc
     raise AssertionError("bounded observation did not terminate")
