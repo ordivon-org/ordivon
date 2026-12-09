@@ -4,11 +4,17 @@ let
   # Do not duplicate a manually maintained version in this Nix configuration.
   codexManifest = builtins.fromJSON (builtins.readFile ../codex-cli/package.json);
   codexVersion = codexManifest.dependencies."@openai/codex";
-  interactiveShellPath = "/root/.local/share/mise/shims:/root/tools/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/lib/wsl/lib:/root/.local/bin:/root/bin";
+  homeRoot = config.home.homeDirectory;
+  miseShims = "${config.xdg.dataHome}/mise/shims";
+  projectsRoot = "${homeRoot}/projects";
+  starshipConfig = "${config.xdg.configHome}/starship.toml";
+  interactiveShellPath = builtins.concatStringsSep ":" [
+    miseShims "${homeRoot}/tools/bin" "${homeRoot}/.cargo/bin"
+    "/usr/local/sbin" "/usr/local/bin" "/usr/bin" "/usr/lib/wsl/lib"
+    "${homeRoot}/.local/bin" "${homeRoot}/bin"
+  ];
 in
 {
-  home.username = "root";
-  home.homeDirectory = "/root";
   home.stateVersion = "26.05";
 
   programs.home-manager.enable = true;
@@ -26,8 +32,8 @@ in
       PATH = interactiveShellPath;
       EDITOR = "vim";
       VISUAL = "vim";
-      PROJECTS = "/root/projects";
-      STARSHIP_CONFIG = "/root/.config/starship.toml";
+      PROJECTS = "${projectsRoot}";
+      STARSHIP_CONFIG = "${starshipConfig}";
       FZF_DEFAULT_COMMAND = "fd --type f --hidden --follow --exclude .git";
       FZF_CTRL_T_COMMAND = "fd --type f --hidden --follow --exclude .git";
       FZF_ALT_C_COMMAND = "fd --type d --hidden --follow --exclude .git";
@@ -51,8 +57,8 @@ in
       export PATH="${interactiveShellPath}"
       export EDITOR="vim"
       export VISUAL="vim"
-      export PROJECTS="/root/projects"
-      export STARSHIP_CONFIG="/root/.config/starship.toml"
+      export PROJECTS="${projectsRoot}"
+      export STARSHIP_CONFIG="${starshipConfig}"
       export FZF_DEFAULT_COMMAND="fd --type f --hidden --follow --exclude .git"
       export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
       export FZF_ALT_C_COMMAND="fd --type d --hidden --follow --exclude .git"
@@ -103,8 +109,8 @@ in
     jobs = 4
     idiomatic_version_file_enable_tools = ["node", "pnpm"]
     trusted_config_paths = [
-      "/root/projects/ordivon/domains/game",
-      "/root/projects/ordivon/capabilities/media",
+      "${projectsRoot}/ordivon/domains/game",
+      "${projectsRoot}/ordivon/capabilities/media",
     ]
 
     [settings.task]
@@ -115,7 +121,7 @@ in
   # The compatibility path points at mise's own shim; package.json packageManager
   # remains the project authority for the exact pnpm version.
   home.file."tools/bin/pnpm".source =
-    config.lib.file.mkOutOfStoreSymlink "/root/.local/share/mise/shims/pnpm";
+    config.lib.file.mkOutOfStoreSymlink "${miseShims}/pnpm";
 
   # Preserve the version-locked upstream CLI as an explicit, nonrecursive
   # maintenance command. The existing Network-v2 codex-vpn carrier is the
@@ -124,7 +130,7 @@ in
   # switching the live Home Manager generation.
   home.file."tools/bin/codex-raw".source =
     config.lib.file.mkOutOfStoreSymlink
-      "/root/tools/share/codex-pnpm-${codexVersion}/node_modules/@openai/codex/bin/codex.js";
+      "${homeRoot}/tools/share/codex-pnpm-${codexVersion}/node_modules/@openai/codex/bin/codex.js";
   home.file."tools/bin/codex".source =
     config.lib.file.mkOutOfStoreSymlink "/usr/local/bin/codex-vpn";
 

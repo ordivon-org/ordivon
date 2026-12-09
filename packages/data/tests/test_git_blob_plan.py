@@ -15,41 +15,42 @@ sys.path.insert(0, str(ROOT / "packages/data/src"))
 from ordivon_data import git_sources
 
 
-class GitBlobPlanTests(unittest.TestCase):
-    def make_repo(self, repo: Path, fmt: str, payloads: dict[str, bytes]):
-        def git(*args: str):
-            return (
-                subprocess.run(
-                    ["/usr/bin/git", "-C", str(repo), *args],
-                    check=True,
-                    capture_output=True,
-                )
-                .stdout.strip()
-                .decode("ascii")
+def make_repo(repo: Path, fmt: str, payloads: dict[str, bytes]):
+    def git(*args: str):
+        return (
+            subprocess.run(
+                ["/usr/bin/git", "-C", str(repo), *args],
+                check=True,
+                capture_output=True,
             )
-
-        git("init", "--object-format=" + fmt)
-        for name, payload in payloads.items():
-            p = repo / name / "odps.json"
-            p.parent.mkdir()
-            p.write_bytes(payload)
-        git("add", ".")
-        git(
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-m",
-            "fixture",
+            .stdout.strip()
+            .decode("ascii")
         )
-        return git("rev-parse", "HEAD")
 
+    git("init", "--object-format=" + fmt)
+    for name, payload in payloads.items():
+        p = repo / name / "odps.json"
+        p.parent.mkdir()
+        p.write_bytes(payload)
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    return git("rev-parse", "HEAD")
+
+
+class GitBlobPlanTests(unittest.TestCase):
     def test_late_oversize_metadata_rejects_before_content_batch(self):
         for fmt in ("sha1", "sha256"):
             with self.subTest(fmt=fmt), TemporaryDirectory() as tmp:
                 repo = Path(tmp)
-                commit = self.make_repo(
+                commit = make_repo(
                     repo,
                     fmt,
                     {
@@ -75,7 +76,7 @@ class GitBlobPlanTests(unittest.TestCase):
         for fmt in ("sha1", "sha256"):
             with self.subTest(fmt=fmt), TemporaryDirectory() as tmp:
                 repo = Path(tmp)
-                commit = self.make_repo(repo, fmt, {"a": b"A", "b": b"B", "c": b"A"})
+                commit = make_repo(repo, fmt, {"a": b"A", "b": b"B", "c": b"A"})
                 with patch.object(
                     git_sources, "_git", wraps=git_sources._git
                 ) as native:
@@ -104,7 +105,7 @@ class GitBlobPlanTests(unittest.TestCase):
                     for i in range(5)
                 }
                 payloads["same-content"] = payloads["owner-00"]
-                commit = self.make_repo(repo, fmt, payloads)
+                commit = make_repo(repo, fmt, payloads)
                 with patch.object(
                     git_sources, "_git", wraps=git_sources._git
                 ) as native:
@@ -141,7 +142,7 @@ class GitBlobPlanTests(unittest.TestCase):
                     f"owner-{i:02}": bytes([65 + i]) * (2 * 1024 * 1024)
                     for i in range(5)
                 }
-                commit = self.make_repo(repo, fmt, payloads)
+                commit = make_repo(repo, fmt, payloads)
                 oids = [
                     subprocess.check_output(
                         [
@@ -189,7 +190,7 @@ class GitBlobPlanTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             repo = Path(tmp)
             payloads = {f"owner-{i}": bytes([65 + i]) * 512 for i in range(5)}
-            commit = self.make_repo(repo, "sha1", payloads)
+            commit = make_repo(repo, "sha1", payloads)
             with (
                 patch("ordivon_data.git_identity._MAX_CUT_BYTES", 2000),
                 patch.object(git_sources, "_git", wraps=git_sources._git) as native,

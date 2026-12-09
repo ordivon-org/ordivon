@@ -14,9 +14,13 @@ else
   WORKFLOW_ID=${2:?workflow id required}
   PORT=${3:-55435}
 fi
-RESTORE_ROOT=${RESTORE_ROOT:-/var/tmp/ordivon-temporal-restore-smoke}
-SOCKET_ROOT=${SOCKET_ROOT:-/var/tmp/ordivon-temporal-restore-socket}
-LOG=${LOG:-/var/tmp/ordivon-temporal-restore-smoke.log}
+# Per-invocation defaults; the existing atomic mkdir/noclobber and inode
+# ownership checks still govern creation and cleanup. Keep socket paths short.
+read -r scratch_id < /proc/sys/kernel/random/uuid
+scratch_base="/var/tmp/ordivon-tr-$scratch_id"
+RESTORE_ROOT=${RESTORE_ROOT:-$scratch_base-data}
+SOCKET_ROOT=${SOCKET_ROOT:-$scratch_base-socket}
+LOG=${LOG:-$scratch_base.log}
 PG_CTL=/usr/bin/pg_ctl
 PSQL=/usr/bin/psql
 PGBACKREST=/usr/bin/pgbackrest

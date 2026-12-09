@@ -86,11 +86,19 @@ def selected_path(env_name: str, global_default: Path) -> str:
     return configured if configured else str(global_default)
 
 
+def runtime_paths() -> tuple[str, str, str]:
+    return (
+        selected_path("ARTIFACT_PYTHON", Path(PYTHON_LOCK["stableRoot"]) / "current/bin/python"),
+        selected_path("ARTIFACT_DOTNET", Path(OPENXML_LOCK["stableRoot"]) / "current/bin/dotnet"),
+        selected_path("ARTIFACT_OPENXML_VALIDATOR", Path(OPENXML_LOCK["stableRoot"]) / "current/bin/validate-openxml"),
+    )
+
+
 def main() -> int:
     checks: list[dict[str, Any]] = []
     provider = DirectPythonOperationProvider()
 
-    python = selected_path("ARTIFACT_PYTHON", Path("/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python"))
+    python, dotnet, openxml_validator = runtime_paths()
     snippet = (
         "import json; from importlib.metadata import version; "
         "print(json.dumps({p:version(p) for p in "
@@ -149,9 +157,7 @@ def main() -> int:
             try:
                 artifact_path = Path(built["artifact"]["path"])
                 details["artifact"] = built["artifact"]
-                validator = selected_path(
-                    "ARTIFACT_OPENXML_VALIDATOR", Path(OPENXML_LOCK["stableValidator"])
-                )
+                validator = openxml_validator
                 if Path(validator).exists():
                     validated = run([validator, str(artifact_path)])
                     details["openXmlReturnCode"] = validated.returncode
@@ -430,12 +436,10 @@ def main() -> int:
     else:
         record(checks, "sigstore-local-signing-config", False, error="local Sigstore signing config is absent")
 
-    dotnet = selected_path("ARTIFACT_DOTNET", Path(OPENXML_LOCK["stableDotnet"]))
     proc = run([dotnet, "--version"])
     observed_dotnet = proc.stdout.strip()
     dotnet_ok = proc.returncode == 0 and observed_dotnet.startswith(OPENXML_LOCK["dotnetPolicy"]["sdkMajorMinor"] + ".")
     record(checks, "dotnet", dotnet_ok, observed=observed_dotnet, policy=OPENXML_LOCK["dotnetPolicy"])
-    openxml_validator = selected_path("ARTIFACT_OPENXML_VALIDATOR", Path(OPENXML_LOCK["stableValidator"]))
     record(checks, "openxml-validator-carrier", Path(openxml_validator).is_file(), selected=openxml_validator, methodId=OPENXML_LOCK["methodId"])
 
     with tempfile.TemporaryDirectory(prefix="artifact-toolchain-doctor-") as tmp_text:

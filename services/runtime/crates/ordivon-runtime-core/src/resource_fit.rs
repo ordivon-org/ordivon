@@ -60,28 +60,6 @@ pub(crate) fn fit_decision(
     Ok(())
 }
 
-#[cfg(kani)]
-pub(crate) fn fits(
-    cpu_used: u64,
-    cpu_request: u64,
-    cpu_capacity: u64,
-    memory_request: u64,
-    memory_free: u64,
-    pids_request: u64,
-    pids_free: u64,
-) -> bool {
-    fit_decision(
-        cpu_used,
-        cpu_request,
-        cpu_capacity,
-        memory_request,
-        memory_free,
-        pids_request,
-        pids_free,
-    )
-    .is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,12 +137,40 @@ mod proof {
         let free: u64 = kani::any();
         let pids: u64 = kani::any();
         let pfree: u64 = kani::any();
-        let accepted = super::fits(used, request, cap, memory, free, pids, pfree);
-        let specification =
-            (used as u128 + request as u128) <= cap as u128 && memory <= free && pids <= pfree;
-        assert_eq!(accepted, specification);
-        kani::cover!(accepted);
-        kani::cover!(!accepted);
+        use super::FitBlocker;
+        let actual = super::fit_decision(used, request, cap, memory, free, pids, pfree);
+        let sum = u128::from(used) + u128::from(request);
+        let expected = if sum > u128::from(u64::MAX) {
+            Err(FitBlocker::CpuOverflow { used, request })
+        } else if sum > u128::from(cap) {
+            Err(FitBlocker::Cpu {
+                used,
+                request,
+                capacity: cap,
+            })
+        } else if memory > free {
+            Err(FitBlocker::Memory {
+                request: memory,
+                free,
+            })
+        } else if pids > pfree {
+            Err(FitBlocker::Pids {
+                request: pids,
+                free: pfree,
+            })
+        } else {
+            Ok(())
+        };
+        assert_eq!(actual, expected);
+        assert_eq!(
+            actual.is_ok(),
+            sum <= u128::from(cap) && memory <= free && pids <= pfree
+        );
+        kani::cover!(actual.is_ok());
+        kani::cover!(matches!(actual, Err(FitBlocker::CpuOverflow { .. })));
+        kani::cover!(matches!(actual, Err(FitBlocker::Cpu { .. })));
+        kani::cover!(matches!(actual, Err(FitBlocker::Memory { .. })));
+        kani::cover!(matches!(actual, Err(FitBlocker::Pids { .. })));
         kani::cover!(used == u64::MAX && request > 0);
     }
 }

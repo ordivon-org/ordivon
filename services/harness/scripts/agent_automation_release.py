@@ -25,7 +25,6 @@ if __package__:
 else:
     from temporal_agent_automation_deploy import expected_runtime_versions
 
-SOURCE_REPO = Path("/root/projects/ordivon")
 SOURCE_SUBTREE = Path("services/harness")
 RELEASE_ROOT = Path("/opt/ordivon/agent-automation/releases")
 CURRENT = Path("/opt/ordivon/agent-automation/current")
@@ -958,16 +957,16 @@ def restore_optional_file(path: Path, raw: bytes | None, mode: int) -> None:
         write_atomic(path, raw, mode)
 
 
-def source_repo_identity(repo: Path | None = None) -> str:
-    repo = SOURCE_REPO if repo is None else Path(repo)
+def source_repo_identity(repo: Path) -> str:
+    repo = Path(repo)
     try:
         return str(git_top_level(repo))
     except (OSError, ReleaseError) as error:
         raise ReleaseError(f"Agent Automation source repository unavailable: {repo}") from error
 
 
-def _close_admission(commit: str, repo: Path | None = None) -> None:
-    repo = SOURCE_REPO if repo is None else Path(repo)
+def _close_admission(commit: str, repo: Path) -> None:
+    repo = Path(repo)
     ADMISSION_ROOT.mkdir(parents=True, exist_ok=True)
     write_atomic(
         ADMISSION_CLOSED,
@@ -1027,9 +1026,9 @@ def _restore_admission_gate(was_closed: bool) -> None:
 
 
 def candidate_fast_forwards_closed_gate(
-    old_commit: str, new_commit: str, repo: Path | None = None
+    old_commit: str, new_commit: str, repo: Path
 ) -> bool:
-    repo = SOURCE_REPO if repo is None else Path(repo)
+    repo = Path(repo)
     if old_commit == new_commit:
         return True
     p = run(
@@ -1171,8 +1170,8 @@ def require_same_mcp_source_before_stop(preflight: dict[str, object]) -> None:
 
 
 @contextmanager
-def release_admission_fence(commit: str, repo: Path | None = None):
-    repo = SOURCE_REPO if repo is None else Path(repo)
+def release_admission_fence(commit: str, repo: Path):
+    repo = Path(repo)
     ADMISSION_ROOT.mkdir(parents=True, exist_ok=True)
     with ADMISSION_LOCK.open("a+") as handle:
         os.chmod(ADMISSION_LOCK, 0o600)
@@ -1330,7 +1329,7 @@ def activate(repo: Path, revision: str) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--repo", type=Path, default=SOURCE_REPO)
+    p.add_argument("--repo", type=Path, required=True, help="Explicit operator-selected source checkout")
     p.add_argument("--revision", default="main")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true")

@@ -27,8 +27,6 @@
   "sourceProject": "artifact-delivery/openxml-validator/ArtifactOpenXmlValidator.csproj",
   "sourceProgram": "artifact-delivery/openxml-validator/Program.cs",
   "stableRoot": "/root/.local/share/ordivon-workstation/artifact-openxml-v1",
-  "stableDotnet": "/root/.local/share/ordivon-workstation/artifact-openxml-v1/current/bin/dotnet",
-  "stableValidator": "/root/.local/share/ordivon-workstation/artifact-openxml-v1/current/bin/validate-openxml",
   "nonClaims": [
     "stable carrier readiness does not imply OOXML subject conformance",
     "OpenXmlValidator PASS does not imply target Office rendering/layout",

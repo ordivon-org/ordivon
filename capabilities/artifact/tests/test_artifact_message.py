@@ -30,6 +30,16 @@ class T(unittest.TestCase):
  def test_parser_runtime_matches_declared_node_engine(self):
   import subprocess
   declared=json.loads((ROOT/'artifact-delivery/node/package.json').read_text())['engines']['node']
-  actual=subprocess.check_output([str(M.NODE),'--version'],text=True).strip()
+  actual=subprocess.check_output([str(M.node_runtime()),'--version'],text=True).strip()
   self.assertEqual(actual,'v'+declared)
+ def test_wrong_runtime_cannot_reach_parser(self):
+  import sys
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as directory:
+   root=Path(directory)
+   with patch.object(M,'node_runtime',return_value=Path(sys.executable)):
+    value,error=M.node_view(root/'unused.eml',root)
+   self.assertEqual(value,{})
+   self.assertIn('does not match declared Artifact engine',error)
+   self.assertFalse((root/'mailparser-view.cjs').exists())
 if __name__=='__main__':unittest.main()
