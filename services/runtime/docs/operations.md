@@ -1127,6 +1127,16 @@ use a historical staging schema or the Runtime job's ordinary writer role as
 DDL authority. The SQL owns its transaction, table lock, backfill, triggers and minimal
 projection grants to the existing writer.
 
+The existing Workstation `ansible/postgresql-backup.yml` also exposes the
+explicit `runtime_activity_generation` maintenance tag (excluded from routine
+convergence). Supply the approved `runtime_activity_database`,
+`runtime_activity_schema`, and `runtime_activity_writer` using the existing
+inventory endpoint. Run with `--check` to observe the target and existing
+projection without DDL; only request apply after the operator qualification
+above. The native psql invocation consumes this same SQL file; an already
+present projection is verified rather than replayed. This entry point does
+not itself qualify the writer epoch, control admission, or reopen the fence.
+
 Before reopening admission, verify the existing qualified writer has only
 SELECT/INSERT/UPDATE on the activity projection (no DELETE or TRUNCATE),
 expected table/index and enabled
