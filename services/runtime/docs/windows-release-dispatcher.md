@@ -150,7 +150,12 @@ Next slice:
    - Windows: a fresh, well-formed heartbeat from the dispatcher image.
 
 A missing, stale, malformed, future-dated or unreadable heartbeat is never
-readiness. Setting the environment without a dispatcher cannot enable release.
+readiness. The writer must replace the file atomically (temp file + rename):
+a torn read is `Malformed` and therefore not alive. The default maximum age is
+90 seconds; a dispatcher that polls every 30 seconds leaves room for two missed
+iterations before readiness drops.
+
+Setting the environment without a dispatcher cannot enable release.
 
 ## 7. Enabling sequence (after the executor slice)
 
