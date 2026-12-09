@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from artifact_verification.tool_identity import assess_native_tool_paths
+
 pytestmark = pytest.mark.integration
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -35,19 +37,22 @@ class ArtifactGeospatialTests(unittest.TestCase):
         for p in (MODULE.GDAL,MODULE.SQLITE,MODULE.OGRINFO,MODULE.OGR2OGR):
             if not p.is_file(): self.skipTest(f'required mature external tool unavailable: {p}')
 
-    def test_local_binding_tool_digests_match_proven_substrate(self):
+    def test_frozen_sqlite_binding_matches(self):
+        # SQLite's exact frozen carrier is intentional; the host GDAL package
+        # can roll independently of the historical qualification snapshot.
         import hashlib
-        binding=json.loads((ROOT/'artifact-delivery/shadow-bindings/geospatial-geopackage-point-local-r1.json').read_text())
-        checks=[
-          ('/usr/bin/gdal',binding['bindings']['ogcConformance']['hostGdalBinarySha256']),
-          ('/usr/bin/ogrinfo',binding['bindings']['geospatialInterpretation']['ogrinfoSha256']),
-          ('/usr/bin/ogr2ogr',binding['bindings']['geospatialInterpretation']['ogr2ogrSha256']),
-          ('/opt/ordivon/external/sqlite/3.53.4-1/rootfs/usr/bin/sqlite3',binding['bindings']['sqliteContainer']['binarySha256']),
-        ]
-        for path,want in checks:
-            p=Path(path)
-            if not p.is_file(): self.skipTest(f'proven substrate path unavailable: {path}')
-            self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),want,path)
+
+        binding = json.loads(
+            (ROOT / "artifact-delivery/shadow-bindings/geospatial-geopackage-point-local-r1.json")
+            .read_text()
+        )
+        binary = Path("/opt/ordivon/external/sqlite/3.53.4-1/rootfs/usr/bin/sqlite3")
+        if not binary.is_file():
+            self.skipTest("frozen SQLite carrier unavailable")
+        self.assertEqual(
+            hashlib.sha256(binary.read_bytes()).hexdigest(),
+            binding["bindings"]["sqliteContainer"]["binarySha256"],
+        )
 
     def test_geopackage_point_contract_passes(self):
         self.require_tools()
@@ -58,6 +63,16 @@ class ArtifactGeospatialTests(unittest.TestCase):
             self.assertEqual(value['ogcConformance']['status'],'PASS')
             self.assertTrue(value['attributeCrossView']['exactMatch'])
             self.assertEqual(value['featureBounds']['featureCount'],3)
+            # Qualify the current declared provider paths, not historical host hashes.
+            self.assertEqual(set(value["tools"]), {"gdal", "sqlite", "ogrinfo", "ogr2ogr"})
+            assessment = assess_native_tool_paths(value)
+            self.assertEqual(assessment["status"], "OBSERVED_POSTRUN_CONSISTENT", assessment)
+            self.assertFalse(assessment["dependenciesComplete"])
+            for name in value["tools"]:
+                with self.subTest(tool=name):
+                    tampered = {key: dict(fact) for key, fact in value["tools"].items()}
+                    tampered[name]["sha256"] = "0" * 64
+                    self.assertTrue(assess_native_tool_paths({"tools": tampered})["rejected"])
 
     def test_sqlite_json_distinguishes_empty_rows_from_query_failure(self):
         if not MODULE.SQLITE.is_file():
