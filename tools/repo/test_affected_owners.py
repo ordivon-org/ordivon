@@ -72,6 +72,35 @@ class AffectedOwnersTests(unittest.TestCase):
             ["runtime", "host", "game"],
         )
 
+    def test_formal_readset_reuse_tracks_current_source_contents(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "tools/repo/owners.toml"
+            source = root / "tools/formal/verify.py"
+            source.parent.mkdir(parents=True)
+            manifest.parent.mkdir(parents=True)
+            manifest.touch()
+            with patch.object(MODULE, "MANIFEST_PATH", manifest):
+                for text, expected in (
+                    ('SOURCE_FILES = ("a.py",)', (True, False)),
+                    ('SOURCE_FILES = ("b.py",)', (False, True)),
+                    ('SOURCE_FILES = ("a.py",)', (True, False)),
+                ):
+                    source.write_text(text, encoding="utf-8")
+                    self.assertEqual(tuple(MODULE.requires_core_formal_verification([p])
+                                           for p in ("a.py", "b.py")), expected)
+                for text in ('SOURCE_FILES = ()', 'SOURCE_FILES = ("a.py", "a.py")',
+                             'SOURCE_FILES = make_inputs()', 'SOURCE_FILES = ("../a.py",)',
+                             'SOURCE_FILES = ("a.py",)\nSOURCE_FILES = ("b.py",)'):
+                    source.write_text(text, encoding="utf-8")
+                    with self.subTest(text=text), self.assertRaises(ValueError):
+                        MODULE.requires_core_formal_verification(["a.py"])
+                source.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    MODULE.requires_core_formal_verification(["a.py"])
+
     def test_root_mise_formal_task_contract_change_requires_formal_verifier(self) -> None:
         # Root mise.toml defines formal:verify itself. A change to the task
         # wiring invalidates the proof-invocation contract even if proof

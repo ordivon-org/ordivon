@@ -8,6 +8,7 @@ import os
 import subprocess
 import tomllib
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
@@ -225,7 +226,14 @@ def _formal_source_files() -> frozenset[str]:
     closed if this declaration stops being a static literal tuple.
     """
     source = MANIFEST_PATH.resolve().parents[2] / "tools/formal/verify.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+    return _parse_formal_source_files(source.read_text(encoding="utf-8"), str(source))
+
+
+@lru_cache(maxsize=1)
+def _parse_formal_source_files(text: str, filename: str) -> frozenset[str]:
+    # Reuse pure parsing of exact current source contents, never a path,
+    # timestamp or previous selector result. Malformed source is not cached.
+    tree = ast.parse(text, filename=filename)
     values = [
         statement.value
         for statement in tree.body
