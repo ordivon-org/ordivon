@@ -19,14 +19,14 @@ try:
         CarrierMaterializationRequest,
         MaterializationStanding,
     )
-    from sqlite_conversation_materializer import TargetMaterializationObservation
+    from conversation_relay_carrier import TargetMaterializationObservation
     from cft_human_session import DurableSessionAuthority, resolve_session
 except ModuleNotFoundError:
     from scripts.conversation_relay_carrier import (
         CarrierMaterializationRequest,
         MaterializationStanding,
     )
-    from scripts.sqlite_conversation_materializer import TargetMaterializationObservation
+    from scripts.conversation_relay_carrier import TargetMaterializationObservation
     from scripts.cft_human_session import DurableSessionAuthority, resolve_session
 
 CHATGPT_ROOT = "https://chatgpt.com/"

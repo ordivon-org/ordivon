@@ -20,7 +20,7 @@ from agent_automation_browserless import (  # noqa: E402
     _prompt_file_text,
 )
 from agent_automation_browserless_effects import BrowserlessEffectAdapter  # noqa: E402
-from sqlite_conversation_materializer import TargetMaterializationObservation  # noqa: E402
+from conversation_relay_carrier import TargetMaterializationObservation  # noqa: E402
 from conversation_relay_carrier import MaterializationStanding  # noqa: E402
 
 
