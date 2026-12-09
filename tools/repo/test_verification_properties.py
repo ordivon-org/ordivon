@@ -224,9 +224,20 @@ def test_sourcecut_partition_is_exact_and_representation_invariant(cuts, complet
                     "headRefOid": row["headRefOid"].upper()} for row in reversed(rows)]
     assert convergence_pressure.pr_source_duplication_gate(
         source_snapshot(transformed, complete)) == original
+    groups = original["evidence"]["duplicateGroups"]
+    seen = set()
+    for group in groups:
+        members = group["pullRequests"]
+        assert len(members) >= 2
+        for member in members:
+            number = member["number"]
+            assert number not in seen
+            seen.add(number)
+            base, head, state = cuts[number - 1]
+            assert (group["baseRefOid"], group["headRefOid"], member["state"]) == (base, head, state)
     actual_pairs = {
         (left["number"], right["number"])
-        for group in original["evidence"]["duplicateGroups"]
+        for group in groups
         for left in group["pullRequests"]
         for right in group["pullRequests"]
         if left["number"] < right["number"]
@@ -245,20 +256,27 @@ JSON_VALUES = st.recursive(JSON_ATOMS, lambda children:
 
 @settings(max_examples=250, deadline=None, derandomize=True)
 @given(st.sampled_from(("state", "stateFilter", "number", "headRefOid",
-                        "baseRefOid", "observedAt", "complete")), JSON_VALUES)
+                        "baseRefOid", "observedAt", "complete", "coverage")), JSON_VALUES)
+@example("state", "READY")
+@example("coverage", None)
 @example("state", [])
 @example("stateFilter", {})
 @example("number", True)
 @example("number", 2)
 @example("headRefOid", "unresolved")
 @example("observedAt", "2026-10-25T14:20:00")
+@example("observedAt", "yesterday")
+@example("observedAt", "")
 def test_sourcecut_json_boundary_returns_typed_unknown_not_exception(field, value):
     # Two real duplicate identities; any malformed field must invalidate the
     # entire observation, even though the remaining records prove a collision.
     rows = [{"number": n, "baseRefOid": PR_OIDS[1], "headRefOid": PR_OIDS[2],
              "state": "MERGED"} for n in (1, 2)]
     snapshot = source_snapshot(rows, True)
-    if field in ("stateFilter", "complete"):
+    if field == "coverage":
+        snapshot.pop("coverage")
+        valid = False
+    elif field in ("stateFilter", "complete"):
         snapshot["coverage"][field] = value
         valid = type(value) is bool if field == "complete" else value in ("all", "open")
     elif field == "observedAt":
