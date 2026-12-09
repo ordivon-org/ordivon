@@ -72,7 +72,7 @@ python3 -m unittest tools/repo/test_tracked_secrets.py
 python3 -m unittest tools/repo/test_check_large_files.py
 python3 tools/repo/check_large_files.py
 python3 -m unittest tools/repo/test_install_verified_cargo_deny.py
-python3 -m unittest tools/repo/test_source_history_legos.py
+python3 -m unittest discover -s tools/repo -p 'test_source_history_*.py'
 python3 -m unittest tools.repo.test_source_content_facets
 python3 -m unittest tools.repo.test_exhaustive_coverage.PythonStaticConsumerFrontierTests tools.repo.test_exhaustive_coverage.ExactGitCrossFormatReferenceTests tools.repo.test_exhaustive_coverage.CrossScopeLexicalHintsTests
 python3 -m unittest discover -s catalogs/capabilities/tests -p 'test_external_capability_evaluation.py'
