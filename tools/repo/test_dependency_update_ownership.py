@@ -235,6 +235,20 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
             "patterns": ["*"], "group-by": "dependency-name",
         })
         self.assertNotIn("directory", actions)
+        groups = actions["groups"]
+        release = groups["release-evidence-compatible"]
+        self.assertLess(list(groups).index("release-evidence-compatible"),
+                        list(groups).index("same-dependency"))
+        self.assertEqual(release["applies-to"], "version-updates")
+        self.assertEqual(set(release["update-types"]), {"minor", "patch"})
+        # Both patterns are real release consumers; do not split the Mise
+        # action shared across workflow and nested composite-action locations.
+        runtime = (ROOT / ".github/workflows/runtime-release.yml").read_text()
+        for name in release["patterns"]:
+            self.assertIn(f"uses: {name}@", runtime)
+            self.assertTrue(all(f"uses: {name}@" not in path.read_text()
+                                for path in actual_manifests))
+        self.assertEqual(set(release["patterns"]), {"anchore/sbom-action", "actions/attest"})
 
 
 if __name__ == "__main__":
