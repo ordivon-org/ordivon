@@ -82,6 +82,10 @@ def _fake_mise(path: Path, *, uv: Path, python: Path) -> None:
         f'  printf "%s\\n" {shlex.quote(str(uv))}\n'
         'elif [ "$1" = install ] && [ "$2" = python@3.15.1 ]; then\n'
         '  test -d "$MISE_DATA_DIR"\n'
+        '  mkdir -p "$MISE_DATA_DIR/native-python"\n'
+        'elif [ "$1" = where ] && [ "$2" = python ]; then\n'
+        '  test -d "$MISE_DATA_DIR/native-python" || exit 1\n'
+        '  printf "%s\\n" "$MISE_DATA_DIR/native-python"\n'
         'elif [ "$1" = which ] && [ "$2" = python ]; then\n'
         '  test -d "$MISE_DATA_DIR"\n'
         f'  printf "%s\\n" {shlex.quote(str(python))}\n'
@@ -175,7 +179,9 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     assert all(not call.startswith("python ") for call in calls)
     assert mise_log.read_text(encoding="utf-8").splitlines() == [
         "which uv",
+        "where python",
         "install python@3.15.1",
+        "where python",
         "which python",
     ]
     assert f"installed_release={commit}" in result.stdout
@@ -247,9 +253,16 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     assert (prefix / "current").resolve() == before_current
     assert not (prefix / "current.next").exists()
 
+    # Different release, same tool generation: no installer or chmod of
+    # the shared interpreter generation after its initial creation.
+    shared_python = tmp_path / "python" / "native-python"
+    shared_before = shared_python.stat()
+    install_count = mise_log.read_text(encoding="utf-8").count("install python@")
     staged = _run(
         str(INSTALL), str(repo), next_commit, str(prefix), expected_tree, "--prepare-only", env=env
     )
+    assert shared_python.stat().st_ctime_ns == shared_before.st_ctime_ns
+    assert mise_log.read_text(encoding="utf-8").count("install python@") == install_count
     assert staged.returncode == 0, staged.stderr
     assert staged_next.is_dir()
     assert (prefix / "current").resolve() == before_current

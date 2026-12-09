@@ -56,7 +56,7 @@ fi
 # same-commit replay and publication of the serving pointer.
 mkdir -p "$PREFIX"
 exec 9>"$PREFIX/.release-install.lock"
-flock -x 9
+flock -x -w 120 -E 75 9
 mkdir -p "$PREFIX/releases"
 RELEASE="$PREFIX/releases/$COMMIT"
 if [ ! -d "$RELEASE" ]; then
@@ -119,11 +119,23 @@ if [[ -e "$PREFIX/current" && "$RELEASE" -ef "$PREFIX/current" ]]; then
     exit 2
   }
 else
-  mkdir -p "$PYTHON_INSTALL_DIR"
+  (umask 022; mkdir -p "$PYTHON_INSTALL_DIR")
 fi
 PYTHON_INSTALL_DIR=$(cd "$PYTHON_INSTALL_DIR" && pwd -P)
 if [[ "$ACTIVE_REPLAY" != true ]]; then
-  (cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" install "python@$PYTHON_REQUEST")
+  # Reuse existing tool generations. Only a new generation may be installed
+  # or have its permissions normalized, never the shared Python prefix.
+  if ! GENERATION=$(cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" where python) ||
+     [[ ! -d "$GENERATION" ]]; then
+    (umask 022; cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" install "python@$PYTHON_REQUEST")
+    GENERATION=$(cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" where python)
+    GENERATION=$(cd "$GENERATION" && pwd -P)
+    [[ "$GENERATION" == "$PYTHON_INSTALL_DIR/"* ]] || {
+      echo "installed Python generation is outside its native prefix" >&2
+      exit 2
+    }
+    chmod -R a+rX "$GENERATION"
+  fi
 fi
 PYTHON=$(cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" which python)
 [[ -x "$PYTHON" ]] || { echo "release Python is not executable: $PYTHON" >&2; exit 127; }
@@ -136,7 +148,6 @@ ACTUAL_PYTHON=$("$PYTHON" -c 'import platform; print(platform.python_version())'
 if [[ "$ACTIVE_REPLAY" == true ]]; then
   UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --check --locked --no-dev --python "$PYTHON" --project "$RELEASE"
 else
-  chmod -R a+rX "$PYTHON_INSTALL_DIR"
   UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --no-dev --python "$PYTHON" --project "$RELEASE"
   chmod -R a+rX "$RELEASE"
 fi
