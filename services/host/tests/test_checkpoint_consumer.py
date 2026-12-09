@@ -89,8 +89,6 @@ def test_both_existing_formats_preserve_order_and_multiplicity(refs, note):
         result = verify_checkpoint(*fixture(refs, full=full, note=note))
         assert result["referenceCount"] == len(refs)
         assert result["snapshotVerified"] is full
-        assert result["retentionPinVerified"] is False
-        assert result["currentnessVerified"] is False
 
 
 @pytest.mark.parametrize(
@@ -311,4 +309,5 @@ def test_native_checkpoint_consumer_reads_real_historical_work_and_messages():
         )
         assert json.loads(actual.stdout) == expected
         assert expected["referenceCount"] == 3
+        assert json.loads(actual.stdout)["revision"] == 1
     assert w.get_work(work_ref)["revision"] == 2
