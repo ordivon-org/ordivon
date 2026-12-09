@@ -209,93 +209,84 @@ mod tests {
     }
 
     #[test]
-    fn repeated_observation_increments_both_counters() {
-        let p = decide_progress(
-            &["read_workspace"],
-            &["read_workspace"],
-            false,
-            ProgressCounters {
-                no_progress_turns: 1,
-                observation_only_turns: 2,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(
-            p.counters,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 3
+    fn progress_matches_bounded_trace_suffix_model() {
+        // Six abstract actions: no observed tool, observation, action,
+        // each with and without independently established new evidence.
+        // Reference counters are suffix lengths of the whole trace, not
+        // another implementation of the incremental counter update.
+        let actions: [(&[&str], bool); 6] = [
+            (&[], false),
+            (&[], true),
+            (&["read"], false),
+            (&["read"], true),
+            (&["read", "edit"], false),
+            (&["read", "edit"], true),
+        ];
+        let limit_pairs = (0..=3)
+            .flat_map(|n| (0..=3).map(move |o| (n, o)))
+            .chain([(3, 6)]);
+        for (no_progress_limit, observation_limit) in limit_pairs {
+            let length = if observation_limit == 6 { 6 } else { 5 };
+            let limits = GateLimits {
+                max_no_progress_turns: no_progress_limit,
+                max_observation_only_turns: observation_limit,
+            };
+            for trace in 0..6usize.pow(length) {
+                let mut encoded = trace;
+                let mut prior = ProgressCounters::default();
+                let mut history = Vec::with_capacity(length as usize);
+                for _ in 0..length {
+                    let action = encoded % 6;
+                    encoded /= 6;
+                    history.push(action);
+                    let (names, evidence) = actions[action];
+                    let actual = decide_progress(names, &["read"], evidence, prior, limits)
+                        .expect("bounded trace");
+                    let no_progress = history
+                        .iter()
+                        .rev()
+                        .take_while(|&&a| matches!(a, 0 | 2))
+                        .count() as u64;
+                    let observation = history
+                        .iter()
+                        .rev()
+                        .take_while(|&&a| matches!(a, 2 | 3))
+                        .count() as u64;
+                    let expected_gate = [
+                        (
+                            no_progress_limit,
+                            no_progress,
+                            Gate::NoProgress { turns: no_progress },
+                        ),
+                        (
+                            observation_limit,
+                            observation,
+                            Gate::ObservationOnly { turns: observation },
+                        ),
+                    ]
+                    .into_iter()
+                    .find(|(limit, count, _)| *limit != 0 && count >= limit)
+                    .map(|(_, _, gate)| gate);
+                    assert_eq!(
+                        actual,
+                        ProgressDecision {
+                            observation_only: matches!(action, 2 | 3),
+                            action_progress: matches!(action, 4 | 5),
+                            new_evidence: evidence,
+                            counters: ProgressCounters {
+                                no_progress_turns: no_progress,
+                                observation_only_turns: observation,
+                            },
+                            gate: expected_gate,
+                        },
+                        "trace prefix {history:?}, limits {limits:?}"
+                    );
+                    prior = actual.counters;
+                }
             }
-        );
-        assert_eq!(p.gate, None);
+        }
     }
-    #[test]
-    fn new_evidence_resets_no_progress_but_not_observation_only() {
-        let p = decide_progress(
-            &["read_workspace"],
-            &["read_workspace"],
-            true,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 1,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(
-            p.counters,
-            ProgressCounters {
-                no_progress_turns: 0,
-                observation_only_turns: 2
-            }
-        );
-        assert!(!p.action_progress);
-    }
-    #[test]
-    fn mutation_resets_both_counters() {
-        let p = decide_progress(
-            &["read_workspace", "edit_workspace"],
-            &["read_workspace"],
-            false,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 5,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(p.counters, ProgressCounters::default());
-        assert!(p.action_progress);
-    }
-    #[test]
-    fn unknown_outcome_must_not_count_as_observed_progress() {
-        let p = decide_progress(
-            &[],
-            &["read_workspace"],
-            false,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 1,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(p.gate, Some(Gate::NoProgress { turns: 3 }));
-        assert!(!p.action_progress);
-    }
+
     #[test]
     fn no_progress_has_precedence_if_both_gates_reached() {
         let p = decide_progress(
