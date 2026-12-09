@@ -90,7 +90,8 @@ class WorkspaceRunClaim:
         if result is None:
             return None
         if (
-            result.get("schemaVersion") != 1
+            type(result.get("schemaVersion")) is not int
+            or result["schemaVersion"] != 1
             or result.get("workspaceId") != self.workspace_id
             or result.get("runRef") != self.contract.harness_run_id
             or result.get("clientRequestId") != self.request_id
@@ -99,7 +100,8 @@ class WorkspaceRunClaim:
             or not isinstance(result.get("storeRoot"), str)
             or not result["storeRoot"]
             or not _digest(result.get("sourceStateDigestAtReserve"))
-            or result.get("state") not in {"held", "released"}
+            or not isinstance(result.get("state"), str)
+            or result["state"] not in {"held", "released"}
         ):
             raise HarnessWorkspaceAdmissionUnavailable(
                 "native Runtime Claim identity or source authority differs from original Run"
