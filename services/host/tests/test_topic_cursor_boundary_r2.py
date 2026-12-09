@@ -67,18 +67,6 @@ def seed():
     return actors, topics, highs, social, attention
 
 
-@pytest.mark.parametrize("value", [True, 3.0, -1, 2**53])
-def test_invalid_type_or_coordinate_rejected_before_connection(value, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("invalid cursor reached database checkout")
-
-    monkeypatch.setattr(psycopg, "connect", forbidden)
-    with pytest.raises(ValueError):
-        SocialStore("postgresql://unreachable").ack_topic_cursor(
-            actor_ref="actor:a", topic_ref="topic:a", cursor=value, client_request_id="bad:cursor"
-        )
-
-
 def test_empty_bulk_cursor_lookup_needs_no_database():
     class Forbidden:
         def execute(self, *args, **kwargs):

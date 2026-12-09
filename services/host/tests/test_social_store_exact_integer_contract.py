@@ -57,6 +57,7 @@ class SQLBoundaryReached(RuntimeError):
 @example(value=True)
 @example(value=False)
 @example(value=1.0)
+@example(value=3.0)
 @example(value=100.0)
 @example(value=float("nan"))
 @example(value=float("inf"))
