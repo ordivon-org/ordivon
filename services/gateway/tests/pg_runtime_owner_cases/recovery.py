@@ -53,6 +53,12 @@ async def verify_harness_reconciliation(
     expected_effective_env = dict(source_execution["env"])
     if not issuer_bound:
         expected_effective_env.setdefault("CARGO_TARGET_DIR", "/run/ordivon/cargo-target")
+        # The trusted ordinary Runtime owns a shared package download cache,
+        # distinct from Workspace-private generated outputs. Fenced requests
+        # must still preserve the exact submitted environment.
+        expected_effective_env.setdefault(
+            "UV_CACHE_DIR", str(root / "store" / "cache" / "shared" / "uv")
+        )
         workspace_cache = root / "store" / "cache" / "workspaces" / "ws-gateway-native"
         for name, path in (
             ("XDG_CACHE_HOME", workspace_cache),
