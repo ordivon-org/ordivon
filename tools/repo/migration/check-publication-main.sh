@@ -40,23 +40,30 @@ if [ "$local_head" = "$remote_head" ]; then
   exit 0
 fi
 unknown_history() {
-  echo "publication=HISTORY_RELATION_UNKNOWN"
+  printf 'publication=HISTORY_RELATION_UNKNOWN\nhistoryReason=%s\nhistoryPredicate=%s\nhistoryGitExit=%s\nhistoryNextAction=%s\n' "$1" "$2" "$3" "$4"
   exit 25
 }
 if git -C "$repo" merge-base --is-ancestor "$remote_head" "$local_head"; then
   echo "publication=LOCAL_AHEAD_PR_REQUIRED"
   exit 20
 else
-  [ "$?" -eq 1 ] || unknown_history
+  rc=$?
+  [ "$rc" -eq 1 ] || unknown_history ANCESTRY_QUERY_FAILED REMOTE_IS_ANCESTOR_OF_LOCAL "$rc" CHECK_GIT_HISTORY_AND_REINSPECT
 fi
 if git -C "$repo" merge-base --is-ancestor "$local_head" "$remote_head"; then
   echo "publication=LOCAL_BEHIND_REVIEW_AND_FETCH"
   exit 21
 else
-  [ "$?" -eq 1 ] || unknown_history
+  rc=$?
+  [ "$rc" -eq 1 ] || unknown_history ANCESTRY_QUERY_FAILED LOCAL_IS_ANCESTOR_OF_REMOTE "$rc" CHECK_GIT_HISTORY_AND_REINSPECT
 fi
 # Negative ancestry in a shallow graph does not establish divergence.
-shallow="$(git -C "$repo" rev-parse --is-shallow-repository)" || unknown_history
-[ "$shallow" = false ] || unknown_history
+shallow="$(git -C "$repo" rev-parse --is-shallow-repository)" ||
+  unknown_history HISTORY_COMPLETENESS_QUERY_FAILED HISTORY_IS_COMPLETE "$?" CHECK_GIT_HISTORY_AND_REINSPECT
+case "$shallow" in
+  true) unknown_history SHALLOW_HISTORY BOTH_ANCESTRY_DIRECTIONS 1 COMPLETE_SHALLOW_HISTORY_AND_REINSPECT ;;
+  false) ;;
+  *) unknown_history HISTORY_COMPLETENESS_RESPONSE_INVALID HISTORY_IS_COMPLETE 0 CHECK_GIT_HISTORY_AND_REINSPECT ;;
+esac
 echo "publication=DIVERGED_RECONCILE_WITH_PR"
 exit 22

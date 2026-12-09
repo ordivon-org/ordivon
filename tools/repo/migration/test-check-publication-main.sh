@@ -234,9 +234,53 @@ shallow_tip="$(git -C "$repo" rev-parse origin/main)"
 git -C "$shallow_writer" merge-base --is-ancestor "$shallow_base" "$shallow_tip"
 object_snapshot > "$tmp/source-before"
 check 25 'publication=HISTORY_RELATION_UNKNOWN'
+grep -Fx 'historyReason=SHALLOW_HISTORY' "$tmp/out"
+grep -Fx 'historyPredicate=BOTH_ANCESTRY_DIRECTIONS' "$tmp/out"
+grep -Fx 'historyGitExit=1' "$tmp/out"
+grep -Fx 'historyNextAction=COMPLETE_SHALLOW_HISTORY_AND_REINSPECT' "$tmp/out"
 object_snapshot > "$tmp/source-after"
 cmp "$tmp/source-before" "$tmp/source-after"
 git -C "$repo" fetch -q --unshallow origin main
 check 21 'publication=LOCAL_BEHIND_REVIEW_AND_FETCH'
+# Inject only a failed Git observation in the disposable fixture. All
+# repository qualification and other Git operations still use native Git.
+real_git="$(command -v git)"
+mkdir "$tmp/fault-bin"
+cat > "$tmp/fault-bin/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *' merge-base --is-ancestor '* ]]; then
+  if [[ "$FAULT_MODE" == ancestry-first ]]; then exit 128; fi
+  if [[ "$FAULT_MODE" == ancestry-second && "${@: -2:1}" == "$FAULT_LOCAL" ]]; then exit 128; fi
+fi
+if [[ "$*" == *' rev-parse --is-shallow-repository' ]]; then
+  case "$FAULT_MODE" in
+    completeness) exit 128 ;;
+    malformed) echo unexpected; exit 0 ;;
+  esac
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$tmp/fault-bin/git"
+fault_check() {
+  local mode="$1" reason="$2" predicate="$3" code="$4" got
+  set +e
+  PATH="$tmp/fault-bin:$PATH" REAL_GIT="$real_git" FAULT_MODE="$mode" FAULT_LOCAL="$shallow_base" "$CHECK" "$repo" >"$tmp/out" 2>&1
+  got=$?
+  set -e
+  test "$got" -eq 25
+  grep -Fx 'publication=HISTORY_RELATION_UNKNOWN' "$tmp/out"
+  grep -Fx "historyReason=$reason" "$tmp/out"
+  grep -Fx "historyPredicate=$predicate" "$tmp/out"
+  grep -Fx "historyGitExit=$code" "$tmp/out"
+  grep -Fx 'historyNextAction=CHECK_GIT_HISTORY_AND_REINSPECT' "$tmp/out"
+}
+fault_check ancestry-first ANCESTRY_QUERY_FAILED REMOTE_IS_ANCESTOR_OF_LOCAL 128
+fault_check ancestry-second ANCESTRY_QUERY_FAILED LOCAL_IS_ANCESTOR_OF_REMOTE 128
+check 21 'publication=LOCAL_BEHIND_REVIEW_AND_FETCH'
+# A true divergent complete history reaches the completeness query.
+git -C "$repo" -c user.name=probe -c user.email=probe@example.invalid commit --allow-empty -qm divergent
+fault_check completeness HISTORY_COMPLETENESS_QUERY_FAILED HISTORY_IS_COMPLETE 128
+fault_check malformed HISTORY_COMPLETENESS_RESPONSE_INVALID HISTORY_IS_COMPLETE 0
+check 22 'publication=DIVERGED_RECONCILE_WITH_PR'
 repo="$previous_repo"
-echo 'PASS publication source/main/remote contract: sync, ahead, stale, divergent, behind, missing, dirty, unknown, recovery'
+echo 'PASS publication source/main/remote contract: sync, ahead, stale, divergent, behind, missing, dirty, typed uncertainty, recovery'
