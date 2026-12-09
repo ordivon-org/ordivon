@@ -3,7 +3,6 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-import tempfile
 import threading
 import unittest
 
@@ -37,7 +36,8 @@ from ordivon_harness.runtime_port import (
     HarnessRuntimeErrorDetail,
     HarnessRuntimeToolRejected,
 )
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
 
 DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
@@ -333,9 +333,9 @@ def patch_call(suffix: str) -> AgentToolCall:
     )
 
 
-def patch_bridge(root: Path, suffix: str, runtime: FakePatchRuntime, *, change_consequence=True):
+def patch_bridge(dsn: str, schema: str, suffix: str, runtime: FakePatchRuntime, *, change_consequence=True):
     run_contract = patch_contract(suffix)
-    store = SQLiteHarnessStore.initialize(root)
+    store = PostgresHarnessStore(dsn, schema=schema)
     store.create_run(run_contract)
     clock = FixedClock()
     continuity = EventSourcedRunContinuity(store, run_contract, clock_ms=clock)
@@ -467,10 +467,10 @@ def bound_state() -> HarnessRunState:
 
 class HarnessRuntimeBridgeTests(unittest.TestCase):
     def test_workspace_patch_requires_explicit_workspace_change_consequence(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakePatchRuntime("direct")
             store, _, bridge = patch_bridge(
-                Path(directory) / "state",
+                dsn, schema,
                 "patch-wrong-consequence",
                 runtime,
                 change_consequence=False,
@@ -486,10 +486,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             store.close()
 
     def test_patch_grant_callback_cannot_change_durable_intent_or_runtime_payload(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakePatchRuntime("direct")
             store, continuity, bridge = patch_bridge(
-                Path(directory) / "state", "patch-grant-mutation", runtime
+                dsn, schema, "patch-grant-mutation", runtime
             )
             call = patch_call("patch-grant-mutation")
             admitted_digest = call.digest
@@ -518,10 +518,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             store.close()
 
     def test_workspace_patch_commits_through_existing_durable_tool_lifecycle(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakePatchRuntime("direct")
             store, continuity, bridge = patch_bridge(
-                Path(directory) / "state", "patch-direct", runtime
+                dsn, schema, "patch-direct", runtime
             )
             observation = bridge.execute(
                 patch_call("patch-direct"),
@@ -540,10 +540,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             store.close()
 
     def test_workspace_patch_response_loss_uses_patch_get_not_redispatch(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakePatchRuntime("loss_committed")
             store, continuity, bridge = patch_bridge(
-                Path(directory) / "state", "patch-loss", runtime
+                dsn, schema, "patch-loss", runtime
             )
             observation = bridge.execute(
                 patch_call("patch-loss"),
@@ -566,10 +566,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             ("loss_prepared", "rejected", True),
             ("loss_unknown", "unknown", False),
         ):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(mode=mode), isolated_harness_schema() as (dsn, schema):
                 runtime = FakePatchRuntime(mode)
                 store, continuity, bridge = patch_bridge(
-                    Path(directory) / "state", mode, runtime
+                    dsn, schema, mode, runtime
                 )
                 observation = bridge.execute(
                     patch_call(mode),
@@ -720,9 +720,9 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
                                 self.assertEqual(standing, "reconcile")
         self.assertEqual(checked, 224)
 
-    def initialize(self, root: Path, suffix: str, runtime: FakeRuntime):
+    def initialize(self, dsn: str, schema: str, suffix: str, runtime: FakeRuntime):
         run_contract = contract(suffix)
-        store = SQLiteHarnessStore.initialize(root)
+        store = PostgresHarnessStore(dsn, schema=schema)
         store.create_run(run_contract)
         clock = FixedClock()
         continuity = EventSourcedRunContinuity(
@@ -739,10 +739,9 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
         return store, clock, run_contract, continuity, bridge
 
     def test_concurrent_workers_dispatch_one_physical_runtime_call(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             run_contract = contract("tool-race")
-            with SQLiteHarnessStore.initialize(root) as store:
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 store.create_run(run_contract)
 
             class CountingRuntime(FakeRuntime):
@@ -762,7 +761,7 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
 
             def execute(worker: int) -> str:
                 try:
-                    with SQLiteHarnessStore(root) as store:
+                    with PostgresHarnessStore(dsn, schema=schema) as store:
                         clock = FixedClock()
                         continuity = EventSourcedRunContinuity.open(
                             store, run_contract.harness_run_id, clock_ms=clock
@@ -796,7 +795,7 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
 
             self.assertEqual(runtime.workspace_exec_count, 1)
             self.assertEqual(outcomes.count("ok"), 1)
-            with SQLiteHarnessStore(root) as store:
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 report = store.doctor(full=True)
                 event_kinds = [
                     event.event_kind
@@ -807,10 +806,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
                 self.assertEqual(event_kinds.count("harness.tool-step-recorded"), 1)
 
     def test_real_agent_loop_searches_runtime_and_completes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakeRuntime("direct")
             store, clock, run_contract, continuity, bridge = self.initialize(
-                Path(directory) / "state",
+                dsn, schema,
                 "direct",
                 runtime,
             )
@@ -850,11 +849,11 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             store.close()
 
     def test_succeeded_status_continues_observing_until_delivery_converges(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakeRuntime("direct")
             runtime.recovery_observations_remaining = 1
             store, _, _, continuity, bridge = self.initialize(
-                Path(directory) / "state",
+                dsn, schema,
                 "recovery-required",
                 runtime,
             )
@@ -888,10 +887,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             store.close()
 
     def test_transport_response_loss_reconciles_without_redispatch(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakeRuntime("loss")
             store, clock, run_contract, continuity, bridge = self.initialize(
-                Path(directory) / "state",
+                dsn, schema,
                 "loss",
                 runtime,
             )
@@ -930,10 +929,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
                     response["jobs"][0]["workspaceId"] = "ws-foreign"
                 return response
 
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = WrongWorkspaceRuntime("loss")
             store, _, _, continuity, bridge = self.initialize(
-                Path(directory) / "state", "loss", runtime
+                dsn, schema, "loss", runtime
             )
             value = bound_state()
             bridge.bind_run_state(
@@ -965,10 +964,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
                     result["jobId"] = "job:unrelated-observation"
                 return result
 
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = WrongObservedRuntime("loss")
             store, _, _, continuity, bridge = self.initialize(
-                Path(directory) / "state", "loss", runtime
+                dsn, schema, "loss", runtime
             )
             state = bound_state()
             bridge.bind_run_state(
@@ -995,10 +994,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
 
     def test_zero_or_multiple_reconciliation_matches_are_unknown(self) -> None:
         for mode in ("zero", "multiple"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(mode=mode), isolated_harness_schema() as (dsn, schema):
                 runtime = FakeRuntime(mode)
                 store, _, _, continuity, bridge = self.initialize(
-                    Path(directory) / "state",
+                    dsn, schema,
                     mode,
                     runtime,
                 )
@@ -1052,10 +1051,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
                     return {**result, "jobs": []}
                 return super().call_tool(name, arguments)
 
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = DelayedOwner("loss")
             store, clock, _, continuity, bridge = self.initialize(
-                Path(directory) / "state", "delayed-owner", runtime
+                dsn, schema, "delayed-owner", runtime
             )
             state = bound_state()
             bridge.bind_run_state(
@@ -1099,7 +1098,7 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             self.assertEqual(now.receipt.status, HarnessToolStepStatus.OBSERVED)
             self.assertEqual(now.receipt.previous_receipt_digest, original.digest)
             self.assertTrue(now.receipt.reconciled)
-            with SQLiteHarnessStore(Path(directory) / "state") as reopened_store:
+            with PostgresHarnessStore(dsn, schema=schema) as reopened_store:
                 reopened = EventSourcedRunContinuity.open(
                     reopened_store, continuity.harness_run_id, clock_ms=clock
                 )
@@ -1111,10 +1110,10 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             store.close()
 
     def test_precommit_runtime_rejection_is_model_correctable_observation(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             runtime = FakeRuntime("reject")
             store, _, _, continuity, bridge = self.initialize(
-                Path(directory) / "state",
+                dsn, schema,
                 "reject",
                 runtime,
             )
