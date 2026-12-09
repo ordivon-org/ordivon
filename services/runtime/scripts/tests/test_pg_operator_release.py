@@ -728,6 +728,90 @@ class NativePgReleaseOperator(unittest.TestCase):
                 self.db.execute("DELETE FROM attempts WHERE attempt_id=%s", (attempt,))
                 self.db.execute("DELETE FROM jobs WHERE job_id=%s", (job,))
 
+    def test_native_package_binding_preserves_prepared_manifest_and_new_output(self) -> None:
+        previous = self.work / "previous.pkg.tar.zst"
+        candidate = self.work / "next.pkg.tar.zst"
+        previous.write_bytes(b"archive commitment fixture: previous")
+        candidate.write_bytes(b"archive commitment fixture: next")
+        before = self.manifest.read_bytes()
+        output = self.work / "native-candidate.json"
+        args = Namespace(**{**vars(self.args), "prepared_manifest": self.manifest,
+                           "prepared_manifest_digest": op.digest(before),
+                           "candidate_manifest": output,
+                           "native_package": [(op.NATIVE_PAYLOAD, str(previous), str(candidate))]})
+        result = op.DEPLOY["bind_native_package_manifest"](args)
+        self.assertEqual(self.manifest.read_bytes(), before)
+        bound = json.loads(output.read_bytes())
+        self.assertEqual({k: v for k, v in bound.items() if k != "nativePackages"}, json.loads(before))
+        self.assertEqual(result["nativePackages"][0]["previous"]["digest"], op.DEPLOY["sha256"](previous))
+        self.assertEqual(result["nativePackages"][0]["candidate"]["digest"], op.DEPLOY["sha256"](candidate))
+        output_bytes = output.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "new immutable output"):
+            op.DEPLOY["bind_native_package_manifest"](args)
+        self.assertEqual(output.read_bytes(), output_bytes)
+
+    def test_package_authority_routes_existing_effect_and_replay(self) -> None:
+        names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
+        plan = [{"name": op.NATIVE_PAYLOAD, "previous": {}, "candidate": {},
+                 "oldVersion": "1", "newVersion": "2"}]
+        transactions = []
+        def native_backend(value, *, previous=False):
+            self.assertEqual(value, plan)
+            transactions.append(previous)
+            for name in names:
+                self.assertFalse((self.install / (name + ".next")).exists())
+                (self.install / name).write_bytes((self.candidate / name).read_bytes())
+        calls = []
+        with patch.object(op, "native_package_plan", return_value=plan), \
+             patch.object(op, "apply_native_packages", side_effect=native_backend), \
+             patch.object(op, "pg_mcp_readiness", return_value={
+                 "toolCount": 20, "toolCatalogDigest": "sha256:" + "f"*64,
+             }), patch.dict(op.DEPLOY, {
+                 "run": lambda cmd: calls.append(tuple(cmd)),
+                 "require_unmanaged_artifacts": lambda *_a: self.fail("direct writer selected"),
+             }), patch.object(op, "verified_release_consumer"):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["status"], "deployed")
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            self.assertEqual(result["nativePackages"], plan)
+            self.assertTrue(op.apply_release(self.args)["replayed"])
+        self.assertEqual(transactions, [False])
+        self.assertEqual(len(calls), 2)
+
+    def test_package_authority_rollback_uses_same_native_backend(self) -> None:
+        names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
+        old = {name: (self.install / name).read_bytes() for name in names}
+        plan = [{"name": op.NATIVE_PAYLOAD, "previous": {}, "candidate": {},
+                 "oldVersion": "1", "newVersion": "2"}]
+        transactions = []
+        def native_backend(value, *, previous=False):
+            self.assertEqual(value, plan)
+            transactions.append(previous)
+            for name in names:
+                self.assertFalse((self.install / (name + ".next")).exists())
+                (self.install / name).write_bytes(old[name] if previous else
+                                                  (self.candidate / name).read_bytes())
+        def readiness(_args, *, previous_image=False):
+            if not previous_image:
+                raise RuntimeError("new native package failed readiness")
+            return {"toolCount": 20, "toolCatalogDigest": "sha256:" + "f"*64}
+        with patch.object(op, "native_package_plan", return_value=plan), \
+             patch.object(op, "apply_native_packages", side_effect=native_backend), \
+             patch.object(op, "pg_mcp_readiness", side_effect=readiness), \
+             patch.dict(op.DEPLOY, {
+                 "run": lambda cmd: None,
+                 "restore_previous": lambda *_a, **_kw: self.fail("direct rollback selected"),
+             }), patch.object(op, "verified_release_consumer"):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual(transactions, [False, True])
+        self.assertEqual({n: (self.install / n).read_bytes() for n in names}, old)
+        result = json.loads((self.args.receipt_root / f"effect-{self.args.effect_id}" /
+                             "result.json").read_text())
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                        (self.job_id,)).fetchone()["resolution"], "failed")
+
     def test_pg_reclaimer_helper_installs_with_native_pair_and_receipt(self) -> None:
         """The same PG ReleaseEffect must own every installed consumer byte."""
         self.args.include_pg_reclaimer = True

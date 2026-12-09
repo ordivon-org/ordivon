@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -517,6 +518,170 @@ def qualified_cache_pressure_binding(args: argparse.Namespace) -> None:
         raise RuntimeError("PG cache pressure timer changed during observation")
 
 
+# The four native packages already have separate physical owners. Only the
+# selected payload and optional reclaimer are part of a Runtime ReleaseEffect.
+NATIVE_PAYLOAD = "ordivon-runtime-pg-payload"
+NATIVE_RECLAIMER = "ordivon-runtime-pg-reclaimer"
+NATIVE_INSTALL = Path("/usr/local/libexec/ordivon")
+
+
+def native_package_files(name: str) -> set[Path]:
+    paths = {Path("/usr/share/licenses") / name / "LICENSE"}
+    if name == NATIVE_PAYLOAD:
+        paths.update(NATIVE_INSTALL / n for n in (
+            "ordivon-runtime-pg", "ordivon-runtime-runner", "mcp_probe.py",
+        ))
+        paths.add(Path("/usr/share/doc") / name / "input-identity.json")
+    elif name == NATIVE_RECLAIMER:
+        paths.add(NATIVE_INSTALL / "ordivon-runtime-pg-reclaim")
+    else:
+        raise RuntimeError("unknown native Runtime package")
+    return paths
+
+
+def native_archive(record: dict[str, Any], name: str) -> tuple[Path, str, dict[Path, tuple[int, str]]]:
+    """Use native package identity and exact regular-file content, not filename."""
+    if set(record) != {"path", "digest"} or not isinstance(record["path"], str):
+        raise RuntimeError("invalid native package commitment")
+    path = Path(record["path"])
+    if not path.is_absolute() or path.resolve() != path or not path.is_file():
+        raise RuntimeError("native package archive must be an exact absolute regular file")
+    for parent in (path, *path.parents):
+        metadata = parent.stat()
+        if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+            raise RuntimeError("native package archive is not independently root-owned")
+    if DEPLOY["sha256"](path) != record["digest"]:
+        raise RuntimeError("native package archive digest changed")
+    package = DEPLOY["run"](["/usr/bin/pacman", "-Qp", "--", str(path)]).stdout.split()
+    if len(package) != 2 or package[0] != name:
+        raise RuntimeError("native package name differs from release owner")
+    files = native_package_files(name)
+    dirs = {parent for p in files for parent in p.parents} - {Path("/")}
+    observed: dict[Path, tuple[int, str]] = {}
+    with tarfile.open(path) as archive:
+        seen = set()
+        for member in archive:
+            if member.name in seen:
+                raise RuntimeError("duplicate native package member")
+            seen.add(member.name)
+            if member.name in {".PKGINFO", ".BUILDINFO", ".MTREE"} and member.isfile():
+                if member.name == ".PKGINFO":
+                    metadata = archive.extractfile(member).read().decode()
+                    if any(line.startswith(("conflict = ", "replaces = ", "provides = ", "backup = "))
+                           for line in metadata.splitlines()):
+                        raise RuntimeError("native package changes unrelated package authority")
+                continue
+            key = Path("/") / member.name
+            if member.isdir() and key in dirs and member.uid == member.gid == 0 and member.mode == 0o755:
+                continue
+            allowed_modes = ({0o755} if key.name in {"ordivon-runtime-pg", "ordivon-runtime-runner"}
+                             else {0o750, 0o755} if key.name == "ordivon-runtime-pg-reclaim"
+                             else {0o644})
+            if (not member.isfile() or key not in files or member.uid != 0 or member.gid != 0
+                    or member.mode not in allowed_modes):
+                raise RuntimeError("unexpected native package member")
+            digest = hashlib.file_digest(archive.extractfile(member), "sha256").hexdigest()
+            observed[key] = (member.mode, "sha256:" + digest)
+    if DEPLOY["sha256"](path) != record["digest"]:
+        raise RuntimeError("native package archive changed during observation")
+    if set(observed) != files:
+        raise RuntimeError("incomplete native package file inventory")
+    return path, package[1], observed
+
+
+def native_file_identity(path: Path) -> tuple[int, str]:
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError("native package file missing or unsafe")
+    metadata = path.stat()
+    if metadata.st_uid != 0 or metadata.st_gid != 0:
+        raise RuntimeError("native package file ownership differs")
+    return stat.S_IMODE(metadata.st_mode), DEPLOY["sha256"](path)
+
+
+def native_package_plan(args: argparse.Namespace, expected: dict[str, tuple[str, int, int, str]]) -> list[dict[str, Any]]:
+    """Return exact archive transactions, or the still-unmanaged legacy path."""
+    owners = {name: DEPLOY["installed_package_owner"](args.install_dir / name) for name in expected}
+    manifest_bytes = args.candidate_manifest.read_bytes()
+    if "sha256:" + hashlib.sha256(manifest_bytes).hexdigest() != args.candidate_manifest_digest:
+        raise RuntimeError("native package manifest differs from committed release")
+    manifest = DEPLOY["decode_release_record"](manifest_bytes)
+    records = manifest.get("nativePackages")
+    if not any(owners.values()) and records is None:
+        return []
+    supported = {"ordivon-runtime-pg": NATIVE_PAYLOAD, "ordivon-runtime-runner": NATIVE_PAYLOAD}
+    if "ordivon-runtime-pg-reclaim" in expected:
+        supported["ordivon-runtime-pg-reclaim"] = NATIVE_RECLAIMER
+    if args.install_dir != NATIVE_INSTALL or owners != supported:
+        raise RuntimeError("mixed or unsupported native package ownership")
+    if not isinstance(records, list) or len(records) != len(set(owners.values())):
+        raise RuntimeError("package-owned release requires exact native package commitments")
+    plan = []
+    seen = set()
+    for item in records:
+        if not isinstance(item, dict) or set(item) != {"name", "previous", "candidate"}:
+            raise RuntimeError("invalid native package release record")
+        name = item["name"]
+        if name not in owners.values() or name in seen:
+            raise RuntimeError("duplicate or unrelated native package")
+        seen.add(name)
+        old_path, old_version, old_files = native_archive(item["previous"], name)
+        new_path, new_version, new_files = native_archive(item["candidate"], name)
+        if DEPLOY["run"](["/usr/bin/pacman", "-Q", name]).stdout.split() != [name, old_version]:
+            raise RuntimeError("native package installed version changed")
+        if int(DEPLOY["run"](["/usr/bin/vercmp", new_version, old_version]).stdout) <= 0:
+            raise RuntimeError("native release must advance the installed package version")
+        for path, previous in old_files.items():
+            if DEPLOY["installed_package_owner"](path) != name or native_file_identity(path) != previous:
+                raise RuntimeError("native package preimage differs from installed files")
+            if path.parent == args.install_dir:
+                if path.name in expected:
+                    _, mode, _, checksum = expected[path.name]
+                    if new_files[path] != (mode, checksum):
+                        raise RuntimeError("native package differs from committed candidate")
+                elif new_files[path] != previous:
+                    raise RuntimeError("native package changes an unselected consumer")
+        plan.append({"name": name, "previous": item["previous"], "candidate": item["candidate"],
+                     "oldVersion": old_version, "newVersion": new_version})
+    return plan
+
+
+def apply_native_packages(plan: list[dict[str, Any]], *, previous: bool = False) -> None:
+    """Native ALPM owns installation and rollback; never rewrite its files."""
+    selection = "previous" if previous else "candidate"
+    versions = "oldVersion" if previous else "newVersion"
+    paths = []
+    selected = []
+    for item in plan:
+        name = item["name"]
+        _, old_version, old_files = native_archive(item["previous"], name)
+        _, new_version, new_files = native_archive(item["candidate"], name)
+        installed = DEPLOY["run"](["/usr/bin/pacman", "-Q", name]).stdout.split()
+        allowed_versions = {old_version, new_version} if previous else {old_version}
+        if len(installed) != 2 or installed[0] != name or installed[1] not in allowed_versions:
+            raise RuntimeError("unqualified native package cutover version")
+        for path, identity in old_files.items():
+            allowed = {identity, new_files[path]} if previous else {identity}
+            if DEPLOY["installed_package_owner"](path) != name or native_file_identity(path) not in allowed:
+                raise RuntimeError("unqualified native package cutover file")
+        path = Path(item[selection]["path"])
+        version, files = (old_version, old_files) if previous else (new_version, new_files)
+        if version != item[versions] or DEPLOY["sha256"](path) != item[selection]["digest"]:
+            raise RuntimeError("native package differs from qualified plan")
+        paths.append(str(path))
+        selected.append((name, version, files))
+    DEPLOY["run"](["/usr/bin/pacman", "-U", "--noconfirm", "--", *paths])
+    for name, version, files in selected:
+        verify_native_package_install(name, version, files)
+
+
+def verify_native_package_install(name: str, version: str, files: dict[Path, tuple[int, str]]) -> None:
+    if DEPLOY["run"](["/usr/bin/pacman", "-Q", name]).stdout.split() != [name, version]:
+        raise RuntimeError("native package transaction version differs")
+    for path, identity in files.items():
+        if DEPLOY["installed_package_owner"](path) != name or native_file_identity(path) != identity:
+            raise RuntimeError("native package installed bytes or ownership differ")
+
+
 def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     require_complete_native_release(args)
     # Full candidate manifest/ref/installed binary checks are the SAME
@@ -540,6 +705,10 @@ def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tupl
             observe_artifact_preimage(args.install_dir, spec, first_install_artifacts(args))
         except (OSError, RuntimeError) as error:
             blockers.append(str(error))
+    try:
+        summary["nativePackages"] = native_package_plan(args, release_artifact_identity(candidate))
+    except (OSError, RuntimeError, ValueError, TypeError, tarfile.TarError) as error:
+        blockers.append(str(error))
     if blockers:
         # Candidate/source/installed-byte qualification is complete and read-only.
         # Do not let an already-proven NO-GO be shadowed by later service probes.
@@ -769,6 +938,7 @@ def operator_fenced_install(
     """One immutable physical install under PG admission and OS locks."""
     specs, candidate_summary = physical_preflight(args, bound)
     expected = committed_candidate_identity(args, bound["candidateManifestDigest"])
+    package_plan = candidate_summary["nativePackages"]
     receipt = args.receipt_root / f"effect-{args.effect_id}"
     previous = receipt / "previous"
     previous.mkdir(parents=True, exist_ok=False)
@@ -791,6 +961,7 @@ def operator_fenced_install(
         "previous": baseline,
         "candidate": candidate_summary,
         "releaseEffect": request,
+        "nativePackages": package_plan,
     })
     sync_release_directory(receipt)
     sync_release_directory(receipt.parent)
@@ -833,30 +1004,37 @@ def operator_fenced_install(
                 raise RuntimeError("new PG Job found after service stop")
             # The same immutable manifest/ref and installed preimage must still
             # hold at the physical cutover point.
-            physical_preflight(args, bound)
-            for spec in specs:
-                name = str(spec["name"])
-                DEPLOY["atomic_copy"](
-                    args.candidate_dir / name,
-                    args.install_dir / f"{name}.next",
-                    mode=int(spec["mode"]),
-                )
-            staged = [
-                DEPLOY["artifact_description"](
-                    args.install_dir / (str(spec["name"]) + ".next"), spec,
-                )
-                for spec in specs
-            ]
-            if release_artifact_identity(staged) != expected:
-                raise RuntimeError("staged artifacts differ from committed candidate manifest")
-            require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
-            # Once the first rename is attempted, a partial physical cutover
-            # is possible. The rollback path must cover failures *inside*
-            # this loop, not only failures after the last rename.
-            replaced = True
-            for spec in specs:
-                name = str(spec["name"])
-                os.replace(args.install_dir / f"{name}.next", args.install_dir / name)
+            _, current_candidate = physical_preflight(args, bound)
+            if package_plan:
+                if current_candidate["nativePackages"] != package_plan:
+                    raise RuntimeError("native package plan changed at cutover")
+                replaced = True
+                apply_native_packages(package_plan)
+            else:
+                DEPLOY["require_unmanaged_artifacts"](args.install_dir, list(expected))
+                for spec in specs:
+                    name = str(spec["name"])
+                    DEPLOY["atomic_copy"](
+                        args.candidate_dir / name,
+                        args.install_dir / f"{name}.next",
+                        mode=int(spec["mode"]),
+                    )
+                staged = [
+                    DEPLOY["artifact_description"](
+                        args.install_dir / (str(spec["name"]) + ".next"), spec,
+                    )
+                    for spec in specs
+                ]
+                if release_artifact_identity(staged) != expected:
+                    raise RuntimeError("staged artifacts differ from committed candidate manifest")
+                require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
+                # Once the first rename is attempted, a partial physical cutover
+                # is possible. The rollback path must cover failures *inside*
+                # this loop, not only failures after the last rename.
+                replaced = True
+                for spec in specs:
+                    name = str(spec["name"])
+                    os.replace(args.install_dir / f"{name}.next", args.install_dir / name)
             sync_release_directory(args.install_dir)
             DEPLOY["run"]([str(args.systemctl), "start", args.service])
             probe = pg_mcp_readiness(args)
@@ -877,13 +1055,15 @@ def operator_fenced_install(
                 "receipt": str(receipt),
                 "releaseEffect": request,
                 "pgSourceEpoch": source_epoch,
+                "nativePackages": package_plan,
             }
             DEPLOY["write_json_atomic"](receipt / "result.json", result)
             sync_release_directory(receipt)
             return result
     except BaseException as failure:
-        for spec in specs:
-            (args.install_dir / (str(spec["name"]) + ".next")).unlink(missing_ok=True)
+        if not package_plan:
+            for spec in specs:
+                (args.install_dir / (str(spec["name"]) + ".next")).unlink(missing_ok=True)
         status = "not_committed"
         rollback = None
         if replaced:
@@ -897,13 +1077,19 @@ def operator_fenced_install(
                     raise RuntimeError("PG epoch changed; binary rollback unsafe")
                 require_release_preimage(previous, specs, baseline, allowed_absent)
                 require_known_cutover(args.install_dir, specs, baseline, expected, allowed_absent)
-                rollback = DEPLOY["restore_previous"](
-                    previous, args.install_dir, baseline, args.systemctl,
-                    args.service,args.env_file,args.wait_seconds,
-                    readiness_probe=lambda slice_seconds: pg_mcp_readiness(
-                        args, previous_image=True, probe_wait_seconds=slice_seconds,
-                    ),
-                )
+                if package_plan:
+                    DEPLOY["run"]([str(args.systemctl), "stop", args.service])
+                    apply_native_packages(package_plan, previous=True)
+                    DEPLOY["run"]([str(args.systemctl), "start", args.service])
+                    rollback = {"serviceActive": True, "probe": pg_mcp_readiness(args, previous_image=True)}
+                else:
+                    rollback = DEPLOY["restore_previous"](
+                        previous, args.install_dir, baseline, args.systemctl,
+                        args.service,args.env_file,args.wait_seconds,
+                        readiness_probe=lambda slice_seconds: pg_mcp_readiness(
+                            args, previous_image=True, probe_wait_seconds=slice_seconds,
+                        ),
+                    )
                 require_release_preimage(args.install_dir, specs, baseline, allowed_absent)
                 sync_release_directory(args.install_dir)
                 status = "rolled_back"
@@ -1031,6 +1217,21 @@ def finalize_receipted_release(
         ])
         if expected != attested or expected != actual:
             raise RuntimeError("RECONCILIATION_REQUIRED: installed bytes or receipt differ from candidate")
+        manifest_bytes = args.candidate_manifest.read_bytes()
+        if digest(manifest_bytes) != request["candidateManifestDigest"]:
+            raise RuntimeError("RECONCILIATION_REQUIRED: package manifest identity changed")
+        records = DEPLOY["decode_release_record"](manifest_bytes).get("nativePackages")
+        if records is not None:
+            package_plan = result.get("nativePackages")
+            if not isinstance(package_plan, list) or [
+                {key: item[key] for key in ("name", "previous", "candidate")} for item in package_plan
+            ] != records:
+                raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt differs")
+            for item in package_plan:
+                _, version, files = native_archive(item["candidate"], item["name"])
+                if version != item["newVersion"]:
+                    raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt version differs")
+                verify_native_package_install(item["name"], version, files)
         live=pg_mcp_readiness(args)
         if (
             live.get("toolCount") != args.expected_tool_count
