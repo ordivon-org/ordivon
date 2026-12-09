@@ -425,6 +425,20 @@ class AffectedOwnersTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "duplicate root"):
                     read()
 
+    def test_manifest_schema_version_requires_exact_integer(self) -> None:
+        text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
+        for version in ("true", "false", "1.0", "1e0", '"1"', "0", "2", "[1]", "{value = 1}"):
+            with self.subTest(version=version):
+                invalid = text.replace("schema_version = 1\n", f"schema_version = {version}\n", 1)
+                with self.assertRaisesRegex(ValueError, "schema_version"):
+                    MODULE.parse_owners(invalid)
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "owners.toml"
+                    path.write_text(invalid, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "schema_version"):
+                        MODULE.load_owners(path)
+        self.assertEqual(MODULE.parse_owners(text), MODULE.load_owners())
+
     def test_manifest_rejects_duplicate_names(self) -> None:
         content = """schema_version = 1
 kind = "ordivon.repo-owner-manifest"
