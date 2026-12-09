@@ -271,8 +271,28 @@ class ShardQueueTests(unittest.TestCase):
                 ) as native,
             ):
                 self.assertEqual(ci_owner_toolroots.main(), 0)
-            self.assertGreater(len(target.read_text().splitlines()), 10)
             self.assertLessEqual(native.call_count, 5)
+            # Compare the batched transport with the existing scalar Git
+            # reader on the same source cut, not an arbitrary root count.
+            head = subprocess.check_output(
+                ["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+                cwd=root, text=True,
+            ).strip()
+            tracked = {}
+            for entry in subprocess.check_output(
+                ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", head],
+                cwd=root,
+            ).split(b"\0"):
+                if entry:
+                    meta, name = entry.split(b"\t", 1)
+                    tracked[os.fsdecode(name)] = meta.split()[0]
+            by_task = {owner.queue_task: owner.root.rstrip("/") for owner in affected_owners.OWNERS}
+            expected = ci_owner_toolroots.project(
+                tasks, by_task,
+                lambda name: ci_owner_toolroots.read_at_checkout(root, head, tracked, name),
+            )
+            self.assertTrue(expected)
+            self.assertEqual(target.read_text(encoding="utf-8").splitlines(), expected)
 
     def test_toolroot_batch_bytes_do_not_replace_live_checkout_checks(self) -> None:
         with tempfile.TemporaryDirectory() as td:
