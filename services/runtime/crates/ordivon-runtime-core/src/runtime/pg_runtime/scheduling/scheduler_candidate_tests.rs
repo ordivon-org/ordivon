@@ -84,9 +84,11 @@ fn missing_node_observation_is_not_resource_infeasible() {
     assert!(error.retryable);
     assert_eq!(error.field.as_deref(), Some("scheduling.resources"));
     assert!(!is_job_scoped_reconciliation_error(&error));
-    assert!(!error
-        .message
-        .contains("resource pressure or workspace lease"));
+    assert!(
+        !error
+            .message
+            .contains("resource pressure or workspace lease")
+    );
 }
 
 #[test]
@@ -519,4 +521,65 @@ fn native_pg_grant_and_confirmation_require_exact_current_attempt() {
     db.batch_execute("UPDATE attempts SET state='running' WHERE attempt_id='a-current';")
         .unwrap();
     assert_eq!(claim(&mut db, "job-a", "a-current"), Some(false));
+}
+
+#[test]
+fn typed_preflight_reasons_preserve_native_boolean_projection() {
+    use super::policy::PreflightBlocker;
+    use crate::resource_fit::FitBlocker;
+    use crate::resource_scheduling::{CapacityBlocker, PressureBlocker, PressureDimension};
+    let mut node = realistic_node();
+    let mut preflight = SchedulerPreflight::default();
+    let first = candidate("a", 0, 0);
+    let mut second = candidate("b", 0, 1);
+    assert!(preflight.decision(&first, &node).is_ok());
+    node.memory_pressure = None;
+    assert_eq!(
+        preflight.decision(&first, &node),
+        Err(PreflightBlocker::Pressure(PressureBlocker::Missing {
+            dimension: PressureDimension::Memory
+        }))
+    );
+    node.memory_pressure = Some(f64::NAN);
+    assert_eq!(
+        preflight.decision(&first, &node),
+        Err(PreflightBlocker::Pressure(PressureBlocker::Unordered {
+            dimension: PressureDimension::Memory
+        }))
+    );
+    node.memory_pressure = Some(5.0);
+    assert_eq!(
+        preflight.decision(&first, &node),
+        Err(PreflightBlocker::Pressure(PressureBlocker::Threshold {
+            dimension: PressureDimension::Memory,
+            observed: 5.0,
+            limit: 5.0
+        }))
+    );
+    node.memory_pressure = Some(0.0);
+    preflight.reserved_cpu = 950;
+    assert_eq!(
+        preflight.decision(&first, &node),
+        Err(PreflightBlocker::Capacity(CapacityBlocker::Fit(
+            FitBlocker::Cpu {
+                used: 950,
+                request: 100,
+                capacity: 1000
+            }
+        )))
+    );
+    preflight.reserved_cpu = 0;
+    assert!(preflight.record_allocation(&first));
+    assert_eq!(
+        preflight.decision(&second, &node),
+        Err(PreflightBlocker::WorkspaceLease)
+    );
+    second.workspace_id = "other".into();
+    assert!(preflight.decision(&second, &node).is_ok());
+    node.kernel_low_memory = Some(true);
+    assert!(preflight.decision(&first, &node).is_ok());
+    assert_eq!(
+        preflight.decision(&second, &node),
+        Err(PreflightBlocker::Pressure(PressureBlocker::KernelLowMemory))
+    );
 }

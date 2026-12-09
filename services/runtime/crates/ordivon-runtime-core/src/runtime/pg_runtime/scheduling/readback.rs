@@ -1,7 +1,10 @@
 //! Scheduling projection from already committed original PostgreSQL Job facts.
+use super::dispatch::observe_active_preflight;
 use super::failure_policy::decode_accepted_candidate;
-use super::policy::scheduling_readback;
-use super::{io, PgRuntime, RuntimeResult, SCHEDULING_READBACK_SQL};
+use super::native_capacity::native_resource_error;
+use super::policy::{PendingCandidate, scheduling_readback};
+use super::{PgAdmissionStore, PgRuntime, RuntimeResult, SCHEDULING_READBACK_SQL, io, now};
+use crate::resource_scheduling::{NodeResources, PlacementObservation, PlacementOutcome};
 
 impl PgRuntime {
     pub fn annotate_scheduling(
@@ -34,7 +37,7 @@ impl PgRuntime {
         let resolution: Option<String> = row.get(4);
         let has_issue: bool = row.get(5);
         let mut projection = scheduling_readback(
-            spec,
+            spec.clone(),
             attempt_state.as_deref(),
             &desired,
             resolution.as_deref(),
@@ -58,6 +61,34 @@ impl PgRuntime {
             allocation_observation(&value, selected.as_deref(), acquired, released)
         {
             projection["allocationObservation"] = observation;
+        }
+        // Only explicit job.get inspection asks for a fresh advisory sample.
+        // Do not add native observations to scheduler ticks, job.list or observe polling.
+        if projection["state"] == "pending" && value.get("job").is_some() {
+            if let Some(attempt) = selected.as_deref() {
+                let matching = value
+                    .get("attempts")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|a| a.get("attemptId").and_then(|v| v.as_str()) == Some(attempt))
+                    });
+                let candidate = PendingCandidate {
+                    priority: spec.priority,
+                    order: 0,
+                    job: id.clone(),
+                    principal: plan.principal,
+                    attempt_id: attempt.to_owned(),
+                    workspace_id: plan.workspace_id,
+                    spec,
+                };
+                let observation = observe_pending_placement(&mut db, &candidate, matching)?;
+                projection["placementObservation"] =
+                    serde_json::to_value(observation).map_err(|e| {
+                        super::RuntimeError::invalid(e.to_string(), "placementObservation")
+                    })?;
+            }
         }
         value["scheduling"] = projection;
         Ok(value)
@@ -117,12 +148,56 @@ mod tests {
             assert!(allocation_observation(&value, Some("a"), Some(-1), None).is_none());
         }
         assert!(allocation_observation(&json!({}), Some("a"), Some(100), None).is_none());
-        assert!(allocation_observation(
-            &json!({"attempts":[{"attemptId":"a"},{"attemptId":"b"}]}),
-            Some("a"),
-            Some(100),
-            None
-        )
-        .is_none());
+        assert!(
+            allocation_observation(
+                &json!({"attempts":[{"attemptId":"a"},{"attemptId":"b"}]}),
+                Some("a"),
+                Some(100),
+                None
+            )
+            .is_none()
+        );
     }
+}
+
+fn observe_pending_placement(
+    db: &mut PgAdmissionStore,
+    candidate: &PendingCandidate,
+    matching: bool,
+) -> RuntimeResult<PlacementObservation> {
+    let started_at_ms = now()?;
+    let outcome = if !matching {
+        PlacementOutcome::SubjectChanged
+    } else {
+        let observation = (|| -> RuntimeResult<PlacementOutcome> {
+            let node = NodeResources::observe().map_err(native_resource_error)?;
+            let (preflight, _) = observe_active_preflight(db)?;
+            // The native and PG samples are separate observations, not an atomic grant.
+            // Verify that the original accepted Attempt is still pending.
+            let current: bool = db.client.query_one(
+                "SELECT EXISTS(SELECT 1 FROM jobs j JOIN attempts a ON a.attempt_id=j.current_attempt_id AND a.job_id=j.job_id WHERE j.job_id=$1 AND a.attempt_id=$2 AND a.state='accepted' AND j.desired_state='run' AND j.resolution IS NULL AND NOT EXISTS(SELECT 1 FROM job_allocations x WHERE x.attempt_id=a.attempt_id AND x.state='active'))",
+                &[&candidate.job, &candidate.attempt_id],
+            ).map_err(io)?.get(0);
+            if !current {
+                return Ok(PlacementOutcome::SubjectChanged);
+            }
+            Ok(match preflight.decision(candidate, &node) {
+                Ok(()) => PlacementOutcome::FeasibleAdvisory,
+                Err(blocker) => PlacementOutcome::Blocked { blocker },
+            })
+        })();
+        match observation {
+            Ok(outcome) => outcome,
+            Err(error) => PlacementOutcome::ObservationFailed {
+                error_code: error.code.as_str().to_owned(),
+                field: error.field,
+            },
+        }
+    };
+    Ok(PlacementObservation {
+        attempt_id: candidate.attempt_id.clone(),
+        started_at_ms,
+        finished_at_ms: now()?,
+        outcome,
+    })
 }
