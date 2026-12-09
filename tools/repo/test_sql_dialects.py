@@ -71,31 +71,25 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             ), []
         )
 
-    def test_pg_preferred_sourcecut_matches_existing_core_sqlite_debt(self):
-        current = tracked_owner_sqlite_calls(ROOT)
-        self.assertEqual(current, SQLITE_LEGACY_SOURCE_CALLS)
-        self.assertFalse(sqlite_debt_issues(current))
-        # The retired Finance importer must not reappear as direct SQLite debt.
-        self.assertNotIn(
-            "domains/capital/src/ordivon_capital/accounting/postgres_ledger.py",
-            current,
-        )
-        self.assertNotIn("domains/capital/src/ordivon_capital/accounting/sqlite_ledger.py", current)
-        self.assertGreater(len(current), 10)
-        # The retired Gateway transport is not a surviving SQLite authority.
-        retired = "services/gateway/src/ordivon_gateway/external_worker.py"
-        self.assertNotIn(retired, current)
-        self.assertNotIn(retired, SQLITE_LEGACY_SOURCE_CALLS)
+    def test_checkout_sqlite_debt_matches_policy_and_retired_consumers(self):
+        observed = tracked_owner_sqlite_calls(ROOT)
+        self.assertEqual(observed, SQLITE_LEGACY_SOURCE_CALLS)
+        self.assertFalse(sqlite_debt_issues(observed))
+        self.assertEqual(tracked_unsafe_sqlite_file_uris(ROOT, observed), [])
 
-    def test_legacy_debt_includes_unfenced_domain_and_harness_owners(self):
-        current = tracked_owner_sqlite_calls(ROOT)
-        # Each is a real tracked and currently differently qualified consumer.
-        for name in (
-            "services/harness/research/experiments/browser-security-r4/cf07_metadata_snapshot.py",
-            "apps/chaoxing-autosign/chaoxing_mvp/ledger.py",
+        # Product retirement is a negative obligation, not a minimum debt count.
+        ledger = "capabilities/media/src/ordivon_studio/research/trial_ledger.py"
+        importer = "capabilities/media/scripts/migrate-r6-trials.py"
+        self.assertTrue((ROOT / ledger).is_file())
+        self.assertFalse((ROOT / importer).exists())
+        for path in (
+            ledger, importer,
+            "domains/capital/src/ordivon_capital/accounting/postgres_ledger.py",
+            "domains/capital/src/ordivon_capital/accounting/sqlite_ledger.py",
+            "services/gateway/src/ordivon_gateway/external_worker.py",
         ):
-            with self.subTest(path=name):
-                self.assertIn(name, current)
+            with self.subTest(path=path):
+                self.assertNotIn(path, observed)
 
     def test_raw_sqlite_file_uri_interpolation_is_rejected_before_pg_cutover(self):
         self.assertEqual(
@@ -127,46 +121,41 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             [],
         )
 
-    def test_existing_sqlite_consumer_source_has_no_unescaped_file_uri(self):
-        self.assertEqual(
-            tracked_unsafe_sqlite_file_uris(ROOT, tracked_owner_sqlite_calls(ROOT)),
-            [],
-        )
-
-    def test_pg_media_retires_ledger_sqlite_and_legacy_importer(self):
-        observed = tracked_owner_sqlite_calls(ROOT)
-        ledger = "capabilities/media/src/ordivon_studio/research/trial_ledger.py"
-        importer = "capabilities/media/scripts/migrate-r6-trials.py"
-        self.assertTrue((ROOT / ledger).is_file())
-        self.assertFalse((ROOT / importer).exists())
-        for path in (ledger, importer):
-            self.assertNotIn(path, observed)
-            self.assertNotIn(path, SQLITE_LEGACY_SOURCE_CALLS)
-
-    def test_new_sqlite_owner_outside_old_runtime_harness_scope_fails_closed(self):
+    def test_tracked_sqlite_debt_can_grow_drift_and_retire(self):
+        cases = {
+            "apps/demo/store.py": "import sqlite3\nsqlite3.connect('fixture')\n",
+            "services/demo/store.rs": "use rusqlite::Connection;\n",
+            "capabilities/demo/store.ts": 'import { DatabaseSync } from "node:sqlite";\n',
+            "capabilities/demo/store.tsx": 'import "node:sqlite";\n',
+            "capabilities/demo/store.js": 'require("node:sqlite");\n',
+            "capabilities/demo/store.mjs": 'import("node:sqlite");\n',
+        }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            extra = root / "services/gateway/src/ordivon_gateway/unaudited.py"
-            extra.parent.mkdir(parents=True)
-            extra.write_text(
-                "import sqlite3\nconn = sqlite3.connect('unreviewed.db')\n",
-                encoding="utf-8",
-            )
             subprocess.run(["git", "init", "-q", str(root)], check=True)
+            for path, source in cases.items():
+                target = root / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source, encoding="utf-8")
             subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            declared = dict.fromkeys(cases, 1)
             observed = tracked_owner_sqlite_calls(root)
-            self.assertEqual(observed, {"services/gateway/src/ordivon_gateway/unaudited.py": 1})
-            self.assertTrue(sqlite_debt_issues(observed, {}))
+            self.assertEqual(observed, declared)
+            self.assertEqual(sqlite_debt_issues(observed, declared), [])
+            self.assertEqual(len(sqlite_debt_issues(observed, {})), len(cases))
 
-    def test_pg_first_debt_accounts_for_typescript_runtime_store_owners(self):
-        observed = tracked_owner_sqlite_calls(ROOT)
-        for path in (
-            "apps/web/src/store.ts",
-            "platform/security/labs/agent-admission-rs/src/grant-store.ts",
-            "platform/security/labs/agent-admission-rs/src/principal-store.ts",
-        ):
-            with self.subTest(path=path):
-                self.assertEqual(observed[path], 1)
+            python_path = "apps/demo/store.py"
+            (root / python_path).write_text(cases[python_path] * 2, encoding="utf-8")
+            grown = tracked_owner_sqlite_calls(root)
+            self.assertEqual(grown, declared | {python_path: 2})
+            self.assertEqual(len(sqlite_debt_issues(grown, declared)), 1)
+
+            for path in cases:
+                (root / path).write_text("", encoding="utf-8")
+            retired = tracked_owner_sqlite_calls(root)
+            self.assertEqual(retired, {})
+            self.assertEqual(len(sqlite_debt_issues(retired, declared)), len(cases))
+            self.assertEqual(sqlite_debt_issues(retired, {}), [])
 
     def test_ts_node_sqlite_lexical_import_nonvacuity_and_type_only_exclusion(self):
         src = 'import { DatabaseSync } from "node:sqlite";\n'
@@ -187,36 +176,6 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             sqlite_direct_calls("apps/web/src/pg.ts", 'import { Client } from "pg";\n'),
             0,
         )
-
-    def test_ts_unfenced_sqlite_store_enters_existing_debt_gate(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "apps/web/src/new-ledger.ts"
-            source.parent.mkdir(parents=True)
-            source.write_text('import { DatabaseSync } from "node:sqlite";\n', encoding="utf-8")
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-            actual = tracked_owner_sqlite_calls(root)
-            self.assertEqual(actual, {"apps/web/src/new-ledger.ts": 1})
-            self.assertTrue(sqlite_debt_issues(actual, {}))
-
-    def test_new_core_sqlite_authority_requires_explicit_consumer_qualification(self):
-        current = dict(SQLITE_LEGACY_SOURCE_CALLS)
-        current["services/harness/src/unreviewed_sqlite_authority.py"] = 1
-        issues = sqlite_debt_issues(current)
-        self.assertEqual(len(issues), 1)
-        self.assertIn("unreviewed_sqlite_authority", issues[0])
-
-    def test_existing_sqlite_authority_growth_cannot_hide_in_old_file(self):
-        current = dict(SQLITE_LEGACY_SOURCE_CALLS)
-        name = next(iter(current))
-        current[name] += 1
-        self.assertEqual(len(sqlite_debt_issues(current)), 1)
-
-    def test_backend_retirement_requires_explicit_sourcebound_debt_update(self):
-        current = dict(SQLITE_LEGACY_SOURCE_CALLS)
-        current.pop(next(iter(current)))
-        self.assertEqual(len(sqlite_debt_issues(current)), 1)
 
     def test_core_sqlite_writer_detection_does_not_classify_pg(self):
         self.assertEqual(
