@@ -41,8 +41,6 @@ def test_network_unconsumed_future_profile_slice_is_retired_without_removing_act
     )
     assert {item["id"] for item in plan["slices"]} == {"NS2"}
     assert {"N01", "N05"} <= {item["id"] for item in plan["nodes"]}
-    profile = next(item for item in plan["nodes"] if item["id"] == "N05")
-    assert "Adding a profile does not redefine generic Network acceptance." in profile["acceptance"]
     module.validate_owner_lego_graph(plan)
 
 

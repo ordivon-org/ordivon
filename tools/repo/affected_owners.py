@@ -30,8 +30,9 @@ def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
 def parse_owners(text: str) -> tuple[Owner, ...]:
     """One typed manifest contract, independent of the source transport."""
     data = tomllib.loads(text)
-    if data.get("schema_version") != 1:
-        raise ValueError("owner manifest schema_version must be 1")
+    version = data.get("schema_version")
+    if type(version) is not int or version != 1:
+        raise ValueError("owner manifest schema_version must be integer 1")
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("owner manifest truth_role must remain repository-mechanics-only")
     rows = data.get("owners")
@@ -149,8 +150,6 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     return tuple(aliases)
 
 
-# Verification admission is strict for executable owners. Read-only owner
-# discovery stays permissive so unknown paths remain inspectable.
 EXECUTABLE_OWNER_ROOTS = (
     "apps/",
     "services/",

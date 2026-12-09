@@ -132,3 +132,65 @@ def test_native_formal_rejects_changed_model_and_toolchain_inputs():
     ):
         assert prerequisite in script
     assert "TLC SourceCut input bytes changed during this verification window: UNKNOWN" in script
+
+
+def test_qualified_progress_requires_independent_recovery_and_fairness_controls():
+    tasks = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
+    formal = tasks["formal:verify"]["run"]
+    model = (ROOT / "formal" / "Lego21OwnerBoundary.tla").read_text(encoding="utf-8")
+    for config in CONFIGS:
+        text = (ROOT / "formal" / config).read_text(encoding="utf-8")
+        assert "SPECIFICATION QualifiedProgressSpec" in text
+        assert "NoBadEvidenceBlocksQualifiedRecovery" in text
+        assert "PROPERTIES" in text
+        assert "CommittedWithAvailableEvidenceEventuallyAccepted" in text
+    assert "ConsumerEvidenceAvailable ==" in model
+    assert "ConsumerBindQualifiedEvidence ==" in model
+    assert "SF_vars(HostAccept)" not in model
+    assert "WF_vars(HostAccept)" in model
+    for name, invariant in (
+        ("bad-evidence-recovery-probe", "BadEvidenceWithAvailableRecoveryIsUnreachable"),
+        ("qualified-acceptance-probe", "QualifiedAcceptanceIsUnreachable"),
+    ):
+        probe = ROOT / "formal" / f"Lego21OwnerBoundary.{name}.cfg"
+        assert f"INVARIANT {invariant}" in probe.read_text(encoding="utf-8")
+        assert f"{name} {invariant}" in formal
+    weak = ROOT / "formal" / "Lego21OwnerBoundary.weak-acceptance-probe.cfg"
+    assert "SPECIFICATION WeakAcceptanceSpec" in weak.read_text(encoding="utf-8")
+    assert "PROPERTY CommittedWithAvailableEvidenceEventuallyAccepted" in weak.read_text(
+        encoding="utf-8"
+    )
+    assert weak.name in formal
+    assert "NoBadEvidenceBlocksQualifiedRecovery is violated." in formal
+    assert "TLC consumer recovery mutation negative control: PASS" in formal
+    assert "TLC weak acceptance fairness negative control: PASS" in formal
+
+
+def test_authority_epoch_is_distinct_from_latest_presentation():
+    tasks = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
+    formal = tasks["formal:verify"]["run"]
+    model = (ROOT / "formal" / "Lego21OwnerBoundary.tla").read_text(encoding="utf-8")
+    for config in CONFIGS:
+        cfg = (ROOT / "formal" / config).read_text(encoding="utf-8")
+        for obligation in (
+            "BindingHistoryMonotone",
+            "AcceptanceHistoryMonotone",
+            "CurrentAcceptanceHasHistory",
+            "NoFutureQualification",
+            "NoHistoryFromFuture",
+        ):
+            assert obligation in cfg
+    assert "AuthorityAdvanceEpoch ==" in model
+    assert "RuntimeObserveMatchingReceipt ==" in model
+    assert "LegacyForeignOverwrite ==" in model
+    assert "verifiedEpoch = epoch" in model
+    assert "TLC stale epoch qualification negative control: PASS" in formal
+    for name, invariant in (
+        ("foreign-after-acceptance-probe", "ForeignAfterAcceptanceIsUnreachable"),
+        ("revoked-history-probe", "RevokedHistoricalAcceptanceIsUnreachable"),
+        ("requalified-epoch-probe", "RequalifiedSecondEpochIsUnreachable"),
+        ("unbound-matching-probe", "MatchingPresentationWithoutBindingIsUnreachable"),
+    ):
+        cfg = ROOT / "formal" / f"Lego21OwnerBoundary.{name}.cfg"
+        assert f"INVARIANT {invariant}" in cfg.read_text(encoding="utf-8")
+        assert f"{name} {invariant}" in formal

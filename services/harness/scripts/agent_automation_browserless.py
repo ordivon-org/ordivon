@@ -1039,7 +1039,7 @@ class BrowserlessAutomationService:
                 "census": campaign_census(spec, self.config.ledger),
             }
 
-        if standing == "bound":
+        if standing in {"bound", "ready-confirmed"}:
             return {
                 "schemaVersion": 1,
                 "kind": "ordivon.temporal-materialization-reconcile-admission",

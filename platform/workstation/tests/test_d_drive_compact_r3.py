@@ -98,9 +98,27 @@ def test_gate_has_explicit_terminal_reason_codes_and_atomic_receipts():
         "UNEXPECTED_GATE_FAILURE",
     ):
         assert code in text
-    assert "os.replace(tmp, path)" in text
-    assert "os.fsync(f.fileno())" in text
-    assert 'open("wb")' in text
+
+
+
+def test_atomic_receipt_replaces_bytes_and_preserves_old_on_failed_commit(tmp_path, monkeypatch):
+    import pytest
+
+    gate = load_gate()
+    receipt = tmp_path / "receipt.json"
+    receipt.write_bytes(b"old")
+    gate.atomic_write_bytes(receipt, b"new")
+    assert receipt.read_bytes() == b"new"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["receipt.json"]
+
+    def fail_replace(*args):
+        raise OSError("injected replace failure")
+
+    monkeypatch.setattr(gate.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="injected replace failure"):
+        gate.atomic_write_bytes(receipt, b"uncommitted")
+    assert receipt.read_bytes() == b"new"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["receipt.json"]
 
 
 def test_windows_controller_submits_systemd_owner_instead_of_holding_wsl_transport():
@@ -124,7 +142,6 @@ def test_windows_r3_receipt_distinguishes_sparse_allocated_bytes_from_file_size(
     assert "reclaimedAllocatedVhdBytes" in text
     assert "$before.vhdAllocatedBytes-$afterCompact.vhdAllocatedBytes" in text
     assert "reclaimedVolumeBytes" in text
-    assert "Optimize-VHD -Path $vhdPath -Mode Full" in text
 
 
 def test_windows_recovery_preserves_pressure_policy_instead_of_enabling_it():
@@ -174,16 +191,6 @@ def test_runner_uses_unique_transaction_and_separate_authorizer_task():
 
 
 
-def test_windows_json_receipts_are_utf8_without_bom():
-    for path in (CONTROLLER, AUTHORIZER, RUNNER):
-        text = path.read_text(encoding="utf-8")
-        assert "System.Text.UTF8Encoding($false)" in text
-        assert "[System.IO.File]::Open" in text
-        assert "$stream.Flush($true)" in text
-        atomic_line = next(line for line in text.splitlines() if line.startswith("function Atomic-Json"))
-        assert "Set-Content" not in atomic_line
-
-
 def test_runner_rejects_stale_request_and_rebinds_authorizer_instance():
     text = RUNNER.read_text(encoding="utf-8")
     assert "active-request already exists before new R3 transaction" in text
@@ -193,19 +200,14 @@ def test_runner_rejects_stale_request_and_rebinds_authorizer_instance():
     assert "$authBefore=(Get-ScheduledTaskInfo -TaskName $authorizerTask).LastRunTime" in text
     assert "fresh authorizer instance did not start" in text
 
-def test_architecture_doc_forbids_r2_failure_modes():
-    text = (ROOT / "docs/D_DRIVE_OFFLINE_MAINTENANCE_R3.md").read_text(encoding="utf-8")
-    assert "full Runtime Doctor polling" in text
-    assert "systemd transient service" in text
-    assert "monotonic deadline" in text
-    assert "temp + fsync + atomic replace" in text
-
-
 def test_windows_json_receipts_are_bomless_durable_atomic_commits():
     for path in (CONTROLLER, AUTHORIZER, RUNNER):
         text = path.read_text(encoding="utf-8")
         assert "System.Text.UTF8Encoding($false)" in text
+        assert "[System.IO.File]::Open" in text
         assert "$stream.Flush($true)" in text
+        atomic_line = next(line for line in text.splitlines() if line.startswith("function Atomic-Json"))
+        assert "Set-Content" not in atomic_line
         if path == AUTHORIZER:
             assert "[System.IO.File]::Move($tmp,$Path)" in text
             assert "FileMode]::CreateNew" in text

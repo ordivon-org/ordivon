@@ -31,12 +31,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CURRENT = ROOT / "docs" / "architecture" / "CURRENT_ARCHITECTURE.md"
 DEPLOYED = ROOT / "docs" / "architecture" / "deployed-architecture-r1.json"
 PLUGIN = ROOT / "extensions" / "ordivon-control-plane" / "mcp.json"
-ROUTES = ROOT / "services" / "gateway" / "src" / "ordivon_gateway" / "logic" / "routing.py"
-GATEWAY_MCP = ROOT / "services" / "gateway" / "src" / "ordivon_gateway" / "mcp_server.py"
-GATEWAY_HOST_TOOL_SOURCES = tuple(
-    ROOT / "services" / "gateway" / "src" / "ordivon_gateway" / "capabilities" / "host" / f"{owner}.py"
-    for owner in ("work", "social", "attention")
-)
 GATEWAY_SURFACE_MANIFEST = ROOT / "services" / "gateway" / "mcp-surface.json"
 HOST_NORTHBOUND_ACCEPTANCE = ROOT / "docs" / "architecture" / "gateway-swf-northbound-acceptance-20260924.json"
 METHOD_ROUTER = ROOT / ".agents" / "skills" / "method-router" / "SKILL.md"
@@ -66,9 +60,6 @@ EXPECTED_CAPABILITIES = {
     "execution.linux",
     "execution.windows",
 }
-# Current source routing exposes an opt-in issuer-fenced Runtime profile. It is
-# still not production availability: the owner endpoint and bearer must qualify.
-EXPECTED_SOURCE_CAPABILITIES = EXPECTED_CAPABILITIES | {"execution.harness", "runtime.release.linux"}
 
 EXPECTED_HOST_NORTHBOUND_TOOLS = {
     'actor.declare',
@@ -1424,7 +1415,12 @@ def validate_deployed_graph(value: dict[str, Any]) -> None:
         raise ArchitectureDocsError("Method Router and Capability Router must remain distinct")
 
     capabilities = capability.get("capabilities")
-    if not isinstance(capabilities, list) or set(capabilities) != EXPECTED_CAPABILITIES:
+    if (
+        not isinstance(capabilities, list)
+        or len(capabilities) != len(EXPECTED_CAPABILITIES)
+        or not all(isinstance(name, str) for name in capabilities)
+        or set(capabilities) != EXPECTED_CAPABILITIES
+    ):
         raise ArchitectureDocsError("deployed Gateway capability set drifted")
 
     retired = value.get("retired")
@@ -1485,17 +1481,7 @@ def validate_plugin(value: dict[str, Any]) -> None:
         raise ArchitectureDocsError("default Plugin Gateway endpoint drifted")
 
 
-def route_capabilities(source: str) -> set[str]:
-    return set(re.findall(r'capability="([^"]+)"', source))
-
-
-def gateway_tools(source: str) -> set[str]:
-    return set(re.findall(r'@server\.tool\(name="([^"]+)"\)', source))
-
-
-def validate_source_tool_surface(
-    observed_tools: set[str], manifest: dict[str, Any], *, service: str
-) -> set[str]:
+def declared_tool_names(manifest: dict[str, Any], *, service: str) -> set[str]:
     _require_exact_schema_one(manifest, f"{service} source Tool manifest")
     if manifest.get("kind") != "ordivon.mcp-tool-surface":
         raise ArchitectureDocsError(f"{service} source Tool manifest kind drifted")
@@ -1506,12 +1492,7 @@ def validate_source_tool_surface(
         raise ArchitectureDocsError(f"{service} source Tool manifest tools must be strings")
     if len(tools) != len(set(tools)):
         raise ArchitectureDocsError(f"{service} source Tool manifest contains duplicate tools")
-    declared_tools = set(tools)
-    if observed_tools != declared_tools:
-        raise ArchitectureDocsError(
-            f"{service} source Tool surface differs from source manifest: {sorted(observed_tools)}"
-        )
-    return declared_tools
+    return set(tools)
 
 
 def validate_deployed_source_tool_relation(
@@ -2292,9 +2273,6 @@ def validate_repository(root: Path = ROOT) -> None:
     current = root / CURRENT.relative_to(ROOT)
     deployed = root / DEPLOYED.relative_to(ROOT)
     plugin = root / PLUGIN.relative_to(ROOT)
-    routes = root / ROUTES.relative_to(ROOT)
-    gateway_mcp = root / GATEWAY_MCP.relative_to(ROOT)
-    gateway_host_tool_sources = [root / path.relative_to(ROOT) for path in GATEWAY_HOST_TOOL_SOURCES]
     host_northbound_acceptance = root / HOST_NORTHBOUND_ACCEPTANCE.relative_to(ROOT)
     method_router = root / METHOD_ROUTER.relative_to(ROOT)
 
@@ -2309,26 +2287,9 @@ def validate_repository(root: Path = ROOT) -> None:
     validate_deployed_graph(graph)
     validate_plugin(_load_json(plugin))
 
-    observed = route_capabilities(routes.read_text(encoding="utf-8"))
-    if observed != EXPECTED_SOURCE_CAPABILITIES:
-        raise ArchitectureDocsError(
-            f"Gateway route source differs from current source contract: {sorted(observed)}"
-        )
-
-    gateway_source = gateway_mcp.read_text(encoding="utf-8")
-    host_registry_calls = (
-        "register_host_tools(server, gateway, _owner_boundary)",
-        "register_host_tools(server, gateway, _owner_boundary, _owner_error_result)",
-    )
-    # MCP error rendering is injected into Host abilities rather than imported
-    # from a concrete transport (or smuggled through the Security namespace).
-    if not any(signature in gateway_source for signature in host_registry_calls):
-        raise ArchitectureDocsError("Gateway Host tool registry is not composed by build_server")
-    observed_tools = gateway_tools(
-        gateway_source + "\n" + "\n".join(path.read_text(encoding="utf-8") for path in gateway_host_tool_sources)
-    )
-    source_tools = validate_source_tool_surface(
-        observed_tools,
+    # The Gateway Owner verifies actual SDK tools/list against this manifest.
+    # This documentation check only compares declared and historical surfaces.
+    source_tools = declared_tool_names(
         _load_json(root / GATEWAY_SURFACE_MANIFEST.relative_to(ROOT)),
         service="ordivon-gateway",
     )

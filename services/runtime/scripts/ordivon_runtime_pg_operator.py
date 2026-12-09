@@ -724,6 +724,7 @@ def operator_fenced_install(
         "releaseEffect": request,
     })
     replaced = False
+    stop_requested = False
     stopped = False
     source_epoch = None
     try:
@@ -753,6 +754,8 @@ def operator_fenced_install(
             if active_executions(conn, row["job_id"]):
                 raise RuntimeError("new PG Job appeared before release cutover")
             require_release_preimage(args.install_dir, specs, baseline)
+            # The stop can take effect before the command returns or raises.
+            stop_requested = True
             DEPLOY["run"]([str(args.systemctl), "stop", args.service])
             stopped = True
             if active_executions(conn, row["job_id"]):
@@ -835,9 +838,17 @@ def operator_fenced_install(
             try:
                 require_release_preimage(args.install_dir, specs, baseline)
                 DEPLOY["run"]([str(args.systemctl),"start",args.service])
+                probe = pg_mcp_readiness(args, previous_image=True)
+                require_release_preimage(args.install_dir, specs, baseline)
+                rollback = {"serviceActive": True, "probe": probe}
             except Exception as resume_error:
                 status = "reconciliation_required"
                 rollback = {"error":str(resume_error),"suppressed":True}
+        elif stop_requested:
+            # A failed response does not establish whether systemd stopped the
+            # service. Preserve the effect identity for independent reconciliation.
+            status = "reconciliation_required"
+            rollback = {"error": "systemd stop outcome unknown", "suppressed": True}
         result = {
             "schemaVersion":2,"status":status,"commit":args.commit,
             "finishedAtMs":int(time.time()*1000),

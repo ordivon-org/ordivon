@@ -22,7 +22,7 @@ class NativeSmokeIsolationTests(unittest.TestCase):
                     def invoke(_):
                         return subprocess.run(
                             ["bash", str(ROOT / "processing/tests" / f"{name}.sh")],
-                            cwd=ROOT, env=env, capture_output=True, text=True, timeout=90,
+                            cwd=scratch, env=env, capture_output=True, text=True, timeout=90,
                         )
 
                     with ThreadPoolExecutor(max_workers=2) as pool:

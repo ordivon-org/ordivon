@@ -172,14 +172,12 @@ def test_repo_formal_json_source_rejects_ambiguous_or_nonstandard_evidence(
         module._load_json(source_file)
 
 
-def test_gateway_source_surface_is_owned_by_source_manifest() -> None:
+def test_declared_gateway_tools_reject_duplicates_before_set_projection() -> None:
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
-    observed = set(manifest["tools"])
-    module.validate_source_tool_surface(observed, manifest, service="ordivon-gateway")
-    mutated = copy.deepcopy(manifest)
-    mutated["tools"] = mutated["tools"][:-1]
-    with pytest.raises(module.ArchitectureDocsError, match="differs from source manifest"):
-        module.validate_source_tool_surface(observed, mutated, service="ordivon-gateway")
+    assert module.declared_tool_names(manifest, service="ordivon-gateway") == set(manifest["tools"])
+    manifest["tools"].append(manifest["tools"][0])
+    with pytest.raises(module.ArchitectureDocsError, match="duplicate"):
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 def test_gateway_cannot_become_authoritative() -> None:
@@ -203,23 +201,22 @@ def test_deployed_capability_set_is_exact() -> None:
         module.validate_deployed_graph(value)
 
 
-def test_current_harness_route_does_not_rewrite_historical_deployment() -> None:
+def test_historical_route_order_is_not_a_runtime_claim() -> None:
     deployed = graph()
-    source_routes = module.route_capabilities(
-        (ROOT / "services/gateway/src/ordivon_gateway/logic/routing.py").read_text(encoding="utf-8")
-    )
+    deployed["routers"]["capabilityRouter"]["capabilities"].reverse()
     module.validate_deployed_graph(deployed)
-    assert deployed["status"] == "HISTORICAL_DEPLOYED_SNAPSHOT_20260928"
-    assert set(deployed["routers"]["capabilityRouter"]["capabilities"]) == module.EXPECTED_CAPABILITIES
-    assert source_routes == module.EXPECTED_SOURCE_CAPABILITIES
-    # The historical September deployment snapshot is immutable; the live
-    # source has both the issuer-fenced Harness profile and a read-only
-    # discoverable native Linux release capability. Neither is installed
-    # merely because it appears in the source router.
-    assert source_routes - module.EXPECTED_CAPABILITIES == {
-        "execution.harness",
-        "runtime.release.linux",
-    }
+
+
+@pytest.mark.parametrize("bad_entry", ["execution.linux", {"capability": "execution.linux"}])
+def test_historical_route_list_rejects_repeated_or_ill_typed_entries(bad_entry: object) -> None:
+    deployed = graph()
+    routes = deployed["routers"]["capabilityRouter"]["capabilities"]
+    if isinstance(bad_entry, str):
+        routes.append(bad_entry)
+    else:
+        routes[0] = bad_entry
+    with pytest.raises(module.ArchitectureDocsError, match="capability set"):
+        module.validate_deployed_graph(deployed)
 
 
 def test_default_plugin_rejects_direct_owner_servers() -> None:
@@ -306,6 +303,40 @@ assert queue_spec is not None and queue_spec.loader is not None
 queue_module = importlib.util.module_from_spec(queue_spec)
 sys.modules[queue_spec.name] = queue_module
 queue_spec.loader.exec_module(queue_module)
+
+
+def test_queue_peak_lower_bound_never_imposes_a_same_timestamp_order() -> None:
+    from itertools import combinations_with_replacement, permutations
+
+    # Independent oracle: enumerate every legal ordering, then hide its subsecond order.
+    possible: dict[tuple[int, ...], set[int]] = {}
+    events = ((1, 1), (1, -1), (2, 1), (2, -1))
+    for order in permutations(range(4)):
+        if order.index(0) > order.index(1) or order.index(2) > order.index(3):
+            continue
+        depth = peak = 0
+        for idx in order:
+            depth += events[idx][1]
+            peak = max(peak, depth)
+        for ticks in combinations_with_replacement(range(4), 4):
+            key = tuple(ticks[order.index(idx)] for idx in range(4))
+            possible.setdefault(key, set()).add(peak)
+
+    def observed(key):
+        episodes = {}
+        for (pr, sign), tick in zip(events, key, strict=True):
+            if tick is not None:
+                episodes.setdefault(str(pr), []).append({
+                    "event": "added_to_merge_queue" if sign > 0 else "removed_from_merge_queue",
+                    "created_at": f"2026-12-09T00:00:{tick:02d}Z",
+                })
+        snap = queue_module.ProviderSnapshot("o/r", [{"number": 1}, {"number": 2}], episodes, [], {})
+        return queue_module.analyze(snap)["metrics"]["observedPeakQueueDepthLowerBound"]
+
+    for key, peaks in possible.items():
+        assert observed(key) == min(peaks), key
+    # An unmatched entry is a witness at one instant, not perpetual membership.
+    assert observed((0, None, 1, 2)) == 1
 
 
 def test_queue_telemetry_provider_projection_is_deterministic() -> None:
@@ -541,6 +572,83 @@ def test_ci_telemetry_keeps_termination_separate_from_economic_judgment() -> Non
     assert result["metrics"]["explicitAvoidableWasteRuns"] == 0
     assert result["metrics"]["stepSecondsByName"]["Verify affected owners"]["max"] == 30
     assert all(run["economicOutcome"] == "UNCLASSIFIED" for run in result["runs"])
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "expected"),
+    [
+        ("queued", None, "QUEUED"),
+        ("pending", None, "PENDING"),
+        ("requested", None, "REQUESTED"),
+        ("waiting", None, "WAITING"),
+        ("in_progress", None, "IN_PROGRESS"),
+        ("completed", "success", "SUCCESS"),
+        ("completed", "cancelled", "CANCELLED"),
+        ("completed", "failure", "FAILURE"),
+        ("completed", None, "UNKNOWN"),
+        (None, None, "UNKNOWN"),
+        ("future_status", None, "UNKNOWN"),
+    ],
+)
+def test_ci_telemetry_preserves_provider_lifecycle(status, conclusion, expected) -> None:
+    snapshot = ci_fixture()
+    run = {**snapshot.runs[0], "status": status, "conclusion": conclusion}
+    snapshot = ci_module.ProviderSnapshot("o/r", [run], {"101": []})
+    result = ci_module.project(ci_module.normalize(snapshot))
+    assert result["runs"][0]["terminationReason"] == expected
+    assert result["metrics"]["terminationReasonCounts"] == {expected: 1}
+    if status != "completed":
+        assert result["runs"][0]["economicOutcome"] == "PENDING"
+
+
+def test_ci_telemetry_counts_queued_and_running_separately() -> None:
+    snapshot = ci_fixture()
+    runs = [
+        {**run, "status": status, "conclusion": None}
+        for run, status in zip(snapshot.runs, ("queued", "in_progress"))
+    ]
+    snapshot = ci_module.ProviderSnapshot("o/r", runs, {"101": [], "102": []})
+    result = ci_module.project(ci_module.normalize(snapshot))
+    assert result["metrics"]["terminationReasonCounts"] == {
+        "IN_PROGRESS": 1,
+        "QUEUED": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "step_started", "wait"),
+    [
+        ("queued", None, None, None),
+        ("pending", None, None, None),
+        ("requested", None, None, None),
+        ("waiting", None, None, None),
+        ("completed", "skipped", None, None),
+        ("completed", "cancelled", None, None),
+        ("completed", "success", None, None),
+        ("in_progress", None, "2026-09-23T00:00:01Z", 0.0),
+        ("completed", "success", "2026-09-23T00:00:01Z", 0.0),
+        ("completed", "failure", "2026-09-23T00:00:01Z", 0.0),
+    ],
+)
+def test_ci_telemetry_wait_requires_observed_runner_start(
+    status, conclusion, step_started, wait
+) -> None:
+    snapshot = ci_fixture()
+    run = snapshot.runs[0]
+    job = {
+        **snapshot.jobs["101"][0],
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": "2026-09-23T00:00:01Z",
+        "started_at": "2026-09-23T00:00:01Z",
+        "steps": [{"name": "Set up job", "started_at": step_started}] if step_started else [],
+    }
+    result = ci_module.project(ci_module.normalize(
+        ci_module.ProviderSnapshot("o/r", [run], {"101": [job]})
+    ))
+    assert result["runs"][0]["jobs"][0]["runnerWaitSeconds"] == wait
+    assert result["metrics"]["rootVerificationRunnerWaitSeconds"]["count"] == int(wait is not None)
+    assert result["runs"][0]["jobs"][0]["startedAt"] == job["started_at"]
 
 
 def ci_waste_annotation():
@@ -2678,9 +2786,7 @@ def test_source_tool_surface_requires_exact_schema_integer(bad_version: object) 
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
     manifest["schemaVersion"] = bad_version
     with pytest.raises(module.ArchitectureDocsError, match="schemaVersion"):
-        module.validate_source_tool_surface(
-            set(manifest["tools"]), manifest, service="ordivon-gateway"
-        )
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, "1", 2, None])

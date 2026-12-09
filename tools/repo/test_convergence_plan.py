@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from itertools import combinations
+from functools import wraps
 import os
 import subprocess
 import sys
@@ -21,6 +22,23 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+
+
+class GatewayObservationSelectionTests(unittest.TestCase):
+    def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
+        for path, want in (
+            ("services/gateway/formal/GatewayOwnerObservationR1.reachability.cfg", True),
+            ("services/gateway/src/ordivon_gateway/logic/runtime_status.py", True),
+            ("services/runtime/formal/toolchain.lock.json", True),
+            ("services/gateway/mcp-surface.json", False),
+            ("services/gateway/formal/GatewayRoutingR1.tla", False),
+            ("README.md", False),
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIs(plan["gatewayOwnerObservationFormal"], want)
+                if want or path.startswith("services/gateway/"):
+                    self.assertIn("gateway:verify", plan["queueVerifyTasks"])
 
 
 class CandidateSourceRedundancyTests(unittest.TestCase):
@@ -559,7 +577,39 @@ class SourceCutGitEnvironmentTests(unittest.TestCase):
                 os.chdir(original)
 
 
+def _reuse_fixed_native_mise_validation(test):
+    """Reuse only the identical native call during a fixed-manifest test sweep."""
+    @wraps(test)
+    def wrapped(self):
+        root_tasks = MODULE.ROOT_TASKS_PATH
+        source = root_tasks.read_bytes()
+        command = ["mise", "--cd", str(root_tasks.parent), "tasks", "validate", "--json"]
+        options = dict(capture_output=True, text=True, timeout=30, check=False)
+        run = subprocess.run
+        before = run(command, **options)
+        self.assertEqual(before.returncode, 0, before.stderr)
+
+        def run_or_reuse(*args, **kwargs):
+            if len(args) == 1 and args[0] == command and kwargs == options:
+                return subprocess.CompletedProcess(
+                    list(command), before.returncode, before.stdout, before.stderr
+                )
+            return run(*args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", new=run_or_reuse):
+            test(self)
+        self.assertEqual(root_tasks.read_bytes(), source)
+        after = run(command, **options)
+        self.assertEqual(
+            (after.returncode, after.stdout, after.stderr),
+            (before.returncode, before.stdout, before.stderr),
+        )
+
+    return wrapped
+
+
 class ConvergencePlanTests(unittest.TestCase):
+    @_reuse_fixed_native_mise_validation
     def test_all_native_owner_combinations_preserve_mandatory_queue_closure(self) -> None:
         """A finite consumer CDC bridge for existing R2.1 monotone-impact laws.
 
@@ -1439,6 +1489,7 @@ class ConvergencePlanTests(unittest.TestCase):
         all_tasks = [item.queue_task for item in MODULE.affected_owners.OWNERS]
         MODULE.validate_queue_task_selection(all_owners, all_tasks)
 
+    @_reuse_fixed_native_mise_validation
     def test_every_real_single_and_pair_owner_source_change_rejects_queue_omissions(self) -> None:
         """R2.1 finite source-consumer closure: all registered owner roots, every pair.
 
@@ -1855,6 +1906,10 @@ class ConvergencePlanTests(unittest.TestCase):
             )
             self.assertEqual(cross_cutting["queueClass"], "CROSS_CUTTING")
             self.assertEqual(cross_cutting["verificationOwners"], ["scoped-runtime"])
+            scoped = MODULE.build_plan(changed_files=["mise.toml"], owners=(scoped_owner,),
+                                       dependency_path=path)
+            self.assertFalse(scoped["gatewayOwnerObservationFormal"])
+            self.assertEqual(scoped["verificationOwners"], ["scoped-runtime"])
 
     def test_pinned_upstream_formal_tool_is_not_a_runtime_business_owner_dependency(self) -> None:
         """A public mathematical tool may be shared without merging owner scopes."""

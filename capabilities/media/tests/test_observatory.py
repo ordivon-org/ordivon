@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+import statistics
 import unittest
 from unittest.mock import patch
 
 from ordivon_studio.observatory_analysis import (
     analyze_snapshot,
     build_matched_pairs,
+    paired_feature_contrasts,
     title_features,
 )
 from ordivon_studio.observatory_apple_music import collect_apple_music
@@ -96,6 +99,44 @@ class CulturalObservatoryTest(unittest.TestCase):
                 analyze_snapshot({**payload, "snapshotDigest": bad})
         with self.assertRaisesRegex(ValueError, "snapshotDigest"):
             analyze_snapshot({**payload, "observations": [], "failures": [{"provider": "x"}], "snapshotDigest": digest})
+
+    def test_undefined_standardized_contrast_preserves_observed_difference(self) -> None:
+        def observation(title: str) -> dict:
+            return {
+                "artifact": {"title": title, "publishedAt": "2026-08-11T10:00:00Z"},
+                "observedAt": "2026-08-11T12:00:00Z",
+            }
+
+        cases = [
+            ([1], 1.0, None, "insufficient-pairs"),
+            ([1, 1], 1.0, None, "zero-variance"),
+            ([-1, -1], -1.0, None, "zero-variance"),
+            ([0, 0], 0.0, None, "zero-variance"),
+            ([1, 2], 1.5, 3.0, "defined"),
+            ([-1, 1], 0.0, 0.0, "defined"),
+        ]
+        for differences, mean, standardized, standing in cases:
+            with self.subTest(differences=differences):
+                pairs = [
+                    {
+                        "candidate": observation("a" * (3 + delta)),
+                        "control": observation("a" * 3),
+                    }
+                    for delta in differences
+                ]
+                rows = paired_feature_contrasts(pairs)
+                row = next(item for item in rows if item["feature"] == "titleChars")
+                self.assertEqual(row["pairCount"], len(differences))
+                self.assertEqual(row["meanCandidateMinusControl"], mean)
+                self.assertEqual(row["pairedStandardizedDifference"], standardized)
+                self.assertEqual(row["standardizedDifferenceStanding"], standing)
+                self.assertEqual(row["differencePopulationStdDev"], statistics.pstdev(differences))
+                self.assertEqual(row["candidateGreaterRate"], sum(d > 0 for d in differences) / len(differences))
+                self.assertEqual(row["equalRate"], sum(d == 0 for d in differences) / len(differences))
+                defined = [item["pairedStandardizedDifference"] is not None for item in rows]
+                self.assertEqual(defined, sorted(defined, reverse=True))
+                json.dumps(rows, allow_nan=False)
+        self.assertEqual(paired_feature_contrasts([]), [])
 
     def test_matched_analysis_is_explicitly_noncausal(self) -> None:
         def item(provider: str, basis: str, external_id: str, title: str, section: str = "") -> dict:
