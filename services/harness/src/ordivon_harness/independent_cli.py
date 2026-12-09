@@ -104,28 +104,29 @@ def dispatch(args, *, clock_ms) -> dict[str, object]:
             "schema": schema,
             "run": projection,
         }
-    if command == "inspect":
+    if command in {"inspect", "explain"}:
         with store_factory() as store:
-            return _inspect(
+            inspected = _inspect(
                 store, args.harness_run_id, schema=schema, clock_ms=clock_ms,
                 allow_legacy_read=True,
             )
-    if command == "explain":
-        with store_factory() as store:
-            inspected = _inspect(store, args.harness_run_id, schema=schema, clock_ms=clock_ms)
+        if command == "explain":
             inspected["proofBoundaries"] = {
-                "durable": (
+                "durable": inspected.get(
+                    "proofBoundary",
                     "Run/Contract/Provider/Snapshot/Recovery objects are exact Harness "
-                    "Journal/CAS projections"
+                    "Journal/CAS projections",
                 ),
                 "processLocal": (
+                    "Historical readback has no executable in-process composition"
+                    if inspected.get("currentAdmissionValid") is False else
                     "fresh durable inspection does not infer whether an application-owned "
                     "Adapter or Runtime client is currently live; use HarnessAgentRun.explain() "
                     "for validated in-process composition"
                 ),
                 "external": "Provider/Runtime/domain liveness and world truth are not claimed",
             }
-            return inspected
+        return inspected
     if command == "run":
         contract = _load_contract(args.contract)
         if gateway is None:
