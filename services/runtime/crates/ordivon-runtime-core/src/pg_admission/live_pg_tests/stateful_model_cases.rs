@@ -678,22 +678,27 @@ fn pg18_mixed_cancel_terminal_observe_replay_history() {
         let mut history: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
         drop(setup);
         let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
-        let call = clock.elapsed().as_nanos() as u64;
-        let PgJobReadback::Observed(s) = observer
-            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
-            .unwrap()
-        else {
-            panic!("final read")
+        let observe = |observer: &mut PgAdmissionStore,
+                       history: &mut Vec<serde_json::Value>,
+                       client| {
+            let call = clock.elapsed().as_nanos() as u64;
+            let PgJobReadback::Observed(s) = observer
+                .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+                .unwrap()
+            else {
+                panic!("history observation unavailable")
+            };
+            let returned = clock.elapsed().as_nanos() as u64;
+            history.push(serde_json::json!({"client":client,"call":call,"returned":returned,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
+            Model {
+                cancel_at: (s.desired_state == "cancelled").then_some(cancel.observed_at_ms),
+                outcome: s
+                    .resolution
+                    .as_ref()
+                    .map(|o| OUTCOMES.into_iter().find(|x| *x == o).unwrap()),
+            }
         };
-        let returned = clock.elapsed().as_nanos() as u64;
-        history.push(serde_json::json!({"client":4,"call":call,"returned":returned,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
-        let model = Model {
-            cancel_at: (s.desired_state == "cancelled").then_some(cancel.observed_at_ms),
-            outcome: s
-                .resolution
-                .as_ref()
-                .map(|o| OUTCOMES.into_iter().find(|x| *x == o).unwrap()),
-        };
+        let model = observe(&mut observer, &mut history, 4);
         check(&mut scratch, &mut observer, &input, &model);
         for table in [
             "jobs",
@@ -717,21 +722,7 @@ fn pg18_mixed_cancel_terminal_observe_replay_history() {
             other => panic!("replay {other:?}"),
         };
         history.push(serde_json::json!({"client":5,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"terminal","response":response}));
-        let call = clock.elapsed().as_nanos() as u64;
-        let PgJobReadback::Observed(s) = observer
-            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
-            .unwrap()
-        else {
-            panic!("replay read")
-        };
-        history.push(serde_json::json!({"client":5,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
-        let model = Model {
-            cancel_at: (s.desired_state == "cancelled").then_some(cancel.observed_at_ms),
-            outcome: s
-                .resolution
-                .as_ref()
-                .map(|o| OUTCOMES.into_iter().find(|x| *x == o).unwrap()),
-        };
+        let model = observe(&mut observer, &mut history, 5);
         check(&mut scratch, &mut observer, &input, &model);
         // A new qualified read, not an automatic replay of a failed CAS,
         // supplies the fresh version if the Job remains unresolved.
@@ -760,14 +751,7 @@ fn pg18_mixed_cancel_terminal_observe_replay_history() {
         // Lose the local receipt, reconnect, observe, then exact replay.
         drop(observer);
         let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
-        let call = clock.elapsed().as_nanos() as u64;
-        let PgJobReadback::Observed(s) = observer
-            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
-            .unwrap()
-        else {
-            panic!("recovery read")
-        };
-        history.push(serde_json::json!({"client":6,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
+        observe(&mut observer, &mut history, 6);
         let expected = Model {
             outcome: Some(outcome),
             ..model
