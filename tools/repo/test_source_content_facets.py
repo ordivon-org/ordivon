@@ -84,7 +84,10 @@ class SourceContentFacetTests(unittest.TestCase):
                     call()
                 self.assertEqual(snapshot(), before)
             # Explicit acquisition is a different effect, and replay succeeds.
-            native(reader, "fetch", "--no-tags", "origin", oid)
+            # Explicit fixture acquisition must finish before the snapshot.
+            # Git may otherwise run detached automatic maintenance and change
+            # the object store (including maintenance.lock) during observation.
+            native(reader, "fetch", "--no-auto-maintenance", "--no-tags", "origin", oid)
             acquired = snapshot()
             sizes = M.batch_sizes(reader, [oid])
             self.assertEqual(M.batch_contents(reader, [oid], sizes)[oid], b"unique local source\n")
