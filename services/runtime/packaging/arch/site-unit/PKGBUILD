@@ -1,0 +1,16 @@
+# Independently versioned site configuration; stage the exact approved unit
+# beside this recipe. Never add it to a binary release rollback inventory.
+pkgname=ordivon-runtime-site-unit
+pkgver=1
+pkgrel=2
+pkgdesc='Ordivon PostgreSQL Runtime site service declaration'
+arch=('any')
+license=('Apache-2.0')
+depends=('ordivon-runtime-pg-payload' 'systemd' 'postgresql')
+options=('!strip' '!debug')
+source=('ordivon-runtime.service')
+sha256sums=('087e13bf1353e632571b34a00cbdfda11ada5292fad4388a919391d60682a05e')
+backup=('etc/systemd/system/ordivon-runtime.service')
+package() {
+  install -Dm644 "$srcdir/ordivon-runtime.service" "$pkgdir/etc/systemd/system/ordivon-runtime.service"
+}
