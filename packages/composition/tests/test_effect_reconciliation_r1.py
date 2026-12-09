@@ -401,8 +401,8 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         assert result["recommendedNextRead"] == expected
         assert result["operationRef"] == op
         assert result["effectRef"] == effect
-        assert not any(
-            result[key]
+        assert all(
+            result[key] is False
             for key in (
                 "automaticRetryAdmissible",
                 "providerEffectEstablished",
