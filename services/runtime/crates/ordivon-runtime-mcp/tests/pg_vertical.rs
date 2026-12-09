@@ -2637,6 +2637,7 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
 
     let denied = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: workspace_id.clone(),
             force: false,
@@ -2820,6 +2821,7 @@ fn pg_workspace_close_observes_admission_committed_while_waiting_for_global_lock
     let closer = thread::spawn(move || {
         close_started.send(()).unwrap();
         runtime_for_close.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: id_for_close,
             force: false,

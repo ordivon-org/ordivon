@@ -493,7 +493,9 @@ fn reconcile_closing_workspace(
     let workspace_id = &request.workspace_id;
     validate_open_identity(&closing.record, workspace_id)?;
     let record = bind_workspace_record_path(config, workspace_id, closing.record)?;
-    if closing.force != request.force || closing.consumer_released != request.consumer_released {
+    if closing.force != request.force || closing.consumer_released != request.consumer_released
+        || closing.age24_fence != request.age24_fence
+    {
         return Err(UniversalExecError::new(
             UniversalExecErrorCode::WorkspaceStateMismatch,
             "Workspace closing reconciliation requires the originally admitted close parameters",
@@ -618,7 +620,7 @@ fn reconcile_closing_workspace(
         }
         cleanup_workspace_caches(config, workspace_id)?;
     }
-    write_closed_workspace_record(record_path, Some(closing.source_state_digest.clone()))?;
+    write_closed_workspace_record(record_path, Some(closing.source_state_digest.clone()), closing.age24_fence)?;
     Ok(WorkspaceCloseResult {
         workspace_id: workspace_id.clone(),
         removed: target_meta.is_some(),
@@ -748,7 +750,21 @@ pub(crate) fn remove_git_workspace(
     config: &UniversalExecutorConfig,
     request: &WorkspaceCloseRequest,
 ) -> Result<WorkspaceCloseResult, UniversalExecError> {
+    remove_git_workspace_checked(config, request, None)
+}
+
+/// The optional precondition is evaluated for a new OPEN close before any
+/// irreversible worktree/cache effect. Existing closing intents/tombstones
+/// continue through the original reconciliation path.
+pub(crate) fn remove_git_workspace_checked(
+    config: &UniversalExecutorConfig,
+    request: &WorkspaceCloseRequest,
+    check_open: Option<&dyn Fn(u128) -> Result<(), UniversalExecError>>,
+) -> Result<WorkspaceCloseResult, UniversalExecError> {
     request.validate_shape()?;
+    if request.age24_fence.is_some() != check_open.is_some() {
+        return Err(invalid("age24Fence requires the native PG admission fence", "age24Fence"));
+    }
     config.ensure_store()?;
     // Never inspect the private Git candidate before the existing lifecycle
     // quiescence fence; an already-running nonroot task could still commit
@@ -759,6 +775,14 @@ pub(crate) fn remove_git_workspace(
     let target = config.workspace_path(&request.workspace_id);
 
     if !record_path.exists() {
+        if check_open.is_some() {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::RevisionMismatch,
+                "cannot establish age-qualified retirement without Workspace identity",
+                Some("workspaceId"),
+                false,
+            ));
+        }
         if target.exists() {
             return Err(UniversalExecError::new(
                 UniversalExecErrorCode::MetadataCorrupt,
@@ -787,6 +811,14 @@ pub(crate) fn remove_git_workspace(
     let bytes = read_workspace_record_bytes(&record_path)?;
     if let Some(closed) = decode_closed_workspace_record(&bytes)? {
         validate_closed_identity(&closed, &request.workspace_id)?;
+        if request.age24_fence.is_some() && request.age24_fence != closed.age24_fence {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::RevisionMismatch,
+                "closed Workspace does not have the requested age24Fence",
+                Some("age24Fence"),
+                false,
+            ));
+        }
         if let Some(expected) = &request.expected_source_state_digest {
             if closed.source_state_digest.as_deref() != Some(expected.as_str()) {
                 return Err(UniversalExecError::new(
@@ -813,6 +845,9 @@ pub(crate) fn remove_git_workspace(
         &request.workspace_id,
         decode_open_workspace_record(&bytes, &request.workspace_id)?,
     )?;
+    if let Some(check) = check_open {
+        check(record.created_unix_ms)?;
+    }
 
     #[cfg(target_os = "linux")]
     ensure_no_closing_workspace_systemd_consumer(&target)?;
@@ -849,7 +884,7 @@ pub(crate) fn remove_git_workspace(
             ));
         }
         cleanup_workspace_caches(config, &request.workspace_id)?;
-        write_closed_workspace_record(&record_path, None)?;
+        write_closed_workspace_record(&record_path, None, None)?;
         return Ok(WorkspaceCloseResult {
             workspace_id: request.workspace_id.clone(),
             removed: false,
@@ -910,7 +945,7 @@ pub(crate) fn remove_git_workspace(
         } else {
             remove_residual_workspace_directory(&target)?;
         }
-        write_closed_workspace_record(&record_path, None)?;
+        write_closed_workspace_record(&record_path, None, None)?;
         return Ok(WorkspaceCloseResult {
             workspace_id: request.workspace_id.clone(),
             removed: true,
@@ -953,7 +988,7 @@ pub(crate) fn remove_git_workspace(
             )?;
             cleanup_workspace_caches(config, &request.workspace_id)?;
             remove_git_worktree_from_workspace(&recorded, true)?;
-            write_closed_workspace_record(&record_path, None)?;
+            write_closed_workspace_record(&record_path, None, None)?;
             return Ok(WorkspaceCloseResult {
                 workspace_id: request.workspace_id.clone(),
                 removed: true,
@@ -1006,11 +1041,12 @@ pub(crate) fn remove_git_workspace(
         final_head,
         force: request.force,
         consumer_released: request.consumer_released,
+        age24_fence: request.age24_fence.clone(),
     };
     write_json_atomic(&record_path, &closing)?;
     cleanup_workspace_caches(config, &request.workspace_id)?;
     remove_git_worktree_from_workspace(&recorded, request.force)?;
-    write_closed_workspace_record(&record_path, Some(source_state_digest.clone()))?;
+    write_closed_workspace_record(&record_path, Some(source_state_digest.clone()), request.age24_fence.clone())?;
     Ok(WorkspaceCloseResult {
         workspace_id: request.workspace_id.clone(),
         removed: true,
@@ -1104,6 +1140,7 @@ fn cleanup_workspace_caches(
 fn write_closed_workspace_record(
     record_path: &Path,
     source_state_digest: Option<String>,
+    age24_fence: Option<WorkspaceAge24Fence>,
 ) -> Result<(), UniversalExecError> {
     let closed = ClosedWorkspaceRecord {
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
@@ -1113,6 +1150,7 @@ fn write_closed_workspace_record(
         _legacy_source_revision: None,
         _legacy_final_head: None,
         source_state_digest,
+        age24_fence,
         _legacy_closed_unix_ms: None,
         _legacy_removal_result: None,
     };
@@ -1807,6 +1845,7 @@ mod durable_closing_intent_tests {
                 assert_eq!(git(workspace, &["rev-parse", "HEAD"]), record.source_revision);
                 assert_eq!(workspace_source_state_digest_at(workspace).unwrap(), digest);
                 let request = WorkspaceCloseRequest {
+                    age24_fence: None,
                     schema_version: 1,
                     workspace_id: record.workspace_id.clone(),
                     expected_source_state_digest: Some(digest.clone()),
@@ -1918,6 +1957,7 @@ mod durable_closing_intent_tests {
         let changed_digest = workspace_source_state_digest_at(workspace).unwrap();
         assert_ne!(changed_digest, original_digest);
         let mut request = WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             expected_source_state_digest: Some(changed_digest.clone()),
@@ -2108,6 +2148,7 @@ mod durable_closing_intent_tests {
             final_head: git(Path::new(&record.workspace_path), &["rev-parse", "HEAD"]),
             force: false,
             consumer_released: true,
+            age24_fence: None,
         };
         write_json_atomic(
             &config.workspace_record_path(&record.workspace_id),
@@ -2115,6 +2156,7 @@ mod durable_closing_intent_tests {
         )
         .expect("durably recorded first-class close intent");
         WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             force: false,
@@ -2142,6 +2184,7 @@ mod durable_closing_intent_tests {
         assert!(issue.error.message.contains("CLOSING"));
 
         let unauthorized = WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             force: false,
@@ -2400,9 +2443,54 @@ mod durable_closing_intent_tests {
     }
 
     #[test]
+    fn age24_close_persists_generation_and_replay_requires_exact_witness() {
+        let (_temp, config, mut record, digest) = source_workspace("ws-age24-replay");
+        record.created_unix_ms = now_unix_ms().unwrap() - 25 * 60 * 60 * 1000;
+        let path = config.workspace_record_path(&record.workspace_id);
+        write_json_atomic(&path, &record).unwrap();
+        let fence = WorkspaceAge24Fence {
+            created_ms: record.created_unix_ms,
+            activity_generation: 0,
+            last_created_ms: None,
+        };
+        let request = WorkspaceCloseRequest {
+            schema_version: 1,
+            workspace_id: record.workspace_id.clone(),
+            force: false,
+            consumer_released: false,
+            expected_source_state_digest: Some(digest.clone()),
+            age24_fence: Some(fence.clone()),
+        };
+        // Legacy execution cannot silently ignore the age precondition.
+        assert!(remove_git_workspace(&config, &request).is_err());
+        assert!(Path::new(&record.workspace_path).is_dir());
+        let check = |created| {
+            assert_eq!(created, fence.created_ms);
+            Ok(())
+        };
+        let closed = remove_git_workspace_checked(&config, &request, Some(&check)).unwrap();
+        assert!(closed.removed);
+        let stored = decode_closed_workspace_record(&read_workspace_record_bytes(&path).unwrap())
+            .unwrap().unwrap();
+        assert_eq!(stored.age24_fence, Some(fence));
+        // Once closed, replay uses the original persisted witness rather than
+        // an open-record timestamp or a reconstructed current Job count.
+        let never_check = |_| -> Result<(), UniversalExecError> {
+            panic!("closed replay must not evaluate an OPEN precondition")
+        };
+        let replay = remove_git_workspace_checked(&config, &request, Some(&never_check)).unwrap();
+        assert_eq!(replay.closure_disposition, WorkspaceClosureDisposition::AlreadyClosed);
+        let mut wrong = request.clone();
+        wrong.age24_fence.as_mut().unwrap().activity_generation = 1;
+        wrong.age24_fence.as_mut().unwrap().last_created_ms = Some(1);
+        assert!(remove_git_workspace_checked(&config, &wrong, Some(&never_check)).is_err());
+    }
+
+    #[test]
     fn normal_close_produces_exact_closed_record_not_intermediate_closing() {
         let (_temp, config, record, digest) = source_workspace("ws-close-uninterrupted");
         let request = WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             force: false,

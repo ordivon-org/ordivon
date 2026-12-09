@@ -48,6 +48,61 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+// Physical projection of the existing Claim model: each held pin prevents close.
+// Logical finalization and independent recipient acceptance remain separate obligations.
+fn verify_release_order(
+    rt: &PgRuntime,
+    admin: &mut postgres::Client,
+    close: &WorkspaceCloseRequest,
+    claims: [(&WorkspaceClaimKeyRequest, &WorkspaceClaimProjection); 2],
+) {
+    let mut released = Vec::new();
+    for (key, claim) in claims {
+        assert!(matches!(
+            rt.close_workspace(close),
+            Err(RuntimeError {
+                code: RuntimeErrorCode::ConcurrencyLimit,
+                ..
+            })
+        ));
+        let observed = rt.get_workspace_claim("disposable-principal", key).unwrap();
+        assert_eq!(observed.claim_id, claim.claim_id);
+        assert_eq!(observed.state, "held");
+        let result = rt
+            .release_workspace_claim("disposable-principal", key)
+            .unwrap();
+        assert_eq!(result.claim_id, claim.claim_id);
+        assert_eq!(result.state, "released");
+        let replay = rt
+            .release_workspace_claim("disposable-principal", key)
+            .unwrap();
+        assert_eq!(replay.claim_id, result.claim_id);
+        assert_eq!(replay.state, result.state);
+        assert_eq!(replay.updated_at_ms, result.updated_at_ms);
+        released.push(result.claim_id.clone());
+        let rows = admin
+            .query(
+                "SELECT claim_id, state FROM workspace_consumer_claims WHERE workspace_id=$1",
+                &[&close.workspace_id],
+            )
+            .unwrap();
+        assert_eq!(rows.len(), claims.len());
+        for row in rows {
+            let id: String = row.get(0);
+            let state: String = row.get(1);
+            assert!(claims.iter().any(|(_, original)| original.claim_id == id));
+            assert_eq!(
+                state,
+                if released.contains(&id) {
+                    "released"
+                } else {
+                    "held"
+                }
+            );
+        }
+    }
+}
+
 /// Tests the Rust Runtime source path against physical Git+Postgres with
 /// the same independently qualified app-role restrictions as the server.
 /// Never connect this to production: requires a disposable PG18 database.
@@ -372,81 +427,45 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         client_request_id: other_request.client_request_id.clone(),
     };
     let close = WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: workspace_id.into(),
         force: false,
         consumer_released: true,
         expected_source_state_digest: Some(edited_digest),
     };
-    assert!(
-        matches!(
-            rt.close_workspace(&close),
-            Err(RuntimeError {
-                code: RuntimeErrorCode::ConcurrencyLimit,
-                ..
-            })
-        ),
-        "caller consumerReleased=true cannot override both held logical Runs"
-    );
-    assert_eq!(
-        rt.release_workspace_claim("disposable-principal", &key)
-            .unwrap()
-            .state,
-        "released"
-    );
-    assert_eq!(
-        rt.release_workspace_claim("disposable-principal", &key)
-            .unwrap()
-            .state,
-        "released",
-        "release response-loss replay is idempotent"
-    );
-    assert!(
-        matches!(
-            rt.close_workspace(&close),
-            Err(RuntimeError {
-                code: RuntimeErrorCode::ConcurrencyLimit,
-                ..
-            })
-        ),
-        "Run B remains held even after Run A releases"
-    );
-    assert_eq!(
-        rt.get_workspace_claim("disposable-principal", &other_key)
-            .unwrap()
-            .claim_id,
-        other_claim.claim_id,
-    );
-    assert_eq!(
-        rt.release_workspace_claim("disposable-principal", &other_key)
-            .unwrap()
-            .state,
-        "released"
+    verify_release_order(
+        &rt,
+        &mut admin,
+        &close,
+        [(&key, &claim), (&other_key, &other_claim)],
     );
     #[cfg(target_os = "linux")]
     {
         let (operation, live, binary, edited_head, edited_digest) = cache_fixture;
         // PG unsettled Job and external physical consumer each block effects.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(rt
-            .detach_incremental_cache(
+        assert!(
+            rt.detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| panic!("held reservation must block before process observation")
             )
-            .is_err());
+            .is_err()
+        );
         admin.execute("UPDATE concurrency_reservations SET state='released' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(rt
-            .detach_incremental_cache(
+        assert!(
+            rt.detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| Err(io("physical consumer still present"))
             )
-            .is_err());
+            .is_err()
+        );
         assert!(live.is_dir());
         // Physical observation callback is a controlled fixture. The native
         // PG, filesystem, immutable markers and rename are real.
@@ -487,11 +506,12 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             fs::read(live.join("new-output")).unwrap(),
             b"new independent generation"
         );
-        assert!(rt
-            .dispose_detached_incremental_cache(operation, |_| Err(io(
+        assert!(
+            rt.dispose_detached_incremental_cache(operation, |_| Err(io(
                 "retained detached consumer"
             )))
-            .is_err());
+            .is_err()
+        );
         assert!(detached.is_dir());
         rt.dispose_detached_incremental_cache(operation, |_| Ok(()))
             .unwrap();
@@ -515,9 +535,10 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         );
         assert_eq!(fs::read(journal.join("result.json")).unwrap(), plan);
         // Completed operation recovery cannot be rebound to another source.
-        assert!(rt
-            .retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
-            .is_err());
+        assert!(
+            rt.retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
+                .is_err()
+        );
         // A new held Job may use the regenerated live cache, but replay of
         // the old already-disposed generation has no new physical effect.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
@@ -710,6 +731,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     let close_race = thread::spawn(move || {
         b2.wait();
         rt2.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: race_id.into(),
             force: false,
@@ -732,6 +754,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         )
         .unwrap();
         rt.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: race_id.into(),
             force: false,
@@ -811,6 +834,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         "same principal/request may not be replayed against a new store"
     );
     rt.close_workspace(&WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: shared_id.into(),
         force: false,
@@ -821,6 +845,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     assert!(
         matches!(
             second.close_workspace(&WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: 1,
                 workspace_id: shared_id.into(),
                 force: false,
@@ -839,6 +864,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         .unwrap();
     second
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: shared_id.into(),
             force: false,
@@ -846,6 +872,51 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             expected_source_state_digest: None,
         })
         .unwrap();
+    // Reverse the order on an independent native workspace. Observe the
+    // same physical pin conservation law for both release permutations.
+    let reverse_id = "ws-claim-reverse-release";
+    rt.open_workspace(&GitWorkspaceCreateRequest {
+        schema_version: 1,
+        workspace_id: reverse_id.into(),
+        source_repo: repo.to_string_lossy().into_owned(),
+        source_revision: original,
+    })
+    .unwrap();
+    let reverse_digest = universal::workspace_source_state_digest(&config, reverse_id).unwrap();
+    let reverse_request = |name: &str| WorkspaceClaimReserveRequest {
+        schema_version: 1,
+        workspace_id: reverse_id.into(),
+        client_request_id: format!("reverse-{name}"),
+        run_ref: format!("reverse-run-{name}"),
+        expected_source_state_digest: reverse_digest.clone(),
+    };
+    let ra = reverse_request("A");
+    let rb = reverse_request("B");
+    let ca = rt
+        .reserve_workspace_claim("disposable-principal", &ra)
+        .unwrap();
+    let cb = rt
+        .reserve_workspace_claim("disposable-principal", &rb)
+        .unwrap();
+    let ka = WorkspaceClaimKeyRequest {
+        schema_version: 1,
+        client_request_id: ra.client_request_id,
+    };
+    let kb = WorkspaceClaimKeyRequest {
+        schema_version: 1,
+        client_request_id: rb.client_request_id,
+    };
+    let reverse_close = WorkspaceCloseRequest {
+        age24_fence: None,
+        schema_version: 1,
+        workspace_id: reverse_id.into(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(reverse_digest),
+    };
+    verify_release_order(&rt, &mut admin, &reverse_close, [(&kb, &cb), (&ka, &ca)]);
+    assert!(rt.close_workspace(&reverse_close).unwrap().removed);
+    assert!(!config.workspace_path(reverse_id).exists());
     drop(second);
     drop(rt);
     drop(admin);
