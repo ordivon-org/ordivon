@@ -55,9 +55,27 @@ export ORDIVON_TLA_TOOLS_JAR="$("$runtime_root/scripts/tla-formal" ensure)"
   )
   formal_cut_before="$(sha256sum "${formal_cut_files[@]}")"
   java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tla2sany.SANY Lego21OwnerBoundary.tla
+  cover_dir="$(mktemp -d)"
+  trap 'rm -rf "$cover_dir"' EXIT
+  cp Lego21OwnerBoundary.tla "$cover_dir/"
   for cfg in Lego21OwnerBoundary.cfg Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.direct-egress.cfg Lego21OwnerBoundary.harness-local.cfg; do
     java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "$cfg" Lego21OwnerBoundary.tla
+    # Safety can pass vacuously when normal completion is unreachable.
+    cp "$cfg" "$cover_dir/"
+    printf '\nINVARIANT HostAcceptanceUnreachable\n' >> "$cover_dir/$cfg"
+    cover_rc=0
+    (cd "$cover_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "$cfg" Lego21OwnerBoundary.tla) >"$cover_dir/cover.log" 2>&1 || cover_rc=$?
+    if [[ "$cover_rc" -ne 12 ]] ||
+       ! grep -Fxq 'Error: Invariant HostAcceptanceUnreachable is violated.' "$cover_dir/cover.log" ||
+       ! grep -Fq 'host = "accepted"' "$cover_dir/cover.log"; then
+      cat "$cover_dir/cover.log" >&2
+      echo "TLC normal Host acceptance not witnessed: $cfg" >&2
+      exit 1
+    fi
+    echo "TLC normal Host acceptance reachable: $cfg"
   done
+  rm -rf "$cover_dir"
+  trap - EXIT
   # Non-vacuity: require a reachable post-admission Network degradation.
   # This intentionally false invariant must be falsified by native TLC.
   probe_output="$(mktemp)"
