@@ -350,8 +350,17 @@ class HarnessAgentRun:
         unsettled Provider/Tool lists are not a computed no-pending proof;
         sourceStanding=blocked must never be upgraded to source-settled.
         """
+        from .store_errors import HarnessRevisionConflict
+
         with self._open_store() as store:
-            return self._continuity(store).inspect_finalization_source()
+            continuity = self._continuity(store)
+            assessment = continuity.inspect_finalization_source()
+            issued = continuity.inspect_issued_tool_sources()
+            if any(assessment[key] != issued[key] for key in (
+                "harnessRunId", "contractDigest", "toolGrantDigest", "runRevision"
+            )):
+                raise HarnessRevisionConflict("Run changed during finalization source handoff")
+            return {**assessment, "issuedToolSources": issued}
 
     def explain(self) -> dict[str, JsonValue]:
         """Project the validated in-process Harness composition."""

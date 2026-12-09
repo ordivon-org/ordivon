@@ -990,6 +990,14 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         self.assertEqual(done["externalDeliveryStanding"], "unknown")
         self.assertEqual(done["runtimeClaimStanding"], "unknown")
         self.assertIsNotNone(done["terminalEventId"])
+        handoff = resumed.inspect_finalization_source()
+        issued = handoff.pop("issuedToolSources")
+        self.assertEqual(handoff, done)
+        self.assertEqual(issued, resumed.inspect_issued_tool_sources())
+        self.assertEqual(issued["runRevision"], done["runRevision"])
+        self.assertEqual(issued["originalRunIssuedCount"], 0)
+        self.assertFalse(issued["safeToAcknowledgeNoFutureSpawn"])
+
 
     def test_nonterminal_finalizer_reports_actual_pending_tool_sources(self) -> None:
         """PAUSED/nonterminal is blocked, but its original PG pending Tool
@@ -2180,6 +2188,12 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         public_source = public_run.inspect_issued_tool_sources()
         self.assertEqual(public_source["issuedIntents"], issued["issuedIntents"])
         self.assertFalse(public_source["safeToAcknowledgeNoFutureSpawn"])
+        handoff = public_run.inspect_finalization_source()
+        self.assertEqual(handoff["sourceStanding"], "blocked")
+        self.assertEqual(handoff["issuedToolSources"], public_source)
+        self.assertEqual(handoff["runRevision"], public_source["runRevision"])
+        self.assertEqual(handoff["runtimeClaimStanding"], "unknown")
+
 
     def test_issued_epoch_rejects_reused_runtime_client_request_id(self) -> None:
         """A second prepared Intent cannot reuse the first Runtime Job key."""
