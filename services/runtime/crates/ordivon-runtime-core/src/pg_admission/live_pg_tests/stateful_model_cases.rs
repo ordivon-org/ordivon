@@ -119,7 +119,7 @@ fn check(
     }
 }
 
-fn run_trace(dsn: &str, trace: &[(usize, u8, usize)]) {
+fn run_trace(dsn: &str, trace: &[(usize, u8, usize)], expected: Option<&[(bool, i64)]>) {
     let mut scratch = Scratch::new(dsn);
     scratch.qualify();
     let mut writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
@@ -146,7 +146,12 @@ fn run_trace(dsn: &str, trace: &[(usize, u8, usize)]) {
     let prefix = [(0, 2, 0), (1, 4, 0), (1, 3, 3), (1, 2, 0), (2, 0, 0)];
     // Complete/replay terminal branches even for a shrunk trace.
     let suffix = [(1, 3, 3), (1, 2, 0), (0, 3, 1), (2, 3, 0), (2, 5, 0)];
-    for (step, &(index, action, variant)) in prefix.iter().chain(trace).chain(&suffix).enumerate() {
+    let (before, after): (&[_], &[_]) = if expected.is_some() {
+        (&[], &[])
+    } else {
+        (&prefix, &suffix)
+    };
+    for (step, &(index, action, variant)) in before.iter().chain(trace).chain(after).enumerate() {
         let input = &inputs[index];
         let model = &mut models[index];
         let outcome = OUTCOMES[variant];
@@ -265,6 +270,23 @@ fn run_trace(dsn: &str, trace: &[(usize, u8, usize)]) {
             }
             _ => unreachable!(),
         }
+        if let Some(states) = expected {
+            let (cancelled, outcome) = states[step];
+            assert_eq!(
+                models[0].cancel_at.is_some(),
+                cancelled,
+                "Quint step {step}"
+            );
+            assert_eq!(
+                models[0].outcome,
+                if outcome == -1 {
+                    None
+                } else {
+                    Some(OUTCOMES[usize::try_from(outcome).unwrap()])
+                },
+                "Quint step {step}"
+            );
+        }
         for (input, model) in inputs.iter().zip(&models) {
             check(&mut scratch, &mut reader, input, model);
         }
@@ -294,7 +316,7 @@ fn pg18_stateful_admission_cancel_terminal_matches_independent_reference() {
     let actions = proptest::collection::vec((0usize..3, 0u8..7, 0usize..4), 8..20);
     runner
         .run(&actions, |trace| {
-            run_trace(&dsn, &trace);
+            run_trace(&dsn, &trace, None);
             completed.set(completed.get() + 1);
             Ok(())
         })
@@ -304,4 +326,49 @@ fn pg18_stateful_admission_cancel_terminal_matches_independent_reference() {
         "PG_STATEFUL_REFERENCE_PASS cases={} seed={SEED:#x}",
         completed.get()
     );
+}
+
+// Native ITF replay of the narrow existing PG reference model. The initial
+// state is after admission; all subsequent states are checked against PG.
+#[test]
+#[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
+fn pg18_quint_itf_refines_admission_cancel_terminal() {
+    let dsn = physical_pg_test_dsn();
+    let traces: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../formal/PgAdmissionTrace.itf.json"
+    )))
+    .unwrap();
+    assert!(!traces.is_empty());
+    let trace_count = traces.len();
+    let mut steps = 0;
+    let mut observed_actions = std::collections::BTreeSet::new();
+    let int = |v: &serde_json::Value, key: &str| -> i64 {
+        v[key]["#bigint"].as_str().unwrap().parse().unwrap()
+    };
+    for trace in traces {
+        let states = trace["states"].as_array().unwrap();
+        assert!(states.len() > 1);
+        assert_eq!(states[0]["cancelled"].as_bool(), Some(false));
+        assert_eq!(int(&states[0], "outcome"), -1);
+        let actions: Vec<_> = states[1..]
+            .iter()
+            .map(|v| {
+                (
+                    0,
+                    u8::try_from(int(v, "actionCode")).unwrap(),
+                    usize::try_from(int(v, "outcomeCode")).unwrap(),
+                )
+            })
+            .collect();
+        let expected: Vec<_> = states[1..]
+            .iter()
+            .map(|v| (v["cancelled"].as_bool().unwrap(), int(v, "outcome")))
+            .collect();
+        steps += actions.len();
+        observed_actions.extend(actions.iter().map(|(_, action, _)| *action));
+        run_trace(&dsn, &actions, Some(&expected));
+    }
+    assert_eq!(observed_actions, (0u8..7).collect());
+    eprintln!("PG_QUINT_ITF_PASS traces={trace_count} steps={steps}");
 }
