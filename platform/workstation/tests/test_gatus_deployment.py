@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "observability/gatus/config.yaml"
@@ -40,16 +44,26 @@ class GatusDeploymentTests(unittest.TestCase):
         self.assertIn('ProtectSystem=strict', text)
 
     def test_transport_health_does_not_keep_legacy_or_duplicate_proxy_canaries(self) -> None:
-        text = CONFIG.read_text()
-        for proxy in (
-            'http://127.0.0.1:19081',
-            'http://127.0.0.1:19082',
-            'http://127.0.0.1:19283',
-            'http://127.0.0.1:19284',
-        ):
-            self.assertNotIn(f'proxy-url: "{proxy}"', text)
-        self.assertNotIn('network-direct-profile', text)
-        self.assertNotIn('network-v2-production-authority', text)
+        endpoints = yaml.safe_load(CONFIG.read_text())["endpoints"]
+        retired = {f"http://127.0.0.1:{port}" for port in (19081, 19082, 19283, 19284)}
+        for endpoint in endpoints:
+            self.assertNotIn(endpoint.get("client", {}).get("proxy-url"), retired)
+            self.assertNotIn(endpoint.get("group"), {"network-direct-profile", "network-v2-production-authority"})
+
+    def test_proxy_oracle_distinguishes_config_semantics_from_spelling(self) -> None:
+        original = CONFIG.read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "config.yaml"
+            with patch(f"{__name__}.CONFIG", fixture):
+                # Comments do not create active endpoints.
+                fixture.write_text(original + '\n# proxy-url: "http://127.0.0.1:19081"\n# network-direct-profile\n')
+                self.test_transport_health_does_not_keep_legacy_or_duplicate_proxy_canaries()
+                for port in (19081, 19082, 19283, 19284):
+                    for quote in ("'", ""):
+                        with self.subTest(port=port, quote=quote):
+                            fixture.write_text(original + f"\n    client:\n      proxy-url: {quote}http://127.0.0.1:{port}{quote}\n")
+                            with self.assertRaises(AssertionError):
+                                self.test_transport_health_does_not_keep_legacy_or_duplicate_proxy_canaries()
 
 
 if __name__ == '__main__':
