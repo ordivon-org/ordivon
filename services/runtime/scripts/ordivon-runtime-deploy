@@ -1490,13 +1490,6 @@ def artifact_description(
     }
 
 
-def binary_description(path: Path, name: str) -> dict[str, object]:
-    # Compatibility helper for focused binary-only tests and older callers.
-    return artifact_description(
-        path, {"name": name, "kind": "binary", "mode": 0o755}, enforce_mode=True
-    )
-
-
 def candidate_artifacts(args: argparse.Namespace) -> list[dict[str, object]]:
     return [
         artifact_description(args.candidate_dir / str(spec["name"]), spec)
