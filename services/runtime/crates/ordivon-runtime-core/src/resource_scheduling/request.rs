@@ -196,5 +196,34 @@ mod property_tests {
             spec.workspace_access.write_paths = vec![path];
             prop_assert!(spec.validate().is_err());
         }
+
+        /// The memory bound is exactly `<= i64::MAX`; 0 and MAX+1 are rejected.
+        #[test]
+        fn memory_boundary_is_exact(delta in 0u64..2u64) {
+            let max = i64::MAX as u64;
+            let mut spec = baseline();
+            spec.resources.memory_bytes = max - delta;
+            prop_assert!(spec.validate().is_ok());
+            spec.resources.memory_bytes = max + 1 + delta;
+            prop_assert!(spec.validate().is_err());
+            spec.resources.memory_bytes = 0;
+            prop_assert!(spec.validate().is_err());
+        }
+
+        /// One invalid field is enough. This pins the OR structure of the
+        /// structural check instead of only the all-invalid case.
+        #[test]
+        fn single_invalid_field_is_rejected(kind in 0u8..6) {
+            let mut spec = baseline();
+            match kind {
+                0 => spec.resources.memory_bytes = 0,
+                1 => spec.resources.memory_bytes = i64::MAX as u64 + 1,
+                2 => spec.resources.pids = 0,
+                3 => spec.owner = "a".repeat(129),
+                4 => spec.owner = "bad\0owner".to_string(),
+                _ => spec.owner = "bad\nowner".to_string(),
+            }
+            prop_assert!(spec.validate().is_err());
+        }
     }
 }
