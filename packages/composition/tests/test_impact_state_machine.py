@@ -218,3 +218,82 @@ def test_retired_reference_unknown_is_not_silenced():
         ]
         == "UNKNOWN"
     )
+
+
+def test_resolution_frontier_preserves_causes_and_recovery_paths():
+    from ordivon_composition.verification_impact import select_impacted_obligations
+
+    claims = [
+        {"id": "proof:a", "dependsOn": ["source:a"], "dependenciesComplete": True},
+        {"id": "proof:b", "dependsOn": ["proof:a"], "dependenciesComplete": False},
+        {"id": "proof:c", "dependsOn": ["proof:c"], "dependenciesComplete": True},
+        {"id": "proof:d", "dependsOn": ["source:d"], "dependenciesComplete": True},
+    ]
+    result = select_impacted_obligations(
+        authority_refs=["source:a", "source:d"],
+        obligations=claims,
+        changed_refs=["source:a"],
+        unknown_refs=["source:a"],
+    )
+    frontier = result["resolutionFrontier"]
+    assert frontier["causes"] == [
+        {
+            "kind": "OBSERVATION_UNRESOLVED",
+            "refs": ["source:a"],
+            "nextAction": "REOBSERVE_EXACT_REFERENCES",
+        },
+        {
+            "kind": "DEPENDENCY_READSET_INCOMPLETE",
+            "refs": ["proof:b"],
+            "nextAction": "QUALIFY_DEPENDENCY_READSET",
+        },
+        {
+            "kind": "RECURSIVE_ASSUMPTION",
+            "refs": ["proof:c"],
+            "nextAction": "DISCHARGE_RECURSIVE_OBLIGATIONS",
+        },
+    ]
+    assert frontier["affectedDependencyEdges"] == [
+        {"dependency": "source:a", "consumer": "proof:a"},
+        {"dependency": "proof:a", "consumer": "proof:b"},
+        {"dependency": "proof:c", "consumer": "proof:c"},
+    ]
+    standing = {row["id"]: row["standing"] for row in result["standingByObligation"]}
+    assert standing == {
+        "proof:a": "RECHECK_REQUIRED",
+        "proof:b": "RECHECK_REQUIRED",
+        "proof:c": "UNKNOWN",
+        "proof:d": "REUSE_CANDIDATE",
+    }
+    claims[1]["dependenciesComplete"] = True
+    claims[2]["dependsOn"] = ["source:d"]
+    resolved = select_impacted_obligations(
+        authority_refs=["source:a", "source:d"],
+        obligations=claims,
+        changed_refs=[],
+    )
+    assert resolved["resolutionFrontier"] == {"causes": [], "affectedDependencyEdges": []}
+    assert all(row["standing"] == "REUSE_CANDIDATE" for row in resolved["standingByObligation"])
+    assert resolved["proofReuseAdmissible"] is False
+
+
+def test_unindexed_uncertainty_explicitly_exposes_global_scope():
+    from ordivon_composition.verification_impact import select_impacted_obligations
+
+    result = select_impacted_obligations(
+        authority_refs=["source:a"],
+        obligations=[
+            {"id": "proof:a", "dependsOn": ["source:a"], "dependenciesComplete": True},
+        ],
+        changed_refs=[],
+        unknown_refs=["source:absent"],
+    )
+    assert result["resolutionFrontier"]["causes"] == [
+        {
+            "kind": "UNINDEXED_REFERENCE",
+            "refs": ["source:absent"],
+            "nextAction": "QUALIFY_REFERENCE_MEMBERSHIP",
+            "scope": "ALL_OBLIGATIONS",
+        },
+    ]
+    assert result["standingByObligation"][0]["standing"] == "UNKNOWN"
