@@ -1,4 +1,74 @@
-# Ordivon 全仓存量现代化执行 Spec R4（2026-11-26）
+# Ordivon 全仓架构债务清算与语义收敛 Spec R5（2026-12-09）
+
+**Standing：目标架构和迁移验收规范，不是当前部署事实。** 唯一既有全仓 Program 入口；继承 Composition Architecture、Owner Dependency Boundary、Testing Upstream Adoption、AGENTS.md 和现有 Host Work。R5 优先于下方 R4 历史执行约束中可能阻止修复真实缺失接口、恢复、正向验证、旧实现退役的措辞。无消费者的新功能与治理扩张仍冻结。用户要求先整体设计再实施；禁止逐缺陷复制中间层、审批器、发布器、测试框架或第二注册表。当前 source anchor 8dc7b18dee8ef814c3f8af1c426ffe542efc88c2；基线与安装证据分开。
+
+## R5.1 系统的目标语义和深模块
+
+保留 Host、Harness、Runtime 三核心；Gateway 是默认公共协议腰部、路由及可重建投影。自然 Owner 不等于排他执行人或审批权威。Host 拥有 Work/Topic/Message、协作和连续性；Harness 拥有 Run/模型/Tool 意图与结果、认知状态；Runtime 拥有 Workspace/Job/Attempt/资源预留、物理执行证据和 Runtime Artifact；Platform 拥有节点、安装、网络和原生维护效果；Domain/Study 拥有实际业务/科研完成；Gateway、日志、CI、目录与缓存不得反向发明这些事实。GitHub 拥有检查/合并事实，原生 OS/DB/Provider 拥有物理/外部事实，现有 Security 拥有授权决策。对每个事实身份及 epoch 仅有一个有效写入权威，多个观察者和平台适配器不构成多个业务权威。独立 PG schema/数据库与 Owner lockfile 保持，不为统一而合库。
+
+控制面持久化目标 PG-only，SQLite 历史控制面在消费者迁移完成后从现役源码、正常构建、发布、恢复和测试退役；GeoPackage 等独立文件格式不在此范围。Linux/Windows 共享 Job/Attempt/Workspace/Artifact 生命周期和合法迁移契约、同一语义内核与 PG 模型；差异限于原生启动、停止、文件身份/权限、资源、安装和恢复适配。禁止 legacy 或平台适配另写同一状态。Harness Rust/Python 迁移按 Run 身份、epoch、明确写者切换及真实读者精化完成，不能双写，不能仅以 probe crate 成功宣称主实现切换。路径身份由所属节点/Workspace/版本的 native 文件系统和源权威解析；路径展示、别名、缓存不具有另一个写入权威。跨节点传输使用既有 Artifact/内容身份，禁止将字符串路径或历史 locator 当当前同一对象。
+
+深模块不是按行数制造薄包装：每模块一个稳定行为边界，隐藏内部状态、事务、重试、解析和平台差异，公共接口只暴露必要能力。Runtime 按 admission/identity、workspace/source、job-attempt/runner、cancel/reconcile、artifact/delivery、resource/claim、release/restore 分解；Harness 按 run/continuity、provider、tool、cognition、settlement/recovery 分解；Host 按 work、conversation、attention、relations、持久化/恢复；Gateway 按 discovery、route、delegation、transport/projection；其他现有21 Owner 见 R4 表并服从相同规律。候选是语义责任不是强制新增目录；先复用已经存在的深模块，删除转发层，只有实际切口才提取。优先拆大型测试和巨型高耦合函数，迁移 fixtures 至真正共享的最小行为边界，禁止测试套件间导入实现专用 fixture 或用遗留实现当新产品 oracle。保持真实消费者的 public contract，不固定内部文件名、数量、顺序、历史工具版本或任意 LOC 上限。
+
+## R5.2 形式语义：状态、类型、范畴、等价与依赖
+
+对每个核心身份定义状态空间 S、合法初态 I、带守卫且带效果的关系 T、待履行义务 O、合格终态 G、环境 E 和真实观察者 c。所有可达未结义务状态必须具有合法退出路径：Reach_T(I) ∩ O ⊆ Pre*_T(G)。有限图中用可达性、逆向可达性、SCC、封闭底部 SCC 及反例检验；存在路径不等于所有公平路径最终完成。对承诺进度的真实环境进一步验证 O leads-to G（明确公平性、有限故障、外部响应等假设），重试/等待必须有可观察退出、取消或确切恢复动作。持久不确定性用明确证据、重连读取和后续退出而非盲重放；外部不可控永久失败允许安全失败终态，义务仍未结不得冒充完成。
+
+类型论用于实现：Tagged sum/enum 代替互相矛盾的布尔值；principal、Run/Job/Attempt、epoch、source identity、receipt 等在所属边界保持类型区分；特定构造器和事务只从合法前态产生下一态。独立的 effect disposition / execution resolution / resource reservation / domain acceptance 不合成一个 success。权限区分真实 Denied、Disabled、Unsupported、NotConfigured、TemporarilyBlocked、Unknown、Ready；每个承诺支持的核心功能存在已授权成功路径和恢复路径；不是将拒绝条件改为 true。用现有类型、Schema、PG 唯一键、CAS、事务和原生 fence 建立不变量，避免第二套验证器。
+
+范畴论仅作为可验证的组合约束：对象为契约化状态/接口，态射为合法操作及效果；组合需满足前后条件，identity/replay 与组合在约定观察等价下成立。平台/存储/传输实现到公共语义的精化映射 F 应保留合法迁移、终态、资源义务和可观测效果；跨 Owner 的方形图（直接 owner 操作→owner 观察 与 Gateway 调用→Gateway 投影）应在同一身份/权限/epoch 上交换，失败及未知也要保持。并非所有真实操作都可逆；同伦论/HoTT 的等价思想用于受限重构与路径等价，允许不同内部执行轨迹在指定观察者下等价，不能从名称相似推出等价、不能把不可逆外部效果假设为路径逆。分别证明行为保持切片的 Obs_c(Traces(P'))=Obs_c(Traces(P)) 与缺陷修复切片的目标契约精化/正向反例消除。仅在可验证的局部定理使用 Lean/SMT 等，不新建范畴或类型理论运行时。
+
+构造多关系 DSM M_k[i,j]：import/type、call、build、config/path、read/write、effect、deployment、test/evidence、historical 分开；边附 source cut、真实 locator、方向、作用和证据级别，未知单列，不把所有边合成无类型图。用布尔乘法/传递闭包定位影响域，Graphviz SCC/原生依赖图识别循环，反向消费者闭包确定退休条件；模块内部循环与跨权威循环区别处理。通过割边/接口收敛、迁移消费者、事务唯一化消除有害 SCC；不是见循环即删除。源分析全仓一次可重算，语言原生解析/类型/Cargo/TS/Python import 与调用数据、配置/脚本、动态加载、实际运行时观察交叉核对；未解析、宏、生成代码、动态/外部调用保持未知，不宣称完整语义。现有 owners.toml、dependency_contracts.toml、check_owner_boundaries.py、Git、Ruff、ast-grep、Tree-sitter、rust-analyzer 等为来源，不新建持久图数据库。
+
+复杂系统方法：分析正反馈（重复缺陷→重复防御→更长 CI→更多过期候选→更多兼容层）及真实瓶颈，先断开产生债务的因果链，再处理余债。以同一完整生命周期/权威为迁移单元，相关改变共同验证；独立闭环并行推进。不按固定文件数、报告数或测试数分配任务。控制在途相互冲突的变更，减少未集成 donor 和过期 CI；保留正常原生队列，不复制调度器。用反例集、变更影响域、独立消费者、实际资源及待结义务检验进化，不编造复杂度下降百分比。
+
+## R5.3 必须闭合的跨组件生命周期（规范，不是现役状态枚举）
+
+| 生命周期 | 合法主路径/恢复 | 真实退出条件 |
+| --- | --- | --- |
+| Agent 任务 | Host continuity → Harness Run → 原生 Tool/Provider 意图与回执 → Domain 接受 → Host 持久化；断线恢复原身份 | 真实 Domain acceptance、Host 可回读；Run 完成不等于任务完成 |
+| Job/Attempt | admit → dispatch fence → native handoff → observe/reconcile → terminal → resource settle；未派发取消禁止未来派发，已派发等待真实终止；未知结果独立 | 同一 Job/Attempt 的 native terminal、无重复派发、合法 reservation 结算 |
+| Workspace/Claim | open → claim/reserve → 使用 → Domain/全部已发行 Attempt 与未来派发封闭 → release → close；丢响应按原身份恢复 | Claim 原生事务 readback、无持有者和未结义务、符合保留/消费者契约 |
+| Provider/Tool | durable intent → admit → observed effect/unknown → reconcile → settle/replay | 真实外部回执或合格失败；禁止以传输失败重放未知副作用 |
+| Artifact | produce → bind digest/source → validate → deliver → consumer accept → retention/restore | 内容与交付证据独立可读；退出不靠 Job success |
+| 发布 | exact source/build → native authorized install → loaded version/health/consumer → receipt；失败恢复/回滚并回读 | 安装 bytes/版本、真实消费者、可恢复；断线查原 release identity |
+| Windows 引导升级 | 现有独立授权维护入口 → PG-to-PG native installer/rollback → release.apply/get 接通 → 历史挂起 Job 恢复 | 不以待安装的 API 为前置；无绕过授权；真实原生升级及回滚和 reservation 释放 |
+| 备份/迁移/退休 | 源封闭、身份和消费者迁移 → 真实可恢复备份 → 切换单写者 → 撤除旧入口/构建/测试 | 现役路径仅 PG；历史唯一数据可恢复；不维护双活 |
+| Git/CI | exact candidate → affected native verification → existing checks/merge queue → merged → install（如需要） | 同 SHA 及 merge group 实际完成；取消请求不等于取消终态 |
+| 资源回收 | demand/admit/hold → physical effect → settle → reclaim → native readback | 实际物理收益和消费者仍可用；不能以标记或报告替代 |
+
+真正授权不足由真实 principal/OS/DB 边界决定；已有授权的提升/维护入口可用于原本职责，缺少实现须补必要接口，不依赖新增接口来引导首次安装。不要将工具声明或 Host 身份视为授权，不绕过原生安全约束。真实拒绝、故障、资源不足不需要虚假消灭，但每个受控阻塞都应具有明确原因与支持的恢复/终止出口。
+
+## R5.4 验证架构：按契约重构测试而不是保护现状
+
+现有 Testing Upstream Adoption 指南继续适用。先删除无独特消费者/风险价值的重复或旧实现测试，再迁移、拆解并用成熟原生工具替代手写重复枚举。稳定协议常量、精确数学结果和冻结历史快照可以固定断言；现役工具集、路径、实现结构和历史状态不可被任意锁死。用语义正例、反例、合法演进正例、变异与故障恢复检验 oracle，不能只证明拒绝。将例子抽象为属性、状态机、差分、变形及真实消费者验收；属性生成不替代最少真实集成测试。禁止自制测试发现器、全套通用矩阵引擎和用测试数量当成绩。
+
+Rust 按生命周期/责任拆 runtime/tests.rs、pg_vertical.rs 等，复用现有模块测试、fixture、proptest、Nextest 的发现/筛选/并行/隔离、Kani；PG/native OS 需要真实集成和受控故障，非默认真实平台不得冒充验证。Python 拆巨型 Harness、repo、Composition suites，复用 pytest fixtures/parametrize、Hypothesis RuleBasedStateMachine、CrossHair、Ruff；TypeScript 复用原生 tsc、既有 runner、fast-check/Playwright（仅对应消费者）。用 cargo-mutants 等成熟变异器在有意义的核心契约上执行，存活变异按等价、未覆盖、弱 oracle 分类，不追求虚假100%。TLC/Quint/SMT/Lean 对实际状态/组合性质；保留反例、模型边界和实现精化。CI 使用已有 Owner task 与 GitHub DAG，去除实际重复验证、无效旧栈和无消费历史检测；相同读集/工具/环境的证据才可复用，保留当前安全和必要 merge_group 检查；不另建 gate 或人工签字链。
+
+## R5.5 迁移顺序与验收（真实依赖，不是全部串行）
+
+A：固定当前 Git source/installed/consumer 三视图，复用全量解析、DSM、现有 Owner 与 PR 证据；本 Spec 给出目标及优先依赖，图按真实代码重算，不因本 Spec 未合并暂停已合格修复。
+
+B：P0 闭合 Runtime PG 原生 release/restore/backup/cancel/claim，Windows bootstrap 及真实旧任务恢复；同时 Host/Harness/Gateway 的跨边界恢复和真实授权成功路径。不先删仍在提供独特职责的旧组件，也不永久保留；缺口修补为删除旧栈的必要迁移成本。
+
+C：迁移真实旧控制面消费者、Harness 测试公共 fixture/行为到 PG、Rust/Python 每身份唯一写者；PG 原生 operator 替代旧 SQLite operator-tools 后，关闭旧二进制、features、写路径及正常 verify/release 的 legacy 依赖。用实际 Git/Cargo/CI/安装/消费者证明旧入口不再必要，旧历史可在 Git/合格档案恢复；无须在现役源码继续维护遗留执行器和测试。旧数据不因源代码退休被直接销毁。
+
+D：按 DSM 与行为切口分解巨型实现/测试、消除循环权威与重复语义；独立切片可与 B/C 并行，不能改变同一在途 PR 写集；优先合并已验证 donor 到现有主线，正常 CI 及原生 release 合格即上线。减少手写检查，接入已装上游测试工具，淘汰重复/历史固定断言。
+
+E：回读当前 main、PG-only 构建、原生 Linux/Windows 安装、消费者端到端及故障回放；全仓重算剩余可达性、依赖、写者、旧栈入口与测试发现。所有承诺核心成功路径拥有正向见证、合法失败/恢复、已结义务；不能用局部补丁/测试数替代全链路。任何新增回归归入同一完整生命周期的根因，而不是新建独立框架。退出是实际债务闭合，不是清单全部打勾。当前缺失的实现/外部证据必须显式记录而非终止整个计划。
+
+## R5.6 当前已证据化基线及后续复算
+
+- Host #42614/#42626/#42630 与 Work rev54：约6075–6076 跟踪路径（各自精确 source cut），Python AST 1923/1923 或1924/1924，Ruff/ast-grep 原生解析和 Rust 分析已实际运行。不同版本/筛选统计不可直接比较。
+- 本席 job-01a25ac4-cfa2-71ab-87e7-6d02b268b999 在 c7a79fb3ae72f1ac07ead53544d3c26bccb52ecc 上：Ruff native Python graph 1925 vertices / 3294 internal import edges / 20 cross path-root edges / 9 root pairs；Graphviz sccmap 2 nontrivial SCC。job-01a25ac6-46b1-70d2-8614-af077aa26529 定位 Capital 两文件循环及 Game research 两文件循环，未证明有害，未完成跨语言调用图。
+- Cargo metadata native 成功：Runtime legacy-runtime → transactional-runtime → rusqlite，operator-tools 亦依赖旧引擎，PG 为 default；Harness Rust core/pg/b-loop-probe 三 crate。#42606 当前 normal release verify 仍执行旧引擎测试；#42630 PR3291 已实际快进到 c7a79fb3，PG 33 PASS/2 subtests/2明确skip，未合并，未完整退休。测试分解 donor c8c459e3 297收集身份/152函数AST一致、91/91迁移前后通过，尚待集成。
+- 形式示例（非代码证明）：同一 job-01a25ac6... Z3 对 7 状态人工抽象、有界6步逆向存在性检查，broken StopRequested/Blocked 不能通向 Released；target StopRequested/DeliveryUnknown 能通向 Released，Blocked 从目标合法初态不可达。不能推断安装 Runtime 已满足此模型，真实合法阻塞需单独建模且包含合格退出。
+- 仍欠：完整跨语言类型/调用/动态效果图、真实全链路模型与实现精化、PG-only 旧执行及测试删除、Windows native install/rollback 与悬挂取消、Claim 终结、所有 CI/部署回读。由已有 Work/Owner 接续，无新任务注册表。证据应存现有 Host/Git/Runtime Artifact；旧 R4 的历史数据保留为历史而非新的阻塞条件。
+
+---
+
+## R4 历史执行背景（2026-11-26；与 R5 冲突时以 R5 为准）
+
 
 > **当前执行范围**：重新核验本地源代码与远端主线，按实际责任对存量文件执行删除、合并、重命名、行为保持的内部重构和已知缺陷修补。**冻结无明确消费者的新增功能、重复测试/测试框架、新消费者线路及第二套治理/LEGO Registry/工作流；允许为已确认缺陷、迁移与关键不变量补足风险驱动验证。**此文件沿用唯一现有全仓 Program 入口，不新增独立框架。
 >
