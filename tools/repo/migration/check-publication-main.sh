@@ -39,13 +39,24 @@ if [ "$local_head" = "$remote_head" ]; then
   echo "publication=SYNCED"
   exit 0
 fi
+unknown_history() {
+  echo "publication=HISTORY_RELATION_UNKNOWN"
+  exit 25
+}
 if git -C "$repo" merge-base --is-ancestor "$remote_head" "$local_head"; then
   echo "publication=LOCAL_AHEAD_PR_REQUIRED"
   exit 20
+else
+  [ "$?" -eq 1 ] || unknown_history
 fi
 if git -C "$repo" merge-base --is-ancestor "$local_head" "$remote_head"; then
   echo "publication=LOCAL_BEHIND_REVIEW_AND_FETCH"
   exit 21
+else
+  [ "$?" -eq 1 ] || unknown_history
 fi
+# Negative ancestry in a shallow graph does not establish divergence.
+shallow="$(git -C "$repo" rev-parse --is-shallow-repository)" || unknown_history
+[ "$shallow" = false ] || unknown_history
 echo "publication=DIVERGED_RECONCILE_WITH_PR"
 exit 22

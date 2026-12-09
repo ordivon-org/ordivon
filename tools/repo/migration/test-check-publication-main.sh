@@ -213,4 +213,30 @@ check 23 'publication=TRACKING_REF_STALE'
 git -C "$sha256_repo" fetch -q origin refs/heads/main:refs/remotes/origin/main
 check 21 'publication=LOCAL_BEHIND_REVIEW_AND_FETCH'
 repo="$previous_repo"
-echo 'PASS publication source/main/remote contract: sync, ahead, stale, divergent, behind, missing, dirty'
+# A real shallow graph can hide a proven ancestor edge. The read-only
+# inspector must report uncertainty, not prescribe divergent reconciliation.
+shallow_repo="$tmp/shallow-source"
+shallow_remote="$tmp/shallow-remote.git"
+shallow_writer="$tmp/shallow-writer"
+git init -q -b main "$shallow_writer"
+git -C "$shallow_writer" -c user.name=probe -c user.email=probe@example.invalid commit --allow-empty -qm base
+git init -q --bare "$shallow_remote"
+git -C "$shallow_writer" push -q "$shallow_remote" main
+git clone -q -b main --depth=1 "file://$shallow_remote" "$shallow_repo"
+previous_repo="$repo"
+repo="$shallow_repo"
+check 0 'publication=SYNCED'
+shallow_base="$(git -C "$repo" rev-parse HEAD)"
+git -C "$shallow_writer" -c user.name=probe -c user.email=probe@example.invalid commit --allow-empty -qm advance
+git -C "$shallow_writer" push -q "$shallow_remote" main
+git -C "$repo" fetch -q --depth=1 origin main
+shallow_tip="$(git -C "$repo" rev-parse origin/main)"
+git -C "$shallow_writer" merge-base --is-ancestor "$shallow_base" "$shallow_tip"
+object_snapshot > "$tmp/source-before"
+check 25 'publication=HISTORY_RELATION_UNKNOWN'
+object_snapshot > "$tmp/source-after"
+cmp "$tmp/source-before" "$tmp/source-after"
+git -C "$repo" fetch -q --unshallow origin main
+check 21 'publication=LOCAL_BEHIND_REVIEW_AND_FETCH'
+repo="$previous_repo"
+echo 'PASS publication source/main/remote contract: sync, ahead, stale, divergent, behind, missing, dirty, unknown, recovery'
