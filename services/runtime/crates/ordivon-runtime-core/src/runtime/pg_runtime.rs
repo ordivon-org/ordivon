@@ -63,6 +63,15 @@ pub struct PgRuntime {
     reconciliation_cursors: Arc<Mutex<ReconciliationCursors>>,
 }
 
+/// Both read-only consumers use the same typed recovery-state law.
+fn needs_recovery_observation(state: Option<AttemptState>, terminal: bool) -> bool {
+    !terminal
+        && matches!(
+            state,
+            Some(AttemptState::Starting | AttemptState::Stopping | AttemptState::Recovering)
+        )
+}
+
 /// Northbound delivery describes availability of an execution result, not
 /// whether PostgreSQL committed a terminal control record. A native-stop-only
 /// LOST result is mechanically converged but has no Runner result or proof of

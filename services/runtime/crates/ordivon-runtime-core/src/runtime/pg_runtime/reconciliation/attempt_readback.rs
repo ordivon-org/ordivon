@@ -41,24 +41,6 @@ pub(super) fn require_recovery_current_attempt(
     })
 }
 
-/// Negative evidence may be committed only after a *final* filesystem check.
-/// Runner publishes result.json after completing its command; systemctl/cgroup
-/// probes between an earlier file check and LOST commit can otherwise miss a
-/// result that was durably written during the probes.
-/// Match the PG Job-list recovery projection: a nonterminal issued Attempt
-/// requiring a native startup, stop, or recovery witness must never be
-/// advertised as recovery-free. A healthy running Job remains ordinary work.
-pub(super) fn needs_recovery_observation(state: AttemptState, terminal: bool) -> bool {
-    !terminal
-        && matches!(
-            state,
-            AttemptState::Starting | AttemptState::Stopping | AttemptState::Recovering
-        )
-}
-
-// Only active stdout/stderr are live previews. A terminal output must be
-// projected from the *registered* Artifact path (old live-path registrations
-
 impl PgRuntime {
     // One existing PG read, shared by regular reconciliation and cancellation.
     // An accepted STOP_REQUESTED Attempt needs qualified native identity but
