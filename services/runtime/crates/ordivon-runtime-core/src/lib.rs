@@ -54,6 +54,8 @@ pub use universal::run_job_runner;
 pub use runtime::inspect_incremental_cache;
 #[cfg(feature = "runtime-contract")]
 pub use runtime::observe_storage_pressure;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::release_dispatch;
 
 #[cfg(feature = "runtime-contract")]
 pub use runtime::{

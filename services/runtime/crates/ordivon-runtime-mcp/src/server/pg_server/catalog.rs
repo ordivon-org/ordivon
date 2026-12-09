@@ -1,6 +1,6 @@
 //! Existing native PG Tool catalog, operator timer readiness and agent-visible projections.
 use super::{
-    CLAIM_ONLY_TOOL_NAMES, PgRuntimeServer, Tool, json, pg_portable_tool_catalog,
+    CLAIM_ONLY_TOOL_NAMES, DispatcherProbe, PgRuntimeServer, Tool, json, pg_portable_tool_catalog,
     pg_workspace_claim_catalog, qualify_pg_scheduling_output_schema,
     restrict_new_effect_catalog,
 };
@@ -11,9 +11,6 @@ impl PgRuntimeServer {
         if !config.source_repo.is_dir()
             || !config.operator_executable.is_file()
             || !config.receipt_root.is_absolute()
-            || !config.dispatcher_timer.starts_with("ordivon-")
-            || !config.dispatcher_timer.ends_with(".timer")
-            || !config.dispatcher_timer.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'.'))
         { return false; }
         // Synchronous postgres starts its own Tokio runtime when establishing
         // a connection. Tool catalogs are read both from async MCP handlers
@@ -28,9 +25,28 @@ impl PgRuntimeServer {
             self.runtime.release_qualified().unwrap_or(false)
         };
         if !qualified { return false; }
-        std::process::Command::new("/usr/bin/systemctl")
-            .args(["is-active","--quiet",&config.dispatcher_timer])
-            .status().is_ok_and(|status| status.success())
+        match &config.dispatcher {
+            DispatcherProbe::SystemdTimer(timer) => {
+                if !timer.starts_with("ordivon-")
+                    || !timer.ends_with(".timer")
+                    || !timer
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                {
+                    return false;
+                }
+                std::process::Command::new("/usr/bin/systemctl")
+                    .args(["is-active", "--quiet", timer])
+                    .status()
+                    .is_ok_and(|status| status.success())
+            }
+            // Platforms without systemd report liveness through the
+            // dispatcher's own bounded heartbeat. A missing, stale, malformed
+            // or future-dated file is never readiness.
+            DispatcherProbe::HeartbeatFile { .. } => {
+                super::inspect_heartbeat(&config.dispatcher, std::time::SystemTime::now()).alive()
+            }
+        }
     }
     pub(super) fn catalog_for(&self) -> Vec<Tool> {
         let mut tools =
