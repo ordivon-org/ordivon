@@ -24,43 +24,7 @@ from ordivon_harness.ordivon.model import (
 from ordivon_harness.protocol import HarnessProtocolError
 
 
-def _digest(label: str) -> str:
-    return canonical_digest({"fixture": label})
-
-
-def _initial_record(
-    source_kind: HarnessProviderCallSource = HarnessProviderCallSource.ASSIGNMENT,
-) -> HarnessProviderCallRecord:
-    return HarnessProviderCallRecord(
-        record_id="harness-provider-call-record:fixture:claimed:g1",
-        provider_call_id="provider-call:fixture:turn-1",
-        task_id="task:fixture",
-        harness_run_id="harness-run:fixture",
-        assignment_id="assignment:fixture:g1",
-        assignment_generation=1,
-        assignment_digest=_digest("assignment"),
-        source_kind=source_kind,
-        source_digest=_digest(f"{source_kind.value}-source"),
-        source_object_digest=_digest(f"{source_kind.value}-source-object"),
-        state_object_digest=_digest(f"{source_kind.value}-run-state-object"),
-        turn_id="turn:fixture:1",
-        turn_sequence=1,
-        request_digest=_digest("request"),
-        provider_request_digest=_digest("provider-request"),
-        adapter_id="ordivon.fixture-adapter.v1",
-        requested_model_id="fixture-model",
-        holder_id="holder:fixture:a",
-        claim_generation=1,
-        status=HarnessProviderCallStatus.CLAIMED,
-        result_digest=None,
-        result_object_digest=None,
-        failure_digest=None,
-        failure_object_digest=None,
-        previous_record_digest=None,
-        issued_at_ms=1_000,
-        expires_at_ms=31_000,
-        recorded_at_ms=1_000,
-    )
+from tests.provider_call_fixtures import _digest, _initial_record
 
 
 class HarnessProviderCallRecordTests(unittest.TestCase):
@@ -96,18 +60,27 @@ class HarnessProviderCallRecordTests(unittest.TestCase):
                 **evidence,
             )
             for status, evidence in (
-                (HarnessProviderCallStatus.COMPLETED, {
-                    "result_digest": _digest("result"),
-                    "result_object_digest": _digest("result-object"),
-                }),
-                (HarnessProviderCallStatus.FAILED, {
-                    "failure_digest": _digest("provider-rejection"),
-                    "failure_object_digest": _digest("provider-rejection-object"),
-                }),
-                (HarnessProviderCallStatus.UNKNOWN, {
-                    "failure_digest": _digest("ambiguous-dispatch"),
-                    "failure_object_digest": _digest("ambiguous-dispatch-object"),
-                }),
+                (
+                    HarnessProviderCallStatus.COMPLETED,
+                    {
+                        "result_digest": _digest("result"),
+                        "result_object_digest": _digest("result-object"),
+                    },
+                ),
+                (
+                    HarnessProviderCallStatus.FAILED,
+                    {
+                        "failure_digest": _digest("provider-rejection"),
+                        "failure_object_digest": _digest("provider-rejection-object"),
+                    },
+                ),
+                (
+                    HarnessProviderCallStatus.UNKNOWN,
+                    {
+                        "failure_digest": _digest("ambiguous-dispatch"),
+                        "failure_object_digest": _digest("ambiguous-dispatch-object"),
+                    },
+                ),
             )
         }
         completed = terminal[HarnessProviderCallStatus.COMPLETED]
