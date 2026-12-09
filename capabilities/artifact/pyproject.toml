@@ -40,5 +40,8 @@ target-version = "py315"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E9", "F", "I", "UP"]
+select = ["E9", "F", "I", "UP", "TID251"]
 ignore = ["UP022"] # external-tool boundaries intentionally spell out stdout/stderr capture
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"artifact_delivery" = { msg = "Use the existing Artifact owner modules instead of the retired delivery monolith." }

@@ -1112,6 +1112,35 @@ Use the owner-native `cargo test -p ordivon-runtime-mcp --features postgres-runt
 for disposable PostgreSQL lifecycle verification. A transport repair does not
 import historical state or authorize a schema epoch transition.
 
+### PostgreSQL Workspace activity generation (additive R1)
+
+Before enabling the native age24 lifecycle consumer on an existing qualified
+Runtime schema, the existing authorized PostgreSQL operator must install
+`crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql` from
+the exact protected release source. Use the existing native psql maintenance
+procedure with `-X -w -v ON_ERROR_STOP=1`, the approved schema-owner connection,
+the exact private Runtime schema as search_path, the existing qualified writer
+role bound as the session setting ordivon.activity_writer_role, bounded lock/statement
+timeouts, and the existing admission fence. Verify the qualified writer
+source/epoch and backup/restore compatibility before changing schema; never
+use a historical staging schema or the Runtime job's ordinary writer role as
+DDL authority. The SQL owns its transaction, table lock, backfill, triggers and minimal
+projection grants to the existing writer.
+
+Before reopening admission, verify the existing qualified writer has only
+SELECT/INSERT/UPDATE on the activity projection (no DELETE or TRUNCATE),
+expected table/index and enabled
+trigger identities, backfilled generation/count and latest-created timestamp
+against the fenced retained history. Verify a normal writer admission and
+exact replay through the existing Runtime consumer. The migration is one-shot:
+a duplicate invocation fails atomically, so after uncertain completion
+inspect the actual catalog and writer privileges rather than blindly rerun or
+drop the witness. Keep admission fenced if any step is incomplete. Do not
+downgrade by discarding the persistent witness: establish old-binary writer
+compatibility before rollback. Only after this readback and qualified helper/
+unit installation should the existing native-age24 plans be evaluated without
+`--apply`; physical retirement remains governed by the native close contract.
+
 ### PostgreSQL Artifact Job lookup index (additive R1)
 
 The fresh-epoch schema includes `idx_artifacts_job`, a non-unique B-tree

@@ -80,11 +80,25 @@ def test_forbidden_roots_must_be_canonical() -> None:
         module.validate_plan(plan)
 
 
-def test_historical_source_name_is_not_a_requirement_to_keep_an_old_file() -> None:
-    value = load_plan()
-    # Add a source path that has already been physically removed. Historical
-    # naming must not manufacture a business failure or recreate that file.
-    value["mappings"][0]["sourcePaths"].append("services/retired-private-monolith/")
+def test_historical_provenance_names_do_not_constrain_current_placement() -> None:
+    baseline = load_plan()
+    historical = (
+        "services/retired-private-monolith/",
+        "extensions/ordivon-control-plane/",
+        "meta/next/scripts/cognitive_circuit_r1.py",
+        "meta/next/scripts/interface_contract_r2.py",
+    )
+    # Extending provenance must not require old paths to exist or activate them.
+    for index, original in enumerate(baseline["mappings"]):
+        generated = f"historical/retired-{original['id']}/"
+        variants = [(path,) for path in (*historical, generated)]
+        for paths in [*variants, historical[2:], historical]:
+            value = copy.deepcopy(baseline)
+            value["mappings"][index]["sourcePaths"].extend(paths)
+            module.validate_plan(value)
+    value = copy.deepcopy(baseline)
+    mapping = next(m for m in value["mappings"] if m["id"] == "control-plugin")
+    mapping["sourcePaths"] = [historical[1]]
     module.validate_plan(value)
 
 
@@ -136,15 +150,6 @@ def test_s1b_deployment_requires_deployed_composition_standing() -> None:
         module.StructureR2Error, match="composition standing must be DEPLOYED"
     ):
         module.validate_plan(value)
-
-
-def test_deployed_move_can_retain_historical_source_without_activating_it() -> None:
-    value = load_plan()
-    mapping = next(m for m in value["mappings"] if m["id"] == "control-plugin")
-    mapping["sourcePaths"] = ["extensions/ordivon-control-plane/"]
-    # The planner describes provenance, not whether this path can execute.
-    # Real owner-specific consumers are independently tested.
-    module.validate_plan(value)
 
 
 def test_deployed_move_target_can_change_within_its_admitted_owner_root() -> None:
@@ -260,20 +265,6 @@ def test_phase1_content_scan_exact_source_complete_and_non_authoritative():
     )
     # Actual consumer ACK is an independent effect; this source-text scanner
     # must neither certify it nor demand that its future standing is UNKNOWN.
-
-
-def test_historical_facade_names_are_not_module_or_capability_identity() -> None:
-    value = load_plan()
-    mapping = next(m for m in value["mappings"] if m["id"] == "composition-mechanics")
-    mapping["sourcePaths"].extend(
-        [
-            "meta/next/scripts/cognitive_circuit_r1.py",
-            "meta/next/scripts/interface_contract_r2.py",
-        ]
-    )
-    # The validator never insists on deleting these filenames. Public
-    # composition behavior has independent tests in packages/composition.
-    module.validate_plan(value)
 
 
 def test_new_owner_source_region_uses_existing_manifest_and_rejects_unknown_paths():

@@ -92,9 +92,9 @@ class AgentSurfaceTests(unittest.TestCase):
             "assert 'jsonschema' not in sys.modules; "
             "python = execute_surface_action('studio_dependencies_propose', {'target': 'python'}, root=Path(sys.argv[1])); "
             "assert python['kind'] == 'ordivon.studio-dependency-acquisition-proposal'; "
-            "assert python['effectRequired'] and python['plan']['args'] == ['scripts/materialize-python.py']; "
+            "assert python['effectRequired'] and python['plan']['args'] == ['exec', '--', 'python3', 'scripts/materialize-python.py']; "
             "js = execute_surface_action('studio_dependencies_propose', {'target': 'js'}, root=Path(sys.argv[1])); "
-            "assert js['effectRequired'] and js['plan']['args'] == ['install', '--frozen-lockfile']; "
+            "assert js['effectRequired'] and js['plan']['args'] == ['exec', '--', 'pnpm', 'install', '--frozen-lockfile']; "
             "assert 'jsonschema' not in sys.modules"
         )
         with tempfile.TemporaryDirectory() as directory:
@@ -214,10 +214,18 @@ class AgentSurfaceTests(unittest.TestCase):
         self.assertIn("not automatically a live work queue", authority)
         self.assertIn("re-observe the relevant external owner", authority)
 
+    @staticmethod
+    def _owner_js_probe(result):
+        def run(args, **kwargs):
+            if args[1:2] == ["which"]:
+                return mock.Mock(returncode=0, stdout=f"/fixture/{args[2]}\n")
+            return result
+        return run
+
     def test_dependency_observation_never_acquires_and_detects_exact_receipt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self._root(directory)
-            with mock.patch("ordivon_studio.agent_dependencies.subprocess.run", return_value=mock.Mock(returncode=0, stdout="studio_js_dependencies=ready\n")):
+            with mock.patch("ordivon_studio.agent_dependencies.subprocess.run", side_effect=self._owner_js_probe(mock.Mock(returncode=0, stdout="studio_js_dependencies=ready\n"))):
                 state = dependency_status(root)
                 self.assertTrue(state["js"]["ready"])
                 self.assertTrue(state["js"]["resolverChecked"])
@@ -232,12 +240,18 @@ class AgentSurfaceTests(unittest.TestCase):
     def test_js_status_delegates_currentness_to_project_pinned_pnpm_resolver(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self._root(directory)
-            with mock.patch("ordivon_studio.agent_dependencies.subprocess.run", return_value=mock.Mock(returncode=2, stdout="studio_js_dependencies=not-ready\n")) as probe:
+            with mock.patch("ordivon_studio.agent_dependencies.subprocess.run", side_effect=self._owner_js_probe(mock.Mock(returncode=2, stdout="studio_js_dependencies=not-ready\n"))) as probe:
                 state = dependency_status(root)
             self.assertFalse(state["js"]["ready"])
             self.assertEqual(state["js"]["reason"], "JS_DEPENDENCIES_STALE_OR_UNAVAILABLE")
             self.assertTrue(state["js"]["resolverChecked"])
-            self.assertEqual(probe.call_args_list[0].args[0][:3], [shutil.which("pnpm"), "exec", "node"])
+            self.assertEqual(probe.call_args_list[0].args[0], [shutil.which("mise"), "which", "pnpm"])
+            self.assertEqual(probe.call_args_list[1].args[0], [shutil.which("mise"), "which", "node"])
+            self.assertEqual(probe.call_args_list[2].args[0][:3], ["/fixture/pnpm", "exec", "/fixture/node"])
+            for call in probe.call_args_list[:3]:
+                self.assertEqual(call.kwargs["env"]["MISE_AUTO_INSTALL"], "false")
+                self.assertEqual(call.kwargs["env"]["MISE_NOT_FOUND_AUTO_INSTALL"], "false")
+                self.assertEqual(call.kwargs["env"]["MISE_OFFLINE"], "1")
 
     def test_js_gate_requires_typed_observation_and_never_acquires_for_invalid_contract(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -253,7 +267,7 @@ class AgentSurfaceTests(unittest.TestCase):
             for code, stdout, standing, reason, effect in cases:
                 with self.subTest(code=code, stdout=stdout):
                     with mock.patch("ordivon_studio.agent_dependencies.subprocess.run",
-                                    return_value=mock.Mock(returncode=code, stdout=stdout)) as probe:
+                                    side_effect=self._owner_js_probe(mock.Mock(returncode=code, stdout=stdout))) as probe:
                         state = dependency_proposal("js", root)
                     self.assertEqual(state["status"]["standing"], standing)
                     self.assertEqual(state["status"]["reason"], reason)
@@ -327,6 +341,23 @@ class AgentSurfaceTests(unittest.TestCase):
             (root / ".venv/.ordivon-materialization.json").write_text("[]")
             self.assertEqual(dependency_proposal("python", root)["status"]["reason"], "PYTHON_RECEIPT_INVALID")
 
+    def test_js_missing_pinned_tool_never_uses_ambient_resolver(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._root(directory)
+            for missing in ("pnpm", "node"):
+                def run(args, **kwargs):
+                    self.assertEqual(args[1], "which")
+                    return mock.Mock(returncode=1, stdout="") if args[2] == missing else mock.Mock(
+                        returncode=0, stdout=f"/fixture/{args[2]}\n")
+                with self.subTest(missing=missing), mock.patch(
+                    "ordivon_studio.agent_dependencies.subprocess.run", side_effect=run
+                ) as probe:
+                    state = dependency_proposal("js", root)
+                    self.assertEqual(state["status"]["reason"], "JS_RESOLVER_UNAVAILABLE")
+                    self.assertEqual(state["status"]["missingTool"], missing)
+                    self.assertIsNone(state["plan"])
+                    self.assertEqual(probe.call_count, 1 if missing == "pnpm" else 2)
+
     def test_js_unobserved_resolver_does_not_compile_acquisition(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self._root(directory)
@@ -345,10 +376,10 @@ class AgentSurfaceTests(unittest.TestCase):
             js = dependency_proposal("js", root)
             python = dependency_proposal("python", root)
             self.assertTrue(js["effectRequired"])
-            self.assertEqual(js["plan"]["executable"], shutil.which("pnpm"))
-            self.assertEqual(js["plan"]["args"], ["install", "--frozen-lockfile"])
-            self.assertEqual(python["plan"]["executable"], "/usr/bin/python3")
-            self.assertEqual(python["plan"]["args"], ["scripts/materialize-python.py"])
+            self.assertEqual(js["plan"]["executable"], shutil.which("mise"))
+            self.assertEqual(js["plan"]["args"], ["exec", "--", "pnpm", "install", "--frozen-lockfile"])
+            self.assertEqual(python["plan"]["executable"], shutil.which("mise"))
+            self.assertEqual(python["plan"]["args"], ["exec", "--", "python3", "scripts/materialize-python.py"])
             with self.assertRaisesRegex(ValueError, "dependency target must be js or python"):
                 dependency_proposal("resolve", root)
 

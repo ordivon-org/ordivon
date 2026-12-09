@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import importlib.util
 from pathlib import Path
 import sys
@@ -26,10 +27,14 @@ def blocked(standing: str, **extra) -> dict:
 
 
 class BrowserBenchmarkContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        policy = R.load_policy()
+        suite = B.load_suite(policy=policy)
+        cls.fixture = (policy, suite, B.compile_cases(suite))
+
     def setUp(self) -> None:
-        self.policy = R.load_policy()
-        self.suite = B.load_suite(policy=self.policy)
-        self.cases = B.compile_cases(self.suite)
+        self.policy, self.suite, self.cases = deepcopy(self.fixture)
         self.by_route = {row["routeId"]: row for row in self.cases}
 
     def test_suite_has_two_explicit_route_locked_variants(self) -> None:
@@ -114,9 +119,7 @@ class BrowserBenchmarkContractTests(unittest.TestCase):
         )
         self.assertEqual(receipt["standing"], "PREEXEC_BLOCKED")
         self.assertEqual(receipt["blocker"]["routeReadinessStanding"], "POLICY_DISABLED")
-        self.assertEqual(
-            receipt["blocker"]["policyDisabledEndpointIds"], ["browser-agent-21"]
-        )
+        self.assertEqual(receipt["blocker"]["policyDisabledEndpointIds"], ["browser-agent-21"])
 
     def test_preflight_report_never_executes_effects(self) -> None:
         report = B.preflight_suite(
@@ -139,10 +142,7 @@ class BrowserBenchmarkContractTests(unittest.TestCase):
         )
 
     def _observation(self, receipt: dict, witness: str = "PASS") -> dict:
-        metrics = {
-            name: {"standing": "NOT_OBSERVED", "value": None}
-            for name in B.METRIC_CONTRACT
-        }
+        metrics = {name: {"standing": "NOT_OBSERVED", "value": None} for name in B.METRIC_CONTRACT}
         metrics["totalElapsedMs"] = {"standing": "OBSERVED", "value": 712}
         metrics["actionCount"] = {"standing": "OBSERVED", "value": 4}
         return {
@@ -192,36 +192,34 @@ class BrowserBenchmarkContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "only READY"):
             B.finalize_execution(receipt, self._observation(receipt))
 
-    def test_finalize_rejects_route_identity_drift(self) -> None:
+    def test_finalize_rejects_observation_contract_drift(self) -> None:
         receipt = self._ready_receipt()
-        obs = self._observation(receipt)
-        obs["routeId"] = "browser-use-browserless-v1"
-        with self.assertRaisesRegex(ValueError, "differs from preflight: routeId"):
-            B.finalize_execution(receipt, obs)
-
-    def test_finalize_rejects_outcome_contract_drift(self) -> None:
-        receipt = self._ready_receipt()
-        obs = self._observation(receipt)
-        obs["expectedOutcomeCheckIds"] = ["easier-check"]
-        with self.assertRaisesRegex(ValueError, "outcome contract differs from preflight"):
-            B.finalize_execution(receipt, obs)
-
-    def test_missing_metric_is_not_zero(self) -> None:
-        receipt = self._ready_receipt()
-        obs = self._observation(receipt)
-        obs["metrics"].pop("providerApiRequestCount")
-        with self.assertRaisesRegex(ValueError, "metric set mismatch"):
-            B.finalize_execution(receipt, obs)
-
-    def test_not_observed_metric_cannot_carry_zero(self) -> None:
-        receipt = self._ready_receipt()
-        obs = self._observation(receipt)
-        obs["metrics"]["providerApiRequestCount"] = {
-            "standing": "NOT_OBSERVED",
-            "value": 0,
-        }
-        with self.assertRaisesRegex(ValueError, "must have null value"):
-            B.finalize_execution(receipt, obs)
+        for key in ("caseDigest", "routePlanDigest", "routeId", "expectedOutcomeCheckIds"):
+            with self.subTest(field=key):
+                obs = self._observation(receipt)
+                obs[key] = {
+                    "routeId": "browser-use-browserless-v1",
+                    "expectedOutcomeCheckIds": ["easier-check"],
+                }.get(key, "sha256:" + "0" * 64)
+                message = (
+                    "outcome contract differs from preflight"
+                    if key == "expectedOutcomeCheckIds"
+                    else f"differs from preflight: {key}"
+                )
+                with self.assertRaisesRegex(ValueError, message):
+                    B.finalize_execution(receipt, obs)
+        for metric in B.METRIC_CONTRACT:
+            for missing in (True, False):
+                with self.subTest(metric=metric, missing=missing):
+                    obs = self._observation(receipt)
+                    if missing:
+                        obs["metrics"].pop(metric)
+                    else:
+                        obs["metrics"][metric] = {"standing": "NOT_OBSERVED", "value": 0}
+                    with self.assertRaisesRegex(
+                        ValueError, "metric set mismatch" if missing else "must have null value"
+                    ):
+                        B.finalize_execution(receipt, obs)
 
     def test_route_locked_receipt_forbids_fallback(self) -> None:
         receipt = self._ready_receipt()

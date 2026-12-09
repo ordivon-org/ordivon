@@ -15,12 +15,6 @@ class ArtifactVerificationDecompositionA5Tests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertTrue((ROOT / relative).is_file(), relative)
 
-    def test_verification_package_does_not_import_delivery_monolith(self):
-        for relative in ("artifact_verification/evidence.py", "artifact_verification/stage.py"):
-            source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertNotIn("import artifact_delivery", source)
-            self.assertNotIn("from artifact_delivery", source)
-
     def test_gate_receipt_writes_and_validates_local_vsa(self):
         from artifact_trust.vsa import LOCAL_VSA_VERIFIER_ID
         from artifact_verification.evidence import write_gate_receipt

@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from contextlib import closing
 import json
 import os
 import sqlite3
+import stat
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 KIND = "ordivon.materialization-reconciliation-archive"
 SCHEMA_VERSION = 2
@@ -36,18 +38,31 @@ class ReconciliationArchiveError(RuntimeError):
     pass
 
 
-def _ledger_rows(path: Path) -> dict[str, dict[str, Any]]:
+_SourceStanding = Literal["ledger-absent", "requests-table-absent", "observed"]
+_Rows = dict[str, dict[str, Any]]
+
+
+def _open_read_only(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
+
+
+def _ledger_snapshot(path: Path) -> tuple[_SourceStanding, _Rows]:
     path = Path(path)
-    if not path.is_file():
-        raise ReconciliationArchiveError("materialization ledger does not exist")
-    db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return "ledger-absent", {}
+    if not stat.S_ISREG(mode):
+        raise ReconciliationArchiveError("materialization ledger is not a regular file")
+    db = _open_read_only(path)
     db.row_factory = sqlite3.Row
     try:
+        db.execute("BEGIN")  # The schema check and the rows belong to the same read snapshot.
         exists = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='requests'"
         ).fetchone()
         if exists is None:
-            raise ReconciliationArchiveError("materialization ledger has no requests table")
+            return "requests-table-absent", {}
         # One native SELECT observes every field of each subject in the same
         # SQLite read snapshot. Stream payload bytes into a domain-separated
         # row fingerprint; the projection does not retain or expose prompts.
@@ -76,9 +91,18 @@ def _ledger_rows(path: Path) -> dict[str, dict[str, Any]]:
                 "updatedAtMs": values[9],
                 "rowDigest": row_digest,
             }
-        return result
+        return "observed", result
     finally:
         db.close()
+
+
+def _ledger_rows(path: Path) -> _Rows:
+    standing, rows = _ledger_snapshot(path)
+    if standing == "ledger-absent":
+        raise ReconciliationArchiveError("materialization ledger does not exist")
+    if standing == "requests-table-absent":
+        raise ReconciliationArchiveError("materialization ledger has no requests table")
+    return rows
 
 
 def _semantic_digest(rows: dict[str, dict[str, Any]]) -> str:
@@ -243,8 +267,50 @@ def load_archive(path: Path) -> dict[str, Any] | None:
     return value
 
 
+def _summarize_standings(counts: Counter[str]) -> dict[str, Any]:
+    ambiguous = sum(counts[s] for s in AMBIGUOUS_STANDINGS)
+    return {
+        "healthy": True,
+        "requests": counts.total(),
+        "unresolved": counts["prepared"] + counts["human-required"] + ambiguous,
+        "standingCounts": dict(counts),
+        "effectOutcomeAmbiguous": ambiguous,
+        "humanRequired": counts["human-required"],
+        "prepared": counts["prepared"],
+        "unresolvedAffectsHealth": False,
+    }
+
+
+def read_ledger_counts(ledger: Path) -> dict[str, Any]:
+    with closing(_open_read_only(ledger)) as db:
+        counts = dict(db.execute("SELECT standing,COUNT(*) FROM requests GROUP BY standing"))
+    return _summarize_standings(Counter(counts))
+
+
+def project_ledger_doctor(ledger: Path, path: Path) -> dict[str, Any]:
+    source, rows = _ledger_snapshot(ledger)
+    archive = _project_archive_rows(rows, path)
+    missing_archive_subjects = source != "observed" and archive["present"]
+    if missing_archive_subjects:
+        archive["healthy"] = False
+        archive["issues"].append(f"retained archive lacks an observed materialization ledger: {source}")
+    return {
+        **_summarize_standings(Counter(row["standing"] for row in rows.values())),
+        "sourceStanding": source,
+        "healthy": not missing_archive_subjects,
+        "historicalArchivedUnresolved": archive["activeArchivedUnresolved"],
+        "actionableUnresolved": archive["actionableUnresolved"],
+        "actionableEffectOutcomeAmbiguous": archive["actionableEffectOutcomeAmbiguous"],
+        "actionableHumanRequired": archive["actionableHumanRequired"],
+        "administrativeArchive": archive,
+    }
+
+
 def project_archive(ledger: Path, path: Path) -> dict[str, Any]:
-    rows = _ledger_rows(ledger)
+    return _project_archive_rows(_ledger_rows(ledger), path)
+
+
+def _project_archive_rows(rows: _Rows, path: Path) -> dict[str, Any]:
     unresolved = {
         effect_id: row
         for effect_id, row in rows.items()

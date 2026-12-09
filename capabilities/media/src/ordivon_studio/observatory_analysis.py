@@ -214,18 +214,34 @@ def paired_feature_contrasts(pairs: list[dict[str, Any]]) -> list[dict[str, Any]
                 equal += 1
         mean_difference = statistics.fmean(differences)
         stdev = statistics.pstdev(differences)
-        standardized = mean_difference / stdev if stdev else 0.0
+        if len(differences) < 2:
+            standardized = None
+            standing = "insufficient-pairs"
+        elif stdev == 0.0:
+            standardized = None
+            standing = "zero-variance"
+        else:
+            standardized = mean_difference / stdev
+            standing = "defined"
         contrasts.append(
             {
                 "feature": feature,
                 "pairCount": len(differences),
                 "meanCandidateMinusControl": mean_difference,
                 "pairedStandardizedDifference": standardized,
+                "standardizedDifferenceStanding": standing,
+                "differencePopulationStdDev": stdev,
                 "candidateGreaterRate": greater / len(differences),
                 "equalRate": equal / len(differences),
             }
         )
-    contrasts.sort(key=lambda item: abs(item["pairedStandardizedDifference"]), reverse=True)
+    # Undefined effects are not numeric zero and do not participate in
+    # the magnitude ranking. Preserve feature order among undefined rows.
+    def rank(item: dict[str, Any]) -> tuple[bool, float]:
+        value = item["pairedStandardizedDifference"]
+        return value is not None, abs(value) if value is not None else 0.0
+
+    contrasts.sort(key=rank, reverse=True)
     return contrasts
 
 

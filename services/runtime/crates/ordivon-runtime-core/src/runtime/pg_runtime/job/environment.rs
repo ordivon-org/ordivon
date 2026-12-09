@@ -12,10 +12,16 @@ pub(super) fn pg_workspace_tool_environment(
     preserve_harness_fenced_request: bool,
     workspace_cache: &std::path::Path,
     shared_package_cache: Option<&std::path::Path>,
+    operator_path: Option<&str>,
 ) -> std::collections::BTreeMap<String, String> {
     // Qualified same-PG Harness dispatch fences bind the caller's exact source
     // environment. Never silently alter their immutable effect identity.
     if !preserve_harness_fenced_request {
+        if let Some(path) = operator_path {
+            environment
+                .entry("PATH".to_owned())
+                .or_insert_with(|| path.to_owned());
+        }
         // A private XDG_CACHE_HOME would otherwise also make uv's download
         // cache private. Reuse the existing Runtime-owned trusted Linux
         // package cache, while leaving project virtualenvs and generated
@@ -314,6 +320,7 @@ mod cargo_issuer_environment_tests {
             enabled,
             Path::new("/tmp/test-cache"),
             None,
+            None,
         );
         assert_eq!(
             actual.get("CARGO_TARGET_DIR").map(String::as_str),
@@ -345,6 +352,7 @@ mod cargo_issuer_environment_tests {
                 original.clone(),
                 true,
                 Path::new("/tmp/test-cache"),
+                None,
                 None
             ),
             original
@@ -358,6 +366,7 @@ mod cargo_issuer_environment_tests {
                 explicit.clone(),
                 true,
                 Path::new("/tmp/test-cache"),
+                None,
                 None
             ),
             explicit
@@ -367,7 +376,7 @@ mod cargo_issuer_environment_tests {
     #[test]
     fn ordinary_job_places_python_and_ruff_caches_outside_workspace_without_clobbering_intent() {
         let cache = Path::new("/runtime/cache/workspaces/ws-A");
-        let actual = pg_workspace_tool_environment(Default::default(), false, cache, None);
+        let actual = pg_workspace_tool_environment(Default::default(), false, cache, None, None);
         assert_eq!(actual["XDG_CACHE_HOME"], "/runtime/cache/workspaces/ws-A");
         assert_eq!(
             actual["PYTHONPYCACHEPREFIX"],
@@ -383,7 +392,7 @@ mod cargo_issuer_environment_tests {
             ("PYTHONPYCACHEPREFIX".to_string(), "/custom/pyc".to_string()),
             ("RUFF_CACHE_DIR".to_string(), "/custom/ruff".to_string()),
         ]);
-        let preserved = pg_workspace_tool_environment(custom.clone(), false, cache, None);
+        let preserved = pg_workspace_tool_environment(custom.clone(), false, cache, None, None);
         assert_eq!(preserved["XDG_CACHE_HOME"], custom["XDG_CACHE_HOME"]);
         assert_eq!(
             preserved["PYTHONPYCACHEPREFIX"],
@@ -394,6 +403,7 @@ mod cargo_issuer_environment_tests {
             Default::default(),
             false,
             Path::new("/runtime/cache/workspaces/ws-B"),
+            None,
             None,
         );
         assert_ne!(
@@ -410,12 +420,14 @@ mod cargo_issuer_environment_tests {
             false,
             Path::new("/runtime/cache/workspaces/ws-A"),
             Some(shared),
+            None,
         );
         let b = pg_workspace_tool_environment(
             Default::default(),
             false,
             Path::new("/runtime/cache/workspaces/ws-B"),
             Some(shared),
+            None,
         );
         assert_eq!(a["UV_CACHE_DIR"], "/runtime/cache/shared/uv");
         assert_eq!(a["UV_CACHE_DIR"], b["UV_CACHE_DIR"]);
@@ -428,6 +440,7 @@ mod cargo_issuer_environment_tests {
             false,
             Path::new("/runtime/cache/workspaces/ws-A"),
             Some(shared),
+            None,
         );
         assert_eq!(kept["UV_CACHE_DIR"], "/explicit/uv");
         assert_eq!(
@@ -435,7 +448,8 @@ mod cargo_issuer_environment_tests {
                 explicit.clone(),
                 true,
                 Path::new("/tmp/private"),
-                Some(shared)
+                Some(shared),
+                None
             ),
             explicit
         );
@@ -444,15 +458,44 @@ mod cargo_issuer_environment_tests {
             false,
             Path::new("/tmp/private"),
             None,
+            None,
         );
         assert!(!non_linux.contains_key("UV_CACHE_DIR"));
+    }
+
+    #[test]
+    fn operator_path_default_preserves_explicit_and_fenced_environment() {
+        let cache = Path::new("/tmp/test-cache");
+        let default = "/usr/bin:/opt/tools/bin";
+        for fenced in [false, true] {
+            for explicit in [None, Some("/usr/bin")] {
+                let original: BTreeMap<String, String> = explicit
+                    .map(|path| ("PATH".to_owned(), path.to_owned()))
+                    .into_iter()
+                    .collect();
+                let actual = pg_workspace_tool_environment(
+                    original.clone(),
+                    fenced,
+                    cache,
+                    None,
+                    Some(default),
+                );
+                if fenced {
+                    assert_eq!(actual, original);
+                } else {
+                    assert_eq!(actual["PATH"], explicit.unwrap_or(default));
+                }
+            }
+        }
+        let absent = pg_workspace_tool_environment(BTreeMap::new(), false, cache, None, None);
+        assert!(!absent.contains_key("PATH"));
     }
 
     #[test]
     fn ordinary_pg_job_reuses_native_private_cargo_default_without_overriding_explicit() {
         let empty = BTreeMap::new();
         assert_eq!(
-            pg_workspace_tool_environment(empty, false, Path::new("/tmp/test-cache"), None)
+            pg_workspace_tool_environment(empty, false, Path::new("/tmp/test-cache"), None, None)
                 ["CARGO_TARGET_DIR"],
             "/run/ordivon/cargo-target"
         );
@@ -464,6 +507,7 @@ mod cargo_issuer_environment_tests {
             explicit.clone(),
             false,
             Path::new("/tmp/test-cache"),
+            None,
             None,
         );
         assert_eq!(actual["CARGO_TARGET_DIR"], explicit["CARGO_TARGET_DIR"]);

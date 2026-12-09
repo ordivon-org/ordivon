@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from test_gate_source_index import admission_profiles, independent_branches
-from test_verification_obligation_r1 import _binding_set, _manifest
+from verification_fixtures import _binding_set, _manifest
 
 from ordivon_composition import cognitive_circuit_r1 as compiler
 from ordivon_composition.cognitive_circuit_r1 import CircuitContractError, canonical_digest

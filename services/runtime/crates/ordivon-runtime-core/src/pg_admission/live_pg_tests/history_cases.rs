@@ -1,4 +1,4 @@
-//! Real overlapping two-operation histories, with an independent finite
+//! Real overlapping two- and three-operation histories, with an independent finite
 //! sequential oracle. Only committed PG lifecycle effects are modeled.
 use super::*;
 use crate::PgJobReadback;
@@ -79,17 +79,33 @@ impl Model {
 
 // Actual known server aborts have no effect in a sequential history;
 // UnknownCommit is deliberately not in the accepted response alphabet.
-fn histories(ops: [Op; 2], replies: [Reply; 2]) -> Vec<Model> {
-    let mut candidates = Vec::new();
-    for order in [[0, 1], [1, 0]] {
-        let mut model = Model::default();
-        if order.into_iter().all(|index| {
-            replies[index] == Reply::Aborted || model.apply(ops[index]) == replies[index]
-        }) {
-            candidates.push(model);
-        }
-    }
-    candidates
+fn histories<const N: usize>(ops: [Op; N], replies: [Reply; N]) -> Vec<Model> {
+    // Only the two- and three-actor products are admitted by this test.
+    // Enumerate the complete serial-order domain, not a guessed winning order.
+    let orders: &[&[usize]] = match N {
+        2 => &[&[0, 1], &[1, 0]],
+        3 => &[
+            &[0, 1, 2],
+            &[0, 2, 1],
+            &[1, 0, 2],
+            &[1, 2, 0],
+            &[2, 0, 1],
+            &[2, 1, 0],
+        ],
+        _ => panic!("unsupported finite history arity"),
+    };
+    orders
+        .iter()
+        .filter_map(|order| {
+            let mut model = Model::default();
+            order
+                .iter()
+                .all(|&index| {
+                    replies[index] == Reply::Aborted || model.apply(ops[index]) == replies[index]
+                })
+                .then_some(model)
+        })
+        .collect()
 }
 
 #[test]
@@ -110,6 +126,30 @@ fn concurrent_history_oracle_rejects_two_terminal_winners_and_stale_cas() {
         histories([failure, failure], [Reply::Committed, Reply::Existing]).len(),
         1
     );
+    // A third actor cannot hide two conflicting winners or a stale CAS.
+    let cancel = Op::Cancel(10);
+    assert!(histories(
+        [failure, orphan, cancel],
+        [Reply::Committed, Reply::Committed, Reply::Aborted]
+    )
+    .is_empty());
+    assert!(histories(
+        [failure, cancel, orphan],
+        [Reply::Blocked, Reply::Recorded, Reply::Committed]
+    )
+    .is_empty());
+    // Orphan must commit before cancellation and the conflicting terminal reply.
+    let valid = histories(
+        [failure, cancel, orphan],
+        [Reply::Conflict, Reply::Recorded, Reply::Committed],
+    );
+    assert!(!valid.is_empty());
+    assert!(valid.iter().all(|m| m.events
+        == [
+            ("PROCESS_EXITED", 100),
+            ("JOB_TERMINAL", 100),
+            ("STOP_REQUESTED", 10)
+        ]));
 }
 
 fn invoke(store: &mut PgAdmissionStore, input: &PgAdmissionInput, op: Op) -> Reply {
@@ -254,7 +294,7 @@ fn observed_events(scratch: &mut Scratch, input: &PgAdmissionInput) -> Vec<(Stri
     ).unwrap().iter().map(|r| (r.get(0), r.get::<_, i64>(1) - input.created_at_ms)).collect()
 }
 
-fn race(dsn: &str, ops: [Op; 2]) -> (usize, usize) {
+fn race<const N: usize>(dsn: &str, ops: [Op; N]) -> (usize, usize) {
     let mut scratch = Scratch::new(dsn);
     scratch.qualify();
     let input = payload("history-key", "history-job", "history-ws", 1);
@@ -302,7 +342,7 @@ fn race(dsn: &str, ops: [Op; 2]) -> (usize, usize) {
             "SELECT count(DISTINCT pid) FROM pg_locks WHERE pid=ANY($1) AND locktype='advisory' AND classid=0 AND objid=$2::oid AND objsubid=1 AND NOT granted",
             &[&pids, &(LOCK as u32)],
         ).unwrap().get(0);
-        if count == 2 {
+        if count == N as i64 {
             break true;
         }
         if Instant::now() >= deadline {
@@ -322,10 +362,10 @@ fn race(dsn: &str, ops: [Op; 2]) -> (usize, usize) {
         .collect();
     assert!(
         overlap && unlocked,
-        "both actual writer transactions must overlap at the PG lock"
+        "all {N} actual writer transactions must overlap at the PG lock"
     );
     assert_eq!(before, 3, "no committed effect before release of barrier");
-    let replies = [replies[0], replies[1]];
+    let replies: [Reply; N] = replies.try_into().expect("one reply per actor");
     assert!(
         replies.contains(&Reply::Committed) || replies.contains(&Reply::Recorded),
         "at least one original operation must commit"
@@ -390,5 +430,22 @@ fn pg18_concurrent_cancel_terminal_histories_match_independent_model() {
         }
     }
     assert_eq!(overlaps, 36);
-    println!("PG_HISTORY_PASS overlaps={overlaps} known_aborts={aborted}");
+    let pair_aborts = aborted;
+    // Every ordered triple of the six operations. The PG lock proves
+    // simultaneous outstanding calls, not a particular server winner.
+    let mut triples = 0;
+    for first in OPS {
+        for second in OPS {
+            for third in OPS {
+                let (overlap, aborts) = race(&dsn, [first, second, third]);
+                triples += overlap;
+                aborted += aborts;
+            }
+        }
+    }
+    assert_eq!(triples, OPS.len().pow(3));
+    println!(
+        "PG_HISTORY_PASS overlaps={overlaps} known_aborts={pair_aborts} triples={triples} triple_known_aborts={}",
+        aborted - pair_aborts
+    );
 }

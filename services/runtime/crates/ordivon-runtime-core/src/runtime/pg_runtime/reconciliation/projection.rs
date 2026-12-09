@@ -10,6 +10,42 @@ use super::{
 use serde_json::json;
 use std::path::Path;
 
+/// A bounded live preview, never authority for Job resolution or native effects.
+/// Missing or unqualified preview evidence must not block Job observation.
+fn active_progress(
+    bundle: &Path,
+    attempt_id: &str,
+    step_ids: &[&str],
+) -> Option<universal::RunnerProgress> {
+    const LIMIT: u64 = 64 * 1024;
+    let (bytes, _, _, _) = active_log_window(&bundle.join("progress.json"), LIMIT, Some(0), LIMIT)
+        .ok()
+        .flatten()?;
+    let progress: universal::RunnerProgress = serde_json::from_slice(&bytes).ok()?;
+    let step_matches = |id: Option<&str>, index: Option<u32>| match (id, index) {
+        (None, None) => true,
+        (Some(id), Some(index)) => step_ids.get(index as usize).copied() == Some(id),
+        _ => false,
+    };
+    if progress.schema_version != 1
+        || progress.task_id != attempt_id
+        || progress.revision == 0
+        || progress.total_steps as usize != step_ids.len()
+        || progress.completed_steps > progress.total_steps
+        || !step_matches(
+            progress.current_step_id.as_deref(),
+            progress.current_step_index,
+        )
+        || !step_matches(
+            progress.failed_step_id.as_deref(),
+            progress.failed_step_index,
+        )
+    {
+        return None;
+    }
+    Some(progress)
+}
+
 impl PgRuntime {
     pub(in crate::runtime::pg_runtime) fn project(
         &self,
@@ -118,7 +154,90 @@ impl PgRuntime {
                 value[format!("{kind}Eof")] = json!(end == available);
             }
         }
+        if !terminal && a.bundle_digest.is_some() {
+            let step_ids: Vec<&str> = if p.steps.is_empty() {
+                vec!["command"]
+            } else {
+                p.steps.iter().map(|step| step.id.as_str()).collect()
+            };
+            if let Some(progress) =
+                active_progress(Path::new(&a.bundle_path), &a.attempt_id, &step_ids)
+            {
+                value["progressRevision"] = json!(progress.revision);
+                value["completedSteps"] = json!(progress.completed_steps);
+                value["totalSteps"] = json!(progress.total_steps);
+                value["currentStepId"] = json!(progress.current_step_id);
+                value["currentStepIndex"] = json!(progress.current_step_index);
+                value["failedStepId"] = json!(progress.failed_step_id);
+                value["failedStepIndex"] = json!(progress.failed_step_index);
+            }
+        }
         let observation = serde_json::from_value(value).map_err(io)?;
         Ok((observation, snapshot))
+    }
+}
+
+#[cfg(test)]
+mod active_progress_tests {
+    use super::*;
+
+    #[test]
+    fn qualified_runner_progress_advances_for_silent_steps() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("progress.json");
+        let ids = ["first", "second"];
+        assert!(active_progress(dir.path(), "attempt-a", &ids).is_none());
+        let mut progress = json!({
+            "schemaVersion": 1, "taskId": "attempt-a", "revision": 2,
+            "status": "working", "completedSteps": 0, "totalSteps": 2,
+            "currentStepId": "first", "currentStepIndex": 0,
+            "updatedUnixMs": 100
+        });
+        std::fs::write(&path, serde_json::to_vec(&progress).unwrap()).unwrap();
+        let first = active_progress(dir.path(), "attempt-a", &ids).unwrap();
+        assert_eq!(first.completed_steps, 0);
+        assert_eq!(first.current_step_id.as_deref(), Some("first"));
+        progress["revision"] = json!(4);
+        progress["completedSteps"] = json!(1);
+        progress["currentStepId"] = json!("second");
+        progress["currentStepIndex"] = json!(1);
+        std::fs::write(&path, serde_json::to_vec(&progress).unwrap()).unwrap();
+        let second = active_progress(dir.path(), "attempt-a", &ids).unwrap();
+        assert_eq!(second.completed_steps, 1);
+        assert_eq!(second.current_step_id.as_deref(), Some("second"));
+        assert_ne!(first.revision, second.revision);
+    }
+
+    #[test]
+    fn incomplete_progress_does_not_create_a_positive_observation() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("progress.json");
+        let ids = ["first", "second"];
+        let valid = json!({
+            "schemaVersion": 1, "taskId": "attempt-a", "revision": 2,
+            "status": "working", "completedSteps": 0, "totalSteps": 2,
+            "currentStepId": "first", "currentStepIndex": 0,
+            "updatedUnixMs": 100
+        });
+        for (field, value) in [
+            ("schemaVersion", json!(2)),
+            ("taskId", json!("other")),
+            ("revision", json!(0)),
+            ("totalSteps", json!(3)),
+            ("completedSteps", json!(3)),
+            ("currentStepIndex", json!(1)),
+            ("currentStepId", json!("other")),
+            ("failedStepIndex", json!(0)),
+        ] {
+            let mut sample = valid.clone();
+            sample[field] = value;
+            std::fs::write(&path, serde_json::to_vec(&sample).unwrap()).unwrap();
+            assert!(
+                active_progress(dir.path(), "attempt-a", &ids).is_none(),
+                "{field}"
+            );
+        }
+        std::fs::write(&path, b"{").unwrap();
+        assert!(active_progress(dir.path(), "attempt-a", &ids).is_none());
     }
 }

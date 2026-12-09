@@ -27,9 +27,11 @@ def main() -> int:
         return fail("missing .venv/.ordivon-materialization.json")
     try:
         receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return fail("materialization receipt is unreadable")
-    if receipt.get("schemaVersion") != 1 or receipt.get("kind") != "ordivon.studio-python-materialization-receipt":
+    if (not isinstance(receipt, dict) or type(receipt.get("schemaVersion")) is not int
+            or receipt["schemaVersion"] != 1
+            or receipt.get("kind") != "ordivon.studio-python-materialization-receipt"):
         return fail("materialization receipt schema is unsupported")
     recorded = receipt.get("inputs")
     if not isinstance(recorded, dict):

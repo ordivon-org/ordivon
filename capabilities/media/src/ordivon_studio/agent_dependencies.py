@@ -41,10 +41,11 @@ def _python_receipt_status(root: Path) -> dict[str, Any]:
         return result
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         result["reason"] = "PYTHON_RECEIPT_INVALID"
         return result
-    if (not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1
+    if (not isinstance(receipt, dict) or type(receipt.get("schemaVersion")) is not int
+            or receipt["schemaVersion"] != 1
             or receipt.get("kind") != "ordivon.studio-python-materialization-receipt"):
         result["reason"] = "PYTHON_RECEIPT_INVALID"
         return result
@@ -95,28 +96,43 @@ def _js_status(root: Path) -> dict[str, Any]:
             "requiredPaths": [str(path.relative_to(root)) for path in required],
             "resolverChecked": False,
         }
-    resolver_name = shutil.which("pnpm")
-    if resolver_name is None:
+    mise = shutil.which("mise")
+    if mise is None:
         return {
             "ready": False,
             "reason": "JS_RESOLVER_UNAVAILABLE",
             "requiredPaths": [str(path.relative_to(root)) for path in required],
             "resolverChecked": False,
         }
-    resolver = Path(resolver_name)
     gate = root / "scripts/require-js-deps.mjs"
     base = {
         "requiredPaths": [str(path.relative_to(root)) for path in required],
-        "resolver": str(resolver),
         "resolverChecked": False,
         "environmentChecked": False,
     }
     if not gate.is_file():
         return {**base, "ready": False, "reason": "JS_GATE_UNAVAILABLE"}
+    # Resolve installed project tools without installing or falling back to
+    # ambient pnpm/Node. mise exec can search PATH for a missing pinned tool.
+    env = {**os.environ, "MISE_AUTO_INSTALL": "false",
+           "MISE_NOT_FOUND_AUTO_INSTALL": "false", "MISE_OFFLINE": "1"}
     try:
+        tools = []
+        for name in ("pnpm", "node"):
+            selected = subprocess.run(
+                [mise, "which", name], cwd=root, env=env,
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            path = Path(selected.stdout.strip())
+            if selected.returncode != 0 or not path.is_absolute():
+                return {**base, "ready": False, "reason": "JS_RESOLVER_UNAVAILABLE",
+                        "missingTool": name}
+            tools.append(str(path))
+        resolver, node = tools
+        base["resolver"] = resolver
         probe = subprocess.run(
-            [str(resolver), "exec", "node", str(gate.resolve())],
-            cwd=root, capture_output=True, text=True, check=False, timeout=10,
+            [resolver, "exec", node, str(gate.resolve())],
+            cwd=root, env=env, capture_output=True, text=True, check=False, timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         return {**base, "ready": False, "reason": "JS_RESOLVER_UNOBSERVED"}
@@ -194,12 +210,26 @@ def dependency_proposal(target: str, root: Path = ROOT) -> dict[str, Any]:
             "plan": None,
             "status": current,
         }
-    if target == "js":
-        executable = shutil.which("pnpm") or "pnpm"
-        args = ["install", "--frozen-lockfile"]
-    else:
-        executable = "/usr/bin/python3"
-        args = ["scripts/materialize-python.py"]
+    # Acquisition must use the same project toolchain as the owner CLI.
+    # A host Python or pnpm can be present yet incompatible with the lock.
+    executable = shutil.which("mise")
+    if executable is None:
+        return {
+            "schemaVersion": 1,
+            "kind": "ordivon.studio-dependency-acquisition-proposal",
+            "target": target,
+            "ready": False,
+            "effectRequired": None,
+            "plan": None,
+            "status": current,
+            "acquisitionStanding": "toolchain-unavailable",
+            "authorityBoundary": "Restore the owner mise toolchain, then re-observe and propose acquisition.",
+        }
+    args = (
+        ["exec", "--", "pnpm", "install", "--frozen-lockfile"]
+        if target == "js"
+        else ["exec", "--", "python3", "scripts/materialize-python.py"]
+    )
     return {
         "schemaVersion": 1,
         "kind": "ordivon.studio-dependency-acquisition-proposal",
