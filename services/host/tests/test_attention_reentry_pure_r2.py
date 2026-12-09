@@ -36,41 +36,6 @@ def _delta(events: list[dict], *, has_more: bool = False) -> dict:
     }
 
 
-def test_trimming_preserves_exact_prefix_and_never_forgets_more_events() -> None:
-    events = [
-        _event(i, kind="topic", ref=f"topic:{i}:" + ("x" * 90), reason="followed_topic")
-        for i in range(1, 9)
-    ]
-    delta = _delta(events)
-    full = project_reentry(
-        delta, actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=100000
-    )
-    first = project_reentry(
-        _delta(events[:1], has_more=True),
-        actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=100000,
-    )
-    assert len(canonical_bytes(first)) < len(canonical_bytes(full))
-    budget = len(canonical_bytes(first)) + 10
-    trimmed = project_reentry(
-        delta, actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=budget
-    )
-    assert 1 <= trimmed["rawEventCount"] < len(events)
-    assert trimmed["hasMore"] is True
-    assert trimmed["nextAfterSequence"] == events[trimmed["rawEventCount"] - 1]["changeSequence"]
-    assert len(canonical_bytes(trimmed)) <= budget
-    assert [i["navigationRef"] for i in trimmed["items"]] == [
-        e["navigationRef"] for e in events[:trimmed["rawEventCount"]]
-    ]
-
-
-def test_too_small_byte_budget_refuses_to_drop_first_navigation_event() -> None:
-    delta = _delta([_event(1, kind="topic", ref="topic:a", reason="mentioned")])
-    with pytest.raises(ValueError, match="cannot fit one re-entry navigation item"):
-        project_reentry(
-            delta, actor_ref="actor:a", after_sequence=0, cursors={}, max_bytes=10
-        )
-
-
 # Normative behavior at the pure consumer seam, not a replica of the
 # production binary search or of the database's relevance selection.
 def _expected_prefix(delta, count, actor, after, cursors):
@@ -142,18 +107,30 @@ def _ordered_delta(draw):
     return delta, after, cursors
 
 
-@settings(max_examples=120, deadline=None)
-@given(_ordered_delta(), st.integers(0, 10000))
+# Preserve the original two fixed regressions as examples of the same oracle.
+_TRIM_EVENTS = [
+    _event(i, kind="topic", ref=f"topic:{i}:" + ("x" * 90), reason="followed_topic")
+    for i in range(1, 9)
+]
+_TRIM_BUDGET = len(canonical_bytes(
+    _expected_prefix(_delta(_TRIM_EVENTS[:1], has_more=True), 1, "actor:a", 0, {})
+)) + 10
+
+
+@settings(max_examples=120, deadline=None, derandomize=True)
+@given(_ordered_delta(), st.integers(0, 10000), st.sampled_from(["actor:a", "actor:agent:独立消费者"]))
+@example(case=(_delta(_TRIM_EVENTS), 0, {}), sampled_budget=_TRIM_BUDGET, actor="actor:a")
+@example(case=(_delta([_event(1, kind="topic", ref="topic:a", reason="mentioned")]), 0, {}),
+         sampled_budget=10, actor="actor:a")
 @example(case=(_delta([
     _event(3, kind="topic", ref="topic:a", reason="mentioned"),
     _event(4, kind="work", ref="work:a", reason="followed_work"),
     _event(5, kind="topic", ref="topic:a", reason="replied_to_me"),
     _event(6, kind="topic", ref="topic:b", reason="followed_topic"),
-]), 2, {"topic:a": 3}), sampled_budget=100000)
-@example(case=(_delta([]), 99, {}), sampled_budget=100000)
-def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sampled_budget):
+]), 2, {"topic:a": 3}), sampled_budget=100000, actor="actor:agent:独立消费者")
+@example(case=(_delta([]), 99, {}), sampled_budget=100000, actor="actor:agent:独立消费者")
+def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sampled_budget, actor):
     delta, after, cursors = case
-    actor = "actor:agent:独立消费者"
     before = deepcopy((delta, cursors))
     events = delta["events"]
     # The query consumer needs exactly the distinct Topic references.
@@ -175,7 +152,7 @@ def test_reentry_is_maximal_lossless_prefix_under_exact_wire_budget(case, sample
     for budget in sorted({sampled_budget, *(size + step for size in lengths for step in (-1, 0, 1))}):
         fits = [candidate for candidate, size in zip(alternatives, lengths) if size <= budget]
         if not fits:
-            with pytest.raises(ValueError, match="cannot fit"):
+            with pytest.raises(ValueError, match="cannot fit one re-entry navigation item"):
                 project_reentry(delta, actor_ref=actor, after_sequence=after, cursors=cursors, max_bytes=budget)
         else:
             result = project_reentry(delta, actor_ref=actor, after_sequence=after, cursors=cursors, max_bytes=budget)
