@@ -790,16 +790,16 @@ class SkillCatalog:
             raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}") from exc
 
         current_instruction_digest = _sha256(current_instruction)
-        # Preserve the public error contract: an unadmitted SKILL.md replacement
-        # is an instruction-digest failure even though it also changes the package.
-        # Both decisions use the same bounded package observation.
+
+
+
         if current_instruction_digest != record.instruction_digest or (
             expected_instruction_digest is not None
             and expected_instruction_digest != record.instruction_digest
         ):
             raise SkillCatalogError("DIGEST_MISMATCH", f"SKILL.md changed for {skill_id}")
-        # A caller's expected package revision is an additional consistency
-        # constraint, never an alternative to the admitted scanner verdict.
+
+
         if package_revision != package_fence or (
             expected_package_revision is not None
             and expected_package_revision != package_fence
@@ -808,9 +808,9 @@ class SkillCatalog:
         if len(raw_data) > MAX_RESOURCE_READ_BYTES:
             raise SkillCatalogError("RESOURCE_TOO_LARGE", relative_path)
 
-        # The exact instruction and resource bytes above come from the same bounded
-        # package observation that produced package_revision. A final observation
-        # rejects mutation after that snapshot before any bytes are returned.
+
+
+
         post_read_package_revision = _package_revision(record.skill_root)
         if post_read_package_revision != package_fence:
             raise SkillCatalogError("PACKAGE_CHANGED", f"Skill package changed for {skill_id}")
