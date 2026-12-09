@@ -590,6 +590,11 @@ def fetch_original_formal_report(
     assert identity is not None
     origin = None
     producer_job_id = None
+    if "githubExecutionCutWitness" in payload:
+        raise CheckObservationError(
+            "UNKNOWN_FORMAL_ARTIFACT_ATTEMPT",
+            "advanced execution cut is not exact original event attestation",
+        )
     if identity[1] is not None:
         origin = payload.get("githubExecutionOrigin")
         if not isinstance(origin, dict):

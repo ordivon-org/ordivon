@@ -92,5 +92,13 @@ UNKNOWN; do not use an older attempt's report as the current attempt.
 If GitHub later drops the original PR Base association, the new captured
 event is a bounded producer witness, distinct from a live provider Base
 attestation. Old artifacts without this witness retain the partial binding.
+When the original PR event base is a strict ancestor of the actual first
+parent, the native execution cut can be independently qualified with the
+same ordered head, complete Git ancestry and a unique event merge base.
+The existing source selector still owns verification scope. Formal runs
+all selected probes and publishes githubExecutionCutWitness instead of
+githubExecutionOrigin. The historical exact-origin consumer remains
+UNKNOWN for this distinct receipt; no original Base attestation or proof
+reuse is inferred. Divergent bases and wrong heads fail closed.
 Neither origin nor archive identity proves solver/toolchain equivalence,
 mathematical applicability or installed consumer success.

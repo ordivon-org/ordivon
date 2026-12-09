@@ -1550,6 +1550,55 @@ def test_formal_origin_precheck_rejects_stale_event_before_proof(original_event_
     assert json.loads(path.read_text()) == report
 
 
+def test_advanced_execution_cut_keeps_original_attestation_distinct(original_event_git, tmp_path):
+    import json
+    import os
+
+    from formal_github_origin import (
+        PRODUCER, EXECUTION_CUT_KIND, capture_origin, git_witness, qualify_origin,
+    )
+
+    repo, git, initial, base, head, cut, report, env, event = original_event_git
+    stale = dict(event, pull_request=dict(event["pull_request"], base={"sha": initial}))
+    event_path = tmp_path / "advanced-event.json"
+    event_path.write_text(json.dumps(stale))
+    report_path = tmp_path / "advanced-report.json"
+    report_path.write_text(json.dumps(report))
+    code = git("show", cut + ":" + PRODUCER)
+    argv = [sys.executable, "-", "--execution-cut"]
+    runtime_env = dict(os.environ, **env)
+    runtime_env["GITHUB_EVENT_PATH"] = str(event_path)
+    result = subprocess.run(argv + ["--check-only"], input=code, cwd=repo,
+                            env=runtime_env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(report_path.read_text()) == report
+    result = subprocess.run(argv + [str(report_path)], input=code, cwd=repo,
+                            env=runtime_env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    actual = json.loads(report_path.read_text())
+    witness = actual.pop("githubExecutionCutWitness")
+    assert actual == report
+    assert "githubExecutionOrigin" not in actual
+    assert actual["proofReuseAdmissible"] is False
+    assert witness["kind"] == EXECUTION_CUT_KIND
+    assert witness["eventBase"] == initial
+    assert witness["sourceParents"] == [base, head]
+    with pytest.raises(ValueError):
+        qualify_origin(witness, source_cut=cut, provider_head=head, run_id=731,
+                       attempt=2, event_name="pull_request", git_inputs=git_witness(repo, cut, cut))
+    with pytest.raises(ValueError):
+        capture_origin(repo, env, stale)
+    # An unrelated or descendant event base, or wrong PR head, cannot qualify.
+    for event_base, event_head in ((head, head), (cut, head), (initial, base)):
+        bad = dict(event, pull_request=dict(event["pull_request"],
+                   base={"sha": event_base}, head={"sha": event_head}))
+        with pytest.raises(ValueError):
+            capture_origin(repo, env, bad, execution_cut=True)
+    duplicate = subprocess.run(argv + [str(report_path)], input=code, cwd=repo,
+                               env=runtime_env, text=True, capture_output=True)
+    assert duplicate.returncode != 0
+
+
 def test_formal_origin_executes_committed_producer_preserves_report(original_event_git, tmp_path):
     import json
     import os
@@ -1626,7 +1675,8 @@ def test_formal_origin_direct_native_events(original_event_git, event_name):
 
 
 @pytest.mark.parametrize("mutation", ["none", "missing-origin", "wrong-attempt", "wrong-base",
-                                      "wrong-producer-job", "skipped-publication", "old-only"])
+                                      "wrong-producer-job", "skipped-publication", "old-only",
+                                      "advanced-only", "mixed-origin"])
 def test_attempt_specific_artifact_qualifies_real_git_not_old_attempt(
     original_event_git, mutation, monkeypatch, native_provider_protocol,
 ):
@@ -1651,6 +1701,11 @@ def test_attempt_specific_artifact_qualifies_real_git_not_old_attempt(
     origin = capture_origin(repo, env, event)
     if mutation != "missing-origin":
         report["githubExecutionOrigin"] = origin
+    if mutation in ("advanced-only", "mixed-origin"):
+        stale = dict(event, pull_request=dict(event["pull_request"], base={"sha": initial}))
+        report["githubExecutionCutWitness"] = capture_origin(repo, env, stale, execution_cut=True)
+        if mutation == "advanced-only":
+            report.pop("githubExecutionOrigin")
     if mutation == "wrong-attempt":
         origin["runAttempt"] = 1
     elif mutation == "wrong-base":

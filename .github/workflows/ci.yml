@@ -333,11 +333,11 @@ jobs:
             echo "ERROR: Formal executable source differs from exact Git HEAD" >&2
             exit 43
           }
-          # Reject an unqualifiable original event before expensive proof work.
-          # The same strict producer revalidates the event before publication.
+          # Qualify the actual native execution cut before proof work.
+          # Exact original event attestation remains a distinct receipt type.
           cut="$(git --no-replace-objects rev-parse HEAD)"
           git --no-replace-objects show "$cut:tools/repo/formal_github_origin.py" |
-            python3 - --check-only
+            python3 - --execution-cut --check-only
           cd tools/formal
           mise install
           cd ../..
@@ -625,7 +625,7 @@ jobs:
           # drops its PR association. Execute committed producer bytes only.
           cut="$(git --no-replace-objects rev-parse HEAD)"
           git --no-replace-objects show "$cut:tools/repo/formal_github_origin.py" |
-            python3 - "$receipt"
+            python3 - --execution-cut "$receipt"
 
       # Preserve the ALREADY VERIFIED native Formal producer receipt for
       # later Agent/source consumers; do not re-run any solvers to recover it.

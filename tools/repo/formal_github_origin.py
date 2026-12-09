@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 KIND = "ordivon.github-formal-execution-origin-v1"
+EXECUTION_CUT_KIND = "ordivon.github-formal-advanced-execution-cut-v1"
 REPOSITORY = "ordivon-org/ordivon"
 WORKFLOW = ".github/workflows/ci.yml"
 PRODUCER = "tools/repo/formal_github_origin.py"
@@ -120,10 +121,10 @@ def event_coordinates(event_name, event, cut):
     raise ValueError("unsupported native Formal event")
 
 
-def qualify_origin(
-    origin, *, source_cut, provider_head, run_id, attempt, event_name, git_inputs,
+def _qualify_identity(
+    origin, *, source_cut, provider_head, run_id, attempt, event_name, git_inputs, kind,
 ):
-    """Pure finite identity/relationship check; no signature or proof claim."""
+    """Shared exact native identity; relationship qualification is separate."""
     if not isinstance(origin, dict):
         raise ValueError("missing original execution origin")  # noqa: TRY004
     required = {
@@ -135,7 +136,7 @@ def qualify_origin(
         raise ValueError("origin field inventory mismatch")
     prefix = REPOSITORY + "/" + WORKFLOW + "@"
     if (
-        origin["kind"] != KIND or origin["repository"] != REPOSITORY
+        origin["kind"] != kind or origin["repository"] != REPOSITORY
         or origin["job"] != "root-preflight" or origin["event"] != event_name
         or type(origin["runId"]) is not int or origin["runId"] != positive(run_id)
         or type(origin["runAttempt"]) is not int or origin["runAttempt"] != positive(attempt)
@@ -155,6 +156,18 @@ def qualify_origin(
     parents = origin["sourceParents"]
     if not isinstance(parents, list) or any(oid(parent) != parent for parent in parents):
         raise ValueError("original Git parent inventory mismatch")
+    return origin
+
+
+def qualify_origin(
+    origin, *, source_cut, provider_head, run_id, attempt, event_name, git_inputs,
+):
+    """Original exact event witness; never accepts advanced event bases."""
+    _qualify_identity(
+        origin, source_cut=source_cut, provider_head=provider_head, run_id=run_id,
+        attempt=attempt, event_name=event_name, git_inputs=git_inputs, kind=KIND,
+    )
+    parents = origin["sourceParents"]
     base = origin["eventBase"]
     number = origin["pullRequestNumber"]
     if event_name == "pull_request":
@@ -178,7 +191,36 @@ def qualify_origin(
     return origin
 
 
-def capture_origin(repo, env, event):
+def qualify_advanced_execution_cut(repo, origin, *, source_cut, provider_head,
+                                   run_id, attempt, event_name):
+    """Qualify a different execution-cut fact, never original Base attestation."""
+    inputs = git_witness(repo, source_cut, origin["workflowSha"])
+    _qualify_identity(
+        origin, source_cut=source_cut, provider_head=provider_head, run_id=run_id,
+        attempt=attempt, event_name=event_name, git_inputs=inputs,
+        kind=EXECUTION_CUT_KIND,
+    )
+    parents = origin["sourceParents"]
+    number = origin["pullRequestNumber"]
+    base = oid(origin["eventBase"])
+    if (event_name != "pull_request" or type(number) is not int or number <= 0
+            or origin["ref"] != f"refs/pull/{number}/merge"
+            or len(parents) != 2 or parents[1] != provider_head
+            or parents[0] == base or source_cut == provider_head):
+        raise ValueError("advanced PR execution requires distinct ordered native merge parents")
+    if native_git(repo, "rev-parse", "--is-shallow-repository") != "false":
+        raise ValueError("advanced PR execution requires complete native ancestry")
+    for commit in (base, *parents):
+        if native_git(repo, "rev-parse", "--verify", commit + "^{commit}") != commit:
+            raise ValueError("advanced PR execution coordinate is not exact Git commit")
+    if native_git(repo, "merge-base", base, parents[0]) != base:
+        raise ValueError("advanced PR execution base diverges from original event")
+    if len(native_git(repo, "merge-base", "--all", base, provider_head).splitlines()) != 1:
+        raise ValueError("advanced PR execution original merge base is ambiguous")
+    return origin
+
+
+def capture_origin(repo, env, event, *, execution_cut=False):
     cut = oid(env["GITHUB_SHA"])
     if native_git(repo, "rev-parse", "HEAD") != cut:
         raise ValueError("origin checkout differs from GitHub event")
@@ -195,6 +237,13 @@ def capture_origin(repo, env, event):
         "sourceCut": cut, "eventHead": head, "eventBase": base,
         "pullRequestNumber": number, "ref": env["GITHUB_REF"], **git_inputs,
     }
+    if (execution_cut and event_name == "pull_request"
+            and origin["sourceParents"] != [base, head]):
+        origin["kind"] = EXECUTION_CUT_KIND
+        return qualify_advanced_execution_cut(
+            repo, origin, source_cut=cut, provider_head=head, run_id=origin["runId"],
+            attempt=origin["runAttempt"], event_name=event_name,
+        )
     return qualify_origin(
         origin, source_cut=cut, provider_head=head, run_id=origin["runId"],
         attempt=origin["runAttempt"], event_name=event_name, git_inputs=git_inputs,
@@ -218,12 +267,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, nargs="?")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--execution-cut", action="store_true",
+                        help="record separately qualified native advanced cut, never original Base attestation")
     args = parser.parse_args()
     if args.check_only:
         if args.report is not None:
             parser.error("--check-only does not accept a report")
         event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]), MAX_EVENT_BYTES)
-        capture_origin(Path.cwd(), os.environ, event)
+        capture_origin(Path.cwd(), os.environ, event, execution_cut=args.execution_cut)
         return
     if args.report is None:
         parser.error("report is required")
@@ -233,11 +284,14 @@ def main():
         or report.get("kind") != "source-scoped-native-formal-toolchain-check"
         or report.get("status") != "PASS" or report.get("proofReuseAdmissible") is not False
         or report.get("sourceCut") != os.environ.get("GITHUB_SHA")
-        or "githubExecutionOrigin" in report
+        or "githubExecutionOrigin" in report or "githubExecutionCutWitness" in report
     ):
         raise ValueError("origin requires existing scoped PASS receipt, never overrides it")
     event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]), MAX_EVENT_BYTES)
-    report["githubExecutionOrigin"] = capture_origin(Path.cwd(), os.environ, event)
+    origin = capture_origin(Path.cwd(), os.environ, event, execution_cut=args.execution_cut)
+    field = ("githubExecutionOrigin" if origin["kind"] == KIND
+             else "githubExecutionCutWitness")
+    report[field] = origin
     data = (json.dumps(report, sort_keys=True, allow_nan=False) + "\n").encode()
     if len(data) > MAX_BYTES:
         raise ValueError("origin receipt exceeds archive content bound")
