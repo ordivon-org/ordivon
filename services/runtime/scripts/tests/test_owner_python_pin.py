@@ -73,6 +73,43 @@ if args and args[0] == "venv":
     def read_uv(self):
         return [json.loads(line) for line in self.record.read_text(encoding="utf-8").splitlines()]
 
+    def test_lifecycle_and_full_test_build_only_their_consumed_carriers(self):
+        # Exercise the real Bash dispatch without building backends or starting Jobs.
+        # The fake cargo only records arguments and presents distinct immutable images.
+        shell = r"""
+            source "$OWNER_SOURCE" --help >/dev/null
+            repo="$FIXTURE"; env_dir="$FIXTURE/env"; python_bin=python_stub; cargo_bin=cargo_stub
+            bootstrap() { :; }; doctor() { :; }; ensure_materialized_environment() { :; }
+            lint_python_sources() { :; }
+            python_stub() { if [[ "$1" == -c ]]; then "$REAL_PYTHON" "$@"; fi; }
+            cargo_stub() {
+                if [[ "$1" == metadata ]]; then printf '{"target_directory":"%s/target"}\n' "$FIXTURE"; fi
+                if [[ "$1" == build ]]; then printf '%s\n' "$*" >> "$BUILD_LOG"; fi
+            }
+            if [[ "$MODE" == full ]]; then run_tests; else run_lifecycle_tests; fi
+        """
+        import sys
+        target = self.root / "target/debug"
+        target.mkdir(parents=True)
+        names = ("ordivon-runtime-inspect", "ordivon-runtime-pg")
+        for name in names:
+            (target / name).write_text(name)
+            (target / name).chmod(0o755)
+        (self.root / "scripts/local-acceptance").write_text("#!/bin/sh\nexit 0\n")
+        (self.root / "scripts/local-acceptance").chmod(0o755)
+        for mode in ("lifecycle", "full"):
+            with self.subTest(mode=mode):
+                log = self.root / mode
+                env = dict(os.environ, FIXTURE=str(self.root), OWNER_SOURCE=str(SOURCE),
+                           REAL_PYTHON=sys.executable, MODE=mode, BUILD_LOG=str(log))
+                subprocess.run(["bash", "-ec", shell], env=env, cwd=self.root, check=True)
+                calls = [line.split() for line in log.read_text().splitlines()]
+                expected = names if mode == "full" and sys.platform.startswith("linux") else names[:1]
+                self.assertEqual([args[args.index("--bin")+1] for args in calls], list(expected))
+                for args, name in zip(calls, expected):
+                    self.assertIn("--no-default-features", args)
+                    self.assertEqual((self.root / "env/runtime-bin" / name).read_text(), name)
+
     def test_default_bootstrap_consumes_owner_mise_patch_pin(self):
         result = self.run_owner("3.15.1")
         self.assertEqual(result.returncode, 0, result.stderr)
