@@ -111,6 +111,62 @@ class ArtifactGeospatialTests(unittest.TestCase):
             self.assertTrue(value["attributeCrossView"]["exactMatch"])
             self.assertEqual(value["attributeCrossView"]["rowCount"], 0)
 
+    def test_projection_failure_is_not_empty_success(self):
+        from unittest.mock import patch
+
+        self.require_tools()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = build_gpkg(root)
+            gpkg = root / "empty.gpkg"
+            subprocess.run(
+                [str(OGR2OGR), "-f", "GPKG", str(gpkg), str(source), "places",
+                 "-where", "code < 0", "-dsco", "VERSION=1.4",
+                 "-lco", "GEOMETRY_NAME=geom"],
+                check=True, capture_output=True, text=True,
+            )
+            contract = json.loads(BASE.read_text())
+            contract["layer"].update(minimumFeatures=0, maximumFeatures=0)
+            contract_path = root / "zero.json"
+            contract_path.write_text(json.dumps(contract))
+            native_run = MODULE.run
+            for mode in ("sqlite_failed", "ogr_failed", "ogr_missing_features", "both_truncated", "count_failed", "count_malformed"):
+                with self.subTest(mode=mode):
+                    def observe(argv, **kwargs):
+                        is_rows = argv[0] == str(MODULE.SQLITE) and "ORDER BY" in argv[-1] and 'FROM "places"' in argv[-1]
+                        is_ogr = argv[0] == str(MODULE.OGR2OGR) and "/vsistdout/" in argv
+                        is_count = argv[0] == str(MODULE.SQLITE) and "COUNT(*) AS feature_count" in argv[-1]
+                        if is_count and mode == "count_failed":
+                            return subprocess.CompletedProcess(argv, 1, "", "test count failure")
+                        if is_count and mode == "count_malformed":
+                            return subprocess.CompletedProcess(argv, 0, '[{"unexpected": 0}]', "")
+                        if is_rows and mode == "sqlite_failed":
+                            return subprocess.CompletedProcess(argv, 1, "", "test read failure")
+                        if is_ogr and mode == "ogr_failed":
+                            return subprocess.CompletedProcess(argv, 1, "", "test export failure")
+                        if is_ogr and mode == "ogr_missing_features":
+                            return subprocess.CompletedProcess(argv, 0, '{"type":"FeatureCollection"}', "")
+                        if mode == "both_truncated":
+                            if is_rows:
+                                return subprocess.CompletedProcess(argv, 0, "[]", "")
+                            if is_ogr:
+                                return subprocess.CompletedProcess(argv, 0, '{"type":"FeatureCollection","features":[]}', "")
+                        return native_run(argv, **kwargs)
+                    with patch.object(MODULE, "run", side_effect=observe):
+                        value = MODULE.verify_geopackage(
+                            source if mode == "both_truncated" else gpkg,
+                            BASE if mode == "both_truncated" else contract_path,
+                            root / mode,
+                        )
+                    self.assertEqual(value["status"], "FAIL", value)
+                    self.assertEqual(value["attributeCrossView"]["status"], "FAIL", value)
+                    self.assertNotEqual(value["attributeCrossView"].get("exactMatch"), True)
+                    if mode in ("sqlite_failed", "both_truncated", "count_failed", "count_malformed"):
+                        self.assertEqual(value["keyIntegrity"]["status"], "FAIL", value)
+                    if mode.startswith("count_"):
+                        self.assertEqual(value["featureBounds"]["status"], "FAIL", value)
+                        self.assertEqual(value["nativeMetadata"]["status"], "FAIL", value)
+
     def test_boolean_projection_has_exact_typed_domain(self):
         values = [None, False, True, 0, 1, -1, 2, 0.0, 1.0, "0", "1", "true", "invalid"]
         for sqlite in (False, True):

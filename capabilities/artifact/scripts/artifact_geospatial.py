@@ -222,6 +222,12 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
     srs_id = int(layer["geometry"]["srs"]["code"])
     rc_srs, srs_rows, e4 = sqlite_json(path, f"SELECT srs_name,srs_id,organization,organization_coordsys_id,definition FROM gpkg_spatial_ref_sys WHERE srs_id={srs_id};")
     rc_count, count_rows, e5 = sqlite_json(path, f"SELECT COUNT(*) AS feature_count FROM {lid};")
+    count_known = (
+        rc_count == 0 and isinstance(count_rows, list) and len(count_rows) == 1
+        and isinstance(count_rows[0], dict)
+        and type(count_rows[0].get("feature_count")) is int
+        and count_rows[0]["feature_count"] >= 0
+    )
     native_bundle = {"contents": contents, "geometryColumns": geom_rows, "tableInfo": table_info, "srs": srs_rows, "count": count_rows}
     (evidence_dir / "sqlite-native-metadata.json").write_text(json.dumps(native_bundle, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     if any(rc != 0 for rc in (rc_contents, rc_geom, rc_table, rc_srs, rc_count)) or not all(isinstance(v, list) for v in (contents, geom_rows, table_info, srs_rows, count_rows)):
@@ -234,6 +240,8 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
 
     # 3) Native metadata vs object contract.
     native_failures: list[str] = []
+    if not count_known:
+        native_failures.append("native feature count could not be established")
     feature_contents = [r for r in contents if r.get("data_type") == "features"]
     non_feature_contents = [r for r in contents if r.get("data_type") != "features"]
     if len(feature_contents) != 1 or feature_contents[0].get("table_name") != lname:
@@ -284,7 +292,8 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
         olayer = {}
     if olayer.get("name") != lname: ogr_failures.append("OGR layer name differs from contract")
     if olayer.get("fidColumnName") != layer["fidColumn"]: ogr_failures.append("OGR FID column differs from contract")
-    if int(olayer.get("featureCount", -1)) != (int(count_rows[0]["feature_count"]) if count_rows else -2): ogr_failures.append("OGR and SQLite feature counts differ")
+    if not count_known or type(olayer.get("featureCount")) is not int or olayer["featureCount"] != count_rows[0]["feature_count"]:
+        ogr_failures.append("OGR and SQLite feature counts could not be established as equal")
     gfields = olayer.get("geometryFields") or []
     if len(gfields) != 1:
         ogr_failures.append("OGR must expose exactly one geometry field")
@@ -310,22 +319,38 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
     pk = contract["primaryKey"]
     select_fields = ",".join(sql_identifier(x) for x in fields)
     order = ",".join(sql_identifier(x) for x in pk)
+    cross_failures: list[str] = []
     rc_rows, sqlite_rows, row_err = sqlite_json(path, f"SELECT {select_fields} FROM {lid} ORDER BY {order};")
-    if rc_rows != 0 or not isinstance(sqlite_rows, list): sqlite_rows = []; failures.append("SQLite attribute rows could not be read")
     (evidence_dir / "sqlite-attributes.json").write_text(json.dumps(sqlite_rows, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+    if rc_rows != 0 or not isinstance(sqlite_rows, list):
+        cross_failures.append("SQLite attribute rows could not be read")
     geojson = run([str(OGR2OGR), "-f", "GeoJSON", "/vsistdout/", str(path), lname])
     (evidence_dir / "ogr-features.geojson").write_text(geojson.stdout)
     ogr_rows: list[dict[str, Any]] = []
     if geojson.returncode != 0:
-        failures.append("OGR feature projection failed")
+        cross_failures.append("OGR feature projection failed")
     else:
         try:
             gj = json.loads(geojson.stdout)
-            ogr_rows = [dict(f.get("properties") or {}) for f in gj.get("features", [])]
-        except Exception:
-            failures.append("OGR feature projection returned invalid GeoJSON")
-    cross_failures: list[str] = []
+            if not isinstance(gj, dict) or gj.get("type") != "FeatureCollection" or not isinstance(gj.get("features"), list):
+                raise ValueError("expected a FeatureCollection with explicit features")
+            for feature in gj["features"]:
+                if not isinstance(feature, dict) or feature.get("type") != "Feature" or not isinstance(feature.get("properties"), dict):
+                    raise ValueError("expected a Feature with explicit properties")
+                ogr_rows.append(feature["properties"])
+        except (ValueError, TypeError):
+            cross_failures.append("OGR feature projection returned invalid GeoJSON")
+    if not count_known:
+        cross_failures.append("native feature count could not be established")
+    else:
+        expected_count = count_rows[0]["feature_count"]
+        if isinstance(sqlite_rows, list) and len(sqlite_rows) != expected_count:
+            cross_failures.append("SQLite attribute row count differs from native feature count")
+        if len(ogr_rows) != expected_count:
+            cross_failures.append("OGR feature projection count differs from native feature count")
     try:
+        if cross_failures:
+            raise ValueError("incomplete native attribute observations")
         sqlite_rows = sorted(
             logical_boolean_rows(sqlite_rows, layer["fields"], sqlite=True),
             key=lambda r: tuple(r.get(k) for k in pk),
@@ -350,8 +375,8 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
         key_evidence = {"status": "FAIL"}
     failures.extend(cross_failures)
 
-    count = int(count_rows[0]["feature_count"]) if count_rows else -1
-    bound_failures: list[str] = []
+    count = count_rows[0]["feature_count"] if count_known else -1
+    bound_failures: list[str] = [] if count_known else ["native feature count could not be established"]
     if "minimumFeatures" in layer and count < layer["minimumFeatures"]: bound_failures.append("feature count below contract minimumFeatures")
     if "maximumFeatures" in layer and count > layer["maximumFeatures"]: bound_failures.append("feature count above contract maximumFeatures")
     failures.extend(bound_failures)
