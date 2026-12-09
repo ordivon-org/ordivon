@@ -17,7 +17,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 
 def run_probe(command: list[str], *, cwd: str, timeout: int) -> dict[str, Any]:
@@ -68,6 +68,12 @@ def normalize_arch(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+class MiseVersionIssue(TypedDict):
+    tool: str
+    reason: Literal["invalid_entry", "missing_latest", "null_latest", "invalid_latest_type", "blank_latest"]
+    observedType: str
+
+
 def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
     if "state" in result:
         return result
@@ -79,24 +85,44 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
         parsed = json.loads(result["stdout"])
         if not isinstance(parsed, dict):
             raise ValueError("unexpected type")
-        rows = []
-        for name, info in parsed.items():
-            if not isinstance(info, dict):
-                raise ValueError("bad tool entry")
-            latest = info.get("latest")
-            if not isinstance(latest, str) or not latest.strip():
-                raise ValueError("missing version evidence")
-            rows.append(
-                {
-                    "tool": name,
-                    "current": str(info.get("current") or ""),
-                    "latest": str(info.get("latest") or ""),
-                    "requested": str(info.get("requested") or ""),
-                    "bump": str(info.get("bump") or ""),
-                }
-            )
-    except json.JSONDecodeError, ValueError, TypeError:
+    except (json.JSONDecodeError, ValueError, TypeError):
         return {"state": "unknown", "items": [], "reason": "mise_unrecognized_json"}
+
+    rows = []
+    issues: list[MiseVersionIssue] = []
+    for name, info in parsed.items():
+        if not isinstance(info, dict):
+            issues.append({"tool": name, "reason": "invalid_entry", "observedType": type(info).__name__})
+            continue
+        latest = info.get("latest")
+        reason: Literal["missing_latest", "null_latest", "invalid_latest_type", "blank_latest"] | None = None
+        if "latest" not in info:
+            reason = "missing_latest"
+        elif latest is None:
+            reason = "null_latest"
+        elif not isinstance(latest, str):
+            reason = "invalid_latest_type"
+        elif not latest.strip():
+            reason = "blank_latest"
+        if reason is not None:
+            issues.append({"tool": name, "reason": reason, "observedType": type(latest).__name__})
+            continue
+        rows.append(
+            {
+                "tool": name,
+                "current": str(info.get("current") or ""),
+                "latest": latest,
+                "requested": str(info.get("requested") or ""),
+                "bump": str(info.get("bump") or ""),
+            }
+        )
+    if issues:
+        return {
+            "state": "partial" if rows else "unknown",
+            "items": rows,
+            "reason": "mise_incomplete_version_evidence",
+            "issues": issues,
+        }
     return {"state": "updates_available" if rows else "current", "items": rows}
 
 
@@ -195,7 +221,7 @@ def check_mise_scopes(
     )
     state = (
         "partial"
-        if incomplete and any(d["state"] in ("current", "updates_available") for d in details)
+        if incomplete and any(d["state"] in ("current", "updates_available", "partial") for d in details)
         else "unknown"
         if incomplete
         else "updates_available"
