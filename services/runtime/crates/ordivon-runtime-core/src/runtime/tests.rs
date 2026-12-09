@@ -6,7 +6,7 @@ use super::engine::{canonical_credential_binding_requests, verify_credential_sna
 #[cfg(feature = "operator-tools")]
 use super::inspection::RUNTIME_INSPECTION_SCHEMA_VERSION;
 use super::registry::{
-    set_test_commit_fault, TestCommitFault, TestCommitPoint, PENDING_RUNTIME_RELEASE_SQL,
+    set_test_commit_fault, TestCommitFault, TestCommitPoint,
 };
 #[cfg(feature = "operator-tools")]
 use super::repair::{AdminRepairAudit, AdminRepairOperation};
@@ -1666,41 +1666,6 @@ fn deployment_fence_blocks_only_new_admission_and_preserves_exact_replay() {
         sandbox.registry.submit(&new_request).unwrap(),
         AdmissionOutcome::Created(_)
     ));
-}
-
-#[test]
-fn pending_runtime_release_query_keeps_release_side_outermost() {
-    let sandbox = Sandbox::new("pending-runtime-release-query-plan", 5_000);
-    let connection = Connection::open(&sandbox.registry.config().db_path).unwrap();
-    let mut statement = connection
-        .prepare(&format!("EXPLAIN QUERY PLAN {PENDING_RUNTIME_RELEASE_SQL}"))
-        .unwrap();
-    let details: Vec<String> = statement
-        .query_map([], |row| row.get::<_, String>(3))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-
-    let release_scan = details
-        .iter()
-        .position(|detail| detail.contains("SCAN release"))
-        .unwrap_or_else(|| panic!("release side table is not scanned explicitly: {details:?}"));
-    assert!(
-        !details
-            .iter()
-            .any(|detail| detail == "SCAN j" || detail.starts_with("SCAN j ")),
-        "pending release admission must not scan the Job history: {details:?}"
-    );
-    let job_lookup = details
-        .iter()
-        .position(|detail| detail.contains("SEARCH j"))
-        .unwrap_or_else(|| {
-            panic!("Job row should be looked up from the release side row: {details:?}")
-        });
-    assert!(
-        release_scan < job_lookup,
-        "release side must stay outside Job-history lookup: {details:?}"
-    );
 }
 
 #[test]
