@@ -44,7 +44,7 @@
       "evidence": [
         "src/ordivon_host_v2/work_store.py",
         "src/ordivon_host_v2/work_queries.py",
-        "tests/test_work_query_boundary.py",
+        "tests/test_social_work_fabric_work_graph.py::test_work_revision_interval_at_native_boundary",
         "src/ordivon_host_v2/work_inputs.py",
         "tests/test_social_work_fabric_work_graph.py"
       ],
@@ -77,7 +77,7 @@
       "consumerEvidence": [
         "src/ordivon_host_v2/mcp_work_tools.py",
         "src/ordivon_host_v2/mcp_tool_registration.py",
-        "tests/test_social_work_fabric_work_graph.py::test_host_work_cas_revision_is_exact_positive_integer_before_db",
+        "tests/test_social_work_fabric_work_graph.py::test_work_revision_interval_at_native_boundary",
         "tests/test_social_work_fabric_postgres.py::test_work_snapshot_cas_race_has_one_winner",
         "services/gateway/src/ordivon_gateway/mcp_server.py"
       ],
@@ -317,7 +317,7 @@
       "evidence": [
         "src/ordivon_host_v2/work_store.py",
         "src/ordivon_host_v2/work_queries.py",
-        "tests/test_work_query_boundary.py",
+        "tests/test_social_work_fabric_work_graph.py::test_work_revision_interval_at_native_boundary",
         "src/ordivon_host_v2/work_inputs.py",
         "tests/test_social_work_fabric_postgres.py::test_work_snapshot_cas_race_has_one_winner",
         "tests/test_social_work_fabric_postgres.py::test_work_snapshot_response_loss_replay_with_new_request_id_is_existing",
