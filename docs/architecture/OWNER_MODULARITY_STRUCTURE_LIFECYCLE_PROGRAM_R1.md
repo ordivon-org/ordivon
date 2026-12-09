@@ -1,4 +1,4 @@
-# Ordivon 全仓存量现代化执行 Spec R4（2026-11-26）
+# Ordivon 全仓存量现代化执行 Spec R5（2026-12-09）
 
 > **当前执行范围**：重新核验本地源代码与远端主线，按实际责任对存量文件执行删除、合并、重命名、行为保持的内部重构和已知缺陷修补。**冻结无明确消费者的新增功能、重复测试/测试框架、新消费者线路及第二套治理/LEGO Registry/工作流；允许为已确认缺陷、迁移与关键不变量补足风险驱动验证。**此文件沿用唯一现有全仓 Program 入口，不新增独立框架。
 >
@@ -33,7 +33,7 @@
 
 在精确远端 SourceCut ef17d6879d12 上对 **全部 5,002 个 tracked paths** 做过机器清查：Python 1,460、JSON 1,315、Markdown 849、Rust 131、TypeScript 89、GDScript 86。主要 Owner 文件量：Harness 731，Media 553，Runtime 452，Artifact 425，Capital 399，Game 387，Workstation 265，Network 236，Security 162，Host 117，Gateway 107，Composition 86。
 
-**事实边界**：已覆盖全部文件的 *机械枚举、类型、行数/大小、散列/精确重复候选*，不代表全部 5,002 个文件完成逐行语义审计，也没有证明所有动态消费者闭包。逐文件语义复核应当在有限切片中深入开展，通常约 15 个文件或 2,000 行一组；巨型文件按实际调用职责解剖，而非一看到行数就拆文件。全量明细可由 Git 重算，不要维护第二套 5,002 行注册表。
+**事实边界**：已覆盖全部文件的 *机械枚举、类型、行数/大小、散列/精确重复候选*，不代表全部 5,002 个文件完成逐行语义审计，也没有证明所有动态消费者闭包。逐文件语义复核应从全仓批量语言原生分析与语义依赖图进入，按完整生命周期和依赖闭包切片；不设固定文件/行数批次。巨型文件按实际调用职责解剖，而非一看到行数就拆文件。全量明细可由 Git 重算，不要维护第二套 5,002 行注册表。
 
 现有根源重点：
 - C01 Git drift：本地 main 比远端少 140 个提交并多一个独有提交，必须先分清权威。
@@ -74,51 +74,105 @@
 
 正式源码区域另外包括 profiles/、studies/、tools/repo/、docs/architecture/；它们不自动成为新的业务 Owner。Meta/Next 已经通过 PR #1539 退役，不再恢复新的总控目录。语言优先 Rust、TypeScript、Python；TS 使用 pnpm、锁文件，依赖升级以当前自然 Owner 为权威。
 
-## 5. 完整执行 DAG（存量专用）
+## 5. R5 目标架构：唯一事实、深模块和完整生产闭环（2026-12-09）
 
-| Task | 既有入口和动作 | 退出条件 |
+**当前用户优先级**：清偿早期不可达、非闭环、并行权威、旧架构和测试债务；本节取代此前按小文件批次推进的默认工作方式。只复用现有 Work、Owner、PG、MCP、CI、工具链和发布机制。以下是目标契约，不是已安装实现或新增运行时框架。
+
+### 5.1 事实所有权及目标依赖结构
+
+对每个事实 f、逻辑身份 k、代际 e 定义唯一可变事实权威 W(f,k,e)；它可以由同一事务契约下的多个进程/副本实现，但不能存在两个独立决定终态的写入者。静态来源、观测、授权和结果分别建模。
+
+| 事实 | 目标权威 | 其他组件角色 |
 | --- | --- | --- |
-| T0 固定权威 | Git root / origin/main / owners.toml / AGENTS.md / GitHub PR 文件清单 / 当前 Host Space | 0 次无依据覆盖本地独有提交，0 次触碰他人 Worktree；对开放 PR 逐路径避碰 |
-| T1 逐文件机械审计 | git ls-files -z，文件类型、大小、哈希、符号链接、生成/历史分类、显式/动态入口风险 | 全部当前跟踪文件枚举，可重算；不建持久第二数据库 |
-| T2 语义切片深审 | 根入口→真实责任→现有代码/配置/CLI/Service/验证→自然 Owner；使用 DSM/Parnas/Fowler | 改动候选给出明确职责与代码/证据路径，不以名称/大小猜测死代码 |
-| T3 Space 交叉审计 | 使用既有 Whole-System Optimization Space，Matt Standards×Spec、ECC brownfield 及 Superpowers 当前验证 | 每个实质候选明确理论、保守性、表面化、表征、成熟替代、真实引用、SourceCut 与反例；Space 不是审批权威 |
-| T4 存量执行 | 只对不与活跃 PR 重叠的切片进行 DELETE/MERGE/REFACTOR/修补，尽量利用语言、Git、现有成熟工具 | 无无依据增量或重复验证；必要的回归/属性验证进入现有 Owner gate，旧实现实物退出而不是只写新 README |
-| T5 原生验证 | 直接运行已有 owner:verify、必要的风险驱动验证、编译/格式检查、受影响 repo:ci 与 Git 差量检查 | 限定实际测试/命令退出码，任何未运行状态明确 UNKNOWN |
-| T6 真实发布与退役 | GitHub PR、原生必需检查/merge queue、Git Main 读回、必要时 Owner 安装态核对 | SOURCE/CI/MERGED/INSTALLED/CONSUMED 分级，临时工作树和审计本身不永久扩张 |
+| Git source/candidate identity, merge | Git/GitHub native ref and merge transaction | Host/Gateway/CI projections bind exact cut |
+| Principal, scoped capability grant, revocation | Existing Security/provider policy authority | Gateway/Runtime enforce actual authorization at effect boundary, no new grant registry |
+| Workspace source identity, claims, Job, Attempt, reservation, Runtime Artifact, release intent | Runtime owning node/epoch, PG transaction and existing Workspace/Git authority | Gateway routes; Harness consumes exact observation; Host records semantic context |
+| Process, filesystem, service effect | Native Linux/systemd or Windows/SCM/Job Object/Git provider with exact OS identity | Runtime reconciles physical evidence, not a second OS authority |
+| Harness Run, provider call, tool step, continuity and domain progress | Harness PG and natural provider effect contract | Runtime execution evidence is input, not Harness domain completion |
+| Work/Topic/Message/semantic continuity | Host PG | Other modules consume exact identity/revision, do not mirror writable Work |
+| Release candidate, installed bytes, consumer acceptance | Git source/CI, native installer, actual domain consumer respectively | Retain distinct facts; no single PASS claims all of them |
+| Domain outputs and business acceptance | Existing capability's natural consumer | Runtime success and Host acknowledgement do not substitute |
 
-T1 已完成上述 R3 历史 SourceCut 的机械清单；T2 后续按 Owner 分片并行，T3 不得成为所有模块必须同步等待的中央委员会。已有成熟提交直接复用并按需独立审计；缺少一项边界证据只阻断该项相关删除，不能自动冻结全部工作。
+Logical Runtime semantics are shared; per-node physical execution and storage are legitimate partitions of authority, not competing authorities. Do not move all domain state into Runtime, merge all databases, flatten platform security, or create a central orchestrator. Gateway remains a projection/router, not a Job owner. Harness and Host retain genuinely different responsibilities. Use current owners.toml and dependency_contracts.toml, not a second owner map.
 
-### T4–T6 的风险分级验证（GCA R1/R2）
+Path identity is not a bare string or host-wide global root. Reuse current Workspace/Universal path operations, existing typed ExecutionTarget/AuthorityContract and native Git/OS identity. Every path-related operation binds purpose, owner/node/epoch, allowed root, logical relative path and native object identity as required. Distinguish source path, target execution path, immutable artifact, host input and credential reference; no silent string rewrite or fallback to another root. Symlink/reparse/alias/volume and lifecycle races handled at native access boundary, not by independent duplicated predicates. Authorized path resolution is a partial operation with typed reason and lawful recovery; OS capability is not authorization. Parallel platform adapters may differ physically, but refine the same supported consumer contract.
 
-| 风险或义务 | 逻辑验证单元 | 既有能力及验收 |
+### 5.2 Mathematical semantic kernel (reuse existing types and proofs)
+
+Use typed transition systems per operation, not a new universal state enum. Model S as a constrained product of the actual domains (desired state, admission/commit, attempt, physical effect, delivery, recovery, reservation/claim, observed evidence); illegal combinations are excluded by invariants. Existing Runtime JobDesiredState, AttemptState, JobResolution, ReservationState, RuntimeReleaseDisposition and Harness Run/Provider/Tool types are the starting carriers. Replace misleading booleans internally with existing sum types or minimal domain types where necessary; keep wire compatibility only for actual consumers, derive projections from one source. A capability flag false means one concrete cause (unsupported, disabled by explicit policy, unconfigured, not installed, unavailable, unauthorized, not observed, or implementation missing) and never by itself a terminal workflow result. Unknown stays honest; carry partial evidence, identity, missing premise and existing lawful reconciliation action.
+
+Category-theoretic interpretation: operations are typed morphisms between lawful states; identity/replay preserves exact logical identity, composition preserves contract preconditions and results. Use partial/relational transitions for failures and nondeterminism rather than pretending all effects are total functions. Adapter refinement maps from concrete Linux/Windows behaviors into common abstract traces must preserve each supported operation and observable outcome. Compare the two routes via commuting diagrams under explicit environmental assumptions; never infer correctness merely from a diagram. Domain ownership and interface composition preserve local information hiding; no category-theory runtime library required.
+
+Type-theoretic interpretation: use sum types for alternatives, product types for genuinely independent facts, refinement/newtypes for identity and generation, exhaustive matches for required operations. Represent proof/evidence obligations where already supported by the language and owner; invalid state combinations should be unrepresentable or rejected at the canonical transaction. Do not create unbounded typestate generic frameworks, or duplicate DB constraints in arbitrary layers. Homotopy/type-equivalence inspiration: internal implementations may differ but should be interchangeable under specified observable trace equivalence. Use actual simulation/bisimulation or contextual refinement as appropriate, not claim a mathematical homotopy equivalence without a constructed proof. For intended bug repair, preserve behavior outside the corrected contract, not the old bug.
+
+### 5.3 Full-repository analysis and dependency matrix
+
+Every architecture iteration starts from one exact Git source cut, current installed capabilities and open PR/write sets. Full tracked-file inventory is a batch operation, not a manual 15-file/2,000-line cap. Parse all supported language/config files with installed native tools and report unsupported/generated/binary/history separately. Maintain no new persistent scanner/registry; reuse existing tools/repo inventories, Owner/CI maps, AST/native compiler/index outputs, Git history and Runtime/Host receipts.
+
+Build a sparse directed multi-relation DSM on existing file/module/symbol/operation/consumer identities. Distinct edge classes: import/reference, call/data flow, durable write/read, path resolution, configuration/feature, build/release, test fixture/verification, physical effect/evidence, authorization, wait/recovery. Matrix A[i,j] means i requires j for the specified relation; never merge weak lexical hints into proven semantic edges. Retain source location and analysis scope. Use SCC condensation, forward and reverse reachability, dependency closures, fan-in/out, co-change, interface exposure, dominators/cuts and change amplification to find complete repair slices. Static import SCC is only a candidate; wait-for SCC without an enabled lawful exit is a lifecycle defect under the relevant assumptions. Cross-language/dynamic/external edges remain explicit gaps until native index or actual consumer trace qualifies them. No '100% semantic' claim from syntax roots, regex or file counts.
+
+For each required supported operation model transition relation T, initial set I, legal success G, settled failure/denial F, outstanding obligations O, prohibited effects B and environmental premises E. Compute R=Reach_T(I), C=Reach_T^reverse(G union F), trap=R\C; inspect closed SCCs. Check existence of legitimate positive success separately from ability to fail. For each legitimate request class under E require a path to its success and recovery from applicable outstanding states to a correctly settled outcome. A legal rejection is not a positive success witness. Conditional liveness under stated fairness must rule out infinite no-progress cycles; EF terminal is not AF terminal. Unavailable external inputs are not promised to materialize: classify the missing premise, use bounded observation/reconciliation, then an honest failure/unsupported or externally pending outcome with a real recovery route. Do not conflate missing evidence, solver timeout and UNSAT. Safety prohibits B, duplicate effects, stale-generation completion and resource release before exact quiescence/never-dispatched evidence. Crash/restart/lost-response/partial-commit/cancel races must preserve durable identity and recovery. Use model checking plus source refinement/native witnesses; no claim all arbitrary programs decidable.
+
+Complex systems view: use coupled feedback loops and causal cut sets rather than counting isolated symptoms. Fix the causal producer of bad state, not each consumer's flag. A complete cut includes writer, durable transaction, provider, projection, all real consumers, error/recovery paths and old version retirement. Changes to independent cuts may run concurrently; mutually coupled SCCs are one integration unit, not independent competing PRs.
+
+### 5.4 Core lifecycle contracts and decomposition targets
+
+| Lifecycle | Required end-to-end behavior | Candidate module boundaries (within existing owner) |
 | --- | --- | --- |
-| 模块依赖、Schema、类型和权威边界 | Architecture fitness function | 既有 Owner 边界、类型及 Schema 检查；不以文件数代替职责 |
-| 纯算子、转换、代数性质 | Property / differential / metamorphic | 复用 proptest、fast-check、Hypothesis 或已有原生测试；证明反例、等价或不变量，不重复示例 |
-| 状态、并发、取消与恢复 | Model / stateful / fault injection | 现有状态机和 PG/OS/Owner 原生夹具；关键错误必须可被观测，模型结论不替代实现精化 |
-| 跨 Owner 迁移、发布、真实消费者 | Contract / native integration / consumer acceptance | 实际受影响的原生 gate、精确 Git SHA 和 merge_group 必需检查；真实安装与消费者验收另行绑定 |
+| Workspace | open/identity/read/mutate/admit/claim/release/close; lost-response and crash recovery; no orphaned owner or stale path | identity/path; Git IO; claim/lease transaction; close/recovery; native filesystem adapter |
+| Job/Attempt | admit -> dispatch -> observe -> settle; cancellation pre/post-dispatch, no-future-spawn/OS stop, lost result, reservation release | request/identity; admission/scheduler; native runner; reconciliation; terminal/delivery projection |
+| Release | exact build artifact/manifest -> authorized install -> service startup -> native consumer readback -> durable deployed/rollback/not-committed/reconciliation | release intent/replay; candidate qualification; native installer; receipt/reconciliation; read-only projection |
+| Harness | Run birth -> provider/tool claim -> effect -> observation -> progress/terminal -> claim release; recovery by exact identity | Run contract/transition; provider/tool continuity; durable store; Runtime port; consumer/projection |
+| Gateway | authenticated routing/discovery -> owner call -> response or typed uncertainty -> correct owner readback | route/auth mapping; transport; owner observation; wire projection; no duplicate effect authority |
+| Host | stable Work/Topic/Message identity -> transactional append/update -> resume/reconnect/ACK -> coherent consumer readback | domain transaction; cursor/read model; receipt/identity; external continuity |
 
-新增或替换测试须说明独特风险、当前缺口和反例或负控制；已有等价覆盖则复用或归并。保留必要的回归证据和有意义的冗余。优先把历史故障转化为属性、状态约束或可执行架构规则，而不是扩大无信息价值的测试集。定向 mutation 可以检验重要测试是否真的区分错误实现，但不得冒充全局 mutation score。依赖采用 Owner 现有生态、兼容范围及必要 lockfile；验证当前稳定版本和迁移兼容性，不为追新引入第二套框架。
+These boundaries are hypotheses to validate against existing source and real interfaces, not a demand to create a new class or file for each row. Deep module = small stable public interface hides cohesive complexity, internal details local, no cross-module reach into private state, independently testable contract. Prefer reuse of existing domain modules, private helpers and typed ports; remove pass-through layers with no independent responsibility. Split giant suites and production units by contract, lifecycle phase, shared fixture lifetime and change reason. No arbitrary LOC target; measure public surface, dependency edges/SCCs, affected tests, co-change and conceptual load, and actual line/complexity reduction when deleting old code.
 
-证据复用以原有 evidence-validity、实际读集、SourceCut、环境和消费者约束为边界；变更只使受影响证据失效。没有有效证据的义务保持 UNKNOWN；不得用旧 CI、其他 Agent 的完成声明或部分测试通过替代真实验收。受保护发布仍需当前 merge_group 的真实必需检查，不因复用旧证明而跳过。
+### 5.5 SQLite retirement and independent native bootstrap
 
-外部机制参考：[Evolutionary Architecture fitness functions](https://evolutionaryarchitecture.com/precis.html)、[Hypothesis stateful testing](https://hypothesis.readthedocs.io/en/latest/stateful.html)、[GitHub merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)。不要求所有 Owner 引入所有候选工具。
+The retirement target is the obsolete Runtime/Harness **control-plane** SQLite authority, not GeoPackage, external application databases or archived user data. Freeze all new features and ordinary maintenance on the legacy execution/writer stack. Before retirement, trace all remaining actual imports, Rust features, packaging, service entrypoints, CLI consumers, fixtures, test selectors, backup/restore and migration readers; do not retain an old stack solely because its own historical tests reference it.
 
-## 6. 每个候选必经的十维交叉核验
+Order: (a) complete the PG native lifecycle and replacement tools, particularly Windows PG-to-PG upgrade/rollback independent of the new in-service release interface; use existing authorized elevated maintenance capability and actual operator/provider path where applicable, never self-grant or bypass; (b) migrate production consumers and neutral contracts/fixtures to PG/shared domain types; (c) verify data-preserving migration, fencing of old writers, actual consumer and rollback/restore; (d) detach legacy-only archived conversion/readers from normal PG execution/build/CI/release, retaining only demonstrably necessary isolated migration functionality; (e) delete retired control-plane writer/runner/features, obsolete adapters/tests/CI/docs after no remaining legitimate dependency and qualified recovery; preserve durable archive and Git history. Do not fix obsolete test failures merely to keep the obsolete runtime alive; do fix still-used migration or current behavior. Old/new dual authority is not a steady-state solution. An independent operator bootstrap must not require the yet-uninstalled release API. Missing implementation/configuration with an authorized route is engineering debt; genuine missing authorization remains a scoped external premise, not a workaround.
 
-1. **真实目标**：所删/改的责任对人类或产品究竟产生什么既有价值？
-2. **理论严格性**：Hoare、A/G、观察精化、可达性等所援引定理的假设是否满足？
-3. **R2.1 合法性**：是否将文件、Job 或测试冒充独立 LEGO，是否将 UNKNOWN 伪装成 FALSE？
-4. **Matt/ECC/Superpowers**：双轴审查、基线重建和新鲜验证是执行过还是只被引用？
-5. **过度保守**：是否因抽象“可能有人用”永久保留垃圾，是否自造多余门禁？
-6. **表面工作**：是否只修改名字、字数、行数，而未减少真正的重复权威或维护成本？
-7. **问题表征**：此对象是现役代码、研究记录、生成缓存、可复现资产、依赖关系还是无价值桥接？
-8. **成熟替代**：语言生态、Git、OS、PG、当前 Owner 或外部顶级项目有没有现成方案？
-9. **消费者和避碰**：是否真实引用、动态加载或外部消费？有没有现存 PR、并行 Agent、唯一不可恢复字节？
-10. **动作与反例**：精确 source path、单一可执行下一步、已有 native command、负面证据和 GO/REVISE/NO-GO 是什么？
+### 5.6 Testing as an evolvable architecture
 
-裁决类别：KEEP、DELETE、MERGE、REFACTOR、REPAIR、HOLD(reason,scope,evidence)。历史 Git 证据留在 Git；无需每个文件单独写一份十一坐标证明或建立计划数据库。
+Tests are consumer contracts and discriminating oracles, not an alternative specification of internal implementation. Split Runtime runtime/tests.rs, MCP pg_vertical.rs, deploy_reclaim.py, universal/tests.rs, integration_tests.rs and oversized Harness/Composition/CI suites along actual lifecycle/contract boundaries using existing fixtures and native discovery; prioritize current PG paths, not reorganization of soon-to-be-deleted legacy-only suites. Move storage-neutral fixtures out of legacy test modules; test modules must not supply hidden production authority or be cross-suite dependency roots. Keep native PG/OS and fault witnesses independent from the model. Separate pure properties, state machine, native integration, external/deployed acceptance; share fixtures only for the same contract/lifetime.
 
-## 7. 当前协作及真实执行
+For every retained or new test identify property, consumer and distinct failure oracle. Replace manually enumerated cases with mature generator/property/model-based testing where it expresses the same property: Hypothesis RuleBasedStateMachine, Rust proptest, existing TLC/Quint/Kani/CrossHair as appropriate. Keep minimal human-authored counterexamples and indispensable boundary/fault tests; don't handwrite hundreds of cases for an automatic generator. Test both invariance to semantics-preserving changes (rename, reorder where order irrelevant, comments, internal replacement) and rejection of actual semantic faults. Use cargo-mutants with Nextest where applicable; report tested/killed/survived/unviable/timeout separately, never confuse generated candidates or equivalent mutants with coverage. Preserve test identity or explicitly map retired/combined obligations; prove semantic coverage, not arbitrary original test-count equality. Do not assert source string, fixed internal symbol/order/count, exact implementation layout or historical PASS unless it is itself a real public/compatibility contract. Use native parser/compiler, generated contract or runtime behavior instead. Type/schema constraint tests must validate actual consumer and legitimate acceptance, not deny-all. Remove redundant tests when same property and failure oracle are covered; retain independent physical witnesses. No new custom test DSL, generic fixture registry or test-runner layer.
+
+### 5.7 Reuse native tools and simplify CI
+
+| Obligation | First choice (existing/native) | Actual closure |
+| --- | --- | --- |
+| Full source syntax / structure | Git batch, native Python AST, rust-analyzer, ast-grep/Tree-sitter, PowerShell Parser, native JSON/TOML/YAML/SQL tools | exact coverage and diagnostics; unresolved formats explicit |
+| Symbols/types/import/call graph | rust-analyzer/SCIP, Ruff graph, existing Python/TS compiler/indexers and Cargo feature graph, existing owner map | resolved edges versus dynamic/unresolved; no hand-maintained all-repo graph |
+| Type/contract | compiler/Clippy, current schemas, existing PG constraint/transaction | actual positive/negative consumer |
+| Properties/mutation | Hypothesis/proptest, cargo-mutants, pytest/Nextest | generated reproducible cases and real outcomes, not tool installation |
+| Reachability/refinement | TLC/Kani/Lean/Z3/CrossHair/Verus as current owner supports | explicit assumptions, counterexample, implementation witness |
+| CI/build | actionlint/ShellCheck, native mise/uv/Cargo/Nextest/GitHub checks | current exact candidate and actual workflow invocation |
+| Native effect | existing PG scratch fixture, OS-native runner/installer, real consumer | physical and semantic receipt, safe cleanup |
+
+Do not require every tool on every change. Reuse installed version/lock and existing authoritative owner task; if tool not connected, replace the overlapping custom check or plug into the relevant existing task, not create a parallel gate. Use native test discovery/sharding/artifact reuse, no custom scheduling duplication. Normal PG CI should validate actual supported PG feature/OS closure; legacy-only migration checks must not block unrelated PG releases once disconnected. Use affected-owner dependency closure (including reverse dependencies of shared contracts) and full baseline at appropriate integration/merge cut; dedup same command/readset on same identity, retain distinct OS, feature and physical consumer obligations. Reuse existing merge queue, don't bypass required checks; optimize real queue/build duplication by measurement, not disabling protections. Existing GitHub CI, local runtime verification and production native readback are separate evidence. Eliminate stale historical checks and self-referential readiness after actual consumer qualification.
+
+## 6. Execution DAG and release acceptance (replace checklist ceremony)
+
+| Wave | Real work | Exit criterion |
+| --- | --- | --- |
+| W0 — integrated baseline | Freeze exact main; reuse full source graph/owner map and peer candidates; classify current deployed roots, active/writable authorities, paths, state transitions, tests and CI. | Every tracked path classified or explicit unsupported/unknown; complete selected lifecycle cuts, existing write-set reconciliation. No separate registry. |
+| W1 — P0 production closure | Windows independent native PG upgrade/rollback, stuck cancel/close/claim recovery; Linux/Windows release receipt/observation; finish legal path not merely report capability false. | actual authorized platform success, crash/cancel/rollback/recovery and consumer readback; no duplicate effects or unsafe release. |
+| W2 — one authority | Complete per-fact owner/path/execution contracts; converge redundant control-plane implementations and projections; integrate PG consumer fixture migration. | native consumer equivalence, one authority per identity/epoch, no stale path/terminal decisions, no new parallel registry. |
+| W3 — retire | Move only required historical read/migration out of normal PG path, cut obsolete feature/build/service/test edges, remove legacy source after data/rollback/consumer witness. | old control-plane writer absent from supported runtime/build/release; no current consumer dependence; archive/restore qualified. |
+| W4 — deepen modules/test architecture | Refactor giant current suites and implementation modules by contract/SCC, use generated property/model tests and native mutation; replace brittle text/fixed incidental oracles, remove duplicates. | public contract preserved (except intended fix), dependency/coupling reduction and appropriate consumer+mutation evidence; actual reduction of obsolete complexity. |
+| W5 — CI convergence | Native runners and installed mature tools replace custom/double checks, resolve actual queue/release loops. | exact required CI and consumer coverage with measured less duplicate work, no unrelated historical gates. |
+| W6 — integrated production | compose qualified branches, verify cross-owner core product traces and exact installed versions, finish outstanding existing work. | current main/CI, native install and domain consumer evidence, closed or explicitly non-supported/externally pending obligations; no new P0 regression. |
+
+The wave DAG is dependency ordering, not a serial committee: independent qualified cuts, including W4/W5 repairs that unblock W1–W3, proceed immediately. Reuse current Owner tasks/PRs, choose one write set for overlapping SCCs, no peer votes or new global gate. No duplicate architecture documentation/test framework. Do not wait for full-repo theoretical completeness to land an independent fully qualified improvement.
+
+Acceptance for each affected legitimate supported operation: (1) one authoritative fact/identity and actual entry/consumer; (2) positive reachability, correct negative safety, crash/loss/cancel/recovery closure, no new unresolved required path; (3) source-grounded model/refinement or real counterexample/implementation regression appropriate to risk; (4) native consumer and relevant existing CI pass on exact candidate; (5) normal merge and, for product changes, actual installed version and independent consumer readback; (6) deletion/retirement removes obsolete dependency and physical writers without losing legitimate data/consumer. Proven unreachable required behavior blocks affected candidate until fixed; unobserved coverage remains scoped UNKNOWN, not PASS and not a global blocker. Do not add approval steps. Metrics are evidence, not gate quotas: required-operation closure, reachable traps, unresolved authority conflicts, old writer/build/test edges, interface/DSM coupling, redundant checks, native execution/queue cost and actual consumer completion. Test count, reports, PR count and formal statements alone are not success.
+
+R5 baseline evidence is stored in the existing Host Work work:ordivon:anti-ceremony-state-machine-repair:20261209 and Git. Host #42599, #42614, #42618, #42624, #42626, #42629 and subsequent Owner updates are observations, not permanent test constants. The 7b1b0da4 cut has 6,076 paths, 1,924 Python AST and 435 Rust parse witnesses; Ruff graph 3,302 edges; cargo-mutants 8,216 generated candidates. Peer #42626 has native Rust type analysis with remaining unknowns. These are partial semantic coverage, not whole-system proof. Current PR3291 is the existing Harness fixture/PG migration integration path; use latest head and native consumer results, not a duplicate donor PR. Current Windows release remains incomplete in actual observed deployment. This Spec sets target structure and executable acceptance obligations; all production migrations and complete semantic graph remain work, not accomplished facts.
+
+## 7. 历史协作及真实执行（R4 及以前）
 
 已在现有 Space 的 Continuous Maintenance Topic 发布全仓工作避碰请求（seq25886）和 Distribution 30 文件专项交叉审核（seq25908）；同行有效反例必须依据当下 Git SHA 与自然 Owner 读集，不得以自述 PASS 代替。已执行 Distribution 原生 mise run verify：退出 0（Runtime Job job-01a1c172-0787-70ed-b16f-1caf4910f7ec）。
 
