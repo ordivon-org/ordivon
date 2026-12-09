@@ -16,7 +16,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from conversation_relay_carrier import CarrierConflict, CarrierMaterializationRequest, MaterializationStanding
-from sqlite_conversation_materializer import SQLiteConversationMaterializer, TargetMaterializationObservation
+from conversation_relay_carrier import TargetMaterializationObservation
+from sqlite_conversation_materializer import SQLiteConversationMaterializer
 
 
 def _request() -> CarrierMaterializationRequest:

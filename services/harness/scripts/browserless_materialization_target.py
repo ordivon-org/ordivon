@@ -14,7 +14,7 @@ try:
     from browserless_human_handoff import load_verified_handoff
     from chatgpt_provider_resource import canonical_chatgpt_resource
     from conversation_relay_carrier import CarrierMaterializationRequest, MaterializationStanding
-    from sqlite_conversation_materializer import TargetMaterializationObservation
+    from conversation_relay_carrier import TargetMaterializationObservation
 except ModuleNotFoundError:
     from scripts.browserless_substrate import BrowserlessEndpoint
     from scripts.browserless_human_handoff import load_verified_handoff
@@ -23,7 +23,7 @@ except ModuleNotFoundError:
         CarrierMaterializationRequest,
         MaterializationStanding,
     )
-    from scripts.sqlite_conversation_materializer import TargetMaterializationObservation
+    from scripts.conversation_relay_carrier import TargetMaterializationObservation
 
 
 def _digest(raw: bytes) -> str:

@@ -15,9 +15,7 @@ import json
 import sqlite3
 import time
 from contextlib import closing
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
 try:
     from conversation_relay_carrier import (
@@ -25,6 +23,9 @@ try:
         CarrierMaterializationReceipt,
         CarrierMaterializationRequest,
         MaterializationStanding,
+        TargetMaterializationObservation,
+        TargetPreEffectFailure,
+        ConversationMaterializationTarget,
     )
 except ModuleNotFoundError:
     from scripts.conversation_relay_carrier import (
@@ -32,47 +33,12 @@ except ModuleNotFoundError:
         CarrierMaterializationReceipt,
         CarrierMaterializationRequest,
         MaterializationStanding,
+        TargetMaterializationObservation,
+        TargetPreEffectFailure,
+        ConversationMaterializationTarget,
     )
 
 
-class TargetPreEffectFailure(RuntimeError):
-    def __init__(self, detail: str, *, evidence_digest: str) -> None:
-        self.detail = detail
-        self.evidence_digest = evidence_digest
-        super().__init__(detail)
-
-
-@dataclass(frozen=True, slots=True)
-class TargetMaterializationObservation:
-    standing: MaterializationStanding
-    provider_conversation_coordinate: str | None = None
-    evidence_digest: str | None = None
-    detail: str | None = None
-
-    def __post_init__(self) -> None:
-        # Reuse receipt validation without inventing a request identity.
-        CarrierMaterializationReceipt(
-            request_id="target-observation:validation",
-            request_digest="sha256:" + "0" * 64,
-            standing=self.standing,
-            provider_conversation_coordinate=self.provider_conversation_coordinate,
-            evidence_digest=self.evidence_digest,
-            detail=self.detail,
-        )
-
-
-class ConversationMaterializationTarget(Protocol):
-    def materialize(
-        self, request: CarrierMaterializationRequest
-    ) -> TargetMaterializationObservation: ...
-
-    def reconcile(
-        self, request: CarrierMaterializationRequest
-    ) -> TargetMaterializationObservation: ...
-
-    def resume_after_human(
-        self, request: CarrierMaterializationRequest
-    ) -> TargetMaterializationObservation: ...
 
 
 class SQLiteConversationMaterializer:
