@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 import sqlite3
 import unittest
 from pathlib import Path
@@ -12,7 +15,7 @@ def restored_workflow_query(workflow_id: str) -> str:
     """Exercise the exact SQL issued by the real restore-smoke script."""
     line = next(
         line for line in SCRIPT.read_text(encoding="utf-8").splitlines()
-        if line.startswith("ROW=$(")
+        if line.lstrip().startswith("ROW=$(")
     )
     sql = line.split('isolated_query temporal_visibility "', 1)[1].rsplit('")', 1)[0]
     sql, replacements = re.subn(r"\$\{WORKFLOW_ID[^}]*\}", workflow_id, sql)
@@ -51,6 +54,33 @@ class TemporalPgBackRestRestoreSmokeQueryTests(unittest.TestCase):
 
     def test_missing_workflow_fails_closed(self) -> None:
         self.assertEqual(self.query("missing"), [])
+
+
+class RuntimeActivityRestoreReceiptTests(unittest.TestCase):
+    def test_actual_receipt_qualification_preserves_pruning_and_rejects_incomplete_projection(self):
+        script = SCRIPT.read_text(encoding="utf-8")
+        lines = script.splitlines()
+        start = next(i for i, line in enumerate(lines) if "RESULT=$(printf" in line and "$ACTIVITY" in line)
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith(chr(39) + " ") and "$LABEL" in lines[i])
+        source = "\n".join(lines[start + 1:end])
+        qualified = dict(jobs=12, jobGroups=3, activityRows=4, generationSum=15,
+                         missingOrBehind=0, enabledTriggers=4)
+        cases = [(True, {}), (False, {"jobs": 0}), (False, {"jobGroups": 0}),
+                 (False, {"activityRows": 2}), (False, {"generationSum": 11}),
+                 (False, {"missingOrBehind": 1}), (False, {"enabledTriggers": 3})]
+        for accepted, delta in cases:
+            with self.subTest(delta=delta):
+                activity = qualified | delta
+                result = subprocess.run(
+                    [sys.executable, "-c", source, "fixture-backup", "runtime_fixture", "1.19", "1.14"],
+                    input=json.dumps(activity), text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                if accepted:
+                    self.assertEqual(json.loads(result.stdout)["activity"], activity)
+                    self.assertEqual(json.loads(result.stdout)["standing"], "PASS")
+                else:
+                    self.assertNotIn('"standing": "PASS"', result.stdout)
 
 
 if __name__ == "__main__":
