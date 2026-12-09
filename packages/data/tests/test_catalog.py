@@ -464,6 +464,31 @@ class CatalogProjectionTests(TestCase):
             report = json.loads(selected.stdout)["inspection"]
             self.assertEqual(report["selectedPortIntegrityGate"], "PASS")
             self.assertEqual(report["integrityGate"], "NOT_ESTABLISHED")
+            self.assertEqual(report["selectedPorts"][0]["reason"], "digest_match")
+
+            for product, version, port, reason in (
+                ("absent", "v1", "urn:fixture:known", "product_not_in_catalog"),
+                ("urn:example:verified", "v2", "urn:fixture:known", "version_not_in_catalog"),
+                ("urn:example:verified", "v1", "absent", "distribution_not_in_catalog"),
+                ("urn:example:verified", "v1", "urn:fixture:unobservable", "unsupported_uri_or_authority"),
+            ):
+                with self.subTest(reason=reason):
+                    rejected = invoke(
+                        "--verify-local", "--allow-root", str(root), "--require-port",
+                        product, version, port,
+                    )
+                    self.assertEqual(rejected.returncode, 3, rejected.stderr)
+                    row = json.loads(rejected.stdout)["inspection"]["selectedPorts"][0]
+                    self.assertEqual(row["verification"], "UNKNOWN")
+                    self.assertEqual(row["reason"], reason)
+            distributions[1]["dcat:accessURL"] = {"@id": data.as_uri()}
+            catalog.write_text(json.dumps(document), encoding="utf-8")
+            recovered = invoke(
+                "--verify-local", "--allow-root", str(root), "--require-port",
+                "urn:example:verified", "v1", "urn:fixture:unobservable",
+            )
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.assertEqual(json.loads(recovered.stdout)["inspection"]["selectedPorts"][0]["reason"], "digest_match")
             distributions.pop()
             catalog.write_text(json.dumps(document), encoding="utf-8")
 
