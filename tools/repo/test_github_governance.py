@@ -2119,12 +2119,17 @@ exit 0
                     "reclaimer/PKGBUILD", "reclaimer/source.tar.gz",
                 })
                 source = archive.extractfile("source.tar.gz").read()
-                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(),
-                              archive.extractfile("PKGBUILD").read())
+                payload_recipe = archive.extractfile("PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), payload_recipe)
+                self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
+                self.assertIn(b"pkgrel=1\n", payload_recipe)
+                self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
                 reclaim = archive.extractfile("reclaimer/source.tar.gz").read()
                 recipe = archive.extractfile("reclaimer/PKGBUILD").read()
                 self.assertIn(("sha256sums=('"+sha(reclaim)+"')").encode(), recipe)
                 self.assertIn(b"depends=('ordivon-runtime-pg-payload'", recipe)
+                self.assertIn(b"pkgver=0.1.2\n", recipe)
+                self.assertIn(b"pkgrel=1\n", recipe)
             with tarfile.open(fileobj=io.BytesIO(reclaim)) as archive:
                 for name in ("scripts/ordivon-runtime-pg-reclaim", "LICENSE"):
                     entry = archive.getmember("source/services/runtime/" + name)
@@ -2143,6 +2148,17 @@ exit 0
                                  git("show", commit + ":services/runtime/LICENSE"))
                 record = json.loads(archive.extractfile("source/input-identity.json").read())
                 self.assertEqual(record["releaseIdentity"], identity)
+            for version in ("0.1.3", "0.1.10", "1.0.0"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                result = produce()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with tarfile.open(root / "arch-package-source.tar.gz") as archive:
+                    for name in ("PKGBUILD", "reclaimer/PKGBUILD"):
+                        self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name).read())
+            for version in ("0.1.3-rc.1", "0.1.3+build", "00.1.3"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                self.assertNotEqual(produce().returncode, 0)
+            identity_path.write_text(json.dumps(identity))
             (stage / artifacts[0]["name"]).write_bytes(b"changed")
             self.assertNotEqual(produce().returncode, 0)
             (stage / artifacts[0]["name"]).write_bytes(artifacts[0]["name"].encode())
