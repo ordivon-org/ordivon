@@ -126,7 +126,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             "apps/demo/store.py": "import sqlite3\nsqlite3.connect('fixture')\n",
             "services/demo/store.rs": "use rusqlite::Connection;\n",
             "capabilities/demo/store.ts": 'import { DatabaseSync } from "node:sqlite";\n',
-            "capabilities/demo/store.tsx": 'import "node:sqlite";\n',
+            "capabilities/demo/component.tsx": 'import "node:sqlite";\n',
             "capabilities/demo/store.js": 'require("node:sqlite");\n',
             "capabilities/demo/store.mjs": 'import("node:sqlite");\n',
         }
@@ -142,13 +142,24 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             observed = tracked_owner_sqlite_calls(root)
             self.assertEqual(observed, declared)
             self.assertEqual(sqlite_debt_issues(observed, declared), [])
-            self.assertEqual(len(sqlite_debt_issues(observed, {})), len(cases))
+            findings = sqlite_debt_issues(observed, {})
+            self.assertEqual(len(findings), len(cases))
+            for path in cases:
+                with self.subTest(path=path):
+                    self.assertEqual(sum(path in issue for issue in findings), 1)
 
             python_path = "apps/demo/store.py"
             (root / python_path).write_text(cases[python_path] * 2, encoding="utf-8")
             grown = tracked_owner_sqlite_calls(root)
             self.assertEqual(grown, declared | {python_path: 2})
             self.assertEqual(len(sqlite_debt_issues(grown, declared)), 1)
+            # The CLI omits expected; check that default even when actual debt is zero.
+            drift = SQLITE_LEGACY_SOURCE_CALLS | {
+                python_path: SQLITE_LEGACY_SOURCE_CALLS.get(python_path, 0) + 1
+            }
+            default_findings = sqlite_debt_issues(drift)
+            self.assertEqual(len(default_findings), 1)
+            self.assertIn(python_path, default_findings[0])
 
             for path in cases:
                 (root / path).write_text("", encoding="utf-8")
