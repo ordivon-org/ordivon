@@ -79,7 +79,13 @@ raise SystemExit(module.main())
 
 _FORMAL_PROBE_ORACLES = (
     ("Lean kernel R2.1 relational composition", 0),
+    ("Leanchecker replays R2.1 core declarations", 0),
     ("Lean kernel qualified variation frame and countermodels", 0),
+    ("Lean kernel consumer-owned R2.1 retirement closure challenge", 0),
+    ("Leanchecker replays consumer-owned retirement challenge", 0),
+    ("Leanchecker replays R2.1 variation declarations", 0),
+    ("Lean compiler accepts forged axiom-free proof when kernel skipped", 0),
+    ("Leanchecker rejects forged false declaration", 1),
     ("Lean kernel Media processing admission model", 0),
     ("Lean kernel Media Creative Library Catalog acceptance", 0),
     ("Lean kernel Media TimedText delivery precision", 0),
@@ -98,7 +104,7 @@ _FORMAL_PROBE_ORACLES = (
     ("Quint rejects type error", 1),
     ("Alloy finite SAT model", 0),
 )
-_FORMAL_TOOLS = ("lean", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy")
+_FORMAL_TOOLS = ("lean", "leanchecker", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy")
 
 def _qualified_formal_test_receipt(
     checkout: Path, source_cut: str, fake_bin_dir: Path
@@ -184,6 +190,12 @@ class MonorepoCodeQLTests(unittest.TestCase):
         corruptions = (
             source.replace("python, javascript-typescript, rust", "python, javascript-typescript", 1),
             source.replace("  merge_group:\n", "  skipped_merge_group:\n", 1),
+            source.replace("  pull_request:\n    branches: [main]", "  pull_request: false", 1),
+            source.replace(
+                '  schedule:\n    - cron: "17 19 * * 0"',
+                "  schedule: []",
+                1,
+            ),
             source.replace("security-events: write", "security-events: read", 1),
             re.sub(r"github/codeql-action/analyze@[0-9a-f]{40}",
                    "github/codeql-action/analyze@v4", source, count=1),
@@ -317,10 +329,17 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-        for lane in ("root-preflight", "repo-mechanics", "owner-verification"):
-            history = next(step for step in workflow["jobs"][lane]["steps"]
-                           if step["name"] == "Preserve Authority registration history across Git changes")
-            self.assertEqual(history["run"].strip(), "bash tools/repo/verify_authority_history.sh")
+        jobs = workflow["jobs"]
+        history_calls = [
+            (lane, step)
+            for lane, job in jobs.items()
+            for step in job.get("steps", [])
+            if "bash tools/repo/verify_authority_history.sh" in step.get("run", "")
+        ]
+        self.assertEqual([lane for lane, _ in history_calls], ["root-preflight"])
+        self.assertIn("root-preflight", jobs["owner-verification"]["needs"])
+        self.assertIn("root-preflight", jobs["root-verification"]["needs"])
+        self.assertEqual(history_calls[0][1]["run"].strip(), "bash tools/repo/verify_authority_history.sh")
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             checker = folder / "python3"
@@ -464,6 +483,10 @@ exit 0
             root = Path(tmp)
             fake = root / "mise"
             record = root / "calls"
+            delays = root / "delays"
+            fake_sleep = root / "sleep"
+            fake_sleep.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DELAYS"\n')
+            fake_sleep.chmod(0o755)
             fake.write_text(
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" != --cd || "$3" != install ]]; then exit 91; fi\n'
@@ -479,6 +502,7 @@ exit 0
                 "PATH": str(root) + os.pathsep + env.get("PATH", ""),
                 "RUNNER_TEMP": str(root),
                 "RECORD": str(record),
+                "DELAYS": str(delays),
                 "GITHUB_TOKEN": "bounded-test-read-only-token",
                 "OWNER_TASKS_JSON": json.dumps(["runtime:verify", "game:verify"]),
             })
@@ -495,6 +519,8 @@ exit 0
                     "2,45,token,domains/game",
                 ],
             )
+            self.assertEqual(delays.read_text().splitlines(), ["1"])
+            delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "1"
             env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
@@ -507,6 +533,8 @@ exit 0
                 record.read_text().splitlines(),
                 ["2,45,token,services/runtime"] * 3,
             )
+            self.assertEqual(delays.read_text().splitlines(), ["1", "2"])
+            delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "0"
             env["OWNER_TASKS_JSON"] = json.dumps(["capital:verify"])
@@ -541,6 +569,7 @@ exit 0
             )
             self.assertEqual(empty.returncode, 0, empty.stderr)
             self.assertEqual(record.read_text(), "")
+            self.assertEqual(delays.read_text(), "", "successful installs must not back off")
 
     def test_sql_verifier_official_fallback_preserves_hash_and_fail_closed(self) -> None:
         """Execute the real native downloader with failed primary official endpoints."""
@@ -704,7 +733,13 @@ exit 0
         self.assertIn("hashFiles('tools/repo/install_sql_verifiers.sh')", restore["with"]["key"])
         self.assertNotIn("restore-keys", restore["with"])
         self.assertEqual(restore["with"]["path"], install["env"]["ORDIVON_SQL_DIST_CACHE_DIR"])
-        self.assertNotIn("if", install)
+        # Qualification is consumer-scoped, never cache-hit-scoped. The
+        # default and exact callers are independently checked below.
+        self.assertEqual(action["inputs"]["sql-verifiers"]["default"], "true")
+        expected_scope = "inputs.sql-verifiers == 'true'"
+        for step in (restore, install):
+            self.assertEqual(step.get("if"), expected_scope)
+            self.assertNotIn("continue-on-error", step)
         self.assertIn("install_sql_verifiers.sh", install["run"])
 
     def test_root_mise_installs_get_scoped_native_github_token(self) -> None:
@@ -1027,6 +1062,11 @@ exit 0
             invalid_receipts["valid-digest-foreign-tool-identity"] = json.dumps(
                 wrong_tool_identity
             )
+            wrong_checker = copy.deepcopy(full_report)
+            wrong_checker["toolBinaries"]["leanchecker"] = copy.deepcopy(
+                wrong_checker["toolBinaries"]["z3"]
+            )
+            invalid_receipts["valid-digest-foreign-leanchecker"] = json.dumps(wrong_checker)
             stale_cut = copy.deepcopy(full_report)
             stale_cut["sourceCut"] = "0" * len(stale_cut["sourceCut"])
             invalid_receipts["stale-source-cut"] = json.dumps(stale_cut)
@@ -1436,6 +1476,7 @@ exit 0
             ".github/workflows/ci.yml",
             "tools/repo/ci_owner_shards.py",
             "tools/repo/selector_source_contract.py",
+            "tools/repo/ci_pr_execution_range.py",
             "services/gateway/tests/test_pg_real_runtime_owner.py",
             "tools/repo/convergence_plan.py",
             "tools/repo/affected_owners.py",
@@ -2465,6 +2506,36 @@ exit 0
             self.assertEqual(calls.read_text(), count)
             self.assertFalse(target_marker.exists())
 
+    def test_mise_signed_pair_cache_is_source_bound_and_reverified(self) -> None:
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/actions/setup-root-verification/action.yml")
+                               .read_text())["runs"]["steps"]
+        cache = next(step for step in steps if step.get("name") == "Cache signed mise release material")
+        install = next(step for step in steps if step.get("name") ==
+                       "Network - acquire verified mise via official GitHub API")
+        toolchain = next(step for step in steps if step.get("name") == "Install monorepo toolchain")
+        self.assertLess(steps.index(cache), steps.index(install))
+        self.assertLess(steps.index(install), steps.index(toolchain))
+        self.assertRegex(cache["uses"], r"^actions/cache@[a-f0-9]{40}$")
+        self.assertIn("hashFiles('platform/network/consumers/developer-egress/github_release_mise.py')",
+                      cache["with"]["key"])
+        self.assertNotIn("restore-keys", cache["with"])
+        self.assertEqual(cache["with"]["path"],
+                         install["env"]["ORDIVON_MISE_SIGNED_PAIR_CACHE_DIR"])
+        self.assertNotIn("if", install)
+        self.assertNotIn("continue-on-error", install)
+        self.assertIn("github_release_mise.py", install["run"])
+
+        # A tagged publishing consumer still performs signed acquisition from
+        # official upstream; it must not restore PR-writable caches.
+        release = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml")
+                                 .read_text())["jobs"]["runtime-release"]["steps"]
+        release_install = next(step for step in release if step.get("name") ==
+                               "Network - acquire verified mise via official GitHub API")
+        self.assertNotIn("ORDIVON_MISE_SIGNED_PAIR_CACHE_DIR", release_install["env"])
+        self.assertFalse(any("actions/cache@" in step.get("uses", "") for step in release))
+
     def test_bash_source_cache_action_is_manifest_bound(self) -> None:
         import yaml
 
@@ -2647,6 +2718,54 @@ exit 0
             self.assertTrue((ROOT / "docs/architecture" / target).is_file())
         self.assertIn("not a new architectural authority", decisions)
 
+
+
+class RootSetupConsumerScopeTests(unittest.TestCase):
+    """Native setup resource scope is not permission to omit verification."""
+
+    def test_sql_tools_only_preflight_can_explicitly_opt_out(self) -> None:
+        import os
+        import yaml
+
+        action = yaml.safe_load(
+            (ROOT / ".github/actions/setup-root-verification/action.yml").read_text()
+        )
+        self.assertEqual(action["inputs"]["sql-verifiers"]["default"], "true")
+        steps = action["runs"]["steps"]
+        guard = next(s for s in steps if s["name"] == "Validate SQL tool scope")
+        self.assertEqual(guard["env"]["SQL_VERIFIERS"], "$" + "{{ inputs.sql-verifiers }}")
+        self.assertNotIn("if", guard)
+        self.assertNotIn("continue-on-error", guard)
+        for value, expected in (("true", 0), ("false", 0), ("", 2),
+                                ("False", 2), ("typo", 2), ("true; exit 0", 2)):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    ["bash", "-c", guard["run"]],
+                    env=dict(os.environ, SQL_VERIFIERS=value),
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+        sql_steps = [s for s in steps if s["name"] in (
+            "Cache verified SQL distribution bytes", "Install pinned SQL validation CLIs")]
+        self.assertEqual(len(sql_steps), 2)
+        for step in sql_steps:
+            self.assertEqual(step["if"], "inputs.sql-verifiers == 'true'")
+            self.assertLess(steps.index(guard), steps.index(step))
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+        for name in ("root-preflight", "repo-mechanics", "owner-verification"):
+            caller = next(s for s in jobs[name]["steps"]
+                          if s.get("uses") == "./.github/actions/setup-root-verification")
+            with self.subTest(job=name):
+                self.assertNotIn("if", caller)
+                self.assertEqual(caller.get("with", {}).get("sql-verifiers", "true"),
+                                 "false" if name == "root-preflight" else "true")
+        # The independent repository mechanics job still runs its original
+        # real SQL oracle as part of repo:ci; do not turn a setup opt-out into
+        # a test opt-out.
+        self.assertIn("mise run repo:ci", next(s["run"] for s in jobs["repo-mechanics"]["steps"]
+                         if s.get("name") == "Repository mechanics"))
+        self.assertIn("python tools/repo/check_sql_dialects.py",
+                      (ROOT / "mise.toml").read_text())
 
 
 class ParallelRootVerificationTests(unittest.TestCase):

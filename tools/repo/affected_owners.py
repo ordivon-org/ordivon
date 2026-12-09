@@ -24,9 +24,15 @@ class Owner:
 
 
 def load_owners(path: Path = MANIFEST_PATH) -> tuple[Owner, ...]:
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    if data.get("schema_version") != 1:
-        raise ValueError("owner manifest schema_version must be 1")
+    return parse_owners(path.read_text(encoding="utf-8"))
+
+
+def parse_owners(text: str) -> tuple[Owner, ...]:
+    """One typed manifest contract, independent of the source transport."""
+    data = tomllib.loads(text)
+    version = data.get("schema_version")
+    if type(version) is not int or version != 1:
+        raise ValueError("owner manifest schema_version must be integer 1")
     if data.get("truth_role") != "repository-mechanics-only-not-domain-authority":
         raise ValueError("owner manifest truth_role must remain repository-mechanics-only")
     rows = data.get("owners")
@@ -84,8 +90,11 @@ CROSS_CUTTING_PATHS = frozenset(
         "tools/repo/owners.toml",
         "tools/repo/affected_owners.py",
         "tools/repo/test_affected_owners.py",
+        "tools/repo/ci_pr_execution_range.py",
         "tools/repo/convergence_plan.py",
         "tools/repo/ci_owner_shards.py",
+        "tools/repo/ci_owner_toolroots.py",
+        "tools/repo/ci_mise_source_witness.py",
         "tools/repo/pg_issuer_consumer.py",
         "tools/repo/selector_source_contract.py",
         "docs/architecture/structure-r2-transition-r1.json",
@@ -142,8 +151,6 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     return tuple(aliases)
 
 
-# Verification admission is strict for executable owners. Read-only owner
-# discovery stays permissive so unknown paths remain inspectable.
 EXECUTABLE_OWNER_ROOTS = (
     "apps/",
     "services/",
@@ -308,7 +315,11 @@ def changed_paths(
             # SourceCut membership must be the actual immutable Git DAG, not
             # a locally installed refs/replace overlay. A replacement commit
             # could otherwise omit a changed Formal verifier source.
-            "git", "-C", str(repo), "--no-replace-objects", "diff", "--name-only", "--no-renames", "-z",
+            "git", "-C", str(repo), "--no-replace-objects", "diff",
+            "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv",
+            # A gitlink's exact commit is a source value even when an Agent's
+            # local display configuration hides all submodule differences.
+            "--ignore-submodules=none", "--no-relative", "-z",
             "--diff-filter=ACDMRTUXB", f"{base}...{head}",
         ],
         # Object replacement and the separate legacy graft file can each

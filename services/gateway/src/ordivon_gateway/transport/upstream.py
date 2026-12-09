@@ -14,6 +14,7 @@ from mcp.client.streamable_http import create_mcp_http_client, streamable_http_c
 from opentelemetry.propagate import inject as inject_trace_context
 
 from ..logic.owner_protocol import OwnerToolCaller as OwnerToolCaller
+from ..logic.runtime_status import valid_runtime_status_envelope
 from ..security import (
     OwnerCallError as OwnerCallError,
 )
@@ -165,6 +166,31 @@ class McpOwnerCaller:
 
     def is_configured(self, owner_id: str) -> bool:
         return self.configuration_error(owner_id) is None
+
+    async def list_tools(self, owner_id: str) -> list[dict[str, Any]]:
+        """Observe the Owner's current MCP schema without caching it in Gateway."""
+        error = self.configuration_error(owner_id)
+        if error is not None:
+            raise OwnerCallError(error, owner_id=owner_id, tool_name="tools/list")
+        endpoint = self._owners[owner_id]
+        try:
+            transport = streamable_http_client(
+                endpoint.url, http_client=self._http_client(owner_id, endpoint)
+            )
+            async with Client(transport, mode=endpoint.mcp_mode, raise_exceptions=False) as client:
+                listed = await client.list_tools()
+                return [
+                    tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+                    for tool in listed.tools
+                ]
+        except OwnerCallError:
+            raise
+        except Exception as exc:
+            raise OwnerCallError(
+                "owner tools/list failed: " + _exception_summary(exc),
+                owner_id=owner_id,
+                tool_name="tools/list",
+            ) from exc
 
     async def call_tool(
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
@@ -321,17 +347,7 @@ class McpOwnerCaller:
             # tool-output-schema lookup. Guard the versioned envelope here,
             # then defer readiness truth (including malformed booleans) to
             # the existing B03 strict owner projection.
-            node = payload.get("node")
-            targets = payload.get("targets")
-            if (
-                type(payload.get("schemaVersion")) is not int
-                or payload["schemaVersion"] != 1
-                or not isinstance(node, dict)
-                or not isinstance(node.get("nodeId"), str)
-                or not node["nodeId"]
-                or not isinstance(targets, list)
-                or not all(isinstance(target, dict) for target in targets)
-            ):
+            if not valid_runtime_status_envelope(payload):
                 raise OwnerCallError(
                     "Owner returned invalid runtime.describe status envelope",
                     owner_id=owner_id,

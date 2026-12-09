@@ -104,11 +104,9 @@ evidence/HUMAN-RAIL-BROWSER-E2E-R1.json
 
 ## Toolchain
 
-Accepted owner toolchain:
-
-- Node 26.12.1;
-- pnpm 12.16.1;
-- TypeScript 7.0.2.
+The accepted toolchain pins are the native [mise configuration](mise.toml)
+and [package manifest](package.json); use those rather than a second
+hand-maintained version table.
 
 `skipLibCheck` is enabled because the current
 Fastify/Pino/`thread-stream@4.2.0` declaration graph references the removed
@@ -134,6 +132,10 @@ exact replay is reconciled before any new approval or effect; current grant
 uniqueness, identity, digest and revision are checked before STEP_UP or ALLOW.
 A response code alone is not a general proof of domain completion: the
 committed receipt is the canary's authoritative result.
+For a new effect, the WebStore transaction reads back the exact intended receipt
+identity, result bytes and commit time before COMMIT. Missing, malformed or
+mismatched readback rolls back the note, quota, approval and audit effects.
+This is not a proof of authenticity for historical receipts modified later.
 
 See [the bounded protocol model and concrete race witnesses](formal/README.md).
 Use `mise run web:formal:effect-response` from the repository root when the existing
@@ -225,9 +227,21 @@ issue -> view -> revoke -> refresh -> logout -> denial using the existing
 virtual authenticator. The framework-independent observation/authorization
 boundary is the reference behavior for future React/Solid/UI SDK consumers.
 
-
 Terminal approval evidence follows the committed Effect: a live pending
 approval lookup excludes committed Effects, and the native approval write
 does not reopen a consumed record or replace its Principal/digest binding.
 Exact replay still returns the historical receipt without changing quota.
 This is a Web owner record invariant, not a new authorization provider.
+
+### Native Agent E2E fixture ownership
+
+The native Agent test uses an isolated Keycloak lab realm, never a production
+issuer. The launcher allocates two distinct loopback port candidates, binds
+the synthetic token audience to the Web port, and runs the resolved local
+Keycloak image ID with a per-run container ID. Host-loopback is the qualified
+Linux carrier; a bridge publication may be unreachable on this host. Ports
+are candidates, not reservations: a collision fails the native start.
+Cleanup verifies the exact container ID and name, and retains coordinates
+if removal cannot be confirmed. No shared-name replacement, network-wide
+cleanup, or production service is involved. The browser still uses virtual
+CTAP2/WebAuthn, not physical human-presence evidence.

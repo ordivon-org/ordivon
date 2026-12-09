@@ -1,3 +1,4 @@
+use super::types::validate_bounded_text_id as validate_identifier;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
@@ -346,44 +347,12 @@ fn capacity_holders(
 }
 
 include!("registry/storage.rs");
+include!("registry/migrations.rs");
 include!("registry/admission.rs");
 include!("registry/query.rs");
 include!("registry/lifecycle.rs");
 include!("registry/recovery.rs");
 include!("registry/reconciliation.rs");
-fn validate_migration_checksum(
-    connection: &Connection,
-    version: i64,
-    expected: &str,
-    label: &str,
-) -> RuntimeResult<()> {
-    let checksum: String = connection
-        .query_row(
-            "SELECT checksum FROM schema_migrations WHERE version=?1",
-            [version],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| RuntimeError::from_sql(error, "cannot read migration checksum"))?
-        .ok_or_else(|| {
-            RuntimeError::new(
-                RuntimeErrorCode::RegistryCorrupt,
-                format!("required {label} is missing"),
-                None,
-                false,
-            )
-        })?;
-    if checksum != expected {
-        return Err(RuntimeError::new(
-            RuntimeErrorCode::MigrationChecksumMismatch,
-            format!("{label} checksum does not match the compiled migration"),
-            None,
-            false,
-        ));
-    }
-    Ok(())
-}
-
 fn safe_same_request_sql_error(error: rusqlite::Error, context: &str) -> RuntimeError {
     let mut mapped = RuntimeError::from_sql(error, context);
     if matches!(
@@ -1426,24 +1395,8 @@ fn validate_runner_identity(identity: &RunnerIdentity) -> RuntimeResult<()> {
     validate_digest(&identity.runner_start_digest, "runnerStartDigest")
 }
 
-fn validate_identifier(value: &str, field: &str) -> RuntimeResult<()> {
-    if value.trim().is_empty()
-        || value.len() > 256
-        || value.as_bytes().contains(&0)
-        || value.chars().any(char::is_control)
-    {
-        return Err(RuntimeError::invalid(
-            format!("{field} must be non-empty, bounded, and control-free"),
-            field,
-        ));
-    }
-    Ok(())
-}
-
 fn validate_digest(value: &str, field: &str) -> RuntimeResult<()> {
-    let valid = value
-        .strip_prefix("sha256:")
-        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let valid = crate::runtime::types::is_sha256_digest(value);
     if !valid {
         return Err(RuntimeError::invalid(
             format!("{field} must be a SHA-256 digest"),
@@ -1554,3 +1507,7 @@ fn set_private_file(path: &Path) -> RuntimeResult<()> {
         )
     })
 }
+
+#[cfg(test)]
+#[path = "registry/migration_tests.rs"]
+mod migration_tests;

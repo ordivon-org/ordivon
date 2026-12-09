@@ -5,17 +5,36 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import re
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-import evidence_github_checks as github_checks
 import pytest
+
+import evidence_github_checks as github_checks
 
 SOURCE = Path(__file__).with_name("evidence_validity.py")
 SPEC = importlib.util.spec_from_file_location("evidence_validity", SOURCE)
 assert SPEC is not None and SPEC.loader is not None
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
+
+def test_check_evidence_uses_native_reader_without_ci_telemetry():
+    # Check evidence must not load the unrelated CI economic/phase projection.
+    # Block its import in an independent interpreter, not a warmed test module.
+    subprocess.run(
+        [
+            sys.executable, "-c",
+            ("import sys; sys.modules['ci_telemetry'] = None; "
+            "import evidence_validity, evidence_github_checks; "
+            "from github_workflow_observation import GitHubWorkflowReader; "
+            "assert evidence_validity.GitHubWorkflowReader is GitHubWorkflowReader; "
+            "assert evidence_github_checks.GitHubWorkflowReader is GitHubWorkflowReader"),
+        ],
+        cwd=SOURCE.parent, check=True,
+    )
+
 
 PREVIOUS = "a" * 40
 CURRENT = "b" * 40
@@ -189,6 +208,43 @@ def test_complete_multi_page_check_run_listing():
     assert len(gh.calls) == 2
 
 
+@pytest.mark.parametrize("count", [0, 1, 99, 100, 101, 199, 200, 201, 2000])
+def test_native_page_geometry_preserves_exact_membership(count):
+    class NativePages:
+        def api(self, endpoint):
+            page = int(endpoint.rsplit("=", 1)[1])
+            start = (page - 1) * 100
+            return {
+                "total_count": count,
+                "rows": [{"id": i + 1} for i in range(start, min(start + 100, count))],
+            }
+
+    rows = github_checks.bounded_provider_rows(
+        NativePages(), "fixture", key="rows", label="native"
+    )
+    assert [row["id"] for row in rows] == list(range(1, count + 1))
+
+
+@pytest.mark.parametrize("first_size", range(1, 100))
+def test_equal_cardinality_cannot_repair_a_short_native_page(first_size):
+    # Independent offset semantics: page two starts at index 100, even
+    # when page one is malformed. The aggregate still has 101 unique IDs.
+    class InconsistentPages:
+        def api(self, endpoint):
+            page = int(endpoint.rsplit("=", 1)[1])
+            ids = (
+                range(1, first_size + 1)
+                if page == 1
+                else range(101, 101 + 101 - first_size)
+            )
+            return {"total_count": 101, "rows": [{"id": i} for i in ids]}
+
+    with pytest.raises(ValueError, match="truncated or inconsistent"):
+        github_checks.bounded_provider_rows(
+            InconsistentPages(), "fixture", key="rows", label="native"
+        )
+
+
 def test_provider_requests_all_attempts_not_completed_only_view():
     class DefaultFiltered:
         def api(self, endpoint):
@@ -235,6 +291,7 @@ class NativeProviderFixture:
         self.run_reads = 0
         self.suite_reads = 0
         self.suite_count_after = None
+        self.suite_drift_persistent = False
         self.attempt_after = None
         self.calls = []
         self.checks = [
@@ -265,6 +322,8 @@ class NativeProviderFixture:
             self.suite_reads += 1
             count = (self.suite_count_after if self.suite_reads > 1
                      and self.suite_count_after is not None else self.suite_count)
+            if self.suite_drift_persistent:
+                count = 1 + (self.suite_reads + 1) % 2
             return {
                 "total_count": count, "check_suites": [
                     {"id": self.suite_id, "head_sha": self.sha},
@@ -296,6 +355,195 @@ def _native_provider_decision(fixture, *, run_id=None):
         check_name="root-verification", include_formal_source_delta=False,
         github=fixture, current_workflow_run_id=run_id,
     )
+
+
+@pytest.mark.parametrize("status,conclusion,disposition", [
+    ("completed", "failure", "INVESTIGATE_EXISTING_RESULT"),
+    ("completed", "success", "REUSE_CURRENT_RECEIPT"),
+    ("queued", None, "OBSERVE_EXISTING_RUN"),
+])
+def test_transient_suite_drift_reobserves_native_provider_and_resolves(
+    native_provider_protocol, status, conclusion, disposition,
+):
+    fixture = NativeProviderFixture()
+    fixture.suite_count_after = 2
+    fixture.checks[1] = fixture.check(101, status, conclusion)
+    fixture.jobs = [fixture.job(fixture.checks[1])]
+    result = _native_provider_decision(fixture)
+    assert result["disposition"] == disposition
+    assert result["currentEvidence"]["checkRunId"] == 101
+    assert fixture.suite_reads == 4
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+    assert result["proofReuseAdmissible"] is False
+
+
+def test_persistent_suite_drift_exhausts_bounded_observation(native_provider_protocol):
+    fixture = NativeProviderFixture()
+    fixture.suite_drift_persistent = True
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_CHECK_SUITE_COVERAGE"
+    assert "complete observation budget exhausted" in result["providerDetail"]
+    assert result["providerDetail"].count("Check Suite listing changed during observation") == 2
+    assert result["nextOperation"] == "inspect-native-check-suite-coverage"
+    assert fixture.suite_reads == 4
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+    assert result["existingCheckReceiptReusable"] is False
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_native_page_count_drift_reacquires_from_page_one(native_provider_protocol, persistent):
+    class Paging(NativeProviderFixture):
+        def __init__(self):
+            super().__init__()
+            self.pages = []
+            self.checks = [self.check(101, "completed", "failure")] + [
+                dict(GOOD, id=1000+i, name="other-check") for i in range(101)
+            ]
+            self.jobs = [self.job(self.checks[0])]
+
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint:
+                page = int(endpoint.rsplit("=", 1)[1])
+                self.pages.append(page)
+                if page == 1:
+                    return {"total_count": 101 if len(self.pages) == 1 or persistent else 102,
+                            "check_runs": self.checks[:100]}
+                return {"total_count": 102, "check_runs": self.checks[100:]}
+            return super().api(endpoint)
+
+    fixture = Paging()
+    result = _native_provider_decision(fixture)
+    assert fixture.pages == [1, 2, 1, 2]
+    if persistent:
+        assert result["providerQualification"] == "UNKNOWN_PROVIDER_PAGE_DRIFT"
+        assert not result["existingCheckReceiptReusable"]
+    else:
+        assert result["disposition"] == "INVESTIGATE_EXISTING_RESULT"
+        assert result["currentEvidence"]["checkRunId"] == 101
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_native_attempt_drift_reacquires_latest_generation(native_provider_protocol, persistent):
+    class Rerunning(NativeProviderFixture):
+        def api(self, endpoint):
+            if endpoint.endswith(f"/actions/runs/{self.run_id}") and (
+                self.run_reads == 1 or (persistent and self.run_reads == 3)
+            ):
+                self.attempt += 1
+                self.checks = [self.check(900+self.attempt, "queued", None)]
+                self.jobs = [self.job(self.checks[0])]
+            return super().api(endpoint)
+
+    fixture = Rerunning()
+    result = _native_provider_decision(fixture)
+    assert fixture.run_reads == 4
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+    if persistent:
+        assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+        assert not result["existingCheckReceiptReusable"]
+    else:
+        assert result["disposition"] == "OBSERVE_EXISTING_RUN"
+        assert result["currentEvidence"]["workflowRunAttempt"] == 3
+        assert result["currentEvidence"]["checkRunId"] == 903
+    assert not result["proofReuseAdmissible"]
+
+
+def test_mixed_suite_and_attempt_drift_share_one_retry_budget(native_provider_protocol):
+    fixture = NativeProviderFixture()
+    fixture.suite_count_after = 2
+    fixture.attempt_after = 3
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+    assert "First observation: Check Suite listing changed" in result["providerDetail"]
+    assert "second observation: workflow attempt changed" in result["providerDetail"]
+    assert fixture.suite_reads == 4
+    assert fixture.run_reads == 2
+    assert not result["existingCheckReceiptReusable"]
+
+
+@pytest.mark.parametrize("second_cut", ["older-pass", "absent"])
+def test_observed_generation_floor_cannot_be_forgotten(native_provider_protocol, second_cut):
+    class RegressingRead(NativeProviderFixture):
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint and self.run_reads == 2:
+                self.attempt_after = None
+                if second_cut == "absent":
+                    self.checks = []
+            return super().api(endpoint)
+
+    fixture = RegressingRead()
+    fixture.attempt_after = 3
+    fixture.checks[1] = fixture.check(101, "completed", "success")
+    fixture.jobs = [fixture.job(fixture.checks[1])]
+    result = _native_provider_decision(fixture)
+    assert result["disposition"] == "UNKNOWN_CURRENT_CHECK_PROVIDER"
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+    assert not result["existingCheckReceiptReusable"]
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+
+
+@pytest.mark.parametrize("gap", ["job", "check"])
+@pytest.mark.parametrize("persistent", [False, True])
+def test_native_missing_witness_reacquires_without_losing_generation(
+    native_provider_protocol, gap, persistent,
+):
+    class Gap(NativeProviderFixture):
+        def __init__(self):
+            super().__init__()
+            self.rounds = 0
+            self.latest = self.check(102, "queued", None)
+            self.jobs = [self.job(self.latest)]
+
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint:
+                self.rounds += 1
+                self.checks = [self.check(999, "completed", "success")]
+                if gap == "job" or (self.rounds == 2 and not persistent):
+                    self.checks.append(self.latest)
+            if "/attempts/2/jobs?" in endpoint and gap == "job" and (
+                self.rounds == 1 or persistent
+            ):
+                self.calls.append(endpoint)
+                return {"total_count": 0, "jobs": []}
+            return super().api(endpoint)
+
+    fixture = Gap()
+    result = _native_provider_decision(fixture)
+    assert fixture.rounds == 2
+    assert not result["proofReuseAdmissible"]
+    assert not result["existingCheckReceiptReusable"]
+    if persistent:
+        assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+        assert "complete observation budget exhausted" in result["providerDetail"]
+    else:
+        assert result["disposition"] == "OBSERVE_EXISTING_RUN"
+        assert result["currentEvidence"]["checkRunId"] == 102
+        assert result["currentEvidence"]["workflowRunAttempt"] == 2
+
+
+def test_missing_job_reobservation_cannot_erase_witness(native_provider_protocol):
+    class GapThenAbsent(NativeProviderFixture):
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint and self.run_reads:
+                self.checks = []
+            return super().api(endpoint)
+
+    fixture = GapThenAbsent()
+    fixture.jobs = []
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+    assert "minimum attempt 2" in result["providerDetail"]
+    assert not result["existingCheckReceiptReusable"]
+
+
+def test_regressed_attempt_is_not_retried(native_provider_protocol):
+    fixture = NativeProviderFixture()
+    fixture.attempt_after = 1
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_CONTEXT"
+    assert fixture.run_reads == 2
+    assert fixture.suite_reads == 2
+    assert not result["existingCheckReceiptReusable"]
 
 
 def test_native_provider_current_attempt_not_numeric_id(native_provider_protocol):
@@ -348,7 +596,7 @@ def test_native_provider_ambiguity_and_incomplete_observation_fail_closed(mutati
     if mutation == "suite-cap":
         fixture.suite_count = 1001
     elif mutation == "suite-drift":
-        fixture.suite_count_after = 2
+        fixture.suite_drift_persistent = True
     elif mutation == "distinct-context":
         fixture.checks[0] = fixture.check(999, "completed", "success", run_id=732, suite_id=813)
     elif mutation == "different-workflow":
@@ -363,6 +611,14 @@ def test_native_provider_ambiguity_and_incomplete_observation_fail_closed(mutati
         fixture.jobs[0]["check_run_url"] = "https://api.github.com/repos/ordivon-org/ordivon/check-runs/999"
     elif mutation == "attempt-drift":
         fixture.attempt_after = 3
+        original_api = fixture.api
+
+        def missing_generation(endpoint):
+            if "/attempts/3/jobs?" in endpoint:
+                return {"total_count": 0, "jobs": []}
+            return original_api(endpoint)
+
+        fixture.api = missing_generation
     elif mutation == "duplicate-named-job":
         fixture.jobs.append(fixture.job(fixture.checks[0]))
     result = _native_provider_decision(fixture)
@@ -2566,3 +2822,66 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
     assert observed["sourceImpact"] is None
     assert not observed["proofReuseAdmissible"]
     plan.assert_not_called()
+
+
+def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path):
+    import subprocess
+
+    import evidence_source_policy as policy
+    from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+
+    repo = tmp_path.resolve()
+    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py"))
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    def write(relative, content):
+        path = repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        return path
+
+    git("init", "-q")
+    git("config", "user.name", "Evidence Test")
+    git("config", "user.email", "evidence-test@example.invalid")
+    for relative in policy.CONTROL_INPUTS:
+        write(relative, "control input\n")
+    write("docs/architecture/structure-r2-transition-r1.json", '{"mappings":[]}')
+    source = write("services/gateway/tests/consumer.py", "provider fragment\n")
+    contract = write("services/harness/contract.md", "contract\n")
+    provider = write("services/harness/provider.py", "provider\n")
+    rust = write(RUNTIME_PG_CORE_ROOT + "issuer.rs", "// scanner input\n")
+    unrelated = write("docs/unrelated.md", "unrelated\n")
+    write("tools/repo/dependency_contracts.toml", f'''[[seams]]
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+source_glob = "services/gateway/tests/consumer.py"
+contract_ref = "services/harness/contract.md"
+allowed_fragment = "services/harness/provider.py"
+[[seams]]
+kind = "TEST_ONLY_NATIVE_RUNTIME_CONSUMER"
+from_owner = "runtime"
+to_owner = "harness"
+source_glob = "{RUNTIME_PG_CORE_ROOT}"
+contract_ref = "services/harness/contract.md"
+''')
+    git("add", ".")
+    git("commit", "-qm", "exact seam fixture")
+    cut = git("rev-parse", "HEAD")
+    policy.qualify_current_selector(repo, cut)
+    for path in (source, contract, rust):
+        original = path.read_bytes()
+        path.write_bytes(original + b"changed")
+        with pytest.raises(ValueError, match="differs from exact Git SourceCut"):
+            policy.qualify_current_selector(repo, cut)
+        path.write_bytes(original)
+    provider.unlink()
+    with pytest.raises(ValueError):
+        policy.qualify_current_selector(repo, cut)
+    provider.write_text("provider\n")
+    extra = write(RUNTIME_PG_CORE_ROOT + "untracked.rs", "// unexpected scanner input\n")
+    with pytest.raises(ValueError, match="membership"):
+        policy.qualify_current_selector(repo, cut)
+    extra.unlink()
+    unrelated.write_text("unrelated edit\n")
+    policy.qualify_current_selector(repo, cut)

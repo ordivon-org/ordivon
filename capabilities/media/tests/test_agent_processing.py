@@ -23,6 +23,7 @@ def copy_decoder(root: Path) -> None:
     helper = root / "processing/bin/native-input.sh"
     helper.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT / "processing/bin/native-input.sh", helper)
+    shutil.copyfile(ROOT / "src/ordivon_studio/qc_numeric.py", root / "src/ordivon_studio/qc_numeric.py")
 
 
 class ProcessingDiscoveryTests(unittest.TestCase):
@@ -90,6 +91,29 @@ class ProcessingDiscoveryTests(unittest.TestCase):
             self.assertIn("studio_processing_profiles", [
                 item["name"] for item in surface_projection()["tools"]
             ])
+
+    def test_processing_profiles_reject_unpaired_unicode_surrogates(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = root / "processing/profiles"
+            profiles.mkdir(parents=True)
+            copy_decoder(root)
+            profile = profiles / "unicode.json"
+
+            profile.write_bytes(
+                b'{"schemaVersion":1,"kind":"custom-experimental","id":"good\\uD83D\\uDE00"}'
+            )
+            self.assertEqual(processing_profiles(root)["profiles"][0]["id"], "good😀")
+
+            for escaped in (b"\\uDEAD", b"\\uD83D"):
+                with self.subTest(escaped=escaped):
+                    profile.write_bytes(
+                        b'{"schemaVersion":1,"kind":"custom-experimental","id":"bad'
+                        + escaped
+                        + b'"}'
+                    )
+                    with self.assertRaisesRegex(ValueError, "unpaired Unicode surrogate"):
+                        processing_profiles(root)
 
     def test_unknown_profiles_are_visible_without_fabricating_adapters(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -243,7 +267,7 @@ class ProcessingDiscoveryTests(unittest.TestCase):
             plan = processing_probe_plan(root, **arguments)
             execution = plan["execution"]
             self.assertEqual(execution["args"][1], str(selected_file.resolve()))
-            self.assertEqual(len(execution["hostDependencies"]), 5)
+            self.assertEqual(len(execution["hostDependencies"]), 6)
             self.assertEqual(
                 {entry["path"]: entry["expectedDigest"] for entry in execution["hostDependencies"]},
                 {
@@ -252,6 +276,7 @@ class ProcessingDiscoveryTests(unittest.TestCase):
                     str((adapters / "probe-av.sh").resolve()): row["adapterDigest"],
                     str((root / DECODER).resolve()): "sha256:" + hashlib.sha256((root / DECODER).read_bytes()).hexdigest(),
                     str((adapters / "native-input.sh").resolve()): "sha256:" + hashlib.sha256((adapters / "native-input.sh").read_bytes()).hexdigest(),
+                    str((root / "src/ordivon_studio/qc_numeric.py").resolve()): "sha256:" + hashlib.sha256((root / "src/ordivon_studio/qc_numeric.py").read_bytes()).hexdigest(),
                 },
             )
             self.assertEqual(plan["inputByteBinding"]["status"], "proposed-not-executed")

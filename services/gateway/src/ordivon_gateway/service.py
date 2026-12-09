@@ -104,6 +104,26 @@ class GatewayService:
             agent_id=agent_id,
         )
 
+    async def skills_call(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Stable read-only ABI; Skills owns live argument and result contracts."""
+        allowed = {"list", "search", "resolve", "read"}
+        if operation == "describe":
+            if arguments:
+                raise ValueError("skills describe accepts no arguments")
+            tools = await self._caller.list_tools("skills")
+            return {
+                "owner": "skills",
+                "tools": [
+                    tool
+                    for tool in tools
+                    if tool.get("name") in {f"skills.{action}" for action in allowed}
+                ],
+                "instructionAuthority": "ADVISORY",
+            }
+        if operation not in allowed:
+            raise ValueError("unsupported Skills operation")
+        return await self._caller.call_tool("skills", f"skills.{operation}", arguments)
+
     async def runtime_release_apply(
         self,
         *,

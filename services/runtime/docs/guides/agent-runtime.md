@@ -43,7 +43,12 @@ At the beginning of an operation, call `runtime.describe` on the **specific node
 
 Git-clean is **not** equivalent to disposable. Git ignores build caches and
 potentially valuable outputs in paths such as target/ and __pycache__/.
-Even **workspace.close(force=false)** may remove ignored files. The
+**workspace.get** and **workspace.list** report source cleanliness: ignored
+outputs are excluded from **dirty** and **sourceStateDigest**. Non-force
+**workspace.close** independently rejects observed ignored paths as well as
+tracked changes and nonignored untracked paths. Git itself may remove ignored
+files during worktree removal, which is why Runtime keeps this additional
+fence. This is not proof that out-of-band writers or consumers are absent. The
 **consumerReleased=true** flag is a caller assertion, not identity proof,
 consumer consent, delivery evidence, or proof that external readers are gone.
 
@@ -148,27 +153,14 @@ See [Runtime LEGO Guide](runtime-legos.md) for capability and thinking LEGOs, [O
 
 ## PostgreSQL resource scheduler (2026-11-08)
 
-The Linux PG execution path persists every valid request before scheduling. `globalExecutionLimit` is null: neither global Job counts nor per-Workspace Job counts govern dispatch. `concurrency_reservations` retains durable lifecycle/idempotency ownership; `job_allocations` records physical resource and Workspace-access reservations. Pending work has no physical allocation. Terminal commit releases both atomically with its evidence and Artifacts. Cancellation and native reconciliation operate independently of ordinary resource admission.
 
-`execution.budget.scheduling` accepts this optional contract:
-
-```json
-{"resources":{"cpuMillis":100,"memoryBytes":134217728,"pids":16,"ioIntensive":false},"workspaceAccess":{"readOnly":true},"owner":"build","priority":0}
-```
-
-The example resources are defaults, not hard limits or measured requirements. Existing CPU quota, memory maximum, PID maximum and timeout fields remain native hard budgets. Explicit resource requests must fit supplied hard budgets. `memoryHighBytes` and `ioWeight` optionally configure native soft controls. CPU request zero is suitable for wait-dominated work and receives low native CPU weight. Operators must choose realistic estimates; observations alone cannot predict a future compiler's peak memory.
-
-Dispatch atomically checks observed CPU supply, available memory/PIDs, unspent active requests and Linux PSI. Memory keeps 5% of total (at least 64 MiB) headroom; PID headroom is 64. Current pressure targets are CPU some avg10 <70%, memory full avg10 <5%, I/O full avg10 <40% for I/O-intensive work. These explicit resource policies are exposed by describe; they are not Job-count limits. Pending tasks wake on PostgreSQL LISTEN/NOTIFY and a one-second pressure-observation fallback. Running observations use inotify/cgroup.events. Priority precedes equal-weight dominant-resource-share selection; an owner may borrow all idle supply. Owner is a trusted accounting label, not an authentication identity. No priority preemption is implemented.
-
-Workspace concurrency depends on access conflicts. Default mutable work keeps an exclusive lease. `readOnly:true` jobs may share. Scoped mutable jobs declare existing `writePaths` directories and explicit `readPaths`; intersecting writes/reads wait, independent scopes share. Missing readPaths means the whole tree. Normal Workspace mutations use the same path conflict contract. Native read-only mounts protect the Workspace and shared Git metadata, with write exceptions for declared directories. Scoped source commitments bind HEAD and streamed contents/types/modes of the declared read set; symlink and hardlink aliases are rejected. This remains trusted-local execution: declarations do not establish arbitrary code's external effects or prove it only read its declared paths.
-
-A daemon schedules pending work and reconciles issued native work without client polling. Restart retains the queue, committed allocation, native unit identity and immutable Runner bundle. An accepted request cannot launch without an active allocation and the dispatch CAS. Older issued Jobs retain their old immutable Runner; migrations backfill conservative resource/exclusive leases. A schema/source upgrade requires an independently installed writer seal so the older count-based binary cannot resume newly queued work. Never roll back that binary over outstanding resource-queued Jobs.
-
-`formal/RuntimeResourceQueueR1.tla` checks finite CPU/memory, conflicts, pending allocation, restart and single-dispatch safety; it does not prove unbounded liveness. `resource_fit.rs` is checked against an independent widened-integer Kani specification. Physical SQL and systemd tests establish the executable refinement, including six simultaneous readers in one Workspace, restart, pending cancellation, disjoint writers, conflicting mutations and owner idle borrowing. Windows legacy execution remains a separate backend; this release does not qualify Windows PG cutover.
+The scheduling proposal, resource policy, Workspace conflict contract, restart/rollback boundary and verification scope are defined in [the execution model's PostgreSQL resource scheduler](../runtime.md#postgresql-resource-scheduler-2026-11-08). Use the live `runtime.describe` policy for installed thresholds.
 
 ### Agent recipe: resource-aware, not count-based
 
 For CPU/memory-intensive build, model, or media jobs, explicitly set `execution.budget.scheduling.resources` from known workload evidence; do not assume that the default 128MiB request covers Cargo compilation. Use `runtime.describe.scheduling` to observe PSI and effective node headroom, and prefer work that can share idle capacity without forcing another Owner into thrash. The workload's physical systemd Unit is in `system.slice`; do not read the Runtime manager's separate service cgroup as if it were the workload's capacity. The Slice and ancestor restrictions are the physical inputs to admission.
+
+Calibrate requests from comparable completed Attempts before admitting more of the same workload. Read the original Job's scheduling request and its registered `resource_receipt` Artifact, verify the Job/Attempt identity and digest, and use the existing [workload profiler](../operations.md#resource-receipt-workload-profiles) on a bounded cohort. Keep failed, missing-receipt and truncated observations visible; compare memory peaks against requested bytes, not just successful Job counts. The receipt includes Runner overhead and accounted cache, and is a terminal pre-result snapshot, not a payload-only or concurrent node peak. Use the measured distribution and workload-specific headroom to choose the next explicit request, then compare new receipts; do not replay a completed effect for profiling, convert a request into a hard limit, or raise the global default from a small mixed sample. A missing receipt is unknown, not zero consumption.
 
 When cancelling, use the exact Job identity and then verify `job.get` reports terminal Attempt and released allocation; `lost` does not mean the external effect succeeded. If a heavy test materially raises PSI, cancel **that test only** and record its outcome as UNRUN/INCOMPLETE for the native test phase. For a scheduler patch, run `scripts/tla-formal check-resource` and `falsify-resource`, then obtain a real PostgreSQL/systemd consumer receipt; a parsed model alone is insufficient.
 

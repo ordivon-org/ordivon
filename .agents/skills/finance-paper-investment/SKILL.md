@@ -14,7 +14,7 @@ metadata:
 
 This Skill is a **procedure and capability router**, not another portfolio engine, ledger, scheduler, provider client, or agent. Source remains `domains/capital`. For hypothesis freezing, holdout falsification and research candidate economics, switch to the already canonical `.agents/skills/finance-experiment-review/SKILL.md`; do not duplicate that workflow here. Human-facing operations are documented in `domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md`.
 
-Directory/LEGO consumer audit: domains/capital/docs/FINANCE_DIRECTORY_OWNER_AUDIT_R1.md. Resolve the seven current natural Owners before changing code or deleting historical files. Human and Agent routes are distinct. Use the active Skill source digest, not merely a GitHub Skill file, for deployed discoverability.
+Directory/LEGO consumer audit: domains/capital/docs/FINANCE_DIRECTORY_OWNER_AUDIT_R1.md. Resolve the current natural Owners from `domains/capital/config/capital_domain_taxonomy.json` and actual consumer paths before changing code or deleting historical files. Human and Agent routes are distinct. Use the active Skill source digest, not merely a GitHub Skill file, for deployed discoverability.
 
 ## First actual source-bound economic research case (2026-11-08)
 
@@ -406,29 +406,16 @@ never upgrade the model evidence to a broker or capital authority.
 
 ## Decision and falsification rules
 
-- **I**: goal, user investment assumptions, explicit capital units, current
-  canonical source and qualified time/rights evidence.
-- **O**: actual CLI result, receipt/digest, source availability, risk and
-  authorization standing, absent/UNKNOWN facts and next natural consumer.
-- **pre**: legitimate paper/no-effect purpose; exact source-qualified input
-  for any claim beyond caller-supplied simulation.
-- **post**: output honestly describes existing computation and never infers
-  financial authority from a research/report status.
-- **inv**: same cashflow base for benchmark, protected cash preserved,
-  accounting owner alone owns NAV, no duplicate execution/ledger state.
-- **eff**: read-only for Portfolio/Research, Paper-only DB for Accounting;
-  never live broker order/transfer.
-- **c**: source modules dictate bounded costs and limits; UNKNOWN without
-  exact implementation evidence.
-- **epsilon**: source vintage errors, fees/corporate actions and probabilistic
-  uncertainty remain explicit; do not convert UNKNOWN to false.
-- **prov**: module path, pinned source rev, dataset digest, actual session,
-  observed result and real consumer evidence.
-- **unfold**: Human goal → natural Owner → native call → validated receipt
-  → independent research/risk interpretation.
+Establish the goal, user assumptions, explicit capital units, current canonical source and qualified time/rights evidence. A legitimate paper/no-effect purpose is required; any claim beyond caller-supplied simulation needs exact source-qualified input.
+
+Report the actual CLI result, receipt/digest, source availability, risk and authorization standing, missing facts and the next natural consumer. Describe only the existing computation; research or report status never confers financial authority. Use the same cashflow base for benchmarks, preserve protected cash, and keep NAV under the Accounting owner alone without duplicate execution or ledger state.
+
+Portfolio and Research remain read-only, and Accounting may use only the Paper database; never submit live broker orders or transfers. Costs and limits come from the source modules; unsupported values remain UNKNOWN. Keep source-vintage errors, fees, corporate actions and probabilistic uncertainty explicit, and never convert UNKNOWN to false.
+
+Retain relevant module path, pinned source revision, dataset digest, actual session, observed result and real consumer evidence. Route the Human goal through its natural Owner, native call and validated receipt to independent research/risk interpretation.
 
 The source of truth for composition is
-`domains/capital/config/capital_domain_taxonomy.json`; for R2.1 identities,
+`domains/capital/config/capital_domain_taxonomy.json`; for source responsibility planning,
 `domains/capital/planning/lego-plan-r1.json`; for source/external Owner
 census, `domains/capital/config/external_owner_census.json`. Execute
 `mise run //domains/capital:verify` for acceptance. Treat repository Skill

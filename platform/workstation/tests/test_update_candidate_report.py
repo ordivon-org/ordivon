@@ -209,3 +209,81 @@ def test_mise_unrelated_self_update_notice_is_not_backend_failure(monkeypatch):
     )
     result = module.run_probe(["mise", "outdated", "--json"], cwd="/tmp", timeout=5)
     assert module.normalize_mise(result)["state"] == "current"
+
+
+def test_arch_accepts_only_native_completion_and_complete_row_grammar():
+    cases = [
+        (0, "", "unknown"),
+        (0, " \n", "unknown"),
+        (2, "curl 8.22 -> 8.23\n", "unknown"),
+        (0, "curl 8.22 -> 8.23\npartial row\n", "unknown"),
+        (0, "prefix curl 8.22 -> 8.23\n", "unknown"),
+        (0, "curl 8.22 -> 8.23\n", "updates_available"),
+        (2, "", "current"),
+        (1, "", "unknown"),
+    ]
+    for code, output, state in cases:
+        assert module.normalize_arch({"returncode": code, "stdout": output})["state"] == state, (code, output)
+
+
+def test_mise_candidates_require_latest_version_evidence():
+    cases = [
+        ({}, "current", None),
+        ({"node": {"current": "26.1", "latest": "26.2"}}, "updates_available", None),
+        ({"node": {"latest": "26.2"}}, "updates_available", None),
+        ({"node": {}}, "unknown", "missing_latest"),
+        ({"node": {"latest": None}}, "unknown", "null_latest"),
+        ({"node": {"latest": False}}, "unknown", "invalid_latest_type"),
+        ({"node": {"latest": "  "}}, "unknown", "blank_latest"),
+        ({"node": {"latest": 26}}, "unknown", "invalid_latest_type"),
+        ({"node": []}, "unknown", "invalid_entry"),
+    ]
+    for payload, expected, reason in cases:
+        result = module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)})
+        assert result["state"] == expected, payload
+        if reason is not None:
+            assert result["items"] == []
+            assert result["reason"] == "mise_incomplete_version_evidence"
+            assert result["issues"][0]["tool"] == "node"
+            assert result["issues"][0]["reason"] == reason
+
+
+def test_mise_mixed_evidence_is_preserved_through_scope_aggregation(tmp_path):
+    def probe(command, *, cwd, timeout):
+        return {
+            "returncode": 0,
+            "stdout": json.dumps({"node": {"latest": "26.2"}, "python": {}}),
+        }
+
+    result = module.check_mise_scopes(str(tmp_path), ["."], probe=probe)
+    assert result["state"] == "partial"
+    assert result["items"][0]["tool"] == "node"
+    assert result["items"][0]["latest"] == "26.2"
+    assert result["scopes"][0]["issues"] == [
+        {"tool": "python", "reason": "missing_latest", "observedType": "NoneType"}
+    ]
+
+
+def test_mise_evidence_composition_preserves_independent_rows():
+    from itertools import product
+
+    variants = [
+        ({"latest": "2.0"}, None),
+        ({}, "missing_latest"),
+        ({"latest": None}, "null_latest"),
+        ({"latest": False}, "invalid_latest_type"),
+        ({"latest": 2}, "invalid_latest_type"),
+        ({"latest": " "}, "blank_latest"),
+        ([], "invalid_entry"),
+    ]
+    for pair in product(variants, repeat=2):
+        inputs = dict(zip(("a", "b"), pair, strict=True))
+        valid = {name for name, (_, reason) in inputs.items() if reason is None}
+        invalid = {name: reason for name, (_, reason) in inputs.items() if reason is not None}
+        expected_state = "partial" if valid and invalid else "updates_available" if valid else "unknown"
+        for names in (("a", "b"), ("b", "a")):
+            payload = {name: inputs[name][0] for name in names}
+            result = module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)})
+            assert result["state"] == expected_state
+            assert {row["tool"] for row in result["items"]} == valid
+            assert {issue["tool"]: issue["reason"] for issue in result.get("issues", [])} == invalid

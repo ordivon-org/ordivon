@@ -82,15 +82,28 @@ JSON has optional **Boolean** `includePgReclaimer: true` (absent/false means
 binary-only). Never enable that setting against an older installed Dispatcher
 which cannot validate and forward it.
 
+The PG private build-cache evictor is a separate optional operator artifact.
+Use `--include-pg-buildcache-evictor` when preparing the exact native PG/Runner
+candidate, and the independently approved root config Boolean
+`includePgBuildcacheEvictor: true` for dispatch. Both options are independent:
+the old binary-only and reclaimer-only manifests retain their identities.
+The evictor participates in the same manifest, preimage, installation,
+rollback and terminal receipt; it is not activated as a timer or granted
+permission to reclaim any particular cache by being installed. The deployed
+`mcp_probe.py` support dependency must be compatible with the selected helper.
+
+
 After the **protected source merge and authorized production release**, read
 the exact `release.get` terminal receipt, candidate/installed artifact SHA-256
 and actual systemd `MainPID` executable and authenticated Runner digest.
 Inspect `systemctl show -p ExecStart ordivon-runtime-lifecycle.service` to
 identify the **effective** helper path and verify that its installed bytes
-match the helper recorded in the three-artifact release receipt. A systemd
-oneshot `Result=success` proves that a command exited, not which source cut
-was consumed. Run an operator-owned bounded `--dry-run` before permitting
-automatic deletion policy changes. Existing no-Job/failure policy admission
+match the helper recorded in the exact release receipt (three artifacts for
+reclaimer-only, four when both optional helpers are selected). Also verify the
+effective lifecycle unit and ordered environment overlays against the running
+Writer. A systemd oneshot `Result=success` proves that a command exited, not
+which source cut was consumed. Run an operator-owned bounded reclaimer plan
+(omit `--apply`) before permitting automatic deletion policy changes. Existing no-Job/failure policy admission
 does not prove an independently frozen or paused Harness Run released its
 Workspace; require actual owner/finalizer evidence before declaring safe GC.
 
@@ -131,23 +144,16 @@ without treating Runtime service restart as native Job termination.
 
 ## PostgreSQL resource scheduler (2026-11-08)
 
-The Linux PG execution path persists every valid request before scheduling. `globalExecutionLimit` is null: neither global Job counts nor per-Workspace Job counts govern dispatch. `concurrency_reservations` retains durable lifecycle/idempotency ownership; `job_allocations` records physical resource and Workspace-access reservations. Pending work has no physical allocation. Terminal commit releases both atomically with its evidence and Artifacts. Cancellation and native reconciliation operate independently of ordinary resource admission.
+For precise startup diagnostics, native PG Job inspection/observation may carry
+`scheduling.allocationObservation` for the same exact Attempt. Its
+`acquiredAtMs` and optional `releasedAtMs` are committed PG allocation-row
+timestamps, not physical process start/stop and not proof of why a Job waited.
+Compare the matching Attempt's creation, allocation and `BUNDLE_READY`
+timestamps only when present and ordered; missing or changed identity is
+UNKNOWN. Job list remains a bounded summary and need not carry this detail.
 
-`execution.budget.scheduling` accepts this optional contract:
 
-```json
-{"resources":{"cpuMillis":100,"memoryBytes":134217728,"pids":16,"ioIntensive":false},"workspaceAccess":{"readOnly":true},"owner":"build","priority":0}
-```
-
-The example resources are defaults, not hard limits or measured requirements. Existing CPU quota, memory maximum, PID maximum and timeout fields remain native hard budgets. Explicit resource requests must fit supplied hard budgets. `memoryHighBytes` and `ioWeight` optionally configure native soft controls. CPU request zero is suitable for wait-dominated work and receives low native CPU weight. Operators must choose realistic estimates; observations alone cannot predict a future compiler's peak memory.
-
-Dispatch atomically checks observed CPU supply, available memory/PIDs, unspent active requests and Linux PSI. Memory keeps 5% of total (at least 64 MiB) headroom; PID headroom is 64. Current pressure targets are CPU some avg10 <70%, memory full avg10 <5%, I/O full avg10 <40% for I/O-intensive work. These explicit resource policies are exposed by describe; they are not Job-count limits. Pending tasks wake on PostgreSQL LISTEN/NOTIFY and a one-second pressure-observation fallback. Running observations use inotify/cgroup.events. Priority precedes equal-weight dominant-resource-share selection; an owner may borrow all idle supply. Owner is a trusted accounting label, not an authentication identity. No priority preemption is implemented.
-
-Workspace concurrency depends on access conflicts. Default mutable work keeps an exclusive lease. `readOnly:true` jobs may share. Scoped mutable jobs declare existing `writePaths` directories and explicit `readPaths`; intersecting writes/reads wait, independent scopes share. Missing readPaths means the whole tree. Normal Workspace mutations use the same path conflict contract. Native read-only mounts protect the Workspace and shared Git metadata, with write exceptions for declared directories. Scoped source commitments bind HEAD and streamed contents/types/modes of the declared read set; symlink and hardlink aliases are rejected. This remains trusted-local execution: declarations do not establish arbitrary code's external effects or prove it only read its declared paths.
-
-A daemon schedules pending work and reconciles issued native work without client polling. Restart retains the queue, committed allocation, native unit identity and immutable Runner bundle. An accepted request cannot launch without an active allocation and the dispatch CAS. Older issued Jobs retain their old immutable Runner; migrations backfill conservative resource/exclusive leases. A schema/source upgrade requires an independently installed writer seal so the older count-based binary cannot resume newly queued work. Never roll back that binary over outstanding resource-queued Jobs.
-
-`formal/RuntimeResourceQueueR1.tla` checks finite CPU/memory, conflicts, pending allocation, restart and single-dispatch safety; it does not prove unbounded liveness. `resource_fit.rs` is checked against an independent widened-integer Kani specification. Physical SQL and systemd tests establish the executable refinement, including six simultaneous readers in one Workspace, restart, pending cancellation, disjoint writers, conflicting mutations and owner idle borrowing. Windows legacy execution remains a separate backend; this release does not qualify Windows PG cutover.
+The scheduling proposal, resource policy, Workspace conflict contract, restart/rollback boundary and verification scope are defined in [the execution model's PostgreSQL resource scheduler](../runtime.md#postgresql-resource-scheduler-2026-11-08). Use the live `runtime.describe` policy for installed thresholds.
 
 ### Native execution Slice accounting and real pressure
 

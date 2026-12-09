@@ -12,15 +12,21 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import jsonschema
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__" and str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from artifact_core.contracts import FileCommitment
+
 CONTRACT_SCHEMA = ROOT / "artifact-delivery/shadow-contracts/geospatial-vector-contract-v1.schema.json"
 GDAL = Path(os.environ.get("ARTIFACT_GDAL_GPKG", "/opt/ordivon/external/python-gdal/3.13.3-2/gdal"))
 SQLITE = Path(os.environ.get("ARTIFACT_SQLITE", "/opt/ordivon/external/sqlite/3.53.4-1/sqlite3"))
@@ -52,7 +58,8 @@ def run(argv: list[str], *, timeout: int = 120) -> subprocess.CompletedProcess[s
 
 
 def artifact_fact(path: Path) -> dict[str, Any]:
-    return {"path": str(path.resolve()), "name": path.name, "size": path.stat().st_size, "sha256": sha256(path)}
+    commitment = FileCommitment.from_path(path)
+    return {"path": str(commitment.path), "name": path.name, "size": commitment.size, "sha256": commitment.sha256}
 
 
 def sql_literal(value: str) -> str:
@@ -67,7 +74,8 @@ def sql_identifier(value: str) -> str:
 
 def sqlite_json(path: Path, sql: str) -> tuple[int, Any, str]:
     p = run([str(SQLITE), "-json", str(path), sql])
-    value: Any = None
+    # SQLite JSON mode emits no bytes for a successful zero-row result.
+    value: Any = [] if p.returncode == 0 and not p.stdout.strip() else None
     if p.stdout.strip():
         try:
             value = json.loads(p.stdout)
@@ -120,6 +128,31 @@ def ogr_type_matches(field: dict[str, Any], expected: str) -> bool:
     if expected == "real": return t == "Real"
     if expected == "boolean": return (t in {"Integer", "Integer64"} and subtype == "Boolean")
     return False
+
+
+def logical_boolean_rows(
+    rows: list[dict[str, Any]], fields: list[dict[str, Any]], *, sqlite: bool,
+) -> list[dict[str, Any]]:
+    """Compare contract-typed booleans without altering the raw evidence."""
+    boolean_fields = [field for field in fields if field["type"] == "boolean"]
+    if not boolean_fields:
+        return rows
+    result = []
+    for row in rows:
+        projected = dict(row)
+        for field in boolean_fields:
+            name = field["name"]
+            value = row[name]
+            if value is None and field["nullable"]:
+                continue
+            if sqlite:
+                if type(value) is not int or value not in (0, 1):
+                    raise ValueError(f"invalid SQLite boolean for field {name}")
+                projected[name] = bool(value)
+            elif type(value) is not bool:
+                raise ValueError(f"invalid OGR boolean for field {name}")
+        result.append(projected)
+    return result
 
 
 def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None = None) -> dict[str, Any]:
@@ -189,6 +222,12 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
     srs_id = int(layer["geometry"]["srs"]["code"])
     rc_srs, srs_rows, e4 = sqlite_json(path, f"SELECT srs_name,srs_id,organization,organization_coordsys_id,definition FROM gpkg_spatial_ref_sys WHERE srs_id={srs_id};")
     rc_count, count_rows, e5 = sqlite_json(path, f"SELECT COUNT(*) AS feature_count FROM {lid};")
+    count_known = (
+        rc_count == 0 and isinstance(count_rows, list) and len(count_rows) == 1
+        and isinstance(count_rows[0], dict)
+        and type(count_rows[0].get("feature_count")) is int
+        and count_rows[0]["feature_count"] >= 0
+    )
     native_bundle = {"contents": contents, "geometryColumns": geom_rows, "tableInfo": table_info, "srs": srs_rows, "count": count_rows}
     (evidence_dir / "sqlite-native-metadata.json").write_text(json.dumps(native_bundle, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     if any(rc != 0 for rc in (rc_contents, rc_geom, rc_table, rc_srs, rc_count)) or not all(isinstance(v, list) for v in (contents, geom_rows, table_info, srs_rows, count_rows)):
@@ -201,6 +240,8 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
 
     # 3) Native metadata vs object contract.
     native_failures: list[str] = []
+    if not count_known:
+        native_failures.append("native feature count could not be established")
     feature_contents = [r for r in contents if r.get("data_type") == "features"]
     non_feature_contents = [r for r in contents if r.get("data_type") != "features"]
     if len(feature_contents) != 1 or feature_contents[0].get("table_name") != lname:
@@ -251,7 +292,8 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
         olayer = {}
     if olayer.get("name") != lname: ogr_failures.append("OGR layer name differs from contract")
     if olayer.get("fidColumnName") != layer["fidColumn"]: ogr_failures.append("OGR FID column differs from contract")
-    if int(olayer.get("featureCount", -1)) != (int(count_rows[0]["feature_count"]) if count_rows else -2): ogr_failures.append("OGR and SQLite feature counts differ")
+    if not count_known or type(olayer.get("featureCount")) is not int or olayer["featureCount"] != count_rows[0]["feature_count"]:
+        ogr_failures.append("OGR and SQLite feature counts could not be established as equal")
     gfields = olayer.get("geometryFields") or []
     if len(gfields) != 1:
         ogr_failures.append("OGR must expose exactly one geometry field")
@@ -277,24 +319,46 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
     pk = contract["primaryKey"]
     select_fields = ",".join(sql_identifier(x) for x in fields)
     order = ",".join(sql_identifier(x) for x in pk)
+    cross_failures: list[str] = []
     rc_rows, sqlite_rows, row_err = sqlite_json(path, f"SELECT {select_fields} FROM {lid} ORDER BY {order};")
-    if rc_rows != 0 or not isinstance(sqlite_rows, list): sqlite_rows = []; failures.append("SQLite attribute rows could not be read")
     (evidence_dir / "sqlite-attributes.json").write_text(json.dumps(sqlite_rows, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+    if rc_rows != 0 or not isinstance(sqlite_rows, list):
+        cross_failures.append("SQLite attribute rows could not be read")
     geojson = run([str(OGR2OGR), "-f", "GeoJSON", "/vsistdout/", str(path), lname])
     (evidence_dir / "ogr-features.geojson").write_text(geojson.stdout)
     ogr_rows: list[dict[str, Any]] = []
     if geojson.returncode != 0:
-        failures.append("OGR feature projection failed")
+        cross_failures.append("OGR feature projection failed")
     else:
         try:
             gj = json.loads(geojson.stdout)
-            ogr_rows = [dict(f.get("properties") or {}) for f in gj.get("features", [])]
-        except Exception:
-            failures.append("OGR feature projection returned invalid GeoJSON")
-    cross_failures: list[str] = []
+            if not isinstance(gj, dict) or gj.get("type") != "FeatureCollection" or not isinstance(gj.get("features"), list):
+                raise ValueError("expected a FeatureCollection with explicit features")
+            for feature in gj["features"]:
+                if not isinstance(feature, dict) or feature.get("type") != "Feature" or not isinstance(feature.get("properties"), dict):
+                    raise ValueError("expected a Feature with explicit properties")
+                ogr_rows.append(feature["properties"])
+        except (ValueError, TypeError):
+            cross_failures.append("OGR feature projection returned invalid GeoJSON")
+    if not count_known:
+        cross_failures.append("native feature count could not be established")
+    else:
+        expected_count = count_rows[0]["feature_count"]
+        if isinstance(sqlite_rows, list) and len(sqlite_rows) != expected_count:
+            cross_failures.append("SQLite attribute row count differs from native feature count")
+        if len(ogr_rows) != expected_count:
+            cross_failures.append("OGR feature projection count differs from native feature count")
     try:
-        sqlite_rows = sorted(sqlite_rows, key=lambda r: tuple(r.get(k) for k in pk))
-        ogr_rows = sorted(ogr_rows, key=lambda r: tuple(r.get(k) for k in pk))
+        if cross_failures:
+            raise ValueError("incomplete native attribute observations")
+        sqlite_rows = sorted(
+            logical_boolean_rows(sqlite_rows, layer["fields"], sqlite=True),
+            key=lambda r: tuple(r.get(k) for k in pk),
+        )
+        ogr_rows = sorted(
+            logical_boolean_rows(ogr_rows, layer["fields"], sqlite=False),
+            key=lambda r: tuple(r.get(k) for k in pk),
+        )
         sb, ob = canonical_bytes(sqlite_rows), canonical_bytes(ogr_rows)
         same = sb == ob
         if not same: cross_failures.append("SQLite attributes and OGR GeoJSON properties differ")
@@ -311,8 +375,8 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
         key_evidence = {"status": "FAIL"}
     failures.extend(cross_failures)
 
-    count = int(count_rows[0]["feature_count"]) if count_rows else -1
-    bound_failures: list[str] = []
+    count = count_rows[0]["feature_count"] if count_known else -1
+    bound_failures: list[str] = [] if count_known else ["native feature count could not be established"]
     if "minimumFeatures" in layer and count < layer["minimumFeatures"]: bound_failures.append("feature count below contract minimumFeatures")
     if "maximumFeatures" in layer and count > layer["maximumFeatures"]: bound_failures.append("feature count above contract maximumFeatures")
     failures.extend(bound_failures)
@@ -327,7 +391,7 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
         "featureBounds": {"status": "PASS" if not bound_failures else "FAIL", "featureCount": count, "minimumFeatures": layer.get("minimumFeatures"), "maximumFeatures": layer.get("maximumFeatures"), "failures": bound_failures},
         "status": "PASS" if not failures else "FAIL",
         "failures": failures,
-        "boundary": "PASS is bounded to one OGC GeoPackage 1.4.0 2D Point feature layer under one exact object contract. It establishes container integrity, selected GeoPackage conformance, native metadata/CRS/schema agreement, OGR interpretation, cross-view attributes, logical key integrity and feature bounds. It does not establish positional accuracy, factual truth, CRS fitness, cartographic quality, non-Point topology, tile/raster semantics or spatial-analysis correctness."
+        "boundary": "PASS is bounded to one OGC GeoPackage 1.4.0 2D Point feature layer under one exact object contract. It establishes container integrity, selected GeoPackage conformance, native metadata/CRS/schema agreement, OGR interpretation, cross-view attributes, logical key integrity and feature bounds. Cross-view digests compare contract-typed logical booleans (SQLite 0/1 and OGR false/true); raw native evidence is retained. It does not establish positional accuracy, factual truth, CRS fitness, cartographic quality, non-Point topology, tile/raster semantics or spatial-analysis correctness."
     })
     (evidence_dir / "verification.json").write_text(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     return result

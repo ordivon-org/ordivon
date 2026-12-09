@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import convergence_plan
-from ci_telemetry import Gh
 from evidence_check_decision import _decision, _standing
 from evidence_formal_archive import (
     ARCHIVE_PROVENANCE,
@@ -26,9 +25,8 @@ from evidence_formal_archive import (
 )
 from evidence_github_checks import (
     CheckObservationError,
-    _provider_checks,
-    _select_check,
     bounded_provider_rows,
+    observe_check,
 )
 from evidence_source_policy import qualify_current_selector
 from formal_github_origin import (
@@ -40,6 +38,7 @@ from formal_github_origin import (
     git_witness,
     qualify_origin,
 )
+from github_workflow_observation import GitHubWorkflowReader
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -67,7 +66,7 @@ def decide(
     current_sha: str,
     prior_sha: str | None = None,
     check_name: str = "root-verification",
-    github: Gh | None = None,
+    github: GitHubWorkflowReader | None = None,
     git_repo: Path | None = None,
     current_workflow_run_id: int | None = None,
     prior_workflow_run_id: int | None = None,
@@ -79,11 +78,10 @@ def decide(
     current_sha = _exact_commit(current_sha, repo=git_repo)
     if prior_sha is not None:
         prior_sha = _exact_commit(prior_sha, repo=git_repo)
-    gh = github or Gh(repo)
-    current = _select_check(
-        _provider_checks(gh, repo, current_sha),
-        sha=current_sha,
-        check_name=check_name, gh=gh, repo=repo,
+    gh = github or GitHubWorkflowReader(repo)
+    current = observe_check(
+        gh, repo, current_sha,
+        check_name=check_name,
         workflow_run_id=current_workflow_run_id,
     )
     past = None
@@ -91,10 +89,9 @@ def decide(
     # standing. Do not query an older provider result that could error and
     # falsely obscure a real current failure or in-flight Job.
     if prior_sha and prior_sha != current_sha and _standing(current) == "ABSENT":
-        past = _select_check(
-            _provider_checks(gh, repo, prior_sha),
-            sha=prior_sha,
-            check_name=check_name, gh=gh, repo=repo,
+        past = observe_check(
+            gh, repo, prior_sha,
+            check_name=check_name,
             workflow_run_id=prior_workflow_run_id,
         )
     impact = None
@@ -422,7 +419,7 @@ def compare_formal_execution_inputs_to_candidate(
 
 def _workflow_formal_artifact(
     *,
-    gh: Gh,
+    gh: GitHubWorkflowReader,
     repo: str,
     run_id: str,
     head_sha: str,
@@ -540,7 +537,7 @@ def fetch_original_formal_report(
     *,
     repo: str,
     source_sha: str,
-    github: Gh | None = None,
+    github: GitHubWorkflowReader | None = None,
     candidate_sha: str | None = None,
     workflow_run_id: int | None = None,
 ) -> dict[str, Any]:
@@ -552,11 +549,10 @@ def fetch_original_formal_report(
     source_sha = _exact_commit(source_sha)
     if repo != DEFAULT_REPOSITORY:
         raise ValueError("historical Formal report requires canonical repository")
-    gh = github or Gh(repo)
-    check = _select_check(
-        _provider_checks(gh, repo, source_sha),
-        sha=source_sha,
-        check_name="root-verification", gh=gh, repo=repo,
+    gh = github or GitHubWorkflowReader(repo)
+    check = observe_check(
+        gh, repo, source_sha,
+        check_name="root-verification",
         workflow_run_id=workflow_run_id,
     )
     if _standing(check) != "PASS":
@@ -662,7 +658,7 @@ def decide_with_optional_formal_source_delta(
     prior_sha: str | None,
     check_name: str,
     include_formal_source_delta: bool,
-    github: Gh | None = None,
+    github: GitHubWorkflowReader | None = None,
     git_repo: Path | None = None,
     current_workflow_run_id: int | None = None,
     prior_workflow_run_id: int | None = None,
@@ -707,6 +703,7 @@ def decide_with_optional_formal_source_delta(
                     "UNKNOWN_AMBIGUOUS_WORKFLOW_CONTEXT": "select-explicit-workflow-run-id",
                     "UNKNOWN_REQUESTED_WORKFLOW_CONTEXT": "inspect-requested-workflow-run",
                     "UNKNOWN_CHECK_SUITE_COVERAGE": "inspect-native-check-suite-coverage",
+                    "UNKNOWN_PROVIDER_PAGE_DRIFT": "reobserve-complete-provider-listing",
                     "UNKNOWN_WORKFLOW_ATTEMPT_CHECK": "inspect-native-workflow-attempt",
                     "UNKNOWN_WORKFLOW_CONTEXT": "inspect-native-workflow-identity",
                 }.get(exc.reason, "inspect-current-provider-when-published")
@@ -726,6 +723,8 @@ def decide_with_optional_formal_source_delta(
                 "Immutable local Git and prior Artifact evidence are independent",
             ],
         }
+        if isinstance(exc, CheckObservationError):
+            decision["providerDetail"] = str(exc)
         if isinstance(exc, CheckObservationError) and exc.contexts:
             decision["observedWorkflowContexts"] = exc.contexts[:32]
             decision["observedWorkflowContextCount"] = len(exc.contexts)

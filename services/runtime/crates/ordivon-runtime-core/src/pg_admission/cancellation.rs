@@ -1,5 +1,58 @@
 //! PostgreSQL admission owner: cancellation.
 use super::*;
+use crate::runtime::{AttemptLifecycleContract, AttemptState};
+
+/// The original stop intent is immutable across a qualified writer upgrade.
+/// Validate its stored digest and causal boundary, not a re-encoding with
+/// today's source seal. A terminal reader also supplies its source event sequence.
+pub(crate) fn pre_dispatch_stop_fence(
+    tx: &mut postgres::Transaction<'_>,
+    job: &str,
+    attempt: &str,
+    stopped_at: i64,
+    terminal_sequence: Option<i64>,
+) -> Result<bool, PgAdmissionError> {
+    let rows = tx.query(
+        "SELECT event_sequence,origin,previous_state,new_state,reason_code,detail_json,detail_digest,observed_at_ms
+         FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type='STOP_REQUESTED'
+         AND NOT EXISTS(SELECT 1 FROM job_events e WHERE e.job_id=$1 AND e.attempt_id=$2
+             AND (e.event_type IN ('DISPATCH_ISSUED','RUNNER_BOUND','WINDOWS_NATIVE_JOB_DRAIN_OBSERVED')
+                  OR ($3::bigint IS NULL AND e.event_type IN ('NATIVE_HANDOFF_PREVENTED','PROCESS_EXITED','JOB_TERMINAL'))))
+         LIMIT 2",
+        &[&job, &attempt, &terminal_sequence],
+    )?;
+    let [row] = rows.as_slice() else {
+        return Ok(false);
+    };
+    let seq: i64 = row.get(0);
+    let detail: String = row.get(5);
+    let digest: String = row.get(6);
+    let parsed = serde_json::from_str::<serde_json::Value>(&detail).ok();
+    let intent_valid = parsed
+        .as_ref()
+        .and_then(|value| value.as_object())
+        .is_some_and(|object| {
+            object.len() == 1
+                && object
+                    .get("cancelIntentDigest")
+                    .and_then(|v| v.as_str())
+                    .and_then(|v| v.strip_prefix("sha256:"))
+                    .is_some_and(|v| {
+                        v.len() == 64
+                            && v.bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+        });
+    Ok(seq > 0
+        && terminal_sequence.is_none_or(|terminal| seq < terminal)
+        && row.get::<_, String>(1) == "SYSTEM_DERIVED"
+        && row.get::<_, Option<String>>(2).as_deref() == Some("accepted")
+        && row.get::<_, Option<String>>(3).as_deref() == Some("accepted")
+        && row.get::<_, String>(4) == "CANCEL_INTENT_AWAITING_DISPATCH_FENCE"
+        && row.get::<_, i64>(7) == stopped_at
+        && intent_valid
+        && digest == format!("sha256:{}", hex::encode(Sha256::digest(detail.as_bytes()))))
+}
 
 impl PgAdmissionStore {
     /// Persist only a cancel/stop intent. Do not infer that a runner has
@@ -66,6 +119,8 @@ impl PgAdmissionStore {
             &[&attempt_id,&i.job_id],
         )?.ok_or(PgAdmissionError::Blocked)?;
         let previous: String = attempt.get(0);
+        let previous_state =
+            AttemptState::parse(&previous).map_err(|_| PgAdmissionError::Blocked)?;
         let stop_intent: String = attempt.get(1);
 
         // Never treat a lifecycle projection alone as evidence that a
@@ -82,17 +137,18 @@ impl PgAdmissionStore {
             if previous != "orphaned" || reservation_state != "held_orphaned" {
                 return Err(PgAdmissionError::Blocked);
             }
-        } else if !matches!(
-            previous.as_str(),
-            "accepted" | "starting" | "running" | "recovering" | "stopping"
-        ) || reservation_state != "active"
+        } else if !(previous_state == AttemptState::Accepted
+            || AttemptLifecycleContract::stopping_target_state(previous_state).is_some())
+            || reservation_state != "active"
         {
             return Err(PgAdmissionError::Blocked);
         }
 
         if desired == "cancelled"
             && stop_intent == "stop_requested"
-            && (is_orphan || matches!(previous.as_str(), "accepted" | "stopping"))
+            && (is_orphan
+                || previous_state == AttemptState::Accepted
+                || previous_state == AttemptState::Stopping)
         {
             tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)?;
             return Ok(PgCancelOutcome::Existing(i.job_id.clone()));
@@ -115,11 +171,9 @@ impl PgAdmissionStore {
                 return Err(PgAdmissionError::Blocked);
             }
         }
-        let next_state = if matches!(previous.as_str(), "starting" | "running" | "recovering") {
-            "stopping"
-        } else {
-            previous.as_str()
-        };
+        let next_state = AttemptLifecycleContract::stopping_target_state(previous_state)
+            .map(AttemptState::as_db)
+            .unwrap_or(previous.as_str());
         let changed = tx.execute(
             "UPDATE attempts SET state=$1,termination_intent='stop_requested',row_version=row_version+1 WHERE attempt_id=$2 AND state=$3 AND termination_intent=$4",
             &[&next_state,&attempt_id,&previous,&stop_intent],

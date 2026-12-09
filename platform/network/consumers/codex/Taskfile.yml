@@ -2,14 +2,14 @@ version: '3'
 
 tasks:
   consumer:codex:validate:
-    desc: Validate Codex destination-scoped fail-closed HTTP egress policy without effects
+    desc: Validate the Codex scoped proxy, readiness script and service units without effects
     cmds:
       - sing-box check -c consumers/codex/config/sing-box.json
       - bash -n consumers/codex/ready.sh
       - systemd-analyze verify consumers/codex/systemd/network-v2-codex.target consumers/codex/systemd/network-v2-codex-proxy.service consumers/codex/systemd/network-v2-codex-relay.service
 
   consumer:codex:verify:
-    desc: Verify installed Codex bytes plus ChatGPT and Codex CDN HTTPS success/unknown-domain denial
+    desc: Verify installed Codex bytes and sampled HTTPS to ChatGPT, the CDN and an independent origin
     deps: [consumer:codex:validate]
     cmds:
       - cmp -s consumers/codex/config/sing-box.json /etc/network-v2/codex/sing-box.json

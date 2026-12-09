@@ -15,7 +15,7 @@ import psycopg
 
 from .canonical_json import canonical_digest
 from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES, bounded_page, validate_max_bytes
-from .errors import WorkNotFound, WorkRevisionUnavailable
+from .errors import InvalidArgumentError, WorkNotFound, WorkRevisionUnavailable
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .work_inputs import WorkState
 
@@ -65,9 +65,12 @@ def read_work_in_tx(
         "kind": "ordivon.host-work",
         "workRef": work["work_ref"],
         "workKind": work["kind"],
+        # Reuse the authority row that selected and checked this revision.
+        # The public reader uses REPEATABLE READ; mutation callers own the
+        # Work row lock. Historical lifecycle state remains explicitly unknown.
         "state": work["state"]
-        if revision is None
-        else _state_at_revision(conn, work_ref, target_revision),
+        if target_revision == current_revision
+        else "historical_state_unknown",
         "revision": target_revision,
         "snapshotDigest": snapshot["snapshot_digest"],
         "snapshot": payload,
@@ -78,21 +81,6 @@ def read_work_in_tx(
         "truthBoundary": "Host semantic Work continuity only; Runtime/Git/domain truth must be revalidated",
     }
 
-
-def _state_at_revision(
-    conn: psycopg.Connection[dict[str, Any]], work_ref: str, revision: int
-) -> str:
-    current = conn.execute(
-        "SELECT state,current_revision FROM works WHERE work_ref=%s", (work_ref,)
-    ).fetchone()
-    if current is None:
-        raise WorkNotFound(work_ref)
-    # Historical snapshots deliberately do not pretend to reconstruct lifecycle state
-    # until a dedicated work-event history is earned. Only the current revision has a
-    # durable lifecycle standing.
-    if int(current["current_revision"]) == revision:
-        return str(current["state"])
-    return "historical_state_unknown"
 
 
 class WorkReadQueries:
@@ -107,7 +95,7 @@ class WorkReadQueries:
         if revision is not None and (
             type(revision) is not int or not 1 <= revision <= HOST_WIRE_INT_MAX
         ):
-            raise ValueError(
+            raise InvalidArgumentError(
                 "revision must be a positive PostgreSQL BIGINT within JSON safe integer range"
             )
         with self._connect() as conn, conn.transaction():
@@ -126,11 +114,11 @@ class WorkReadQueries:
         # A pagination budget is a typed integer, not numeric equality:
         # True == 1 and 1.0 == 1 must not cross the PostgreSQL boundary.
         if type(limit) is not int or not 1 <= limit <= 200:
-            raise ValueError("limit must be in [1,200]")
+            raise InvalidArgumentError("limit must be in [1,200]")
         if state is not None and state not in {item.value for item in WorkState}:
-            raise ValueError("unknown Work state")
+            raise InvalidArgumentError("unknown Work state")
         if (before_updated_at is None) != (before_work_ref is None):
-            raise ValueError("before_updated_at and before_work_ref must be supplied together")
+            raise InvalidArgumentError("before_updated_at and before_work_ref must be supplied together")
         validate_max_bytes(max_bytes)
         with self._connect() as conn, conn.transaction():
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")

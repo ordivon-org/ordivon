@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "hostStoragePath": "/mnt/d",
+  "hostStoragePath": "/var/lib/ordivon/pg-candidate",
   "hardFloorBytes": 21474836480,
   "softTriggerBytes": 30064771072,
   "reactionHorizonSeconds": 7200,

@@ -1,5 +1,6 @@
 """Generated historical window coverage and latency partition contracts."""
 from datetime import datetime, timedelta, timezone
+import math
 from pathlib import Path
 import sys
 
@@ -97,3 +98,26 @@ def test_overflowing_latency_is_not_admitted():
     stamp = START.timestamp()
     row = {"metric":{"job":j},"values":[[stamp,"1e308"]]}
     assert not parse_matrix([row],"probe_duration_seconds",START,START+timedelta(seconds=30))
+
+
+@given(st.lists(st.tuples(st.booleans(), st.booleans()), min_size=1, max_size=24))
+def test_failed_probe_timing_is_optional_only_for_live_performance(events):
+    end = START + timedelta(seconds=30 * len(events))
+    labels = {"job": JOBS[0], "instance": "one"}
+    stamps = [START.timestamp() + 30 * i for i in range(len(events))]
+    outcomes = [[t, str(int(ok))] for t, (ok, _) in zip(stamps, events, strict=True)]
+    timed = [[t, "0.125"] for t, (_, present) in zip(stamps, events, strict=True) if present]
+    success_rows = [{"metric": labels, "values": outcomes}]
+    duration_rows = [{"metric": labels, "values": timed}] if timed else []
+    strict = paired_matrix(success_rows, duration_rows, START, end)
+    live = paired_matrix(success_rows, duration_rows, START, end, allow_untimed_failures=True)
+    assert (JOBS[0] in strict) == all(present for _, present in events)
+    assert (JOBS[0] in live) == all(present or not ok for ok, present in events)
+    if JOBS[0] in live:
+        samples = live[JOBS[0]].samples
+        assert [s.timestamp for s in samples] == stamps
+        for sample, (_, present) in zip(samples, events, strict=True):
+            if present:
+                assert sample.duration == 0.125
+            else:
+                assert math.isnan(sample.duration)

@@ -18,7 +18,8 @@ Minimal read-only interface:
     python3 tools/repo/evidence_validity.py --current-sha FULL_GIT_SHA --check-name root-verification
 
 For historical comparison add --prior-sha FULL_ANCESTOR_SHA. The entrypoint
-reuses ci_telemetry.Gh for original GitHub Check Run transport,
+reuses github_workflow_observation.GitHubWorkflowReader directly for original
+GitHub Check Run transport (without loading CI telemetry or economic projections),
 convergence_plan.build_plan for existing Owner verification selection, and
 source_history_legos.require_ancestral_source_cuts for native Git ancestry.
 It does not initiate verification, dispatch CI, or mutate Host Work/Runtime.
@@ -57,8 +58,12 @@ For cross-cut impact only, require the local selector checkout to be the
 requested current SourceCut, and qualify known direct control-input blobs
 before and after the native plan. A mismatch yields UNKNOWN_SOURCE_RELATION;
 it does not invalidate a separately observed exact-SHA provider receipt.
-Dynamic source seams, external data, security-advisory freshness and full
-proof-input closure are not established by this finite check.
+The scoped test-only seam source and contract files are derived from the
+existing dependency contract manifest, including the Runtime issuer locator
+Rust scan membership and exact file bytes. Unrelated dirty paths do not
+invalidate this bounded projection. External data, other dynamic source
+seams, security-advisory freshness and full proof-input closure are not
+established by this finite check.
 
 ## Native Formal declared source-readset consumer (R2)
 

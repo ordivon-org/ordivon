@@ -10,6 +10,7 @@ from tools.repo.check_sql_dialects import (
     OSQUERY_DEFAULT_TIMEOUT_SECONDS,
     OSQUERY_TIMEOUT_SECONDS,
     POSTGRESQL_RUNTIME_EPOCH,
+    POSTGRESQL_RUNTIME_ACTIVITY_GENERATION,
     POSTGRESQL_RUNTIME_ARTIFACT_INDEX,
     POSTGRESQL_RUNTIME_CLAIMS,
     POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER,
@@ -87,11 +88,10 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         self.assertNotIn(retired, current)
         self.assertNotIn(retired, SQLITE_LEGACY_SOURCE_CALLS)
 
-    def test_legacy_debt_includes_unfenced_domain_gateway_and_workstation_owners(self):
+    def test_legacy_debt_includes_unfenced_domain_and_harness_owners(self):
         current = tracked_owner_sqlite_calls(ROOT)
         # Each is a real tracked and currently differently qualified consumer.
         for name in (
-            "platform/workstation/scripts/host_historical_projection.py",
             "services/harness/research/experiments/browser-security-r4/cf07_metadata_snapshot.py",
             "apps/chaoxing-autosign/chaoxing_mvp/ledger.py",
         ):
@@ -339,6 +339,23 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             with self.subTest(mutant=mutant):
                 self.assertTrue(pg_runtime_ddl_structure_issues(
                     POSTGRESQL_RUNTIME_EPOCH, statements))
+
+    def test_pg_activity_generation_actual_ast(self):
+        try:
+            from pglast import parse_sql
+        except ImportError:
+            self.skipTest("pinned PostgreSQL parser is exercised by repo:sql:verify")
+        name = POSTGRESQL_RUNTIME_ACTIVITY_GENERATION
+        self.assertEqual(classify(name), "postgresql")
+        parsed = parse_sql((ROOT / name).read_text(encoding="utf-8"))
+        self.assertEqual(pg_runtime_ddl_structure_issues(name, parsed), [])
+        for case, mutant in {
+            "missing commit": parsed[:-1],
+            "missing trigger": tuple(x for x in parsed if type(x.stmt).__name__ != "CreateTrigStmt"),
+            "unrelated statement": parsed + parse_sql("SELECT 1"),
+        }.items():
+            with self.subTest(case=case):
+                self.assertTrue(pg_runtime_ddl_structure_issues(name, mutant))
 
     def test_pg_runtime_artifact_index_online_ast_rejects_mutations(self):
         row = self._pg_ast_statement

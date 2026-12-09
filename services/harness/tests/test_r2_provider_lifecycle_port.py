@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from anc_canonical import canonical_digest
 
 from ordivon_harness.ordivon.control import CancellationToken, ExecutionControl, RunDeadline
+from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunBudget, RunStopCode
 from ordivon_harness.ordivon.model import (
     AgentRunConclusion,
     AgentTurnAdapterError,
+    AgentTurnDispatchSafety,
     AgentTurnFailureCode,
     AgentTurnRequest,
     AgentTurnResult,
@@ -46,6 +49,25 @@ class IdentityAdapter:
                 "dispatchDigest": req.dispatch_digest,
             }
         )
+
+
+class CompleteDurableBridge:
+    durable_provider_calls_enabled = True
+
+    def begin_provider_call(self, req, *, provider_request_digest):
+        return None
+
+    def admit_provider_call(self, req, *, control):
+        return True
+
+    def complete_provider_call(self, req, result):
+        pass
+
+    def fail_provider_call(self, req, error, *, unknown):
+        pass
+
+    def retry_provider_call(self, req):
+        pass
 
 
 class R2ProviderLifecyclePortTests(unittest.TestCase):
@@ -87,6 +109,85 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
                     control.clamp_timeout_seconds(bad)
         self.assertEqual(control.clamp_timeout_seconds(2.5), 2.5)
         self.assertEqual(control.clamp_timeout_seconds(20), 10.0)
+
+    def test_retry_deadline_can_expire_between_gate_and_backoff(self) -> None:
+        class NoEffectBridge:
+            catalog_digest = canonical_digest({"r2": "no-effect"})
+
+            def definitions(self):
+                return ()
+
+            def execute(self, call, *, step_id):
+                raise AssertionError("No Tool effect expected")
+
+        class FailOnceAdapter(IdentityAdapter):
+            calls = 0
+
+            def invoke(self, req):
+                self.calls += 1
+                raise AgentTurnAdapterError(
+                    "synthetic transport failure",
+                    failure_code=AgentTurnFailureCode.TRANSPORT_FAILED,
+                    dispatch_safety=AgentTurnDispatchSafety.PRE_DISPATCH_SAFE,
+                )
+
+        now = 100
+        armed = False
+
+        def monotonic():
+            nonlocal now, armed
+            observed = now
+            if armed:
+                # First read after failure leaves 2ms; time then advances
+                # before the backoff calculation makes its own observation.
+                now = 125
+                armed = False
+            return observed
+
+        def record_failure(event):
+            nonlocal now, armed
+            if event.kind == "model_call_attempt_failed":
+                now = 123
+                armed = True
+
+        adapter = FailOnceAdapter()
+        loop = OrdivonAgentLoop(
+            adapter,
+            NoEffectBridge(),
+            budget=RunBudget(
+                max_model_calls=3,
+                max_tool_calls=0,
+                max_observation_bytes=16_384,
+                max_wall_time_ms=2_000,
+                max_total_tokens=10_000,
+                max_model_retries=1,
+                max_tool_corrections=0,
+                max_conclusion_corrections=0,
+            ),
+            clock_ms=lambda: 100,
+            monotonic_ms=monotonic,
+            event_sink=record_failure,
+        )
+        with patch("ordivon_harness.ordivon.loop.time.sleep") as sleep:
+            result = loop.run(
+                harness_run_id="harness-run:r2-retry-clock",
+                assignment_id="assignment:r2-retry-clock",
+                context_digest=canonical_digest({"r2": "retry-clock"}),
+                initial_messages=({"role": "user", "content": "complete"},),
+                deadline=RunDeadline(125, monotonic),
+            )
+        self.assertEqual(result.stop_code, RunStopCode.BUDGET_EXHAUSTED)
+        self.assertEqual(adapter.calls, 1)
+        self.assertEqual(result.tool_calls, 0)
+        self.assertEqual(
+            [
+                event.payload["delayMs"]
+                for event in result.trace.events
+                if event.kind == "model_call_retry_scheduled"
+            ],
+            [0],
+        )
+        sleep.assert_not_called()
 
     def test_plain_tool_surface_has_no_durable_provider_authority(self) -> None:
         class PlainBridge:
@@ -166,11 +267,8 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
         self.assertEqual([event[0] for event in events[1:]], ["begin", "admit", "fail", "retry", "complete"])
 
     def test_durable_port_rejects_missing_or_invalid_provider_identity(self) -> None:
-        class DurableBridge:
-            durable_provider_calls_enabled = True
-
-            def begin_provider_call(self, req, *, provider_request_digest):
-                return None
+        class DurableBridge(CompleteDurableBridge):
+            pass
 
         class MissingIdentityAdapter:
             adapter_id = "adapter:r2-missing"
@@ -187,9 +285,7 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
             ProviderCallLifecycle(DurableBridge(), InvalidIdentityAdapter()).request_digest(request())
 
     def test_durable_admission_rejects_truthy_or_falsey_non_boolean_receipts(self) -> None:
-        class DurableBridge:
-            durable_provider_calls_enabled = True
-
+        class DurableBridge(CompleteDurableBridge):
             def __init__(self, value):
                 self.value = value
                 self.calls = 0
@@ -220,6 +316,34 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
                 lifecycle = ProviderCallLifecycle(DurableBridge(admitted), IdentityAdapter())
                 self.assertIs(lifecycle.admit(request(), control=control), admitted)
 
+    def test_durable_port_is_closed_under_all_required_transitions(self) -> None:
+        from itertools import product
+        from types import SimpleNamespace
+
+        hooks = (
+            "begin_provider_call", "admit_provider_call", "complete_provider_call",
+            "fail_provider_call", "retry_provider_call",
+        )
+        for mask in product((False, True), repeat=len(hooks)):
+            with self.subTest(mask=mask):
+                calls = []
+                def hook(*args, **kwargs):
+                    calls.append("effect")
+                    return True
+                bridge = SimpleNamespace(
+                    durable_provider_calls_enabled=True,
+                    configure_provider_call=hook,
+                    **{name: hook for name, present in zip(hooks, mask) if present},
+                )
+                if all(mask):
+                    lifecycle = ProviderCallLifecycle(bridge, IdentityAdapter())
+                    self.assertTrue(lifecycle.durable)
+                    self.assertEqual(calls, ["effect"])
+                else:
+                    with self.assertRaisesRegex(ProviderLifecycleError, "incomplete durable Provider"):
+                        ProviderCallLifecycle(bridge, IdentityAdapter())
+                    self.assertEqual(calls, [])
+
     def test_durable_port_requires_dispatch_admission(self) -> None:
         class BeginOnlyBridge:
             durable_provider_calls_enabled = True
@@ -227,13 +351,8 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
             def begin_provider_call(self, req, *, provider_request_digest):
                 return None
 
-        lifecycle = ProviderCallLifecycle(BeginOnlyBridge(), IdentityAdapter())
-        control = ExecutionControl(
-            CancellationToken(),
-            RunDeadline.after(1000, monotonic_ms=lambda: 0),
-        )
-        with self.assertRaisesRegex(ProviderLifecycleError, "omitted dispatch admission"):
-            lifecycle.admit(request(), control=control)
+        with self.assertRaisesRegex(ProviderLifecycleError, "incomplete durable Provider lifecycle"):
+            ProviderCallLifecycle(BeginOnlyBridge(), IdentityAdapter())
 
 
 if __name__ == "__main__":

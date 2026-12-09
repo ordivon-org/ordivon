@@ -21,6 +21,7 @@ updates:
     directories:
       - "/apps/web/experiments/grant-render-benchmark"
       - "/apps/web"
+      - "/apps/web/experiments/solid-grants-r3"
       - "/capabilities/artifact/artifact-delivery/node"
       - "/capabilities/media"
       - "/domains/capital/tools/okx_official_cli"
@@ -29,6 +30,7 @@ updates:
       - "/platform/security/labs/agent-admission-rs"
       - "/platform/workstation/providers/cloudflare"
       - "/platform/workstation/workstation/nix/codex-cli"
+      - "/platform/workstation/workstation/playwright-cli"
     schedule:
       interval: weekly
     groups:

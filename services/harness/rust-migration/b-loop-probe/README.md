@@ -145,10 +145,10 @@ this Harness tree. Do not replace them with hand-copied expected behavior.
 - Actual Context→Model, persistent Model→Tool Intent→Runtime and Receipt/UNKNOWN→
   WorkingView consumers, cancellation, recovery of old Run v3, authorized
   privacy handling and live Writer/Lease/Fence are separate gates.
-- The B pure progress-gate `u64` representation still rejects overflow
-  explicitly; its Contract budget range is not equivalent to arbitrary
-  Python integers. Provider-v4 large-int parity does not cure this separate
-  Contract boundary.
+- The probe and candidate now share the same Rust progress/evidence rules.
+  The probe’s bounded Rust interface still reports `u64` overflow explicitly;
+  the live compatibility transport uses exact non-negative integers and is
+  tested against the original Python gate around inputs above `2**64`.
 - A's legacy PG Reader may classify hash-verified, Python-legal deep CAS as
   UnsupportedLegacyRepresentation; this must never be treated as proven
   corruption, false effect or a safe replay.

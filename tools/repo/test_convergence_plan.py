@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from itertools import combinations
+from functools import wraps
 import os
 import subprocess
 import sys
@@ -216,6 +217,70 @@ class CandidateSourceRedundancyTests(unittest.TestCase):
                             main=foreign_main, repo=repo_b,
                         )
                         self.assertTrue(actual_b["candidateInMainHistory"])
+
+    def test_native_gitlink_changes_cannot_be_hidden_by_diff_preferences(self) -> None:
+        """The immutable tree delta is independent of presentation defaults."""
+        with tempfile.TemporaryDirectory(prefix="ordivon-gitlink-delta-") as tmp:
+            repo = Path(tmp)
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True,
+                    stderr=subprocess.PIPE, timeout=20,
+                ).strip()
+
+            git("init", "-q")
+            git("config", "user.email", "source-oracle@example.invalid")
+            git("config", "user.name", "Source oracle")
+            (repo / "value").write_text("old")
+            git("add", ".")
+            git("commit", "-qm", "old nested identity")
+            nested_old = git("rev-parse", "HEAD")
+            (repo / "value").write_text("new")
+            git("add", ".")
+            git("commit", "-qm", "new nested identity")
+            nested_new = git("rev-parse", "HEAD")
+            git("update-index", "--add", "--cacheinfo",
+                "160000," + nested_old + ",vendor/lib")
+            git("commit", "-qm", "fork")
+            fork = git("rev-parse", "HEAD")
+
+            git("update-index", "--cacheinfo",
+                "160000," + nested_new + ",vendor/lib")
+            git("commit", "-qm", "candidate nested dependency")
+            candidate = git("rev-parse", "HEAD")
+            git("checkout", "--detach", "-q", fork)
+            (repo / "main").write_text("main")
+            git("add", "main")
+            git("commit", "-qm", "independent main")
+            main = git("rev-parse", "HEAD")
+
+            git("update-index", "--cacheinfo",
+                "160000," + nested_new + ",vendor/lib")
+            git("commit", "-qm", "other candidate same dependency")
+            other = git("rev-parse", "HEAD")
+            git("config", "diff.ignoreSubmodules", "all")
+            git("config", "diff.relative", "true")
+            self.assertEqual(git("diff", "--name-only", fork, candidate), "")
+            self.assertEqual(git("diff", "--ignore-submodules=none",
+                                 "--no-relative", "--name-only", fork, candidate),
+                             "vendor/lib")
+            self.assertEqual(
+                MODULE.affected_owners.changed_paths(fork, candidate, source_repo_root=repo),
+                ("vendor/lib",),
+            )
+
+            receipt = MODULE.assess_candidate_source_redundancy(
+                candidate=candidate, main=main, repo=repo)
+            self.assertEqual(receipt["candidateChangePaths"], ["vendor/lib"])
+            self.assertEqual(receipt["mainDifferingPaths"], ["vendor/lib"])
+            self.assertEqual(receipt["sourceStanding"],
+                             "CANDIDATE_TOUCHED_BLOBS_DIFFER_FROM_MAIN")
+            self.assertFalse(receipt["retirementAdmissible"])
+            pair = MODULE.assess_candidate_pair_confluence(
+                left=candidate, right=other, repo=repo)
+            self.assertEqual(pair["sharedChangedPaths"], ["vendor/lib"])
+            self.assertFalse(pair["semanticConfluenceQualified"])
+            self.assertFalse(pair["integrationAdmissible"])
 
     def test_native_cli_on_real_source_cuts_denies_deletion(self) -> None:
         repo = MODULE_PATH.parents[2]
@@ -495,7 +560,39 @@ class SourceCutGitEnvironmentTests(unittest.TestCase):
                 os.chdir(original)
 
 
+def _reuse_fixed_native_mise_validation(test):
+    """Reuse only the identical native call during a fixed-manifest test sweep."""
+    @wraps(test)
+    def wrapped(self):
+        root_tasks = MODULE.ROOT_TASKS_PATH
+        source = root_tasks.read_bytes()
+        command = ["mise", "--cd", str(root_tasks.parent), "tasks", "validate", "--json"]
+        options = dict(capture_output=True, text=True, timeout=30, check=False)
+        run = subprocess.run
+        before = run(command, **options)
+        self.assertEqual(before.returncode, 0, before.stderr)
+
+        def run_or_reuse(*args, **kwargs):
+            if len(args) == 1 and args[0] == command and kwargs == options:
+                return subprocess.CompletedProcess(
+                    list(command), before.returncode, before.stdout, before.stderr
+                )
+            return run(*args, **kwargs)
+
+        with mock.patch.object(subprocess, "run", new=run_or_reuse):
+            test(self)
+        self.assertEqual(root_tasks.read_bytes(), source)
+        after = run(command, **options)
+        self.assertEqual(
+            (after.returncode, after.stdout, after.stderr),
+            (before.returncode, before.stdout, before.stderr),
+        )
+
+    return wrapped
+
+
 class ConvergencePlanTests(unittest.TestCase):
+    @_reuse_fixed_native_mise_validation
     def test_all_native_owner_combinations_preserve_mandatory_queue_closure(self) -> None:
         """A finite consumer CDC bridge for existing R2.1 monotone-impact laws.
 
@@ -1375,6 +1472,7 @@ class ConvergencePlanTests(unittest.TestCase):
         all_tasks = [item.queue_task for item in MODULE.affected_owners.OWNERS]
         MODULE.validate_queue_task_selection(all_owners, all_tasks)
 
+    @_reuse_fixed_native_mise_validation
     def test_every_real_single_and_pair_owner_source_change_rejects_queue_omissions(self) -> None:
         """R2.1 finite source-consumer closure: all registered owner roots, every pair.
 
@@ -1923,6 +2021,131 @@ class OwnerVerificationExecutionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 29, proc.stdout + proc.stderr)
         self.assertEqual(called, ["artifact:queue", "data:verify"])
 
+class PullRequestExecutionRangeTests(unittest.TestCase):
+    def test_native_merge_cut_and_conservative_scope(self):
+        import ci_pr_execution_range as ranges
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True,
+                    stderr=subprocess.PIPE, timeout=15,
+                ).strip()
+            git("init", "-q")
+            git("config", "user.name", "fixture")
+            git("config", "user.email", "fixture@local.invalid")
+            def commit(name, value):
+                (repo / name).write_text(value)
+                git("add", ".")
+                git("commit", "-qm", name)
+                return git("rev-parse", "HEAD")
+            base = commit("base.txt", "base")
+            git("switch", "-qc", "pr")
+            head = commit("feature.txt", "feature")
+            git("switch", "--detach", "-q", base)
+            parent = commit("advanced.txt", "main advanced")
+            git("merge", "--no-ff", "--no-edit", head)
+            cut = git("rev-parse", "HEAD")
+            self.assertEqual(ranges.resolve(repo, base, head, cut), (parent, cut))
+            # The original Base can be stale but cannot be divergent.
+            for b, h, c in ((head, head, cut), (base, parent, cut),
+                            (base, head, head), (base, head, "HEAD"),
+                            ("0" * 40, head, cut)):
+                with self.subTest(b=b, h=h, c=c), self.assertRaises(ValueError):
+                    ranges.resolve(repo, b, h, c)
+            # A merge resolution can change an additional path, invisible
+            # in original PR diff. Both orders of parent must be conserved.
+            (repo / "merge-only.txt").write_text("resolution")
+            git("add", ".")
+            git("commit", "--amend", "--no-edit", "-q")
+            extra = git("rev-parse", "HEAD")
+            self.assertIsNone(ranges.resolve(repo, base, head, extra))
+            # A different real merge cut, with valid parent identities,
+            # must not be accepted as the current execution checkout.
+            with self.assertRaisesRegex(ValueError, "checkout mismatch"):
+                ranges.resolve(repo, base, head, cut)
+            # Original PR change already present on new base: do not
+            # silently shrink prior obligation even if merge is a no-op.
+            git("switch", "--detach", "-q", base)
+            commit("feature.txt", "feature")
+            # Distinguish coincident same-second commit identities.
+            git("commit", "--amend", "-qm", "independent main copy")
+            git("merge", "--no-ff", "--no-edit", head)
+            self.assertIsNone(ranges.resolve(repo, base, head, git("rev-parse", "HEAD")))
+            # Raw immutable parents remain authoritative despite replace refs.
+            git("switch", "--detach", "-q", cut)
+            git("replace", cut, extra)
+            try:
+                self.assertEqual(ranges.resolve(repo, base, head, cut), (parent, cut))
+            finally:
+                git("replace", "-d", cut)
+
+
+    def test_actual_workflow_uses_execution_cut_or_all_obligations(self):
+        source = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory(prefix="ordivon-pr-execution-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            subprocess.run(
+                ["git", "clone", "-q", "--shared", str(source), str(repo)],
+                check=True, timeout=35, capture_output=True,
+            )
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(repo), *args], text=True,
+                    stderr=subprocess.PIPE, timeout=15,
+                ).strip()
+            git("config", "user.name", "CI fixture")
+            git("config", "user.email", "fixture@local.invalid")
+            base = git("rev-parse", "HEAD")
+            git("switch", "-qc", "fixture-pr")
+            (repo / "domains/game/r5-ci-fixture.txt").write_text("feature")
+            git("add", ".")
+            git("commit", "-qm", "feature")
+            head = git("rev-parse", "HEAD")
+            git("switch", "--detach", "-q", base)
+            (repo / "r5-ci-fixture.txt").write_text("advanced base")
+            git("add", ".")
+            git("commit", "-qm", "base advance")
+            parent = git("rev-parse", "HEAD")
+            git("merge", "--no-ff", "--no-edit", head)
+            cut = git("rev-parse", "HEAD")
+            env = dict(os.environ, EVENT_NAME="pull_request", PR_BASE=base, PR_HEAD=head,
+                       MISE_TRUSTED_CONFIG_PATHS=str(repo),
+                       RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(root / "output"),
+                       GITHUB_STEP_SUMMARY=str(root / "summary"))
+            def invoke(c):
+                (root / "output").write_text("")
+                result = subprocess.run(
+                    ["bash", "-c", OwnerSelectorFailClosedRegression.selection_shell()],
+                    cwd=repo, env=dict(env, EVENT_HEAD=c, GITHUB_SHA=c),
+                    capture_output=True, text=True, timeout=30,
+                )
+                return result, (root / "output").read_text()
+            result, outputs = invoke(cut)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            plan = json.loads((root / "ordivon-convergence-plan.json").read_text())
+            self.assertEqual(plan["baseRevision"], parent)
+            self.assertEqual(plan["headRevision"], cut)
+            self.assertIn("game:verify", plan["queueVerifyTasks"])
+            # Deliberately leave the prior plan in place; fallback must
+            # clear it rather than silently reuse a stale exact-range plan.
+            (repo / "services/runtime/r5-ci-fixture.txt").write_text("merge-only")
+            git("add", ".")
+            git("commit", "--amend", "--no-edit", "-q")
+            extra = git("rev-parse", "HEAD")
+            result, outputs = invoke(extra)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((root / "ordivon-convergence-plan.json").exists())
+            self.assertIn("formal=true", outputs)
+            tasks = (root / "ordivon-affected-tasks.txt").read_text().splitlines()
+            self.assertCountEqual(tasks, [owner.queue_task for owner in MODULE.affected_owners.OWNERS])
+            result, outputs = invoke(cut)
+            self.assertEqual(result.returncode, 43, result.stderr)
+            self.assertEqual(outputs, "")
+
+
 class OwnerSelectorFailClosedRegression(unittest.TestCase):
     """Run the actual protected GitHub Actions shell, not a Python stand-in."""
 
@@ -1951,6 +2174,7 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
                 "EVENT_NAME": event,
                 "PR_BASE": "a" * 40,
                 "PR_HEAD": "b" * 40,
+                "EVENT_HEAD": "c" * 40,
                 "RUNNER_TEMP": str(folder),
                 "GITHUB_OUTPUT": str(folder / "output"),
                 "GITHUB_STEP_SUMMARY": str(folder / "summary"),
@@ -1966,6 +2190,10 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
 
     def test_failing_owner_selector_never_becomes_empty_green_scope(self):
         stub = (
+            'if [ "$1" = "tools/repo/ci_pr_execution_range.py" ]; then\n'
+            '  printf "%s %s\\n" "$PR_BASE" "$EVENT_HEAD"\n'
+            '  exit 0\n'
+            'fi\n'
             'if [ "$1" = "tools/repo/convergence_plan.py" ]; then\n'
             '  echo \'{"verificationOwners":["runtime"],"queueVerifyTasks":["runtime:verify"]}\'\n'
             '  exit 0\n'
@@ -1979,8 +2207,12 @@ class OwnerSelectorFailClosedRegression(unittest.TestCase):
 
     def test_selected_owner_without_executable_queue_task_is_rejected(self):
         stub = (
+            'if [ "$1" = "tools/repo/ci_pr_execution_range.py" ]; then\n'
+            '  printf "%s %s\\n" "$PR_BASE" "$EVENT_HEAD"\n'
+            '  exit 0\n'
+            'fi\n'
             'if [ "$1" = "tools/repo/convergence_plan.py" ]; then\n'
-            '  echo \'{"verificationOwners":["runtime"],"queueVerifyTasks":[]}\'\n'
+            '  echo \'{"verificationOwners":["runtime"],"queueVerifyTasks":[],"changedPaths":[]}\'\n'
             '  exit 0\n'
             'fi\n'
             'exec /usr/bin/python3 "$@"\n'

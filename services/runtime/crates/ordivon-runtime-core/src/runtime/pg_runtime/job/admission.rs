@@ -1,5 +1,78 @@
 //! PostgreSQL Job admission: exact-key replay, plan qualification, immutable identity and dispatch intent.
 use super::*;
+
+// A Workspace created by the pre-nonroot Runtime can still be root:root 0700.
+// With the new operator-owned nonroot payload, its cwd is physically
+// unreachable. Reject that deterministic legacy state before PG admits a Job
+// or issues any systemd effect; preserve the original Workspace and its bytes.
+// The Runner drops supplementary groups, so only its UID, primary GID and
+// the inode's effective owner/group/other execute bit can authorize traversal.
+#[cfg(target_os = "linux")]
+fn preflight_contained_workspace_traversal(path: &Path, uid: u32, gid: u32) -> RuntimeResult<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path).map_err(io)?;
+    let execute_bit = if metadata.uid() == uid {
+        0o100
+    } else if metadata.gid() == gid {
+        0o010
+    } else {
+        0o001
+    };
+    if !metadata.file_type().is_dir() || metadata.mode() & execute_bit == 0 {
+        return Err(RuntimeError::new(
+            RuntimeErrorCode::WorkspaceStateMismatch,
+            "contained_local cannot enter legacy Workspace; preserve its source and migrate ownership before a new Job",
+            Some("execution.workspaceId"),
+            false,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod contained_legacy_workspace_admission_tests {
+    use super::preflight_contained_workspace_traversal;
+    use crate::runtime::RuntimeErrorCode;
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
+
+    #[test]
+    fn root_private_legacy_workspace_fails_before_pg_or_systemd_birth() {
+        let path = std::env::temp_dir().join(format!(
+            "ordivon-contained-legacy-precommit-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let metadata = fs::symlink_metadata(&path).unwrap();
+        let foreign_uid = if metadata.uid() == 65534 {
+            65533
+        } else {
+            65534
+        };
+        let foreign_gid = if metadata.gid() == 65534 {
+            65533
+        } else {
+            65534
+        };
+        let denied = preflight_contained_workspace_traversal(&path, foreign_uid, foreign_gid)
+            .expect_err("root-private legacy Workspace cannot be entered by a nonroot payload");
+        assert_eq!(denied.code, RuntimeErrorCode::WorkspaceStateMismatch);
+        assert!(!denied.retryable);
+        // Fresh group-owned worktrees use group execute (01770 in production).
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o1770)).unwrap();
+        preflight_contained_workspace_traversal(&path, foreign_uid, metadata.gid())
+            .expect("group-matching fresh Workspace remains executable");
+        // Other execute is sufficient for a read-only temporary directory.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o711)).unwrap();
+        preflight_contained_workspace_traversal(&path, foreign_uid, foreign_gid)
+            .expect("traversable Workspace must not be spuriously denied");
+        fs::remove_dir(&path).unwrap();
+    }
+}
+
 impl PgRuntime {
     pub fn run(&self, proposal: &JobRunProposal) -> RuntimeResult<JobObservation> {
         self.run_with_execution_profile_policy(proposal, None)
@@ -56,19 +129,15 @@ impl PgRuntime {
             ));
         }
 
-        if e.execution_target != ExecutionTarget::LocalLinux
-            || !matches!(
-                e.execution_profile,
-                ExecutionProfile::TrustedLocal | ExecutionProfile::ContainedLocal
-            )
-            || e.windows_context.is_some()
-            || e.windows_authority != WindowsAuthority::Limited
-        {
+        #[cfg(not(windows))]
+        if !supports_native_pg_execution(e, false) {
             return Err(RuntimeError::invalid(
                 "PG vertical supports local_linux trusted_local or contained_local execution only",
                 "execution",
             ));
         }
+        #[cfg(windows)]
+        self.validate_native_windows_proposal(proposal)?;
         // A current Issuer must not authorize unrelated physical steps/budgets.
         if self.config.harness_issuer_schema.is_some()
             && (!e.steps.is_empty() || !e.host_dependencies.is_empty() || !e.budget.is_empty())
@@ -115,10 +184,28 @@ impl PgRuntime {
         super::platform::validate_runner(runner)?;
         let record = universal::load_workspace_record(&self.config.executor, &e.workspace_id)
             .map_err(super::super::error::map_universal_error)?;
+        // This check is only for NEW contained Jobs. Previously committed
+        // principal/request-key replays already returned above unchanged.
+        #[cfg(target_os = "linux")]
+        if e.execution_profile == ExecutionProfile::ContainedLocal {
+            if let (Some(uid), Some(gid)) = (
+                self.config.executor.workspace_uid,
+                self.config.executor.workspace_gid,
+            ) {
+                preflight_contained_workspace_traversal(
+                    Path::new(&record.workspace_path),
+                    uid,
+                    gid,
+                )?;
+            }
+        }
         let workspace_generated_cache = self
             .config
             .executor
             .workspace_cache_path(&record.workspace_id);
+        let shared_package_cache = self.config.executor.shared_caches_root();
+        let linux_shared_package_cache =
+            cfg!(target_os = "linux").then_some(shared_package_cache.as_path());
         let cwd =
             universal::resolve_workspace_cwd(&record, &e.cwd_relative, "execution.cwdRelative")
                 .map_err(io)?;
@@ -178,6 +265,7 @@ impl PgRuntime {
                         step.env.clone(),
                         preserve_harness_fenced_request,
                         &workspace_generated_cache,
+                        linux_shared_package_cache,
                     )
                 },
                 timeout_ms: ceiling,
@@ -232,6 +320,7 @@ impl PgRuntime {
                     e.env.clone(),
                     preserve_harness_fenced_request,
                     &workspace_generated_cache,
+                    linux_shared_package_cache,
                 )
             },
             timeout_ms: timeout,
@@ -256,19 +345,33 @@ impl PgRuntime {
             credential_set_id: None,
             principal: proposal.principal.clone(),
         };
+        #[cfg(windows)]
+        self.bind_native_windows_plan(proposal, &mut plan)?;
         let mut contract = self.scheduling_contract(&plan)?;
-        if e.budget.scheduling.is_none() {
-            if let Some(max) = plan.budget.memory_max_bytes {
-                contract.resources.memory_bytes = contract.resources.memory_bytes.min(max);
+        #[cfg(windows)]
+        {
+            if !contract.workspace_access.exclusive()
+                && plan.windows_authority != WindowsAuthority::Limited
+            {
+                return Err(RuntimeError::invalid(
+                    "Windows Workspace scoping requires a limited native payload",
+                    "execution.budget.scheduling.workspaceAccess",
+                ));
             }
-            if let Some(max) = plan.budget.tasks_max {
-                contract.resources.pids = contract.resources.pids.min(max);
-            }
-            if let Some(max) = plan.budget.cpu_quota_percent {
-                contract.resources.cpu_millis =
-                    contract.resources.cpu_millis.min(max.saturating_mul(10));
+            if contract.memory_high_bytes.is_some() || contract.io_weight.is_some() {
+                return Err(RuntimeError::invalid(
+                    "Windows Job Objects do not expose these Linux soft controls",
+                    "execution.budget.scheduling",
+                ));
             }
         }
+
+        if e.budget.scheduling.is_none() {
+            contract.resources = plan.budget.effective_resource_scheduling().resources;
+        }
+        contract
+            .validate()
+            .map_err(|e| RuntimeError::invalid(e, "execution.budget.scheduling"))?;
         if plan
             .budget
             .memory_max_bytes
@@ -297,9 +400,21 @@ impl PgRuntime {
             }
         }
         for relative in &contract.workspace_access.write_paths {
-            let path =
-                fs::canonicalize(Path::new(&plan.workspace_path).join(relative)).map_err(io)?;
-            if !path.starts_with(&plan.workspace_path) || !path.is_dir() {
+            let workspace = Path::new(&plan.workspace_path);
+            #[cfg(windows)]
+            let workspace = fs::canonicalize(workspace).map_err(io)?;
+            let path = fs::canonicalize(workspace.join(relative)).map_err(io)?;
+            #[cfg(not(windows))]
+            let contained = path.starts_with(workspace);
+            #[cfg(windows)]
+            let contained = path.strip_prefix(&workspace).is_ok_and(|scope| {
+                !scope.as_os_str().is_empty()
+                    && scope
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .eq_ignore_ascii_case(relative)
+            });
+            if !contained || !path.is_dir() {
                 return Err(RuntimeError::invalid(
                     "writePaths requires existing contained directories",
                     "execution.budget.scheduling.workspaceAccess",
@@ -332,13 +447,22 @@ impl PgRuntime {
             );
         }
         plan.budget.scheduling = Some(contract);
+        let provider_digest = universal::sha256_file(runner).map_err(io)?;
+        #[cfg(not(windows))]
+        if e.budget.scheduling.is_none() {
+            if let Some(memory) = self.calibrate_unbounded_memory(&mut db, &plan, &provider_digest)
+            {
+                if let Some(spec) = plan.budget.scheduling.as_mut() {
+                    spec.resources.memory_bytes = memory;
+                }
+            }
+        }
         let plan_json = encode(&plan)?;
         let plan_digest = universal::sha256_bytes(plan_json.as_bytes());
         // An Operation commits to the resolved execution world and native
         // provider. The proposal identity remains stable for exact replay.
         // Use the existing canonical Job identity contract rather than a
         // PostgreSQL-specific digest scheme.
-        let provider_digest = universal::sha256_file(runner).map_err(io)?;
         let operation_digest = JobIdentityContract::operation_digest(
             &identity,
             &plan_digest,
@@ -367,13 +491,17 @@ impl PgRuntime {
             operation_digest,
             workspace_id: e.workspace_id.clone(),
             workspace_snapshot_json: encode(
-                &json!({"workspace":record,"executionProvider":{"contract":"local_linux_runner_v1","executableDigest":universal::sha256_file(runner).map_err(io)?}}),
+                &json!({"workspace":record,"executionProvider":{"contract":if cfg!(windows) {"windows_native_launcher_v1"} else {"local_linux_runner_v1"},"executableDigest":provider_digest}}),
             )?,
             execution_plan_digest: plan_digest,
             execution_plan_json: plan_json,
             launch_token_digest: universal::sha256_bytes(token.as_bytes()),
             bundle_path: bundle.to_string_lossy().into_owned(),
-            unit_name: format!("ordivon-pg-{attempt}.service"),
+            unit_name: if cfg!(windows) {
+                format!("Ordivon.{attempt}")
+            } else {
+                format!("ordivon-pg-{attempt}.service")
+            },
             global_limit: 0,
             created_at_ms: now()?,
             expected_source_sha256: self.config.source_sha256.clone(),
@@ -392,6 +520,22 @@ impl PgRuntime {
                 .map_err(|_| PgAdmissionError::WorkspaceStale)?;
             if current != record {
                 return Err(PgAdmissionError::WorkspaceStale);
+            }
+            // The original close/open/mutate admission lock also protects the
+            // nonroot traversal precondition from normal Workspace mutation.
+            #[cfg(target_os = "linux")]
+            if e.execution_profile == ExecutionProfile::ContainedLocal {
+                if let (Some(uid), Some(gid)) = (
+                    self.config.executor.workspace_uid,
+                    self.config.executor.workspace_gid,
+                ) {
+                    preflight_contained_workspace_traversal(
+                        Path::new(&current.workspace_path),
+                        uid,
+                        gid,
+                    )
+                    .map_err(|_| PgAdmissionError::WorkspaceStale)?;
+                }
             }
             Ok(())
         };

@@ -27,7 +27,7 @@ SELECTOR_INPUTS = (
 )
 
 SCOPE_INPUTS = {
-    "ci": (".github/workflows/ci.yml", "tools/repo/ci_owner_shards.py"),
+    "ci": (".github/workflows/ci.yml", "tools/repo/ci_owner_shards.py", "tools/repo/ci_pr_execution_range.py"),
     "projection": ("tools/repo/exhaustive_coverage.py", "tools/repo/source_history_legos.py"),
     "evidence": (
         "tools/repo/evidence_validity.py", "tools/repo/evidence_source_policy.py",
@@ -35,6 +35,7 @@ SCOPE_INPUTS = {
         "tools/repo/evidence_formal_archive.py",
         "tools/repo/formal_github_origin.py",
         "tools/repo/source_history_legos.py", "tools/repo/ci_telemetry.py",
+        "tools/repo/github_workflow_observation.py",
     ),
 }
 
@@ -169,7 +170,10 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         else:
             verify_file(rel)
         if kind == "TEST_ONLY_SOURCE_CONTRACT":
-            presence(seam.get("allowed_fragment"))
+            provider = _canonical(seam.get("allowed_fragment"))
+            if provider not in tree and not any(key.startswith(provider + "/") for key in tree):
+                raise ValueError("selector provider path absent from SourceCut: " + provider)
+            presence(provider)
 
     # The relocation mapper consumes live existence and directory checks.
     # Untracked resurrection of an old source root changes that result.

@@ -1,6 +1,6 @@
 [project]
 name = "ordivon-host-v2"
-version = "0.10.0"
+version = "0.10.1"
 description = "External-first durable semantic continuity for Ordivon."
 readme = "README.md"
 requires-python = ">=3.15,<3.16"
@@ -15,7 +15,7 @@ dependencies = [
 [dependency-groups]
 dev = [
   "hypothesis>=6,<7",
-  "pytest>=8,<10",
+  "pytest>=9.2,<10",
   "ruff>=0.15,<1",
   "testcontainers[postgres]>=4,<5",
 ]

@@ -1,11 +1,15 @@
 """Native Runtime extended-property shard planner and independent result oracle."""
 
+import os
 import sys
+import tempfile
+from unittest.mock import patch
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify_reference_model_shards import plan_shards, qualifies_result, select_test_executable
+from verify_reference_model_shards import PROPERTY, build_test_binary, plan_shards, qualifies_result, select_test_executable
 
 
 class ReferenceModelShardContract(unittest.TestCase):
@@ -37,6 +41,30 @@ class ReferenceModelShardContract(unittest.TestCase):
             select_test_executable("", "/tmp/owner-target")
         with self.assertRaises(ValueError):
             select_test_executable(good, "/tmp/other-target")
+
+    def test_historical_property_build_explicitly_selects_its_test_feature(self):
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "core-test"
+            binary.write_text("")
+            binary.chmod(0o700)
+            artifact = json.dumps({
+                "reason": "compiler-artifact",
+                "target": {"name": "ordivon_runtime_core", "kind": ["lib"]},
+                "profile": {"test": True},
+                "executable": str(binary),
+            })
+            with patch.dict(os.environ, {"CARGO_TARGET_DIR": root}), patch(
+                "verify_reference_model_shards.subprocess.run",
+                side_effect=[
+                    SimpleNamespace(returncode=0, stdout=artifact, stderr=""),
+                    SimpleNamespace(returncode=0, stdout=f"{PROPERTY}: test", stderr=""),
+                ],
+            ) as run:
+                self.assertEqual(build_test_binary(30), str(binary))
+                cmd = run.call_args_list[0].args[0]
+                self.assertIn("--no-default-features", cmd)
+                self.assertEqual(cmd[cmd.index("--features") + 1], "transactional-runtime")
 
     def test_qualifier_requires_one_executed_passing_test(self):
         good = "running 1 test\n...\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"

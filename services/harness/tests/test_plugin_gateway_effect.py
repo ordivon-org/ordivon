@@ -8,6 +8,7 @@ from anc_canonical import canonical_digest
 
 from ordivon_harness.agent_plugin import AgentPluginMcpComponent
 from ordivon_harness.agent_run import HarnessAgentRun
+from tests.pg_test_support import FakeNativeWorkspaceClaimRegistry
 from ordivon_harness.core_contracts import (
     HarnessBoundReference,
     HarnessPrivacyPolicy,
@@ -351,6 +352,7 @@ def test_gateway_rejects_artifact_window_not_owned_by_job(tamper: str) -> None:
 
 def test_gateway_artifact_text_reaches_next_model_turn_and_original_pg(pg_schema) -> None:
     """Real PostgreSQL ToolStep/Run persists one bounded Owner output observation."""
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     client = GatewayTextArtifacts()
     factory = _factory(client)
     model = _adapter()
@@ -364,6 +366,7 @@ def test_gateway_artifact_text_reaches_next_model_turn_and_original_pg(pg_schema
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     result = run.run(())
     assert result.loop_result.stop_code.value == "candidate_completed"
@@ -401,6 +404,7 @@ def test_effect_gateway_factory_rejects_duplicate_required_tool_names() -> None:
 def test_effect_gateway_runtime_validation_rejects_duplicate_required_tool_names(
     pg_schema,
 ) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from ordivon_harness.ordivon.tool_errors import ToolBridgeError
 
     class DuplicateAfterAdmission(GatewayExecutionFixture):
@@ -426,6 +430,7 @@ def test_effect_gateway_runtime_validation_rejects_duplicate_required_tool_names
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
         continuity = EventSourcedRunContinuity.open(store, contract.harness_run_id)
@@ -439,6 +444,7 @@ def test_effect_gateway_runtime_validation_rejects_duplicate_required_tool_names
 def test_effect_gateway_rejects_tool_schema_drift_after_run_preflight_before_intent(
     pg_schema,
 ) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     class MutatedAfterLoopCheck(GatewayExecutionFixture):
         def __init__(self):
             super().__init__()
@@ -462,6 +468,7 @@ def test_effect_gateway_rejects_tool_schema_drift_after_run_preflight_before_int
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     result = run.run(())
     assert result.loop_result.stop_code.value == "invalid_tool_call", (
@@ -480,6 +487,7 @@ def test_effect_gateway_rejects_tool_schema_drift_after_run_preflight_before_int
 def test_effect_gateway_catalog_transport_loss_before_intent_is_typed_and_non_dispatching(
     pg_schema,
 ) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     class ListTransportLoss(GatewayExecutionFixture):
         def __init__(self):
             super().__init__()
@@ -502,6 +510,7 @@ def test_effect_gateway_catalog_transport_loss_before_intent_is_typed_and_non_di
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     result = run.run(())
     assert result.loop_result.stop_code.value == "invalid_tool_call", (
@@ -521,6 +530,7 @@ def test_effect_gateway_real_mcp_http_schema_drift_before_pg_intent_never_dispat
     pg_schema,
 ) -> None:
     """SDK-native Streamable HTTP tool catalog changes between two real Run stages."""
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     import asyncio
     import socket
     import threading
@@ -597,6 +607,7 @@ def test_effect_gateway_real_mcp_http_schema_drift_before_pg_intent_never_dispat
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         result = run.run(())
         assert listing_count[0] >= 3
@@ -618,6 +629,7 @@ def test_effect_gateway_real_mcp_http_schema_drift_before_pg_intent_never_dispat
 
 def test_omitted_timeout_is_bounded_by_actual_harness_grant(pg_schema) -> None:
     """A valid optional tool input must not acquire Runtime's wider default."""
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     with tempfile.TemporaryDirectory():
         client = GatewayExecutionFixture()
         factory = _factory(client)  # exact caller grant: 10,000ms
@@ -630,6 +642,7 @@ def test_omitted_timeout_is_bounded_by_actual_harness_grant(pg_schema) -> None:
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         result = run.run(())
         assert result.loop_result.stop_code.value == "candidate_completed"
@@ -641,6 +654,7 @@ def test_omitted_timeout_is_bounded_by_actual_harness_grant(pg_schema) -> None:
 
 
 def test_gateway_effect_bridge_commits_intent_and_fence_before_physical_dispatch(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     with tempfile.TemporaryDirectory():
         observed_pre_dispatch = {"checked": False}
 
@@ -670,6 +684,7 @@ def test_gateway_effect_bridge_commits_intent_and_fence_before_physical_dispatch
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         result = run.run(())
 
@@ -694,6 +709,7 @@ def test_gateway_effect_bridge_commits_intent_and_fence_before_physical_dispatch
 
 @pytest.mark.parametrize("tamper", ("request_id", "capability"))
 def test_gateway_resolution_mismatched_identity_never_attaches_job(tamper: str, pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     with tempfile.TemporaryDirectory():
         client = GatewayExecutionFixture(response_loss=True)
         original = client.call_tool
@@ -716,6 +732,7 @@ def test_gateway_resolution_mismatched_identity_never_attaches_job(tamper: str, 
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         result = run.run(())
         assert result.loop_result.stop_code.value == "runtime_unknown"
@@ -743,6 +760,7 @@ def test_durable_effect_handoff_rejects_post_intent_mutation_before_owner_call(
     permission test: the frozen physical request has already been journaled.
     No execution.submit may occur if its bytes or the bound fence drift.
     """
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionBridge
     from ordivon_harness.ordivon.tool_errors import ToolBridgeError
 
@@ -782,6 +800,7 @@ def test_durable_effect_handoff_rejects_post_intent_mutation_before_owner_call(
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     try:
         run.run(())
@@ -793,6 +812,7 @@ def test_durable_effect_handoff_rejects_post_intent_mutation_before_owner_call(
 
 
 def test_gateway_effect_bridge_reconciles_response_loss_without_redispatch(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     with tempfile.TemporaryDirectory():
         client = GatewayExecutionFixture(response_loss=True)
         factory = _factory(client)
@@ -807,6 +827,7 @@ def test_gateway_effect_bridge_reconciles_response_loss_without_redispatch(pg_sc
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         result = run.run(())
 
@@ -839,6 +860,7 @@ def test_gateway_effect_bridge_reconciles_response_loss_without_redispatch(pg_sc
 
 @pytest.mark.parametrize("mutation", ("missing_workspace", "wrong_workspace"))
 def test_gateway_recovery_requires_owner_observed_workspace(mutation: str, pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     with tempfile.TemporaryDirectory():
         client = GatewayExecutionFixture(response_loss=True)
         original_call_tool = client.call_tool
@@ -863,6 +885,7 @@ def test_gateway_recovery_requires_owner_observed_workspace(mutation: str, pg_sc
             tool_bridge_factory=factory,
             clock_ms=FixedClock(),
             monotonic_ms=FixedClock(),
+            workspace_claim_client=native_claims,
         )
         result = run.run(())
         assert result.loop_result.stop_code.value == "runtime_unknown"
@@ -1067,6 +1090,7 @@ def test_gateway_rejected_submit_receipt_does_not_poison_operation_map(invalid: 
 
 
 def test_gateway_effect_bridge_propagates_cooperative_control_cancellation(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     with tempfile.TemporaryDirectory():
         clock = FixedClock()
         cancellation = CancellationToken(monotonic_ms=clock)
@@ -1082,6 +1106,7 @@ def test_gateway_effect_bridge_propagates_cooperative_control_cancellation(pg_sc
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         result = run.run((), cancellation=cancellation)
 
@@ -1236,6 +1261,7 @@ def test_gateway_native_stop_unknown_lost_does_not_invent_runner_result() -> Non
 @pytest.mark.parametrize("invalid", [None, True, False, 0, -1, 10_001, "10"])
 def test_schema_invalid_timeout_is_rejected_on_real_agent_run(invalid: object, pg_schema) -> None:
     """An invalid canonical JSON value must not reach Gateway execution.submit."""
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from dataclasses import replace
 
     from jsonschema import Draft202012Validator
@@ -1264,6 +1290,7 @@ def test_schema_invalid_timeout_is_rejected_on_real_agent_run(invalid: object, p
             tool_bridge_factory=factory,
             clock_ms=clock,
             monotonic_ms=clock,
+            workspace_claim_client=native_claims,
         )
         run.run(())
         assert not [arguments for name, arguments in client.calls if name == "execution.submit"], (
@@ -1584,6 +1611,7 @@ def test_real_pg_harness_stays_unknown_when_gateway_owner_identity_cannot_be_pro
     Gateway with Runtime Owner credential is a separate authorization
     boundary. The source PG Run/Intent and UNKNOWN recovery are real.
     """
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     client = GatewayExecutionFixture()
     original = client.call_tool
 
@@ -1613,6 +1641,7 @@ def test_real_pg_harness_stays_unknown_when_gateway_owner_identity_cannot_be_pro
         tool_bridge_factory=factory,
         clock_ms=FixedClock(),
         monotonic_ms=FixedClock(),
+        workspace_claim_client=native_claims,
     )
     result = run.run(())
     assert result.loop_result.stop_code.value == "runtime_unknown"
@@ -1702,6 +1731,7 @@ def test_terminal_observation_confirms_original_grant_without_new_gateway_schema
 
 
 def test_two_real_pg_harness_runs_share_workspace_without_cross_run_release(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from dataclasses import replace
 
     # Native Runtime's Workspace grant is not an exclusive long-lived consumer
@@ -1724,6 +1754,7 @@ def test_two_real_pg_harness_runs_share_workspace_without_cross_run_release(pg_s
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     second = HarnessAgentRun.create(
         pg_schema[0],
@@ -1733,6 +1764,7 @@ def test_two_real_pg_harness_runs_share_workspace_without_cross_run_release(pg_s
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     assert first.harness_run_id != second.harness_run_id
     assert factory.execution_grant.workspace_id == "ws-plugin-h2"
@@ -1828,6 +1860,7 @@ def test_r8_gateway_owner_call_not_dispatched_when_qualified_port_denies() -> No
 
 
 def test_r8_workspace_bound_bridge_turn_hook_has_exact_frozen_grant(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     client = GatewayExecutionFixture()
     factory = _factory(client)
     contract = _contract(factory)
@@ -1835,6 +1868,7 @@ def test_r8_workspace_bound_bridge_turn_hook_has_exact_frozen_grant(pg_schema) -
     HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
         continuity = EventSourcedRunContinuity.open(store, contract.harness_run_id)
@@ -1864,6 +1898,7 @@ def test_r8_workspace_bound_bridge_turn_hook_has_exact_frozen_grant(pg_schema) -
 
 
 def test_r8_pg_tool_intent_is_rejected_without_remote_dispatch_on_claim_loss(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     client = GatewayExecutionFixture()
     original = _factory(client)
     admission = _SourceOnlyWorkspaceAdmission(deny_effect=True)
@@ -1876,6 +1911,7 @@ def test_r8_pg_tool_intent_is_rejected_without_remote_dispatch_on_claim_loss(pg_
     run = HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=strict_factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     run.run(())
     assert not any(name == "execution.submit" for name, _ in client.calls)
@@ -1915,6 +1951,7 @@ def test_r8_port_transport_loss_before_gateway_send_is_not_runtime_response_loss
 
 
 def test_r8_pg_owner_readback_error_refuses_effect_without_job_reconciliation(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     client = GatewayExecutionFixture()
     original = _factory(client)
     admission = _SourceOnlyWorkspaceAdmission()
@@ -1935,6 +1972,7 @@ def test_r8_pg_owner_readback_error_refuses_effect_without_job_reconciliation(pg
     run = HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=strict_factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     run.run(())
     # The trusted Claim Port did not send physical execution. Looking up a Job
@@ -2357,6 +2395,7 @@ def test_gateway_paused_original_pg_run_rejects_mutated_factory_workspace_before
     The Native Tool is a fixture, NOT an observed OS Job: this is a concrete
     Source/PG exposure test pending authenticated Runtime Native Root Birth.
     """
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from dataclasses import replace
 
     client = GatewayExecutionFixture()
@@ -2371,6 +2410,7 @@ def test_gateway_paused_original_pg_run_rejects_mutated_factory_workspace_before
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     factory.execution_grant = replace(factory.execution_grant, workspace_id="ws-w2-foreign")
     from ordivon_harness.ordivon.tool_errors import ToolBridgeError
@@ -2572,6 +2612,7 @@ def test_r11_factory_original_pg_rejects_rebound_native_port(pg_schema, port_cha
 
 # Source-bound Bridge adapter: RunBirth alone does not freeze mutable descendants.
 def test_original_pg_bridge_adapter_keeps_original_client_and_native_port(pg_schema) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     original_client = GatewayExecutionFixture()
     original = _factory(original_client)
     admission = _SourceOnlyWorkspaceAdmission()
@@ -2587,6 +2628,7 @@ def test_original_pg_bridge_adapter_keeps_original_client_and_native_port(pg_sch
     HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
         continuity = EventSourcedRunContinuity.open(store, contract.harness_run_id)
@@ -2601,6 +2643,7 @@ def test_original_pg_bridge_adapter_keeps_original_client_and_native_port(pg_sch
 def test_original_pg_bridge_adapter_rejects_postbuild_effect_source_rebinding(
     pg_schema, rebound: str,
 ) -> None:
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from ordivon_harness.runtime_port import HarnessRuntimeClientError
 
     original_client = GatewayExecutionFixture()
@@ -2617,6 +2660,7 @@ def test_original_pg_bridge_adapter_rejects_postbuild_effect_source_rebinding(
     HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     replacement_port = _SourceOnlyWorkspaceAdmission()
     with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
@@ -2651,6 +2695,7 @@ def test_r11_original_pg_frozen_gateway_client_cannot_rebind_to_new_transport(
     the Factory's effectful client is replaced. This proves Source routing,
     not a real authenticated Gateway or Native OS effect.
     """
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from ordivon_harness.ordivon.tool_errors import ToolBridgeError
 
     original_client = GatewayExecutionFixture()
@@ -2661,6 +2706,7 @@ def test_r11_original_pg_frozen_gateway_client_cannot_rebind_to_new_transport(
     HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     assert original_client.list_tools() == replacement_client.list_tools()
     factory.client = replacement_client
@@ -2680,6 +2726,7 @@ def test_r11_original_pg_factory_strict_native_claim_policy_cannot_be_downgraded
     This is a direct Bridge Tool boundary, not a claim that the full Agent
     model Turn skips its *separate* preTurn source hook.
     """
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from ordivon_harness.ordivon.tool_errors import ToolBridgeError
 
     client = GatewayExecutionFixture()
@@ -2693,6 +2740,7 @@ def test_r11_original_pg_factory_strict_native_claim_policy_cannot_be_downgraded
     HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     factory._workspace_admission_required = False
     with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
@@ -2714,6 +2762,7 @@ def test_r11_original_pg_qualified_native_port_cannot_be_swapped_after_runbirth(
 
     The test Port is only a control-flow witness, not a native Rust Claim.
     """
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     from ordivon_harness.ordivon.tool_errors import ToolBridgeError
 
     client = GatewayExecutionFixture()
@@ -2728,6 +2777,7 @@ def test_r11_original_pg_qualified_native_port_cannot_be_swapped_after_runbirth(
     HarnessAgentRun.create(
         pg_schema[0], pg_schema[1], contract, lambda _: _adapter(),
         tool_bridge_factory=factory, clock_ms=clock, monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
         continuity = EventSourcedRunContinuity.open(store, contract.harness_run_id)

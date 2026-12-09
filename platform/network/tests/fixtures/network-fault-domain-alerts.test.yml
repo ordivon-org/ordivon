@@ -8,7 +8,7 @@ evaluation_interval: 1m
 tests:
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0'
@@ -32,7 +32,7 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0'
@@ -56,7 +56,7 @@ tests:
               summary: Two direct HTTPS origins succeeded while three VPN consumers failed; investigate the VPN-dependent path without assuming provider cause
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0'
@@ -74,7 +74,7 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0'
@@ -93,7 +93,7 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0 0 0'
@@ -113,7 +113,7 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0'
@@ -134,9 +134,9 @@ tests:
   # A duplicate origin cannot substitute for an absent distinct job.
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi",instance="a"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/",replica="a"}'
         values: '0 0 0 0 0'
-      - series: 'probe_success{job="blackbox-vpn-pypi",instance="b"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/",replica="b"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-claude-api"}'
         values: '0 0 0 0 0'
@@ -156,7 +156,7 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0'
@@ -174,7 +174,7 @@ tests:
   # Losing fresh evidence after an actual alert must clear that classification.
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '0 0 0 0 0 0 0'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '0 0 0 0 0 0 0'
@@ -199,7 +199,7 @@ tests:
   # Nonbinary telemetry cannot cancel numerically to create an all-failed result.
   - interval: 1m
     input_series:
-      - series: 'probe_success{job="blackbox-vpn-pypi"}'
+      - series: 'probe_success{job="blackbox-vpn-pypi",instance="https://pypi.org/simple/pip-audit/"}'
         values: '-1 -1 -1 -1 -1'
       - series: 'probe_success{job="blackbox-scoped-codex-mcp"}'
         values: '1 1 1 1 1'

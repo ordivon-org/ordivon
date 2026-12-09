@@ -17,6 +17,7 @@ import subprocess
 import pytest
 
 from ordivon_harness.agent_run import HarnessAgentRun
+from tests.pg_test_support import FakeNativeWorkspaceClaimRegistry
 from ordivon_harness.ordivon.model import AgentToolCall, ScriptedTurnAdapter
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.plugin_gateway_effect import PluginGatewayExecutionBridgeFactory
@@ -35,6 +36,7 @@ def test_original_pg_owner_output_does_not_substitute_for_independent_task_verif
     tmp_path: Path,
     edit: str,
 ):
+    native_claims = FakeNativeWorkspaceClaimRegistry()
     workspace = tmp_path / "editable-task"
     shutil.copytree(FIXTURE, workspace)
     original_spec = (workspace / "SPEC.md").read_bytes()
@@ -114,6 +116,7 @@ p.write_text(prefix + 'return True' + suffix)
         tool_bridge_factory=factory,
         clock_ms=clock,
         monotonic_ms=clock,
+        workspace_claim_client=native_claims,
     )
     result = run.run(())
     assert result.loop_result.stop_code.value == "candidate_completed"

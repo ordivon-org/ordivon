@@ -34,9 +34,12 @@ class TemporalDeployTests(unittest.TestCase):
         import temporal_agent_automation_deploy as deploy
 
         expected = deploy.expected_runtime_versions()
-        self.assertEqual(expected["temporalio"], "1.34.0")
-        self.assertEqual(expected["mcp"], "2.3.0")
-        self.assertEqual(expected["psycopg"], "3.3.6")
+        declared = dict(
+            line.strip().split("==", 1)
+            for line in deploy.REQUIREMENTS.read_text().splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        )
+        self.assertEqual({name: expected[name] for name in deploy.RUNTIME_PACKAGES}, declared)
         self.assertEqual(expected["pythonVersion"], "3.15.1")
         self.assertEqual(expected["sqliteVersion"], "3.54.0")
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,8 +139,6 @@ class TemporalDeployTests(unittest.TestCase):
         self.assertNotIn("BLUE_", text)
         self.assertNotIn("GREEN_", text)
         self.assertNotIn("127.0.0.1:7233", text)
-        self.assertNotIn('"mcp": "2.3.0"', text)
-        self.assertNotIn('"httpx": "0.28.1"', text)
         self.assertIn('"pip", "install", "--python"', text)
         self.assertIn("agent-automation-temporal-requirements.txt", text)
 

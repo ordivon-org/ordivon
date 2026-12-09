@@ -108,18 +108,29 @@ class PairedSeries:
 
 
 def paired_matrix(success_rows: list[dict], duration_rows: list[dict],
-                  start: datetime, end: datetime) -> dict[str, PairedSeries]:
-    """Require exact identity and coordinates, retain original timestamps."""
+                  start: datetime, end: datetime, *,
+                  allow_untimed_failures: bool = False) -> dict[str, PairedSeries]:
+    """Join original coordinates, keeping unmeasured failure latency out of rankings."""
     successes = parse_matrix(success_rows, "probe_success", start, end)
     durations = parse_matrix(duration_rows, "probe_duration_seconds", start, end)
     result = {}
-    for job in successes.keys() & durations.keys():
-        a, b = successes[job], durations[job]
-        if a.labels != b.labels or a.samples.keys() != b.samples.keys():
+    for job, outcomes in successes.items():
+        timing = durations.get(job)
+        if timing is None and not allow_untimed_failures:
             continue
-        result[job] = PairedSeries(a.labels, tuple(
-            PairedSample(stamp, a.samples[stamp], b.samples[stamp])
-            for stamp in sorted(a.samples)))
+        if timing is not None and timing.labels != outcomes.labels:
+            continue
+        measured = timing.samples if timing is not None else {}
+        if allow_untimed_failures:
+            # The live classifier can consume a failed outcome on its own.
+            # Keep a missing latency explicit. A measured value takes precedence.
+            untimed = {stamp: math.nan for stamp, ok in outcomes.samples.items() if ok == 0}
+            measured = untimed | measured
+        if measured.keys() != outcomes.samples.keys():
+            continue
+        result[job] = PairedSeries(outcomes.labels, tuple(
+            PairedSample(stamp, outcomes.samples[stamp], measured[stamp])
+            for stamp in sorted(outcomes.samples)))
     return result
 
 
@@ -185,3 +196,43 @@ def summarize_samples(samples: tuple[PairedSample, ...]) -> dict[str, object]:
         "successfulProbeLatency": {"samples": len(successful), **latency_summary(successful)},
         "failedProbeLatency": {"samples": len(failed), **latency_summary(failed)},
     }
+
+
+def latency_compliance(series: PairedSeries, start: datetime, end: datetime,
+                       budget_ms: int) -> bool | None:
+    """Classify one live-session lane using original scrape timestamps.
+
+    Failed probes are bad independently of their durations. The raw event
+    streak prevents a single spike from being amplified by the decay window.
+    """
+    samples = series.samples
+    if not window_coverage(samples, start, end, minimum=12, max_gap=45).complete:
+        return None
+    ewma = None
+    previous = start.timestamp()
+    high = low = 0
+    compliant = None
+    for sample in samples:
+        if isinstance(sample.success, bool) or sample.success not in (0, 1):
+            return None
+        if sample.success == 1 and (not math.isfinite(sample.duration * 1000)
+                                    or sample.duration < 0):
+            return None
+        bad = sample.success == 0 or sample.duration * 1000 > budget_ms
+        alpha = -math.expm1(-math.log(2) * (sample.timestamp - previous) / 90)
+        ewma = bad if ewma is None else ewma + alpha * (bad - ewma)
+        previous = sample.timestamp
+        high = high + 1 if bad and ewma >= 0.5 else 0
+        low = low + 1 if not bad and ewma <= 0.2 else 0
+        if high >= 3:
+            compliant = False
+        elif low >= 3:
+            compliant = True
+    return compliant
+
+
+def path_compliance(observations: dict[str, PairedSeries], start: datetime,
+                    end: datetime, budget_ms: int) -> bool | None:
+    lanes = [latency_compliance(observations[job], start, end, budget_ms)
+             if job in observations else None for job in JOBS]
+    return False if False in lanes else True if all(v is True for v in lanes) else None

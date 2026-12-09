@@ -6,17 +6,23 @@ import argparse
 import hashlib
 import json
 import os
-from fractions import Fraction
-from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
-from typing import Any
 import xml.etree.ElementTree as ET
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
 
 import jsonschema
 
 ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__" and str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from artifact_core.contracts import FileCommitment
+
 CONTRACT_SCHEMA = ROOT / "artifact-delivery/shadow-contracts/moving-image-ffv1-contract-v1.schema.json"
 MEDIACONCH = Path(os.environ.get("ARTIFACT_MEDIACONCH", "/opt/ordivon/external/mediaconch/25.04-1/mediaconch"))
 FFMPEG = Path(os.environ.get("ARTIFACT_FFMPEG", "/usr/bin/ffmpeg"))
@@ -43,7 +49,8 @@ def canonical_digest(value: Any) -> str:
 
 
 def artifact_fact(path: Path) -> dict[str,Any]:
-    return {'path':str(path.resolve()),'name':path.name,'size':path.stat().st_size,'sha256':sha256_file(path)}
+    commitment = FileCommitment.from_path(path)
+    return {'path':str(commitment.path),'name':path.name,'size':commitment.size,'sha256':commitment.sha256}
 
 
 def validate_contract(contract: dict[str,Any]) -> list[str]:
@@ -84,23 +91,50 @@ def parse_mediaconch_implementation(root: ET.Element | None) -> tuple[dict[str,A
                 ffv1_groups.append(g); break
     def summarize(gs):
         checks=[c for g in gs for c in g['checks']]
+        fields=('tests_run','fail_count','warn_count','pass_count','info_count')
+        totals=dict.fromkeys(fields,0)
+        invalid=[]; failed=[]; warned=[]
+        for index,c in enumerate(checks):
+            try:
+                counts={}
+                for field in fields:
+                    raw=c.get(field)
+                    if raw is None or re.fullmatch(r'[0-9]+',raw) is None:
+                        raise ValueError(f'{field} missing or not a nonnegative integer')
+                    counts[field]=int(raw)
+                if counts['tests_run']!=sum(counts[field] for field in fields[1:]):
+                    raise ValueError('tests_run differs from reported outcome total')
+            except ValueError as error:
+                invalid.append({'checkIndex':index,'icid':c.get('icid'),'reason':str(error)})
+                continue
+            for field in fields: totals[field]+=counts[field]
+            if counts['fail_count']: failed.append(c)
+            if counts['warn_count']: warned.append(c)
         return {
             'groupCount':len(gs),'checkCount':len(checks),
-            'testsRun':sum(int(c.get('tests_run','0') or 0) for c in checks),
-            'failCount':sum(int(c.get('fail_count','0') or 0) for c in checks),
-            'warnCount':sum(int(c.get('warn_count','0') or 0) for c in checks),
-            'passCount':sum(int(c.get('pass_count','0') or 0) for c in checks),
-            'nonZeroFailureChecks':[c for c in checks if int(c.get('fail_count','0') or 0)>0],
-            'nonZeroWarningChecks':[c for c in checks if int(c.get('warn_count','0') or 0)>0],
+            'testsRun':None if invalid else totals['tests_run'],
+            'failCount':None if invalid else totals['fail_count'],
+            'warnCount':None if invalid else totals['warn_count'],
+            'passCount':None if invalid else totals['pass_count'],
+            'infoCount':None if invalid else totals['info_count'],
+            'invalidCheckCounters':invalid,
+            'nonZeroFailureChecks':failed,
+            'nonZeroWarningChecks':warned,
         }
     mat=summarize(mat_groups); ffv=summarize(ffv1_groups)
     mat_fail=[]; ffv_fail=[]
-    if mat['groupCount']<1 or mat['testsRun']<1: mat_fail.append('MediaConch executed no Matroska/EBML implementation tests')
-    if mat['failCount'] or mat['warnCount']: mat_fail.append('MediaConch Matroska/EBML implementation report contains failure/warning')
+    if mat['invalidCheckCounters']: mat_fail.append('MediaConch Matroska/EBML implementation counters invalid')
+    elif mat['groupCount']<1 or mat['testsRun']<1: mat_fail.append('MediaConch executed no Matroska/EBML implementation tests')
+    if mat['nonZeroFailureChecks'] or mat['nonZeroWarningChecks']: mat_fail.append('MediaConch Matroska/EBML implementation report contains failure/warning')
     if ffv['groupCount']<1: ffv_fail.append('MediaConch emitted no FFV1 implementation-check group')
-    if ffv['failCount'] or ffv['warnCount']: ffv_fail.append('MediaConch FFV1 implementation report contains failure/warning')
+    if ffv['invalidCheckCounters']: ffv_fail.append('MediaConch FFV1 implementation counters invalid')
+    if ffv['nonZeroFailureChecks'] or ffv['nonZeroWarningChecks']: ffv_fail.append('MediaConch FFV1 implementation report contains failure/warning')
     mat['status']='PASS' if not mat_fail else 'FAIL'; mat['failures']=mat_fail
-    ffv['status']='PASS' if not ffv_fail else 'FAIL'; ffv['failures']=ffv_fail
+    # The bounded profile requires an FFV1 report with no failures or
+    # warnings, not positive codec conformance coverage. A zero-test group
+    # satisfies that narrow requirement but is not a successful test run.
+    ffv['status']='FAIL' if ffv_fail else ('PASS' if ffv['testsRun']>0 else 'NOT_EXECUTED')
+    ffv['failures']=ffv_fail
     failures.extend(mat_fail+ffv_fail)
     return mat,ffv,failures
 

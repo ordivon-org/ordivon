@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from ordivon_capital.binance_sdk import unwrap_sdk_oneof
+
 
 class PrivateRealityError(ValueError):
     pass
@@ -252,11 +254,11 @@ def _sdk_data(call: Any) -> Any:
 
 
 def _as_rows(value: Any) -> list[dict[str, Any]]:
-    if isinstance(value, list):
-        return [r for r in value if isinstance(r, dict)]
+    # Historical envelopes can still contain the generated SDK's oneOf wrapper.
+    rows = unwrap_sdk_oneof(value) if isinstance(value, dict) else value
+    if isinstance(rows, list):
+        return [r for r in rows if isinstance(r, dict)]
     if isinstance(value, dict):
-        if isinstance(value.get('actual_instance'), list):
-            return [r for r in value['actual_instance'] if isinstance(r, dict)]
         return [value]
     return []
 
@@ -269,7 +271,10 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
 
     gate = envelope.get('permissionGate') or {}
     permission_safe = gate.get('safe') is True
+    # Successful USER_DATA reads do not attest that a credential lacks write permissions.
     calls = envelope.get('calls') or {}
+    get_verified = any(isinstance(calls.get(name), dict) and calls[name].get('ok') is True
+                       for name in ('account_information_v3', 'futures_account_balance_v3', 'position_information_v3'))
 
     account = _sdk_data(calls.get('account_information_v3'))
     balance_rows = _as_rows(_sdk_data(calls.get('futures_account_balance_v3')))
@@ -368,7 +373,8 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'product': 'USDⓈ-M_FUTURES',
         'sourceAuthority': 'BINANCE_USDM_USER_DATA_GET_ONLY',
         'sourceStatus': envelope.get('standing'),
-        'permissionStanding': 'READ_ONLY_VERIFIED' if permission_safe else 'NOT_VERIFIED',
+        'permissionStanding': ('READ_ONLY_VERIFIED' if permission_safe else
+                               'USER_DATA_GET_VERIFIED' if get_verified else 'NOT_VERIFIED'),
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': positions,
         'openOrders': open_orders,

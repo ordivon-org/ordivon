@@ -864,6 +864,124 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertIn(b"37", stderr)
             self.assertFalse(manifest.exists())
 
+    def test_prepare_transfers_exclusive_private_artifacts_without_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            cargo = fake_cargo_for_default_release(root)
+            with cargo.open("a") as stream:
+                stream.write(
+                    'stat -c "%d:%i" "$target/release/ordivon-runtime" > "'
+                    + str(root / "staged-inode") + '"\n'
+                )
+            candidate = repo / "target" / "release"
+            manifest = root / "candidate-manifest.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                    "--source-repo", str(repo), "--commit", commit,
+                    "--candidate-dir", str(candidate),
+                    "--candidate-manifest", str(manifest), "--cargo", str(cargo),
+                ],
+                cwd=REPO, check=True, text=True, capture_output=True,
+            )
+            artifact = candidate / "ordivon-runtime"
+            st = artifact.stat()
+            self.assertEqual(f"{st.st_dev}:{st.st_ino}", (root / "staged-inode").read_text().strip())
+            self.assertEqual(st.st_nlink, 1)
+            report = json.loads(completed.stdout)
+            record = next(item for item in report["artifacts"] if item["name"] == artifact.name)
+            self.assertEqual(record["digest"], "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest())
+            self.assertEqual(list(candidate.parent.glob(".build-*")), [])
+
+    def test_prepare_retires_private_cargo_aliases_before_publication(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            initialize_git_repository(repo, remote=False)
+            commit = add_release_operator_sources(repo, push=False)
+            cargo = fake_cargo_for_default_release(root)
+            with cargo.open("a") as stream:
+                stream.write(
+                    'mkdir -p "$target/release/deps"\n'
+                    'ln "$target/release/ordivon-runtime" "$target/release/deps/runtime-hash"\n'
+                    'stat -c "%d:%i" "$target/release/ordivon-runtime" > "'
+                    + str(root / "staged-inode") + '"\n'
+                    'ln "$target/release/ordivon-runtime-runner" "'
+                    + str(root / "external-alias") + '"\n'
+                )
+            candidate = repo / "target" / "release"
+            manifest = root / "candidate-manifest.json"
+            completed = subprocess.run(
+                [
+                    sys.executable, "scripts/ordivon-runtime-deploy", "prepare",
+                    "--source-repo", str(repo), "--commit", commit,
+                    "--candidate-dir", str(candidate),
+                    "--candidate-manifest", str(manifest), "--cargo", str(cargo),
+                ],
+                cwd=REPO, check=True, text=True, capture_output=True,
+            )
+            runtime = candidate / "ordivon-runtime"
+            st = runtime.stat()
+            self.assertEqual(f"{st.st_dev}:{st.st_ino}", (root / "staged-inode").read_text().strip())
+            self.assertEqual(st.st_nlink, 1)
+            runner = candidate / "ordivon-runtime-runner"
+            alias = root / "external-alias"
+            self.assertNotEqual(runner.stat().st_ino, alias.stat().st_ino)
+            original = runner.read_bytes()
+            alias.write_bytes(b"external mutation")
+            self.assertEqual(runner.read_bytes(), original)
+            records = json.loads(completed.stdout)["artifacts"]
+            for record in records:
+                self.assertEqual(record["digest"], "sha256:" + hashlib.sha256(
+                    (candidate / record["name"]).read_bytes()).hexdigest())
+            self.assertEqual(list(candidate.parent.glob(".build-*")), [])
+
+    def test_private_artifact_publication_preserves_copy_fallbacks(self) -> None:
+        import errno
+        import stat
+
+        scripts_path = str(REPO / "scripts")
+        sys.path.insert(0, scripts_path)
+        try:
+            module = runpy.run_path(str(REPO / "scripts/ordivon-runtime-deploy"))
+        finally:
+            sys.path.remove(scripts_path)
+        publish = module["publish_private_artifact"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            destination = root / "destination"
+            source.write_bytes(b"validated")
+            source.chmod(0o755)
+            alias = root / "external-alias"
+            os.link(source, alias)
+            publish(source, destination, mode=0o755)
+            self.assertEqual(destination.read_bytes(), b"validated")
+            self.assertNotEqual(destination.stat().st_ino, alias.stat().st_ino)
+            alias.write_bytes(b"modified")
+            self.assertEqual(destination.read_bytes(), b"validated")
+            alias.unlink()
+            source.write_bytes(b"cross-device")
+            replace = os.replace
+
+            def cross_device(src, dst):
+                if src == source:
+                    raise OSError(errno.EXDEV, "cross device")
+                return replace(src, dst)
+
+            with patch.object(os, "replace", side_effect=cross_device):
+                publish(source, destination, mode=0o755)
+            self.assertTrue(source.exists())
+            self.assertEqual(destination.read_bytes(), b"cross-device")
+            self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o755)
+            source.chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, "changed type or mode"):
+                publish(source, destination, mode=0o755)
+            self.assertEqual(destination.read_bytes(), b"cross-device")
+
     def test_default_prepare_binds_complete_release_artifact_set(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2854,9 +2972,11 @@ class DeployReclaimTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 'if [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\nrelease: 1.95.0\n"; exit 0; fi\n'
                 + cargo_fixture_target_setup(root)
-                + "printf '%s\\n' \"$RUSTC\" > \"$target/release/RUSTC_USED\"\n"
-                "printf '%s\\n' \"${PATH%%:*}\" > \"$target/release/PATH_HEAD\"\n"
+                + "printf '%s\\n' \"$RUSTC\" > \"$fixture_root/RUSTC_USED\"\n"
+                "printf '%s\\n' \"${PATH%%:*}\" > \"$fixture_root/PATH_HEAD\"\n"
                 "printf 'built-from-commit\\n' > \"$target/release/runtime\"\n"
+                'mkdir -p "$target/release/deps"\n'
+                'printf intermediate > "$target/release/deps/libunused.rlib"\n'
                 'chmod 755 "$target/release/runtime"\n',
             )
             result = subprocess.run(
@@ -2886,8 +3006,10 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(report["commit"], commit)
             self.assertEqual(report["binaries"][0]["name"], "runtime")
             self.assertEqual(report["toolchain"]["host"], "x86_64-unknown-linux-gnu")
-            self.assertEqual((candidate / "RUSTC_USED").read_text().strip(), str(root / "rustc"))
-            self.assertEqual((candidate / "PATH_HEAD").read_text().strip(), str(root))
+            self.assertEqual((root / "RUSTC_USED").read_text().strip(), str(root / "rustc"))
+            self.assertEqual((root / "PATH_HEAD").read_text().strip(), str(root))
+            self.assertEqual({path.name for path in candidate.iterdir()}, {"runtime"})
+            self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
             stored = json.loads(manifest.read_text())
             self.assertEqual(stored["commit"], commit)
             self.assertEqual(stored["toolchain"]["cargo"]["version"], "cargo 1.95.0 (test)")
@@ -2908,8 +3030,8 @@ class DeployReclaimTests(unittest.TestCase):
                 'if [ "$tool" = cargo ] && [ "${1:-}" = --version ]; then printf "cargo 1.95.0 (test)\\nrelease: 1.95.0\\n"; exit 0; fi\n'
                 'if [ "$tool" != cargo ]; then exit 2; fi\n'
                 + cargo_fixture_target_setup(root)
-                + 'printf "%s\\n" "$RUSTC" > "$target/release/RUSTC_USED"\n'
-                'printf "%s\\n" "$RUSTDOC" > "$target/release/RUSTDOC_USED"\n'
+                + 'printf "%s\\n" "$RUSTC" > "$fixture_root/RUSTC_USED"\n'
+                'printf "%s\\n" "$RUSTDOC" > "$fixture_root/RUSTDOC_USED"\n'
                 'printf "built-from-proxy\\n" > "$target/release/runtime"\n'
                 'chmod 755 "$target/release/runtime"\n',
             )
@@ -2947,8 +3069,8 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(report["toolchain"]["rustc"]["path"], str(rustc))
             self.assertEqual(report["toolchain"]["cargo"]["resolvedPath"], str(proxy.resolve()))
             self.assertEqual(report["toolchain"]["rustc"]["resolvedPath"], str(proxy.resolve()))
-            self.assertEqual((candidate / "RUSTC_USED").read_text().strip(), str(rustc))
-            self.assertEqual((candidate / "RUSTDOC_USED").read_text().strip(), str(rustdoc))
+            self.assertEqual((root / "RUSTC_USED").read_text().strip(), str(rustc))
+            self.assertEqual((root / "RUSTDOC_USED").read_text().strip(), str(rustdoc))
 
     def test_prepare_ignores_hidden_mutable_checkout_drift_and_builds_exact_commit(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -3034,6 +3156,8 @@ class DeployReclaimTests(unittest.TestCase):
             commit = initialize_git_repository(repo, remote=False)
             candidate = root / "target/release"
             manifest = root / "candidate-manifest.json"
+            candidate.mkdir(parents=True)
+            write_executable(candidate / "runtime", "previous-candidate\n")
             cargo = root / "cargo"
             write_executable(
                 root / "rustc",
@@ -3075,6 +3199,8 @@ class DeployReclaimTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("build changed the detached release source", result.stderr)
             self.assertFalse(manifest.exists())
+            self.assertEqual((candidate / "runtime").read_text(), "previous-candidate\n")
+            self.assertEqual({path.name for path in candidate.parent.iterdir()}, {"release"})
 
     def test_reclaim_missing_workspace_with_active_job_is_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -4782,6 +4908,237 @@ else:
                     conflict.stderr,
                 )
 
+    def test_candidate_retention_recovers_old_manifest_filename_without_shadowing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current, old = "c" * 40, "a" * 40
+            for revision in (current, old):
+                (root / "candidates" / revision / "release").mkdir(parents=True)
+            release = root / "candidates" / old / "release"
+            legacy = release / "manifest.json"
+            normal = release / "ordivon-deployment-manifest.json"
+            record = {"schemaVersion": 2, "commit": old, "candidateDir": str(release),
+                      "sourceMaterialization": "detached_git_checkout"}
+            legacy.write_text(json.dumps(record))
+            receipts = root / "receipts"
+            receipts.mkdir()
+            command = [sys.executable, "scripts/ordivon-runtime-deploy",
+                       "candidate-retention-inspect", "--candidate-dir",
+                       str(root / "candidates" / current / "release"), "--commit", current,
+                       "--receipt-root", str(receipts)]
+            def observe():
+                report = json.loads(subprocess.run(command, cwd=REPO, check=True,
+                                                  capture_output=True, text=True).stdout)
+                self.assertEqual(report["actions"], [])
+                return next(x for x in report["subjects"] if x["name"] == old)
+            subject = observe()
+            self.assertEqual(subject["manifestDigest"],
+                             "sha256:" + __import__("hashlib").sha256(legacy.read_bytes()).hexdigest())
+            self.assertEqual(subject["manifestPaths"], [str(legacy)])
+            self.assertEqual(subject["disposition"], "DEFERRED")
+            normal.write_bytes(legacy.read_bytes())
+            self.assertEqual(set(observe()["manifestPaths"]), {str(normal), str(legacy)})
+            normal.write_text(json.dumps({**record, "other": 1}))
+            subject = observe()
+            self.assertIsNone(subject["manifestDigest"])
+            self.assertIn("EXACT_MANIFEST_IDENTITY", subject["missingEvidence"])
+            normal.unlink()
+            normal.symlink_to(legacy)
+            self.assertIsNone(observe()["manifestDigest"])
+            normal.unlink()
+            legacy.write_text(json.dumps({**record, "schemaVersion": 99}))
+            self.assertIsNone(observe()["manifestDigest"])
+            legacy.unlink()
+            normal.write_text(json.dumps({**record, "schemaVersion": 99}))
+            self.assertIsNone(observe()["manifestDigest"])
+            normal.write_text(json.dumps({**record, "sourceMaterialization": "mutable_checkout"}))
+            self.assertIsNone(observe()["manifestDigest"])
+            normal.write_text(json.dumps(record))
+            self.assertEqual(observe()["manifestPaths"], [str(normal)])
+
+    def test_candidate_retention_deep_invalid_receipt_does_not_abort_census(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current = "c" * 40
+            release = root / "candidates" / current / "release"
+            release.mkdir(parents=True)
+            receipt = root / "receipts" / "deep"
+            receipt.mkdir(parents=True)
+            (receipt / "result.json").write_text("[" * 20000 + "0" + "]" * 20000)
+            result = subprocess.run([
+                sys.executable, "scripts/ordivon-runtime-deploy",
+                "candidate-retention-inspect", "--candidate-dir", str(release),
+                "--commit", current, "--receipt-root", str(root / "receipts"),
+            ], cwd=REPO, check=True, capture_output=True, text=True)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["historyStanding"], "UNKNOWN")
+            self.assertEqual(report["historyIssues"]["invalid_receipt"], 1)
+            self.assertEqual(report["actions"], [])
+
+    def test_candidate_retention_opened_record_identity_matches_observed_path(self) -> None:
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            record = root / "record.json"
+            replacement = root / "replacement.json"
+            record.write_text('{"status":"deployed"}')
+            replacement.write_text('{"status":"deployed"}')
+            scripts_path = str(REPO / "scripts")
+            sys.path.insert(0, scripts_path)
+            try:
+                namespace = runpy.run_path(str(REPO / "scripts/ordivon-runtime-deploy"))
+            finally:
+                sys.path.remove(scripts_path)
+            native_open = os.open
+            def replace_at_open(path, flags, *args, **kwargs):
+                if Path(path) == record:
+                    os.replace(replacement, record)
+                return native_open(path, flags, *args, **kwargs)
+            with patch("os.open", side_effect=replace_at_open):
+                with self.assertRaisesRegex(ValueError, "record_changed_before_read"):
+                    namespace["read_retention_record"](record)
+            self.assertTrue(record.is_file())
+
+    def test_candidate_retention_ambiguous_record_cannot_protect_or_bind(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current, other = "c" * 40, "a" * 40
+            for revision in (current, other):
+                (root / "candidates" / revision / "release").mkdir(parents=True)
+            release = root / "candidates" / other / "release"
+            manifest = release / "ordivon-deployment-manifest.json"
+            manifest.write_text('{"commit":"wrong","commit":"' + other
+                                + '","candidateDir":' + json.dumps(str(release)) + '}')
+            for name, raw in (
+                ("duplicate", '{"status":"not_committed","status":"deployed","commit":"'
+                 + other + '","finishedAtMs":10}'),
+                ("nonfinite", '{"status":"deployed","commit":"' + other
+                 + '","finishedAtMs":11,"other":NaN}'),
+            ):
+                receipt = root / "receipts" / name
+                receipt.mkdir(parents=True)
+                (receipt / "result.json").write_text(raw)
+            report = json.loads(subprocess.run([
+                sys.executable, "scripts/ordivon-runtime-deploy",
+                "candidate-retention-inspect", "--candidate-dir",
+                str(root / "candidates" / current / "release"), "--commit", current,
+                "--receipt-root", str(root / "receipts"),
+            ], cwd=REPO, check=True, capture_output=True, text=True).stdout)
+            subject = next(x for x in report["subjects"] if x["name"] == other)
+            self.assertEqual(subject["disposition"], "DEFERRED")
+            self.assertIsNone(subject["manifestDigest"])
+            self.assertIn("EXACT_MANIFEST_IDENTITY", subject["missingEvidence"])
+            self.assertEqual(report["historyStanding"], "UNKNOWN")
+            self.assertEqual(report["historyIssues"]["invalid_receipt"], 2)
+            self.assertEqual(report["actions"], [])
+
+    def test_candidate_retention_history_corruption_is_reported_not_silenced(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current, other = "c" * 40, "a" * 40
+            for revision in (current, other):
+                (root / "candidates" / revision / "release").mkdir(parents=True)
+            receipt = root / "receipts" / "malformed"
+            receipt.mkdir(parents=True)
+            (receipt / "result.json").write_text("[]")
+            foreign = root / "receipts" / "foreign"
+            foreign.mkdir()
+            (foreign / "result.json").write_text(json.dumps({
+                "state": "INSTALLED_CURRENT", "sourceCommit": other,
+                "sourceOwnerTree": "f" * 40, "mainPIDPreserved": True,
+            }))
+            command = [sys.executable, "scripts/ordivon-runtime-deploy",
+                       "candidate-retention-inspect", "--candidate-dir",
+                       str(root / "candidates" / current / "release"), "--commit", current,
+                       "--receipt-root", str(root / "receipts")]
+            result = subprocess.run(command, cwd=REPO, check=True, capture_output=True, text=True)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["historyStanding"], "UNKNOWN")
+            self.assertEqual(report["historyIssues"]["invalid_receipt"], 1)
+            self.assertEqual(report["historyIssues"]["unclassified_receipt_schema"], 1)
+            self.assertEqual(report["actions"], [])
+            subject = next(item for item in report["subjects"] if item["name"] == other)
+            self.assertIn("COMPLETE_RETENTION_HISTORY", subject["missingEvidence"])
+            self.assertTrue((root / "candidates" / other).is_dir())
+
+    def test_candidate_retention_inspection_exposes_gaps_without_authorizing_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            candidates = root / "candidates"
+            current, pending, unknown = "c" * 40, "a" * 40, "b" * 40
+            for revision in (current, pending, unknown):
+                release = candidates / revision / "release"
+                release.mkdir(parents=True)
+                (release / "runtime").write_bytes(revision.encode())
+            pending_release = candidates / pending / "release"
+            manifest = pending_release / "ordivon-deployment-manifest.json"
+            manifest.write_text(json.dumps({"schemaVersion": 2, "commit": pending,
+                                           "candidateDir": str(pending_release),
+                                           "sourceMaterialization": "detached_git_checkout"}))
+            os.link(pending_release / "runtime", pending_release / "runtime-copy")
+            (candidates / unknown / "release" / "foreign").symlink_to(root)
+            (candidates / "legacy-name").mkdir()
+            receipts = root / "receipts"
+            receipts.mkdir()
+            command = [sys.executable, "scripts/ordivon-runtime-deploy",
+                       "candidate-retention-inspect", "--candidate-dir",
+                       str(candidates / current / "release"), "--commit", current,
+                       "--receipt-root", str(receipts), "--limit", "10"]
+            result = subprocess.run(command, cwd=REPO, check=True, capture_output=True, text=True)
+            report = json.loads(result.stdout)
+            by_name = {item["name"]: item for item in report["subjects"]}
+            self.assertEqual(report["effect"], "none")
+            self.assertEqual(report["actions"], [])
+            self.assertEqual(by_name[pending]["disposition"], "DEFERRED")
+            self.assertEqual(by_name[pending]["manifestDigest"], "sha256:" + __import__("hashlib").sha256(manifest.read_bytes()).hexdigest())
+            self.assertIn("EXACT_CONSUMER_RELEASE", by_name[pending]["missingEvidence"])
+            self.assertIn("INDEPENDENT_PRESERVATION", by_name[pending]["missingEvidence"])
+            self.assertEqual(by_name[pending]["duplicateInodeEntries"], 1)
+            self.assertEqual(by_name[unknown]["allocationStanding"], "UNKNOWN")
+            self.assertEqual(by_name["legacy-name"]["disposition"], "UNKNOWN")
+            self.assertEqual(by_name[current]["disposition"], "PROTECTED")
+            self.assertTrue((pending_release / "runtime").is_file())
+            command[-1] = "1"
+            first = json.loads(subprocess.run(command, cwd=REPO, check=True, capture_output=True, text=True).stdout)
+            self.assertEqual(len(first["subjects"]), 1)
+            self.assertIsNotNone(first["nextAfter"])
+            second = json.loads(subprocess.run(command + ["--after", first["nextAfter"]], cwd=REPO, check=True, capture_output=True, text=True).stdout)
+            self.assertNotEqual(first["subjects"][0]["name"], second["subjects"][0]["name"])
+
+    def test_candidate_prune_preserves_unqualified_unique_release_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            current = "c" * 40
+            prior = "b" * 40
+            pending = "a" * 40
+            candidates = root / "candidates"
+            for revision in (current, prior, pending):
+                release = candidates / revision / "release"
+                release.mkdir(parents=True)
+                (release / "runtime").write_bytes(revision.encode())
+            receipt_root = root / "deployments"
+            receipt_root.mkdir()
+            old = receipt_root / "old"
+            old.mkdir()
+            (old / "result.json").write_text(json.dumps({
+                "status": "deployed", "commit": prior, "finishedAtMs": 10
+            }))
+            scripts_path = str(REPO / "scripts")
+            sys.path.insert(0, scripts_path)
+            try:
+                namespace = runpy.run_path(str(REPO / "scripts/ordivon-runtime-deploy"))
+            finally:
+                sys.path.remove(scripts_path)
+            result = namespace["prune_candidate_artifacts"](
+                candidates / current / "release", receipt_root, current, keep=2,
+            )
+            self.assertTrue((candidates / pending / "release" / "runtime").is_file(),
+                            "deployment chronology is not a release-consumer disposition")
+            self.assertEqual((candidates / pending / "release" / "runtime").read_bytes(),
+                             pending.encode())
+            self.assertEqual(result["actions"], [])
+            self.assertIn(pending, result["deferredCommits"])
+
     def test_candidate_prune_keeps_current_and_previous_deployments(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -4822,12 +5179,16 @@ else:
                 current,
                 keep=2,
             )
-            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["status"], "deferred")
             self.assertTrue((candidate_root / current).is_dir())
             self.assertTrue((candidate_root / previous).is_dir())
-            self.assertFalse((candidate_root / obsolete).exists())
+            self.assertTrue((candidate_root / obsolete).exists())
             self.assertTrue((candidate_root / "notes").is_dir())
-            self.assertEqual(result["actions"][0]["commit"], obsolete)
+            self.assertEqual(result["preservedCommits"], [previous, current])
+            self.assertEqual(result["deferredCommits"], [obsolete])
+            self.assertEqual(result["actions"], [])
+            self.assertEqual((candidate_root / obsolete / "release" / "runtime").read_text(),
+                             obsolete)
 
     def test_explicit_rollback_rejects_tampered_previous_binary(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

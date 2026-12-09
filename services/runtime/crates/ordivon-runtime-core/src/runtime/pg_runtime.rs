@@ -20,6 +20,13 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct PgRuntimeConfig {
+    #[cfg(windows)]
+    pub windows: WindowsExecutionConfig,
+    #[cfg(windows)]
+    pub node_id: String,
+    /// Exact operator-selected interactive account, never a caller SID.
+    #[cfg(windows)]
+    pub interactive_workspace_sid: Option<String>,
     pub dsn: String,
     pub harness_spawn_dsn_file: Option<PathBuf>,
     pub schema: String,
@@ -142,7 +149,15 @@ fn transient_pg_transaction_abort(code: Option<&postgres::error::SqlState>) -> b
     })
 }
 
+/// Preserve SQLSTATE for direct PostgreSQL reads through the shared error taxonomy.
+fn pg_read_error(error: postgres::Error) -> RuntimeError {
+    pg(PgAdmissionError::Database(error))
+}
+
 fn pg(e: PgAdmissionError) -> RuntimeError {
+    if matches!(&e, PgAdmissionError::PendingEffect) {
+        return RuntimeError::pending_runtime_release();
+    }
     let issuer_not_current = matches!(&e, PgAdmissionError::IssuerNotCurrent);
     let aborted = matches!(
         &e,
@@ -175,6 +190,21 @@ fn pg(e: PgAdmissionError) -> RuntimeError {
 #[cfg(test)]
 mod pg_transaction_error_contract_tests {
     use super::*;
+
+    #[test]
+    fn pending_release_fence_is_not_registry_failure() {
+        let pending = pg(PgAdmissionError::PendingEffect);
+        assert_eq!(pending, RuntimeError::pending_runtime_release());
+        assert_eq!(pending.code, RuntimeErrorCode::DeploymentInProgress);
+        assert!(pending.retryable);
+        assert_eq!(pending.retry_after_ms, Some(1_000));
+        assert!(pending.operation_id.is_none());
+
+        let unqualified = pg(PgAdmissionError::Unqualified);
+        assert_eq!(unqualified.code, RuntimeErrorCode::RegistryUnavailable);
+        assert!(!unqualified.retryable);
+        assert_eq!(unqualified.retry_after_ms, None);
+    }
 
     #[test]
     fn only_true_postgres_transaction_aborts_are_transient() {
@@ -262,6 +292,8 @@ mod node_query;
 mod reconciliation;
 mod release;
 mod scheduling;
+#[cfg(windows)]
+mod windows_native;
 mod workspace;
 pub use claim::{WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest};
 
@@ -270,6 +302,24 @@ impl PgRuntime {
         // Pure preflight first: an unqualified or unreachable PG writer must
         // never create Workspace/cache directories before source admission.
         config.executor.validate().map_err(io)?;
+        #[cfg(windows)]
+        {
+            config.windows.validate()?;
+            if let Some(sid) = config.interactive_workspace_sid.as_deref() {
+                crate::windows_security::validate_interactive_account_sid(sid).map_err(io)?;
+            }
+            if config.node_id.trim().is_empty()
+                || config.harness_issuer_schema.is_some()
+                || config.harness_dispatch_issuer.is_some()
+                || config.harness_spawn_dsn_file.is_some()
+                || config.executor.workspace_root.is_none()
+                || config.executor.runner_path.as_deref()
+                    != Some(config.windows.launcher_path.as_path())
+            {
+                return Err(error("Windows PG requires an exact native launcher, node identity and disjoint workspace root; issuer not qualified"));
+            }
+        }
+        #[cfg(target_os = "linux")]
         if config.harness_issuer_schema.is_some() || config.harness_dispatch_issuer.is_some() {
             let path = config
                 .harness_spawn_dsn_file

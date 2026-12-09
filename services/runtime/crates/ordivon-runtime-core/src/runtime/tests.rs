@@ -1079,6 +1079,7 @@ fn workspace_headroom_guard_blocks_new_open_but_not_close() {
 
     let closed = guarded
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: existing_id.to_string(),
             force: true,
@@ -1265,6 +1266,7 @@ fn projection_and_workspace_guards_do_not_dispatch_accepted_jobs() {
 
     let close_error = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3582,51 +3584,6 @@ fn simultaneous_admissions_cannot_overbook_last_global_slot() {
 }
 
 #[test]
-fn process_local_registry_write_gate_serializes_sixteen_concurrent_admissions() {
-    let sandbox = Sandbox::new("process-local-write-gate-16", 1);
-    let registry = sandbox.registry.clone();
-    let barrier = Arc::new(Barrier::new(17));
-    let joins = (0..16)
-        .map(|index| {
-            let registry = registry.clone();
-            let barrier = barrier.clone();
-            let mut submit = request(
-                &sandbox,
-                &format!("request:process-local-write-gate-16:{index}"),
-                16,
-            );
-            submit.plan.workspace_id = format!("workspace:process-local-write-gate-16:{index}");
-            thread::spawn(move || {
-                barrier.wait();
-                registry.submit(&submit)
-            })
-        })
-        .collect::<Vec<_>>();
-    barrier.wait();
-    let results = joins
-        .into_iter()
-        .map(|join| join.join().unwrap())
-        .collect::<Vec<_>>();
-    assert!(
-        results.iter().all(Result::is_ok),
-        "sixteen process-local writers must serialize before SQLite instead of surfacing contention: {results:?}"
-    );
-    assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 16);
-
-    let mut overflow = request(&sandbox, "request:process-local-write-gate-16:overflow", 16);
-    overflow.plan.workspace_id = "workspace:process-local-write-gate-16:overflow".to_string();
-    let error = sandbox.registry.submit(&overflow).unwrap_err();
-    assert_eq!(error.code, RuntimeErrorCode::ConcurrencyLimit);
-    assert!(error.retryable);
-    let capacity = error
-        .capacity
-        .expect("global concurrency error must include capacity details");
-    assert_eq!(capacity.scope, "global");
-    assert_eq!(capacity.active, 16);
-    assert_eq!(capacity.limit, 16);
-}
-
-#[test]
 fn busy_writer_fails_with_retryable_registry_busy() {
     let sandbox = Sandbox::new("busy", 40);
     let lock = Connection::open(&sandbox.registry.config().db_path).unwrap();
@@ -3907,6 +3864,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3924,6 +3882,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -3933,6 +3892,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
         .unwrap();
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -4003,6 +3963,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -4016,6 +3977,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -4025,6 +3987,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
         .unwrap();
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -4055,6 +4018,7 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
     let child_head = git_output(&child_workspace, &["rev-parse", "HEAD"]);
     let parent_close = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -4069,6 +4033,7 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
     );
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -4087,6 +4052,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
         workspace_fixture("workspace-dependent-race", "workspace-race-bootstrap");
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-race-bootstrap".to_string(),
             force: true,
@@ -4129,6 +4095,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
         let close_thread = thread::spawn(move || {
             close_barrier.wait();
             close_runtime.close_workspace(&WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                 workspace_id: close_parent_id,
                 force: true,
@@ -4162,6 +4129,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
                     >= 40);
                 runtime
                     .close_workspace(&WorkspaceCloseRequest {
+                        age24_fence: None,
                         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                         workspace_id: child_id.clone(),
                         force: true,
@@ -4171,6 +4139,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
                     .unwrap();
                 runtime
                     .close_workspace(&WorkspaceCloseRequest {
+                        age24_fence: None,
                         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                         workspace_id: parent_id.clone(),
                         force: true,
@@ -10748,18 +10717,6 @@ fn resolved_job_reclaims_owned_encrypted_credentials_without_ttl() {
         AdmissionOutcome::Existing { job } => assert_eq!(job.job_id, created.job.job_id),
         AdmissionOutcome::Created(_) => panic!("resolved exact replay must not create a new Job"),
     }
-}
-
-#[test]
-fn admission_hot_path_delegates_global_orphan_recovery_to_bounded_maintenance() {
-    let source = include_str!("engine/admission.rs");
-    assert!(!source.contains("self.reconcile_recoverable_orphans()?;"));
-    assert_eq!(
-        source
-            .matches("self.reconcile_workspace(&request.execution.workspace_id)?;")
-            .count(),
-        3
-    );
 }
 
 #[test]

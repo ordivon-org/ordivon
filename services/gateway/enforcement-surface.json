@@ -180,6 +180,14 @@
       "downstreamAuthorization": "UNKNOWN"
     },
     {
+      "name": "skills.call",
+      "routeOwner": "skills",
+      "operation": "read",
+      "httpIngress": "verified-principal",
+      "gatewayObjectPep": "none",
+      "downstreamAuthorization": "UNKNOWN"
+    },
+    {
       "name": "space.create",
       "routeOwner": "host",
       "operation": "write",

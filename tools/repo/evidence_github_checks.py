@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from ci_telemetry import Gh
+from github_workflow_observation import GitHubWorkflowReader
 
 MAX_CHECK_ROWS = 2000
 MAX_REFERENCE_SUITES = 1000
@@ -24,8 +24,20 @@ class CheckObservationError(ValueError):
         self.contexts = contexts or []
 
 
+class ObservationDrift(CheckObservationError):
+    """Observed change during one read-only cut; reacquire the whole cut."""
+
+    def __init__(
+        self, reason: str, detail: str, *,
+        attempt_floor: tuple[int, int, int] | None = None,
+    ):
+        super().__init__(reason, detail)
+        # Native suite, run, and latest witnessed attempt. Never infer it from IDs.
+        self.attempt_floor = attempt_floor
+
+
 def bounded_provider_rows(
-    gh: Gh, endpoint: str, *, key: str, label: str, max_rows: int = MAX_CHECK_ROWS
+    gh: GitHubWorkflowReader, endpoint: str, *, key: str, label: str, max_rows: int = MAX_CHECK_ROWS
 ) -> list[dict[str, Any]]:
     """Validate bounded native pagination; not an atomic provider snapshot."""
     rows: list[dict[str, Any]] = []
@@ -41,12 +53,20 @@ def bounded_provider_rows(
             raise ValueError(f"{label} provider response is incomplete")
         count = payload["total_count"]
         batch = payload[key]
+        if not 0 <= count <= max_rows or len(batch) > 100:
+            raise ValueError(f"{label} exceeds bounded complete query")
         if expected_count is None:
             expected_count = count
         elif count != expected_count:
-            raise ValueError(f"{label} listing changed during pagination")
-        if not 0 <= count <= max_rows or len(batch) > 100:
-            raise ValueError(f"{label} exceeds bounded complete query")
+            raise ObservationDrift(
+                "UNKNOWN_PROVIDER_PAGE_DRIFT", f"{label} listing changed during pagination",
+            )
+        # Native offset pagination fixes the expected size of each page.
+        # A short intermediate page cannot be repaired by a later oversized
+        # final page: equal total cardinality does not prove complete coverage.
+        remaining = count - (page - 1) * 100
+        if len(batch) != min(100, max(0, remaining)):
+            raise ValueError(f"{label} listing is truncated or inconsistent at page {page}")
         if not all(isinstance(row, dict) for row in batch):
             raise ValueError(f"malformed provider {label} row")
         rows.extend(batch)
@@ -62,7 +82,7 @@ def bounded_provider_rows(
     raise ValueError(f"{label} listing is truncated or inconsistent")
 
 
-def _check_suite_count(gh: Gh, repo: str, sha: str) -> tuple[int, int | None]:
+def _check_suite_count(gh: GitHubWorkflowReader, repo: str, sha: str) -> tuple[int, int | None]:
     # GitHub's commit Check Runs endpoint observes at most 1000 suites.
     # A small returned Check Run count is not evidence the suite cap was not hit.
     payload = gh.api(f"repos/{repo}/commits/{sha}/check-suites?per_page=1")
@@ -87,15 +107,22 @@ def _check_suite_count(gh: Gh, repo: str, sha: str) -> tuple[int, int | None]:
     return count, first["id"] if first else None
 
 
-def _provider_checks(gh: Gh, repo: str, sha: str) -> list[dict[str, Any]]:
+def _provider_checks(gh: GitHubWorkflowReader, repo: str, sha: str) -> list[dict[str, Any]]:
     """Read bounded all-attempts listing and qualify native suite coverage."""
     before = _check_suite_count(gh, repo, sha)
     rows = bounded_provider_rows(
         gh, f"repos/{repo}/commits/{sha}/check-runs?filter=all",
         key="check_runs", label="GitHub Check Runs",
     )
-    if (rows and before[0] == 0) or _check_suite_count(gh, repo, sha) != before:
-        raise CheckObservationError("UNKNOWN_CHECK_SUITE_COVERAGE", "Check Suite listing changed")
+    after = _check_suite_count(gh, repo, sha)
+    if before != after:
+        raise ObservationDrift(
+            "UNKNOWN_CHECK_SUITE_COVERAGE", "Check Suite listing changed during observation",
+        )
+    if rows and before[0] == 0:
+        raise CheckObservationError(
+            "UNKNOWN_CHECK_SUITE_COVERAGE", "Check Runs contradict empty Check Suite listing",
+        )
     return rows
 
 
@@ -121,7 +148,7 @@ def _context(row: dict[str, Any], repo: str) -> tuple[int, int]:
 
 
 def _native_attempt_selection(
-    gh: Gh, repo: str, sha: str, check_name: str, selected: list[dict[str, Any]]
+    gh: GitHubWorkflowReader, repo: str, sha: str, check_name: str, selected: list[dict[str, Any]]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Join Check Run, Workflow Run and latest native Attempt Job identity."""
     contexts = {_context(row, repo) for row in selected}
@@ -169,6 +196,22 @@ def _native_attempt_selection(
         key="jobs", label="GitHub Attempt Jobs",
     )
     matches = [job for job in jobs if job.get("name") == check_name]
+
+    def missing_witness(detail: str) -> ObservationDrift:
+        # The run is already identified. Absence of a joined witness is not
+        # absence of the run; retain its native generation across reacquisition.
+        after = run_identity()
+        if after[1:3] != before[1:3] or after[0] < attempt:
+            raise CheckObservationError(
+                "UNKNOWN_WORKFLOW_CONTEXT", "workflow identity changed or attempt regressed",
+            )
+        return ObservationDrift(
+            "UNKNOWN_WORKFLOW_ATTEMPT_CHECK", detail,
+            attempt_floor=(suite_id, run_id, after[0]),
+        )
+
+    if not matches:
+        raise missing_witness("native attempt lacks named Job witness")
     if len(matches) != 1:
         raise CheckObservationError(
             "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
@@ -178,9 +221,18 @@ def _native_attempt_selection(
     candidates = [row for row in selected if row["id"] == job["id"]]
     expected_url = f"https://api.github.com/repos/{repo}/check-runs/{job['id']}"
     if (
-        len(candidates) != 1 or job.get("run_id") != run_id
+        job.get("run_id") != run_id
         or job.get("run_attempt") != attempt or job.get("head_sha") != sha
         or job.get("check_run_url") != expected_url
+    ):
+        raise CheckObservationError(
+            "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
+            "native attempt job and Check Run identity or observed status disagree",
+        )
+    if not candidates:
+        raise missing_witness("native Job lacks matching Check Run witness")
+    if (
+        len(candidates) != 1
         or job.get("status") != candidates[0]["status"]
         or job.get("conclusion") != candidates[0].get("conclusion")
     ):
@@ -188,8 +240,16 @@ def _native_attempt_selection(
             "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
             "native attempt job and Check Run identity or observed status disagree",
         )
-    if run_identity() != before:
-        raise CheckObservationError("UNKNOWN_WORKFLOW_ATTEMPT_CHECK", "workflow attempt changed during observation")
+    after = run_identity()
+    if after != before:
+        if after[1:3] != before[1:3] or after[0] < before[0]:
+            raise CheckObservationError(
+                "UNKNOWN_WORKFLOW_CONTEXT", "workflow identity changed or attempt regressed",
+            )
+        raise ObservationDrift(
+            "UNKNOWN_WORKFLOW_ATTEMPT_CHECK", "workflow attempt changed during observation",
+            attempt_floor=(suite_id, run_id, after[0]),
+        )
     return candidates[0], {
         "checkSuiteId": suite_id,
         "workflowRunId": run_id,
@@ -202,7 +262,7 @@ def _native_attempt_selection(
 
 
 def _select_check(
-    rows: list[dict[str, Any]], *, sha: str, check_name: str, gh: Gh, repo: str,
+    rows: list[dict[str, Any]], *, sha: str, check_name: str, gh: GitHubWorkflowReader, repo: str,
     workflow_run_id: int | None = None,
 ) -> dict[str, Any] | None:
     selected: list[dict[str, Any]] = []
@@ -259,3 +319,42 @@ def _select_check(
         "completedAt": last.get("completed_at"), "detailsUrl": last.get("details_url"),
         **context,
     }
+
+
+
+def observe_check(
+    gh: GitHubWorkflowReader, repo: str, sha: str, check_name: str,
+    *, workflow_run_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Acquire one complete native cut; at most one restart after observed drift."""
+    first_drift: ObservationDrift | None = None
+    for _ in range(2):
+        try:
+            result = _select_check(
+                _provider_checks(gh, repo, sha),
+                sha=sha, check_name=check_name, gh=gh, repo=repo,
+                workflow_run_id=workflow_run_id,
+            )
+            if first_drift is not None and first_drift.attempt_floor is not None:
+                suite_id, run_id, minimum_attempt = first_drift.attempt_floor
+                if (
+                    result is None
+                    or result["checkSuiteId"] != suite_id
+                    or result["workflowRunId"] != run_id
+                    or result["workflowRunAttempt"] < minimum_attempt
+                ):
+                    raise CheckObservationError(
+                        "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
+                        f"Reobservation did not preserve witnessed suite {suite_id}, "
+                        f"run {run_id}, minimum attempt {minimum_attempt}",
+                    )
+            return result
+        except ObservationDrift as exc:
+            if first_drift is not None:
+                raise CheckObservationError(
+                    exc.reason,
+                    f"First observation: {first_drift}; second observation: {exc}; "
+                    "complete observation budget exhausted",
+                ) from exc
+            first_drift = exc
+    raise AssertionError("bounded observation did not terminate")

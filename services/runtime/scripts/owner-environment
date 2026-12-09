@@ -125,6 +125,19 @@ materialize_runtime_inspect() {
     exit 1
   }
   export ORDIVON_RUNTIME_INSPECT="$inspect_dir/ordivon-runtime-inspect"
+  # The PG pressure consumer uses the exact native binary, not a legacy
+  # inspector or a Python fallback for the pressure decision.
+  if [[ "$(uname -s)" == Linux ]]; then
+    "$cargo_bin" build --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
+    source_pg="$target_dir/debug/ordivon-runtime-pg"
+    [[ -x "$source_pg" ]] || { echo "PG Runtime build is unavailable: $source_pg" >&2; exit 1; }
+    install -m 0755 "$source_pg" "$inspect_dir/ordivon-runtime-pg"
+    cmp -s "$source_pg" "$inspect_dir/ordivon-runtime-pg" || {
+      echo 'materialized PG Runtime differs from Cargo build bytes' >&2
+      exit 1
+    }
+    export ORDIVON_RUNTIME_PG="$inspect_dir/ordivon-runtime-pg"
+  fi
 }
 lint_python_sources() {
   # Ruff does not find extensionless Python executables during directory scans.

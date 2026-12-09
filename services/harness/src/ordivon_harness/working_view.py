@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Protocol, cast
 
-from anc_canonical import JsonValue, canonical_digest, validate_json_value
+from anc_canonical import (
+    JsonValue, canonical_bytes, canonical_digest, digest_bytes, loads_strict, validate_json_value, validate_digest,
+)
 
 WORKING_SET_HISTORY_CONTROL_NAME = "inspect_working_set_history"
 
@@ -33,18 +35,7 @@ def _text(value: Any, label: str, *, max_bytes: int = 500) -> str:
     return value
 
 
-def _digest(value: Any, label: str) -> str:
-    if (
-        not isinstance(value, str)
-        or len(value) != 71
-        or not value.startswith("sha256:")
-        or any(character not in "0123456789abcdef" for character in value[7:])
-    ):
-        raise ValueError(f"{label} must be sha256:<64 lowercase hex>")
-    return value
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class HarnessWorkingViewSource:
     """Exact model-visible source material addressable by one logical reference.
 
@@ -55,28 +46,44 @@ class HarnessWorkingViewSource:
 
     logical_ref: str
     logical_generation: str
-    messages: tuple[dict[str, JsonValue], ...]
+    _source_bytes: bytes = field(repr=False)
 
-    def __post_init__(self) -> None:
-        _text(self.logical_ref, "Working View source logical reference")
-        _text(self.logical_generation, "Working View source logical generation")
-        if not self.messages:
+    def __init__(
+        self,
+        logical_ref: str,
+        logical_generation: str,
+        messages: tuple[dict[str, JsonValue], ...],
+    ) -> None:
+        _text(logical_ref, "Working View source logical reference")
+        _text(logical_generation, "Working View source logical generation")
+        if not messages:
             raise ValueError("Working View source requires at least one message")
-        for message in self.messages:
-            validate_json_value(message)
+        # Reuse the sealed canonical snapshot pattern from AgentStructuredResult.
+        # The admitted source identity must not depend on mutable caller/read views.
+        object.__setattr__(self, "logical_ref", logical_ref)
+        object.__setattr__(self, "logical_generation", logical_generation)
+        object.__setattr__(
+            self,
+            "_source_bytes",
+            canonical_bytes({
+                "schemaVersion": 1,
+                "kind": "ordivon.harness-working-view-source",
+                "logicalRef": logical_ref,
+                "logicalGeneration": logical_generation,
+                "messages": list(messages),
+            }),
+        )
+
+    @property
+    def messages(self) -> tuple[dict[str, JsonValue], ...]:
+        return tuple(cast(list[dict[str, JsonValue]], self.to_dict()["messages"]))
 
     @property
     def digest(self) -> str:
-        return canonical_digest(self.to_dict())
+        return digest_bytes(self._source_bytes)
 
     def to_dict(self) -> dict[str, JsonValue]:
-        return {
-            "schemaVersion": 1,
-            "kind": "ordivon.harness-working-view-source",
-            "logicalRef": self.logical_ref,
-            "logicalGeneration": self.logical_generation,
-            "messages": list(self.messages),
-        }
+        return cast(dict[str, JsonValue], loads_strict(self._source_bytes))
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> HarnessWorkingViewSource:
@@ -100,7 +107,7 @@ class HarnessWorkingViewSource:
         return cls(
             logical_ref=value["logicalRef"],
             logical_generation=value["logicalGeneration"],
-            messages=tuple(dict(item) for item in raw_messages),
+            messages=tuple(raw_messages),
         )
 
 
@@ -115,7 +122,7 @@ class HarnessWorkingSetPin:
         _text(self.slot, "Working Set slot", max_bytes=160)
         _text(self.logical_ref, "Working Set logical reference")
         _text(self.logical_generation, "Working Set logical generation")
-        _digest(self.resolved_digest, "Working Set resolved source object digest")
+        validate_digest(self.resolved_digest, "Working Set resolved source object digest")
 
     def to_dict(self) -> dict[str, JsonValue]:
         return {
@@ -327,7 +334,7 @@ class HarnessWorkingSetSpec:
         if type(self.revision) is not int or self.revision < 1:
             raise ValueError("Working Set revision must be positive")
         if self.previous_digest is not None:
-            _digest(self.previous_digest, "previous Working Set digest")
+            validate_digest(self.previous_digest, "previous Working Set digest")
         if self.parent_attempt_id is not None:
             _text(self.parent_attempt_id, "parent Working Set attempt identity")
         slots = [pin.slot for pin in self.pins]
@@ -483,7 +490,7 @@ class HarnessWorkingView:
 
     def __post_init__(self) -> None:
         _text(self.attempt_id, "Working View attempt identity")
-        _digest(self.working_set_digest, "Working Set digest")
+        validate_digest(self.working_set_digest, "Working Set digest")
         for message in self.messages:
             validate_json_value(message)
 
@@ -628,7 +635,7 @@ def compile_working_view_with_refs(
         ):
             raise ValueError("Working Set pin differs from its exact source object")
         start = len(messages)
-        messages.extend(dict(message) for message in source.messages)
+        messages.extend(source.messages)
         refs.append(
             HarnessWorkingSetSourceRef(
                 pin=pin,

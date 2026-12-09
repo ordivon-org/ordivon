@@ -9,7 +9,7 @@ from psycopg_pool import ConnectionPool
 
 from .canonical_json import canonical_digest
 from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES
-from .errors import ConflictError, WorkNotFound
+from .errors import ConflictError, InvalidArgumentError, WorkNotFound
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .postgres_connections import HostPostgresConnections
 from .references.actor_refs import ActorReferenceLookup
@@ -23,7 +23,6 @@ from .work_queries import WorkReadQueries, read_work_in_tx
 from .work_receipt_roots import claim_work_receipt
 from .work_receipt_writer import record_work_receipt
 from .work_relation_commands import WorkRelationCommands
-from .work_revision_logic import next_work_revision
 
 
 class WorkStore(HostPostgresConnections):
@@ -172,9 +171,10 @@ class WorkStore(HostPostgresConnections):
         # Revision is a typed CAS identity, not Python numeric equality:
         # bool is an int subclass, and 1.0 compares equal to 1.
         if type(expected_revision) is not int or not 1 <= expected_revision < HOST_WIRE_INT_MAX:
-            raise ValueError(
+            raise InvalidArgumentError(
                 "expected_revision must be a positive PostgreSQL BIGINT predecessor within JSON safe integer range"
             )
+        next_revision = expected_revision + 1
         payload = snapshot.canonical_payload()
         snapshot_digest = canonical_digest(payload)
         request = {
@@ -193,7 +193,7 @@ class WorkStore(HostPostgresConnections):
                 "work.snapshot.commit",
                 request_digest,
                 work_ref=work_ref,
-                revision=expected_revision + 1,
+                revision=next_revision,
                 snapshot_digest=snapshot_digest,
                 actor_ref=actor_ref,
                 state=state.value,
@@ -208,7 +208,6 @@ class WorkStore(HostPostgresConnections):
             if current is None:
                 raise WorkNotFound(work_ref)
             current_revision = int(current["current_revision"])
-            next_revision = next_work_revision(expected_revision)
             if current_revision == next_revision:
                 prior = conn.execute(
                     "SELECT snapshot_digest,writer_actor_ref FROM work_snapshots "

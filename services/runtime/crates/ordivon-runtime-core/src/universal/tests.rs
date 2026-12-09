@@ -167,6 +167,7 @@ fn abandoned_git_worktree_without_workspace_identity_is_not_a_normal_duplicate()
     let close = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -225,6 +226,17 @@ fn interrupted_open_reuses_durable_intent_and_real_git_without_second_add() {
         }),
     )
     .unwrap();
+    // An opening intent is a valid intermediate state, not corrupt metadata.
+    let pending = load_workspace_record(&config, workspace_id).unwrap_err();
+    assert_eq!(pending.code, UniversalExecErrorCode::WorkspaceStateMismatch);
+    assert!(pending.retryable);
+    // A malformed record that merely claims "opening" must remain corruption.
+    let original = fs::read(&record).unwrap();
+    write_json_atomic(&record, &serde_json::json!({"state": "opening"})).unwrap();
+    let malformed = load_workspace_record(&config, workspace_id).unwrap_err();
+    assert_eq!(malformed.code, UniversalExecErrorCode::MetadataCorrupt);
+    assert!(!malformed.retryable);
+    fs::write(&record, original).unwrap();
     // An actual Git worktree add happened before this process disappeared.
     run_git(
         &source,
@@ -237,7 +249,22 @@ fn interrupted_open_reuses_durable_intent_and_real_git_without_second_add() {
         ],
     );
     let before = fs::read(target.join(".git")).unwrap();
+    // The physical inventory is the actual workspace.list consumer seam.
+    // An interrupted OPENING is visible as a pending issue, never as OPEN.
+    let inventory = list_open_workspace_record_inventory(&config).unwrap();
+    assert!(inventory.records.is_empty());
+    assert_eq!(inventory.issues.len(), 1);
+    assert_eq!(inventory.issues[0].workspace_id, workspace_id);
+    assert_eq!(
+        inventory.issues[0].error.code,
+        UniversalExecErrorCode::WorkspaceStateMismatch
+    );
+    assert!(inventory.issues[0].error.retryable);
     let opened = create_git_workspace(&config, &request).unwrap();
+    let inventory = list_open_workspace_record_inventory(&config).unwrap();
+    assert!(inventory.issues.is_empty());
+    assert_eq!(inventory.records.len(), 1);
+    assert_eq!(inventory.records[0].workspace_id, workspace_id);
     assert_eq!(opened.source_revision, commit);
     assert_eq!(fs::read(target.join(".git")).unwrap(), before);
     let recovered = load_workspace_record(&config, workspace_id).unwrap();
@@ -245,6 +272,80 @@ fn interrupted_open_reuses_durable_intent_and_real_git_without_second_add() {
     assert_eq!(recovered.source_revision, commit);
     let duplicate = create_git_workspace(&config, &request).unwrap_err();
     assert_eq!(duplicate.code, UniversalExecErrorCode::WorkspaceExists);
+}
+
+#[test]
+fn interrupted_open_dependency_scope_is_not_global() {
+    let sandbox = Sandbox::new("workspace-opening-dependency-scope");
+    let source = sandbox.root.join("source");
+    init_git_repo(&source);
+    let config = sandbox.config();
+    config.ensure_store().unwrap();
+    let parent_id = "workspace-opening-parent";
+    let peer_id = "workspace-opening-peer";
+    let parent = create_git_workspace(
+        &config,
+        &GitWorkspaceCreateRequest {
+            schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
+            workspace_id: parent_id.to_string(),
+            source_repo: source.to_string_lossy().into_owned(),
+            source_revision: "HEAD".to_string(),
+        },
+    )
+    .unwrap();
+    let commit = git_text(&source, ["rev-parse", "HEAD"]);
+    let record = config.workspace_record_path(peer_id);
+    let mut intent = serde_json::json!({
+        "schemaVersion": UNIVERSAL_EXEC_SCHEMA_VERSION,
+        "state": "opening",
+        "sourceRepo": source.to_string_lossy(),
+        "sourceRevision": commit,
+        "requestedRevision": commit,
+        "createdUnixMs": 99
+    });
+    write_json_atomic(&record, &intent).unwrap();
+    assert!(workspace_cleanup_dependents(&config, parent_id)
+        .unwrap()
+        .is_empty());
+    let target = config.workspace_path(peer_id);
+    run_git(
+        &source,
+        [
+            "worktree",
+            "add",
+            "--detach",
+            target.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    assert!(workspace_cleanup_dependents(&config, parent_id)
+        .unwrap()
+        .is_empty());
+    let unique = target.join("unshipped.txt");
+    fs::write(&unique, b"unique unshipped content").unwrap();
+    assert!(workspace_cleanup_dependents(&config, parent_id).is_err());
+    assert_eq!(fs::read(&unique).unwrap(), b"unique unshipped content");
+    fs::remove_file(unique).unwrap();
+    run_git(&source, ["worktree", "remove", target.to_str().unwrap()]);
+    // A real independent Git source inside the parent remains a dependency.
+    let nested = config
+        .workspace_path(&parent.workspace_id)
+        .join("nested-source");
+    fs::create_dir_all(&nested).unwrap();
+    init_git_repo(&nested);
+    let nested_commit = git_text(&nested, ["rev-parse", "HEAD"]);
+    intent["sourceRepo"] = serde_json::json!(nested.to_string_lossy());
+    intent["sourceRevision"] = serde_json::json!(nested_commit);
+    intent["requestedRevision"] = serde_json::json!(nested_commit);
+    write_json_atomic(&record, &intent).unwrap();
+    assert_eq!(
+        workspace_cleanup_dependents(&config, parent_id).unwrap(),
+        vec![peer_id.to_string()]
+    );
+    // Missing source authority is UNKNOWN and must block closure.
+    intent["sourceRepo"] = serde_json::json!(sandbox.root.join("missing-source").to_string_lossy());
+    write_json_atomic(&record, &intent).unwrap();
+    assert!(workspace_cleanup_dependents(&config, parent_id).is_err());
 }
 
 #[test]
@@ -573,6 +674,7 @@ fn workspace_round_trip_is_isolated_and_digest_guarded() {
     remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-1".to_string(),
             force: true,
@@ -2699,6 +2801,7 @@ fn workspace_close_force_false_preserves_gitignored_private_results() {
         ""
     );
     let request = WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         workspace_id: id.to_string(),
         force: false,
@@ -2755,6 +2858,7 @@ fn workspace_close_rejects_dirty_state_unless_force_is_explicit() {
     let error = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-safe-close".to_string(),
             force: false,
@@ -2771,6 +2875,7 @@ fn workspace_close_rejects_dirty_state_unless_force_is_explicit() {
     let closed = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-safe-close".to_string(),
             force: true,
@@ -2795,6 +2900,7 @@ fn workspace_close_distinguishes_already_absent_from_closed_tombstone() {
     let closed = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-never-created".to_string(),
             force: false,
@@ -2836,6 +2942,7 @@ fn workspace_close_fences_exact_source_state_and_replays_tombstone() {
     let error = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -2851,6 +2958,7 @@ fn workspace_close_fences_exact_source_state_and_replays_tombstone() {
     let first = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -2869,6 +2977,7 @@ fn workspace_close_fences_exact_source_state_and_replays_tombstone() {
     let replay = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -2890,6 +2999,7 @@ fn workspace_close_fences_exact_source_state_and_replays_tombstone() {
     let mismatch = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -2950,6 +3060,7 @@ fn clean_workspace_close_succeeds_without_force() {
     let closed = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -2985,6 +3096,7 @@ fn closed_workspace_tombstone_omits_redundant_identity_and_rejects_legacy_confli
     remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3008,6 +3120,7 @@ fn closed_workspace_tombstone_omits_redundant_identity_and_rejects_legacy_confli
     let error = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3042,6 +3155,7 @@ fn workspace_close_cache_failure_does_not_commit_closure() {
     let error = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3089,6 +3203,7 @@ fn workspace_close_preserves_changed_head_and_is_idempotent() {
     let first = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3123,6 +3238,7 @@ fn workspace_close_preserves_changed_head_and_is_idempotent() {
     let second = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3190,6 +3306,7 @@ fn workspace_close_recovers_final_head_after_physical_removal() {
     let closed = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3238,6 +3355,7 @@ fn workspace_close_unborn_head_is_force_only_and_cannot_fake_source_state() {
     let conservative = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3252,6 +3370,7 @@ fn workspace_close_unborn_head_is_force_only_and_cannot_fake_source_state() {
     let fenced = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3268,6 +3387,7 @@ fn workspace_close_unborn_head_is_force_only_and_cannot_fake_source_state() {
     let no_consumer_release = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3289,6 +3409,7 @@ fn workspace_close_unborn_head_is_force_only_and_cannot_fake_source_state() {
     let recovered = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3337,6 +3458,7 @@ fn workspace_close_force_recovers_residual_directory_after_git_worktree_metadata
     let conservative = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3351,6 +3473,7 @@ fn workspace_close_force_recovers_residual_directory_after_git_worktree_metadata
     let fenced = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3367,6 +3490,7 @@ fn workspace_close_force_recovers_residual_directory_after_git_worktree_metadata
     let no_consumer_release = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3388,6 +3512,7 @@ fn workspace_close_force_recovers_residual_directory_after_git_worktree_metadata
     let recovered = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3440,6 +3565,7 @@ fn workspace_close_force_recovers_registered_worktree_with_broken_local_metadata
     let recovered = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: true,
@@ -3481,6 +3607,7 @@ fn workspace_close_repairs_missing_directory_but_rejects_orphan_directory() {
     let repaired = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3507,6 +3634,7 @@ fn workspace_close_repairs_missing_directory_but_rejects_orphan_directory() {
         remove_git_workspace(
             &config,
             &WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                 workspace_id: orphan_id.to_string(),
                 force: false,
@@ -3560,6 +3688,7 @@ fn workspace_close_missing_directory_rejects_recorded_sibling_identity() {
     let error = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3598,6 +3727,7 @@ fn workspace_close_accepts_identity_unknown_orphan_quarantine_tombstone() {
     let closed = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3653,6 +3783,7 @@ fn workspace_close_uses_live_git_identity_when_source_record_drifts() {
     let closed = remove_git_workspace(
         &config,
         &WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -4358,6 +4489,7 @@ fn workspace_batch_crash_after_first_file_exact_replay_and_close_fence() {
         remove_git_workspace(
             &config,
             &WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: 1,
                 workspace_id: id.to_string(),
                 expected_source_state_digest: None,
@@ -4449,6 +4581,7 @@ fn workspace_batch_crash_external_drift_keeps_intent_and_preserves_bytes() {
         remove_git_workspace(
             &config,
             &WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: 1,
                 workspace_id: id.to_string(),
                 expected_source_state_digest: None,
@@ -5059,6 +5192,7 @@ fn workspace_continuation_requires_explicit_release_inside_retention_window() {
     // Concrete counterexample: first Job finished; a separate cleaner sees
     // a clean, idle worktree, but the same task still intends a second Job.
     let close_without_release = WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
         workspace_id: workspace_id.to_string(),
         force: false,

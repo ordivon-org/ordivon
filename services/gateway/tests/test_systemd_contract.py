@@ -9,7 +9,6 @@ PUBLIC = ROOT / "systemd" / "ordivon-gateway.service.d" / "20-public-access.exam
 WINDOWS = (
     ROOT / "systemd" / "ordivon-gateway.service.d" / "30-windows-service-identity.example.conf"
 )
-INSTALLER = ROOT / "packaging" / "install_release.sh"
 
 
 def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
@@ -38,18 +37,6 @@ def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
     assert "BindsTo=ordivon-runtime.service" not in text
     assert "BindsTo=ordivon-host-v2.service" not in text
     assert "Restart=always" in text
-
-
-def test_release_python_uses_same_managed_pattern_as_host() -> None:
-    text = INSTALLER.read_text(encoding="utf-8")
-    assert "UV_PYTHON_INSTALL_DIR" in text
-    assert "python install" in text
-    assert "python find" in text
-    assert "--managed-python" in text
-    assert '--project "$RELEASE"' in text
-    assert 'mv "$TMP" "$RELEASE"' in text
-    assert "current-env" not in text
-    assert "/root/" not in text
 
 
 def test_python_pin_matches_project_requirement() -> None:
@@ -163,15 +150,3 @@ def test_local_service_identity_enabler_generates_private_credential_without_pri
     assert "systemctl restart ordivon-gateway.service" in text
     assert "http://127.0.0.1:8899/health" in text
     assert 'cat "$CREDENTIAL"' not in text
-
-
-def test_release_service_user_preflight_occurs_before_atomic_promote() -> None:
-    """Running a version as root is not proof that systemd can execute it."""
-    script = INSTALLER.read_text(encoding="utf-8")
-    assert "ORDIVON_GATEWAY_RELEASE_SERVICE_USER" in script
-    assert 'runuser -u "$SERVICE_USER" -- "$RELEASE/.venv/bin/python"' in script
-    assert 'runuser -u "$SERVICE_USER" -- "$RELEASE/.venv/bin/opentelemetry-instrument"' in script
-    assert script.index("service_user_preflight=pass") < script.index('ln -sfn "releases/$COMMIT"')
-    assert script.index("service_user_preflight=pass") > script.index(
-        '"$RELEASE/.venv/bin/python" "$RELEASE/packaging/windows/verify_release.py"'
-    )

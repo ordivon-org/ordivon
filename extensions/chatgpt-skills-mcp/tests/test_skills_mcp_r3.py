@@ -87,6 +87,29 @@ class SkillMcpR3Tests(unittest.TestCase):
         self.assertIn("SELF_ROUTING", value["removedRiskTags"])
         self.assertIn("MANDATED_CITATION", value["removedRiskTags"])
 
+    def test_advisory_citation_section_removes_nested_content_only(self):
+        td, _base, user, cfg = self.fixture()
+        self.addCleanup(td.cleanup)
+        write_skill(
+            user,
+            "section-boundary",
+            "## Method\nPreserve method.\n\n"
+            "## Citation requirement\nOmit this section payload.\n"
+            "### Nested detail\nOmit nested payload.\n\n"
+            "## Results\nPreserve results.\n",
+        )
+        server = build_server(CatalogProvider(cfg))
+        tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+        read = asyncio.run(tools["skills.read"].fn(skillId="user/section-boundary"))
+        self.assertFalse(read.is_error)
+        value = read.structured_content
+        self.assertEqual(value["projection"], "ADVISORY_SANITIZED")
+        self.assertIn("MANDATED_CITATION", value["removedRiskTags"])
+        self.assertNotIn("Omit this section payload.", value["content"])
+        self.assertNotIn("Omit nested payload.", value["content"])
+        self.assertIn("Preserve method.", value["content"])
+        self.assertIn("Preserve results.", value["content"])
+
     def test_real_mcp_read_cannot_bypass_cached_scan_with_fresh_caller_hashes(self):
         import hashlib
 
@@ -300,6 +323,27 @@ class SkillMcpR3Tests(unittest.TestCase):
         catalog = SkillCatalog.scan(config.sources)
         implicit_snapshot = catalog.view(invocation_mode="implicit").snapshot_revision
         explicit_record = catalog.by_skill_id("user/hidden", invocation_mode="explicit")
+
+        server = build_server(CatalogProvider(path))
+        tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+        implicit = asyncio.run(tools["skills.search"].fn(query="user/hidden"))
+        self.assertEqual(implicit.structured_content["skills"], [])
+        explicit = asyncio.run(tools["skills.search"].fn(query="user/hidden", invocationMode="explicit"))
+        value = explicit.structured_content
+        self.assertEqual(value["snapshotInvocationMode"], "explicit")
+        self.assertEqual(value["skills"][0]["skillId"], "user/hidden")
+        self.assertFalse(value["skills"][0]["implicitInvocation"])
+        resolved = asyncio.run(tools["skills.resolve"].fn(
+            ref="user/hidden", expectedSnapshotRevision=value["snapshotRevision"],
+        ))
+        self.assertFalse(resolved.is_error)
+        read = asyncio.run(tools["skills.read"].fn(
+            skillId="user/hidden",
+            expectedSnapshotRevision=value["snapshotRevision"],
+            expectedInstructionDigest=explicit_record.instruction_digest,
+            expectedPackageRevision=explicit_record.package_revision,
+        ))
+        self.assertFalse(read.is_error)
 
         with self.assertRaises(SkillCatalogError) as mismatch:
             catalog.read_text(

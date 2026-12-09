@@ -15,7 +15,8 @@ from ordivon_gateway.service import GatewayService
 class PrincipalScopedOwner:
     """A fake of the existing Runtime idempotency and list surfaces."""
 
-    def __init__(self) -> None:
+    def __init__(self, owner_id: str = "runtime.linux") -> None:
+        self.owner_id = owner_id
         self.jobs: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
 
@@ -23,7 +24,7 @@ class PrincipalScopedOwner:
         self, owner_id: str, tool_name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
         self.calls.append((owner_id, tool_name, dict(arguments)))
-        if owner_id != "runtime.linux":
+        if owner_id != self.owner_id:
             raise AssertionError(owner_id)
         if tool_name == "workspace.exec":
             request_id = arguments["clientRequestId"]
@@ -73,13 +74,15 @@ class PrincipalScopedOwner:
         raise AssertionError(tool_name)
 
 
-def _context(server: Any, principal: str) -> Context:
+def _context(
+    server: Any, principal: str, issuer: str = "https://team.cloudflareaccess.com"
+) -> Context:
     context = SimpleNamespace(
         request=SimpleNamespace(
             scope={
                 "state": {
                     "ordivon_access_principal": principal,
-                    "ordivon_access_issuer": "https://team.cloudflareaccess.com",
+                    "ordivon_access_issuer": issuer,
                 }
             }
         )
@@ -403,3 +406,39 @@ def test_invalid_range_does_not_weaken_missing_ingress_identity(name, extra):
             )
         )
     assert owner.calls == []
+
+
+def test_harness_service_preserves_issuer_request_and_isolates_other_ingress() -> None:
+    from ordivon_gateway.mcp_server import _verified_execution_request_id
+
+    owner = PrincipalScopedOwner("runtime.harness")
+    server = build_server(GatewayService(owner))
+    local = _context(server, "principal:local-service:harness", "ordivon-local-service")
+    other = _context(server, "principal:local-service:harness")
+    req = "request:harness:" + "a" * 32
+    probe = {"capability": "execution.harness", "requestId": req}
+
+    async def scenario() -> None:
+        submitted = await server.call_tool(
+            "execution.submit",
+            {**probe, "workspaceId": "ws-shared", "executable": "/usr/bin/true", "args": []},
+            local,
+        )
+        assert not submitted.is_error
+        assert owner.calls[-1][2]["clientRequestId"] == req
+        operation = {**probe, "operationRef": submitted.structured_content["operation_ref"]}
+
+        recovered = await server.call_tool("execution.resolve", probe, local)
+        assert recovered.structured_content["resolution"] == "found"
+        observed = await server.call_tool("execution.get", operation, local)
+        assert observed.structured_content["native_id"] == "job-namespace-1"
+
+        foreign = await server.call_tool("execution.resolve", probe, other)
+        assert foreign.structured_content["resolution"] == "absent"
+        with pytest.raises(ToolError, match="cannot be qualified"):
+            await server.call_tool("execution.get", operation, other)
+        assert _verified_execution_request_id(req, "execution.linux", local) != req
+        reserved = "request:gw-principal:" + "b" * 64
+        assert _verified_execution_request_id(reserved, "execution.harness", local) != reserved
+
+    asyncio.run(scenario())

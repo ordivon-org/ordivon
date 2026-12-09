@@ -54,19 +54,9 @@ async def _emit_source(owner: str) -> dict[str, Any]:
     }
 
 
-# This intentionally small fragment is not a general JSON Schema solver.
-# Compare only advertised integer points and null, not SDK coercion or Owner
+# Compare only advertised integer points and null, not SDK coercion or runtime
 # business constraints. Unrecognized constraints remain UNKNOWN.
 _ANNOTATIONS = {"title", "description", "examples"}
-
-
-def _mentions_integer(schema: Any) -> bool:
-    if not isinstance(schema, dict):
-        return False
-    branches = schema.get("anyOf")
-    return schema.get("type") == "integer" or (
-        isinstance(branches, list) and any(_mentions_integer(item) for item in branches)
-    )
 
 
 def _integer_interval(schema: Any) -> tuple[int | None, int | None, bool] | None:
@@ -79,9 +69,7 @@ def _integer_interval(schema: Any) -> tuple[int | None, int | None, bool] | None
         branches = schema["anyOf"]
         if not isinstance(branches, list) or len(branches) != 2:
             return None
-        integers = [
-            b for b in branches if isinstance(b, dict) and b.get("type") == "integer"
-        ]
+        integers = [b for b in branches if isinstance(b, dict) and b.get("type") == "integer"]
         nulls = [
             b
             for b in branches
@@ -164,6 +152,14 @@ def compare_integer_input(host: Any, gateway: Any) -> dict[str, Any]:
         "hasGatewayOnlyWitness": right,
         "gatewayOnlyWitness": y,
     }
+
+def _mentions_integer(schema: Any) -> bool:
+    if not isinstance(schema, dict):
+        return False
+    branches = schema.get("anyOf")
+    return schema.get("type") == "integer" or (
+        isinstance(branches, list) and any(_mentions_integer(item) for item in branches)
+    )
 
 
 def summarize(
@@ -285,7 +281,9 @@ def _child_source(owner: str) -> dict[str, dict[str, Any]]:
             uv,
             "run",
             "--locked",
-            "--offline",
+            # Fresh worktrees are a supported source-observation entrypoint.
+            # Keep dependency identity frozen by the lockfile, but do not
+            # require an unrelated pre-populated global uv cache.
             "--project",
             str(
                 ROOT
