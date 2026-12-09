@@ -85,7 +85,12 @@ steps. It now rejects a dependency edge unless the downstream
 file or selected Output carrier. Check `dependencyByteLinks` for the
 named bytes; it does **not** prove the historical command consumed them.
 `revalidateStepIds` contains only steps in the known byte-change
-closure. `unresolvedStepIds` retains missing/invalid evidence as UNKNOWN.
+closure. `unresolvedStepIds` independently retains every step affected by
+missing or invalid byte evidence, even when known drift also requires
+revalidation. Each step points to its causal roots in
+`unresolvedByteEvidenceStepIds`; root steps expose the exact file or Output,
+reason and next observation in `unresolvedByteEvidence`. The projection-wide
+`qualificationScope` states which evidence is and is not evaluated.
 No step may claim a reusable cache key because historical tools, full
 commands and environment inputs have not been qualified. Matching bytes
 do not grant publication, runtime execution or skip-build authority.
