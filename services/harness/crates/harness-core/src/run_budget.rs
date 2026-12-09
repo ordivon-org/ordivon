@@ -298,33 +298,92 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_retained_counters_even_with_reset() {
-        let original =
-            json!({"modelCalls":8,"toolCalls":9,"observationBytes":1000,"wallTimeMs":500});
-        for field in &FIELDS {
-            let mut retained = original.clone();
-            retained[field.remaining] = json!(999999);
-            let doc = loads_strict(&retained.to_string()).unwrap();
-            assert!(restore_run_budget(
-                &limits(),
-                &doc,
+    fn retained_budget_presence_matrix() {
+        // Independent public contract: these four retained counters are mandatory;
+        // the six optional counters default to their materialized limits.
+        let names = [
+            "modelCalls",
+            "toolCalls",
+            "observationBytes",
+            "wallTimeMs",
+            "totalTokens",
+            "modelRetries",
+            "toolCorrections",
+            "conclusionCorrections",
+            "observationOnlyTurns",
+            "noProgressTurns",
+        ];
+        let max = [8u32, 9, 1000, 500, 50, 2, 3, 3, 6, 3];
+        let limits = limits();
+        let empty_usage = loads_strict("[]").unwrap();
+        let check = |row: &Value, reset| {
+            restore_run_budget(
+                &limits,
+                &loads_strict(&row.to_string()).unwrap(),
                 None,
-                loads_strict("[]").unwrap().as_borrowed(),
-                true
+                empty_usage.as_borrowed(),
+                reset,
             )
-            .is_err());
+        };
+        for mask in 0..1usize << names.len() {
+            let row = Value::Object(
+                names
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(i, name)| (name.to_string(), json!(max[i] - 1)))
+                    .collect(),
+            );
+            for reset in [false, true] {
+                let result = check(&row, reset);
+                if mask & 0b1111 != 0b1111 {
+                    assert_eq!(
+                        result,
+                        Err(RestoreError::InvalidRetainedBudget),
+                        "mask={mask}"
+                    );
+                    continue;
+                }
+                let r = result.unwrap();
+                let actual = [
+                    r.model_calls,
+                    r.tool_calls,
+                    r.observation_bytes,
+                    r.prior_elapsed_ms,
+                    r.total_tokens,
+                    r.model_retries,
+                    r.tool_corrections,
+                    r.conclusion_corrections,
+                    r.observation_only_turns,
+                    r.no_progress_turns,
+                ];
+                let expected: [BigUint; 10] = std::array::from_fn(|i| {
+                    u32::from(mask & (1 << i) != 0 && !(reset && i >= 8)).into()
+                });
+                assert_eq!(actual, expected, "mask={mask}, reset={reset}");
+            }
         }
-        for value in [json!(false), json!(-1), json!("3"), Value::Null] {
-            let mut retained = original.clone();
-            retained["noProgressTurns"] = value;
-            assert!(restore_run_budget(
-                &limits(),
-                &loads_strict(&retained.to_string()).unwrap(),
-                None,
-                loads_strict("[]").unwrap().as_borrowed(),
-                true
-            )
-            .is_err());
+        let complete = Value::Object(
+            names
+                .iter()
+                .zip(max)
+                .map(|(n, v)| (n.to_string(), json!(v)))
+                .collect(),
+        );
+        for (i, name) in names.iter().enumerate() {
+            for bad in [
+                json!(max[i] + 1),
+                json!(false),
+                json!(-1),
+                json!("3"),
+                Value::Null,
+            ] {
+                let mut row = complete.clone();
+                row[*name] = bad;
+                for reset in [false, true] {
+                    assert!(check(&row, reset).is_err(), "field={name}, row={row}");
+                }
+            }
         }
     }
 
