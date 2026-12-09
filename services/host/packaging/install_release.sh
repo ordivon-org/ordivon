@@ -52,6 +52,11 @@ if [[ "$#" -ge 4 ]]; then
   fi
 fi
 
+# Serialize cooperating installers on the physical prefix, including
+# same-commit replay and publication of the serving pointer.
+mkdir -p "$PREFIX"
+exec 9>"$PREFIX/.release-install.lock"
+flock -x 9
 mkdir -p "$PREFIX/releases"
 RELEASE="$PREFIX/releases/$COMMIT"
 if [ ! -d "$RELEASE" ]; then

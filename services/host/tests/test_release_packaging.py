@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 import shlex
 import shutil
 import subprocess
@@ -268,6 +269,28 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     reverted = _run(str(INSTALL), str(repo), commit, str(prefix), expected_tree, env=env)
     assert reverted.returncode == 0, reverted.stderr
     assert (prefix / "current").resolve() == before_current
+
+    # Concurrent installers for the same new commit must converge through
+    # one materialization and one read-only replay, not rebuild an active venv.
+    _git(repo, "commit", "--allow-empty", "-qm", "concurrent release generation")
+    concurrent_commit = _git(repo, "rev-parse", "HEAD")
+    before_calls = len(uv_call_log.read_text(encoding="utf-8").splitlines())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [
+            pool.submit(_run, str(INSTALL), str(repo), concurrent_commit, str(prefix), expected_tree, env=env)
+            for _ in range(2)
+        ]
+        outcomes = [future.result(timeout=30) for future in pending]
+    assert all(result.returncode == 0 for result in outcomes), [result.stderr for result in outcomes]
+    calls = uv_call_log.read_text(encoding="utf-8").splitlines()[before_calls:]
+    assert len(calls) == 2
+    assert sum(call.startswith("sync --locked ") for call in calls) == 1
+    assert sum(call.startswith("sync --check --locked ") for call in calls) == 1
+    assert (prefix / "current").resolve() == prefix / "releases" / concurrent_commit
+    assert not (prefix / "current.next").exists()
+    # Restore the original fixture pointer through the same native installer.
+    restored = _run(str(INSTALL), str(repo), commit, str(prefix), expected_tree, env=env)
+    assert restored.returncode == 0, restored.stderr
 
     # Unsupported bypass forms never run the installer body.
     call_log_before = uv_call_log.read_text(encoding="utf-8")
