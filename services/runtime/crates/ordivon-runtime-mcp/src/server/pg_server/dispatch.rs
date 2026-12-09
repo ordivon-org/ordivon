@@ -17,6 +17,13 @@ use super::{
     workspace_content_call_result, workspace_diff_compact, workspace_file_call_result,
 };
 
+// Only these consumers need current release readiness. In particular,
+// original release.get recovery and ordinary Job/Workspace/Artifact calls
+// must not query the release timer or release-qualified PG state.
+fn release_readiness_for_tool(name: &str, probe: impl FnOnce() -> bool) -> bool {
+    matches!(name, "runtime.describe" | "release.apply") && probe()
+}
+
 impl PgRuntimeServer {
     /// Shared by the MCP handler and protocol consumer tests; performs real Core calls.
     pub async fn call(&self, name: String, arguments: serde_json::Value) -> Result<CallToolResult, McpError> {
@@ -25,7 +32,7 @@ impl PgRuntimeServer {
         // cannot invoke the physical relinquishment through ordinary /mcp.
         self.require_claim_release_authority(&name)?;
         claim_only_route_guard(self.claim_release_ingress, &name)?;
-        let release_ready=self.release_ready();
+        let release_ready = release_readiness_for_tool(&name, || self.release_ready());
         if !Self::catalog_enabled(release_ready).iter().any(|t|t.name.as_ref()==name) {
             return Err(McpError::invalid_params("Tool is not implemented by the PG vertical", None));
         }
@@ -291,3 +298,38 @@ impl PgRuntimeServer {
             Err(e) => Ok(CallToolResult::structured_error(json!({"error":e}))),
         }
     }}
+
+
+#[cfg(test)]
+mod release_readiness_scope_tests {
+    use super::release_readiness_for_tool;
+
+    #[test]
+    fn unrelated_tools_and_receipt_recovery_do_not_probe_release() {
+        for name in [
+            "job.list", "job.get", "job.observe", "job.cancel",
+            "workspace.get", "workspace.list", "workspace.open",
+            "workspace.close", "workspace.exec", "workspace.execPlan",
+            "workspace.diff", "workspace.changes", "workspace.read",
+            "workspace.file", "workspace.content", "workspace.mutate",
+            "workspace.claim.reserve", "workspace.claim.get",
+            "artifact.read", "artifact.content", "release.get", "unknown",
+        ] {
+            assert!(!release_readiness_for_tool(name, || panic!("unrelated release readiness probe: {name}")));
+        }
+    }
+
+    #[test]
+    fn describe_and_release_admission_preserve_both_readiness_outcomes() {
+        for name in ["runtime.describe", "release.apply"] {
+            for ready in [false, true] {
+                let mut calls = 0;
+                assert_eq!(release_readiness_for_tool(name, || {
+                    calls += 1;
+                    ready
+                }), ready);
+                assert_eq!(calls, 1);
+            }
+        }
+    }
+}
