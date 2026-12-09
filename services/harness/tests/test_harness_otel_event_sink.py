@@ -12,8 +12,8 @@ from harness_otel_event_sink import OpenTelemetryHarnessEventSink
 from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunStopCode
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
 
-from tests.test_p2_tool_program import Bridge
-from tests.test_p2_tool_program_provider_loop import _budget, _complete_turn, _program_turn
+from tests.tool_program_fixtures import Bridge
+from tests.tool_program_fixtures import budget, complete_turn, program_turn
 
 
 @dataclass
@@ -65,11 +65,11 @@ class RecordingTracer:
 
 def _run(*, event_sink=None):
     bridge = Bridge()
-    adapter = ScriptedTurnAdapter((_program_turn("t04"), _complete_turn("t04")))
+    adapter = ScriptedTurnAdapter((program_turn("t04"), complete_turn("t04")))
     return OrdivonAgentLoop(
         adapter,
         bridge,
-        budget=_budget(),
+        budget=budget(),
         clock_ms=lambda: 1_000,
         monotonic_ms=lambda: 1_000,
         tool_program_actions=True,
