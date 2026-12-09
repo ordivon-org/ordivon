@@ -111,6 +111,79 @@ class ArtifactGeospatialTests(unittest.TestCase):
             self.assertTrue(value["attributeCrossView"]["exactMatch"])
             self.assertEqual(value["attributeCrossView"]["rowCount"], 0)
 
+    def test_boolean_projection_has_exact_typed_domain(self):
+        values = [None, False, True, 0, 1, -1, 2, 0.0, 1.0, "0", "1", "true", "invalid"]
+        for sqlite in (False, True):
+            for nullable in (False, True):
+                fields = [{"name": "flag", "type": "boolean", "nullable": nullable},
+                          {"name": "other", "type": "integer", "nullable": False}]
+                admitted = {(int, 0), (int, 1)} if sqlite else {(bool, False), (bool, True)}
+                if nullable:
+                    admitted.add((type(None), None))
+                for value in values:
+                    with self.subTest(sqlite=sqlite, nullable=nullable, value=repr(value)):
+                        rows = [{"flag": value, "other": 1}]
+                        if (type(value), value) not in admitted:
+                            with self.assertRaises(ValueError):
+                                MODULE.logical_boolean_rows(rows, fields, sqlite=sqlite)
+                        else:
+                            result = MODULE.logical_boolean_rows(rows, fields, sqlite=sqlite)
+                            self.assertIs(result[0]["flag"], None if value is None else bool(value))
+                            self.assertIs(type(result[0]["other"]), int)
+                        self.assertIs(type(rows[0]["flag"]), type(value))
+                        self.assertEqual(rows[0]["flag"], value)
+
+    def test_boolean_contract_accepts_native_encodings_without_coercing_invalid_values(self):
+        self.require_tools()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            features = [
+                {"type": "Feature", "properties": {"code": i, "flag": flag},
+                 "geometry": {"type": "Point", "coordinates": [117 + i / 10, 31]}}
+                for i, flag in [(1, True), (2, False), (3, None)]
+            ]
+            src, gpkg = root / "boolean.geojson", root / "boolean.gpkg"
+            src.write_text(json.dumps({"type": "FeatureCollection", "features": features}))
+            subprocess.run(
+                [str(OGR2OGR), "-f", "GPKG", str(gpkg), str(src),
+                 "-nln", "places", "-a_srs", "EPSG:4326",
+                 "-dsco", "VERSION=1.4", "-lco", "GEOMETRY_NAME=geom",
+                 "-lco", "SPATIAL_INDEX=NO"],
+                check=True, capture_output=True, text=True,
+            )
+            contract = json.loads(BASE.read_text())
+            contract["layer"]["fields"] = [
+                {"name": "code", "type": "integer", "nullable": True},
+                {"name": "flag", "type": "boolean", "nullable": True},
+            ]
+            contract_path = root / "boolean.json"
+            contract_path.write_text(json.dumps(contract))
+            evidence = root / "valid"
+            result = MODULE.verify_geopackage(gpkg, contract_path, evidence)
+            self.assertEqual(result["status"], "PASS", result)
+            self.assertTrue(result["attributeCrossView"]["exactMatch"])
+            self.assertEqual(result["attributeCrossView"]["rowCount"], 3)
+            sqlite_rows = json.loads((evidence / "sqlite-attributes.json").read_text())
+            self.assertIs(type(sqlite_rows[0]["flag"]), int)
+            self.assertEqual([row["flag"] for row in sqlite_rows], [1, 0, None])
+            ogr = json.loads((evidence / "ogr-features.geojson").read_text())
+            self.assertIs(ogr["features"][0]["properties"]["flag"], True)
+            self.assertIs(ogr["features"][1]["properties"]["flag"], False)
+            for invalid in ("2", "-1", "'invalid'"):
+                with self.subTest(invalid=invalid):
+                    subprocess.run(
+                        [str(SQLITE), str(gpkg),
+                         f"UPDATE places SET flag={invalid} WHERE code=1;"],
+                        check=True, capture_output=True, text=True,
+                    )
+                    bad = MODULE.verify_geopackage(gpkg, contract_path, root / "invalid")
+                    self.assertEqual(bad["status"], "FAIL", bad)
+                    self.assertEqual(bad["attributeCrossView"]["status"], "FAIL", bad)
+                    self.assertTrue(
+                        any("invalid SQLite boolean" in reason for reason in bad["failures"]),
+                        bad,
+                    )
+
     def test_sqlite_validity_does_not_launder_bad_geopackage_application_id(self):
         self.require_tools()
         with tempfile.TemporaryDirectory() as d:

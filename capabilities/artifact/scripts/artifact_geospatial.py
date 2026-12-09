@@ -130,6 +130,31 @@ def ogr_type_matches(field: dict[str, Any], expected: str) -> bool:
     return False
 
 
+def logical_boolean_rows(
+    rows: list[dict[str, Any]], fields: list[dict[str, Any]], *, sqlite: bool,
+) -> list[dict[str, Any]]:
+    """Compare contract-typed booleans without altering the raw evidence."""
+    boolean_fields = [field for field in fields if field["type"] == "boolean"]
+    if not boolean_fields:
+        return rows
+    result = []
+    for row in rows:
+        projected = dict(row)
+        for field in boolean_fields:
+            name = field["name"]
+            value = row[name]
+            if value is None and field["nullable"]:
+                continue
+            if sqlite:
+                if type(value) is not int or value not in (0, 1):
+                    raise ValueError(f"invalid SQLite boolean for field {name}")
+                projected[name] = bool(value)
+            elif type(value) is not bool:
+                raise ValueError(f"invalid OGR boolean for field {name}")
+        result.append(projected)
+    return result
+
+
 def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None = None) -> dict[str, Any]:
     if not path.is_file():
         return {"schemaVersion": 1, "kind": "artifact-geospatial-verification", "profileId": "geospatial-geopackage-point-r1", "status": "FAIL", "failures": ["input is not a regular file"]}
@@ -301,8 +326,14 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
             failures.append("OGR feature projection returned invalid GeoJSON")
     cross_failures: list[str] = []
     try:
-        sqlite_rows = sorted(sqlite_rows, key=lambda r: tuple(r.get(k) for k in pk))
-        ogr_rows = sorted(ogr_rows, key=lambda r: tuple(r.get(k) for k in pk))
+        sqlite_rows = sorted(
+            logical_boolean_rows(sqlite_rows, layer["fields"], sqlite=True),
+            key=lambda r: tuple(r.get(k) for k in pk),
+        )
+        ogr_rows = sorted(
+            logical_boolean_rows(ogr_rows, layer["fields"], sqlite=False),
+            key=lambda r: tuple(r.get(k) for k in pk),
+        )
         sb, ob = canonical_bytes(sqlite_rows), canonical_bytes(ogr_rows)
         same = sb == ob
         if not same: cross_failures.append("SQLite attributes and OGR GeoJSON properties differ")
@@ -335,7 +366,7 @@ def verify_geopackage(path: Path, contract_path: Path, evidence_dir: Path | None
         "featureBounds": {"status": "PASS" if not bound_failures else "FAIL", "featureCount": count, "minimumFeatures": layer.get("minimumFeatures"), "maximumFeatures": layer.get("maximumFeatures"), "failures": bound_failures},
         "status": "PASS" if not failures else "FAIL",
         "failures": failures,
-        "boundary": "PASS is bounded to one OGC GeoPackage 1.4.0 2D Point feature layer under one exact object contract. It establishes container integrity, selected GeoPackage conformance, native metadata/CRS/schema agreement, OGR interpretation, cross-view attributes, logical key integrity and feature bounds. It does not establish positional accuracy, factual truth, CRS fitness, cartographic quality, non-Point topology, tile/raster semantics or spatial-analysis correctness."
+        "boundary": "PASS is bounded to one OGC GeoPackage 1.4.0 2D Point feature layer under one exact object contract. It establishes container integrity, selected GeoPackage conformance, native metadata/CRS/schema agreement, OGR interpretation, cross-view attributes, logical key integrity and feature bounds. Cross-view digests compare contract-typed logical booleans (SQLite 0/1 and OGR false/true); raw native evidence is retained. It does not establish positional accuracy, factual truth, CRS fitness, cartographic quality, non-Point topology, tile/raster semantics or spatial-analysis correctness."
     })
     (evidence_dir / "verification.json").write_text(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     return result
