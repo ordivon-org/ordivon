@@ -96,7 +96,7 @@ with PostgresHarnessStore(dsn, schema=schema, initialize=True) as store:
     # Reuse the existing Provider consumer fixtures; do not synthesize a
     # Provider outcome or weaken the production terminal admission rule.
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    from tests.test_p0_sqlite_provider_store import (
+    from tests.continuity_fixtures import (
         MutableClock, contract as provider_contract, failure, state,
     )
 

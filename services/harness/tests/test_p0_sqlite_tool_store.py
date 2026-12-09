@@ -7,7 +7,6 @@ import unittest
 
 from anc_canonical import canonical_digest
 
-from ordivon_harness.core_contracts import HarnessPrivacyPolicy
 from ordivon_harness.ordivon.run_continuity import (
     EventSourcedRunContinuity,
 )
@@ -24,29 +23,7 @@ from ordivon_harness.protocol import (
 )
 from ordivon_harness.sqlite_store import SQLiteHarnessStore
 
-from tests.test_p0_sqlite_provider_store import MutableClock, contract, state
-
-
-def private_contract():
-    return replace(
-        contract(),
-        privacy=HarnessPrivacyPolicy(
-            content_policy="bounded-private-content",
-            allow_model_content=True,
-            allow_tool_content=False,
-        ),
-    )
-
-
-def private_tool_contract():
-    return replace(
-        contract(),
-        privacy=HarnessPrivacyPolicy(
-            content_policy="bounded-private-content",
-            allow_model_content=True,
-            allow_tool_content=True,
-        ),
-    )
+from tests.continuity_fixtures import MutableClock, contract, private_contract, private_tool_contract, state
 
 
 class SQLiteHarnessRunContinuityToolTests(unittest.TestCase):

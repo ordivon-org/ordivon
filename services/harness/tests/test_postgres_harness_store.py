@@ -32,12 +32,12 @@ from ordivon_harness.protocol import (
     HarnessToolStepStatus,
 )
 from ordivon_harness.ordivon.run_store_port import HarnessProviderCallRecoveryRequired, HarnessSuperseded
-import tests.test_p0_sqlite_tool_store as tool_fixture
+import tests.continuity_fixtures as tool_fixture
 from ordivon_harness.store import (
     HarnessEventAdmission, HarnessEventWrite, HarnessStore,
 )
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
-from tests.test_p0_sqlite_provider_store import (
+from tests.continuity_fixtures import (
     MutableClock, contract, state, failure as provider_failure, result as provider_result,
 )
 

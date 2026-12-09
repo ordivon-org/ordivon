@@ -25,7 +25,7 @@ from ordivon_harness.working_view import (
 )
 
 from tests.test_pc15_epistemic_control import CaptureTransport
-from tests.test_p0_sqlite_provider_store import MutableClock, contract as provider_contract, state as provider_state
+from tests.continuity_fixtures import MutableClock, contract as provider_contract, state as provider_state
 
 
 def budget() -> dict[str, object]:
