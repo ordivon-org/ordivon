@@ -229,10 +229,16 @@ def explicit_lane(lane: str) -> int:
         raise RuntimeError("cargo must be installed")
     env = cargo_environment(os.environ)
     env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
-    count = verify_native_selection(
-        compile_pg_test_binary(cargo, env),
-        env, identity=STAGE_CASE if stage else None,
-    )
+    if stage:
+        count = verify_native_selection(
+            compile_pg_test_binary(cargo, env), env, identity=STAGE_CASE,
+        )
+    else:
+        # The ordinary physical portfolio includes a real Harness consumer.
+        # Use the same locked private dependency preparation as disposable PG.
+        with tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-") as raw:
+            env = prepare_harness_python(env, Path(raw))
+            count = verify_native_selection(compile_pg_test_binary(cargo, env), env)
     print(f"{'STAGE' if stage else 'PHYSICAL'}_PG18_PASS={count}/{count}")
     return 0
 
