@@ -19,10 +19,17 @@ runs:
           *) echo "Invalid SQL verifier setup scope" >&2; exit 2 ;;
         esac
 
+    - name: Cache verified Python distribution bytes
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ordivon-python-distribution
+        key: python-distribution-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platform/network/consumers/developer-egress/github_release_mise.py') }}
+
     - name: Network - acquire verified Python via official GitHub API
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        ORDIVON_PYTHON_ARCHIVE_CACHE_DIR: ${{ runner.temp }}/ordivon-python-distribution
       run: python3 platform/network/consumers/developer-egress/github_release_mise.py --python
 
     - name: Cache signed mise release material
