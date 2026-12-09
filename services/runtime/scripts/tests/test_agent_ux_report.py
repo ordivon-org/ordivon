@@ -162,5 +162,35 @@ class AgentUxReportTests(unittest.TestCase):
             self.assertEqual(report["missingOutcomeCount"], 0)
 
 
+    def test_global_coverage_cannot_hide_missing_outcomes_across_tools(self) -> None:
+        from itertools import product
+
+        with tempfile.TemporaryDirectory() as temporary:
+            trace = Path(temporary) / "runtime-trace.jsonl"
+            for ca, cb, oa, ob in product(range(3), repeat=4):
+                with self.subTest(calls=(ca, cb), outcomes=(oa, ob)):
+                    records = []
+                    for tool, calls, outcomes in (("a", ca, oa), ("b", cb, ob)):
+                        records.extend(
+                            {"kind": "mcp_protocol_observation", "method": "tools/call",
+                             "tool": tool, "observedUnixMs": 100}
+                            for _ in range(calls)
+                        )
+                        records.extend(
+                            {"kind": "mcp_tool_call_outcome", "tool": tool, "ok": True,
+                             "observedUnixMs": 101, "totalMs": 10}
+                            for _ in range(outcomes)
+                        )
+                    write_jsonl(trace, records)
+                    report = MODULE.build_report(trace, 0)
+                    matched = min(ca, oa) + min(cb, ob)
+                    self.assertEqual(report["outcomeCount"], oa + ob)
+                    self.assertEqual(report["missingOutcomeCount"], ca + cb - matched)
+                    self.assertEqual(
+                        report["outcomeCoverageBasisPoints"],
+                        matched * 10_000 // (ca + cb) if ca + cb else None,
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

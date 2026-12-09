@@ -93,22 +93,22 @@ def claim_work_receipt(
     if replay.get("kind") == "ordivon.host-work":
         if native_ref is not None or native_revision is not None:
             raise RuntimeError("invalid native Work receipt root for legacy response")
-        return replay
-    if (
-        schema < 17
-        or not isinstance(native_ref, str)
-        or type(native_revision) is not int
-        or native_ref != work_ref
-        or (revision is not None and native_revision != revision)
-    ):
-        raise RuntimeError("native Work receipt root reference differs from request")
-    # The native pin and requested context must both match the envelope.
-    # The same immutable target lookup/digest codec is used by the writer.
+    else:
+        if (
+            schema < 17
+            or not isinstance(native_ref, str)
+            or type(native_revision) is not int
+            or native_ref != work_ref
+            or (revision is not None and native_revision != revision)
+        ):
+            raise RuntimeError("native Work receipt root reference differs from request")
+        revision = native_revision
+    # The same request identity must qualify both durable representations.
     return replay_work_receipt(
         conn,
         replay,
-        work_ref=native_ref,
-        revision=native_revision,
+        work_ref=work_ref,
+        revision=revision,
         work_kind=work_kind,
         snapshot_digest=snapshot_digest,
         actor_ref=actor_ref,

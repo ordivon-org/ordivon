@@ -76,16 +76,16 @@ def test_session1_cutover_requires_native_and_shell_cwd_exact_replay_and_artifac
     assert "$actual = Read-VerifiedCwdStdout $active 543" in fn
     assert "active-user target ran outside the bound Workspace" in fn
 
-def test_pg_session1_readback_discriminates_legacy_success_and_reuses_exact_artifact():
-    text = SCRIPT.read_text(encoding="utf-8")
-    gate = text[text.index("function Assert-PgSession1Projection"):text.index("\nAssert-CandidateBoundary\n")]
-    assert "migrationVersion -ne 0" in gate
-    assert "PG_SESSION1_REQUIRED_FRESH_PG_PROJECTION" in gate
-    assert "DISPATCH_ISSUED" in gate and "$dispatch.Count -ne 1" in gate
-    assert "artifact.read" in gate and "$ExpectedAttemptId.stdout" in gate
-    assert "ComputeHash($bytes)" in gate and "$body.sessionId -ne 1" in gate
-    assert "uniqueWriterQualified = $false; cutoverAccepted = $false" in gate
-    assert "workspace.exec" not in gate and "job.cancel" not in gate
+def test_pg_session1_readback_native_effect_matrix():
+    import os
+    import subprocess
+    import pytest
+
+    if os.name != "nt":
+        pytest.skip("native Windows matrix runs in the Windows verification workflow")
+    script = ROOT / "tests" / "windows-pg-readback-matrix.ps1"
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                    str(script), "-EntryPath", str(SCRIPT)], check=True, timeout=60)
 
 
 def test_fresh_pg_uses_prepared_source_not_fixture_recreation_and_releases_only_on_acceptance():
