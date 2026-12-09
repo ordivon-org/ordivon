@@ -48,6 +48,10 @@ if [ "$1" = "sync" ]; then
   project=""
   for arg in "$@"; do project="$arg"; done
   test -f "$project/packaging/verify_release.py"
+  if [ "$2" = "--check" ]; then
+    test -x "$project/.venv/bin/python"
+    exit 0
+  fi
   mkdir -p "$project/.venv/bin"
   cat > "$project/.venv/bin/python" <<'NATIVE_SDK_FAKE'
 #!/bin/sh
@@ -181,6 +185,26 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     # verification just because its name matches a valid commit.
     replay = _run(str(INSTALL), str(repo), commit, str(prefix), env=env)
     assert replay.returncode == 0, replay.stderr
+    # Preparing the exact active release must verify without rebuilding it.
+    runner = release / ".venv" / "bin" / "python"
+    before_runner = runner.stat()
+    before_link = (prefix / "current").lstat()
+    before_uv = uv_call_log.read_text(encoding="utf-8").splitlines()
+    before_mise = mise_log.read_text(encoding="utf-8").splitlines()
+    same_prepare = _run(
+        str(INSTALL), str(repo), commit, str(prefix), expected_tree, "--prepare-only", env=env
+    )
+    assert same_prepare.returncode == 0, same_prepare.stderr
+    assert "activation=NOT_PERFORMED" in same_prepare.stdout
+    assert runner.stat().st_mtime_ns == before_runner.st_mtime_ns
+    assert runner.stat().st_ctime_ns == before_runner.st_ctime_ns
+    assert (prefix / "current").lstat().st_ino == before_link.st_ino
+    assert uv_call_log.read_text(encoding="utf-8").splitlines()[len(before_uv):][0].startswith(
+        "sync --check --locked "
+    )
+    assert mise_log.read_text(encoding="utf-8").splitlines()[len(before_mise):] == [
+        "which uv", "which python"
+    ]
     stale = _run(
         str(INSTALL),
         str(repo),

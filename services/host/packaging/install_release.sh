@@ -103,9 +103,23 @@ fi
 
 # Keep interpreter bytes in a service-readable prefix. A mismatch
 # between .python-version and the release's mise pin fails before publication.
-mkdir -p "$PYTHON_INSTALL_DIR"
+# An already-serving release may be verified, not rebuilt in place.
+# Resolve physical identity so an alternate spelling of the prefix cannot
+# accidentally turn a replay into a write to the active environment.
+ACTIVE_REPLAY=false
+if [[ -e "$PREFIX/current" && "$RELEASE" -ef "$PREFIX/current" ]]; then
+  ACTIVE_REPLAY=true
+  [[ -d "$PYTHON_INSTALL_DIR" && -x "$RELEASE/.venv/bin/python" ]] || {
+    echo "active release environment is incomplete; prepare a separate release" >&2
+    exit 2
+  }
+else
+  mkdir -p "$PYTHON_INSTALL_DIR"
+fi
 PYTHON_INSTALL_DIR=$(cd "$PYTHON_INSTALL_DIR" && pwd -P)
-(cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" install "python@$PYTHON_REQUEST")
+if [[ "$ACTIVE_REPLAY" != true ]]; then
+  (cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" install "python@$PYTHON_REQUEST")
+fi
 PYTHON=$(cd "$RELEASE" && MISE_DATA_DIR="$PYTHON_INSTALL_DIR" "$MISE_BIN" which python)
 [[ -x "$PYTHON" ]] || { echo "release Python is not executable: $PYTHON" >&2; exit 127; }
 ACTUAL_PYTHON=$("$PYTHON" -c 'import platform; print(platform.python_version())')
@@ -113,15 +127,18 @@ ACTUAL_PYTHON=$("$PYTHON" -c 'import platform; print(platform.python_version())'
   echo "release mise Python differs from .python-version" >&2
   exit 2
 }
-chmod -R a+rX "$PYTHON_INSTALL_DIR"
-
 # The lock file belongs to the immutable Git release. The venv belongs to that release too.
-UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --no-dev --python "$PYTHON" --project "$RELEASE"
-chmod -R a+rX "$RELEASE"
+if [[ "$ACTIVE_REPLAY" == true ]]; then
+  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --check --locked --no-dev --python "$PYTHON" --project "$RELEASE"
+else
+  chmod -R a+rX "$PYTHON_INSTALL_DIR"
+  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --no-dev --python "$PYTHON" --project "$RELEASE"
+  chmod -R a+rX "$RELEASE"
+fi
 
 # Qualify the frozen release with the official MCP SDK before activation:
 # tool names alone cannot detect state or pagination argument drift.
-"$RELEASE/.venv/bin/python" "$RELEASE/packaging/verify_release.py"
+PYTHONDONTWRITEBYTECODE=1 "$RELEASE/.venv/bin/python" "$RELEASE/packaging/verify_release.py"
 
 # Build, lock and source-verify the complete candidate before changing any
 # serving symlink. Host upstream authentication cannot safely be switched
@@ -136,8 +153,10 @@ if [ "$PREPARE_ONLY" = true ]; then
   exit 0
 fi
 
-ln -sfn "releases/$COMMIT" "$PREFIX/current.next"
-mv -Tf "$PREFIX/current.next" "$PREFIX/current"
+if [[ "$ACTIVE_REPLAY" != true ]]; then
+  ln -sfn "releases/$COMMIT" "$PREFIX/current.next"
+  mv -Tf "$PREFIX/current.next" "$PREFIX/current"
+fi
 
 printf 'installed_release=%s\n' "$COMMIT"
 printf 'source_subtree=%s\n' "$SOURCE_SUBTREE"
