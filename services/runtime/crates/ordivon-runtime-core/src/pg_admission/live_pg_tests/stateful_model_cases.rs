@@ -618,3 +618,171 @@ mod dynamic_trace {
         QuintPgDriver::default()
     }
 }
+
+#[test]
+#[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
+fn pg18_mixed_cancel_terminal_observe_replay_history() {
+    use std::time::Instant;
+    let dsn = physical_pg_test_dsn();
+    for (round, outcome) in ["failed", "orphaned"]
+        .into_iter()
+        .cycle()
+        .take(12)
+        .enumerate()
+    {
+        let mut scratch = Scratch::new(&dsn);
+        scratch.qualify();
+        let input = payload("mixed-key", "mixed-job", "mixed-workspace", 2);
+        let mut setup = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        assert_eq!(
+            setup.admit(&input).unwrap(),
+            PgAdmissionOutcome::Created(input.job_id.clone())
+        );
+        let cancel = PgCancelIntent {
+            job_id: input.job_id.clone(),
+            observed_at_ms: input.created_at_ms + 1,
+            expected_source_sha256: input.expected_source_sha256.clone(),
+        };
+        let term = receipt(&input, &Model::default(), outcome);
+        let clock = Instant::now();
+        let gate = Arc::new(Barrier::new(5));
+        let workers: Vec<_> = ["cancel","terminal","observe","terminal"].into_iter().enumerate().map(|(client, action)| {
+            let mut store = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+            let (input,cancel,term,gate) = (input.clone(),cancel.clone(),term.clone(),gate.clone());
+            thread::spawn(move || {
+                gate.wait();
+                let call = clock.elapsed().as_nanos() as u64;
+                let response = match action {
+                    "cancel" => match store.request_cancel_intent(&cancel) {
+                        Ok(PgCancelOutcome::IntentRecorded(id)) => { assert_eq!(id,input.job_id); "recorded".into() },
+                        Ok(PgCancelOutcome::Existing(id)) => { assert_eq!(id,input.job_id); "existing".into() },
+                        Err(PgAdmissionError::Database(e)) if e.code()==Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) => "aborted".into(),
+                        other => panic!("cancel {other:?}"),
+                    },
+                    "terminal" => match store.commit_terminal_no_artifacts(&term) {
+                        Ok(PgTerminalOutcome::Committed(id)) => { assert_eq!(id,input.job_id); "committed".into() },
+                        Ok(PgTerminalOutcome::Existing(id)) => { assert_eq!(id,input.job_id); "existing".into() },
+                        Err(PgAdmissionError::Blocked) => "blocked".into(),
+                        Err(PgAdmissionError::Database(e)) if e.code()==Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) => "aborted".into(),
+                        other => panic!("terminal {other:?}"),
+                    },
+                    _ => match store.observe_job_readonly(&input.job_id,&input.expected_source_sha256).unwrap() {
+                        PgJobReadback::Observed(s) => format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state),
+                        other => panic!("observe {other:?}"),
+                    },
+                };
+                serde_json::json!({"client":client,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":action,"response":response})
+            })
+        }).collect();
+        gate.wait();
+        let mut history: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        drop(setup);
+        let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        let call = clock.elapsed().as_nanos() as u64;
+        let PgJobReadback::Observed(s) = observer
+            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+            .unwrap()
+        else {
+            panic!("final read")
+        };
+        let returned = clock.elapsed().as_nanos() as u64;
+        history.push(serde_json::json!({"client":4,"call":call,"returned":returned,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
+        let model = Model {
+            cancel_at: (s.desired_state == "cancelled").then_some(cancel.observed_at_ms),
+            outcome: s
+                .resolution
+                .as_ref()
+                .map(|o| OUTCOMES.into_iter().find(|x| *x == o).unwrap()),
+        };
+        check(&mut scratch, &mut observer, &input, &model);
+        for table in [
+            "jobs",
+            "attempts",
+            "idempotency_keys",
+            "concurrency_reservations",
+        ] {
+            assert_eq!(scratch.count(table), 1);
+        }
+        let call = clock.elapsed().as_nanos() as u64;
+        let response = match observer.commit_terminal_no_artifacts(&term) {
+            Ok(PgTerminalOutcome::Existing(id)) => {
+                assert_eq!(id, input.job_id);
+                "existing"
+            }
+            Err(PgAdmissionError::Blocked) => "blocked",
+            Ok(PgTerminalOutcome::Committed(id)) => {
+                assert_eq!(id, input.job_id);
+                "committed"
+            }
+            other => panic!("replay {other:?}"),
+        };
+        history.push(serde_json::json!({"client":5,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"terminal","response":response}));
+        let call = clock.elapsed().as_nanos() as u64;
+        let PgJobReadback::Observed(s) = observer
+            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+            .unwrap()
+        else {
+            panic!("replay read")
+        };
+        history.push(serde_json::json!({"client":5,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
+        let model = Model {
+            cancel_at: (s.desired_state == "cancelled").then_some(cancel.observed_at_ms),
+            outcome: s
+                .resolution
+                .as_ref()
+                .map(|o| OUTCOMES.into_iter().find(|x| *x == o).unwrap()),
+        };
+        check(&mut scratch, &mut observer, &input, &model);
+        // A new qualified read, not an automatic replay of a failed CAS,
+        // supplies the fresh version if the Job remains unresolved.
+        let fresh = receipt(&input, &model, outcome);
+        let call = clock.elapsed().as_nanos() as u64;
+        let fresh_outcome = observer.commit_terminal_no_artifacts(&fresh).unwrap();
+        let response = match fresh_outcome {
+            PgTerminalOutcome::Committed(id) => {
+                assert_eq!(id, input.job_id);
+                "committed"
+            }
+            PgTerminalOutcome::Existing(id) => {
+                assert_eq!(id, input.job_id);
+                "existing"
+            }
+        };
+        assert_eq!(
+            response,
+            if model.outcome.is_none() {
+                "committed"
+            } else {
+                "existing"
+            }
+        );
+        history.push(serde_json::json!({"client":5,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"fresh_terminal","response":response}));
+        // Lose the local receipt, reconnect, observe, then exact replay.
+        drop(observer);
+        let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        let call = clock.elapsed().as_nanos() as u64;
+        let PgJobReadback::Observed(s) = observer
+            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+            .unwrap()
+        else {
+            panic!("recovery read")
+        };
+        history.push(serde_json::json!({"client":6,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"observe","response":format!("{}:{}:{}:{}",s.desired_state,s.resolution.as_deref().unwrap_or("pending"),s.attempt_row_version,s.reservation_state)}));
+        let expected = Model {
+            outcome: Some(outcome),
+            ..model
+        };
+        check(&mut scratch, &mut observer, &input, &expected);
+        let call = clock.elapsed().as_nanos() as u64;
+        assert_eq!(
+            observer.commit_terminal_no_artifacts(&fresh).unwrap(),
+            PgTerminalOutcome::Existing(input.job_id.clone())
+        );
+        history.push(serde_json::json!({"client":6,"call":call,"returned":clock.elapsed().as_nanos() as u64,"action":"fresh_terminal","response":"existing"}));
+        check(&mut scratch, &mut observer, &input, &expected);
+        eprintln!(
+            "MIXED_HISTORY {}",
+            serde_json::json!({"round":round,"outcome":outcome,"operations":history})
+        );
+    }
+}
