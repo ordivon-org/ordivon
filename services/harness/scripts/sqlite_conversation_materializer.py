@@ -17,8 +17,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-try:
-    from conversation_relay_carrier import (
+if __package__:
+    from .conversation_relay_carrier import (
         CarrierConflict,
         CarrierMaterializationReceipt,
         CarrierMaterializationRequest,
@@ -27,8 +27,8 @@ try:
         TargetPreEffectFailure,
         ConversationMaterializationTarget,
     )
-except ModuleNotFoundError:
-    from scripts.conversation_relay_carrier import (
+else:
+    from conversation_relay_carrier import (
         CarrierConflict,
         CarrierMaterializationReceipt,
         CarrierMaterializationRequest,
