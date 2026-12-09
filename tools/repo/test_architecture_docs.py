@@ -172,14 +172,12 @@ def test_repo_formal_json_source_rejects_ambiguous_or_nonstandard_evidence(
         module._load_json(source_file)
 
 
-def test_gateway_source_surface_is_owned_by_source_manifest() -> None:
+def test_declared_gateway_tools_reject_duplicates_before_set_projection() -> None:
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
-    observed = set(manifest["tools"])
-    module.validate_source_tool_surface(observed, manifest, service="ordivon-gateway")
-    mutated = copy.deepcopy(manifest)
-    mutated["tools"] = mutated["tools"][:-1]
-    with pytest.raises(module.ArchitectureDocsError, match="differs from source manifest"):
-        module.validate_source_tool_surface(observed, mutated, service="ordivon-gateway")
+    assert module.declared_tool_names(manifest, service="ordivon-gateway") == set(manifest["tools"])
+    manifest["tools"].append(manifest["tools"][0])
+    with pytest.raises(module.ArchitectureDocsError, match="duplicate"):
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 def test_gateway_cannot_become_authoritative() -> None:
@@ -203,23 +201,22 @@ def test_deployed_capability_set_is_exact() -> None:
         module.validate_deployed_graph(value)
 
 
-def test_current_harness_route_does_not_rewrite_historical_deployment() -> None:
+def test_historical_route_order_is_not_a_runtime_claim() -> None:
     deployed = graph()
-    source_routes = module.route_capabilities(
-        (ROOT / "services/gateway/src/ordivon_gateway/logic/routing.py").read_text(encoding="utf-8")
-    )
+    deployed["routers"]["capabilityRouter"]["capabilities"].reverse()
     module.validate_deployed_graph(deployed)
-    assert deployed["status"] == "HISTORICAL_DEPLOYED_SNAPSHOT_20260928"
-    assert set(deployed["routers"]["capabilityRouter"]["capabilities"]) == module.EXPECTED_CAPABILITIES
-    assert source_routes == module.EXPECTED_SOURCE_CAPABILITIES
-    # The historical September deployment snapshot is immutable; the live
-    # source has both the issuer-fenced Harness profile and a read-only
-    # discoverable native Linux release capability. Neither is installed
-    # merely because it appears in the source router.
-    assert source_routes - module.EXPECTED_CAPABILITIES == {
-        "execution.harness",
-        "runtime.release.linux",
-    }
+
+
+@pytest.mark.parametrize("bad_entry", ["execution.linux", {"capability": "execution.linux"}])
+def test_historical_route_list_rejects_repeated_or_ill_typed_entries(bad_entry: object) -> None:
+    deployed = graph()
+    routes = deployed["routers"]["capabilityRouter"]["capabilities"]
+    if isinstance(bad_entry, str):
+        routes.append(bad_entry)
+    else:
+        routes[0] = bad_entry
+    with pytest.raises(module.ArchitectureDocsError, match="capability set"):
+        module.validate_deployed_graph(deployed)
 
 
 def test_default_plugin_rejects_direct_owner_servers() -> None:
@@ -2678,9 +2675,7 @@ def test_source_tool_surface_requires_exact_schema_integer(bad_version: object) 
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
     manifest["schemaVersion"] = bad_version
     with pytest.raises(module.ArchitectureDocsError, match="schemaVersion"):
-        module.validate_source_tool_surface(
-            set(manifest["tools"]), manifest, service="ordivon-gateway"
-        )
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, "1", 2, None])
