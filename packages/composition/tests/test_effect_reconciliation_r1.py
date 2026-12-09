@@ -280,6 +280,16 @@ def test_actual_pg_native_stop_lost_is_not_a_verified_terminal_effect(delivery):
     }
 
 
+@pytest.mark.parametrize("delivery", [None, "in_progress"])
+def test_terminal_without_committed_delivery_reconciles_original_operation(delivery):
+    result = qualify(
+        gateway_observation(state="completed", terminal=True, delivery=delivery, recovery=False)
+    )
+    assert result["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
+    assert result["automaticRetryAdmissible"] is False
+    assert result["providerEffectEstablished"] is False
+
+
 def test_active_operation_is_observed_not_retried():
     result = qualify(
         gateway_observation(state="started", terminal=False, delivery="in_progress", recovery=False)
@@ -401,7 +411,7 @@ def test_existing_cli_rejects_wrong_operation_and_emits_bounded_impact(tmp_path)
 
 
 def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstraction():
-    """288 classified abstract inputs; test relation, NOT proof of Python refinement.
+    """360 classified abstract inputs; test relation, NOT proof of Python refinement.
 
     The native pinned-TLC EffectReplayFence model exhausts this same input
     partition. Checking these concrete representative JSON inputs provides a
@@ -422,7 +432,7 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         ),
         (False, True),
         (False, True),
-        ("unknown", "in_progress", "committed", "reconciliation_required"),
+        (None, "unknown", "in_progress", "committed", "reconciliation_required"),
         (False, True),
     ):
         record = gateway_observation(
@@ -438,7 +448,8 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         )
         if (
             recovery
-            or delivery in {"unknown", "reconciliation_required"}
+            or delivery in {None, "unknown", "reconciliation_required"}
+            or (terminal and delivery == "in_progress")
             or state in {"reconcile_required", "lost", "orphaned"}
         ):
             expected = "RECONCILE_ORIGINAL_OPERATION"
@@ -462,4 +473,4 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         assert standings(result) == expected_standing
         assert result["selection"]["unindexedChangeRefs"] == ([] if indexed else [EFFECT])
         tested += 1
-    assert tested == 288
+    assert tested == 360

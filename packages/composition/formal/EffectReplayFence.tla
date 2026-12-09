@@ -16,7 +16,7 @@ vars == <<phase, remoteState, terminal, recovery, delivery, indexed,
 
 RemoteStates == {"started", "reconcile_required", "completed", "succeeded", "failed",
                  "timed_out", "cancelled", "lost", "orphaned"}
-DeliveryStates == {"unknown", "in_progress", "committed", "reconciliation_required"}
+DeliveryStates == {"missing", "unknown", "in_progress", "committed", "reconciliation_required"}
 Phases == {"new", "observed", "classified"}
 Recommendations == {"none", "observe", "reconcile", "verify"}
 Obligations == {"write", "client", "media"}
@@ -26,7 +26,8 @@ Obligations == {"write", "client", "media"}
 (* means only process delivery, never provider-effect completion.           *)
 (***************************************************************************)
 Decision(s, t, r, d) ==
-    IF r \/ d \in {"unknown", "reconciliation_required"}
+    IF r \/ d \in {"missing", "unknown", "reconciliation_required"}
+       \/ (t /\ d = "in_progress")
        \/ s \in {"reconcile_required", "lost", "orphaned"}
     THEN "reconcile"
     ELSE IF ~t THEN "observe"
@@ -105,6 +106,10 @@ UncertainNativeResolutionNeverVerifies ==
     phase = "classified" /\ remoteState \in {"lost", "orphaned"}
     => recommendation = "reconcile"
 
+VerificationRequiresCommittedDelivery ==
+    phase = "classified" /\ recommendation = "verify"
+    => terminal /\ delivery = "committed"
+
 NoEffectEstablishedFromProcessExit ==
     phase = "classified" => ~effectEstablished
 
@@ -144,7 +149,7 @@ ReconciliationIsUnreachable ==
 
 TerminalCommittedWithoutEffectIsUnreachable ==
     phase = "classified" =>
-      ~(terminal /\ delivery = "committed" /\ ~effectEstablished)
+      ~(terminal /\ delivery = "committed" /\ recommendation = "verify" /\ ~effectEstablished)
 
 UnindexedUncertaintyIsUnreachable ==
     phase = "classified" => indexed

@@ -86,7 +86,8 @@ def qualify_execution_effect_frontier(
     )
     if (
         recovery is True
-        or delivery in {"unknown", "reconciliation_required"}
+        or delivery in {None, "unknown", "reconciliation_required"}
+        or (observation["terminal"] and delivery == "in_progress")
         # An older installed PG owner may still project a durable LOST
         # control record as committed despite having no Runner result.
         # Trust neither the label nor exit code as a domain effect witness.

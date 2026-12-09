@@ -36,6 +36,7 @@ for invariant in ReconciliationIsUnreachable ReconciliationDeliveryIsUnreachable
     TerminalCommittedWithoutEffectIsUnreachable)
       grep -Fq 'terminal = TRUE' "$probe"
       grep -Fq 'delivery = "committed"' "$probe"
+      grep -Fq 'recommendation = "verify"' "$probe"
       grep -Fq 'effectEstablished = FALSE' "$probe";;
     UnindexedUncertaintyIsUnreachable)
       grep -Fq 'indexed = FALSE' "$probe"
