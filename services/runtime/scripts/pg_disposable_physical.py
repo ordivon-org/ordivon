@@ -16,7 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -213,6 +213,11 @@ def verify_native_selection(
         if line.startswith("test ") or line.startswith("test result:"):
             print(line[:230])
     if result.returncode:
+        # Diagnostics are not receipts. Retain libtest's bounded failure
+        # locations separately so missing fixture capabilities can be diagnosed.
+        for line in result.stdout.splitlines():
+            if "panicked at " in line and len(line) <= 500:
+                print("PG_FAILURE_LOCATION:", line, file=sys.stderr)
         raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
     count = exact_test_count(result.stdout, expected)
     print(f"PG_LIBTEST_ARTIFACT_SHA256={digest}")
@@ -235,11 +240,18 @@ def explicit_lane(lane: str) -> int:
     env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
     if quint and not shutil.which("quint", path=env.get("PATH")):
         raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
-    count = verify_native_selection(
-        compile_pg_test_binary(cargo, env, quint=quint),
-        env,
-        identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
-    )
+    # The full native inventory includes the original Harness source consumer.
+    # Reuse the same locked fixture as the existing disposable lane.
+    context = (nullcontext(None) if stage or quint else
+               tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp"))
+    with context as private:
+        if private is not None:
+            env = prepare_harness_python(env, Path(private))
+        count = verify_native_selection(
+            compile_pg_test_binary(cargo, env, quint=quint),
+            env,
+            identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
+        )
     label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
     print(f"{label}_PG18_PASS={count}/{count}")
     return 0

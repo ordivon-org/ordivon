@@ -38,6 +38,23 @@ class DisposablePg18Contract(unittest.TestCase):
         self.assertEqual(compile_binary.call_args, call("/qualified/cargo", env, quint=True))
         self.assertEqual(verify.call_args, call((Path("/native"), "digest"), env, identity=module.QUINT_CASE))
 
+    def test_full_explicit_lane_prepares_existing_harness_source_consumer(self) -> None:
+        original = {"ORDIVON_PG_TEST_DSN": "test-only", "PATH": "/qualified"}
+        def prepare(env, _private):
+            return {**env, "HARNESS_PG_PYTHON": "/qualified/harness-python"}
+        with (
+            patch.dict(module.os.environ, original, clear=True),
+            patch.object(module.shutil, "which", return_value="/qualified/cargo"),
+            patch.object(module, "prepare_harness_python", side_effect=prepare) as preparation,
+            patch.object(module, "compile_pg_test_binary", return_value=(Path("/native"), "digest")),
+            patch.object(module, "verify_native_selection", return_value=6) as verify,
+        ):
+            self.assertEqual(module.explicit_lane("--physical"), 0)
+        preparation.assert_called_once()
+        self.assertEqual(verify.call_args.args[1]["HARNESS_PG_PYTHON"], "/qualified/harness-python")
+        self.assertEqual(verify.call_args.args[1]["ORDIVON_PG_TEST_DSN"], "test-only")
+        self.assertIsNone(verify.call_args.kwargs["identity"])
+
     def test_quint_explicit_lane_requires_test_dsn_before_compile(self) -> None:
         with patch.dict(module.os.environ, {}, clear=True), patch.object(module, "compile_pg_test_binary") as compile_binary:
             self.assertEqual(module.explicit_lane("--quint-physical"), 2)
