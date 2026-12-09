@@ -32,7 +32,7 @@ from ordivon_harness.working_view import (
     compile_working_view,
 )
 
-from tests.test_p0_sqlite_agent_loop import FixedClock
+from tests.run_fixtures import FixedClock
 from tests.test_pc12b_multiturn_projection import private_contract
 
 

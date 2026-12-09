@@ -10,7 +10,7 @@ from ordivon_harness.ordivon.run_store_port import (
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.postgres_store import PostgresHarnessStore
 from tests.pg_test_support import isolated_harness_schema
-from tests.test_p0_sqlite_provider_store import MutableClock, contract
+from tests.run_fixtures import MutableClock, provider_contract as contract
 
 ROOT = Path(__file__).resolve().parents[1] / "src" / "ordivon_harness"
 

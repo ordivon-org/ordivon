@@ -32,13 +32,13 @@ from ordivon_harness.protocol import (
     HarnessToolStepStatus,
 )
 from ordivon_harness.ordivon.run_store_port import HarnessProviderCallRecoveryRequired, HarnessSuperseded
-import tests.test_p0_sqlite_tool_store as tool_fixture
+import tests.run_fixtures as tool_fixture
 from ordivon_harness.store import (
     HarnessEventAdmission, HarnessEventWrite, HarnessStore,
 )
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
-from tests.test_p0_sqlite_provider_store import (
-    MutableClock, contract, state, failure as provider_failure, result as provider_result,
+from tests.run_fixtures import (
+    MutableClock, provider_contract as contract, provider_state as state, provider_failure, provider_result,
 )
 
 
@@ -165,7 +165,7 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from ordivon_harness.cli import main as cli_main
-        from tests.test_p0_sqlite_agent_loop import (
+        from tests.run_fixtures import (
             contract as cli_contract, needs_input_result, completed_result,
         )
 

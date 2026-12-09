@@ -29,7 +29,7 @@ from ordivon_harness.structured_result_conformance import (
     validate_structured_result_instance,
 )
 
-from tests.test_p0_sqlite_agent_loop import FixedClock, contract as base_contract
+from tests.run_fixtures import FixedClock, contract as base_contract
 from tests.test_p1_procedural_capital import PROCEDURE_RESULT_SCHEMA
 
 
