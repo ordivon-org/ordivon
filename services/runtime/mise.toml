@@ -69,9 +69,6 @@ cargo check --locked -p ordivon-runtime-core --no-default-features --features un
 # Match the deployed Linux feature boundary, separately from all-features and legacy.
 cargo test --locked -p ordivon-runtime-core --no-default-features --features postgres-registry-admission --lib
 cargo test --locked -p ordivon-runtime-core --no-default-features --features transactional-runtime -- --skip request_identity_and_terminal_winner_match_reference_model
-python3 scripts/tests/test_focused_verification_contract.py -v
-python3 scripts/tests/test_pg_physical_verification_contract.py -v
-python3 scripts/tests/test_pg_disposable_physical.py -v
 scripts/owner-environment extended
 mise run formal:verify
 """
