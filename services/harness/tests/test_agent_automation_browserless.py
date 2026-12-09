@@ -1831,6 +1831,40 @@ class BrowserlessAutomationServiceTests(unittest.TestCase):
                     "bound",
                 )
 
+    def test_reconcile_reads_native_ready_confirmed_terminal_without_new_effect(self):
+        from sqlite_conversation_materializer import SQLiteConversationMaterializer
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            sp = root / "spec.json"
+            sp.write_text(json.dumps(spec()))
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(root))
+            )
+            request = service._materialization(service.load_spec(sp), "A01")
+            target = mock.Mock()
+            target.materialize.return_value = TargetMaterializationObservation(
+                standing=MaterializationStanding.READY_CONFIRMED,
+                evidence_digest="sha256:" + "a" * 64,
+            )
+            ledger = SQLiteConversationMaterializer(service.config.ledger, target)
+            original = ledger.materialize(request)
+            self.assertEqual(original.standing, MaterializationStanding.READY_CONFIRMED)
+            target.materialize.assert_called_once()
+            with mock.patch.object(service, "_temporal_admit") as temporal:
+                for _ in range(2):
+                    result = service.launch_reconcile(sp, "A01")
+                    self.assertEqual(result["effectId"], request.request_id)
+                    self.assertFalse(result["safeToResend"])
+                    self.assertEqual(
+                        result["census"]["materializations"][0]["materializationStanding"],
+                        "ready-confirmed",
+                    )
+                temporal.assert_not_called()
+            target.reconcile.assert_not_called()
+            target.materialize.assert_called_once()
+            self.assertEqual(ledger.reconcile(request), original)
+
     def test_reconcile_admission_reenters_pre_effect_failed_with_same_effect_identity(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
