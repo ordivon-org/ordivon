@@ -251,6 +251,9 @@ class PostgresStoreTransactionTests(unittest.TestCase):
                 ttl_ms=100,
                 now_ms=1_001,
             )
+            original = store.load_run(contract.harness_run_id)
+            events = store.list_run_events(contract.harness_run_id)
+            object_count = store.connection.execute("SELECT count(*) AS count FROM objects").fetchone()["count"]
             for event_kind in (
                 "harness.run-started",
                 "harness.run-resumed",
@@ -258,7 +261,7 @@ class PostgresStoreTransactionTests(unittest.TestCase):
                 "harness.completion-proposed",
             ):
                 with self.subTest(event_kind=event_kind):
-                    with self.assertRaisesRegex(ValueError, "unsupported Harness store event kind"):
+                    with self.assertRaises(ValueError):
                         store.append_event(
                             event_id=f"event:p0-dead-lifecycle:{event_kind.rsplit('-', 1)[-1]}",
                             harness_run_id=contract.harness_run_id,
@@ -269,6 +272,12 @@ class PostgresStoreTransactionTests(unittest.TestCase):
                             lease=lease,
                             lease_checked_at_ms=1_002,
                         )
+                    self.assertEqual(store.load_run(contract.harness_run_id), original)
+                    self.assertEqual(store.list_run_events(contract.harness_run_id), events)
+                    self.assertEqual(
+                        store.connection.execute("SELECT count(*) AS count FROM objects").fetchone()["count"],
+                        object_count,
+                    )
             self.assertEqual(store.load_run(contract.harness_run_id).revision, 1)
             self.assertTrue(store.release_run_lease(lease))
 
