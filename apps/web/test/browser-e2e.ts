@@ -20,9 +20,9 @@ const config: WebConfig = {
   sessionAbsoluteSeconds: 3600,
 };
 
-const chromiumExecutable = process.env.ORDIVON_WEB_CHROMIUM_EXECUTABLE;
-if (chromiumExecutable === undefined || chromiumExecutable === "") {
-  throw new Error("ORDIVON_WEB_CHROMIUM_EXECUTABLE is required");
+const chromiumExecutable = process.env.ORDIVON_WEB_CHROMIUM_EXECUTABLE ?? chromium.executablePath();
+if (chromiumExecutable === "") {
+  throw new Error("ORDIVON_WEB_CHROMIUM_EXECUTABLE must not be empty");
 }
 const bootstrapToken = config.bootstrapEnrollmentToken;
 if (bootstrapToken === undefined || bootstrapToken === "") {
