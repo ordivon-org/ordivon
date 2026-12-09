@@ -123,3 +123,33 @@ def test_protected_tree_positive_and_relevant_advance_negative(tmp_path):
         git("commit", "-qm", "relevant")
         git("push", "-q", "origin", "main")
         assert not deploy.protected_revision(rev)
+
+
+
+def test_worker_source_readiness_waits_for_exact_process(tmp_path):
+    root=tmp_path / "release"
+    expected=bytes(root / "scripts/artifact_temporal_worker.py")
+    with (
+        patch.object(deploy, "active", return_value=True),
+        patch.object(deploy.subprocess, "check_output", return_value="123\n"),
+        patch.object(deploy.Path, "resolve", side_effect=[tmp_path, root]),
+        patch.object(deploy.Path, "read_bytes", side_effect=[b"launcher\0", expected+b"\0"]),
+        patch.object(deploy.time, "sleep") as sleep,
+    ):
+        assert deploy.worker_source_pid(root)==123
+        sleep.assert_called_once()
+
+
+@pytest.mark.parametrize("wrong_cwd,wrong_argv", [(True, False), (False, True)])
+def test_worker_source_readiness_rejects_persistent_identity_mismatch(tmp_path,wrong_cwd,wrong_argv):
+    root=tmp_path / "release"
+    cwd=tmp_path if wrong_cwd else root
+    argv=b"launcher\0" if wrong_argv else bytes(root / "scripts/artifact_temporal_worker.py")+b"\0"
+    with (
+        patch.object(deploy, "active", return_value=True),
+        patch.object(deploy.subprocess, "check_output", return_value="123\n"),
+        patch.object(deploy.Path, "resolve", return_value=cwd),
+        patch.object(deploy.Path, "read_bytes", return_value=argv),
+    ):
+        with pytest.raises(RuntimeError, match="did not qualify"):
+            deploy.worker_source_pid(root,timeout=0)

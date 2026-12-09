@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -197,15 +198,31 @@ def atomic_unit(content: bytes)->None:
         if os.path.exists(name):os.unlink(name)
 
 
+def worker_source_pid(root: Path, *, timeout: float=10.0)->int:
+    # Type=simple reports started before the launcher has necessarily entered
+    # the qualified source directory and exec'd the actual Worker. Require the
+    # same exact source predicates, but observe them within a bounded window.
+    deadline=time.monotonic()+timeout
+    while True:
+        if active(UNIT):
+            pid=int(subprocess.check_output(['/usr/bin/systemctl','show',UNIT,'-p','MainPID','--value'],text=True,timeout=10))
+            if pid>0:
+                try:
+                    cwd=Path(f'/proc/{pid}/cwd').resolve(strict=True)
+                    argv=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+                except (FileNotFoundError,ProcessLookupError):
+                    pass
+                else:
+                    if cwd==root and os.fsencode(root/'scripts/artifact_temporal_worker.py') in argv:
+                        return pid
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise RuntimeError('Artifact worker source process did not qualify before deadline')
+        time.sleep(min(0.2,remaining))
+
+
 def worker_source_health(root: Path)->None:
-    if not active(UNIT):
-        raise RuntimeError('Artifact worker inactive')
-    pid=int(subprocess.check_output(['/usr/bin/systemctl','show',UNIT,'-p','MainPID','--value'],text=True,timeout=10))
-    if pid<=0 or Path(f'/proc/{pid}/cwd').resolve()!=root:
-        raise RuntimeError('Artifact worker source process differs')
-    argv=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
-    if os.fsencode(root/'scripts/artifact_temporal_worker.py') not in argv:
-        raise RuntimeError('Artifact worker executable source differs')
+    pid=worker_source_pid(root)
 
     code = """
 import asyncio, socket, sys
