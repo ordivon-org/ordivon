@@ -103,7 +103,8 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             separate = (
                 ["stage::historical_pg_stage_is_not_an_admission_authority",
                  "windows::windows_pg_bundle_consumer_reads_real_admission_without_claiming_process",
-                 "linux::native_systemctl_missing_unit_is_explicit_negative_evidence"]
+                 "linux::native_systemctl_missing_unit_is_explicit_negative_evidence",
+                 "linux::pg_native_runner_cancel_wins_after_step_preparation_before_spawn"]
                 if lane == "physical" else []
             )
             full_inventory = [*names, *separate]
