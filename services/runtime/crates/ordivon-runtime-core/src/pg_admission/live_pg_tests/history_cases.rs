@@ -117,33 +117,27 @@ fn concurrent_history_oracle_rejects_two_terminal_winners_and_stale_cas() {
     assert_eq!(valid.len(), 1);
     assert_eq!(valid[0].cancel_at, Some(10));
     assert_eq!(valid[0].terminal, None);
-    assert!(
-        histories(
-            [Op::Cancel(10), failure],
-            [Reply::Recorded, Reply::Committed]
-        )
-        .is_empty()
-    );
+    assert!(histories(
+        [Op::Cancel(10), failure],
+        [Reply::Recorded, Reply::Committed]
+    )
+    .is_empty());
     assert_eq!(
         histories([failure, failure], [Reply::Committed, Reply::Existing]).len(),
         1
     );
     // A third actor cannot hide two conflicting winners or a stale CAS.
     let cancel = Op::Cancel(10);
-    assert!(
-        histories(
-            [failure, orphan, cancel],
-            [Reply::Committed, Reply::Committed, Reply::Aborted]
-        )
-        .is_empty()
-    );
-    assert!(
-        histories(
-            [failure, cancel, orphan],
-            [Reply::Blocked, Reply::Recorded, Reply::Committed]
-        )
-        .is_empty()
-    );
+    assert!(histories(
+        [failure, orphan, cancel],
+        [Reply::Committed, Reply::Committed, Reply::Aborted]
+    )
+    .is_empty());
+    assert!(histories(
+        [failure, cancel, orphan],
+        [Reply::Blocked, Reply::Recorded, Reply::Committed]
+    )
+    .is_empty());
     // Orphan must commit before cancellation and the conflicting terminal reply.
     let valid = histories(
         [failure, cancel, orphan],
