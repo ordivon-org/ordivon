@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-import tempfile
 import unittest
 
 from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunStopCode
@@ -9,7 +7,8 @@ from ordivon_harness.ordivon.model import ScriptedTurnAdapter
 from ordivon_harness.ordivon.agent_bridge import HarnessAgentBridge
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
 from ordivon_harness.working_view import (
     AgentWorkingSetTransitionProposal,
     HarnessWorkingSetPin,
@@ -70,7 +69,8 @@ class ForgedCallerIngressRuntimeBridge(HarnessRuntimeBridge):
 class CallerCognitionIngressTests(unittest.TestCase):
     @staticmethod
     def initialize(
-        root: Path,
+        dsn: str,
+        schema: str,
         suffix: str,
         *,
         max_model_calls: int = 6,
@@ -83,7 +83,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             max_model_calls=max_model_calls,
             max_tool_calls=max_tool_calls,
         )
-        store = SQLiteHarnessStore.initialize(root)
+        store = PostgresHarnessStore(dsn, schema=schema)
         store.create_run(run_contract)
         clock = FixedClock()
         continuity = EventSourcedRunContinuity(
@@ -198,7 +198,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
         return adapter, continuity.load_current_snapshot()
 
     def test_projected_resume_caller_input_is_visible_and_reopens_soft_gate(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -211,7 +211,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 _pin_a,
                 _pin_b,
-            ) = self.initialize(Path(directory) / "state", "visible-soft-gate")
+            ) = self.initialize(dsn, schema, "visible-soft-gate")
             first_adapter, retained = self.pause_after_search(
                 run_contract=run_contract,
                 continuity=continuity,
@@ -269,7 +269,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             store.close()
 
     def test_caller_ingress_survives_agent_working_set_transition(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -282,7 +282,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 pin_a,
                 pin_b,
-            ) = self.initialize(Path(directory) / "state", "survive-transition")
+            ) = self.initialize(dsn, schema, "survive-transition")
             pause_adapter = ScriptedTurnAdapter(
                 (
                     needs_input_turn(
@@ -353,8 +353,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             store.close()
 
     def test_next_needs_input_consumes_old_ingress_and_admits_only_new_reply(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -367,7 +366,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 _pin_a,
                 _pin_b,
-            ) = self.initialize(root, "consume-at-pause")
+            ) = self.initialize(dsn, schema, "consume-at-pause")
             first_pause = ScriptedTurnAdapter(
                 (needs_input_turn("pc110-consume-pause-1", "first caller reply required"),)
             )
@@ -415,7 +414,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             second_snapshot = continuity.load_current_snapshot()
             store.close()
 
-            with SQLiteHarnessStore(root) as reopened_store:
+            with PostgresHarnessStore(dsn, schema=schema) as reopened_store:
                 reopened = EventSourcedRunContinuity.open(
                     reopened_store,
                     run_contract.harness_run_id,
@@ -453,8 +452,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 self.assertTrue(reopened.doctor()["healthy"])
 
     def test_caller_ingress_reconstructs_after_tool_snapshot_and_process_loss(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -467,7 +465,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 _pin_a,
                 _pin_b,
-            ) = self.initialize(root, "cross-process")
+            ) = self.initialize(dsn, schema, "cross-process")
             first_pause_adapter = ScriptedTurnAdapter(
                 (needs_input_turn("pc110-cross-pause", "caller reply required"),)
             )
@@ -521,7 +519,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             retained_after_crash = continuity.load_current_snapshot()
             store.close()
 
-            with SQLiteHarnessStore(root) as reopened_store:
+            with PostgresHarnessStore(dsn, schema=schema) as reopened_store:
                 reopened = EventSourcedRunContinuity.open(
                     reopened_store,
                     run_contract.harness_run_id,
@@ -564,7 +562,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 self.assertTrue(reopened.doctor()["healthy"])
 
     def test_projected_resume_rejects_non_user_cognition_ingress(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -577,7 +575,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 _pin_a,
                 _pin_b,
-            ) = self.initialize(Path(directory) / "state", "reject-role")
+            ) = self.initialize(dsn, schema, "reject-role")
             adapter = ScriptedTurnAdapter(
                 (needs_input_turn("pc110-reject-pause", "caller reply required"),)
             )
@@ -627,8 +625,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
 
 
     def test_forged_caller_ingress_is_rejected_before_provider_dispatch(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -641,7 +638,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 _pin_a,
                 _pin_b,
-            ) = self.initialize(root, "forged-ingress")
+            ) = self.initialize(dsn, schema, "forged-ingress")
             pause_adapter = ScriptedTurnAdapter(
                 (needs_input_turn("pc110-forged-pause", "caller reply required"),)
             )
@@ -693,8 +690,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             store.close()
 
     def test_caller_ingress_provider_response_loss_replays_without_resend(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             (
                 store,
                 clock,
@@ -707,7 +703,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
                 _source_b,
                 _pin_a,
                 _pin_b,
-            ) = self.initialize(root, "provider-response-loss")
+            ) = self.initialize(dsn, schema, "provider-response-loss")
             _pause_adapter, retained = self.pause_after_search(
                 run_contract=run_contract,
                 continuity=continuity,
@@ -755,7 +751,7 @@ class CallerCognitionIngressTests(unittest.TestCase):
             retained_source = continuity.load_current_snapshot()
             store.close()
 
-            with SQLiteHarnessStore(root) as reopened_store:
+            with PostgresHarnessStore(dsn, schema=schema) as reopened_store:
                 reopened = EventSourcedRunContinuity.open(
                     reopened_store,
                     run_contract.harness_run_id,
@@ -794,11 +790,10 @@ class CallerCognitionIngressTests(unittest.TestCase):
 
 
     def test_caller_ingress_needs_model_content_but_not_tool_content_authority(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             clock = FixedClock()
             run_contract = cognition_contract("pc110-model-only-caller")
-            store = SQLiteHarnessStore.initialize(root)
+            store = PostgresHarnessStore(dsn, schema=schema)
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(
                 store,
