@@ -1527,7 +1527,7 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
     nodes = {n["id"]: n for n in plan["nodes"]}
     expected = {
         "RG1_SOURCE": {
-            "tools/repo/test_source_history_legos.py::source_history_legos.history",
+            "tools/repo/test_source_history_identity.py::source_history_legos.history",
             "tools/repo/test_architecture_docs.py::test_git01_graph_projection_has_exact_repository_owner_lego_registration",
         },
         "RG2_OWNER": {
