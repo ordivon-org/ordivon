@@ -165,28 +165,6 @@ def test_native_owner_retirement_contract(owner, tmp_path):
         }
 
 
-def test_expired_started_attempt_reconciles_exact_operation_and_fences_replay():
-    result = qualify()
-    assert result["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
-    assert result["automaticRetryAdmissible"] is False
-    assert result["providerEffectEstablished"] is False
-    assert result["proofReuseAdmissible"] is False
-    assert standings(result) == {
-        "proof:write": "UNKNOWN",
-        "proof:consumer": "UNKNOWN",
-        "proof:media": "REUSE_CANDIDATE",
-    }
-
-
-def test_terminal_success_and_committed_delivery_do_not_prove_domain_effect():
-    result = qualify(
-        gateway_observation(state="completed", terminal=True, delivery="committed", recovery=False)
-    )
-    assert result["recommendedNextRead"] == "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
-    assert result["automaticRetryAdmissible"] is False
-    assert standings(result)["proof:write"] == "UNKNOWN"
-
-
 @pytest.mark.parametrize("owner_id", ["runtime.linux", "runtime.windows", "runtime.harness"])
 @pytest.mark.parametrize("terminal", [False, True])
 def test_gateway_native_reconciliation_required_is_actionable_not_a_protocol_error(
@@ -278,30 +256,6 @@ def test_actual_pg_native_stop_lost_is_not_a_verified_terminal_effect(delivery):
         "proof:depends-on-effect": "UNKNOWN",
         "proof:independent": "REUSE_CANDIDATE",
     }
-
-
-@pytest.mark.parametrize("delivery", [None, "in_progress"])
-def test_terminal_without_committed_delivery_reconciles_original_operation(delivery):
-    result = qualify(
-        gateway_observation(state="completed", terminal=True, delivery=delivery, recovery=False)
-    )
-    assert result["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
-    assert result["automaticRetryAdmissible"] is False
-    assert result["providerEffectEstablished"] is False
-
-
-def test_active_operation_is_observed_not_retried():
-    result = qualify(
-        gateway_observation(state="started", terminal=False, delivery="in_progress", recovery=False)
-    )
-    assert result["recommendedNextRead"] == "OBSERVE_ORIGINAL_OPERATION"
-    assert result["automaticRetryAdmissible"] is False
-
-
-def test_undeclared_dynamic_effect_does_not_get_false_zero_impact():
-    result = qualify(indexed=False)
-    assert result["selection"]["unindexedChangeRefs"] == [EFFECT]
-    assert set(standings(result).values()) == {"UNKNOWN"}
 
 
 @pytest.mark.parametrize(
@@ -410,67 +364,54 @@ def test_existing_cli_rejects_wrong_operation_and_emits_bounded_impact(tmp_path)
     assert "identity mismatch" in altered.stderr
 
 
-def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstraction():
-    """360 classified abstract inputs; test relation, NOT proof of Python refinement.
-
-    The native pinned-TLC EffectReplayFence model exhausts this same input
-    partition. Checking these concrete representative JSON inputs provides a
-    finite correspondence witness, not proof of runtime/provider behavior.
-    """
-    tested = 0
-    for state, terminal, recovery, delivery, indexed in product(
-        (
-            "started",
-            "reconcile_required",
-            "completed",
-            "succeeded",
-            "failed",
-            "timed_out",
-            "cancelled",
-            "lost",
-            "orphaned",
-        ),
+@pytest.mark.parametrize("owner", ["runtime.linux", "runtime.windows", "runtime.harness"])
+def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstraction(owner):
+    """Exhaust model inputs plus concrete disposition and nullable recovery."""
+    op = f"ordivon-exec:v1:{owner}:operation-one"
+    effect = f"effect:{op}"
+    ordinary = {"started", "completed", "succeeded", "failed", "timed_out", "cancelled"}
+    # Specify admissible non-reconciliation relations, not the production branch order.
+    actions = {False: "OBSERVE_ORIGINAL_OPERATION", True: "VERIFY_DOMAIN_EFFECT_WITH_OWNER"}
+    admissible = {False: {"in_progress", "committed"}, True: {"committed"}}
+    for state, terminal, recovery, delivery, indexed, disposition in product(
+        sorted(ordinary | {"reconcile_required", "lost", "orphaned"}),
         (False, True),
-        (False, True),
+        (None, False, True),
         (None, "unknown", "in_progress", "committed", "reconciliation_required"),
         (False, True),
+        (None, "succeeded", "lost", "orphaned"),
     ):
-        record = gateway_observation(
-            state=state,
-            terminal=terminal,
-            recovery=recovery,
-            delivery=delivery,
+        obs = gateway_observation(
+            state=state, terminal=terminal, recovery=recovery, delivery=delivery
+        )
+        obs.update(owner_id=owner, operation_ref=op, execution_disposition=disposition)
+        g = graph(indexed=indexed)
+        if indexed:
+            g["authorityRefs"][0] = effect
+            g["obligations"][0]["dependsOn"] = [effect]
+        eligible = recovery is not True and state in ordinary and disposition in (None, "succeeded")
+        expected = (
+            actions[terminal]
+            if eligible and delivery in admissible[terminal]
+            else "RECONCILE_ORIGINAL_OPERATION"
         )
         result = qualify_execution_effect_frontier(
-            observation=record,
-            expected_operation_ref=OP,
-            proof_graph=graph(indexed=indexed),
+            observation=obs, expected_operation_ref=op, proof_graph=g
         )
-        if (
-            recovery
-            or delivery in {None, "unknown", "reconciliation_required"}
-            or (terminal and delivery == "in_progress")
-            or state in {"reconcile_required", "lost", "orphaned"}
-        ):
-            expected = "RECONCILE_ORIGINAL_OPERATION"
-        elif not terminal:
-            expected = "OBSERVE_ORIGINAL_OPERATION"
-        else:
-            expected = "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
         assert result["recommendedNextRead"] == expected
-        assert result["automaticRetryAdmissible"] is False
-        assert result["providerEffectEstablished"] is False
-        assert result["proofReuseAdmissible"] is False
-        expected_standing = (
-            {
-                "proof:write": "UNKNOWN",
-                "proof:consumer": "UNKNOWN",
-                "proof:media": "REUSE_CANDIDATE",
-            }
-            if indexed
-            else {"proof:write": "UNKNOWN", "proof:consumer": "UNKNOWN", "proof:media": "UNKNOWN"}
+        assert result["operationRef"] == op
+        assert result["effectRef"] == effect
+        assert not any(
+            result[key]
+            for key in (
+                "automaticRetryAdmissible",
+                "providerEffectEstablished",
+                "proofReuseAdmissible",
+            )
         )
-        assert standings(result) == expected_standing
-        assert result["selection"]["unindexedChangeRefs"] == ([] if indexed else [EFFECT])
-        tested += 1
-    assert tested == 360
+        assert standings(result) == {
+            "proof:write": "UNKNOWN",
+            "proof:consumer": "UNKNOWN",
+            "proof:media": "REUSE_CANDIDATE" if indexed else "UNKNOWN",
+        }
+        assert result["selection"]["unindexedChangeRefs"] == ([] if indexed else [effect])
