@@ -584,6 +584,42 @@ def test_ci_telemetry_counts_queued_and_running_separately() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("status", "conclusion", "step_started", "wait"),
+    [
+        ("queued", None, None, None),
+        ("pending", None, None, None),
+        ("requested", None, None, None),
+        ("waiting", None, None, None),
+        ("completed", "skipped", None, None),
+        ("completed", "cancelled", None, None),
+        ("completed", "success", None, None),
+        ("in_progress", None, "2026-09-23T00:00:01Z", 0.0),
+        ("completed", "success", "2026-09-23T00:00:01Z", 0.0),
+        ("completed", "failure", "2026-09-23T00:00:01Z", 0.0),
+    ],
+)
+def test_ci_telemetry_wait_requires_observed_runner_start(
+    status, conclusion, step_started, wait
+) -> None:
+    snapshot = ci_fixture()
+    run = snapshot.runs[0]
+    job = {
+        **snapshot.jobs["101"][0],
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": "2026-09-23T00:00:01Z",
+        "started_at": "2026-09-23T00:00:01Z",
+        "steps": [{"name": "Set up job", "started_at": step_started}] if step_started else [],
+    }
+    result = ci_module.project(ci_module.normalize(
+        ci_module.ProviderSnapshot("o/r", [run], {"101": [job]})
+    ))
+    assert result["runs"][0]["jobs"][0]["runnerWaitSeconds"] == wait
+    assert result["metrics"]["rootVerificationRunnerWaitSeconds"]["count"] == int(wait is not None)
+    assert result["runs"][0]["jobs"][0]["startedAt"] == job["started_at"]
+
+
 def ci_waste_annotation():
     return {
         "schemaVersion": 1,
