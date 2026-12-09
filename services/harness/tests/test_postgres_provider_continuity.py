@@ -27,7 +27,6 @@ from ordivon_harness.protocol import (
 )
 from ordivon_harness.run_state import state_from_dict
 from ordivon_harness.postgres_store import PostgresHarnessStore
-from ordivon_harness.store_errors import HarnessObjectMissing
 from tests.pg_test_support import isolated_harness_schema
 
 from tests.run_fixtures import (
@@ -44,7 +43,7 @@ DIGEST_C = "sha256:" + "c" * 64
 DIGEST_D = "sha256:" + "d" * 64
 
 
-class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
+class PostgresHarnessRunContinuityProviderTests(unittest.TestCase):
     def test_persisted_run_state_rejects_noninteger_wire_version(self) -> None:
         """The actual continuity decoder must not conflate 1 and True or 2 and 2.0."""
         run_id = "harness-run:p0-provider-001"
@@ -110,11 +109,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
 
     def prepare(
         self,
-        dsn: str,
-        schema: str,
         clock: MutableClock,
     ) -> tuple[PostgresHarnessStore, EventSourcedRunContinuity]:
-        store = PostgresHarnessStore(dsn, schema=schema)
+        store = PostgresHarnessStore(self.dsn, schema=self.schema)
         value = contract()
         store.create_run(value)
         provider = EventSourcedRunContinuity(
@@ -141,9 +138,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
         )
 
     def test_claim_dispatch_complete_reopens_from_independent_history(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, provider = self.prepare(dsn, schema, clock)
+            store, provider = self.prepare(clock)
             claimed = self.claim(provider)
             self.assertIsInstance(claimed.record, HarnessProviderCallRecordV4)
             self.assertEqual(claimed.record.status, HarnessProviderCallStatus.CLAIMED)
@@ -165,7 +162,7 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             revision = provider.caller_revision
             store.close()
 
-            with PostgresHarnessStore(dsn, schema=schema) as reopened:
+            with PostgresHarnessStore(self.dsn, schema=self.schema) as reopened:
                 fresh = EventSourcedRunContinuity(
                     reopened,
                     contract(),
@@ -193,9 +190,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
                 self.assertTrue(reopened.doctor(full=True)["healthy"])
 
     def test_live_claim_excludes_other_holder_and_expiry_allows_reclaim(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, first = self.prepare(dsn, schema, clock)
+            store, first = self.prepare(clock)
             claimed = self.claim(first)
             second = EventSourcedRunContinuity(
                 store,
@@ -213,9 +210,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             store.close()
 
     def test_dispatching_call_requires_recovery_instead_of_redispatch(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, first = self.prepare(dsn, schema, clock)
+            store, first = self.prepare(clock)
             claimed = self.claim(first)
             first.mark_provider_call_dispatching(claimed)
             fresh = EventSourcedRunContinuity(
@@ -229,9 +226,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             store.close()
 
     def test_dispatching_replay_does_not_take_run_lease_from_outcome_owner(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, winner = self.prepare(dsn, schema, clock)
+            store, winner = self.prepare(clock)
             claimed = self.claim(winner)
             dispatching = winner.mark_provider_call_dispatching(claimed)
             contender = EventSourcedRunContinuity(
@@ -261,14 +258,14 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             store.close()
 
     def test_dispatched_outcome_waits_for_transient_run_lease(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, winner = self.prepare(dsn, schema, clock)
+            store, winner = self.prepare(clock)
             claimed = self.claim(winner)
             dispatching = winner.mark_provider_call_dispatching(claimed)
             store.close()
 
-            blocker_store = PostgresHarnessStore(dsn, schema=schema)
+            blocker_store = PostgresHarnessStore(self.dsn, schema=self.schema)
             blocking_lease = blocker_store.acquire_run_lease(
                 contract().harness_run_id,
                 owner_id="test:transient-contender",
@@ -277,7 +274,7 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             )
 
             def commit_outcome():
-                with PostgresHarnessStore(dsn, schema=schema) as outcome_store:
+                with PostgresHarnessStore(self.dsn, schema=self.schema) as outcome_store:
                     outcome = EventSourcedRunContinuity(
                         outcome_store,
                         contract(),
@@ -302,9 +299,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
                 blocker_store.close()
 
     def test_safe_claim_failure_can_retry_only_after_budget_consumption(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, provider = self.prepare(dsn, schema, clock)
+            store, provider = self.prepare(clock)
             claimed = self.claim(provider)
             safe = failure(
                 claimed.record.provider_call_id,
@@ -337,9 +334,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             store.close()
 
     def test_ambiguous_dispatched_failure_becomes_unknown(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, provider = self.prepare(dsn, schema, clock)
+            store, provider = self.prepare(clock)
             claimed = self.claim(provider)
             dispatching = provider.mark_provider_call_dispatching(claimed)
             ambiguous = failure(
@@ -365,9 +362,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             store.close()
 
     def test_stale_completion_loser_does_not_write_result_object(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, winner = self.prepare(dsn, schema, clock)
+            store, winner = self.prepare(clock)
             claimed = self.claim(winner)
             dispatching = winner.mark_provider_call_dispatching(claimed)
             loser = EventSourcedRunContinuity(
@@ -386,11 +383,12 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
 
             loser._require_current_provider_call = interleave
             losing_result = result("loser")
-            losing_digest = canonical_digest(losing_result.to_dict())
+            result_digest = canonical_digest(losing_result.to_dict())
             with self.assertRaises(HarnessProviderCallRequestMismatch):
                 loser.complete_provider_call(dispatching, losing_result)
-            with self.assertRaises(HarnessObjectMissing):
-                store.inspect_object(losing_digest)
+            self.assertIsNone(store.connection.execute(
+                "SELECT digest FROM objects WHERE digest=%s", (result_digest,)
+            ).fetchone())
             retained = winner.load_current_provider_call()
             self.assertIsInstance(retained.record, HarnessProviderCallRecordV4)
             self.assertEqual(retained.record.result_digest, result("winner").digest)
@@ -399,9 +397,9 @@ class SQLiteHarnessRunContinuityProviderTests(unittest.TestCase):
             store.close()
 
     def test_provider_identity_rejects_different_request(self) -> None:
-        with isolated_harness_schema() as (dsn, schema):
+        with isolated_harness_schema() as (self.dsn, self.schema):
             clock = MutableClock()
-            store, provider = self.prepare(dsn, schema, clock)
+            store, provider = self.prepare(clock)
             self.claim(provider)
             source = provider.assignment_provider_source()
             with self.assertRaises(HarnessProviderCallRequestMismatch):

@@ -208,7 +208,7 @@ only the Owner's existing `HarnessRecoveryConsequence`,
 string must never bypass CANCEL_REQUESTED Runtime Job binding,
 EFFECT_DISPATCH_PENDING active-intent fencing, or recovery classification.
 Implementation: `src/ordivon_harness/protocol.py`. Native negative consumers:
-`tests/test_p0_sqlite_tool_store.py`, including `python -O` fault cases;
+`tests/test_postgres_tool_continuity.py`, including `python -O` fault cases;
 acceptance: `mise run verify`. This is Harness bounded-Run continuity, not
 external-effect truth and not a new status registry.
 
