@@ -1,0 +1,15 @@
+# Site-local transitional unit ownership. No executable or shared support ownership.
+pkgname=ordivon-runtime-lifecycle-units
+pkgver=0.1.2.rf90954599a9e
+pkgrel=1
+pkgdesc='Ordivon native PostgreSQL Workspace lifecycle systemd unit declarations'
+arch=('any')
+license=('Apache-2.0')
+depends=('systemd')
+options=('!strip' '!debug')
+source=('source.tar.gz')
+sha256sums=('02d3e5bc7c790826c1ded5aa0e7363e023cedbf24b5b801604155d1361bb865c')
+package() {
+  install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-runtime-lifecycle.service" "$pkgdir/etc/systemd/system/ordivon-runtime-lifecycle.service"
+  install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-runtime-lifecycle.timer" "$pkgdir/etc/systemd/system/ordivon-runtime-lifecycle.timer"
+}
