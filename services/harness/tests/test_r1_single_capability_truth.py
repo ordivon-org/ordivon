@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
-from pathlib import Path
-import tempfile
 import unittest
 
 from anc_canonical import canonical_bytes, canonical_digest
@@ -12,7 +10,8 @@ from ordivon_harness.ordivon.deepseek import DeepSeekSettings, DeepSeekTurnAdapt
 from ordivon_harness.ordivon.loop import RunBudget
 from ordivon_harness.ordivon.run_store_port import HarnessProviderCallRequestMismatch
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
 from ordivon_harness.ordivon.model import (
     AgentCallerIngressRef,
     AgentTurnCapabilities,
@@ -168,10 +167,9 @@ class R1SingleCapabilityTruthTests(unittest.TestCase):
         self.assertIsNotNone(result.working_set_transition)
 
     def test_continuity_rejects_same_provider_call_with_changed_capability_truth(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             value = provider_contract()
-            store = SQLiteHarnessStore.initialize(root)
+            store = PostgresHarnessStore(dsn, schema=schema)
             store.create_run(value)
             clock = MutableClock()
             continuity = EventSourcedRunContinuity(store, value, clock_ms=clock)
