@@ -173,79 +173,144 @@ fn pg18_admission_connection_terminated_at_commit_is_unknown_and_atomic() {
 #[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
 fn pg18_terminal_connection_terminated_at_commit_preserves_original_reservation() {
     let dsn = physical_pg_test_dsn();
-    let mut scratch = Scratch::new(&dsn);
-    scratch.qualify();
-    let input = payload(
-        "commit-cut-terminal",
-        "commit-cut-terminal-job",
-        "commit-cut-workspace",
-        2,
-    );
-    let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
-    observer.admit(&input).unwrap();
-    let receipt = PgTerminalNoArtifacts {
-        attempt_id: input.attempt_id.clone(),
-        expected_row_version: 0,
-        terminal_state: "orphaned".into(),
-        result_digest: "sha256:commit-cut-terminal-fixture".into(),
-        reason_code: "TEST_ONLY_TERMINAL_RECEIPT".into(),
-        exit_code: None,
-        finished_at_ms: input.created_at_ms + 1,
-        expected_source_sha256: input.expected_source_sha256.clone(),
-    };
-    let mut accepted = |scratch: &mut Scratch| {
-        assert_admission_counts(scratch, 1, 3);
-        let PgJobReadback::Observed(snapshot) = observer
-            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
-            .unwrap()
-        else {
-            panic!("preceding committed admission is not observable");
-        };
-        assert_eq!(
-            snapshot.current_attempt_id.as_deref(),
-            Some(input.attempt_id.as_str())
-        );
-        assert_eq!(snapshot.resolution, None);
-        assert_eq!(snapshot.attempt_state, "accepted");
-        assert_eq!(snapshot.reservation_state, "active");
-        assert_eq!(snapshot.attempt_row_version, 0);
-        assert_eq!(snapshot.result_digest, None);
-    };
-    let result = interrupt_commit(
-        &mut scratch,
-        &dsn,
-        "JOB_TERMINAL",
-        |writer| writer.commit_terminal_no_artifacts(&receipt),
-        &mut accepted,
-    );
-    assert!(
-        matches!(result, Err(PgAdmissionError::UnknownCommit)),
-        "terminal COMMIT interruption must remain UNKNOWN: {result:?}"
-    );
-    accepted(&mut scratch);
-    let mut retry = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
-    assert_eq!(
-        retry.commit_terminal_no_artifacts(&receipt).unwrap(),
-        PgTerminalOutcome::Committed(input.job_id.clone())
-    );
-    assert_eq!(
-        retry.commit_terminal_no_artifacts(&receipt).unwrap(),
-        PgTerminalOutcome::Existing(input.job_id.clone())
-    );
-    let PgJobReadback::Observed(snapshot) = observer
-        .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
-        .unwrap()
-    else {
-        panic!("committed terminal receipt is not observable");
-    };
-    assert_eq!(snapshot.attempt_id, input.attempt_id);
-    assert_eq!(snapshot.current_attempt_id, None);
-    assert_eq!(snapshot.resolution.as_deref(), Some("orphaned"));
-    assert_eq!(snapshot.reservation_state, "held_orphaned");
-    assert_eq!(
-        snapshot.result_digest.as_deref(),
-        Some(receipt.result_digest.as_str())
-    );
-    assert_eq!(snapshot.attempt_row_version, 1);
-    assert_admission_counts(&mut scratch, 1, 5);
+    for outcome in ["failed", "cancelled", "lost", "orphaned"] {
+        for cancelled in [false, true] {
+            let mut scratch = Scratch::new(&dsn);
+            scratch.qualify();
+            let input = payload(
+                "commit-cut-terminal",
+                "commit-cut-terminal-job",
+                "commit-cut-workspace",
+                2,
+            );
+            let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+            assert_eq!(
+                observer.admit(&input).unwrap(),
+                PgAdmissionOutcome::Created(input.job_id.clone())
+            );
+            let cancel = PgCancelIntent {
+                job_id: input.job_id.clone(),
+                observed_at_ms: input.created_at_ms + 1,
+                expected_source_sha256: input.expected_source_sha256.clone(),
+            };
+            if cancelled {
+                assert_eq!(
+                    observer.request_cancel_intent(&cancel).unwrap(),
+                    PgCancelOutcome::IntentRecorded(input.job_id.clone())
+                );
+            }
+            let version = i64::from(cancelled);
+            let events = 3 + version;
+            let receipt = PgTerminalNoArtifacts {
+                attempt_id: input.attempt_id.clone(),
+                expected_row_version: version,
+                terminal_state: outcome.into(),
+                result_digest: "sha256:commit-cut-terminal-fixture".into(),
+                reason_code: "TEST_ONLY_TERMINAL_RECEIPT".into(),
+                exit_code: None,
+                finished_at_ms: input.created_at_ms + 1 + version,
+                expected_source_sha256: input.expected_source_sha256.clone(),
+            };
+            let mut accepted = |scratch: &mut Scratch| {
+                assert_admission_counts(scratch, 1, events);
+                let PgJobReadback::Observed(snapshot) = observer
+                    .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+                    .unwrap()
+                else {
+                    panic!("preceding committed admission is not observable");
+                };
+                assert_eq!(snapshot.attempt_id, input.attempt_id);
+                assert_eq!(
+                    snapshot.current_attempt_id.as_deref(),
+                    Some(input.attempt_id.as_str())
+                );
+                assert_eq!(snapshot.resolution, None);
+                assert_eq!(snapshot.attempt_state, "accepted");
+                assert_eq!(snapshot.reservation_state, "active");
+                assert_eq!(snapshot.attempt_row_version, version);
+                assert_eq!(snapshot.result_digest, None);
+                assert_eq!(
+                    snapshot.desired_state,
+                    if cancelled { "cancelled" } else { "run" }
+                );
+                assert_eq!(
+                    snapshot.termination_intent,
+                    if cancelled {
+                        "stop_requested"
+                    } else {
+                        "natural"
+                    }
+                );
+            };
+            let result = interrupt_commit(
+                &mut scratch,
+                &dsn,
+                "JOB_TERMINAL",
+                |writer| writer.commit_terminal_no_artifacts(&receipt),
+                &mut accepted,
+            );
+            assert!(
+                matches!(result, Err(PgAdmissionError::UnknownCommit)),
+                "terminal COMMIT interruption must remain UNKNOWN: {result:?}"
+            );
+            accepted(&mut scratch);
+            // The private controller has proved rollback at the pre-COMMIT
+            // barrier. This is not permission to blindly retry an UNKNOWN.
+            let mut retry = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+            assert_eq!(
+                retry.commit_terminal_no_artifacts(&receipt).unwrap(),
+                PgTerminalOutcome::Committed(input.job_id.clone())
+            );
+            assert_eq!(
+                retry.commit_terminal_no_artifacts(&receipt).unwrap(),
+                PgTerminalOutcome::Existing(input.job_id.clone())
+            );
+            let PgJobReadback::Observed(snapshot) = observer
+                .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+                .unwrap()
+            else {
+                panic!("committed terminal receipt is not observable");
+            };
+            assert_eq!(snapshot.attempt_id, input.attempt_id);
+            assert_eq!(snapshot.current_attempt_id, None);
+            assert_eq!(snapshot.resolution.as_deref(), Some(outcome));
+            assert_eq!(
+                snapshot.reservation_state,
+                if outcome == "orphaned" {
+                    "held_orphaned"
+                } else {
+                    "released"
+                }
+            );
+            assert_eq!(
+                snapshot.result_digest.as_deref(),
+                Some(receipt.result_digest.as_str())
+            );
+            assert_eq!(snapshot.attempt_row_version, version + 1);
+            assert_eq!(
+                snapshot.desired_state,
+                if cancelled { "cancelled" } else { "run" }
+            );
+            assert_eq!(
+                snapshot.termination_intent,
+                if cancelled {
+                    "stop_requested"
+                } else {
+                    "natural"
+                }
+            );
+            assert_admission_counts(&mut scratch, 1, events + 2);
+            let kinds: Vec<String> = scratch.admin.query(
+                "SELECT event_type FROM job_events WHERE job_id=$1 AND event_sequence>3 ORDER BY event_sequence",
+                &[&input.job_id],
+            ).unwrap().iter().map(|r|r.get(0)).collect();
+            let mut expected = Vec::new();
+            if cancelled {
+                expected.push("STOP_REQUESTED");
+            }
+            expected.extend(["PROCESS_EXITED", "JOB_TERMINAL"]);
+            assert_eq!(kinds, expected, "{outcome} cancelled={cancelled}");
+            eprintln!("PG_COMMIT_CUT_MATRIX outcome={outcome} cancelled={cancelled}");
+        }
+    }
 }

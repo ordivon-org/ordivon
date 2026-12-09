@@ -69,7 +69,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 # Check the standalone Runner dependency closure before larger feature sets can mask it.
 cargo check --locked -p ordivon-runtime-core --no-default-features --features universal-executor --bin ordivon-runtime-runner
 # Match the deployed Linux feature boundary, separately from all-features and legacy.
-cargo test --locked -p ordivon-runtime-core --no-default-features --features postgres-registry-admission --lib
+cargo nextest run --locked -p ordivon-runtime-core --no-default-features --features postgres-registry-admission --lib --no-tests fail --retries 0
 scripts/owner-environment extended
 mise run formal:verify
 """
@@ -170,6 +170,26 @@ run = "python3 scripts/pg_disposable_physical.py --physical"
 [tasks."test:postgres-registry:disposable"]
 description = "Run native PG18 challenger tests in an isolated PostgreSQL instance; never inherit production DSN"
 run = "python scripts/pg_disposable_physical.py"
+
+
+[tasks."test:postgres-registry:quint"]
+description = "Optional dynamic Quint refinement using the existing isolated PG fixture; no repeated default suite"
+run = """
+set -euo pipefail
+quint_root=$(mise -C ../../tools/formal where github:informalsystems/quint)
+export PATH="$quint_root:$PATH"
+python3 scripts/pg_disposable_physical.py --quint
+"""
+
+
+[tasks."test:postgres-registry:quint-physical"]
+description = "Run only dynamic Quint refinement against an explicitly supplied PG18 test service"
+run = """
+set -euo pipefail
+quint_root=$(mise -C ../../tools/formal where github:informalsystems/quint)
+export PATH="$quint_root:$PATH"
+python3 scripts/pg_disposable_physical.py --quint-physical
+"""
 
 
 [tasks."test:postgres-registry:stage"]

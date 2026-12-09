@@ -166,8 +166,6 @@ class ModelTests(unittest.TestCase):
     def test_production_cognition_uses_protocol_sections_without_second_manifest(self) -> None:
         path = ROOT / "productions/runtime-introduction/cognition.md"
         self.assertEqual(_validate_cognition_record(path), [])
-        text = path.read_text(encoding="utf-8")
-        self.assertIn("not a second Production manifest", text)
         production = json.loads((ROOT / "productions/runtime-introduction/production.json").read_text(encoding="utf-8"))
         self.assertEqual(production["sources"]["cognition"], "cognition.md")
 

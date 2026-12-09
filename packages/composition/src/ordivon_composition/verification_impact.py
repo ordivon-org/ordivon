@@ -657,12 +657,47 @@ def select_impacted_obligations(
                 statuses[consumer] = statuses[dependency]
                 pending.append(consumer)
 
+    # Preserve unresolved causes even when a stronger standing dominates.
+    # Factor paths into edges rather than duplicating transitive cause sets.
+    causes = []
+    for kind, refs, action in (
+        ("OBSERVATION_UNRESOLVED", unknown - set(unindexed), "REOBSERVE_EXACT_REFERENCES"),
+        (
+            "DEPENDENCY_READSET_INCOMPLETE",
+            {identity for identity, claim in claims.items() if not claim["dependenciesComplete"]},
+            "QUALIFY_DEPENDENCY_READSET",
+        ),
+        ("RECURSIVE_ASSUMPTION", cyclic, "DISCHARGE_RECURSIVE_OBLIGATIONS"),
+    ):
+        if refs:
+            causes.append({"kind": kind, "refs": sorted(refs), "nextAction": action})
+    if unindexed:
+        causes.append(
+            {
+                "kind": "UNINDEXED_REFERENCE",
+                "refs": unindexed,
+                "nextAction": "QUALIFY_REFERENCE_MEMBERSHIP",
+                "scope": "ALL_OBLIGATIONS",
+            }
+        )
+
     projection = {
         "kind": "ordivon.task-local-obligation-impact",
         "truthRole": "rebuildable-non-authoritative-selection",
         "standingByObligation": [
             {"id": identity, "standing": statuses[identity]} for identity in sorted(claims)
         ],
+        "resolutionFrontier": {
+            "causes": causes,
+            "affectedDependencyEdges": [
+                {"dependency": dependency, "consumer": consumer}
+                for consumer in sorted(claims)
+                for dependency in sorted(claims[consumer]["dependsOn"])
+                if rank[statuses[dependency]] > 0
+            ]
+            if causes
+            else [],
+        },
         "unindexedChangeRefs": unindexed,
         "cyclicObligationIds": sorted(cyclic),
         "derivedRelationChangedRefs": sorted(derived_relation_changes),

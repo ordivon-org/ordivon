@@ -516,6 +516,7 @@ exit 0
                 [
                     "2,45,token,services/runtime",
                     "2,45,token,services/runtime",
+                    "2,45,token,tools/formal",
                     "2,45,token,domains/game",
                 ],
             )
@@ -2330,20 +2331,30 @@ exit 0
         finally:
             sys.path.pop(0)
         old_read = Path.read_text
-        group = '      codeql-release:\n        patterns: ["github/codeql-action/*"]\n'
-        catchall = '      same-dependency:\n        patterns: ["*"]\n        group-by: dependency-name\n'
-        for label, replacement in (
-            ("missing", catchall),
-            ("late", catchall + group),
-            ("split", group + "        group-by: dependency-name\n" + catchall),
-        ):
+        import yaml
+
+        for label in ("missing", "late", "split"):
             with self.subTest(case=label):
                 def read(path, *args, **kwargs):
                     text = old_read(path, *args, **kwargs)
-                    if path == DEPENDABOT:
-                        self.assertIn(group + catchall, text)
-                        return text.replace(group + catchall, replacement, 1)
-                    return text
+                    if path != DEPENDABOT:
+                        return text
+                    config = yaml.safe_load(text)
+                    groups = next(
+                        update["groups"] for update in config["updates"]
+                        if update["package-ecosystem"] == "github-actions"
+                    )
+                    group = groups.pop("codeql-release")
+                    if label == "late":
+                        groups["codeql-release"] = group
+                    elif label == "split":
+                        group["group-by"] = "dependency-name"
+                        update = next(
+                            row for row in config["updates"]
+                            if row["package-ecosystem"] == "github-actions"
+                        )
+                        update["groups"] = {"codeql-release": group, **groups}
+                    return yaml.safe_dump(config, sort_keys=False)
 
                 with mock.patch.object(Path, "read_text", read):
                     with self.assertRaisesRegex(AssertionError, "CodeQL release family"):
