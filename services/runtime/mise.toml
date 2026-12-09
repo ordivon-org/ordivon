@@ -45,6 +45,7 @@ fi
 ) 9>"$KANI_HOME/.setup.lock"
 cargo kani --version
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_pg_terminal_transition_matches_contract --default-unwind 32
+cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_win32_owner_identity_is_exact --default-unwind 8
 # Lifecycle and reservation properties use the storage-neutral source, without SQLite.
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_attempt_terminal_absorbing_and_resolution_equivalence --default-unwind 32
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_attempt_cancel_is_transition_or_stopping_replay --default-unwind 32
@@ -52,6 +53,7 @@ cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtim
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_preserves_held_orphan_fence --default-unwind 32
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_fails_closed_on_incomplete_evidence --default-unwind 32
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_rejects_mismatched_job_resolution --default-unwind 32
+cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_release_dispatch_safety_envelope --default-unwind 8
 """
 
 # Kani is opt-in so regular Rust checks do not download a large verifier.

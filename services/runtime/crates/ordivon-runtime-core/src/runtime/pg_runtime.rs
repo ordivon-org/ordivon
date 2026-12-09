@@ -286,6 +286,7 @@ fn decode<T: serde::de::DeserializeOwned>(s: &str) -> RuntimeResult<T> {
 
 mod artifact;
 mod claim;
+mod executable_roots;
 mod job;
 mod native_stop;
 mod node_query;
@@ -298,6 +299,7 @@ mod scheduling;
 mod windows_native;
 mod workspace;
 pub use claim::{WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest};
+pub use executable_roots::{normalize_executable_roots, ExecutableRootsPolicy};
 
 impl PgRuntime {
     pub fn new(config: PgRuntimeConfig) -> RuntimeResult<Self> {

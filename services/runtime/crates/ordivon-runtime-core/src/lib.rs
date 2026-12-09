@@ -54,6 +54,8 @@ pub use universal::run_job_runner;
 pub use runtime::inspect_incremental_cache;
 #[cfg(feature = "runtime-contract")]
 pub use runtime::observe_storage_pressure;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::release_dispatch;
 
 #[cfg(feature = "runtime-contract")]
 pub use runtime::{
@@ -128,8 +130,8 @@ pub use runtime::{
     any(target_os = "linux", windows)
 ))]
 pub use runtime::pg_runtime::{
-    PgRuntime, PgRuntimeConfig, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
-    WorkspaceClaimReserveRequest,
+    normalize_executable_roots, ExecutableRootsPolicy, PgRuntime, PgRuntimeConfig,
+    WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest,
 };
 
 #[cfg(all(

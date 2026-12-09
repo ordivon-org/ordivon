@@ -1317,7 +1317,7 @@ pub enum PgWindowsOwnerState {
 }
 
 /// Predicate pure enough to falsify on all hosts before using Windows API calls.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, kani))]
 fn same_win32_owner(
     expected_pid: u64,
     expected_birth: u64,
@@ -1680,5 +1680,41 @@ mod qualified_pg18_preflight_tests {
             &[&input.job_id],
         ).unwrap();
         assert!(inspect().unwrap_err().contains("lifecycle inconclusive"));
+    }
+}
+
+#[cfg(kani)]
+mod kani_owner_identity_proofs {
+    use super::same_win32_owner;
+
+    /// PID reuse is the hazard: ownership may only be claimed when the
+    /// expected PID and creation time are both valid and exactly equal to the
+    /// observed pair.
+    #[kani::proof]
+    fn proof_win32_owner_identity_is_exact() {
+        let expected_pid: u64 = kani::any();
+        let expected_birth: u64 = kani::any();
+        let observed_pid: u64 = kani::any();
+        let observed_birth: u64 = kani::any();
+        let same = same_win32_owner(expected_pid, expected_birth, observed_pid, observed_birth);
+
+        if same {
+            assert!(expected_pid > 0);
+            assert!(expected_pid <= u32::MAX as u64);
+            assert!(expected_birth > 0);
+            assert_eq!(expected_pid, observed_pid);
+            assert_eq!(expected_birth, observed_birth);
+        }
+        if expected_pid > 0
+            && expected_pid <= u32::MAX as u64
+            && expected_birth > 0
+            && expected_pid == observed_pid
+            && expected_birth == observed_birth
+        {
+            assert!(same);
+        }
+        if observed_pid != expected_pid || observed_birth != expected_birth {
+            assert!(!same);
+        }
     }
 }
