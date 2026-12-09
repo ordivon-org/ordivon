@@ -2850,16 +2850,15 @@ class ParallelRootVerificationTests(unittest.TestCase):
                       runner["run"])
         self.assertIn("paper_postgres", owners["services"])
         image = owners["services"]["paper_postgres"]["image"]
-        # Native matrix predicate is intentionally restricted to the two
-        # branches which consume the dynamically assigned service port.
+        # The three explicit service consumers are exercised by the routing test.
         condition, image_value = image.split(" && ", 1)
         self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'capital:verify') || "
-                         "contains(matrix.tasks, 'harness:queue'))")
+                         "contains(matrix.tasks, 'harness:queue') || "
+                         "contains(matrix.tasks, 'runtime:verify'))")
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
                          "$" + "{{ job.services.paper_postgres.ports['5432'] }}")
-        self.assertEqual(runner["run"].count("port=$PAPER_PG_PORT"), 4)
         self.assertNotIn("services", preflight)
         mechanics = jobs["repo-mechanics"]
         self.assertNotIn("needs", mechanics)
@@ -2911,6 +2910,11 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 '  [[ "$ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG" == 1 ]]\n'
                 'elif [[ "$*" == "run harness:queue" ]]; then\n'
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
+                'elif [[ "$*" == "run runtime:verify" ]]; then\n'
+                '  [[ -z "${ORDIVON_PG_TEST_DSN:-}" ]]\n'
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:physical" || '
+                '"$*" == "--cd services/runtime run test:postgres-registry:quint-physical" ]]; then\n'
+                '  [[ "$ORDIVON_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 'fi\n'
                 'printf "%s\n" "$*" >> "$TRACE"\n')
             mock.chmod(0o755)
@@ -2928,7 +2932,10 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
-            for task in ("capital:verify", "harness:queue"):
+            env.pop("ORDIVON_PG_TEST_DSN", None)
+            env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
+            env["GATEWAY_OBSERVATION_FORMAL"] = "false"
+            for task in ("capital:verify", "harness:queue", "runtime:verify"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -2939,10 +2946,15 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 expected = ["run " + task]
                 if task == "capital:verify":
                     expected.append("--cd domains/capital run verify:nonlive:nautilus")
+                if task == "runtime:verify":
+                    expected.extend([
+                        "--cd services/runtime run test:postgres-registry:physical",
+                        "--cd services/runtime run test:postgres-registry:quint-physical",
+                    ])
                 self.assertEqual(calls, expected)
-            result, calls = run("runtime:verify", "")
+            result, calls = run("gateway:verify", "")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(calls, ["run runtime:verify"])
+            self.assertEqual(calls, ["run gateway:verify"])
 
     def test_required_check_fails_on_any_failed_or_skipped_required_lane(self) -> None:
         import os
