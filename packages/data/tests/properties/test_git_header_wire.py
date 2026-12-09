@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,14 +19,45 @@ from ordivon_data.git_identity import qualify_batch_sizes
 
 
 @pytest.mark.parametrize("algorithm", ["sha1", "sha256"])
-def test_native_git_header_bytes_are_not_universal_newlines(tmp_path, algorithm):
-    def git(*args, data=None):
+@pytest.mark.parametrize("ambient", [False, True])
+def test_native_git_header_bytes_are_not_universal_newlines(
+    tmp_path, algorithm, ambient, monkeypatch
+):
+    # Ask Git itself which variables select repository-local state.
+    local_names = subprocess.check_output(
+        ["/usr/bin/git", "rev-parse", "--local-env-vars"], text=True
+    ).splitlines()
+    fixture = tmp_path / "fixture"
+    fixture.mkdir()
+    foreign = tmp_path / "foreign"
+
+    def git_at(root, *args, data=None):
+        env = {
+            key: value for key, value in os.environ.items() if key not in local_names
+        }
         return subprocess.run(
-            ["/usr/bin/git", "-C", str(tmp_path), *args],
+            ["/usr/bin/git", "-C", str(root), *args],
             input=data,
+            env=env,
             check=True,
             capture_output=True,
         ).stdout
+
+    if ambient:
+        foreign.mkdir()
+        git_at(foreign, "init", "-q", "--object-format=" + algorithm)
+        (foreign / "keep.txt").write_text("independent owner fixture")
+        git_at(foreign, "add", "keep.txt")
+        witnesses = {
+            name: (foreign / ".git" / name).read_bytes()
+            for name in ("config", "index", "HEAD")
+        }
+        monkeypatch.setenv("GIT_DIR", str(foreign / ".git"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(foreign))
+        monkeypatch.setenv("GIT_INDEX_FILE", str(foreign / ".git" / "index"))
+
+    def git(*args, data=None):
+        return git_at(fixture, *args, data=data)
 
     git("init", "-q", "--object-format=" + algorithm)
     payload = b"abc\n\r\x00"
@@ -45,6 +77,11 @@ def test_native_git_header_bytes_are_not_universal_newlines(tmp_path, algorithm)
     ):
         with pytest.raises(ValueError):
             qualify_batch_sizes(malformed, expected, algorithm)
+    if ambient:
+        assert {
+            name: (foreign / ".git" / name).read_bytes() for name in witnesses
+        } == witnesses
+        assert (foreign / "keep.txt").read_text() == "independent owner fixture"
 
 
 @pytest.mark.parametrize("algorithm", ["sha1", "sha256"])
