@@ -305,7 +305,7 @@ def apply()->dict[str,Any]:
                 if current.is_symlink() and os.readlink(current)==target:switch(previous)
                 raise
             finally:tmp.unlink(missing_ok=True)
-        return {'schemaVersion':1,'kind':'artifact-openxml-environment-materialization-receipt','truthRole':'stable-openxml-method-runtime-materialization-not-subject-conformance','generationId':gid,'stableDotnet':lock['stableDotnet'],'stableValidator':lock['stableValidator'],'binding':binding,'externalEvidence':{'corpusId':external_evidence['corpusId'],'corpusResultDigest':external_evidence['corpusResultDigest'],'standing':external_evidence['standing'],'ivvStanding':external_evidence['ivvStanding'],'methodPromotion':external_evidence['methodPromotion']},'status':observed}
+        return {'schemaVersion':1,'kind':'artifact-openxml-environment-materialization-receipt','truthRole':'stable-openxml-method-runtime-materialization-not-subject-conformance','generationId':gid,'stableDotnet':str(base/'current/bin/dotnet'),'stableValidator':str(base/'current/bin/validate-openxml'),'binding':binding,'externalEvidence':{'corpusId':external_evidence['corpusId'],'corpusResultDigest':external_evidence['corpusResultDigest'],'standing':external_evidence['standing'],'ivvStanding':external_evidence['ivvStanding'],'methodPromotion':external_evidence['methodPromotion']},'status':observed}
 
 def main()->int:
     p=argparse.ArgumentParser();p.add_argument('--apply',action='store_true');args=p.parse_args();print(json.dumps(apply() if args.apply else plan(),sort_keys=True,indent=2));return 0
