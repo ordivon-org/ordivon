@@ -13,11 +13,11 @@ from typing import Protocol
 try:
     from chatgpt_provider_resource import canonical_chatgpt_resource
     from conversation_relay_carrier import CarrierMaterializationRequest, MaterializationStanding
-    from sqlite_conversation_materializer import TargetMaterializationObservation
+    from conversation_relay_carrier import TargetMaterializationObservation
 except ModuleNotFoundError:
     from scripts.chatgpt_provider_resource import canonical_chatgpt_resource
     from scripts.conversation_relay_carrier import CarrierMaterializationRequest, MaterializationStanding
-    from scripts.sqlite_conversation_materializer import TargetMaterializationObservation
+    from scripts.conversation_relay_carrier import TargetMaterializationObservation
 
 
 def _digest(raw: bytes) -> str:

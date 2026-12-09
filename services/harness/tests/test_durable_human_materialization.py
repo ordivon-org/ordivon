@@ -151,7 +151,7 @@ def test_handoff_receipt_is_private_and_verifiable(tmp_path: Path) -> None:
 
 
 def test_durable_human_resume_uses_cft_target_without_browserless_binding(tmp_path: Path) -> None:
-    from sqlite_conversation_materializer import TargetMaterializationObservation
+    from conversation_relay_carrier import TargetMaterializationObservation
     from conversation_relay_carrier import MaterializationStanding
 
     cfg = BrowserlessAutomationConfig.from_dict(config(tmp_path))
