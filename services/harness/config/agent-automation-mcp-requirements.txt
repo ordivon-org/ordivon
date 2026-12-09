@@ -17,6 +17,7 @@ pycparser==3.0
 pydantic-core==2.50.1
 pydantic==2.14.1
 pyjwt==2.13.0
+psycopg==3.3.6
 python-multipart==0.0.32
 rfc8785==0.1.4
 referencing==0.37.0
