@@ -249,15 +249,37 @@ def extract_metrics(normalized: dict[str, Any]) -> dict[str, Any]:
     return _aggregate_metrics(normalized, _attributed_episodes(episode_metrics(normalized)))
 
 
+def _observed_peak_floor(transitions: list[dict[str, Any]]) -> int:
+    # Compare instants, not equal-timestamp sort order. An unmatched observation
+    # witnesses one PR at that instant, not its membership at later instants.
+    by_pr = defaultdict(list)
+    for row in transitions:
+        by_pr[row["pr"]].append((instant(row["at"]), row["delta"]))
+    bounds = defaultdict(lambda: [0, 0])  # departures, arrivals of qualified spans
+    for rows in by_pr.values():
+        if any(at is None for at, _ in rows):
+            continue
+        start = None
+        for at, delta in sorted(rows, key=lambda event: (event[0], -event[1])):
+            counts = bounds[at]  # retain even a point witness without a closed span
+            if delta == 1:
+                start = at
+            elif start is not None:
+                if start < at:
+                    bounds[start][1] += 1
+                    counts[0] += 1
+                start = None
+    depth = peak = 0
+    for _, (leaves, joins) in sorted(bounds.items()):
+        depth -= leaves
+        peak = max(peak, depth + max(1, joins))
+        depth += joins
+    return peak
+
+
 def _aggregate_metrics(
     normalized: dict[str, Any], complete: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    depth = 0
-    peak = 0
-    for transition in normalized["queueTransitions"]:
-        depth = max(0, depth + int(transition["delta"]))
-        peak = max(peak, depth)
-
     all_runs = [
         run
         for episode in normalized["episodes"]
@@ -283,7 +305,7 @@ def _aggregate_metrics(
         "postVerificationMergeSeconds": summary(
             row["postVerificationMergeSeconds"] for row in complete
         ),
-        "observedPeakQueueDepthLowerBound": peak,
+        "observedPeakQueueDepthLowerBound": _observed_peak_floor(normalized["queueTransitions"]),
         "requeues": sum(row["requeues"] for row in complete),
         "unsuccessfulMergeGroupRuns": len(unsuccessful),
         "unsuccessfulMergeGroupExecutionSeconds": round(
