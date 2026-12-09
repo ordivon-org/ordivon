@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -166,11 +167,6 @@ def test_invalid_cli_never_emits_a_success_receipt(raw: str) -> None:
 def test_first_run_launcher_uses_pinned_stdlib_without_research_bootstrap() -> None:
     """New Agents must complete the read-only example without installing the research stack."""
     launcher = ROOT / "scripts/run-strategic-contribution-brief"
-    source = launcher.read_text(encoding="utf-8")
-    assert "run-capability-python" not in source
-    assert "uv sync" not in source
-    assert "mise" in source and "exec -- python" in source
-
     observed = subprocess.run(
         [str(launcher)],
         input=EXAMPLE.read_text(encoding="utf-8"),
@@ -186,3 +182,35 @@ def test_first_run_launcher_uses_pinned_stdlib_without_research_bootstrap() -> N
     assert plan["standing"] == "READ_ONLY_PROJECTION"
     assert plan["cashAfterMinor"] == 40000
     assert plan["executionAuthorized"] is False
+
+
+def test_first_run_launcher_invokes_only_the_stdlib_entrypoint(tmp_path: Path) -> None:
+    """Exercise the actual launcher with a minimal executable path and an argv witness."""
+    launcher = ROOT / "scripts/run-strategic-contribution-brief"
+    for name in ("bash", "dirname"):
+        executable = shutil.which(name)
+        assert executable is not None, name
+        (tmp_path / name).symlink_to(executable)
+    trace = tmp_path / "mise-argv.json"
+    mise = tmp_path / "mise"
+    mise.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['MISE_TRACE']).write_text(json.dumps(sys.argv[1:]))\n"
+        "assert sys.argv[1:4] == ['exec', '--', 'python']\n"
+        "os.execv(sys.executable, [sys.executable, '-S', *sys.argv[4:]])\n",
+        encoding="utf-8",
+    )
+    mise.chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path), ORDIVON_CAPITAL_MISE=str(mise),
+               MISE_TRACE=str(trace), PYTHONPATH="")
+    observed = subprocess.run(
+        [str(launcher)], input=EXAMPLE.read_text(encoding="utf-8"),
+        text=True, capture_output=True, cwd=ROOT, env=env, timeout=25, check=False,
+    )
+    assert observed.returncode == 0, observed.stderr
+    assert json.loads(trace.read_text()) == [
+        "exec", "--", "python", str(ROOT / "scripts/strategic_contribution_brief.py")
+    ]
+    assert json.loads(observed.stdout) == plan_strategic_contribution(request())
