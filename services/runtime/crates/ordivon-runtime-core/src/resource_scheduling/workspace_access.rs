@@ -178,10 +178,36 @@ mod scoped_workspace_business_tests {
         #![proptest_config(proptest::test_runner::Config::with_cases(2048))]
         #[test]
         fn borrowed_operator_preserves_previous_conflict_relation(
-            a in access_strategy(), b in access_strategy()
+            a in access_strategy(),
+            b in access_strategy(),
+            prefix in proptest::collection::vec("[a-z]{1,6}", 3..9),
         ) {
             proptest::prop_assert_eq!(a.conflicts(&b), reference_conflicts(&a, &b));
             proptest::prop_assert_eq!(a.conflicts(&b), b.conflicts(&a));
+
+            // Generate related paths rather than hoping independent random paths
+            // share a deep prefix. Siblings commute; ancestors conflict.
+            let parent = prefix.join("/");
+            let writer = |path: String| WorkspaceAccess {
+                read_paths: vec!["input".into()],
+                write_paths: vec![path],
+                ..Default::default()
+            };
+            let left = writer(format!("{parent}/left"));
+            let right = writer(format!("{parent}/right"));
+            let ancestor = writer(parent);
+            proptest::prop_assert!(!left.conflicts(&right));
+            proptest::prop_assert!(!right.conflicts(&left));
+            proptest::prop_assert!(ancestor.conflicts(&left));
+            proptest::prop_assert!(right.conflicts(&ancestor));
+
+            // Order and multiplicity of declared paths do not change conflicts.
+            let mut equivalent = a.clone();
+            equivalent.read_paths.reverse();
+            equivalent.write_paths.reverse();
+            equivalent.read_paths.extend(a.read_paths.clone());
+            equivalent.write_paths.extend(a.write_paths.clone());
+            proptest::prop_assert_eq!(a.conflicts(&b), equivalent.conflicts(&b));
         }
     }
 
