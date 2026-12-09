@@ -29,7 +29,7 @@ operator_lock="$repo/requirements-runtime-pg-operator.lock.txt"
 
 usage() {
   cat <<'TXT'
-usage: scripts/owner-environment bootstrap|doctor|test|lint|test-lifecycle|cold-start|extended
+usage: scripts/owner-environment bootstrap|doctor|test|lint|test-lifecycle|cold-start|extended|test-reclaim
 
 bootstrap   materialize pinned Python tooling and fetch Cargo.lock dependencies
 doctor      verify Rust toolchain, Cargo.lock, Python and exact Ruff tooling
@@ -38,6 +38,7 @@ lint        lint Python modules and executable Python entrypoints without Rust t
 test-lifecycle  non-qualifying lifecycle inner-loop using the current owner environment and Runtime inspector
 cold-start  prove the default test profile with fresh Python env and Cargo target directory
 extended    execute all 512 Registry reference-model property cases in 8 bounded native shards
+test-reclaim  execute existing native Workspace Activity/Reclaimer tests in a disposable socket-only PG instance
 
 Root/systemd/cgroup/MCP live acceptance remains `sudo scripts/local-acceptance run`.
 TXT
@@ -203,6 +204,11 @@ case "$mode" in
   bootstrap) bootstrap ;;
   doctor) doctor ;;
   test) run_tests ;;
+  test-reclaim)
+    ensure_materialized_environment
+    cd "$repo"
+    "$python_bin" scripts/pg_disposable_physical.py --reclaim
+    ;;
   lint) ensure_materialized_environment; cd "$repo"; lint_python_sources ;;
   test-lifecycle) run_lifecycle_tests ;;
   extended) run_extended ;;
