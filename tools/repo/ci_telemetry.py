@@ -76,10 +76,12 @@ class Gh(GitHubWorkflowReader):
 
 
 def termination_reason(run: dict[str, Any]) -> str:
-    if run.get("status") != "completed":
-        return "IN_PROGRESS"
-    conclusion = (run.get("conclusion") or "UNKNOWN").upper()
-    return conclusion
+    status = run.get("status")
+    if status == "completed":
+        return (run.get("conclusion") or "UNKNOWN").upper()
+    if status in ("queued", "pending", "requested", "waiting", "in_progress"):
+        return status.upper()
+    return "UNKNOWN"
 
 
 def default_economic_outcome(run: dict[str, Any], jobs: list[dict[str, Any]]) -> str:

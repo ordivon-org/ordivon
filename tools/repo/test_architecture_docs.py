@@ -543,6 +543,47 @@ def test_ci_telemetry_keeps_termination_separate_from_economic_judgment() -> Non
     assert all(run["economicOutcome"] == "UNCLASSIFIED" for run in result["runs"])
 
 
+@pytest.mark.parametrize(
+    ("status", "conclusion", "expected"),
+    [
+        ("queued", None, "QUEUED"),
+        ("pending", None, "PENDING"),
+        ("requested", None, "REQUESTED"),
+        ("waiting", None, "WAITING"),
+        ("in_progress", None, "IN_PROGRESS"),
+        ("completed", "success", "SUCCESS"),
+        ("completed", "cancelled", "CANCELLED"),
+        ("completed", "failure", "FAILURE"),
+        ("completed", None, "UNKNOWN"),
+        (None, None, "UNKNOWN"),
+        ("future_status", None, "UNKNOWN"),
+    ],
+)
+def test_ci_telemetry_preserves_provider_lifecycle(status, conclusion, expected) -> None:
+    snapshot = ci_fixture()
+    run = {**snapshot.runs[0], "status": status, "conclusion": conclusion}
+    snapshot = ci_module.ProviderSnapshot("o/r", [run], {"101": []})
+    result = ci_module.project(ci_module.normalize(snapshot))
+    assert result["runs"][0]["terminationReason"] == expected
+    assert result["metrics"]["terminationReasonCounts"] == {expected: 1}
+    if status != "completed":
+        assert result["runs"][0]["economicOutcome"] == "PENDING"
+
+
+def test_ci_telemetry_counts_queued_and_running_separately() -> None:
+    snapshot = ci_fixture()
+    runs = [
+        {**run, "status": status, "conclusion": None}
+        for run, status in zip(snapshot.runs, ("queued", "in_progress"))
+    ]
+    snapshot = ci_module.ProviderSnapshot("o/r", runs, {"101": [], "102": []})
+    result = ci_module.project(ci_module.normalize(snapshot))
+    assert result["metrics"]["terminationReasonCounts"] == {
+        "IN_PROGRESS": 1,
+        "QUEUED": 1,
+    }
+
+
 def ci_waste_annotation():
     return {
         "schemaVersion": 1,
