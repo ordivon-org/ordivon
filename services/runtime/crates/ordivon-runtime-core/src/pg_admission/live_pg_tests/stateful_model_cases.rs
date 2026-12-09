@@ -390,7 +390,7 @@ fn pg18_quint_itf_refines_admission_cancel_terminal() {
     let dsn = physical_pg_test_dsn();
     let traces: Vec<serde_json::Value> = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../formal/PgAdmissionTrace.itf.json"
+        "/tests/fixtures/PgAdmissionTrace.itf.json"
     )))
     .unwrap();
     assert!(!traces.is_empty());
