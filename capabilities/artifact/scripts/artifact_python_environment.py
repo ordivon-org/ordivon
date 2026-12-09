@@ -21,8 +21,6 @@ WRAPPER_SOURCE=ROOT/'scripts/artifact_python_wrapper.py'
 def selected_owner_tool(tool:str,override_env:str)->Path:
     return resolve_owner_tool(ROOT,tool,override_env)
 
-UV=selected_owner_tool('uv','ARTIFACT_UV')
-SYSTEM_PYTHON=selected_owner_tool('python','ARTIFACT_PYTHON')
 
 
 def sha(path:Path)->str:
@@ -66,22 +64,25 @@ def run(args:list[str],**kwargs:Any)->subprocess.CompletedProcess[str]:return su
 
 def project_status(lock:dict[str,Any])->dict[str,str]:
     cfg=lock['uvProject'];project=ROOT/cfg['path'];pyproject=project/'pyproject.toml';uvlock=project/'uv.lock'
-    if not UV.is_file() or not pyproject.is_file() or not uvlock.is_file():raise RuntimeError('Artifact Python uv authority is absent')
+    uv=selected_owner_tool('uv','ARTIFACT_UV')
+    interpreter=selected_owner_tool('python','ARTIFACT_PYTHON')
+    if not uv.is_file() or not pyproject.is_file() or not uvlock.is_file():raise RuntimeError('Artifact Python uv authority is absent')
     observed={'pyprojectSha256':'sha256:'+sha(pyproject),'uvLockSha256':'sha256:'+sha(uvlock)}
     if observed['pyprojectSha256']!=cfg['pyprojectSha256'] or observed['uvLockSha256']!=cfg['uvLockSha256']:raise RuntimeError('Artifact Python uv project digest drift')
-    check=run([str(UV),'lock','--check','--offline','--python',str(SYSTEM_PYTHON),'--project',str(project)],timeout=60)
+    check=run([str(uv),'lock','--check','--offline','--python',str(interpreter),'--project',str(project)],timeout=60)
     if check.returncode:raise RuntimeError('Artifact Python uv.lock is not frozen/current: '+check.stderr[-3000:])
     return {'project':str(project),**observed}
 
 
 def python_status(lock:dict[str,Any])->dict[str,str]:
-    if not SYSTEM_PYTHON.is_file():raise RuntimeError('Artifact Python interpreter authority is absent')
-    p=run([str(SYSTEM_PYTHON),'-c','import json,platform,sys;print(json.dumps({"version":platform.python_version(),"executable":sys.executable}))'],timeout=30)
+    interpreter=selected_owner_tool('python','ARTIFACT_PYTHON')
+    if not interpreter.is_file():raise RuntimeError('Artifact Python interpreter authority is absent')
+    p=run([str(interpreter),'-c','import json,platform,sys;print(json.dumps({"version":platform.python_version(),"executable":sys.executable}))'],timeout=30)
     if p.returncode:raise RuntimeError('Artifact Python interpreter probe failed: '+p.stderr[-2000:])
     observed=json.loads(p.stdout)
     if observed['version']!=lock['pythonRuntime']:raise RuntimeError(f"Artifact Python authority drifted: {observed['version']}")
-    resolved=SYSTEM_PYTHON.resolve(strict=True)
-    return {'version':observed['version'],'requestedPath':str(SYSTEM_PYTHON),'resolvedPath':str(resolved),'sha256':'sha256:'+sha(resolved)}
+    resolved=interpreter.resolve(strict=True)
+    return {'version':observed['version'],'requestedPath':str(interpreter),'resolvedPath':str(resolved),'sha256':'sha256:'+sha(resolved)}
 
 
 def dependency_probe(python:Path,expected:dict[str,str])->dict[str,Any]:
@@ -177,7 +178,8 @@ def build_generation(base:Path,lock:dict[str,Any],project:dict[str,str],python:d
     staging.mkdir(mode=0o700)
     try:
         venv=staging/'.venv';env={**os.environ,'UV_PROJECT_ENVIRONMENT':str(venv),'PYTHONDONTWRITEBYTECODE':'1'}
-        sync=run([str(UV),'sync','--frozen','--offline','--no-dev','--python',str(SYSTEM_PYTHON),'--project',project['project']],env=env,timeout=180)
+        uv=selected_owner_tool('uv','ARTIFACT_UV')
+        sync=run([str(uv),'sync','--frozen','--offline','--no-dev','--python',python['requestedPath'],'--project',project['project']],env=env,timeout=180)
         if sync.returncode:raise RuntimeError('offline frozen Artifact Python uv sync failed: '+sync.stderr[-5000:])
         observed=dependency_probe(pin_interpreter_in_venv(venv,python),lock['pythonPackages'])
         provenance=staging/'provenance';provenance.mkdir();shutil.copy2(ROOT/lock['uvProject']['path']/'pyproject.toml',provenance/'pyproject.toml');shutil.copy2(ROOT/lock['uvProject']['path']/'uv.lock',provenance/'uv.lock')

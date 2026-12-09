@@ -33,7 +33,7 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
         with patch.object(M, "run") as probe:
             probe.return_value.returncode = 0
             probe.return_value.stdout = json.dumps({
-                "version": "3.15.99", "executable": str(M.SYSTEM_PYTHON),
+                "version": "3.15.99", "executable": str(M.selected_owner_tool("python", "ARTIFACT_PYTHON")),
             })
             with self.assertRaisesRegex(RuntimeError, "authority drifted"):
                 M.python_status(lock)
