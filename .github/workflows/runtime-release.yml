@@ -410,25 +410,44 @@ jobs:
               recipe = native_recipe("pg-payload", payload)
               recipe = re.sub(r"(?m)^# Native PG payload from .*", "# Native PG payload from tagged source " + commit, recipe)
               (bundle / "PKGBUILD").write_text(recipe)
-              # The PG reclaimer is a distinct installed package owner, not an
-              # extra raw file inside the payload package. Bind its source to
-              # the same verified owner tree and retain its own native recipe.
-              reclaim_source = work / "reclaimer-source"
-              reclaim_source.mkdir(mode=0o755)
-              for relative in ("scripts/ordivon-runtime-pg-reclaim", "LICENSE"):
-                  target = reclaim_source / "source" / "services/runtime" / relative
-                  target.parent.mkdir(parents=True, exist_ok=True)
-                  target.write_bytes(git("show", commit + ":services/runtime/" + relative))
-                  target.chmod(0o750 if relative.startswith("scripts/") else 0o644)
-              reclaim_payload = archive(reclaim_source, ["source"])
-              reclaim_bundle = bundle / "reclaimer"
-              reclaim_bundle.mkdir(mode=0o755)
-              (reclaim_bundle / "source.tar.gz").write_bytes(reclaim_payload)
-              (reclaim_bundle / "PKGBUILD").write_text(native_recipe("pg-reclaimer", reclaim_payload))
+              # Every existing installed package partition has a same-cut
+              # native source input. Preserve the separate package owners.
+              source_packages = {
+                  "reclaimer": ("pg-reclaimer", {
+                      "scripts/ordivon-runtime-pg-reclaim": 0o750,
+                      "LICENSE": 0o644,
+                  }),
+                  "operator": ("pg-operator", {
+                      "scripts/ordivon-runtime-deploy": 0o755,
+                      "scripts/ordivon-runtime-pg-operator": 0o755,
+                      "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
+                      "scripts/ordivon_runtime_pg_operator.py": 0o644,
+                      "scripts/mcp_probe.py": 0o644,
+                      "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
+                      "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
+                      "LICENSE": 0o644,
+                  }),
+                  "lifecycle": ("lifecycle-units", {
+                      "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
+                      "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
+                  }),
+              }
+              for partition, (package, entries) in source_packages.items():
+                  package_source = work / (partition + "-source")
+                  for relative, mode in entries.items():
+                      target = package_source / "source" / "services/runtime" / relative
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(git("show", commit + ":services/runtime/" + relative))
+                      target.chmod(mode)
+                  package_payload = archive(package_source, ["source"])
+                  package_bundle = bundle / partition
+                  package_bundle.mkdir(mode=0o755)
+                  (package_bundle / "source.tar.gz").write_bytes(package_payload)
+                  (package_bundle / "PKGBUILD").write_text(native_recipe(package, package_payload))
               for path in bundle.rglob("*"):
                   if path.is_file():
                       path.chmod(0o644)
-              (root / "arch-package-source.tar.gz").write_bytes(archive(bundle, ["PKGBUILD", "source.tar.gz", "reclaimer"]))
+              (root / "arch-package-source.tar.gz").write_bytes(archive(bundle, ["PKGBUILD", "source.tar.gz", *source_packages]))
           PY_ARCH_SOURCE
 
       - name: Attest native Arch package source bundle

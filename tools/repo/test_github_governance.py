@@ -2115,9 +2115,30 @@ exit 0
             self.assertEqual(produce().returncode, 0)
             self.assertEqual((root / "arch-package-source.tar.gz").read_bytes(), bundle)
             with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
+                partitions = {
+                    "reclaimer": {
+                        "scripts/ordivon-runtime-pg-reclaim": 0o750,
+                        "LICENSE": 0o644,
+                    },
+                    "operator": {
+                        "scripts/ordivon-runtime-deploy": 0o755,
+                        "scripts/ordivon-runtime-pg-operator": 0o755,
+                        "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
+                        "scripts/ordivon_runtime_pg_operator.py": 0o644,
+                        "scripts/mcp_probe.py": 0o644,
+                        "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
+                        "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
+                        "LICENSE": 0o644,
+                    },
+                    "lifecycle": {
+                        "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
+                        "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
+                    },
+                }
                 self.assertEqual(set(archive.getnames()), {
-                    "PKGBUILD", "source.tar.gz", "reclaimer",
-                    "reclaimer/PKGBUILD", "reclaimer/source.tar.gz",
+                    "PKGBUILD", "source.tar.gz",
+                    *(path for name in partitions for path in
+                      (name, name + "/PKGBUILD", name + "/source.tar.gz")),
                 })
                 source = archive.extractfile("source.tar.gz").read()
                 payload_recipe = archive.extractfile("PKGBUILD").read()
@@ -2125,18 +2146,24 @@ exit 0
                 self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
                 self.assertIn(b"pkgrel=1\n", payload_recipe)
                 self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
-                reclaim = archive.extractfile("reclaimer/source.tar.gz").read()
-                recipe = archive.extractfile("reclaimer/PKGBUILD").read()
-                self.assertIn(("sha256sums=('"+sha(reclaim)+"')").encode(), recipe)
-                self.assertIn(b"depends=('ordivon-runtime-pg-payload'", recipe)
-                self.assertIn(b"pkgver=0.1.2\n", recipe)
-                self.assertIn(b"pkgrel=1\n", recipe)
-            with tarfile.open(fileobj=io.BytesIO(reclaim)) as archive:
-                for name in ("scripts/ordivon-runtime-pg-reclaim", "LICENSE"):
-                    entry = archive.getmember("source/services/runtime/" + name)
-                    self.assertEqual(entry.mode, 0o750 if name.startswith("scripts/") else 0o644)
-                    self.assertEqual(archive.extractfile(entry).read(),
-                                     git("show", commit + ":services/runtime/" + name))
+                for name, entries in partitions.items():
+                    payload = archive.extractfile(name + "/source.tar.gz").read()
+                    recipe = archive.extractfile(name + "/PKGBUILD").read()
+                    self.assertIn(("sha256sums=('"+sha(payload)+"')").encode(), recipe)
+                    self.assertIn(b"pkgver=0.1.2\n", recipe)
+                    self.assertIn(b"pkgrel=1\n", recipe)
+                    if name == "reclaimer":
+                        self.assertIn(b"depends=('ordivon-runtime-pg-payload'", recipe)
+                    if name == "lifecycle":
+                        self.assertIn(b"depends=('ordivon-runtime-pg-reclaimer'", recipe)
+                    with tarfile.open(fileobj=io.BytesIO(payload)) as source_archive:
+                        files = {entry.name for entry in source_archive if entry.isfile()}
+                        self.assertEqual(files, {"source/services/runtime/" + p for p in entries})
+                        for relative, mode in entries.items():
+                            entry = source_archive.getmember("source/services/runtime/" + relative)
+                            self.assertEqual(entry.mode, mode)
+                            self.assertEqual(source_archive.extractfile(entry).read(),
+                                             git("show", commit + ":services/runtime/" + relative))
             with tarfile.open(fileobj=io.BytesIO(source)) as archive:
                 for item in artifacts:
                     entry = archive.getmember("source/" + item["name"])
@@ -2154,7 +2181,7 @@ exit 0
                 result = produce()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 with tarfile.open(root / "arch-package-source.tar.gz") as archive:
-                    for name in ("PKGBUILD", "reclaimer/PKGBUILD"):
+                    for name in ("PKGBUILD", *(p + "/PKGBUILD" for p in partitions)):
                         self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name).read())
             for version in ("0.1.3-rc.1", "0.1.3+build", "00.1.3"):
                 identity_path.write_text(json.dumps({**identity, "version": version}))
