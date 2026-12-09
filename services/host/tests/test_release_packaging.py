@@ -51,9 +51,12 @@ if [ "$1" = "sync" ]; then
   test -f "$project/packaging/verify_release.py"
   if [ "$2" = "--check" ]; then
     test -x "$project/.venv/bin/python"
+    # Model the native uv editable cache's source metadata observation.
+    test "$(stat -c %z "$project/pyproject.toml")" = "$(cat "$project/.venv/source-ctime")"
     exit 0
   fi
   mkdir -p "$project/.venv/bin"
+  stat -c %z "$project/pyproject.toml" > "$project/.venv/source-ctime"
   cat > "$project/.venv/bin/python" <<'NATIVE_SDK_FAKE'
 #!/bin/sh
 set -eu
