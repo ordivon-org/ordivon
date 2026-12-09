@@ -13,15 +13,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  runtime-release:
-    name: runtime-release
+  release-source:
+    name: Validate immutable Runtime release source
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      repository_commit: ${{ steps.release.outputs.repository_commit }}
+      owner_commit: ${{ steps.release.outputs.owner_commit }}
+      owner_tree: ${{ steps.release.outputs.owner_tree }}
     steps:
       - name: Checkout exact tagged revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,27 +55,6 @@ jobs:
             exit 42
           fi
 
-      - name: Network - acquire verified Python via official GitHub API
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 platform/network/consumers/developer-egress/github_release_mise.py --python
-
-      - name: Network - acquire verified mise via official GitHub API
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 platform/network/consumers/developer-egress/github_release_mise.py
-
-      - name: Install monorepo toolchain
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          version: 2026.9.12
-          sha256: e79ae57945034903aee8aa2ea66b4c7ca9cd4f4edd5a8a78a589cbae6d0f428a
-          install: true
-          # A publishing job never restores caches from a PR/default branch.
-          cache: false
-
       - name: Bind Runtime tag to repository and owner revisions
         id: release
         shell: bash
@@ -98,6 +79,51 @@ jobs:
             echo "owner_commit=$owner_commit"
             echo "owner_tree=$owner_tree"
           } >> "$GITHUB_OUTPUT"
+
+
+  runtime-release:
+    name: runtime-release
+    needs: release-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Checkout exact tagged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind checkout to validated release source
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.release-source.outputs.repository_commit }}
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+
+      - name: Network - acquire verified Python via official GitHub API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 platform/network/consumers/developer-egress/github_release_mise.py --python
+
+      - name: Network - acquire verified mise via official GitHub API
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 platform/network/consumers/developer-egress/github_release_mise.py
+
+      - name: Install monorepo toolchain
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          version: 2026.9.12
+          sha256: e79ae57945034903aee8aa2ea66b4c7ca9cd4f4edd5a8a78a589cbae6d0f428a
+          install: true
+          # A publishing job never restores caches from a PR/default branch.
+          cache: false
 
       - name: Verify Runtime owner
         run: mise run runtime:verify
@@ -139,7 +165,7 @@ jobs:
             cd "$owner"
             python3 scripts/ordivon-runtime-deploy prepare \
               --source-repo "$owner" \
-              --commit "${{ steps.release.outputs.owner_commit }}" \
+              --commit "${{ needs.release-source.outputs.owner_commit }}" \
               --candidate-dir "$root/target/release" \
               --candidate-manifest "$root/candidate-manifest.json" \
               --cargo "$(command -v cargo)" \
@@ -153,11 +179,11 @@ jobs:
           identity = {
               "schemaVersion": 1,
               "tag": os.environ["GITHUB_REF_NAME"],
-              "repositoryCommit": "${{ steps.release.outputs.repository_commit }}",
+              "repositoryCommit": "${{ needs.release-source.outputs.repository_commit }}",
               "owner": "services/runtime",
-              "ownerCommit": "${{ steps.release.outputs.owner_commit }}",
-              "ownerTree": "${{ steps.release.outputs.owner_tree }}",
-              "version": "${{ steps.release.outputs.version }}",
+              "ownerCommit": "${{ needs.release-source.outputs.owner_commit }}",
+              "ownerTree": "${{ needs.release-source.outputs.owner_tree }}",
+              "version": "${{ needs.release-source.outputs.version }}",
           }
           (root / "release-identity.json").write_text(
               json.dumps(identity, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -295,7 +321,7 @@ jobs:
                 --repo "$GITHUB_REPOSITORY" \
                 --predicate-type "$predicate" \
                 --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
-                --source-digest "${{ steps.release.outputs.repository_commit }}" \
+                --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
                 --source-ref "$GITHUB_REF" > /dev/null
             done
           done
@@ -317,7 +343,7 @@ jobs:
 
   windows-postgresql-runtime-release:
     name: windows-postgresql-runtime-release
-    needs: runtime-release
+    needs: release-source
     runs-on: windows-2025
     timeout-minutes: 90
     permissions:
@@ -330,6 +356,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Bind checkout to validated release source
+        shell: pwsh
+        env:
+          RELEASE_COMMIT: ${{ needs.release-source.outputs.repository_commit }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:RELEASE_COMMIT) { exit 42 }
 
       - name: Build exact Windows PostgreSQL Runtime package
         shell: pwsh
