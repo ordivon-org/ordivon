@@ -151,3 +151,53 @@ def test_each_item_encoded_once_and_metadata_has_no_collection(monkeypatch):
     assert all(
         seen[2 * i] is item and seen[2 * i + 1]["items"] == [] for i, item in enumerate(items)
     )
+
+
+@given(
+    st.lists(item, max_size=24),
+    st.integers(1, 12),
+    st.integers(1, 12),
+    st.integers(0, 600),
+    st.integers(0, 600),
+)
+@settings(max_examples=120, deadline=None, derandomize=True)
+def test_fixed_source_pagination_composes_independently_of_partition(
+    generated, limit_a, limit_b, slack_a, slack_b
+):
+    # Unique, ordered cursors represent a stable finite source. Use the
+    # returned cursor, not the number of returned rows, to resume.
+    items = [
+        {**value, "cursor": f"{index:04d}"}
+        for index, value in enumerate(generated)
+    ]
+    one_item_budget = max(
+        [len(canonical_bytes({**_metadata(None, False), "items": []}))]
+        + [
+            len(canonical_bytes({**_metadata(value, more), "items": [value]}))
+            for value in items
+            for more in (False, True)
+        ]
+    )
+
+    def drain(limit, budget):
+        result = []
+        cursor = None
+        for _ in range(len(items) + 1):
+            remaining = [value for value in items if cursor is None or value["cursor"] > cursor]
+            page = _optimized(remaining[:limit], budget, len(remaining) > limit)
+            assert len(canonical_bytes(page)) <= budget
+            rows = page["items"]
+            result.extend(rows)
+            if not page["hasMore"]:
+                assert page["cursor"] == (rows[-1]["cursor"] if rows else None)
+                return result
+            assert rows
+            next_cursor = page["cursor"]
+            assert next_cursor == rows[-1]["cursor"]
+            assert cursor is None or next_cursor > cursor
+            cursor = next_cursor
+        pytest.fail("a finite fixed source did not terminate")
+
+    left = drain(limit_a, one_item_budget + slack_a)
+    right = drain(limit_b, one_item_budget + slack_b)
+    assert left == items == right
