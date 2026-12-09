@@ -1944,6 +1944,30 @@ class ConvergencePlanTests(unittest.TestCase):
                     MODULE.load_dependency_graph(path=path)
 
 
+    def test_dependency_policy_reuse_preserves_current_contents_and_owned_results(self) -> None:
+        source = MODULE.DEPENDENCY_PATH.read_text(encoding="utf-8")
+        baseline = MODULE.load_dependency_graph()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.toml"
+            path.write_text(source, encoding="utf-8")
+            graph = MODULE.load_dependency_graph(path=path)
+            self.assertEqual(graph, baseline)
+            graph.clear()
+            self.assertEqual(MODULE.load_dependency_graph(path=path), baseline)
+            parsed = MODULE._read_toml(path)
+            parsed["seams"].clear()
+            self.assertEqual(MODULE.load_dependency_graph(path=path), baseline)
+            for changed in ("[", source.replace("schema_version = 1", "schema_version = 2", 1)):
+                self.assertNotEqual(changed, source)
+                path.write_text(changed, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    MODULE.load_dependency_graph(path=path)
+            path.write_text(source, encoding="utf-8")
+            self.assertEqual(MODULE.load_dependency_graph(path=path), baseline)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                MODULE.load_dependency_graph(path=path)
+
     def test_dependency_graph_rejects_unknown_owner(self) -> None:
         content = """schema_version = 1
 kind = "ordivon.repo-owner-dependency-contracts"

@@ -10,6 +10,8 @@ import subprocess
 import tomllib
 from collections import deque
 from collections.abc import Iterable
+from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 import affected_owners
@@ -50,6 +52,15 @@ def _digest(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Parse only exact current contents; each caller owns its mutable result.
+# Neither the dependency graph nor the native task validation is cached.
+_parse_toml = lru_cache(maxsize=2)(tomllib.loads)
+
+
+def _read_toml(path: Path) -> dict:
+    return deepcopy(_parse_toml(path.read_text(encoding="utf-8")))
+
+
 def load_dependency_graph(
     owners: tuple[affected_owners.Owner, ...] = affected_owners.OWNERS,
     path: Path = DEPENDENCY_PATH,
@@ -57,7 +68,7 @@ def load_dependency_graph(
 ) -> dict[str, set[str]]:
     names = {owner.name for owner in owners}
     graph = {name: set() for name in names}
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data = _read_toml(path)
     if data.get("schema_version") != 1:
         raise ValueError("dependency contract schema_version must be 1")
     if data.get("truth_role") != "repository-boundary-policy-not-domain-authority":
@@ -354,7 +365,7 @@ def validate_queue_task_selection(
     # shell text as mathematical behavior or running effects.
     if requested_tasks:
         try:
-            declared = tomllib.loads(ROOT_TASKS_PATH.read_text(encoding="utf-8"))
+            declared = _read_toml(ROOT_TASKS_PATH)
         except (OSError, tomllib.TOMLDecodeError) as exc:
             raise ValueError("selected queue tasks require readable root mise.toml") from exc
         root_tasks = declared.get("tasks")
