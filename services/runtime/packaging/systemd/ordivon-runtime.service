@@ -1,14 +1,15 @@
 [Unit]
-Description=Ordivon Runtime
-After=network-online.target
+Description=Ordivon PostgreSQL Runtime
+After=network-online.target postgresql.service
 Wants=network-online.target
+Requires=postgresql.service
 
 [Service]
 Type=simple
 User=root
 Group=root
-EnvironmentFile=/etc/ordivon/ordivon-runtime.env
-ExecStart=/usr/local/libexec/ordivon/ordivon-runtime
+EnvironmentFile=/etc/ordivon/ordivon-runtime-pg-only.env
+ExecStart=/usr/local/libexec/ordivon/ordivon-runtime-pg
 Restart=always
 RestartSec=3
 TimeoutStopSec=20

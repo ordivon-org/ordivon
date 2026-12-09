@@ -30,11 +30,11 @@ related:
 
 ## Select the installed Runtime backend before operating it
 
-**Observed 2026-11-18 (Linux node `linux-pg`):** the connected systemd service runs the PG-native `ordivon-runtime-pg` binary with a resource-aware queue (`runtime.describe.globalExecutionLimit=null`). The native Windows `windows-main-r6-candidate` is a **separate** node whose PostgreSQL Writer cutover has not been accepted. This page's `transactional-runtime`, `registry.sqlite3`, legacy `ordivon-runtime-mcp` and fixed-count deployment examples are **source/legacy installation examples**, **not instructions to replace or reconfigure the installed Linux PG service**. Inspect the exact node's `runtime.describe`, systemd/SCM `ExecStart`, active Registry backend, deployed executable digest and release receipt first; use the existing [operator guide](guides/operator-runtime.md) for backend-qualified actions. A documented or packaged lifecycle timer does not prove the installed timer is enabled; the observed Linux timer was disabled/inactive. Do not enable reclaim without original Harness/Workspace consumer release evidence.
+The default Linux service uses the PostgreSQL-native `ordivon-runtime-pg` binary. Before operating an existing node, inspect its actual executable, backend, `runtime.describe`, and installed release receipt. Linux and native Windows have separate service management and qualification. The historical SQLite example and legacy release tooling are not PG installation instructions. Use the [operator guide](guides/operator-runtime.md) for backend-qualified actions. A packaged timer does not establish an installed or authorized retirement consumer.
 
 ## Goal
 
-Use the portable path to inspect or contribute from any supported Linux development environment. Use the real-system path only on an owner-trusted machine with systemd, cgroup v2, and root authority. Use the production path when installing the long-running service.
+Use the portable path to inspect or contribute from a supported Linux development environment. Production installation and recovery require the separate native PG operator contract; legacy acceptance is not a prerequisite for a new PG installation.
 
 ## Prerequisites
 
@@ -50,93 +50,31 @@ The repository fixes Rust 1.99.1 through `rust-toolchain.toml`. Python operation
 
 ## Steps
 
-Follow the portable, real-system, configuration, deployment, and first-use steps below in order.
+The source-development checks are separate from the production installation and recovery steps below.
 
-## 2. Run portable checks
+## 2. Run portable development checks
 
-```bash
-cargo fmt --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-targets --all-features
-cargo test -p ordivon-runtime-core --no-default-features --features transactional-runtime
-cargo build -p ordivon-runtime-core --bin ordivon-runtime-inspect --features operator-tools
-python3 -m unittest discover -s scripts/tests -v
-python3 scripts/check_docs.py
-scripts/local-acceptance check
-```
-
-These checks validate source formatting, Rust and Python behavior, migrations, Registry invariants, protocol schemas, deployment and rollback scripts, lifecycle policy, documentation ownership, local links, and the generated Tool reference. They do not execute the ignored systemd/cgroup tests.
-
-## 3. Run real system acceptance
-
-The complete acceptance path requires:
+Use the existing Runtime Owner verification task from the owner directory:
 
 ```bash
-cat /proc/1/comm
-cat /sys/fs/cgroup/cgroup.controllers
-sudo -n true
+mise run verify
 ```
 
-Then run:
+The task is a source-development contract, not a request to install or activate the service. It can retain explicit historical test obligations until their real consumers are retired.
 
-```bash
-sudo scripts/local-acceptance run
-```
+## 3. Qualify the physical installation
 
-The acceptance command:
+On Linux, qualify the real PG Server, Runner, source/epoch, service and MCP consumer, including restart and database compatibility. Use the backend-qualified procedure in [operations.md](operations.md). The legacy transactional acceptance and SQLite Inspector do not establish PG production readiness.
 
-1. builds the Runner and Runtime;
-2. runs the ignored systemd supervisor tests serially;
-3. runs the ignored transactional Runtime tests serially;
-4. starts a temporary loopback MCP instance;
-5. performs the public protocol journey;
-6. emits a digest-bound JSON receipt when an output path is supplied by the underlying acceptance script.
+## 4. Prepare the PostgreSQL installation
 
-Do not run this path on a machine that contains untrusted repositories or credentials you are unwilling to expose to a root-owned trusted-local execution service.
+The default Linux Unit consumes `/etc/ordivon/ordivon-runtime-pg-only.env` and the stable PG Server and Runner paths. Use `packaging/systemd/ordivon-runtime-pg-only.env.example` as a list of configuration inputs, not as an automatically qualified configuration.
 
-## 4. Configure the installed service
-
-Copy and edit the example outside the repository:
-
-```bash
-sudo install -d -m 0700 /etc/ordivon
-sudo install -m 0600 packaging/systemd/ordivon-runtime.env.example \
-  /etc/ordivon/ordivon-runtime.env
-sudo sh -c 'umask 077; head -c 48 /dev/urandom | base64 > /etc/ordivon/runtime-mcp.token'
-sudo editor /etc/ordivon/ordivon-runtime.env
-```
-
-At minimum:
-
-- keep `ORDIVON_BEARER_TOKEN_FILE` pointed at a private regular file containing at least 32 non-whitespace characters; the legacy inline `ORDIVON_BEARER_TOKEN` remains migration-only, and configuring both fails closed;
-- keep `ORDIVON_BIND` on loopback;
-- confirm `ORDIVON_EXEC_PATH` and `ORDIVON_EXEC_HOME` expose only intended trusted toolchains;
-- configure `ORDIVON_DEFAULT_RUNTIME_MS`, `ORDIVON_MAX_RUNTIME_MS`, `ORDIVON_MAX_OUTPUT_BYTES`, reconciliation cadence/batch size, and cache limits for the exact Runtime binary being installed;
-- for the legacy `ordivon-runtime-mcp` binary built by this guide, `ORDIVON_GLOBAL_MAX_CONCURRENCY` is a fixed Job-count limit: the example sets it to `16`, and omitting it defaults to `8` in `crates/ordivon-runtime-mcp/src/main.rs`. This is **not** the scheduling policy of every Runtime node. In particular, a separately installed PostgreSQL resource-aware node may report `globalExecutionLimit: null` through its own `runtime.describe`. Inspect the actual connected node and its installed release before applying a legacy example configuration; do not silently replace a dynamic-capacity installation with the legacy fixed-count profile.
-- enable Cloudflare Access trust only when the loopback origin is reachable exclusively through the operator-owned authenticated tunnel.
+The existing independent operator must provision a dedicated private PostgreSQL schema and role, verify the actual source/epoch qualification and migrate any existing state before selecting the service. Keep tokens and DSN private. Do not use the legacy SQLite Registry example, or infer PG qualification from a successfully copied executable.
 
 ## 5. Deploy with a receipt
 
-Do not copy binaries manually. Build, plan, apply, and verify through the canonical deployment script:
-
-```bash
-owner=$(pwd -P)
-git_root=$(git rev-parse --show-toplevel)
-repo_head=$(git -C "$git_root" rev-parse HEAD)
-commit=$(git -C "$owner" log -1 --format=%H "$repo_head" -- .)
-candidate="$owner/target/ordivon-release-candidates/$commit/release"
-manifest="$candidate/ordivon-deployment-manifest.json"
-cargo=$(command -v cargo)
-
-scripts/ordivon-runtime-deploy prepare \
-  --source-repo "$git_root" \
-  --commit "$commit" \
-  --candidate-dir "$candidate" \
-  --candidate-manifest "$manifest" \
-  --cargo "$cargo"
-```
-
-Continue with the exact `plan` and `apply` commands in [`operations.md`](operations.md). The deployment receipt binds the source commit, build toolchain identity, binary digests, installed digests, protocol lifecycle, and Tool catalog digest.
+For an existing qualified PG service, follow the PG-native release procedure in [operations.md](operations.md) using the installed operator configuration and exact source identity. Do not invoke the default legacy artifact build or copy binaries into an existing production installation. The first-install/independent-recovery path must also validate database compatibility, exact installed files, service identity and native MCP consumers; a package installation alone is not an acceptance receipt.
 
 ## Verification
 
