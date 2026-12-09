@@ -171,5 +171,9 @@ After executing an input- and source-closure-bound plan, call
 exitCode, and independently observed expectedReceiptDigest. It checks fixed
 retained evidence carrier hashes, input/profile/attempt identity and assertion
 consistency. QUALIFIED with mechanicalOk=false is a coherent negative.
-UNKNOWN is not a pass. This is local readback, not Runtime witness,
+UNKNOWN is not a pass. Inspect the observedExitCode and resolution (cause,
+subject, nextObservation). verifiedFiles retains already-checked carriers even
+when later evidence is missing; it does not qualify the whole receipt. Recovery
+rechecks the original selected identity, not a replay of the native operation.
+This is local readback, not Runtime witness,
 authentication, semantic evaluation or publication authority.
