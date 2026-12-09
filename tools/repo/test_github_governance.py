@@ -516,6 +516,7 @@ exit 0
                 [
                     "2,45,token,services/runtime",
                     "2,45,token,services/runtime",
+                    "2,45,token,tools/formal",
                     "2,45,token,domains/game",
                 ],
             )
