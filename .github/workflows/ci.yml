@@ -714,7 +714,7 @@ jobs:
             exit 43
           fi
           if [[ ! -f mise.toml || -L mise.toml ]] ||
-             ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' ||
+             ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' >/dev/null ||
              ! git --no-replace-objects show HEAD:mise.toml | cmp -s - mise.toml; then
             echo "ERROR: root task source differs from exact Git HEAD" >&2
             exit 43
@@ -773,7 +773,7 @@ jobs:
           # Source-qualify the selector before using it for native installs.
           for source in tools/repo/ci_owner_toolroots.py tools/repo/ci_mise_source_witness.py tools/repo/affected_owners.py tools/repo/owners.toml; do
             if [[ ! -f "$source" || -L "$source" ]] ||
-               ! git --no-replace-objects ls-tree HEAD -- "$source" | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' ||
+               ! git --no-replace-objects ls-tree HEAD -- "$source" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' >/dev/null ||
                ! git --no-replace-objects show "HEAD:$source" | cmp -s - "$source"; then
               echo "ERROR: selected Owner toolroot source differs from exact Git HEAD: $source" >&2
               exit 43
@@ -852,7 +852,7 @@ jobs:
               exit 43
             fi
             if [[ ! -f mise.toml || -L mise.toml ]] ||
-               ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' ||
+               ! git --no-replace-objects ls-tree HEAD -- mise.toml | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]mise\.toml$' >/dev/null ||
                ! git --no-replace-objects show HEAD:mise.toml | cmp -s - mise.toml; then
               echo "ERROR: root task source differs from exact Git HEAD" >&2
               exit 43
@@ -867,7 +867,7 @@ jobs:
             # Qualify the extracted executable before handing it the readset.
             witness=tools/repo/ci_mise_source_witness.py
             if [[ ! -f "$witness" || -L "$witness" ]] ||
-               ! git --no-replace-objects ls-tree HEAD -- "$witness" | grep -Eq '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]tools/repo/ci_mise_source_witness\.py$' ||
+               ! git --no-replace-objects ls-tree HEAD -- "$witness" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]tools/repo/ci_mise_source_witness\.py$' >/dev/null ||
                ! git --no-replace-objects show "HEAD:$witness" | cmp -s - "$witness"; then
               echo "ERROR: nested Mise task source differs from exact Git HEAD: witness" >&2
               exit 43
