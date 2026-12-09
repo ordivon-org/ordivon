@@ -959,123 +959,78 @@ def test_message_get_forwards_exact_owner_read_without_second_message_store() ->
     ]
 
 
-@pytest.mark.parametrize("refresh_unique", [False, True])
-def test_duplicate_runtime_artifact_ids_cannot_fake_complete_projection(
-    refresh_unique: bool,
-) -> None:
-    """Equal row count cannot imply complete Artifact identity coverage."""
-    caller = FakeOwnerCaller()
+# Rows retain all historical inventory shapes and both refresh outcomes.
+def _artifact_inventory_rows():
+    def artifacts(*ids: str):
+        return [{"artifactId": value} for value in ids]
 
-    def observation(ids: list[str]) -> dict[str, Any]:
-        return {
-            "jobId": "job-duplicate",
-            "status": "succeeded",
-            "executionTerminal": True,
-            "artifactsAvailable": True,
-            "artifacts": [{"artifactId": value} for value in ids],
-        }
-
-    duplicate = ["a.stdout", "a.stdout"]
-    refreshed = ["a.stdout", "a.result"] if refresh_unique else duplicate
-    caller.responses[("runtime.windows", "job.observe")] = [
-        observation(duplicate),
-        observation(refreshed),
-    ]
-    caller.responses[("runtime.windows", "job.get")] = {
-        "job": {"jobId": "job-duplicate"},
-        "artifacts": {"count": 2},
-    }
-    observed = asyncio.run(
-        GatewayService(caller).execution_get("ordivon-exec:v1:runtime.windows:job-duplicate")
-    )
-    assert [call[1] for call in caller.calls] == ["job.observe", "job.get", "job.observe"]
-    assert observed.artifact_count == 2  # Count remains natural Runtime-owned.
-    assert observed.artifact_ids == refreshed
-    assert observed.artifact_projection_complete is refresh_unique
-
-
-def test_blank_artifact_id_is_not_an_agent_visible_complete_identity() -> None:
-    caller = FakeOwnerCaller()
-    invalid = {
-        "jobId": "job-blank",
-        "status": "succeeded",
-        "executionTerminal": True,
-        "artifactsAvailable": True,
-        "artifacts": [{"artifactId": "a.stdout"}, {"artifactId": ""}],
-    }
-    caller.responses[("runtime.linux", "job.observe")] = [dict(invalid), dict(invalid)]
-    caller.responses[("runtime.linux", "job.get")] = {
-        "job": {"jobId": "job-blank"},
-        "artifacts": {"count": 2},
-    }
-    observed = asyncio.run(
-        GatewayService(caller).execution_get("ordivon-exec:v1:runtime.linux:job-blank")
-    )
-    assert observed.artifact_count == 2
-    assert observed.artifact_ids == ["a.stdout"]
-    assert observed.artifact_projection_complete is False
-    assert [call[1] for call in caller.calls] == ["job.observe", "job.get", "job.observe"]
+    for repaired in (False, True):
+        duplicate = artifacts("a.stdout", "a.stdout")
+        ids = ["a.stdout", "a.result" if repaired else "a.stdout"]
+        yield ("runtime.windows", "job-duplicate", duplicate, artifacts(*ids), 2, ids, repaired)
+        for malformed in (
+            "not-a-list",
+            None,
+            {"artifactId": "a.stdout"},
+            artifacts(""),
+            artifacts("  "),
+            [{"kind": "stdout"}],
+            [None],
+        ):
+            yield (
+                "runtime.linux",
+                "job-malformed-artifacts",
+                malformed,
+                [] if repaired else malformed,
+                0,
+                [],
+                repaired,
+            )
+    blank = artifacts("a.stdout", "")
+    yield ("runtime.linux", "job-blank", blank, blank, 2, ["a.stdout"], False)
 
 
 @pytest.mark.parametrize(
-    "invalid_inventory",
-    [
-        "not-a-list",
-        None,
-        {"artifactId": "a.stdout"},
-        [{"artifactId": ""}],
-        [{"artifactId": "  "}],
-        [{"kind": "stdout"}],
-        [None],
-    ],
+    "owner,job,initial,refreshed,count,ids,complete", list(_artifact_inventory_rows())
 )
-@pytest.mark.parametrize("refresh_valid", [False, True])
-def test_malformed_runtime_artifact_inventory_cannot_prove_empty_projection(
-    invalid_inventory: Any, refresh_valid: bool
+def test_runtime_artifact_inventory_refresh_law(
+    owner, job, initial, refreshed, count, ids, complete
 ) -> None:
-    """A filtered malformed list must not masquerade as qualified zero Artifacts."""
+    """Completeness requires qualified identity coverage, not just filtered row count."""
     caller = FakeOwnerCaller()
-    original = {
-        "jobId": "job-malformed-artifacts",
+    observation = {
+        "jobId": job,
         "status": "succeeded",
         "executionTerminal": True,
         "artifactsAvailable": True,
-        "artifacts": invalid_inventory,
     }
-    refreshed = {
-        **original,
-        "artifacts": [] if refresh_valid else invalid_inventory,
-    }
-    caller.responses[("runtime.linux", "job.observe")] = [original, refreshed]
-    caller.responses[("runtime.linux", "job.get")] = {
-        "job": {"jobId": "job-malformed-artifacts"},
-        "artifacts": {"count": 0},
-    }
-    result = asyncio.run(
-        GatewayService(caller).execution_get(
-            "ordivon-exec:v1:runtime.linux:job-malformed-artifacts"
-        )
-    )
+    caller.responses[(owner, "job.observe")] = [
+        {**observation, "artifacts": inventory} for inventory in (initial, refreshed)
+    ]
+    caller.responses[(owner, "job.get")] = {"job": {"jobId": job}, "artifacts": {"count": count}}
+    result = asyncio.run(GatewayService(caller).execution_get(f"ordivon-exec:v1:{owner}:{job}"))
     assert [call[1] for call in caller.calls] == ["job.observe", "job.get", "job.observe"]
-    assert result.artifact_ids == []
-    assert result.artifact_count == 0
-    assert result.artifact_projection_complete is refresh_valid
+    assert result.artifact_ids == ids
+    assert result.artifact_count == count
+    assert result.artifact_projection_complete is complete
 
 
-def test_artifact_read_rejects_nonterminal_zero_progress_from_runtime_owner() -> None:
-    """UTF-8 tiny-page Owner regression must not become an Agent infinite read loop."""
+@pytest.mark.parametrize("eof", [False, True])
+def test_artifact_read_empty_chunk_requires_owner_eof(eof: bool) -> None:
+    """An empty finished range is valid; otherwise every read must progress."""
     caller = FakeOwnerCaller()
     caller.responses[("runtime.linux", "artifact.read")] = {
         "jobId": "job-utf8",
         "artifactId": "artifact-utf8",
         "offset": 1,
         "nextOffset": 1,
-        "eof": False,
+        "eof": eof,
         "digest": "sha256:abc",
         "content": "",
     }
-    with pytest.raises(GatewayError, match="artifact.*(progress|cursor)"):
-        asyncio.run(
+
+    def read():
+        return asyncio.run(
             GatewayService(caller).artifact_read(
                 "ordivon-exec:v1:runtime.linux:job-utf8",
                 "artifact-utf8",
@@ -1083,31 +1038,15 @@ def test_artifact_read_rejects_nonterminal_zero_progress_from_runtime_owner() ->
                 max_bytes=1,
             )
         )
+
+    if eof:
+        chunk = read()
+        assert chunk.eof is True
+        assert chunk.next_offset == 1
+    else:
+        with pytest.raises(GatewayError, match="artifact.*(progress|cursor)"):
+            read()
     assert [call[1] for call in caller.calls] == ["artifact.read"]
-
-
-def test_artifact_read_allows_empty_chunk_at_true_owner_eof() -> None:
-    """An empty finished range is valid; only non-EOF zero progress is rejected."""
-    caller = FakeOwnerCaller()
-    caller.responses[("runtime.linux", "artifact.read")] = {
-        "jobId": "job-utf8",
-        "artifactId": "artifact-utf8",
-        "offset": 1,
-        "nextOffset": 1,
-        "eof": True,
-        "digest": "sha256:abc",
-        "content": "",
-    }
-    chunk = asyncio.run(
-        GatewayService(caller).artifact_read(
-            "ordivon-exec:v1:runtime.linux:job-utf8",
-            "artifact-utf8",
-            offset=1,
-            max_bytes=1,
-        )
-    )
-    assert chunk.eof is True
-    assert chunk.next_offset == 1
 
 
 @pytest.mark.parametrize("owner_id", ["runtime.linux", "runtime.windows"])
