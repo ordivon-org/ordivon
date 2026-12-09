@@ -72,8 +72,9 @@ def main() -> None:
     product = json.loads((PRODUCT_DIR / "odps.json").read_text())
     acceptance = json.loads((PRODUCT_DIR / "acceptance.json").read_text())
     governance = json.loads((PRODUCT_DIR / "governance-policy.odrl.jsonld").read_text())
-    source = json.loads(SOURCE.read_text())
-    source_sha = sha(SOURCE)
+    source_bytes = SOURCE.read_bytes()
+    source = json.loads(source_bytes.decode("utf-8"))
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
 
     stream = source["streaming"]
     # A frozen consumer contract is executable under both python and python -O.

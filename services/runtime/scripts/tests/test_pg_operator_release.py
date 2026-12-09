@@ -418,6 +418,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             "test_first_cache_pressure_payload_installs_and_replays",
             "test_first_cache_pressure_payload_rolls_back_exact_absence",
             "test_first_cache_pressure_payload_refuses_unknown_cutover",
+            "test_first_cache_pressure_payload_pre_replace_recovery",
         }
         if first_pressure:
             profile = Namespace(binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
@@ -1162,6 +1163,82 @@ class NativePgReleaseOperator(unittest.TestCase):
         self.assertIsNone(self.db.execute(
             "SELECT resolution FROM jobs WHERE job_id=%s", (self.job_id,),
         ).fetchone()["resolution"])
+
+    def test_stop_response_loss_requires_reconciliation_not_terminal_failure(self) -> None:
+        def run(cmd):
+            self.calls.append(tuple(cmd))
+            if cmd[-2:] == ["stop", self.args.service]:
+                raise RuntimeError("injected uncertain stop response")
+
+        with patch.dict(op.DEPLOY, {"run": run}), patch.object(
+            op, "verified_release_consumer"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "reconciliation_required"):
+                op.apply_release(self.args)
+        result = json.loads((self.args.receipt_root /
+                             f"effect-{self.args.effect_id}" / "result.json").read_text())
+        self.assertEqual(result["status"], "reconciliation_required")
+        self.assertEqual([cmd[-2] for cmd in self.calls], ["stop"])
+        self.assertIsNone(self.db.execute(
+            "SELECT resolution FROM jobs WHERE job_id=%s", (self.job_id,),
+        ).fetchone()["resolution"])
+
+    def test_pre_replace_recovery_requires_old_image_readiness(self) -> None:
+        original_active = op.active_executions
+        def active(conn, job_id):
+            if self.calls:
+                raise RuntimeError("injected post-stop observation failure")
+            return original_active(conn, job_id)
+
+        with patch.dict(op.DEPLOY, {"run": lambda cmd: self.calls.append(tuple(cmd))}), \
+             patch.object(op, "active_executions", side_effect=active), \
+             patch.object(op, "pg_mcp_readiness", side_effect=RuntimeError("old image not ready")) as probe, \
+             patch.object(op, "verified_release_consumer"):
+            with self.assertRaisesRegex(RuntimeError, "reconciliation_required"):
+                op.apply_release(self.args)
+        probe.assert_called_once_with(self.args, previous_image=True)
+        self.assertEqual([cmd[-2] for cmd in self.calls], ["stop", "start"])
+        self.assertIsNone(self.db.execute(
+            "SELECT resolution FROM jobs WHERE job_id=%s", (self.job_id,),
+        ).fetchone()["resolution"])
+
+    def test_pre_replace_recovery_accepts_verified_old_image(self) -> None:
+        self.assert_pre_replace_recovery_accepts_verified_old_image()
+
+    def test_first_cache_pressure_payload_pre_replace_recovery(self) -> None:
+        before = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777)
+                  for p in self.install.iterdir()}
+        specs = op.DEPLOY["release_artifact_specs"](self.args)
+        self.assertTrue({x["name"] for x in specs} - before.keys())
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ):
+            self.assert_pre_replace_recovery_accepts_verified_old_image()
+        self.assertEqual(
+            {p.name: (p.read_bytes(), p.stat().st_mode & 0o777)
+             for p in self.install.iterdir()}, before,
+        )
+
+    def assert_pre_replace_recovery_accepts_verified_old_image(self) -> None:
+        original_active = op.active_executions
+        def active(conn, job_id):
+            if self.calls:
+                raise RuntimeError("injected post-stop observation failure")
+            return original_active(conn, job_id)
+
+        with patch.dict(op.DEPLOY, {"run": lambda cmd: self.calls.append(tuple(cmd))}), \
+             patch.object(op, "active_executions", side_effect=active), \
+             patch.object(op, "pg_mcp_readiness", return_value={"toolCount": 20}) as probe, \
+             patch.object(op, "verified_release_consumer"):
+            with self.assertRaisesRegex(RuntimeError, "not_committed"):
+                op.apply_release(self.args)
+        probe.assert_called_once_with(self.args, previous_image=True)
+        self.assertEqual([cmd[-2] for cmd in self.calls], ["stop", "start"])
+        self.assertEqual((self.install / "ordivon-runtime-pg").read_bytes(), b"old-pg-runtime")
+        result = json.loads((self.args.receipt_root /
+                             f"effect-{self.args.effect_id}" / "result.json").read_text())
+        self.assertEqual(result["status"], "not_committed")
+        self.assertEqual(result["rollback"]["probe"]["toolCount"], 20)
 
     def test_systemd_start_failure_restores_preimage_and_terminal_failure(self) -> None:
         calls=[]

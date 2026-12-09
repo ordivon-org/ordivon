@@ -80,6 +80,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         pg.add_argument("--policy-file", type=absolute_path, required=True)
         pg.add_argument("--state-file", type=absolute_path, required=True)
         pg.add_argument("--pretty", action="store_true")
+        if name == "observe-pg":
+            pg.add_argument("--qualified-state", action="store_true",
+                            help="project carrier-qualified state without writing it")
         if name in ("sample-pg", "cycle-pg"):
             pg.add_argument("--lock-file", type=absolute_path, required=True)
         if name == "cycle-pg":
@@ -609,7 +612,9 @@ def observe(args: argparse.Namespace) -> dict[str, object]:
         raise RuntimeError(f"host storage path unavailable: {host_path}")
     now_ms = int(time.time() * 1000)
     state = load_state(args.state_file)
-    if args.command in ("sample-pg", "cycle-pg"):
+    qualified = args.command in ("sample-pg", "cycle-pg") or (
+        args.command == "observe-pg" and getattr(args, "qualified_state", False))
+    if qualified:
         registry = pg_registry_signal(args.env_file, args.env_overlay, carrier_path=host_path)
         carrier = registry["storageCarrier"]
         previous = state.get("registrySignal")
@@ -638,7 +643,7 @@ def observe(args: argparse.Namespace) -> dict[str, object]:
         samples = normalized_samples(state, now_ms, free, int(policy["sampleWindowSeconds"]))
         decision = decide(now_ms=now_ms, free_bytes=free, registry=registry,
                           state=state, policy=policy, samples=samples)
-    if args.command in ("sample-pg", "cycle-pg"):
+    if qualified:
         state.update({"schemaVersion": SCHEMA_VERSION, "samples": samples,
                       "registrySignal": registry, "lastObservedAtMs": now_ms,
                       "lastFreeBytes": free})

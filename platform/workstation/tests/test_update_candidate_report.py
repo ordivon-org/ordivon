@@ -209,3 +209,18 @@ def test_mise_unrelated_self_update_notice_is_not_backend_failure(monkeypatch):
     )
     result = module.run_probe(["mise", "outdated", "--json"], cwd="/tmp", timeout=5)
     assert module.normalize_mise(result)["state"] == "current"
+
+
+def test_arch_accepts_only_native_completion_and_complete_row_grammar():
+    cases = [
+        (0, "", "unknown"),
+        (0, " \n", "unknown"),
+        (2, "curl 8.22 -> 8.23\n", "unknown"),
+        (0, "curl 8.22 -> 8.23\npartial row\n", "unknown"),
+        (0, "prefix curl 8.22 -> 8.23\n", "unknown"),
+        (0, "curl 8.22 -> 8.23\n", "updates_available"),
+        (2, "", "current"),
+        (1, "", "unknown"),
+    ]
+    for code, output, state in cases:
+        assert module.normalize_arch({"returncode": code, "stdout": output})["state"] == state, (code, output)

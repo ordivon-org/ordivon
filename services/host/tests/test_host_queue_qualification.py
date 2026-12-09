@@ -45,6 +45,14 @@ def _invoke(
         encoding="utf-8",
     )
     psql.chmod(0o755)
+    if connect_failures:
+        # The fake psql advances by call count, not by wall-clock time.
+        sleep = fake / "sleep"
+        sleep.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "${0%/*}/../sleep-commands"\n',
+            encoding="utf-8",
+        )
+        sleep.chmod(0o755)
     uv = fake / "uv"
     uv.write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n'
@@ -131,6 +139,7 @@ def test_queue_retries_transient_postgres_connection_before_migrations(tmp_path:
         connect_failures=2,
     )
     assert result.returncode == 0, result.stderr
+    assert (tmp_path / "sleep-commands").read_text().splitlines() == ["1", "1"]
     assert log.splitlines() == [
         "lock --check",
         "sync --locked",
@@ -149,6 +158,7 @@ def test_queue_exhausts_transient_connection_retries_before_migrations(tmp_path:
     )
     assert result.returncode == 4
     assert "HOST_QUEUE_TEST_DB_CONNECTION_FAILED" in result.stderr
+    assert (tmp_path / "sleep-commands").read_text().splitlines() == ["1"] * 5
     assert log == ""
 
 

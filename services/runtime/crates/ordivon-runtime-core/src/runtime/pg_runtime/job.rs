@@ -109,6 +109,8 @@ use ingress_policy::{authorize_new_execution_profile, preserve_qualified_issuer_
 mod admission;
 mod observation;
 mod readback;
+#[cfg(not(windows))]
+mod resource_history;
 
 #[cfg(test)]
 mod committed_observation_tests {

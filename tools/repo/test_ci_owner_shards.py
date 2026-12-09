@@ -255,6 +255,76 @@ class ShardQueueTests(unittest.TestCase):
                 self.assertEqual(roots.count("platform/security"), wanted)
                 self.assertEqual(len(roots), len(set(roots)))
 
+    def test_full_toolroot_projection_uses_batched_native_reads(self) -> None:
+        from unittest.mock import patch
+
+        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "toolroots.txt"
+            with (
+                patch.dict(os.environ, OWNER_TASKS_JSON=json.dumps(tasks)),
+                patch("sys.argv", ["ci_owner_toolroots.py", str(target)]),
+                patch.object(
+                    ci_owner_toolroots.subprocess, "check_output",
+                    wraps=subprocess.check_output,
+                ) as native,
+            ):
+                self.assertEqual(ci_owner_toolroots.main(), 0)
+            self.assertLessEqual(native.call_count, 5)
+            # Compare the batched transport with the existing scalar Git
+            # reader on the same source cut, not an arbitrary root count.
+            head = subprocess.check_output(
+                ["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+                cwd=root, text=True,
+            ).strip()
+            tracked = {}
+            for entry in subprocess.check_output(
+                ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", head],
+                cwd=root,
+            ).split(b"\0"):
+                if entry:
+                    meta, name = entry.split(b"\t", 1)
+                    tracked[os.fsdecode(name)] = meta.split()[0]
+            by_task = {owner.queue_task: owner.root.rstrip("/") for owner in affected_owners.OWNERS}
+            expected = ci_owner_toolroots.project(
+                tasks, by_task,
+                lambda name: ci_owner_toolroots.read_at_checkout(root, head, tracked, name),
+            )
+            self.assertTrue(expected)
+            self.assertEqual(target.read_text(encoding="utf-8").splitlines(), expected)
+
+    def test_toolroot_batch_bytes_do_not_replace_live_checkout_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            root = repo / "a"
+            root.mkdir()
+            manifest = root / "mise.toml"
+            original = b'[tools]\npython = "current"\n'
+            manifest.write_bytes(original)
+            read = lambda: ci_owner_toolroots.read_at_checkout(
+                repo, "frozen", {"a/mise.toml": b"100644"}, "a",
+                source_reader=lambda _: original,
+            )
+            self.assertEqual(read(), {"tools": {"python": "current"}})
+            manifest.write_bytes(original + b"# drift")
+            with self.assertRaisesRegex(ValueError, "differs from Git HEAD"):
+                read()
+
+    def test_shared_native_batch_rejects_invalid_frames(self) -> None:
+        from ci_mise_source_witness import load_git_blobs
+
+        oid = b"a" * 40
+        frame = oid + b" blob 3\nabc\n"
+        for invalid in (
+            oid + b" missing\n",
+            b"b" * 40 + frame[40:],
+            frame[:-1],
+            frame + b"unexpected",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                load_git_blobs(lambda *args, **kwargs: invalid, [oid], {})
+
     def test_toolroot_projection_contract(self) -> None:
         by_task = {"a:verify": "a", "b:verify": "b", "gateway:verify": "gateway"}
         manifests = {
@@ -337,7 +407,7 @@ class ShardQueueTests(unittest.TestCase):
             repo = temp / "repo"
             registry = repo / "tools/repo"
             registry.mkdir(parents=True)
-            for name in ("ci_owner_toolroots.py", "affected_owners.py", "owners.toml"):
+            for name in ("ci_owner_toolroots.py", "ci_mise_source_witness.py", "affected_owners.py", "owners.toml"):
                 shutil.copy2(root / "tools/repo" / name, registry / name)
             runtime = repo / "services/runtime/mise.toml"
             runtime.parent.mkdir(parents=True)
@@ -366,7 +436,7 @@ class ShardQueueTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["--cd services/runtime install"])
             for path in (runtime, registry / "ci_owner_toolroots.py",
-                         registry / "affected_owners.py", registry / "owners.toml"):
+                         registry / "ci_mise_source_witness.py", registry / "affected_owners.py", registry / "owners.toml"):
                 with self.subTest(path=path.name):
                     original = path.read_bytes()
                     try:

@@ -165,3 +165,23 @@ def test_public_shadow_consumer_selects_exact_frozen_port_not_array_position(tmp
     assert receipt["outputPortId"] == decision["product"]["outputPortId"] == expected
     assert all(f"#{expected}@" in row["inputs"][0]["name"] for row in lineage)
     assert receipt["externalFinancialWriteAttempted"] is False
+
+
+def test_frozen_source_opened_once_for_parse_and_digest(tmp_path, monkeypatch):
+    import io
+    import runpy
+
+    script = ROOT / "scripts" / "consume_crypto_public_shadow_product_r1.py"
+    source = ROOT / "evidence" / "crypto-public-shadow-r2-20260914.json"
+    opens = []
+    original_open = io.open
+
+    def observe(path, *args, **kwargs):
+        if path == source:
+            opens.append(path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", observe)
+    monkeypatch.setattr(sys, "argv", [str(script), "--output-dir", str(tmp_path)])
+    runpy.run_path(str(script), run_name="__main__")
+    assert len(opens) == 1

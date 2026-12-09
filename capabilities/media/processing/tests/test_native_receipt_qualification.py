@@ -8,9 +8,11 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ordivon_studio.agent_processing import processing_probe_plan, processing_profiles
 from ordivon_studio.agent_surface import execute_surface_action
+from ordivon_studio.assets import UnstableBlobError
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -160,8 +162,14 @@ class NativeReceiptQualificationTests(unittest.TestCase):
             self.assertTrue(self.qualify(plan, 0, expected)["mechanicalOk"])
             original = receipt.read_bytes()
             expected = digest(receipt)
-            self.assertEqual(self.qualify(plan, None, expected)["standing"], "UNKNOWN")
-            self.assertEqual(self.qualify(plan, 3, expected)["standing"], "UNKNOWN")
+            unobserved = self.qualify(plan, None, expected)
+            self.assertEqual(unobserved["standing"], "UNKNOWN")
+            self.assertIsNone(unobserved["observedExitCode"])
+            self.assertEqual(unobserved["resolution"]["cause"], "exit-unobserved")
+            outside = self.qualify(plan, 3, expected)
+            self.assertEqual(outside["standing"], "UNKNOWN")
+            self.assertEqual(outside["observedExitCode"], 3)
+            self.assertEqual(outside["resolution"]["cause"], "exit-outside-contract")
             for invalid in (True, 2):
                 with self.assertRaises(ValueError):
                     self.qualify(plan, invalid, expected)
@@ -194,6 +202,34 @@ class NativeReceiptQualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "raw evidence digest mismatch"):
                 self.qualify(plan, 0, expected)
             raw.unlink()
-            self.assertEqual(self.qualify(plan, 0, expected)["standing"], "UNKNOWN")
+            missing = self.qualify(plan, 0, expected)
+            self.assertEqual(missing["standing"], "UNKNOWN")
+            self.assertEqual(missing["observedExitCode"], 0)
+            self.assertEqual(missing["resolution"], {
+                "cause": "carrier-missing", "subject": "raw/normalized.vtt",
+                "nextObservation": "restore-exact-retained-carrier-and-requalify",
+            })
+            self.assertEqual({row["path"] for row in missing["verifiedFiles"]},
+                             {"evidence.json", "profile.json", "assertions.json"})
             raw.write_bytes(bytes_before)
-            self.assertIs(self.qualify(plan, 0, expected)["mechanicalOk"], True)
+            for carrier, known in (
+                ("profile.json", {"evidence.json"}),
+                ("assertions.json", {"evidence.json", "profile.json"}),
+            ):
+                target = receipt.parent / carrier
+                original_carrier = target.read_bytes()
+                target.unlink()
+                partial = self.qualify(plan, 0, expected)
+                self.assertEqual(partial["resolution"]["subject"], carrier)
+                self.assertEqual({row["path"] for row in partial["verifiedFiles"]}, known)
+                self.assertIsNone(partial["mechanicalOk"])
+                target.write_bytes(original_carrier)
+            with patch("ordivon_studio.processing_receipt.hash_file", side_effect=UnstableBlobError("fixture")):
+                unstable = self.qualify(plan, 0, expected)
+                self.assertEqual(unstable["resolution"]["cause"], "carrier-unstable")
+                self.assertEqual(unstable["resolution"]["subject"], "raw/normalized.vtt")
+                self.assertEqual(len(unstable["verifiedFiles"]), 3)
+            restored = self.qualify(plan, 0, expected)
+            self.assertIs(restored["mechanicalOk"], True)
+            self.assertIsNone(restored["resolution"])
+            self.assertEqual(len(restored["verifiedFiles"]), 5)

@@ -127,4 +127,4 @@ An intake record should identify:
 - remaining external dependencies;
 - reviewer/date and source provenance.
 
-Re-run the audit whenever the package revision changes. Historical approval belongs to the reviewed bytes, not to a repository name forever.
+Historical approval belongs to the reviewed bytes, not to a repository name forever.

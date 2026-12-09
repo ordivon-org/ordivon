@@ -144,3 +144,64 @@ def test_owner_convergence_distinguishes_reinstall_from_only_restart(
 def test_x_reality_target_restart_propagates_to_its_actual_egress_service() -> None:
     text = (ROOT / "consumers/x-reality/systemd/network-v2-x-reality-egress.service").read_text()
     assert "PartOf=network-v2-x-reality.target" in text
+
+@pytest.mark.parametrize("state,pid,expected,reason", [
+    ("inactive", "0", "DRIFT", "inactive"),
+    ("failed", "0", "DRIFT", "failed"),
+    ("failed", "42", None, "inconsistent_identity"),
+    ("inactive", "42", None, "inconsistent_identity"),
+    ("active", "0", None, "inconsistent_identity"),
+    ("activating", "0", None, "transition_in_progress"),
+    ("deactivating", "42", None, "transition_in_progress"),
+    ("reloading", "42", None, "transition_in_progress"),
+    ("maintenance", "0", None, "maintenance"),
+    ("unrecognized", "0", None, "unrecognized_state"),
+])
+def test_native_observed_process_state_has_distinct_outcome(tmp_path, state, pid, expected, reason):
+    cfg = tmp_path / "runtime.json"
+    cfg.write_text("{}")
+    bin_dir = make_busctl(tmp_path)
+    env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+           "FAKE_BUS_FAIL": "0", "FAKE_BUS_STATE": state, "FAKE_BUS_PID": pid,
+           "FAKE_BUS_START_US": "0"}
+    result = run(cfg, env)
+    assert reason in result.stderr
+    if expected is None:
+        assert (result.returncode, result.stdout.strip()) == (2, "")
+        assert "next=" in result.stderr
+    else:
+        assert (result.returncode, result.stdout.strip()) == (0, expected)
+
+def test_transient_native_state_is_reobserved_without_effect(tmp_path):
+    cfg = tmp_path / "runtime.json"
+    cfg.write_text("{}")
+    bin_dir = make_busctl(tmp_path)
+    bus = bin_dir / "busctl"
+    original = bus.read_text()
+    needle = 'ActiveState) printf'
+    assert needle in original
+    bus.write_text(original.replace(needle, 'ActiveState) if [ ! -e "$FAKE_WITNESS" ]; then touch "$FAKE_WITNESS"; printf \'s "activating"\\n\'; exit 0; fi; printf', 1))
+    env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+           "FAKE_BUS_FAIL": "0", "FAKE_BUS_STATE": "inactive", "FAKE_BUS_PID": "0",
+           "FAKE_BUS_START_US": "0", "FAKE_WITNESS": str(tmp_path / "seen")}
+    result = run(cfg, env)
+    assert (result.returncode, result.stdout.strip()) == (0, "DRIFT"), result.stderr
+    assert "inactive" in result.stderr
+    assert (tmp_path / "seen").exists()
+    # A permanently transitional state must end with explicit exhaustion.
+    result = run(cfg, {**env, "FAKE_BUS_STATE": "activating"})
+    assert result.returncode == 2 and not result.stdout
+    assert "reobservations_exhausted=3" in result.stderr
+
+
+def test_unavailable_native_observer_retains_exit_and_recovery_action(tmp_path):
+    cfg = tmp_path / "runtime.json"
+    cfg.write_text("{}")
+    bin_dir = make_busctl(tmp_path)
+    env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+           "FAKE_BUS_FAIL": "1", "FAKE_SYSTEMD_LOAD": "loaded"}
+    result = run(cfg, env)
+    assert result.returncode == 2 and not result.stdout
+    assert "observation_unavailable" in result.stderr
+    assert "busctl exit=51" in result.stderr
+    assert "next=inspect_native_systemd_connection" in result.stderr

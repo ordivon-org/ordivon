@@ -36,6 +36,40 @@ class PressureControlTests(unittest.TestCase):
             samples=samples,
         )
 
+    def test_qualified_readonly_observer_resets_foreign_carrier_state(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            policy = root / "policy.json"
+            policy.write_text(json.dumps({**self.policy, "hostStoragePath": str(root)}))
+            state = root / "state.json"
+            state.write_text(json.dumps({"schemaVersion": 1, "registrySignal": {"backend": "sqlite"},
+                                        "samples": [{"observedAtMs": 1, "freeBytes": 1}],
+                                        "zeroYieldStreak": 8}))
+            original = state.read_bytes()
+            parse = self.module["parse_args"]
+            args = parse(["observe-pg", "--qualified-state", "--env-file", str(root / "env"),
+                          "--policy-file", str(policy), "--state-file", str(state)])
+            st = root.stat()
+            carrier = {"path": str(root.resolve()), "device": st.st_dev, "inode": st.st_ino}
+            registry = {"backend": "postgresql", "writerEpoch": "fixture", "storageCarrier": carrier}
+            def planner(**kwargs):
+                self.assertEqual(kwargs["state"]["zeroYieldStreak"], 0)
+                self.assertEqual(kwargs["state"]["samples"], [])
+                return {"samples": [{"observedAtMs": kwargs["now_ms"], "freeBytes": 123}],
+                        "decision": {"freeBytes": 123, "action": False}}
+            observe = self.module["observe"]
+            with patch.dict(observe.__globals__, {"pg_registry_signal": lambda *a, **k: registry,
+                                                  "native_pressure_plan": planner}):
+                result = observe(args)
+                self.assertEqual(result["state"]["registrySignal"], registry)
+                self.assertEqual(result["state"]["lastFreeBytes"], 123)
+                self.assertEqual(state.read_bytes(), original)
+                carrier["inode"] += 1
+                with self.assertRaisesRegex(RuntimeError, "carrier changed"):
+                    observe(args)
+            self.assertEqual(state.read_bytes(), original)
+
     def test_policy_rejects_unknown_fields_instead_of_defaulting_silently(self):
         policy = dict(self.policy)
         policy["hardFl00rBytes"] = policy["hardFloorBytes"]

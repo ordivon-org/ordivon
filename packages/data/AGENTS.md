@@ -18,12 +18,8 @@
    specification/model/implementation/consumer map; run `mise run
    data:formal:verify`, then `mise run data:verify` and the affected native
    consumer. Never claim CrossHair bounded search is a universal code proof.
-9. Selected-port admission is deliberately narrower than global catalog
-   integrity. Use exact product/version/port identities; an unrelated
-   FALSIFIED or UNKNOWN port remains visible but does not veto a VERIFIED
-   selected port. Selected FALSIFIED fails, selected UNKNOWN is unestablished.
-   Run the actual selected-port CLI and independent Research acceptance in
-   data:verify before claiming this behavior.
+9. Use exact product/version/port identities. Run the selected-port CLI
+   and independent Research acceptance in data:verify for affected consumers.
 10. R1/R2 delivery plans under planning/ are historical design and counterexample
     evidence, not current task obligations. Recover live obligations from
     current source, the formal evidence map, actual consumers and existing Host Work.

@@ -18,6 +18,19 @@ finally:
 
 
 class PgOnlyReleaseBuildContract(unittest.TestCase):
+    def test_runtime_crate_defaults_select_native_pg(self) -> None:
+        import tomllib
+
+        crates = SCRIPTS.parent / "crates"
+        expected = {
+            "ordivon-runtime-mcp": ["postgres-runtime"],
+            "ordivon-runtime-core": ["postgres-registry-admission"],
+        }
+        for name, features in expected.items():
+            with self.subTest(crate=name):
+                data = tomllib.loads((crates / name / "Cargo.toml").read_text())
+                self.assertEqual(data["features"]["default"], features)
+
     def test_two_native_binaries_do_not_share_all_features_invocation(self) -> None:
         cargo = Path("/opt/cargo/bin/cargo")
         dest = Path("/var/cache/ordivon/commit/release")

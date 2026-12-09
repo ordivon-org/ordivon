@@ -269,14 +269,16 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           job_case: str = "succeeded",
                           owner_released: bool = False,
                           active_at_get: bool = False,
+                          job_changes_before_close: bool = False,
                           integration_ref: str = "refs/remotes/origin/main",
                           second_success: bool = False,
-                          require_owner_disposition: bool = False):
+                          require_owner_disposition: bool = False,
+                          native_age24: bool = False):
         import argparse
         from unittest.mock import patch
         import time
 
-        future_ms = int((time.time() + 6 * 3600) * 1000)
+        future_ms = int((time.time() + (30 if native_age24 else 6) * 3600) * 1000)
         policy_path = self.policy_file(
             allow, pinned=pinned, released=owner_released
         )
@@ -294,6 +296,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             policy_file=policy_path,
             integration_ref=integration_ref,
             require_owner_disposition=require_owner_disposition,
+            native_age24=native_age24,
         )
         # Isolated PG projection only. Real Git worktrees, status, commits and
         # durable retention refs are used. Native PG close is a separate owner.
@@ -330,13 +333,22 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         "activeJobIds": (["job-new"] if active_at_get else []),
                         "sourceRepo": str(self.enclosing.repo.resolve()),
                         "currentHeadRevision": self.enclosing.head,
-                        "createdAtMs": future_ms - 7 * 3600 * 1000,
+                        "createdAtMs": future_ms - (31 if native_age24 else 7) * 3600 * 1000,
                         "sourceStateDigest": "sha256:" + "f" * 64,
                     }
                 if name == "workspace.close":
                     assert parameters["force"] is False
                     assert parameters["consumerReleased"] is False
                     assert parameters["expectedSourceStateDigest"] == "sha256:" + "f" * 64
+                    if native_age24:
+                        row = job_rows.get(workspace_id)
+                        assert parameters["age24Fence"] == {
+                            "createdMs": future_ms - 31 * 3600 * 1000,
+                            "activityGeneration": 1 if row else 0,
+                            "lastCreatedMs": row[0] if row else None,
+                        }
+                    else:
+                        assert "age24Fence" not in parameters
                     if close_transport_uncertain:
                         raise TimeoutError("the test transport has no effect receipt")
                     self.enclosing.git(
@@ -351,7 +363,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                             "lost", "orphaned", "no_job", "active"}
         job_rows = {} if job_case == "no_job" else {
             self.workspace.name: (
-                future_ms - 5 * 3600 * 1000,
+                future_ms - (25 if native_age24 else 5) * 3600 * 1000,
                 job_case if job_case != "active" else None,
                 1 if job_case == "active" else 0,
             )
@@ -364,14 +376,82 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 mod, "load_environment_file",
                 return_value={"ORDIVON_PG_BIND": "127.0.0.1:0", "ORDIVON_PG_TOKEN": "test"},
             ),
-            patch.object(mod, "_jobs", return_value=job_rows),
+            patch.object(mod, "_jobs", side_effect=lambda env, ids: {
+                k: ((future_ms, "succeeded", 0)
+                    if job_changes_before_close and client.calls and k == self.workspace.name
+                    else v)
+                for k, v in job_rows.items() if k in ids
+            }) as jobs_projection,
+            patch.object(mod, "_job_projection", return_value={
+                k: (*v, 1, v[0]) for k, v in job_rows.items()
+            }),
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
             patch.object(mod.time, "time", return_value=future_ms / 1000),
             patch.object(mod, "connect_compatible", return_value=client),
         ):
             report = mod.run(args)
+        if native_age24:
+            jobs_projection.assert_not_called()
+        else:
+            self.assertGreaterEqual(jobs_projection.call_count, 1)
+            for call in jobs_projection.call_args_list[1:]:
+                self.assertEqual(len(call.args[1]), 1)
         return report, client
+
+    def test_job_admitted_and_finished_after_scan_blocks_close(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, job_changes_before_close=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(report["closed"], [])
+        self.assertEqual(report["skipped"].get("job_activity_changed_at_close"), 1)
+        self.assertTrue(self.workspace.exists())
+
+    def test_packaged_three_sources_parse_as_strict_native_age24(self):
+        import argparse
+        import shlex
+        import sys
+        from unittest.mock import patch
+
+        script = Path(mod.__file__)
+        unit = script.parents[1] / "packaging/systemd/ordivon-runtime-lifecycle.service"
+        commands = [shlex.split(line.removeprefix("ExecStart=")) for line in
+                    unit.read_text().splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(len(commands), 3)
+        parsed = []
+        original = argparse.ArgumentParser.parse_args
+
+        class Parsed(Exception):
+            pass
+
+        def observe(parser):
+            parsed.append(original(parser))
+            raise Parsed
+
+        for argv in commands:
+            self.assertEqual(Path(argv[1]).name, script.name)
+            with patch.object(sys, "argv", argv[1:]), patch.object(
+                argparse.ArgumentParser, "parse_args", observe
+            ), self.assertRaises(Parsed):
+                mod.main()
+        self.assertEqual(len({a.source_repo for a in parsed}), 3)
+        for a in parsed:
+            self.assertTrue(a.apply and a.native_age24 and a.require_owner_disposition)
+            self.assertEqual(a.min_age_hours, 24)
+
+    def test_native_age24_exact_generation_reaches_close_and_uncertain_receipt(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, native_age24=True, close_transport_uncertain=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertEqual(report["closed"], [])
+        self.assertTrue(report["errors"][0]["recoveryRequired"])
+        request = report["errors"][0]["closeRequest"]
+        self.assertEqual(request["age24Fence"]["activityGeneration"], 1)
+        self.assertIsInstance(request["age24Fence"]["lastCreatedMs"], int)
+        self.assertFalse(request["consumerReleased"])
+        self.assertTrue(self.workspace.exists())
 
     def test_real_git_dry_run_respects_installed_unintegrated_policy(self):
         disabled, _ = self.run_operator_plan(allow=False)
@@ -817,14 +897,62 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                     first.write_text(f"ORDIVON_PG_SOURCE_SHA256={'c' * 64}\n")
                     overlay.write_text(f"ORDIVON_PG_SOURCE_SHA256={source}\n")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):
-                        mod._jobs(mod.load_environment_file(base))
+                        mod._jobs(mod.load_environment_file(base), {"ws-reclaim"})
                     effective = mod._effective_environment(
                         argparse.Namespace(env_file=base, env_overlay=[first, overlay])
                     )
-                    self.assertEqual(mod._jobs(effective), {"ws-reclaim": (1000, "succeeded", 0)})
+                    self.assertEqual(mod._jobs(effective, {"ws-reclaim"}), {"ws-reclaim": (1000, "succeeded", 0)})
+                    self.assertEqual(mod._jobs(effective, ["ws-reclaim", "missing"]),
+                                     {"ws-reclaim": (1000, "succeeded", 0)})
+                    self.assertEqual(mod._jobs(effective, ["missing"]), {})
+                    self.assertEqual(mod._jobs(effective, []), {})
+                    self.assertEqual(mod._job_projection(effective, ["ws-reclaim"]),
+                                     {"ws-reclaim": (1000, "succeeded", 0, 1, 1000, "j")})
+                    # Exercise late events/attempts, equal creation timestamps,
+                    # unresolved Jobs, duplicate scope IDs and unrelated history.
+                    for job_id, workspace_id, created, resolution in (
+                        ("j-old", "ws-reclaim", 900, None),
+                        ("j-new", "ws-reclaim", 1000, "failed"),
+                        ("j-foreign", "ws-other", 9999, "succeeded"),
+                    ):
+                        db.execute(
+                            "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+                            "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+                            "execution_plan_digest,created_at_ms,desired_state,resolution) "
+                            "VALUES(%s,'test',%s,'request','operation',%s,'{}','{}','plan',%s,'run',%s)",
+                            (job_id, job_id, workspace_id, created, resolution),
+                        )
+                    db.execute(
+                        "INSERT INTO attempts(attempt_id,job_id,attempt_number,state,termination_intent,"
+                        "launch_token_digest,bundle_path,unit_name,created_at_ms,finished_at_ms) "
+                        "VALUES('a-late','j-old',1,'succeeded','natural','token','bundle','unit',900,8000)"
+                    )
+                    db.execute(
+                        "INSERT INTO job_events(event_id,job_id,event_sequence,event_type,origin,"
+                        "reason_code,detail_json,detail_digest,observed_at_ms) "
+                        "VALUES('e-late','j',1,'TEST','SYSTEM_DERIVED','TEST','{}','detail',7000)"
+                    )
+                    expected = {"ws-reclaim": (8000, "failed", 1), "ws-other": (9999, "succeeded", 0)}
+                    self.assertEqual(mod._jobs(effective, set(expected)), expected)
+                    self.assertEqual(mod._jobs(effective, ["ws-reclaim", "missing", "ws-reclaim"]),
+                                     {"ws-reclaim": expected["ws-reclaim"]})
+                    self.assertEqual(mod._jobs(effective, ["ws-other"]),
+                                     {"ws-other": expected["ws-other"]})
+                    self.assertEqual(mod._jobs(effective, []), {})
+                    self.assertEqual(mod._jobs(effective, list(expected)), expected)
+                    # A strict consumer must never silently fall back to mutable counts.
+                    with self.assertRaises(psycopg.errors.UndefinedTable):
+                        mod._job_projection(effective, ["ws-reclaim"], durable=True)
+                    db.execute((ddl.parent / "pg_workspace_activity_generation_r1.sql").read_text())
+                    durable = mod._job_projection(effective, ["ws-reclaim"], durable=True)
+                    self.assertEqual(durable, {"ws-reclaim": (8000, "failed", 1, 3, 1000)})
+                    db.execute("DELETE FROM jobs WHERE job_id='j-foreign'")
+                    self.assertEqual(mod._job_projection(effective, ["ws-other"], durable=True),
+                                     {"ws-other": (9999, None, 0, 1, 9999)})
+
                     db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):
-                        mod._jobs(effective)
+                        mod._jobs(effective, {"ws-reclaim"})
             finally:
                 db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
