@@ -41,10 +41,11 @@ def _python_receipt_status(root: Path) -> dict[str, Any]:
         return result
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         result["reason"] = "PYTHON_RECEIPT_INVALID"
         return result
-    if (not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1
+    if (not isinstance(receipt, dict) or type(receipt.get("schemaVersion")) is not int
+            or receipt["schemaVersion"] != 1
             or receipt.get("kind") != "ordivon.studio-python-materialization-receipt"):
         result["reason"] = "PYTHON_RECEIPT_INVALID"
         return result
