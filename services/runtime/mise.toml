@@ -69,7 +69,7 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 # Check the standalone Runner dependency closure before larger feature sets can mask it.
 cargo check --locked -p ordivon-runtime-core --no-default-features --features universal-executor --bin ordivon-runtime-runner
 # Match the deployed Linux feature boundary, separately from all-features and legacy.
-cargo test --locked -p ordivon-runtime-core --no-default-features --features postgres-registry-admission --lib
+cargo nextest run --locked -p ordivon-runtime-core --no-default-features --features postgres-registry-admission --lib --no-tests fail --retries 0
 scripts/owner-environment extended
 mise run formal:verify
 """
