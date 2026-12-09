@@ -14,15 +14,22 @@ import json
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import psycopg
 from psycopg.rows import dict_row
 
-try:
-    from sqlite_wake_turn_map import SQLiteWakeTurnMap
-except ModuleNotFoundError:
-    from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap
+if TYPE_CHECKING:
+    from sqlite3 import Connection
+
+
+def _open_legacy_source(path: Path, *, read_only: bool) -> Connection:
+    if __package__:
+        from .sqlite_wake_turn_map import open_turn_ledger
+    else:
+        from sqlite_wake_turn_map import open_turn_ledger
+
+    return open_turn_ledger(path, read_only=read_only)
 
 
 class TurnEffectConflict(RuntimeError):
@@ -77,11 +84,7 @@ class PostgresTurnEffects:
         source = Path(source)
         if not source.is_file() or source.is_symlink():
             raise TurnEffectConflict("exact legacy effects source missing")
-        # Reuse the qualified legacy source-reader capability. Introducing a
-        # second direct SQLite API would increase source debt before PG cutover.
-        legacy = object.__new__(SQLiteWakeTurnMap)
-        legacy.path = source
-        with closing(legacy._connect(read_only=True)) as db:
+        with closing(_open_legacy_source(source, read_only=True)) as db:
             rows = db.execute(
                 "SELECT turn_request_id,prompt_digest,target_coordinate,state,"
                 "receipt_json,updated_at_ms FROM turn_effects ORDER BY turn_request_id"
@@ -171,9 +174,7 @@ class PostgresTurnEffects:
         source = Path(source)
         if not source.is_file() or source.is_symlink():
             raise TurnEffectConflict("exact legacy effects source missing")
-        legacy = object.__new__(SQLiteWakeTurnMap)
-        legacy.path = source
-        db = legacy._connect(read_only=False)
+        db = _open_legacy_source(source, read_only=False)
         source_committed = False
         with closing(db):
             db.execute("BEGIN IMMEDIATE")
@@ -254,7 +255,7 @@ class PostgresTurnEffects:
                         # admission fence changes; failure preserves PENDING.
                         if self._legacy_rows(source) != expected:
                             raise TurnEffectConflict("retired legacy effect source changed")
-                        with closing(legacy._connect(read_only=True)) as sealed_db:
+                        with closing(_open_legacy_source(source, read_only=True)) as sealed_db:
                             observed = dict(
                                 sealed_db.execute(
                                     "SELECT name,sql FROM sqlite_master WHERE type='trigger'"

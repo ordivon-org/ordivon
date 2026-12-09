@@ -42,7 +42,7 @@ try:
     from cft_human_session import resolve_session
     from cft_human_materialization import load_verified_handoff as load_verified_cft_handoff
     from standard_identifiers import require_uuid7
-    from sqlite_wake_turn_map import SQLiteWakeTurnMap, WakeTurnConflict
+    from wake_turn_contract import WakeTurnConflict
     from browserless_human_handoff import load_verified_handoff
     from provider_boundary_diagnosis import (
         CARRIER_FAILOVER_STANDINGS,
@@ -69,7 +69,7 @@ except ModuleNotFoundError:
         load_verified_handoff as load_verified_cft_handoff,
     )
     from scripts.standard_identifiers import require_uuid7
-    from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap, WakeTurnConflict
+    from scripts.wake_turn_contract import WakeTurnConflict
     from scripts.browserless_human_handoff import load_verified_handoff
     from scripts.provider_boundary_diagnosis import (
         CARRIER_FAILOVER_STANDINGS,
@@ -1641,6 +1641,11 @@ class BrowserlessAutomationService:
                     self.config.turn_ledger, fresh_bootstrap=fresh_pg
                 )
             else:
+                if __package__:
+                    from .sqlite_wake_turn_map import SQLiteWakeTurnMap
+                else:
+                    from sqlite_wake_turn_map import SQLiteWakeTurnMap
+
                 wake_owner = SQLiteWakeTurnMap(self.config.turn_ledger)
             mapping = wake_owner.allocate(
                 campaign_ref=campaign_ref,

@@ -125,7 +125,7 @@ def test_wake_readback_targets_exact_sqlite_file(tmp_path: Path, basename: str) 
     )
     created = allocate(m)
     assert m.get("wake:task-123:rev-7") == {**created, "disposition": "existing"}
-    with closing(m._connect(read_only=True)) as db:
+    with closing(sqlite3.connect(f"{ledger.absolute().as_uri()}?mode=ro", uri=True)) as db:
         assert db.execute("SELECT count(*) FROM wake_turn_map").fetchone()[0] == 1
 
 def test_read_does_not_create_missing_ledger(tmp_path: Path) -> None:

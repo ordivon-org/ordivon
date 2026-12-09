@@ -21,6 +21,19 @@ def _uuid7() -> str:
     return str(uuid.uuid7())
 
 
+def open_turn_ledger(path: Path, *, read_only: bool) -> sqlite3.Connection:
+    """Open the SQLite ledger without constructing or initializing its wake writer."""
+    if read_only:
+        db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True, timeout=30)
+    else:
+        db = sqlite3.connect(path, timeout=30, isolation_level=None)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA busy_timeout=30000")
+    db.row_factory = sqlite3.Row
+    return db
+
+
 class SQLiteWakeTurnMap:
     def __init__(
         self,
@@ -35,19 +48,8 @@ class SQLiteWakeTurnMap:
         self._now_ms = now_ms
         self._initialize()
 
-    def _connect(self, *, read_only: bool = False) -> sqlite3.Connection:
-        if read_only:
-            db = sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=30)
-        else:
-            db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("PRAGMA busy_timeout=30000")
-        db.row_factory = sqlite3.Row
-        return db
-
     def _initialize(self) -> None:
-        with closing(self._connect()) as db:
+        with closing(open_turn_ledger(self.path, read_only=False)) as db:
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS wake_turn_map(
@@ -80,9 +82,7 @@ class SQLiteWakeTurnMap:
         wake_intent_id = _text(wake_intent_id, "wakeIntentId")
         if not self.path.is_file():
             return None
-        db = sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=30)
-        db.row_factory = sqlite3.Row
-        try:
+        with closing(open_turn_ledger(self.path, read_only=True)) as db:
             exists = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='wake_turn_map'"
             ).fetchone()
@@ -92,8 +92,6 @@ class SQLiteWakeTurnMap:
                 "SELECT * FROM wake_turn_map WHERE wake_intent_id=?",
                 (wake_intent_id,),
             ).fetchone()
-        finally:
-            db.close()
         return None if row is None else self._receipt(row, "existing")
 
     def allocate(
@@ -110,7 +108,7 @@ class SQLiteWakeTurnMap:
         prompt_digest = _digest(prompt_digest, "promptDigest")
         semantic = (campaign_ref, agent_id, prompt_digest)
         now = int(self._now_ms())
-        with closing(self._connect()) as db:
+        with closing(open_turn_ledger(self.path, read_only=False)) as db:
             db.execute("BEGIN IMMEDIATE")
             existing = db.execute(
                 "SELECT * FROM wake_turn_map WHERE wake_intent_id=?",

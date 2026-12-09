@@ -9,22 +9,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 import time
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import psycopg
 from psycopg.rows import dict_row
 
+if TYPE_CHECKING:
+    from sqlite3 import Connection
+
 try:
-    from sqlite_wake_turn_map import SQLiteWakeTurnMap
     from standard_identifiers import require_uuid7
     from wake_turn_contract import WakeTurnConflict, _digest, _text
 except ModuleNotFoundError:
-    from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap
     from scripts.standard_identifiers import require_uuid7
     from scripts.wake_turn_contract import WakeTurnConflict, _digest, _text
 
@@ -301,14 +301,15 @@ class PostgresWakeTurnMap:
         return sorted(result)
 
     @staticmethod
-    def _legacy_rows(path: Path, *, write: bool = False) -> tuple[sqlite3.Connection, list[dict]]:
+    def _legacy_rows(path: Path, *, write: bool = False) -> tuple[Connection, list[dict]]:
         if not path.is_file():
             raise WakeTurnConflict("legacy wake source missing")
-        # Reuse the already-qualified SQLite source owner; adding a second
-        # direct SQLite connection site violates PG-first source debt bounds.
-        legacy = object.__new__(SQLiteWakeTurnMap)
-        legacy.path = path
-        db = legacy._connect(read_only=not write)
+        if __package__:
+            from .sqlite_wake_turn_map import open_turn_ledger
+        else:
+            from sqlite_wake_turn_map import open_turn_ledger
+
+        db = open_turn_ledger(path, read_only=not write)
         try:
             if write:
                 db.execute("BEGIN IMMEDIATE")  # Freeze source writers through PG commit.
