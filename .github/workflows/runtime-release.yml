@@ -169,6 +169,8 @@ jobs:
               --candidate-dir "$root/target/release" \
               --candidate-manifest "$root/candidate-manifest.json" \
               --cargo "$(command -v cargo)" \
+              --binary ordivon-runtime-pg \
+              --binary ordivon-runtime-runner \
               --pretty > "$root/prepare.json"
           )
           python3 - <<'PY'
@@ -195,7 +197,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import ast
           import hashlib
           import json
           import os
@@ -206,22 +207,10 @@ jobs:
           root = Path(os.environ["RUNNER_TEMP"]) / "ordivon-runtime-tagged-release"
           manifest = json.loads((root / "candidate-manifest.json").read_text(encoding="utf-8"))
           artifacts = manifest.get("artifacts")
-          native = ast.parse(Path("services/runtime/scripts/ordivon-runtime-deploy").read_text(
-              encoding="utf-8"
-          ))
-          canonical = {}
-          for node in native.body:
-              if isinstance(node, ast.Assign):
-                  for target in node.targets:
-                      if isinstance(target, ast.Name) and target.id in (
-                          "DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"
-                      ):
-                          canonical[target.id] = ast.literal_eval(node.value)
-          if set(canonical) != {"DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"}:
-              raise SystemExit("native Runtime release artifact declarations unavailable")
-          expected_names = set(canonical["DEFAULT_BINARIES"]) | {
-              entry[0] for entry in canonical["DEFAULT_OPERATOR_ARTIFACTS"]
-          }
+          # This is the same PG pair consumed by the installed native Runtime.
+          expected_names = {"ordivon-runtime-pg", "ordivon-runtime-runner"}
+          if "runtimePolicy" in manifest:
+              raise SystemExit("native PG pair must not carry legacy Runtime policy")
           if not isinstance(artifacts, list) or len(artifacts) != len(expected_names):
               raise SystemExit("canonical Runtime release artifact cardinality differs from native deployer")
           if manifest.get("sourceOwnerPrefix") != "services/runtime":
@@ -233,6 +222,8 @@ jobs:
           names = set()
           for artifact in artifacts:
               name = artifact.get("name")
+              if artifact.get("kind") != "binary" or artifact.get("mode") != 0o755:
+                  raise SystemExit("native PG release requires executable binary artifacts")
               if not isinstance(name, str) or not name or Path(name).name != name or name in names:
                   raise SystemExit(f"invalid or duplicate canonical artifact name: {name!r}")
               names.add(name)

@@ -1924,7 +1924,7 @@ exit 0
         release = yaml.safe_load(
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
-        steps = release["jobs"]["runtime-release"]["steps"]
+        steps = release["jobs"]["release-source"]["steps"]
         name = "Require Runtime tag source to be reachable from protected main"
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1)
@@ -1993,30 +1993,30 @@ exit 0
         This is a real workflow execution test, not an assertion that a magic
         numeric literal appears in its YAML text.
         """
-        import ast
         import hashlib
         import os
+        import re
+        import runpy
         import yaml
 
-        source = ast.parse(
-            (ROOT / "services/runtime/scripts/ordivon-runtime-deploy").read_text()
+        names = ["ordivon-runtime-pg", "ordivon-runtime-runner"]
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT / "services/runtime/scripts"), *sys.path]):
+            native = runpy.run_path(str(ROOT / "services/runtime/scripts/ordivon-runtime-deploy"))
+        from argparse import Namespace
+        self.assertEqual(
+            [item["name"] for item in native["release_artifact_specs"](Namespace(binaries=names))],
+            names,
         )
-        values = {}
-        for node in source.body:
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id in (
-                        "DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"
-                    ):
-                        values[target.id] = ast.literal_eval(node.value)
-        self.assertEqual(set(values), {"DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"})
-        names = [*values["DEFAULT_BINARIES"], *(x[0] for x in values["DEFAULT_OPERATOR_ARTIFACTS"])]
-        self.assertEqual(len(names), len(set(names)))
 
         release = yaml.safe_load(
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
         steps = {step["name"]: step for step in release["jobs"]["runtime-release"]["steps"]}
+        build = steps["Build exact canonical Runtime release artifact set"]["run"]
+        self.assertEqual(re.findall(r"--binary ([^\s]+)", build), names)
         stage = steps["Materialize exact attestation subjects and checksums"]["run"]
         verify = steps["Verify signed canonical Runtime release attestations"]["run"]
         self.assertNotIn("len(artifacts) != 13", stage)
@@ -2032,10 +2032,10 @@ exit 0
             for index, name in enumerate(names):
                 path = payloads / name
                 path.write_bytes(f"native-{name}-{index}".encode())
-                mode = 0o644 if name.endswith(".py") else 0o755
+                mode = 0o755
                 path.chmod(mode)
                 artifacts.append({
-                    "name": name, "kind": "support" if name.endswith(".py") else "operator",
+                    "name": name, "kind": "binary",
                     "mode": mode, "path": str(path), "bytes": path.stat().st_size,
                     "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
                 })
@@ -2044,6 +2044,8 @@ exit 0
             env = dict(os.environ, RUNNER_TEMP=str(root))
 
             def run_stage(data):
+                import shutil
+                shutil.rmtree(package / "attest-subjects", ignore_errors=True)
                 manifest_path.write_text(json.dumps(data), encoding="utf-8")
                 return subprocess.run(
                     ["bash", "-c", stage], cwd=ROOT, env=env, capture_output=True,
@@ -2055,6 +2057,9 @@ exit 0
             actual = {p.name for p in (package / "attest-subjects").iterdir()}
             self.assertEqual(actual, set(names))
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts[:-1]}).returncode, 0)
+            self.assertNotEqual(run_stage({**manifest, "runtimePolicy": {}}).returncode, 0)
+            legacy = [{**artifacts[0], "name": "ordivon-runtime"}, artifacts[1]]
+            self.assertNotEqual(run_stage({**manifest, "artifacts": legacy}).returncode, 0)
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts + [artifacts[0]]}).returncode, 0)
             malicious = {**artifacts[0], "name": "unapproved-extra"}
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts + [malicious]}).returncode, 0)
@@ -2076,7 +2081,7 @@ exit 0
         step = steps[names.index(title)]
         self.assertEqual(step["env"]["GH_TOKEN"], "$" + "{{ github.token }}")
         source_sha = "a" * 40
-        run = step["run"].replace("$" + "{{ steps.release.outputs.repository_commit }}", source_sha)
+        run = step["run"].replace("$" + "{{ needs.release-source.outputs.repository_commit }}", source_sha)
         self.assertIn("set -euo pipefail", run)
 
         with tempfile.TemporaryDirectory() as directory:
