@@ -1184,3 +1184,23 @@ epoch and actual consumer plans after the operation. Measure write overhead,
 index space and both read directions before claiming a performance win.
 Reverting this derived access path is a separate operator-approved
 `DROP INDEX CONCURRENTLY` of the exact qualified index, not data retirement.
+
+
+### Independent native Runtime site unit
+
+The site unit is independently versioned from the PG payload and reclaimer.
+Stage the exact canonical `packaging/systemd/ordivon-runtime.service` beside
+`packaging/arch/site-unit/PKGBUILD` in a private build directory; use native
+`makepkg` to verify the declared source digest and produce the archive.
+For a reviewed site-specific declaration, stage that approved file instead,
+advance the site package version/release, and regenerate the source checksum
+with native `updpkgsums`. Retain the old archive and the approved source;
+do not include environment-file contents in the package.
+
+The unit is a pacman backup file. Review any resulting `.pacnew` against the
+actual site's effective systemd configuration before activating it. A package
+transaction is not evidence that a changed unit has been loaded. Preserve
+the site-specific environment, authentication, networking and resource
+directives, verify with the native systemd parser and compare effective
+properties across daemon-reload. Use the existing release transaction for
+binary upgrades and rollback; neither archive should own this site unit.
