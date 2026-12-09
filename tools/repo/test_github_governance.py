@@ -2745,6 +2745,16 @@ exit 0
 class RootSetupConsumerScopeTests(unittest.TestCase):
     """Native setup resource scope is not permission to omit verification."""
 
+    def test_repository_mechanics_task_routing(self):
+        import tomllib
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        ci = tasks["repo:ci"]["run"]
+        assert "tools/repo/test_affected_owners.py" in ci
+        assert "mise run repo:integration:test" in ci.splitlines()
+        integration = tasks["repo:integration:test"]["run"]
+        assert "tools/repo/migration/test-integrate-main.sh" in integration.splitlines()
+        assert "tools/repo/check_owner_boundaries.py" in ci
+
     def test_sql_tools_only_preflight_can_explicitly_opt_out(self) -> None:
         import os
         import yaml

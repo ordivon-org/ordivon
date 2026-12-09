@@ -120,16 +120,6 @@ class FullCoverageTests(unittest.TestCase):
         assert M.source_partition("tools/nonexistent.py", policy)["standing"] == (
             "UNASSIGNED")
 
-    def test_repository_mechanics_task_routing(self):
-        import tomllib
-        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        ci = tasks["repo:ci"]["run"]
-        assert "tools/repo/test_affected_owners.py" in ci
-        assert "mise run repo:integration:test" in ci.splitlines()
-        integration = tasks["repo:integration:test"]["run"]
-        assert "tools/repo/migration/test-integrate-main.sh" in integration.splitlines()
-        assert "tools/repo/check_owner_boundaries.py" in ci
-
     def test_unknown_never_disappears(self):
         self.assertEqual(M.source_partition("unforeseen/place.rs", {"owners": []})["standing"], "UNASSIGNED")
 
