@@ -51,12 +51,43 @@ class ArtifactMovingImageTests(unittest.TestCase):
             if not p.is_file(): self.skipTest(f'proven substrate unavailable: {path}')
             self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(),want,path)
 
+    def test_ffv1_subreport_distinguishes_execution_from_no_reported_failure(self):
+        for tests, failures, warnings, group, expected in (
+            (0, 0, 0, True, "NOT_EXECUTED"),
+            (3, 0, 0, True, "PASS"),
+            (3, 1, 0, True, "FAIL"),
+            (3, 0, 1, True, "FAIL"),
+            (0, 0, 0, False, "FAIL"),
+        ):
+            with self.subTest(tests=tests, failures=failures, warnings=warnings, group=group):
+                root = MODULE.ET.Element("root")
+                mat = MODULE.ET.SubElement(root, MODULE.MC_NS + "implementationChecks")
+                MODULE.ET.SubElement(mat, MODULE.MC_NS + "check", {
+                    "icid": "MKV-example", "tests_run": "2", "pass_count": "2",
+                    "fail_count": "0", "warn_count": "0",
+                })
+                if group:
+                    ffv = MODULE.ET.SubElement(root, MODULE.MC_NS + "implementationChecks")
+                    MODULE.ET.SubElement(ffv, MODULE.MC_NS + "check", {
+                        "icid": "FFV1-example" if tests else "",
+                        "tests_run": str(tests), "pass_count": str(tests - failures - warnings),
+                        "fail_count": str(failures), "warn_count": str(warnings),
+                    })
+                mat_result, ffv_result, issues = MODULE.parse_mediaconch_implementation(root)
+                self.assertEqual(mat_result["status"], "PASS")
+                self.assertEqual(ffv_result["testsRun"], tests)
+                self.assertEqual(ffv_result["status"], expected)
+                self.assertEqual(bool(issues), expected == "FAIL")
+
     def test_matroska_ffv1_contract_passes(self):
         self.require_tools()
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); mkv=make_mkv(root); value=MODULE.verify_moving_image(mkv,BASE,root/'e')
             self.assertEqual(value['status'],'PASS',value)
             self.assertGreater(value['matroskaImplementation']['testsRun'],0)
+            ffv = value["ffv1Implementation"]
+            self.assertEqual(ffv["status"], "PASS" if ffv["testsRun"] > 0 else "NOT_EXECUTED")
+            self.assertFalse(ffv["failures"])
             # System FFmpeg is a rolling dependency. Qualify the actual
             # observed executable bytes, not the historical smoke version.
             tools = {name: value["tools"][name] for name in ("ffmpeg", "ffprobe")}

@@ -107,7 +107,11 @@ def parse_mediaconch_implementation(root: ET.Element | None) -> tuple[dict[str,A
     if ffv['groupCount']<1: ffv_fail.append('MediaConch emitted no FFV1 implementation-check group')
     if ffv['failCount'] or ffv['warnCount']: ffv_fail.append('MediaConch FFV1 implementation report contains failure/warning')
     mat['status']='PASS' if not mat_fail else 'FAIL'; mat['failures']=mat_fail
-    ffv['status']='PASS' if not ffv_fail else 'FAIL'; ffv['failures']=ffv_fail
+    # The bounded profile requires an FFV1 report with no failures or
+    # warnings, not positive codec conformance coverage. A zero-test group
+    # satisfies that narrow requirement but is not a successful test run.
+    ffv['status']='FAIL' if ffv_fail else ('PASS' if ffv['testsRun']>0 else 'NOT_EXECUTED')
+    ffv['failures']=ffv_fail
     failures.extend(mat_fail+ffv_fail)
     return mat,ffv,failures
 
