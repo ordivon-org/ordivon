@@ -18,61 +18,45 @@ fn snapshot() -> PgJobSnapshot {
     }
 }
 
-#[test]
-fn accepted_and_cancel_requested_are_nonterminal_without_false_effect_claim() {
-    let mut s = snapshot();
-    assert!(s.lifecycle_coherent());
-    s.desired_state = "cancelled".into();
-    s.termination_intent = "stop_requested".into();
-    assert!(s.lifecycle_coherent());
-    s.attempt_state = "stopping".into();
-    assert!(s.lifecycle_coherent());
-    s.current_attempt_id = None;
-    assert!(!s.lifecycle_coherent());
-}
+// The matrix below exhausts status/evidence categories; this law varies the
+// unbounded identity, clock and row-version values rather than repeating its rows.
+proptest::proptest! {
+    #[test]
+    fn coherent_observation_survives_identity_renaming_and_nonnegative_clock_versions(
+        id in proptest::prelude::any::<u64>(),
+        job_version in 0i64..=i64::MAX,
+        attempt_version in 0i64..=i64::MAX,
+        finish in 0i64..=i64::MAX,
+    ) {
+        let mut s = snapshot();
+        s.job_id = format!("job-{id}");
+        s.attempt_id = format!("attempt-{id}");
+        s.current_attempt_id = Some(s.attempt_id.clone());
+        s.job_row_version = job_version;
+        s.attempt_row_version = attempt_version;
+        proptest::prop_assert!(s.lifecycle_coherent());
 
-#[test]
-fn terminal_requires_corresponding_attempt_evidence_and_released_capacity() {
-    let mut s = snapshot();
-    s.resolution = Some("succeeded".into());
-    s.current_attempt_id = None;
-    s.attempt_state = "succeeded".into();
-    s.reservation_state = "released".into();
-    s.result_digest = Some("sha256:result".into());
-    s.finished_at_ms = Some(20);
-    assert!(s.lifecycle_coherent());
-    s.result_digest = None;
-    assert!(!s.lifecycle_coherent());
-    s.result_digest = Some("sha256:result".into());
-    s.reservation_state = "active".into();
-    assert!(!s.lifecycle_coherent());
-    s.reservation_state = "released".into();
-    s.attempt_state = "running".into();
-    assert!(!s.lifecycle_coherent());
-}
+        // The identity must be renamed on both sides of the live relation.
+        s.current_attempt_id = Some(format!("different-{id}"));
+        proptest::prop_assert!(!s.lifecycle_coherent());
+        s.current_attempt_id = Some(s.attempt_id.clone());
+        s.desired_state = "cancelled".into();
+        s.termination_intent = "stop_requested".into();
+        proptest::prop_assert!(s.lifecycle_coherent());
+        s.attempt_state = "stopping".into();
+        proptest::prop_assert!(s.lifecycle_coherent());
+        s.current_attempt_id = None;
+        proptest::prop_assert!(!s.lifecycle_coherent());
 
-#[test]
-fn orphan_never_projects_as_released_capacity() {
-    let mut s = snapshot();
-    s.resolution = Some("orphaned".into());
-    s.current_attempt_id = None;
-    s.attempt_state = "orphaned".into();
-    s.reservation_state = "held_orphaned".into();
-    s.result_digest = Some("sha256:orphan".into());
-    s.finished_at_ms = Some(9);
-    assert!(s.lifecycle_coherent());
-    s.reservation_state = "released".into();
-    assert!(!s.lifecycle_coherent());
-}
-
-#[test]
-fn unfinished_attempt_with_terminal_artifacts_is_inconclusive() {
-    let mut s = snapshot();
-    s.result_digest = Some("sha256:premature".into());
-    assert!(!s.lifecycle_coherent());
-    s.result_digest = None;
-    s.finished_at_ms = Some(12);
-    assert!(!s.lifecycle_coherent());
+        // Coherence of the final observation does not require an active clock,
+        // a zero version, or a particular spelling of this Job's identity.
+        s.attempt_state = "cancelled".into();
+        s.resolution = Some(s.attempt_state.clone());
+        s.reservation_state = "released".into();
+        s.result_digest = Some("sha256:result".into());
+        s.finished_at_ms = Some(finish);
+        proptest::prop_assert!(s.lifecycle_coherent());
+    }
 }
 
 #[test]

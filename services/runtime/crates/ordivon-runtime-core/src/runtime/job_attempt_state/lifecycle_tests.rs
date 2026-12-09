@@ -149,17 +149,18 @@ fn physical_owner_binding_preserves_stopping_and_replay_identity() {
     ));
 }
 
+const TERMINAL_RESOLUTIONS: [(AttemptState, JobResolution); 6] = [
+    (AttemptState::Succeeded, JobResolution::Succeeded),
+    (AttemptState::Failed, JobResolution::Failed),
+    (AttemptState::TimedOut, JobResolution::TimedOut),
+    (AttemptState::Cancelled, JobResolution::Cancelled),
+    (AttemptState::Lost, JobResolution::Lost),
+    (AttemptState::Orphaned, JobResolution::Orphaned),
+];
+
 #[test]
 fn terminal_resolution_is_total_only_for_terminal_attempt_states() {
-    let mappings = [
-        (AttemptState::Succeeded, JobResolution::Succeeded),
-        (AttemptState::Failed, JobResolution::Failed),
-        (AttemptState::TimedOut, JobResolution::TimedOut),
-        (AttemptState::Cancelled, JobResolution::Cancelled),
-        (AttemptState::Lost, JobResolution::Lost),
-        (AttemptState::Orphaned, JobResolution::Orphaned),
-    ];
-    for (state, resolution) in mappings {
+    for (state, resolution) in TERMINAL_RESOLUTIONS {
         assert_eq!(
             AttemptLifecycleContract::resolution(state),
             Some(resolution)
@@ -185,59 +186,28 @@ fn terminal_resolution_is_total_only_for_terminal_attempt_states() {
 
 #[test]
 fn terminal_evidence_requires_result_finish_matching_resolution_and_no_current_attempt() {
-    assert!(AttemptLifecycleContract::terminal_evidence_complete(
-        AttemptState::Succeeded,
-        true,
-        true,
-        Some(JobResolution::Succeeded),
-        false,
-    ));
-    assert!(AttemptLifecycleContract::terminal_evidence_complete(
-        AttemptState::Orphaned,
-        true,
-        true,
-        Some(JobResolution::Orphaned),
-        false,
-    ));
-
-    for complete in [
-        AttemptLifecycleContract::terminal_evidence_complete(
-            AttemptState::Running,
-            true,
-            true,
-            None,
-            false,
-        ),
-        AttemptLifecycleContract::terminal_evidence_complete(
-            AttemptState::Succeeded,
-            false,
-            true,
-            Some(JobResolution::Succeeded),
-            false,
-        ),
-        AttemptLifecycleContract::terminal_evidence_complete(
-            AttemptState::Succeeded,
-            true,
-            false,
-            Some(JobResolution::Succeeded),
-            false,
-        ),
-        AttemptLifecycleContract::terminal_evidence_complete(
-            AttemptState::Succeeded,
-            true,
-            true,
-            Some(JobResolution::Failed),
-            false,
-        ),
-        AttemptLifecycleContract::terminal_evidence_complete(
-            AttemptState::Succeeded,
-            true,
-            true,
-            Some(JobResolution::Succeeded),
-            true,
-        ),
-    ] {
-        assert!(!complete);
+    // This independent outcome table is shared with the native resolution contract.
+    // No Boolean combination or legal resolution is left to random sampling.
+    for state in OL_ALL_ATTEMPT_STATES {
+        let terminal = TERMINAL_RESOLUTIONS
+            .iter()
+            .find(|(s, _)| *s == state)
+            .map(|(_, r)| *r);
+        for observed in std::iter::once(None).chain(TERMINAL_RESOLUTIONS.map(|(_, r)| Some(r))) {
+            for result in [false, true] {
+                for finished in [false, true] {
+                    for current in [false, true] {
+                        assert_eq!(
+                            AttemptLifecycleContract::terminal_evidence_complete(
+                                state, result, finished, observed, current,
+                            ),
+                            terminal.is_some() && observed == terminal && result && finished && !current,
+                            "state={state:?}, observed={observed:?}, result={result}, finished={finished}, current={current}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
 
