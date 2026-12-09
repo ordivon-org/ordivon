@@ -1,22 +1,21 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-import stat
-import tempfile
 import threading
 import unittest
 
-from ordivon_harness.object_store import _ContentAddressedStore
-from ordivon_harness.sqlite_store import (
+from ordivon_harness.store_errors import (
     HarnessEventConflict,
     HarnessJournalCorruption,
     HarnessLeaseHeld,
     HarnessObjectMissing,
     HarnessRevisionConflict,
     HarnessTerminalConflict,
-    SQLiteHarnessStore,
 )
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
+from psycopg.errors import ForeignKeyViolation
+
 from ordivon_harness.store import (
     HarnessEventAdmission,
     HarnessEventWrite,
@@ -33,12 +32,11 @@ DIGEST_C = "sha256:" + "c" * 64
 DIGEST_D = "sha256:" + "d" * 64
 
 
-class SQLiteHarnessStoreTests(unittest.TestCase):
+class PostgresStoreContractTests(unittest.TestCase):
     def test_initialize_create_append_close_and_reopen(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "harness-state"
+        with isolated_harness_schema() as (dsn, schema):
             contract = run_contract()
-            with SQLiteHarnessStore.initialize(root) as store:
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 self.assertEqual(store.create_run(contract), HarnessEventAdmission.CREATED)
                 self.assertEqual(store.create_run(contract), HarnessEventAdmission.EXISTING)
                 created = store.load_run(contract.harness_run_id)
@@ -106,7 +104,7 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 self.assertEqual(len(store.list_run_events(contract.harness_run_id)), 3)
                 self.assertTrue(store.doctor()["healthy"])
 
-            with SQLiteHarnessStore(root) as reopened:
+            with PostgresHarnessStore(dsn, schema=schema) as reopened:
                 terminal = reopened.load_run(contract.harness_run_id)
                 self.assertEqual(terminal.status, HarnessRunStatus.COMPLETED)
                 events = reopened.list_run_events(contract.harness_run_id)
@@ -127,8 +125,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                     )
 
     def test_atomic_bounded_event_batch_and_exact_replay(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract(
                     run_id="harness-run:p0-batch-001",
                     caller_ref="trial:p0-batch-001",
@@ -207,8 +205,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                     )
 
     def test_batch_rejects_events_after_terminal_without_partial_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract(
                     run_id="harness-run:p0-batch-terminal",
                     caller_ref="trial:p0-batch-terminal",
@@ -249,8 +247,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 self.assertTrue(store.release_run_lease(lease))
 
     def test_dead_generic_lifecycle_event_kinds_are_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract(
                     run_id="harness-run:p0-dead-lifecycle",
                     caller_ref="trial:p0-dead-lifecycle",
@@ -284,8 +282,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 self.assertTrue(store.release_run_lease(lease))
 
     def test_event_identity_conflict_and_revision_fencing(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract()
                 store.create_run(contract)
                 lease = store.acquire_run_lease(
@@ -335,8 +333,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 self.assertTrue(store.release_run_lease(current))
 
     def test_lease_expected_revision_rejects_stale_observation_without_replacing_authority(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract(
                     run_id="harness-run:p0-stale-lease",
                     caller_ref="trial:p0-stale-lease",
@@ -378,8 +376,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 self.assertTrue(store.release_run_lease(current))
 
     def test_live_lease_excludes_another_owner_and_expiry_allows_recovery(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract()
                 store.create_run(contract)
                 first = store.acquire_run_lease(
@@ -405,8 +403,8 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 self.assertEqual(recovered.run_revision, 1)
 
     def test_caller_binding_prevents_two_runs_for_one_request(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            with SQLiteHarnessStore.initialize(directory) as store:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 store.create_run(run_contract())
                 with self.assertRaises(HarnessEventConflict):
                     store.create_run(
@@ -417,14 +415,11 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                     )
 
     def test_concurrent_store_open_and_unique_run_creation_preserves_journal(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            with SQLiteHarnessStore.initialize(root):
-                pass
+        with isolated_harness_schema() as (dsn, schema):
             workers = 24
 
             def create(worker: int) -> int:
-                with SQLiteHarnessStore(root) as store:
+                with PostgresHarnessStore(dsn, schema=schema) as store:
                     store.create_run(
                         run_contract(
                             run_id=f"harness-run:concurrent-open-{worker}",
@@ -436,92 +431,32 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 self.assertEqual(sorted(pool.map(create, range(workers))), list(range(workers)))
 
-            with SQLiteHarnessStore(root) as store:
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 report = store.doctor(full=True)
                 self.assertTrue(report["healthy"] )
                 self.assertEqual(report["runs"], workers)
 
-    def test_concurrent_same_digest_publish_preserves_one_object_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "objects"
-            workers = 32
-            barrier = threading.Barrier(workers)
 
-            def publish(worker: int):
-                store = _ContentAddressedStore(root)
-                barrier.wait()
-                return store.put(
-                    {"shared": "immutable", "workerIndependent": True},
-                    kind="concurrent-cas-object",
-                )
-
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                first = list(pool.map(publish, range(workers)))
-            self.assertEqual(len({item.digest for item in first}), 1)
-            self.assertEqual(len(tuple(root.glob("*.json"))), 1)
-            store = _ContentAddressedStore(root)
-            before, before_identity = store.inspect_with_identity(first[0].digest)
-
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                second = list(pool.map(publish, range(workers)))
-            after, after_identity = store.inspect_with_identity(first[0].digest)
-            self.assertEqual(first[0], before)
-            self.assertEqual({item.digest for item in second}, {first[0].digest})
-            self.assertEqual(after, before)
-            self.assertEqual(after_identity, before_identity)
-
-    def test_private_modes_and_required_schema(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            with SQLiteHarnessStore.initialize(root) as store:
-                contract = run_contract()
-                store.create_run(contract)
-                projection = store.load_run(contract.harness_run_id)
-                object_path = root / "objects" / f"{projection.contract_object_digest[7:]}.json"
-                self.assertEqual(stat.S_IMODE(root.stat().st_mode), 0o700)
-                self.assertEqual(stat.S_IMODE((root / "objects").stat().st_mode), 0o700)
-                self.assertEqual(
-                    stat.S_IMODE((root / "harness.sqlite3").stat().st_mode),
-                    0o600,
-                )
-                self.assertEqual(stat.S_IMODE(object_path.stat().st_mode), 0o600)
-                self.assertEqual(
-                    set(store.table_names()),
-                    {
-                        "caller_bindings",
-                        "object_refs",
-                        "object_validation",
-                        "provider_calls",
-                        "run_events",
-                        "run_leases",
-                        "run_object_refs",
-                        "runs",
-                        "schema_info",
-                        "schema_migrations",
-                        "tool_steps",
-                    },
-                )
 
     def test_operational_open_defers_unrelated_history_but_target_run_fails_closed(self) -> None:
         from ordivon_harness.ordivon.run_continuity import (
             EventSourcedRunContinuity,
         )
 
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
+        with isolated_harness_schema() as (dsn, schema):
             contract_value = run_contract(
                 run_id="harness-run:targeted-history",
                 caller_ref="trial:targeted-history",
             )
-            with SQLiteHarnessStore.initialize(root) as store:
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 store.create_run(contract_value)
                 store.connection.execute(
                     "UPDATE run_events SET event_kind = 'harness.run-completed' "
-                    "WHERE harness_run_id = ? AND run_revision = 1",
+                    "WHERE harness_run_id = %s AND run_revision = 1",
                     (contract_value.harness_run_id,),
                 )
 
-            with SQLiteHarnessStore(root) as reopened:
+            with PostgresHarnessStore(dsn, schema=schema) as reopened:
                 self.assertEqual(
                     reopened.load_run(contract_value.harness_run_id).status,
                     HarnessRunStatus.CREATED,
@@ -535,34 +470,52 @@ class SQLiteHarnessStoreTests(unittest.TestCase):
                 with self.assertRaises(HarnessJournalCorruption):
                     reopened.doctor(full=True)
 
-    def test_missing_cas_object_fails_reopen_closed(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            with SQLiteHarnessStore.initialize(root) as store:
+    def test_concurrent_same_digest_publish_preserves_one_object_identity(self) -> None:
+        with isolated_harness_schema() as (dsn, schema):
+            workers = 32
+            barrier = threading.Barrier(workers)
+            payload = {"shared": "immutable", "workerIndependent": True}
+
+            def publish(_worker: int):
+                with PostgresHarnessStore(dsn, schema=schema) as store:
+                    barrier.wait()
+                    return store.put_object(payload, kind="concurrent-cas-object")
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                first = list(pool.map(publish, range(workers)))
+            self.assertEqual(len({item.digest for item in first}), 1)
+            with PostgresHarnessStore(dsn, schema=schema) as store:
+                before = store.inspect_object(first[0].digest)
+                self.assertEqual(store.get_object(before.digest), payload)
+                self.assertEqual(store.connection.execute(
+                    "SELECT count(*) AS count FROM objects WHERE digest=%s",
+                    (before.digest,),
+                ).fetchone()["count"], 1)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                second = list(pool.map(publish, range(workers)))
+            with PostgresHarnessStore(dsn, schema=schema) as store:
+                self.assertEqual(first[0], before)
+                self.assertEqual({item.digest for item in second}, {before.digest})
+                self.assertEqual(store.inspect_object(before.digest), before)
+
+    def test_referenced_cas_cannot_be_deleted_and_missing_read_fails_closed(self) -> None:
+        with isolated_harness_schema() as (dsn, schema):
+            with PostgresHarnessStore(dsn, schema=schema) as store:
                 contract = run_contract()
                 store.create_run(contract)
                 projection = store.load_run(contract.harness_run_id)
-            (root / "objects" / f"{projection.contract_object_digest[7:]}.json").unlink()
-            with self.assertRaises(HarnessObjectMissing):
-                SQLiteHarnessStore(root)
-
-    def test_symlink_state_and_journal_fail_closed(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-            real = base / "real"
-            real.mkdir()
-            link = base / "link"
-            link.symlink_to(real, target_is_directory=True)
-            with self.assertRaises(HarnessJournalCorruption):
-                SQLiteHarnessStore.initialize(link)
-
-            state = base / "state"
-            state.mkdir()
-            target = base / "database"
-            target.write_bytes(b"")
-            (state / "harness.sqlite3").symlink_to(target)
-            with self.assertRaises(HarnessJournalCorruption):
-                SQLiteHarnessStore.initialize(state)
+                with self.assertRaises(ForeignKeyViolation):
+                    store.connection.execute(
+                        "DELETE FROM objects WHERE digest=%s",
+                        (projection.contract_object_digest,),
+                    )
+                self.assertEqual(
+                    store.get_object(projection.contract_object_digest),
+                    contract.to_dict(),
+                )
+                with self.assertRaises(HarnessObjectMissing):
+                    store.get_object("sha256:" + "f" * 64)
+                self.assertTrue(store.doctor()["healthy"])
 
 
 if __name__ == "__main__":

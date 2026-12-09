@@ -146,9 +146,10 @@ those legacy commands; native PostgreSQL backup/recovery is a database Owner
 duty, not a second Harness SQLite restoration implementation.
 
 
-The direct `SQLiteHarnessStore` Python API remains a distinct legacy
-consumer; its removal requires PostgreSQL-native and real recovery
-qualification. Historical evidence preserves original file names.
+The legacy Run Store and its file CAS are retired. Run persistence uses
+`PostgresHarnessStore`; backend-neutral recovery contracts now run against
+isolated PostgreSQL. Historical Git evidence preserves the former files.
+Separate browser automation migration inputs are not Run Store authority.
 
 ## Why Harness exists
 
