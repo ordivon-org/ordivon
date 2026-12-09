@@ -385,6 +385,7 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
 
     class LostUntilRestart(GatewayExecutionFixture):
         resolution_offline = True
+        unresolved_standing: str | None = None
         admitted_request_id: str | None = None
 
         def call_tool(self, name, arguments):
@@ -405,6 +406,14 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
                 self.calls.append((name, dict(arguments)))
                 raise ConnectionError("owner reconciliation temporarily unreachable")
             error, payload = super().call_tool(name, arguments)
+            if name == "execution.resolve" and self.unresolved_standing is not None:
+                payload = {
+                    **payload,
+                    "resolution": self.unresolved_standing,
+                    "operation_ref": None,
+                    "native_id": None,
+                    "workspace_id": None,
+                }
             return error, {**payload, "capability": capability, "owner_id": owner}
 
     owner = "runtime." + capability.removeprefix("execution.")
@@ -472,6 +481,8 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
         ).load_current_snapshot()
         assert snapshot.snapshot.pause_reason.value == "effect-dispatch-pending"
         assert snapshot.snapshot.active_tool_step_intent_digests == (step.intent.digest,)
+        original_intent = step.intent.digest
+        store.validate_run_history(source.harness_run_id)
 
     if capability == "execution.harness":
         # Same endpoint, but changing routes must not reconcile or send any
@@ -484,7 +495,34 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
             independent_cli.dispatch(wrong, clock_ms=clock)
         assert client.calls == previous
 
+    # ToolUnknownRecoveryR1's paused stutter: a failed observation cannot
+    # create another Owner effect or replace the durable intent. Reopen the
+    # actual PG Run for each different missing-evidence condition.
+    for standing in ("offline", "ambiguous", "absent"):
+        client.resolution_offline = standing == "offline"
+        client.unresolved_standing = None if client.resolution_offline else standing
+        previous = len(client.calls)
+        paused = independent_cli.dispatch(
+            build_parser().parse_args(["resume", source.harness_run_id, *options]),
+            clock_ms=clock,
+        )
+        assert paused["stopCode"] == "runtime_unknown"
+        assert paused["run"]["status"] == "paused"
+        new_calls = client.calls[previous:]
+        assert new_calls and all(name == "execution.resolve" for name, _ in new_calls)
+        assert all(args["requestId"] == client.admitted_request_id for _, args in new_calls)
+        with PostgresHarnessStore(pg_schema[0], schema=pg_schema[1]) as store:
+            continuity = EventSourcedRunContinuity.open(store, source.harness_run_id)
+            step = continuity.load_current_tool_step()
+            assert step.intent.digest == original_intent
+            assert step.receipt is not None and step.receipt.status.value == "unknown"
+            snapshot = continuity.load_current_snapshot().snapshot
+            assert snapshot.pause_reason.value == "effect-dispatch-pending"
+            assert snapshot.active_tool_step_intent_digests == (original_intent,)
+            store.validate_run_history(source.harness_run_id)
+
     client.resolution_offline = False
+    client.unresolved_standing = None
     second = build_parser().parse_args(
         [
             "resume",
@@ -507,7 +545,8 @@ def test_gateway_cli_resume_after_unknown_owner_response_without_redispatch(
         assert step.receipt is not None
         assert step.receipt.status.value == "observed"
         assert step.receipt.reconciled is True
-        assert step.receipt.runtime_job_ref == "job-h2"
+        assert step.receipt.runtime_job_ref == client.native_id
+        assert step.intent.digest == original_intent
         store.validate_run_history(source.harness_run_id)
 
 
