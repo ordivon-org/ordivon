@@ -216,55 +216,6 @@ def test_actual_pg_native_stop_lost_is_not_a_verified_terminal_effect(delivery):
     }
 
 
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"terminal": "false"},
-        {"terminal": 0},
-        {"recovery_required": "false"},
-        {"delivery_disposition": "maybe_committed"},
-        {"exit_code": True},
-        {"native_id": "other-attempt"},
-        {"operation_ref": "other"},
-        {"schema_version": True},
-        {"kind": "ordivon.fake-observation"},
-    ],
-)
-def test_forged_identity_and_boolean_fields_refused(change):
-    bad = gateway_observation()
-    bad.update(change)
-    with pytest.raises(CircuitContractError):
-        qualify(bad)
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("owner_id", ["external.pull"]),
-        ("owner_id", {"id": "external.pull"}),
-        ("owner_id", True),
-        ("owner_id", 1),
-        ("delivery_disposition", ["unknown"]),
-        ("delivery_disposition", {"state": "unknown"}),
-        ("delivery_disposition", False),
-        ("delivery_disposition", 0),
-    ],
-)
-def test_untrusted_gateway_json_types_fail_closed_under_r21_contract(field, value):
-    """A gateway-shaped untrusted JSON input must never trigger a host TypeError."""
-    obs = gateway_observation()
-    obs[field] = value
-    with pytest.raises(
-        CircuitContractError,
-        match=(
-            "Gateway observation identity mismatch"
-            if field == "owner_id"
-            else "Gateway delivery disposition is unqualified"
-        ),
-    ):
-        qualify(obs)
-
-
 def test_native_cli_rejects_unhashable_gateway_fields_without_traceback(tmp_path):
     """Real subprocess consumer: invalid JSON is a bounded typed refusal."""
     observation_path = tmp_path / "gateway.json"
@@ -356,6 +307,8 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         result = qualify_execution_effect_frontier(
             observation=obs, expected_operation_ref=op, proof_graph=g
         )
+        assert result["kind"] == "ordivon.task-local-external-effect-reconciliation-frontier"
+        assert result["truthRole"] == "caller-supplied-gateway-shape-not-owner-authenticated"
         assert result["recommendedNextRead"] == expected
         assert result["operationRef"] == op
         assert result["effectRef"] == effect
@@ -394,3 +347,59 @@ def test_invalid_observation_envelope_is_typed_refusal(observation):
         qualify_execution_effect_frontier(
             observation=observation, expected_operation_ref=OP, proof_graph=graph()
         )
+
+
+# Each representative belongs to a rejected equivalence class of the public
+# envelope contract; correlate identity changes rather than relying on stale refs.
+INVALID_FIELDS = {
+    "kind": ("ordivon.fake-observation", None),
+    "schema_version": (True, 0, 2, "1", None),
+    "owner_id": (["external.pull"], {"id": "external.pull"}, True, 1, "external.pull"),
+    "native_id": (None, 1, [], "", " padded", "x\n", "a:b"),
+    "operation_ref": ("other", None),
+    "terminal": ("false", 0, None),
+    "recovery_required": ("false", 0, []),
+    "delivery_disposition": ("maybe_committed", ["unknown"], {"state": "unknown"}, False, 0),
+    "state": (None, 1, [], "", " started"),
+    "capability": (None, 1, [], "", " echo"),
+    "execution_disposition": (False, [], "", " "),
+    "exit_code": (True, "0", 1.5, []),
+}
+
+
+@pytest.mark.parametrize("field,values", INVALID_FIELDS.items())
+def test_invalid_field_equivalence_classes_are_typed_refusals(field, values):
+    for value in values:
+        obs = gateway_observation()
+        obs[field] = value
+        expected = OP
+        if field in ("owner_id", "native_id") and isinstance(value, str):
+            expected = f"ordivon-exec:v1:{obs['owner_id']}:{obs['native_id']}"
+            obs["operation_ref"] = expected
+        # Preserve the existing diagnostic contract for the two historical domains.
+        match = {
+            "owner_id": "Gateway observation identity mismatch",
+            "delivery_disposition": "Gateway delivery disposition is unqualified",
+        }.get(field)
+        with pytest.raises(CircuitContractError, match=match):
+            qualify_execution_effect_frontier(
+                observation=obs, expected_operation_ref=expected, proof_graph=graph()
+            )
+
+
+@pytest.mark.parametrize(
+    "proof_graph",
+    [None, [], {}, {"authorityRefs": []}, {"authorityRefs": [], "obligations": [], "extra": True}],
+)
+def test_graph_requires_exact_shape(proof_graph):
+    with pytest.raises(CircuitContractError):
+        qualify_execution_effect_frontier(
+            observation=gateway_observation(), expected_operation_ref=OP, proof_graph=proof_graph
+        )
+
+
+def test_operation_identity_must_match_the_expected_operation():
+    obs = gateway_observation()
+    obs["native_id"] = "other-attempt"
+    with pytest.raises(CircuitContractError):
+        qualify(obs)
