@@ -265,10 +265,39 @@ fn pg18_native_atomic_admission_replay_fence_and_rollback() {
         store.admit(&a).unwrap(),
         PgAdmissionOutcome::Created("job-A".into())
     );
+    // Migrate after a real committed admission, not a synthetic Jobs INSERT.
+    scratch
+        .admin
+        .query_one(
+            "SELECT set_config('ordivon.activity_writer_role', current_user, false)",
+            &[],
+        )
+        .unwrap();
+    scratch
+        .admin
+        .batch_execute(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/sql/pg_workspace_activity_generation_r1.sql"
+        )))
+        .unwrap();
+    let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+    let activity = |observer: &mut PgAdmissionStore, workspace: &str| -> (i64, i64) {
+        let row = observer.client.query_one(
+            "SELECT generation,last_created_at_ms FROM workspace_job_activity WHERE workspace_id=$1",
+            &[&workspace],
+        ).unwrap();
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(activity(&mut observer, "workspace-A"), (1, a.created_at_ms));
     assert_eq!(
         store.admit(&a).unwrap(),
         PgAdmissionOutcome::Existing("job-A".into())
     );
+    assert_eq!(
+        observer.observe_admission(&a).unwrap(),
+        PgAdmissionObservation::Confirmed(a.job_id.clone())
+    );
+    assert_eq!(activity(&mut observer, "workspace-A"), (1, a.created_at_ms));
     assert_eq!(scratch.count("jobs"), 1);
     assert_eq!(scratch.count("attempts"), 1);
     assert_eq!(scratch.count("concurrency_reservations"), 1);
@@ -352,12 +381,25 @@ fn pg18_native_atomic_admission_replay_fence_and_rollback() {
     assert_eq!(scratch.count("attempts"), 4);
     assert_eq!(scratch.count("idempotency_keys"), 4);
     assert_eq!(scratch.count("job_events"), 12);
+    // The losing Attempt uniqueness transaction also rolled back the trigger.
+    assert_eq!(activity(&mut observer, "workspace-A"), (2, a.created_at_ms));
+    assert_eq!(activity(&mut observer, "other-ws"), (1, a.created_at_ms));
+    assert_eq!(activity(&mut observer, "workspace-B"), (1, a.created_at_ms));
     assert_eq!(
-        store
-            .admit(&payload("request-D", "job-D", "workspace-B", 2))
-            .unwrap(),
+        observer.observe_admission(&duplicate_attempt).unwrap(),
+        PgAdmissionObservation::Inconclusive
+    );
+    let mut d = payload("request-D", "job-D", "workspace-B", 2);
+    d.created_at_ms = a.created_at_ms + 1;
+    assert_eq!(
+        store.admit(&d).unwrap(),
         PgAdmissionOutcome::Created("job-D".into())
     );
+    assert_eq!(
+        observer.observe_admission(&d).unwrap(),
+        PgAdmissionObservation::Confirmed(d.job_id.clone())
+    );
+    assert_eq!(activity(&mut observer, "workspace-B"), (2, d.created_at_ms));
     assert_eq!(scratch.count("jobs"), 5);
     assert_eq!(scratch.count("job_events"), 15);
 }
