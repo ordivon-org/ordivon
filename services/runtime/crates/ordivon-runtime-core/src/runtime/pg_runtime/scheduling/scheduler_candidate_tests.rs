@@ -84,9 +84,11 @@ fn missing_node_observation_is_not_resource_infeasible() {
     assert!(error.retryable);
     assert_eq!(error.field.as_deref(), Some("scheduling.resources"));
     assert!(!is_job_scoped_reconciliation_error(&error));
-    assert!(!error
-        .message
-        .contains("resource pressure or workspace lease"));
+    assert!(
+        !error
+            .message
+            .contains("resource pressure or workspace lease")
+    );
 }
 
 #[test]
@@ -376,7 +378,7 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
                attempt_id text PRIMARY KEY, job_id text, attempt_number bigint, state text
              );
              CREATE TEMP TABLE job_allocations (attempt_id text PRIMARY KEY, state text, acquired_at_ms bigint, released_at_ms bigint);
-             CREATE TEMP TABLE job_events (job_id text, attempt_id text, event_type text);
+             CREATE TEMP TABLE job_events (job_id text, attempt_id text, event_type text, event_id text, event_sequence bigint, reason_code text, observed_at_ms bigint);
              INSERT INTO jobs VALUES ('job-r3','{}','attempt-current','run',NULL);
              INSERT INTO attempts VALUES ('attempt-current','job-r3',1,'accepted'),
                  ('attempt-later','job-r3',2,'running');",
@@ -386,7 +388,7 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     assert_eq!(row.get::<_, Option<String>>(1).as_deref(), Some("accepted"));
     assert_eq!(row.get::<_, String>(3), "run");
     assert!(row.get::<_, Option<String>>(4).is_none());
-    assert!(!row.get::<_, bool>(5));
+    assert!(row.get::<_, Option<String>>(5).is_none());
     assert_eq!(
         row.get::<_, Option<String>>(6).as_deref(),
         Some("attempt-current")
@@ -411,30 +413,39 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     // Foreign Job, other Attempt and non-issue event must not erase UNKNOWN.
     db.batch_execute(
         "INSERT INTO job_events VALUES
-        ('job-foreign','attempt-current','SCHEDULER_ISSUE'),
-        ('job-r3','attempt-later','SCHEDULER_ISSUE'),
-        ('job-r3','attempt-current','OTHER');",
+        ('job-foreign','attempt-current','SCHEDULER_ISSUE','foreign',90,'foreign',90),
+        ('job-r3','attempt-later','SCHEDULER_ISSUE','later',91,'later',91),
+        ('job-r3','attempt-current','OTHER','other',92,'other',92);",
     )
     .unwrap();
-    let read_issue = |db: &mut postgres::Client| -> bool {
+    let read_issue = |db: &mut postgres::Client| -> Option<serde_json::Value> {
         db.query_one(SCHEDULING_READBACK_SQL, &[&"job-r3"])
             .unwrap()
-            .get(5)
+            .get::<_, Option<String>>(5)
+            .map(|raw| serde_json::from_str(&raw).unwrap())
     };
-    assert!(!read_issue(&mut db));
+    assert!(read_issue(&mut db).is_none());
     db.batch_execute(
-        "INSERT INTO job_events VALUES ('job-r3','attempt-current','SCHEDULER_ISSUE');",
+        "INSERT INTO job_events VALUES
+            ('job-r3','attempt-current','SCHEDULER_ISSUE','old',2,'SCHEDULER_CANDIDATE_INVALID',200),
+            ('job-r3','attempt-current','SCHEDULER_ISSUE','new',3,'SCHEDULER_RECONCILIATION_BLOCKED',150);",
     )
     .unwrap();
-    assert!(read_issue(&mut db));
+    assert_eq!(
+        read_issue(&mut db),
+        Some(serde_json::json!({
+            "attemptId":"attempt-current", "eventId":"new", "eventSequence":3,
+            "reasonCode":"SCHEDULER_RECONCILIATION_BLOCKED", "observedAtMs":150
+        }))
+    );
     db.batch_execute("UPDATE jobs SET desired_state='cancelled' WHERE job_id='job-r3';")
         .unwrap();
-    assert!(!read_issue(&mut db));
+    assert!(read_issue(&mut db).is_none());
     db.batch_execute(
         "UPDATE jobs SET desired_state='run',current_attempt_id=NULL WHERE job_id='job-r3';",
     )
     .unwrap();
-    assert!(!read_issue(&mut db)); // fallback selects later running Attempt
+    assert!(read_issue(&mut db).is_none()); // fallback selects later running Attempt
     let later = db.query_one(SCHEDULING_READBACK_SQL, &[&"job-r3"]).unwrap();
     assert_eq!(
         later.get::<_, Option<String>>(6).as_deref(),
@@ -444,7 +455,7 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     assert_eq!(later.get::<_, Option<i64>>(8), Some(300));
     db.batch_execute("UPDATE jobs SET current_attempt_id='missing' WHERE job_id='job-r3';")
         .unwrap();
-    assert!(!read_issue(&mut db));
+    assert!(read_issue(&mut db).is_none());
     let missing = db.query_one(SCHEDULING_READBACK_SQL, &[&"job-r3"]).unwrap();
     assert_eq!(missing.get::<_, Option<String>>(6), None);
     assert_eq!(missing.get::<_, Option<i64>>(7), None);

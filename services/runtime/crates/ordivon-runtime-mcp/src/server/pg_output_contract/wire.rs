@@ -29,6 +29,18 @@ struct PgAllocationObservation {
     released_at_ms: Option<u64>,
 }
 
+/// Historical, committed evidence from the selected Attempt, not the current
+/// placement failure cause or proof of a blocked physical operation.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PgSchedulerIssueObservation {
+    attempt_id: String,
+    event_id: String,
+    event_sequence: u64,
+    reason_code: String,
+    observed_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct PgJobSchedulingReadback {
@@ -38,12 +50,44 @@ pub(super) struct PgJobSchedulingReadback {
     pending_reason: Option<PgSchedulingPendingReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     allocation_observation: Option<PgAllocationObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scheduler_issue_observation: Option<PgSchedulerIssueObservation>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exact_scheduler_issue_observation_remains_optional_and_typed() {
+        let request = serde_json::to_value(ResourceScheduling::default()).unwrap();
+        let valid = json!({
+            "state": "pending", "request": request,
+            "schedulerIssueObservation": {
+                "attemptId":"a", "eventId":"e", "eventSequence":2,
+                "reasonCode":"SCHEDULER_RECONCILIATION_BLOCKED", "observedAtMs":100
+            }
+        });
+        let typed: PgJobSchedulingReadback = serde_json::from_value(valid.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), valid);
+        for (field, invalid_value) in [
+            ("eventSequence", json!(-1)),
+            ("observedAtMs", json!(-1)),
+            ("reasonCode", json!(false)),
+            ("eventId", json!(null)),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["schedulerIssueObservation"][field] = invalid_value;
+            assert!(serde_json::from_value::<PgJobSchedulingReadback>(invalid).is_err());
+        }
+        let schema = serde_json::to_value(schemars::schema_for!(PgJobSchedulingReadback)).unwrap();
+        assert!(schema["properties"]["schedulerIssueObservation"].is_object());
+        assert_eq!(
+            schema["$defs"]["PgSchedulerIssueObservation"]["additionalProperties"],
+            false
+        );
+    }
 
     #[test]
     fn exact_pg_allocation_observation_remains_optional_and_typed() {
@@ -66,7 +110,15 @@ mod tests {
         let schema = serde_json::to_value(schemars::schema_for!(PgJobSchedulingReadback)).unwrap();
         assert_eq!(schema["additionalProperties"], false);
         assert!(schema["properties"]["allocationObservation"].is_object());
-        assert!(!schema["required"].as_array().unwrap().contains(&json!("allocationObservation")));
-        assert_eq!(schema["$defs"]["PgAllocationObservation"]["additionalProperties"], false);
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("allocationObservation"))
+        );
+        assert_eq!(
+            schema["$defs"]["PgAllocationObservation"]["additionalProperties"],
+            false
+        );
     }
 }

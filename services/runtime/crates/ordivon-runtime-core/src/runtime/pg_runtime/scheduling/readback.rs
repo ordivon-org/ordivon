@@ -1,7 +1,7 @@
 //! Scheduling projection from already committed original PostgreSQL Job facts.
 use super::failure_policy::decode_accepted_candidate;
 use super::policy::scheduling_readback;
-use super::{io, PgRuntime, RuntimeResult, SCHEDULING_READBACK_SQL};
+use super::{PgRuntime, RuntimeResult, SCHEDULING_READBACK_SQL, decode, io};
 
 impl PgRuntime {
     pub fn annotate_scheduling(
@@ -32,7 +32,8 @@ impl PgRuntime {
         let allocated: bool = row.get(2);
         let desired: String = row.get(3);
         let resolution: Option<String> = row.get(4);
-        let has_issue: bool = row.get(5);
+        let issue_json: Option<String> = row.get(5);
+        let selected: Option<String> = row.get(6);
         let mut projection = scheduling_readback(
             spec,
             attempt_state.as_deref(),
@@ -40,18 +41,19 @@ impl PgRuntime {
             resolution.as_deref(),
             allocated,
         );
-        // The existing public schema only offers cause_unobserved. When a
-        // persisted Job event has a concrete failure, do not mislabel it as
-        // an unobserved resource wait; clients can inspect exact job.get events.
-        // Observe the issue and selected Attempt in the same SQL snapshot.
-        // A later event must not be mixed into an earlier pending projection.
-        if projection["state"] == "pending" && has_issue {
-            projection["pendingReason"] = serde_json::Value::Null;
+        // A persisted issue is an observation of an earlier scheduler event,
+        // not proof that the same predicate still prevents allocation now.
+        // Preserve its identity from the same SQL cut and never attach it
+        // to an enclosing response for a different Attempt.
+        if projection["state"] == "pending" {
+            if let Some(issue) =
+                scheduler_issue_observation(&value, selected.as_deref(), issue_json.as_deref())?
+            {
+                projection["pendingReason"] = serde_json::Value::Null;
+                projection["schedulerIssueObservation"] = issue;
+            }
         }
-        // The durable allocation is not a Runner start. The extra observation
-        // must identify the same Attempt as the enclosing Job result; a
-        // changed selection between readback statements remains UNKNOWN.
-        let selected: Option<String> = row.get(6);
+        // A durable allocation is not a Runner start.
         let acquired: Option<i64> = row.get(7);
         let released: Option<i64> = row.get(8);
         if let Some(observation) =
@@ -64,6 +66,28 @@ impl PgRuntime {
     }
 }
 
+fn observed_attempt_id(value: &serde_json::Value) -> Option<&str> {
+    value.get("attemptId").and_then(|v| v.as_str()).or_else(|| {
+        let attempts = value.get("attempts")?.as_array()?;
+        if attempts.len() == 1 {
+            attempts[0].get("attemptId")?.as_str()
+        } else {
+            None
+        }
+    })
+}
+
+fn scheduler_issue_observation(
+    value: &serde_json::Value,
+    selected: Option<&str>,
+    issue_json: Option<&str>,
+) -> RuntimeResult<Option<serde_json::Value>> {
+    if selected.is_none() || observed_attempt_id(value) != selected {
+        return Ok(None);
+    }
+    issue_json.map(decode).transpose()
+}
+
 // The timestamp is the committed PG allocation-row value. It neither measures
 // the wait for the advisory lock nor asserts that the native payload started.
 fn allocation_observation(
@@ -73,15 +97,7 @@ fn allocation_observation(
     released: Option<i64>,
 ) -> Option<serde_json::Value> {
     let attempt = attempt?;
-    let observed = value.get("attemptId").and_then(|v| v.as_str()).or_else(|| {
-        let attempts = value.get("attempts")?.as_array()?;
-        if attempts.len() == 1 {
-            attempts[0].get("attemptId")?.as_str()
-        } else {
-            None
-        }
-    });
-    if observed != Some(attempt) {
+    if observed_attempt_id(value) != Some(attempt) {
         return None;
     }
     let acquired = u64::try_from(acquired?).ok()?;
@@ -96,8 +112,46 @@ fn allocation_observation(
 
 #[cfg(test)]
 mod tests {
-    use super::allocation_observation;
+    use super::{allocation_observation, scheduler_issue_observation};
     use serde_json::json;
+
+    #[test]
+    fn scheduler_issue_evidence_requires_same_attempt() {
+        let issue = json!({
+            "attemptId": "a", "eventId": "e", "eventSequence": 4,
+            "reasonCode": "SCHEDULER_RECONCILIATION_BLOCKED", "observedAtMs": 100
+        });
+        let encoded = issue.to_string();
+        let same = json!({"attemptId": "a"});
+        assert_eq!(
+            scheduler_issue_observation(&same, Some("a"), Some(&encoded)).unwrap(),
+            Some(issue)
+        );
+        assert!(
+            scheduler_issue_observation(&same, Some("a"), None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            scheduler_issue_observation(&same, Some("b"), Some(&encoded))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            scheduler_issue_observation(&same, None, Some(&encoded))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            scheduler_issue_observation(
+                &json!({"attempts": [{"attemptId": "a"}, {"attemptId": "b"}]}),
+                Some("a"),
+                Some(&encoded)
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
 
     #[test]
     fn allocation_observation_is_exact_attempt_not_native_start() {
@@ -117,12 +171,14 @@ mod tests {
             assert!(allocation_observation(&value, Some("a"), Some(-1), None).is_none());
         }
         assert!(allocation_observation(&json!({}), Some("a"), Some(100), None).is_none());
-        assert!(allocation_observation(
-            &json!({"attempts":[{"attemptId":"a"},{"attemptId":"b"}]}),
-            Some("a"),
-            Some(100),
-            None
-        )
-        .is_none());
+        assert!(
+            allocation_observation(
+                &json!({"attempts":[{"attemptId":"a"},{"attemptId":"b"}]}),
+                Some("a"),
+                Some(100),
+                None
+            )
+            .is_none()
+        );
     }
 }
