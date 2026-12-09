@@ -153,3 +153,17 @@ class FakeNativeWorkspaceClaimRegistry:
         if key not in self._claims:
             return FakeNativeWorkspaceClaimClient().call_tool(name, args)
         return self._claims[key].call_tool(name, args)
+
+
+@unittest.skipUnless(os.environ.get("HARNESS_PG_TEST_DSN"), "real PG DSN not supplied")
+class PostgresHarnessStoreCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dsn = os.environ["HARNESS_PG_TEST_DSN"]
+        self.schema = "hpg_" + uuid.uuid4().hex[:18]
+        self.store = PostgresHarnessStore(self.dsn, schema=self.schema, initialize=True)
+        self.addCleanup(self._cleanup_db)
+
+    def _cleanup_db(self) -> None:
+        self.store.close()
+        with psycopg.connect(self.dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(self.schema)))
