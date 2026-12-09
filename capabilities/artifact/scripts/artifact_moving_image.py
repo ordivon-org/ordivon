@@ -91,21 +91,44 @@ def parse_mediaconch_implementation(root: ET.Element | None) -> tuple[dict[str,A
                 ffv1_groups.append(g); break
     def summarize(gs):
         checks=[c for g in gs for c in g['checks']]
+        fields=('tests_run','fail_count','warn_count','pass_count','info_count')
+        totals=dict.fromkeys(fields,0)
+        invalid=[]; failed=[]; warned=[]
+        for index,c in enumerate(checks):
+            try:
+                counts={}
+                for field in fields:
+                    raw=c.get(field)
+                    if raw is None or re.fullmatch(r'[0-9]+',raw) is None:
+                        raise ValueError(f'{field} missing or not a nonnegative integer')
+                    counts[field]=int(raw)
+                if counts['tests_run']!=sum(counts[field] for field in fields[1:]):
+                    raise ValueError('tests_run differs from reported outcome total')
+            except ValueError as error:
+                invalid.append({'checkIndex':index,'icid':c.get('icid'),'reason':str(error)})
+                continue
+            for field in fields: totals[field]+=counts[field]
+            if counts['fail_count']: failed.append(c)
+            if counts['warn_count']: warned.append(c)
         return {
             'groupCount':len(gs),'checkCount':len(checks),
-            'testsRun':sum(int(c.get('tests_run','0') or 0) for c in checks),
-            'failCount':sum(int(c.get('fail_count','0') or 0) for c in checks),
-            'warnCount':sum(int(c.get('warn_count','0') or 0) for c in checks),
-            'passCount':sum(int(c.get('pass_count','0') or 0) for c in checks),
-            'nonZeroFailureChecks':[c for c in checks if int(c.get('fail_count','0') or 0)>0],
-            'nonZeroWarningChecks':[c for c in checks if int(c.get('warn_count','0') or 0)>0],
+            'testsRun':None if invalid else totals['tests_run'],
+            'failCount':None if invalid else totals['fail_count'],
+            'warnCount':None if invalid else totals['warn_count'],
+            'passCount':None if invalid else totals['pass_count'],
+            'infoCount':None if invalid else totals['info_count'],
+            'invalidCheckCounters':invalid,
+            'nonZeroFailureChecks':failed,
+            'nonZeroWarningChecks':warned,
         }
     mat=summarize(mat_groups); ffv=summarize(ffv1_groups)
     mat_fail=[]; ffv_fail=[]
-    if mat['groupCount']<1 or mat['testsRun']<1: mat_fail.append('MediaConch executed no Matroska/EBML implementation tests')
-    if mat['failCount'] or mat['warnCount']: mat_fail.append('MediaConch Matroska/EBML implementation report contains failure/warning')
+    if mat['invalidCheckCounters']: mat_fail.append('MediaConch Matroska/EBML implementation counters invalid')
+    elif mat['groupCount']<1 or mat['testsRun']<1: mat_fail.append('MediaConch executed no Matroska/EBML implementation tests')
+    if mat['nonZeroFailureChecks'] or mat['nonZeroWarningChecks']: mat_fail.append('MediaConch Matroska/EBML implementation report contains failure/warning')
     if ffv['groupCount']<1: ffv_fail.append('MediaConch emitted no FFV1 implementation-check group')
-    if ffv['failCount'] or ffv['warnCount']: ffv_fail.append('MediaConch FFV1 implementation report contains failure/warning')
+    if ffv['invalidCheckCounters']: ffv_fail.append('MediaConch FFV1 implementation counters invalid')
+    if ffv['nonZeroFailureChecks'] or ffv['nonZeroWarningChecks']: ffv_fail.append('MediaConch FFV1 implementation report contains failure/warning')
     mat['status']='PASS' if not mat_fail else 'FAIL'; mat['failures']=mat_fail
     # The bounded profile requires an FFV1 report with no failures or
     # warnings, not positive codec conformance coverage. A zero-test group

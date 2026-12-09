@@ -64,20 +64,48 @@ class ArtifactMovingImageTests(unittest.TestCase):
                 mat = MODULE.ET.SubElement(root, MODULE.MC_NS + "implementationChecks")
                 MODULE.ET.SubElement(mat, MODULE.MC_NS + "check", {
                     "icid": "MKV-example", "tests_run": "2", "pass_count": "2",
-                    "fail_count": "0", "warn_count": "0",
+                    "fail_count": "0", "warn_count": "0", "info_count": "0",
                 })
                 if group:
                     ffv = MODULE.ET.SubElement(root, MODULE.MC_NS + "implementationChecks")
                     MODULE.ET.SubElement(ffv, MODULE.MC_NS + "check", {
                         "icid": "FFV1-example" if tests else "",
                         "tests_run": str(tests), "pass_count": str(tests - failures - warnings),
-                        "fail_count": str(failures), "warn_count": str(warnings),
+                        "fail_count": str(failures), "warn_count": str(warnings), "info_count": "0",
                     })
                 mat_result, ffv_result, issues = MODULE.parse_mediaconch_implementation(root)
                 self.assertEqual(mat_result["status"], "PASS")
                 self.assertEqual(ffv_result["testsRun"], tests)
                 self.assertEqual(ffv_result["status"], expected)
                 self.assertEqual(bool(issues), expected == "FAIL")
+
+    def test_malformed_implementation_counters_are_not_evidence(self):
+        good = {"icid": "FFV1-example", "tests_run": "1", "pass_count": "1",
+                "fail_count": "0", "warn_count": "0", "info_count": "0"}
+        cases = [
+            [{"icid": "FFV1-example"}],
+            [{**good, "pass_count": "0", "fail_count": "1"},
+             {**good, "pass_count": "2", "fail_count": "-1"}],
+            [{**good, "tests_run": "bogus"}],
+            [{**good, "tests_run": "2"}],
+            [{**good, "warn_count": ""}],
+        ]
+        for rows in cases:
+            for family in ("MKV", "FFV1"):
+                with self.subTest(rows=rows, family=family):
+                    root = MODULE.ET.Element("root")
+                    for prefix in ("MKV", "FFV1"):
+                        group = MODULE.ET.SubElement(root, MODULE.MC_NS + "implementationChecks")
+                        for row in rows if prefix == family else [good]:
+                            MODULE.ET.SubElement(group, MODULE.MC_NS + "check", {
+                                **row, "icid": prefix + "-example",
+                            })
+                    mat, ffv, issues = MODULE.parse_mediaconch_implementation(root)
+                    affected = mat if family == "MKV" else ffv
+                    self.assertEqual(affected["status"], "FAIL")
+                    self.assertIsNone(affected["testsRun"])
+                    self.assertTrue(affected["invalidCheckCounters"])
+                    self.assertTrue(issues)
 
     def test_matroska_ffv1_contract_passes(self):
         self.require_tools()
