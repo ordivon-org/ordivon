@@ -300,9 +300,12 @@ def _record_invalid_payload_witness(
         )
         checks.append(
             _check(
-                "reverse", witness.owner_id, witness.tool_name,
+                "reverse",
+                witness.owner_id,
+                witness.tool_name,
                 "Canonicalizable native status JSON",
-                request={"detail": "summary"} if witness.tool_name == "host.status"
+                request={"detail": "summary"}
+                if witness.tool_name == "host.status"
                 else {"schemaVersion": 1},
             )
         )
