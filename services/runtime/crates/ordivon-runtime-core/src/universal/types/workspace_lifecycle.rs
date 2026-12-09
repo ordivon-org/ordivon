@@ -33,6 +33,16 @@ pub struct CompactWorkspaceOpenResult {
     pub retention_notice: Option<String>,
 }
 
+/// Persistent PG admission generation, not the mutable Job ledger count.
+/// A witness does not authorize release or substitute for source CAS.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceAge24Fence {
+    pub created_ms: u128,
+    pub activity_generation: i64,
+    pub last_created_ms: Option<i64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceCloseRequest {
@@ -49,6 +59,9 @@ pub struct WorkspaceCloseRequest {
     pub consumer_released: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_source_state_digest: Option<String>,
+    /// Optional PG-native automated retirement; ordinary close is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age24_fence: Option<WorkspaceAge24Fence>,
 }
 
 impl WorkspaceCloseRequest {
@@ -64,6 +77,23 @@ impl WorkspaceCloseRequest {
                 "expectedSourceStateDigest must be SHA-256",
                 "expectedSourceStateDigest",
             ));
+        }
+        if let Some(age) = &self.age24_fence {
+            if self.consumer_released || self.expected_source_state_digest.is_none() {
+                return Err(invalid(
+                    "age24Fence requires source CAS without a consumer release assertion",
+                    "age24Fence",
+                ));
+            }
+            if age.activity_generation < 0
+                || (age.activity_generation == 0) != age.last_created_ms.is_none()
+                || age.last_created_ms.is_some_and(|t| t < 0)
+            {
+                return Err(invalid(
+                    "invalid age24Fence generation witness",
+                    "age24Fence",
+                ));
+            }
         }
         Ok(())
     }

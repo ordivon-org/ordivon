@@ -18,13 +18,13 @@ use super::{
     open_directory_nofollow, open_regular_file_beneath, parse_sha256_digest, sha256_bytes,
     sha256_file, validate_relative_path, write_bytes_atomic, write_json_atomic,
     GitWorkspaceCreateRequest, UniversalExecError, UniversalExecErrorCode, UniversalExecutorConfig,
-    WorkspaceChangeCursor, WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
-    WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
-    WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
-    WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceDiffResult, WorkspaceFileMetadata,
-    WorkspaceFileReadResult, WorkspaceFileRequest, WorkspaceReadRequest, WorkspaceReadResult,
-    WorkspaceRecord, WorkspaceRenamedPath, WorkspaceWriteRequest, WorkspaceWriteResult,
-    UNIVERSAL_EXEC_SCHEMA_VERSION,
+    WorkspaceAge24Fence, WorkspaceChangeCursor, WorkspaceChangeEntry, WorkspaceChangeKind,
+    WorkspaceChangePageRequest, WorkspaceChangePageResult, WorkspaceCloseRequest,
+    WorkspaceCloseResult, WorkspaceClosureDisposition, WorkspaceContentMetadata,
+    WorkspaceContentReadResult, WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceDiffResult,
+    WorkspaceFileMetadata, WorkspaceFileReadResult, WorkspaceFileRequest, WorkspaceReadRequest,
+    WorkspaceReadResult, WorkspaceRecord, WorkspaceRenamedPath, WorkspaceWriteRequest,
+    WorkspaceWriteResult, UNIVERSAL_EXEC_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,6 +44,8 @@ struct ClosedWorkspaceRecord {
     _legacy_final_head: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_state_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    age24_fence: Option<WorkspaceAge24Fence>,
     #[serde(default, skip_serializing, rename = "closedUnixMs")]
     _legacy_closed_unix_ms: Option<u128>,
     #[serde(default, skip_serializing, rename = "removalResult")]
@@ -63,6 +65,8 @@ struct ClosingWorkspaceRecord {
     final_head: String,
     force: bool,
     consumer_released: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    age24_fence: Option<WorkspaceAge24Fence>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

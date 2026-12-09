@@ -24,6 +24,7 @@ OSQUERY_PREFIX = "platform/workstation/inventory/queries/"
 POSTGRESQL_FILE = "studies/experimental-episodes/episode-store/sql/runtime_r5c_export.sql"
 POSTGRESQL_RUNTIME_EPOCH = "services/runtime/crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql"
 POSTGRESQL_RUNTIME_ARTIFACT_INDEX = "services/runtime/crates/ordivon-runtime-core/sql/pg_artifact_job_lookup_r1.sql"
+POSTGRESQL_RUNTIME_ACTIVITY_GENERATION = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
 POSTGRESQL_RUNTIME_CLAIMS = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_claim_r1.sql"
 POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER = "services/runtime/sql/pg_resource_scheduler_v1.sql"
 POSTGRESQL_ELE_STUDY_SCHEMA = "catalogs/capabilities/ele/schema.sql"
@@ -260,7 +261,7 @@ def classify(path: str) -> str | None:
         return "sqlite"
     if path.startswith(SQLITE_STORAGE) and path.endswith("_storage.sql"):
         return "sqlite"
-    if path in {POSTGRESQL_FILE, POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX, POSTGRESQL_RUNTIME_CLAIMS, POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER, POSTGRESQL_ELE_STUDY_SCHEMA}:
+    if path in {POSTGRESQL_FILE, POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX, POSTGRESQL_RUNTIME_ACTIVITY_GENERATION, POSTGRESQL_RUNTIME_CLAIMS, POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER, POSTGRESQL_ELE_STUDY_SCHEMA}:
         return "postgresql"
     return None
 
@@ -448,6 +449,35 @@ def pg_runtime_ddl_structure_issues(name: str, parsed: object) -> list[str]:
                 or index.indexParams[0].collation
             ):
                 issues.append(f"PostgreSQL Runtime Artifact online index shape changed: {name}")
+    elif name == POSTGRESQL_RUNTIME_ACTIVITY_GENERATION:
+        # Versioned PG migration: classify real operations, not source spellings.
+        # The native generation tests own trigger behavior and transaction races.
+        nodes = [statement.stmt for statement in parsed]
+        kinds = tuple(type(node).__name__ for node in nodes)
+        expected = (
+            "TransactionStmt", "DoStmt", "SelectStmt", "LockStmt", "CreateStmt",
+            "InsertStmt", "IndexStmt", "CreateFunctionStmt", "CreateTrigStmt",
+            "CreateTrigStmt", "CreateFunctionStmt", "CreateTrigStmt",
+            "CreateFunctionStmt", "CreateTrigStmt", "TransactionStmt",
+        )
+        if kinds[:1] != expected[:1] or kinds[-1:] != expected[-1:] or sorted(kinds) != sorted(expected):
+            return [f"PostgreSQL Workspace activity migration operation shape changed: {name}"]
+        triggers = {(node.relation.relname, node.trigname, tuple(n.sval for n in node.funcname))
+                    for node in nodes if type(node).__name__ == "CreateTrigStmt"}
+        lock = next(node for node in nodes if type(node).__name__ == "LockStmt")
+        index = next(node for node in nodes if type(node).__name__ == "IndexStmt")
+        if (nodes[0].kind != 0 or nodes[-1].kind != 2
+                or [rel.relname for rel in lock.relations] != ["jobs"]
+                or any(node.relation.relname != "workspace_job_activity" for node in nodes
+                       if type(node).__name__ in {"CreateStmt", "InsertStmt", "IndexStmt"})
+                or index.idxname != "idx_workspace_job_activity_expiry"
+                or triggers != {
+                    ("workspace_job_activity", "runtime_workspace_activity_monotone", ("runtime_workspace_activity_monotone",)),
+                    ("workspace_job_activity", "runtime_workspace_activity_no_truncate", ("runtime_workspace_activity_monotone",)),
+                    ("jobs", "runtime_workspace_job_activity_insert", ("runtime_workspace_job_activity_insert",)),
+                    ("jobs", "runtime_job_birth_immutable", ("runtime_job_birth_immutable",)),
+                }):
+            issues.append(f"PostgreSQL Workspace activity migration owner or transaction changed: {name}")
     elif name == POSTGRESQL_RUNTIME_CLAIMS:
         # The additive migration is operator-scoped to exactly the Runtime PG
         # owner schema. One guarded DO, one new table, one partial held-claim
@@ -614,7 +644,7 @@ def check(root: Path) -> tuple[list[str], list[str]]:
             issues.append("PostgreSQL AST parser version is not pinned to exact 8.6")
         for name in grouped["postgresql"]:
             parsed = parse_sql((root / name).read_text(encoding="utf-8"))
-            if name in (POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX, POSTGRESQL_RUNTIME_CLAIMS, POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER):
+            if name in (POSTGRESQL_RUNTIME_EPOCH, POSTGRESQL_RUNTIME_ARTIFACT_INDEX, POSTGRESQL_RUNTIME_ACTIVITY_GENERATION, POSTGRESQL_RUNTIME_CLAIMS, POSTGRESQL_RUNTIME_RESOURCE_SCHEDULER):
                 issues.extend(pg_runtime_ddl_structure_issues(name, parsed))
             elif name == POSTGRESQL_ELE_STUDY_SCHEMA:
                 # This PG-only Catalog read model is a schema, four

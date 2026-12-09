@@ -427,6 +427,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         client_request_id: other_request.client_request_id.clone(),
     };
     let close = WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: workspace_id.into(),
         force: false,
@@ -730,6 +731,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     let close_race = thread::spawn(move || {
         b2.wait();
         rt2.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: race_id.into(),
             force: false,
@@ -752,6 +754,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         )
         .unwrap();
         rt.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: race_id.into(),
             force: false,
@@ -831,6 +834,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         "same principal/request may not be replayed against a new store"
     );
     rt.close_workspace(&WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: shared_id.into(),
         force: false,
@@ -841,6 +845,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     assert!(
         matches!(
             second.close_workspace(&WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: 1,
                 workspace_id: shared_id.into(),
                 force: false,
@@ -859,6 +864,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         .unwrap();
     second
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: shared_id.into(),
             force: false,
@@ -901,6 +907,7 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         client_request_id: rb.client_request_id,
     };
     let reverse_close = WorkspaceCloseRequest {
+        age24_fence: None,
         schema_version: 1,
         workspace_id: reverse_id.into(),
         force: false,
