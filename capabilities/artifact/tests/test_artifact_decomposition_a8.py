@@ -15,16 +15,6 @@ class ArtifactPdfVerifierDecompositionA8Tests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertTrue((ROOT / relative).is_file(), relative)
 
-    def test_pdf_verifier_package_does_not_import_delivery_monolith(self):
-        for relative in (
-            "artifact_verifiers/pdf/structural.py",
-            "artifact_verifiers/pdf/conformance.py",
-            "artifact_verifiers/pdf/toolchain.py",
-        ):
-            source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertNotIn("import artifact_delivery", source)
-            self.assertNotIn("from artifact_delivery", source)
-
     def test_package_exports_pdf_verifier_surface(self):
         from artifact_verifiers.pdf import (
             qpdf_executable,

@@ -1,8 +1,22 @@
+import ast
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def imports_retired_delivery(source: str, filename: str = "<fixture>") -> bool:
+    for node in ast.walk(ast.parse(source, filename=filename)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        else:
+            continue
+        if any(name.split(".", 1)[0] == "artifact_delivery" for name in names):
+            return True
+    return False
 
 
 class ArtifactVerificationDecompositionA5Tests(unittest.TestCase):
@@ -16,10 +30,42 @@ class ArtifactVerificationDecompositionA5Tests(unittest.TestCase):
                 self.assertTrue((ROOT / relative).is_file(), relative)
 
     def test_verification_package_does_not_import_delivery_monolith(self):
-        for relative in ("artifact_verification/evidence.py", "artifact_verification/stage.py"):
-            source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertNotIn("import artifact_delivery", source)
-            self.assertNotIn("from artifact_delivery", source)
+        for relative in (
+            "artifact_verification/evidence.py",
+            "artifact_verification/stage.py",
+            "artifact_verifiers/presentation/inspection.py",
+            "artifact_verifiers/presentation/semantics.py",
+            "artifact_verifiers/presentation/gate.py",
+            "artifact_verifiers/document/semantics.py",
+            "artifact_verifiers/document/dependencies.py",
+            "artifact_verifiers/pdf/structural.py",
+            "artifact_verifiers/pdf/conformance.py",
+            "artifact_verifiers/pdf/toolchain.py",
+            "artifact_verifiers/openxml/validator.py",
+            "artifact_verifiers/openxml/toolchain.py",
+        ):
+            with self.subTest(relative=relative):
+                source = (ROOT / relative).read_text(encoding="utf-8")
+                self.assertFalse(imports_retired_delivery(source, relative), relative)
+
+    def test_retired_delivery_import_oracle_distinguishes_static_imports_from_text(self):
+        cases = (
+            ("import artifact_delivery", True),
+            ("import artifact_delivery as delivery", True),
+            ("import os, artifact_delivery", True),
+            ("import artifact_delivery.submodule", True),
+            ("from artifact_delivery import build", True),
+            ("from artifact_delivery.submodule import build", True),
+            ("import artifact_delivery_helper", False),
+            ("from artifact_delivery_helper import build", False),
+            ("# import artifact_delivery", False),
+            ('"from artifact_delivery import build"', False),
+            ("from .artifact_delivery import build", False),
+            ("import json", False),
+        )
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertEqual(imports_retired_delivery(source), expected)
 
     def test_gate_receipt_writes_and_validates_local_vsa(self):
         from artifact_trust.vsa import LOCAL_VSA_VERIFIER_ID

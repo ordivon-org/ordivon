@@ -14,15 +14,6 @@ class ArtifactOpenXmlVerifierDecompositionA9Tests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertTrue((ROOT / relative).is_file(), relative)
 
-    def test_openxml_verifier_package_does_not_import_delivery_monolith(self):
-        for relative in (
-            "artifact_verifiers/openxml/validator.py",
-            "artifact_verifiers/openxml/toolchain.py",
-        ):
-            source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertNotIn("import artifact_delivery", source)
-            self.assertNotIn("from artifact_delivery", source)
-
     def test_package_exports_openxml_verifier_surface(self):
         from artifact_verifiers.openxml import (
             openxml_validator_executable,
