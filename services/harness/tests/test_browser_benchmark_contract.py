@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import importlib.util
 from pathlib import Path
 import sys
@@ -26,10 +27,14 @@ def blocked(standing: str, **extra) -> dict:
 
 
 class BrowserBenchmarkContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        policy = R.load_policy()
+        suite = B.load_suite(policy=policy)
+        cls.fixture = (policy, suite, B.compile_cases(suite))
+
     def setUp(self) -> None:
-        self.policy = R.load_policy()
-        self.suite = B.load_suite(policy=self.policy)
-        self.cases = B.compile_cases(self.suite)
+        self.policy, self.suite, self.cases = deepcopy(self.fixture)
         self.by_route = {row["routeId"]: row for row in self.cases}
 
     def test_suite_has_two_explicit_route_locked_variants(self) -> None:
