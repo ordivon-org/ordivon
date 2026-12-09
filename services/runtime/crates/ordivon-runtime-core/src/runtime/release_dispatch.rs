@@ -520,6 +520,86 @@ mod property_tests {
                 prop_assert_ne!(standing, ProbeStanding::Alive);
             }
         }
+
+        /// Exactly one corrupted field is enough to deny liveness. This pins
+        /// the OR structure of the structural check, not only the all-bad case.
+        #[test]
+        fn single_field_corruption_is_rejected(kind in 0u8..4, observed in any::<u64>()) {
+            let digest = "a".repeat(64);
+            let body = match kind {
+                0 => format!(
+                    r#"{{"schemaVersion":2,"pid":42,"imageSha256":"sha256:{}","observedAtMs":{},"generation":7}}"#,
+                    digest, observed
+                ),
+                1 => format!(
+                    r#"{{"schemaVersion":1,"pid":0,"imageSha256":"sha256:{}","observedAtMs":{},"generation":7}}"#,
+                    digest, observed
+                ),
+                2 => format!(
+                    r#"{{"schemaVersion":1,"pid":42,"imageSha256":"sha256:{}","observedAtMs":{},"generation":0}}"#,
+                    digest, observed
+                ),
+                _ => format!(
+                    r#"{{"schemaVersion":1,"pid":42,"imageSha256":"sha256:{}","observedAtMs":{},"generation":7}}"#,
+                    "a".repeat(63),
+                    observed
+                ),
+            };
+            let standing = evaluate_heartbeat(body.as_bytes(), observed, MAX_AGE_MS, FUTURE_SKEW_MS);
+            prop_assert_ne!(standing, ProbeStanding::Alive);
+        }
+
+        /// The future-skew bound is inclusive; one millisecond beyond is not.
+        #[test]
+        fn future_skew_boundary_is_inclusive(now_ms in any::<u64>()) {
+            let observed = now_ms.saturating_add(FUTURE_SKEW_MS);
+            prop_assert_eq!(
+                evaluate_heartbeat(
+                    valid_heartbeat(observed).as_bytes(),
+                    now_ms,
+                    MAX_AGE_MS,
+                    FUTURE_SKEW_MS
+                ),
+                ProbeStanding::Alive
+            );
+            let beyond = observed.saturating_add(1);
+            prop_assume!(beyond > observed);
+            prop_assert_eq!(
+                evaluate_heartbeat(
+                    valid_heartbeat(beyond).as_bytes(),
+                    now_ms,
+                    MAX_AGE_MS,
+                    FUTURE_SKEW_MS
+                ),
+                ProbeStanding::FutureDated
+            );
+        }
+
+        /// The staleness bound is inclusive; one millisecond beyond is not.
+        #[test]
+        fn staleness_boundary_is_inclusive(observed in any::<u64>()) {
+            let now_ms = observed.saturating_add(MAX_AGE_MS);
+            prop_assert_eq!(
+                evaluate_heartbeat(
+                    valid_heartbeat(observed).as_bytes(),
+                    now_ms,
+                    MAX_AGE_MS,
+                    FUTURE_SKEW_MS
+                ),
+                ProbeStanding::Alive
+            );
+            let later = now_ms.saturating_add(1);
+            prop_assume!(later > now_ms);
+            prop_assert_eq!(
+                evaluate_heartbeat(
+                    valid_heartbeat(observed).as_bytes(),
+                    later,
+                    MAX_AGE_MS,
+                    FUTURE_SKEW_MS
+                ),
+                ProbeStanding::Stale
+            );
+        }
     }
 }
 
