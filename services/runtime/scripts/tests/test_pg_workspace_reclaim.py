@@ -269,6 +269,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           job_case: str = "succeeded",
                           owner_released: bool = False,
                           active_at_get: bool = False,
+                          job_changes_before_close: bool = False,
                           integration_ref: str = "refs/remotes/origin/main",
                           second_success: bool = False,
                           require_owner_disposition: bool = False):
@@ -364,14 +365,31 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 mod, "load_environment_file",
                 return_value={"ORDIVON_PG_BIND": "127.0.0.1:0", "ORDIVON_PG_TOKEN": "test"},
             ),
-            patch.object(mod, "_jobs", return_value=job_rows),
+            patch.object(mod, "_jobs", side_effect=lambda env, ids: {
+                k: ((future_ms, "succeeded", 0)
+                    if job_changes_before_close and client.calls and k == self.workspace.name
+                    else v)
+                for k, v in job_rows.items() if k in ids
+            }) as jobs_projection,
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
             patch.object(mod.time, "time", return_value=future_ms / 1000),
             patch.object(mod, "connect_compatible", return_value=client),
         ):
             report = mod.run(args)
+        self.assertGreaterEqual(jobs_projection.call_count, 1)
+        for call in jobs_projection.call_args_list[1:]:
+            self.assertEqual(len(call.args[1]), 1)
         return report, client
+
+    def test_job_admitted_and_finished_after_scan_blocks_close(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, job_changes_before_close=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(report["closed"], [])
+        self.assertEqual(report["skipped"].get("job_activity_changed_at_close"), 1)
+        self.assertTrue(self.workspace.exists())
 
     def test_real_git_dry_run_respects_installed_unintegrated_policy(self):
         disabled, _ = self.run_operator_plan(allow=False)

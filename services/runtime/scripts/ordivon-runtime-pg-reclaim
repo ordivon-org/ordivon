@@ -253,28 +253,33 @@ def _other_repo_managed_workspaces(
     return found
 
 
-def _jobs(environment: dict[str, str]) -> dict[str, tuple[int, str | None, int]]:
+def _jobs(
+    environment: dict[str, str], workspace_ids: set[str],
+) -> dict[str, tuple[int, str | None, int]]:
     """Read a small PG projection; native close rechecks physical authority."""
     import psycopg
     from psycopg import sql
     schema = environment["ORDIVON_PG_SCHEMA"]
     query = sql.SQL("""
-        WITH activity AS (
+        WITH owned_jobs AS MATERIALIZED (
+            SELECT workspace_id, job_id, created_at_ms, resolution
+              FROM {schema}.jobs WHERE workspace_id = ANY(%s)
+        ), activity AS (
             SELECT j.workspace_id, j.job_id, j.created_at_ms, j.resolution,
                    GREATEST(
                        j.created_at_ms,
                        COALESCE(events.last_event_ms, 0),
                        COALESCE(attempts.last_finished_ms, 0)
                    ) AS last_activity_ms
-              FROM {schema}.jobs j
-              LEFT JOIN (
-                   SELECT job_id, MAX(observed_at_ms) AS last_event_ms
-                     FROM {schema}.job_events GROUP BY job_id
-              ) events ON events.job_id = j.job_id
-              LEFT JOIN (
-                   SELECT job_id, MAX(finished_at_ms) AS last_finished_ms
-                     FROM {schema}.attempts GROUP BY job_id
-              ) attempts ON attempts.job_id = j.job_id
+              FROM owned_jobs j
+              LEFT JOIN LATERAL (
+                   SELECT MAX(observed_at_ms) AS last_event_ms
+                     FROM {schema}.job_events WHERE job_id = j.job_id
+              ) events ON true
+              LEFT JOIN LATERAL (
+                   SELECT MAX(finished_at_ms) AS last_finished_ms
+                     FROM {schema}.attempts WHERE job_id = j.job_id
+              ) attempts ON true
         )
         SELECT workspace_id, MAX(last_activity_ms) AS last_ms,
                (ARRAY_AGG(resolution ORDER BY created_at_ms DESC, job_id DESC))[1]
@@ -292,7 +297,7 @@ def _jobs(environment: dict[str, str]) -> dict[str, tuple[int, str | None, int]]
             ).format(sql.Identifier(schema))).fetchone()
             if writer != ("QUALIFIED_WRITER", environment["ORDIVON_PG_SOURCE_SHA256"], True):
                 raise RuntimeError("installed PostgreSQL source has no current qualified writer")
-            rows = connection.execute(query).fetchall()
+            rows = connection.execute(query, (sorted(workspace_ids),)).fetchall()
     return {row[0]: (row[1], row[2], row[3]) for row in rows}
 
 def _unintegrated_head(
@@ -402,7 +407,6 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("retention hours must be between 1 and 168")
     policy = _retention_policy(args.policy_file)
     require_owner_disposition = args.require_owner_disposition
-    recent = _jobs(env)
     now = int(time.time() * 1000)
     cwd = _active_process_cwds(root)
     results = {
@@ -421,6 +425,7 @@ def run(args: argparse.Namespace) -> dict:
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
+    recent = _jobs(env, registered_ids)
     # Directories without a Git worktree identity are NOT deletion candidates.
     # Report their cardinality so persistent orphans cannot disappear from
     # resource-cost accounting just because this adapter cannot close them.
@@ -587,6 +592,12 @@ def run(args: argparse.Namespace) -> dict:
                     repo, path.name, head, digest
                 )
                 results["preserved"].append(result)
+            # Re-read only the candidate's Job history. This reduces stale
+            # observations, but does not replace an atomic native age fence.
+            if _jobs(env, {path.name}).get(path.name, (None, None, 0)) != (
+                last_ms, resolution, nonterminal
+            ):
+                skip("job_activity_changed_at_close");continue
             close_requested = True
             closed = client.call_tool(
                 "workspace.close",
