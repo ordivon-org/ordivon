@@ -87,3 +87,20 @@ def test_post_publish_failure_restores_exact_previous_link(tmp_path):
         with pytest.raises(RuntimeError, match="publication did not verify"):
             m.apply()
     assert current.readlink() == Path("generations/old")
+
+def test_readonly_environment_does_not_require_materialization_tools(tmp_path, monkeypatch):
+    import importlib.util
+
+    monkeypatch.setenv("ARTIFACT_UV", str(tmp_path / "absent-uv"))
+    monkeypatch.setenv("ARTIFACT_PYTHON", str(tmp_path / "absent-python"))
+    spec = importlib.util.spec_from_file_location("isolated_environment", m.__file__)
+    assert spec is not None and spec.loader is not None
+    isolated = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(isolated)
+    assert isolated.canonical({"b": 2, "a": 1}) == b'{"a":1,"b":2}'
+    assert isolated.load_lock()["kind"] == "artifact-python-runtime-lock"
+    assert not isolated.status(tmp_path)["ready"]
+    with pytest.raises(RuntimeError, match="uv path is unavailable"):
+        isolated.project_status(isolated.load_lock())
+    with pytest.raises(RuntimeError, match="python path is unavailable"):
+        isolated.python_status(isolated.load_lock())
