@@ -112,7 +112,10 @@ class ProductionOperationImpactTests(unittest.TestCase):
             self.assertEqual(step["impactStanding"], "NO_BYTE_DRIFT_OBSERVED")
             self.assertIsNone(step["actionKey"])
             self.assertFalse(step["cacheReuseAuthorized"])
-            self.assertEqual(step["toolAndEnvironmentQualification"], "UNKNOWN")
+            self.assertEqual(step["unresolvedByteEvidence"], [])
+            self.assertEqual(step["unresolvedByteEvidenceStepIds"], [])
+        self.assertIn("tool-and-environment-identity", projected["qualificationScope"]["notEvaluated"])
+        self.assertIn("complete-recipe-identity", projected["qualificationScope"]["notEvaluated"])
         self.assertFalse(projected["executionOrPublicationAuthorized"])
 
     def test_local_input_change_only_invalidates_dependent_closure(self) -> None:
@@ -260,7 +263,34 @@ class ProductionOperationImpactTests(unittest.TestCase):
             lineage.write_text(json.dumps(graph))
             result = impact(root)
             self.assertEqual(result["revalidateStepIds"], ["mastering", "deliver"])
+            self.assertEqual(result["unresolvedStepIds"], ["mastering", "deliver"])
+            by_id = {row["stepId"]: row for row in result["steps"]}
+            self.assertEqual(by_id["deliver"]["unresolvedByteEvidenceStepIds"], ["mastering"])
+            self.assertEqual(by_id["mastering"]["unresolvedByteEvidence"], [{
+                "outputId": "master", "relation": "INVALID_MULTIPLE_CARRIERS",
+                "nextObservation": "repair-declared-carrier-binding-and-reobserve",
+            }])
             self.assertEqual(intermediate.read_bytes(), b"v1 intermediate")
+
+    def test_mixed_drift_and_missing_evidence_remain_independent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, _, delivery = make_case(root)
+            source.unlink()
+            delivery.write_bytes(b"changed delivery")
+            result = impact(root)
+            self.assertEqual(result["revalidateStepIds"], ["deliver"])
+            self.assertEqual(result["unresolvedStepIds"], ["synthesize", "mastering", "deliver"])
+            by_id = {row["stepId"]: row for row in result["steps"]}
+            self.assertEqual(by_id["deliver"]["unresolvedByteEvidenceStepIds"], ["synthesize"])
+            self.assertEqual(by_id["synthesize"]["unresolvedByteEvidence"], [{
+                "path": "generate.py", "relation": "UNKNOWN_FILE_UNAVAILABLE",
+                "nextObservation": "restore-or-select-readable-declared-file-and-reobserve",
+            }])
+            source.write_bytes(b"v1 generator source")
+            result = impact(root)
+            self.assertEqual(result["unresolvedStepIds"], [])
+            self.assertEqual(result["revalidateStepIds"], ["deliver"])
 
     def test_each_local_carrier_is_read_once_per_projection_not_across_calls(self) -> None:
         root = ROOT / "productions/convergence-sonic-ident"

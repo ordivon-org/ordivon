@@ -63,6 +63,26 @@ def _file_observation(
     }
 
 
+def _unresolved_byte_evidence(row: dict[str, Any]) -> dict[str, str] | None:
+    relation = row["relation"]
+    if relation in {"MATCHES_DECLARED_DIGEST", "DIFFERS_FROM_DECLARED_DIGEST"}:
+        return None
+    if relation in {"UNKNOWN_FILE_UNAVAILABLE", "UNKNOWN_SELECTED_FILE_UNAVAILABLE"}:
+        next_observation = "restore-or-select-readable-declared-file-and-reobserve"
+    elif relation in {"UNKNOWN_FILE_UNSTABLE", "UNKNOWN_SELECTED_FILE_UNSTABLE"}:
+        next_observation = "wait-for-stable-file-and-reobserve"
+    elif relation == "UNKNOWN_NO_SELECTED_BYTES":
+        next_observation = "select-output-file-and-reobserve"
+    elif relation == "UNKNOWN_NO_VALID_DECLARED_DIGEST":
+        next_observation = "supply-valid-declared-digest-and-reobserve"
+    elif relation.startswith("INVALID_"):
+        next_observation = "repair-declared-carrier-binding-and-reobserve"
+    else:
+        raise ValueError(f"unrecognized byte observation relation: {relation}")
+    subject = {"path": row["path"]} if "path" in row else {"outputId": row["outputId"]}
+    return {**subject, "relation": relation, "nextObservation": next_observation}
+
+
 def _order(steps: list[dict[str, Any]]) -> list[str]:
     """Use Python's native graphlib, not a hand-rolled dependency walker."""
     by_id = {step["id"]: step for step in steps}
@@ -183,6 +203,15 @@ def project_operation_impact(
             own_standing = "UNKNOWN_BYTE_EVIDENCE"
         else:
             own_standing = "MATCHES_DECLARED_BYTES"
+        direct_gaps = [
+            gap for row in (*observed_files, *output_relations)
+            if (gap := _unresolved_byte_evidence(row)) is not None
+        ]
+        # Keep missing evidence independent of known drift. A diamond shares
+        # the same root identity rather than duplicating the original cause.
+        unresolved_roots = {step_id} if direct_gaps else set()
+        for predecessor in step["dependsOn"]:
+            unresolved_roots.update(results[predecessor]["unresolvedByteEvidenceStepIds"])
         upstream = [results[dep]["impactStanding"] for dep in step["dependsOn"]]
         if own_standing == "BYTE_DRIFT_OBSERVED" or "REVALIDATE_REQUIRED" in upstream:
             impact = "REVALIDATE_REQUIRED"
@@ -202,8 +231,8 @@ def project_operation_impact(
             "outputObservations": output_relations,
             "actionKey": None,
             "cacheReuseAuthorized": False,
-            "toolAndEnvironmentQualification": "UNKNOWN",
-            "recipeQualification": "UNKNOWN",
+            "unresolvedByteEvidence": direct_gaps,
+            "unresolvedByteEvidenceStepIds": sorted(unresolved_roots),
         }
     return {
         "schemaVersion": 1,
@@ -211,6 +240,11 @@ def project_operation_impact(
         "productionId": production["id"],
         "sourceManifestSha256": source_digest,
         "truthRole": "bounded-point-in-time-local-dependency-observation",
+        "qualificationScope": {
+            "evaluated": ["declared-local-byte-comparison", "declared-carrier-dependency-identity"],
+            "notEvaluated": ["tool-and-environment-identity", "complete-recipe-identity", "historical-execution-use"],
+            "requiredForActionQualification": ["exact-tool-and-environment-evidence", "complete-command-and-input-identity", "native-execution-evidence"],
+        },
         "actionCachePresent": False,
         "cacheReuseAuthorized": False,
         "executionOrPublicationAuthorized": False,
@@ -228,6 +262,6 @@ def project_operation_impact(
         "unresolvedStepIds": [
             step_id
             for step_id in ordered
-            if results[step_id]["impactStanding"] == "UNKNOWN_UPSTREAM"
+            if results[step_id]["unresolvedByteEvidenceStepIds"]
         ],
     }
