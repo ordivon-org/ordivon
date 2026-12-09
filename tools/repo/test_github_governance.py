@@ -2067,6 +2067,105 @@ exit 0
             corrupt = [{**artifacts[0], "digest": "sha256:" + "0"*64}, *artifacts[1:]]
             self.assertNotEqual(run_stage({**manifest, "artifacts": corrupt}).returncode, 0)
 
+    def test_runtime_arch_source_consumes_verified_pair_and_exact_owner_tree(self) -> None:
+        import hashlib
+        import io
+        import os
+        import tarfile
+        import yaml
+
+        doc = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())
+        steps = {step["name"]: step for step in doc["jobs"]["runtime-release"]["steps"]}
+        title = "Materialize native Arch package source from verified Runtime artifacts"
+        self.assertLess(list(steps).index("Verify signed canonical Runtime release attestations"),
+                        list(steps).index(title))
+        self.assertLess(list(steps).index("Verify native Arch source bundle provenance"),
+                        list(steps).index("Retain canonical Runtime release evidence"))
+        script = steps[title]["run"]
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(ROOT), *args])
+        commit = git("rev-parse", "HEAD").decode().strip()
+        tree = git("rev-parse", commit + ":services/runtime").decode().strip()
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "ordivon-runtime-tagged-release"
+            stage = root / "attest-subjects"
+            stage.mkdir(parents=True)
+            artifacts = []
+            for name in ("ordivon-runtime-pg", "ordivon-runtime-runner"):
+                data = name.encode()
+                path = stage / name
+                path.write_bytes(data)
+                path.chmod(0o755)
+                artifacts.append({"name": name, "kind": "binary", "mode": 0o755,
+                                  "digest": "sha256:" + sha(data)})
+            manifest = {"commit": commit, "sourceOwnerPrefix": "services/runtime",
+                        "artifacts": artifacts}
+            identity = {"ownerCommit": commit, "ownerTree": tree, "version": "0.1.2"}
+            (root / "candidate-manifest.json").write_text(json.dumps(manifest))
+            identity_path = root / "release-identity.json"
+            identity_path.write_text(json.dumps(identity))
+            def produce():
+                return subprocess.run(["bash", "-c", script], cwd=ROOT,
+                                      env=dict(os.environ, RUNNER_TEMP=temporary),
+                                      capture_output=True, text=True, timeout=15)
+            result = produce()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            bundle = (root / "arch-package-source.tar.gz").read_bytes()
+            self.assertEqual(produce().returncode, 0)
+            self.assertEqual((root / "arch-package-source.tar.gz").read_bytes(), bundle)
+            with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
+                self.assertEqual(set(archive.getnames()), {
+                    "PKGBUILD", "source.tar.gz", "reclaimer",
+                    "reclaimer/PKGBUILD", "reclaimer/source.tar.gz",
+                })
+                source = archive.extractfile("source.tar.gz").read()
+                payload_recipe = archive.extractfile("PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), payload_recipe)
+                self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
+                self.assertIn(b"pkgrel=1\n", payload_recipe)
+                self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
+                reclaim = archive.extractfile("reclaimer/source.tar.gz").read()
+                recipe = archive.extractfile("reclaimer/PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(reclaim)+"')").encode(), recipe)
+                self.assertIn(b"depends=('ordivon-runtime-pg-payload'", recipe)
+                self.assertIn(b"pkgver=0.1.2\n", recipe)
+                self.assertIn(b"pkgrel=1\n", recipe)
+            with tarfile.open(fileobj=io.BytesIO(reclaim)) as archive:
+                for name in ("scripts/ordivon-runtime-pg-reclaim", "LICENSE"):
+                    entry = archive.getmember("source/services/runtime/" + name)
+                    self.assertEqual(entry.mode, 0o750 if name.startswith("scripts/") else 0o644)
+                    self.assertEqual(archive.extractfile(entry).read(),
+                                     git("show", commit + ":services/runtime/" + name))
+            with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                for item in artifacts:
+                    entry = archive.getmember("source/" + item["name"])
+                    self.assertEqual(entry.mode, 0o755)
+                    self.assertEqual("sha256:" + sha(archive.extractfile(entry).read()),
+                                     item["digest"])
+                self.assertEqual(archive.extractfile("source/mcp_probe.py").read(),
+                                 git("show", commit + ":services/runtime/scripts/mcp_probe.py"))
+                self.assertEqual(archive.extractfile("source/LICENSE").read(),
+                                 git("show", commit + ":services/runtime/LICENSE"))
+                record = json.loads(archive.extractfile("source/input-identity.json").read())
+                self.assertEqual(record["releaseIdentity"], identity)
+            for version in ("0.1.3", "0.1.10", "1.0.0"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                result = produce()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with tarfile.open(root / "arch-package-source.tar.gz") as archive:
+                    for name in ("PKGBUILD", "reclaimer/PKGBUILD"):
+                        self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name).read())
+            for version in ("0.1.3-rc.1", "0.1.3+build", "00.1.3"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                self.assertNotEqual(produce().returncode, 0)
+            identity_path.write_text(json.dumps(identity))
+            (stage / artifacts[0]["name"]).write_bytes(b"changed")
+            self.assertNotEqual(produce().returncode, 0)
+            (stage / artifacts[0]["name"]).write_bytes(artifacts[0]["name"].encode())
+            identity_path.write_text(json.dumps({**identity, "ownerTree": "0" * 40}))
+            self.assertNotEqual(produce().returncode, 0)
+
     def test_runtime_release_attestations_verify_every_subject_and_fail_closed(self) -> None:
         """Exercise official verifier CLI orchestration, not cryptographic trust."""
         import os

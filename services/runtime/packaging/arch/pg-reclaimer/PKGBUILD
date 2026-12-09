@@ -1,10 +1,10 @@
 pkgname=ordivon-runtime-pg-reclaimer
 pkgver=0.1.2.rf90954599a9e
-pkgrel=1
+pkgrel=2
 pkgdesc='Ordivon deployed native PG Workspace reclaimer'
 arch=('any')
 license=('Apache-2.0')
-depends=('python' 'python-psycopg' 'git' 'systemd' 'postgresql')
+depends=('ordivon-runtime-pg-payload' 'python' 'python-psycopg' 'git' 'systemd' 'postgresql')
 options=('!strip' '!debug')
 source=('source.tar.gz')
 sha256sums=('d6ef1233f627256dfcc18fe07e89764fc4353d792b3b348a4954173da4ca3edd')
