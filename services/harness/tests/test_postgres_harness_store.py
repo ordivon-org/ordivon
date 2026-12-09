@@ -37,7 +37,7 @@ from ordivon_harness.store import (
     HarnessEventAdmission, HarnessEventWrite, HarnessStore,
 )
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
-from tests.test_p0_sqlite_provider_store import (
+from tests.fixtures.provider_store import (
     MutableClock, contract, state, failure as provider_failure, result as provider_result,
 )
 
@@ -165,7 +165,7 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from ordivon_harness.cli import main as cli_main
-        from tests.test_p0_sqlite_agent_loop import (
+        from tests.fixtures.agent_loop import (
             contract as cli_contract, needs_input_result, completed_result,
         )
 

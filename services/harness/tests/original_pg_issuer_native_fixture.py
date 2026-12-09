@@ -24,8 +24,8 @@ from ordivon_harness.protocol import (
     HarnessToolStepStatus,
 )
 
-from tests.test_p0_sqlite_provider_store import state
-from tests.test_p0_sqlite_tool_store import private_tool_contract
+from tests.fixtures.provider_store import state
+from tests.fixtures.tool_store import private_tool_contract
 
 
 def now() -> int:

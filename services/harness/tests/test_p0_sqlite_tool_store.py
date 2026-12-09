@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 from dataclasses import replace
+
 from pathlib import Path
+
 import tempfile
+
 import unittest
 
 from anc_canonical import canonical_digest
 
-from ordivon_harness.core_contracts import HarnessPrivacyPolicy
+
 from ordivon_harness.ordivon.run_continuity import (
     EventSourcedRunContinuity,
 )
+
 from ordivon_harness.ordivon.run_store_port import HarnessSuperseded
+
 from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
+
 from ordivon_harness.protocol import (
     HarnessProtocolError,
     HarnessRecoveryConsequence,
@@ -22,32 +28,15 @@ from ordivon_harness.protocol import (
     HarnessToolStepReceipt,
     HarnessToolStepStatus,
 )
+
 from ordivon_harness.sqlite_store import SQLiteHarnessStore
 
-from tests.test_p0_sqlite_provider_store import MutableClock, contract, state
+from tests.fixtures.provider_store import MutableClock, contract, state
 
-
-def private_contract():
-    return replace(
-        contract(),
-        privacy=HarnessPrivacyPolicy(
-            content_policy="bounded-private-content",
-            allow_model_content=True,
-            allow_tool_content=False,
-        ),
-    )
-
-
-def private_tool_contract():
-    return replace(
-        contract(),
-        privacy=HarnessPrivacyPolicy(
-            content_policy="bounded-private-content",
-            allow_model_content=True,
-            allow_tool_content=True,
-        ),
-    )
-
+from tests.fixtures.tool_store import (
+    private_contract,
+    private_tool_contract,
+)
 
 class SQLiteHarnessRunContinuityToolTests(unittest.TestCase):
     def prepare(self, root: Path, clock: MutableClock, run_contract=None):

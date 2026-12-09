@@ -24,7 +24,7 @@ from ordivon_harness.ordivon.agent_bridge import HarnessAgentBridge
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.sqlite_store import SQLiteHarnessStore
 from ordivon_harness.standalone import StandaloneHarnessRunner
-from tests.test_p0_sqlite_agent_loop import FixedClock
+from tests.fixtures.agent_loop import FixedClock
 from tests.test_structured_result_conformance import completion, contract
 
 

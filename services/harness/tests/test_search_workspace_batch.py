@@ -17,7 +17,7 @@ from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
 from ordivon_harness.ordivon.tool_errors import ToolBridgeError
 from ordivon_harness.postgres_store import PostgresHarnessStore
 from tests.pg_test_support import isolated_harness_schema
-from tests.test_p0_sqlite_runtime_bridge import (
+from tests.fixtures.runtime_bridge import (
     FakeRuntime,
     FixedClock,
     bound_state,

@@ -21,14 +21,14 @@ from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
 from ordivon_harness.sqlite_store import SQLiteHarnessStore
 from ordivon_harness.standalone import StandaloneHarnessRunner
 
-from tests.test_p0_sqlite_agent_loop import (
+from tests.fixtures.agent_loop import (
     FixedClock,
     budget,
     completed_result,
     contract,
     needs_input_result,
 )
-from tests.test_p0_sqlite_runtime_bridge import (
+from tests.fixtures.runtime_bridge import (
     FakeRuntime,
     budget as runtime_budget,
     completed_turn,
