@@ -29,7 +29,6 @@ class ReleaseTests(unittest.TestCase):
         root = Path(self._admission_td.name) / "admission"
         self._admission_patchers = [
             patch.object(r.os, "geteuid", return_value=0),
-            patch.object(r, "SOURCE_REPO", ROOT.parents[1]),
             patch.object(r, "ADMISSION_ROOT", root),
             patch.object(r, "ADMISSION_LOCK", root / "release.lock"),
             patch.object(r, "ADMISSION_CLOSED", root / "closed.json"),
@@ -726,7 +725,7 @@ class ReleaseTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(ready.exists(), "child did not acquire shared CLI admission lease")
         started = time.monotonic()
-        with r.release_admission_fence("c" * 40):
+        with r.release_admission_fence("c" * 40, ROOT.parents[1]):
             elapsed = time.monotonic() - started
             self.assertTrue(r.ADMISSION_CLOSED.is_file())
         out, err = child.communicate(timeout=5)
@@ -743,7 +742,7 @@ class ReleaseTests(unittest.TestCase):
             patch.object(r, "source_repo_identity", return_value="/same/source"),
             patch.object(r, "candidate_fast_forwards_closed_gate", return_value=False),
         ):
-            with r.release_admission_fence(first):
+            with r.release_admission_fence(first, ROOT.parents[1]):
                 pass
         self.assertTrue(r.ADMISSION_CLOSED.exists())
         with (
@@ -751,13 +750,13 @@ class ReleaseTests(unittest.TestCase):
             patch.object(r, "candidate_fast_forwards_closed_gate", return_value=False),
         ):
             with self.assertRaisesRegex(r.ReleaseError, "non-ancestor candidate"):
-                with r.release_admission_fence(second):
+                with r.release_admission_fence(second, ROOT.parents[1]):
                     pass
         row = json.loads(r.ADMISSION_CLOSED.read_text())
         self.assertEqual(row["candidateCommit"], first)
         r.ADMISSION_CLOSED.write_text("{broken")
         with self.assertRaisesRegex(r.ReleaseError, "malformed"):
-            with r.release_admission_fence(first):
+            with r.release_admission_fence(first, ROOT.parents[1]):
                 pass
         self.assertTrue(r.ADMISSION_CLOSED.exists(), "malformed closed gate must fail closed")
 
@@ -789,13 +788,12 @@ class ReleaseTests(unittest.TestCase):
             ).stdout.strip()
             r.ADMISSION_ROOT.mkdir(parents=True, exist_ok=True)
             r._close_admission(old, repo)
-            with patch.object(r, "SOURCE_REPO", repo):
-                with r.release_admission_fence(new) as was_closed:
-                    self.assertTrue(was_closed)
-                    gate = json.loads(r.ADMISSION_CLOSED.read_text())
-                    self.assertEqual(gate["candidateCommit"], new)
-                    self.assertEqual(gate["schemaVersion"], 2)
-                    self.assertEqual(gate["sourceRepo"], str(repo.resolve()))
+            with r.release_admission_fence(new, repo) as was_closed:
+                self.assertTrue(was_closed)
+                gate = json.loads(r.ADMISSION_CLOSED.read_text())
+                self.assertEqual(gate["candidateCommit"], new)
+                self.assertEqual(gate["schemaVersion"], 2)
+                self.assertEqual(gate["sourceRepo"], str(repo.resolve()))
             self.assertTrue(
                 r.ADMISSION_CLOSED.exists(),
                 "fast-forward supersession must preserve the closed gate",
@@ -809,7 +807,7 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(
             r.ReleaseError, "legacy closed admission gate requires explicit reconciliation"
         ):
-            with r.release_admission_fence("b" * 40):
+            with r.release_admission_fence("b" * 40, ROOT.parents[1]):
                 pass
         self.assertEqual(json.loads(r.ADMISSION_CLOSED.read_text())["schemaVersion"], 1)
 
