@@ -14,21 +14,44 @@ def _assert_expected(value: object, expected: bytes) -> None:
     assert canonical_digest(value) == "sha256:" + hashlib.sha256(expected).hexdigest()
 
 
-@settings(max_examples=55, deadline=None)
-@given(
-    st.dictionaries(
-        keys=st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=9),
-        values=st.integers(min_value=-1_000_000, max_value=1_000_000),
-        min_size=2,
-        max_size=9,
-    )
+# Restrict the independent stdlib byte oracle to the domain where Python's
+# Unicode key order agrees with UTF-16 and integers have exact JSON semantics.
+_ASCII_KEYS = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=9)
+_JSON_LEAVES = st.one_of(
+    st.none(), st.booleans(), st.integers(min_value=-1_000_000, max_value=1_000_000),
+    st.text(alphabet=st.characters(exclude_categories=("Cs",)), max_size=20),
 )
-def test_canonical_json_is_invariant_under_insertion_order(values: dict[str, int]) -> None:
-    # ASCII keys and bounded integers are a domain where stdlib JSON is an
-    # independent byte oracle, rather than comparing the same encoder twice.
-    expected = json.dumps(values, sort_keys=True, separators=(",", ":")).encode("utf-8")
+_JSON_VALUES = st.recursive(
+    _JSON_LEAVES,
+    lambda child: st.one_of(
+        st.lists(child, max_size=5),
+        st.dictionaries(_ASCII_KEYS, child, max_size=5),
+    ),
+    max_leaves=25,
+)
+_JSON_OBJECTS = st.dictionaries(_ASCII_KEYS, _JSON_VALUES, min_size=2, max_size=9)
+
+
+def _reverse_object_order(value: object) -> object:
+    if isinstance(value, dict):
+        return {key: _reverse_object_order(child) for key, child in reversed(list(value.items()))}
+    if isinstance(value, list):
+        return [_reverse_object_order(child) for child in value]
+    return value
+
+
+@settings(max_examples=150, deadline=None)
+@given(_JSON_OBJECTS)
+@example(values={"b": 2, "a": 1})
+@example(values={"z": [{"b": 2, "a": 1}, 0], "a": ["汉字", True, None]})
+def test_canonical_json_is_invariant_under_insertion_order(values: dict[str, object]) -> None:
+    # A single recursive property covers object permutation at any depth;
+    # preserve array order and compare to a distinct byte oracle.
+    expected = json.dumps(
+        values, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
     _assert_expected(values, expected)
-    _assert_expected(dict(reversed(list(values.items()))), expected)
+    _assert_expected(_reverse_object_order(values), expected)
 
 
 @settings(max_examples=55, deadline=None)
@@ -51,7 +74,3 @@ def test_canonical_json_orders_utf16_recursively_and_preserves_array_order(
     expected = json.dumps(ordered, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     _assert_expected(value, expected)
     _assert_expected(ordered, expected)
-
-
-def test_canonical_json_uses_rfc8785_object_key_order() -> None:
-    _assert_expected({"b": 2, "a": 1}, b'{"a":1,"b":2}')
