@@ -53,7 +53,7 @@ fn check(
     reader: &mut PgAdmissionStore,
     input: &PgAdmissionInput,
     model: &Model,
-) {
+) -> (bool, i64) {
     let PgJobReadback::Observed(snapshot) = reader
         .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
         .unwrap()
@@ -117,6 +117,13 @@ fn check(
             usize::from(model.outcome.is_some())
         );
     }
+    let outcome = snapshot.resolution.as_deref().map_or(-1, |o| {
+        OUTCOMES
+            .iter()
+            .position(|&v| v == o)
+            .expect("model outcome") as i64
+    });
+    (snapshot.desired_state == "cancelled", outcome)
 }
 
 struct TraceFixture {
@@ -126,13 +133,14 @@ struct TraceFixture {
     reader: PgAdmissionStore,
     inputs: Vec<PgAdmissionInput>,
     models: [Model; 3],
+    first_observed: (bool, i64),
 }
 impl TraceFixture {
     fn new(dsn: &str) -> Self {
         let mut scratch = Scratch::new(dsn);
         scratch.qualify();
         let mut writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-        let reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+        let mut reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
         let inputs: Vec<_> = (0..3)
             .map(|i| {
                 payload(
@@ -150,6 +158,7 @@ impl TraceFixture {
                 PgAdmissionOutcome::Created(input.job_id.clone())
             );
         }
+        let first_observed = check(&mut scratch, &mut reader, &inputs[0], &models[0]);
         Self {
             dsn: dsn.into(),
             scratch,
@@ -157,6 +166,7 @@ impl TraceFixture {
             reader,
             inputs,
             models,
+            first_observed,
         }
     }
 
@@ -168,6 +178,7 @@ impl TraceFixture {
             reader,
             inputs,
             models,
+            first_observed,
         } = self;
         let input = &inputs[index];
         let model = &mut models[index];
@@ -287,8 +298,11 @@ impl TraceFixture {
             }
             _ => unreachable!(),
         }
-        for (input, model) in inputs.iter().zip(models.iter()) {
-            check(scratch, reader, input, model);
+        for (i, (input, model)) in inputs.iter().zip(models.iter()).enumerate() {
+            let observed = check(scratch, reader, input, model);
+            if i == 0 {
+                *first_observed = observed;
+            }
         }
         for table in [
             "jobs",
@@ -300,22 +314,8 @@ impl TraceFixture {
         }
     }
 
-    fn observed(&mut self) -> (bool, i64) {
-        let input = &self.inputs[0];
-        let PgJobReadback::Observed(snapshot) = self
-            .reader
-            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
-            .unwrap()
-        else {
-            panic!("native PG trace observation unavailable")
-        };
-        let outcome = snapshot.resolution.as_deref().map_or(-1, |o| {
-            OUTCOMES
-                .iter()
-                .position(|&v| v == o)
-                .expect("model outcome") as i64
-        });
-        (snapshot.desired_state == "cancelled", outcome)
+    fn observed(&self) -> (bool, i64) {
+        self.first_observed
     }
 }
 
@@ -538,80 +538,83 @@ fn pg18_r4_independent_terminal_operations_commute_with_causal_controls() {
     eprintln!("PG_R4_TRACE_PASS independent_pairs=16 dependent_controls=4 traces=40 steps=208");
 }
 
-// Dynamic upstream trace qualification uses the existing transaction fixture
-// and the existing PgAdmissionTrace model, not a second lifecycle oracle.
-#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QuintPgObservation {
-    cancelled: bool,
-    outcome: i64,
-    action_code: i64,
-    outcome_code: i64,
-}
+#[cfg(feature = "quint-model-trace")]
+mod dynamic_trace {
+    use super::*;
+    // Dynamic upstream trace qualification uses the existing transaction fixture
+    // and the existing PgAdmissionTrace model, not a second lifecycle oracle.
+    #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct QuintPgObservation {
+        cancelled: bool,
+        outcome: i64,
+        action_code: i64,
+        outcome_code: i64,
+    }
 
-struct QuintPgDriver {
-    fixture: std::cell::RefCell<Option<TraceFixture>>,
-    steps: usize,
-    action_code: i64,
-    outcome_code: i64,
-}
+    struct QuintPgDriver {
+        fixture: Option<TraceFixture>,
+        steps: usize,
+        action_code: i64,
+        outcome_code: i64,
+    }
 
-impl Default for QuintPgDriver {
-    fn default() -> Self {
-        Self {
-            fixture: std::cell::RefCell::new(None),
-            steps: 0,
-            action_code: -1,
-            outcome_code: 0,
+    impl Default for QuintPgDriver {
+        fn default() -> Self {
+            Self {
+                fixture: None,
+                steps: 0,
+                action_code: -1,
+                outcome_code: 0,
+            }
         }
     }
-}
-impl quint_connect::State<QuintPgDriver> for QuintPgObservation {
-    fn from_driver(driver: &QuintPgDriver) -> quint_connect::Result<Self> {
-        let (mut cancelled, outcome) = driver
-            .fixture
-            .borrow_mut()
-            .as_mut()
-            .expect("init must admit original jobs")
-            .observed();
-        if driver.steps > 0 && std::env::var_os("ORDIVON_QUINT_PG_NEGATIVE_CONTROL").is_some() {
-            cancelled = !cancelled;
+    impl quint_connect::State<QuintPgDriver> for QuintPgObservation {
+        fn from_driver(driver: &QuintPgDriver) -> quint_connect::Result<Self> {
+            let (mut cancelled, outcome) = driver
+                .fixture
+                .as_ref()
+                .expect("init must admit original jobs")
+                .observed();
+            if driver.steps > 0 && std::env::var_os("ORDIVON_QUINT_PG_NEGATIVE_CONTROL").is_some() {
+                cancelled = !cancelled;
+            }
+            Ok(Self {
+                cancelled,
+                outcome,
+                action_code: driver.action_code,
+                outcome_code: driver.outcome_code,
+            })
         }
-        Ok(Self {
-            cancelled,
-            outcome,
-            action_code: driver.action_code,
-            outcome_code: driver.outcome_code,
-        })
     }
-}
-impl quint_connect::Driver for QuintPgDriver {
-    type State = QuintPgObservation;
-    fn step(&mut self, step: &quint_connect::Step) -> quint_connect::Result {
-        quint_connect::switch!(step {
-            init => {
-                self.fixture.replace(Some(TraceFixture::new(&physical_pg_test_dsn())));
-                self.steps = 0;
-                self.action_code = -1;
-                self.outcome_code = 0;
-            }
-            step(a: i64, v: i64) => {
-                self.fixture.get_mut().as_mut().expect("initialized trace")
-                    .advance(self.steps, 0, u8::try_from(a)?, usize::try_from(v)?);
-                self.steps += 1;
-                self.action_code = a;
-                self.outcome_code = v;
-                eprintln!("QUINT_NATIVE_PG_STEP");
-            }
-        })
+    impl quint_connect::Driver for QuintPgDriver {
+        type State = QuintPgObservation;
+        fn step(&mut self, step: &quint_connect::Step) -> quint_connect::Result {
+            quint_connect::switch!(step {
+                init => {
+                    self.fixture = Some(TraceFixture::new(&physical_pg_test_dsn()));
+                    self.steps = 0;
+                    self.action_code = -1;
+                    self.outcome_code = 0;
+                }
+                step(a: i64, v: i64) => {
+                    self.fixture.as_mut().expect("initialized trace")
+                        .advance(self.steps, 0, u8::try_from(a)?, usize::try_from(v)?);
+                    self.steps += 1;
+                    self.action_code = a;
+                    self.outcome_code = v;
+                    eprintln!("QUINT_NATIVE_PG_STEP");
+                }
+            })
+        }
     }
-}
-#[quint_connect::quint_run(
-    spec = "../../formal/PgAdmissionTrace.qnt",
-    max_samples = 12,
-    max_steps = 20
-)]
-#[ignore = "requires explicit disposable PostgreSQL and Quint"]
-fn pg18_quint_connect_native_refinement() -> impl quint_connect::Driver {
-    QuintPgDriver::default()
+    #[quint_connect::quint_run(
+        spec = "../../formal/PgAdmissionTrace.qnt",
+        max_samples = 12,
+        max_steps = 20
+    )]
+    #[ignore = "requires explicit disposable PostgreSQL and Quint"]
+    fn pg18_quint_connect_native_refinement() -> impl quint_connect::Driver {
+        QuintPgDriver::default()
+    }
 }

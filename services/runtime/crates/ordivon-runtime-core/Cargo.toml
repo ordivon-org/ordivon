@@ -17,6 +17,7 @@ runtime-contract = ["universal-executor"]
 transactional-runtime = ["runtime-contract", "dep:rusqlite"]
 operator-tools = ["transactional-runtime"]
 postgres-registry-admission = ["runtime-contract", "dep:postgres"]
+quint-model-trace = ["postgres-registry-admission", "dep:quint-connect", "dep:anyhow"]
 
 [[bin]]
 name = "ordivon-runtime-job-fixture"
@@ -64,6 +65,8 @@ required-features = ["operator-tools"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
+quint-connect = { version = "=0.1.2", optional = true }
+anyhow = { version = "1", optional = true }
 hex.workspace = true
 libc = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
@@ -93,7 +96,5 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
-quint-connect = "=0.1.2"
-anyhow = "1"
 tempfile = "3.27"
 proptest = "1.7"
