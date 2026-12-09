@@ -342,7 +342,7 @@ fn pg18_quint_itf_refines_admission_cancel_terminal() {
     assert!(!traces.is_empty());
     let trace_count = traces.len();
     let mut steps = 0;
-    let mut observed_actions = std::collections::BTreeSet::new();
+    let mut covered = std::collections::BTreeSet::new();
     let int = |v: &serde_json::Value, key: &str| -> i64 {
         v[key]["#bigint"].as_str().unwrap().parse().unwrap()
     };
@@ -366,9 +366,47 @@ fn pg18_quint_itf_refines_admission_cancel_terminal() {
             .map(|v| (v["cancelled"].as_bool().unwrap(), int(v, "outcome")))
             .collect();
         steps += actions.len();
-        observed_actions.extend(actions.iter().map(|(_, action, _)| *action));
+        // Count only enabled stale/replay operations. Other requests are
+        // genuine no-ops in this model; do not let them inflate coverage.
+        for (previous, &(_, action, variant)) in states.iter().zip(&actions) {
+            let outcome = int(previous, "outcome");
+            if (action == 4 && outcome != -1) || (action == 5 && outcome == -1) {
+                continue;
+            }
+            let requested = if matches!(action, 3 | 4) {
+                i64::try_from(variant).unwrap()
+            } else {
+                -1
+            };
+            covered.insert((
+                outcome,
+                previous["cancelled"].as_bool().unwrap(),
+                action,
+                requested,
+            ));
+        }
         run_trace(&dsn, &actions, Some(&expected));
     }
-    assert_eq!(observed_actions, (0u8..7).collect());
+    // Independent finite cross-product oracle, not a generator or count
+    // pinned to the sampled corpus. Irrelevant request variants collapse.
+    let mut required = std::collections::BTreeSet::new();
+    for outcome in -1i64..i64::try_from(OUTCOMES.len()).unwrap() {
+        for cancelled in [false, true] {
+            for action in 0u8..7 {
+                if (action == 4 && outcome != -1) || (action == 5 && outcome == -1) {
+                    continue;
+                }
+                if matches!(action, 3 | 4) {
+                    for requested in 0..i64::try_from(OUTCOMES.len()).unwrap() {
+                        required.insert((outcome, cancelled, action, requested));
+                    }
+                } else {
+                    required.insert((outcome, cancelled, action, -1));
+                }
+            }
+        }
+    }
+    assert_eq!(covered, required, "enabled lifecycle matrix differs");
+    eprintln!("PG_QUINT_MATRIX_PASS combinations={}", covered.len());
     eprintln!("PG_QUINT_ITF_PASS traces={trace_count} steps={steps}");
 }
