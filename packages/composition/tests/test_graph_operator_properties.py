@@ -95,18 +95,18 @@ def test_invalid_graph_dependencies_fail_closed(count, data):
         compile_manifest(unknown)
 
 
-def test_long_acyclic_lego_dependency_chain_is_valid_without_recursion() -> None:
-    # The schema permits unbounded stage counts. A legal dependency chain must
-    # not be rejected by the Python call-stack limit of a handwritten DFS.
+@pytest.mark.parametrize("cyclic", [False, True], ids=["acyclic", "cyclic"])
+def test_long_lego_dependency_chain(cyclic: bool) -> None:
+    # Both 1500-stage contracts must survive the Python recursion limit.
     manifest = valid_manifest()
     manifest["edges"] = []
     manifest["gateRequirements"] = []
     manifest["stages"] = [
         {
-            "id": f"stage:{n:04}",
+            "id": f"stage:{n:04d}",
             "ownerId": "research",
             "responsibility": f"Independent consumer {n}",
-            "dependsOn": [f"stage:{n - 1:04}"] if n else [],
+            "dependsOn": [f"stage:{n - 1:04d}"] if n else [],
             "methodBindings": [],
             "capabilityBindings": [],
             "inputs": [],
@@ -114,28 +114,12 @@ def test_long_acyclic_lego_dependency_chain_is_valid_without_recursion() -> None
         }
         for n in range(1500)
     ]
-    projection = compile_manifest(manifest)
-    assert projection["stageOrder"] == [f"stage:{n:04}" for n in range(1500)]
-
-
-def test_long_dependency_chain_cycle_fails_as_contract_error() -> None:
-    manifest = _manifest_for_graph(1, set())
-    manifest["stages"] = [
-        {
-            "id": f"stage:{n:04}",
-            "ownerId": "research",
-            "responsibility": f"Independent consumer {n}",
-            "dependsOn": [f"stage:{n - 1:04}"] if n else [],
-            "methodBindings": [],
-            "capabilityBindings": [],
-            "inputs": [],
-            "outputs": [],
-        }
-        for n in range(1500)
-    ]
-    manifest["stages"][0]["dependsOn"] = ["stage:1499"]
-    with pytest.raises(CircuitContractError, match="dependency cycle"):
-        compile_manifest(manifest)
+    if cyclic:
+        manifest["stages"][0]["dependsOn"] = ["stage:1499"]
+        with pytest.raises(CircuitContractError, match="dependency cycle"):
+            compile_manifest(manifest)
+    else:
+        assert compile_manifest(manifest)["stageOrder"] == [f"stage:{n:04d}" for n in range(1500)]
 
 
 def test_ready_successor_precedes_unrelated_late_root() -> None:
