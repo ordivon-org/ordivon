@@ -93,5 +93,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+quint-connect = "=0.1.2"
+anyhow = "1"
 tempfile = "3.27"
 proptest = "1.7"

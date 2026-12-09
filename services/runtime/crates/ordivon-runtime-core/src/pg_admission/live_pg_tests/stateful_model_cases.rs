@@ -119,44 +119,56 @@ fn check(
     }
 }
 
-fn run_trace(
-    dsn: &str,
-    trace: &[(usize, u8, usize)],
-    expected: Option<&[(bool, i64)]>,
-    capture_final: bool,
-) -> Vec<(PgJobReadback, Vec<(i64, String)>)> {
-    let mut scratch = Scratch::new(dsn);
-    scratch.qualify();
-    let mut writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-    let mut reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-    let inputs: Vec<_> = (0..3)
-        .map(|i| {
-            payload(
-                &format!("model-key-{i}"),
-                &format!("model-job-{i}"),
-                "model-workspace",
-                3,
-            )
-        })
-        .collect();
-    let mut models = [Model::default(), Model::default(), Model::default()];
-    for input in &inputs {
-        assert_eq!(
-            writer.admit(input).unwrap(),
-            PgAdmissionOutcome::Created(input.job_id.clone())
-        );
+struct TraceFixture {
+    dsn: String,
+    scratch: Scratch,
+    writer: PgAdmissionStore,
+    reader: PgAdmissionStore,
+    inputs: Vec<PgAdmissionInput>,
+    models: [Model; 3],
+}
+impl TraceFixture {
+    fn new(dsn: &str) -> Self {
+        let mut scratch = Scratch::new(dsn);
+        scratch.qualify();
+        let mut writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+        let reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+        let inputs: Vec<_> = (0..3)
+            .map(|i| {
+                payload(
+                    &format!("model-key-{i}"),
+                    &format!("model-job-{i}"),
+                    "model-workspace",
+                    3,
+                )
+            })
+            .collect();
+        let models = [Model::default(), Model::default(), Model::default()];
+        for input in &inputs {
+            assert_eq!(
+                writer.admit(input).unwrap(),
+                PgAdmissionOutcome::Created(input.job_id.clone())
+            );
+        }
+        Self {
+            dsn: dsn.into(),
+            scratch,
+            writer,
+            reader,
+            inputs,
+            models,
+        }
     }
-    // Every trace has a cancellation before resolution, a stale CAS, and a
-    // replay. Generated actions then explore orderings across three Jobs.
-    let prefix = [(0, 2, 0), (1, 4, 0), (1, 3, 3), (1, 2, 0), (2, 0, 0)];
-    // Complete/replay terminal branches even for a shrunk trace.
-    let suffix = [(1, 3, 3), (1, 2, 0), (0, 3, 1), (2, 3, 0), (2, 5, 0)];
-    let (before, after): (&[_], &[_]) = if expected.is_some() {
-        (&[], &[])
-    } else {
-        (&prefix, &suffix)
-    };
-    for (step, &(index, action, variant)) in before.iter().chain(trace).chain(after).enumerate() {
+
+    fn advance(&mut self, step: usize, index: usize, action: u8, variant: usize) {
+        let Self {
+            dsn,
+            scratch,
+            writer,
+            reader,
+            inputs,
+            models,
+        } = self;
         let input = &inputs[index];
         let model = &mut models[index];
         let outcome = OUTCOMES[variant];
@@ -270,30 +282,13 @@ fn run_trace(
             }
             6 => {
                 // Reconnect; never reissue an ambiguous physical command.
-                writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
-                reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+                *writer = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
+                *reader = PgAdmissionStore::connect(dsn, &scratch.name).unwrap();
             }
             _ => unreachable!(),
         }
-        if let Some(states) = expected {
-            let (cancelled, outcome) = states[step];
-            assert_eq!(
-                models[0].cancel_at.is_some(),
-                cancelled,
-                "Quint step {step}"
-            );
-            assert_eq!(
-                models[0].outcome,
-                if outcome == -1 {
-                    None
-                } else {
-                    Some(OUTCOMES[usize::try_from(outcome).unwrap()])
-                },
-                "Quint step {step}"
-            );
-        }
-        for (input, model) in inputs.iter().zip(&models) {
-            check(&mut scratch, &mut reader, input, model);
+        for (input, model) in inputs.iter().zip(models.iter()) {
+            check(scratch, reader, input, model);
         }
         for table in [
             "jobs",
@@ -304,12 +299,55 @@ fn run_trace(
             assert_eq!(scratch.count(table), 3, "{context:?} {table}");
         }
     }
+
+    fn observed(&mut self) -> (bool, i64) {
+        let input = &self.inputs[0];
+        let PgJobReadback::Observed(snapshot) = self
+            .reader
+            .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
+            .unwrap()
+        else {
+            panic!("native PG trace observation unavailable")
+        };
+        let outcome = snapshot.resolution.as_deref().map_or(-1, |o| {
+            OUTCOMES
+                .iter()
+                .position(|&v| v == o)
+                .expect("model outcome") as i64
+        });
+        (snapshot.desired_state == "cancelled", outcome)
+    }
+}
+
+fn run_trace(
+    dsn: &str,
+    trace: &[(usize, u8, usize)],
+    expected: Option<&[(bool, i64)]>,
+    capture_final: bool,
+) -> Vec<(PgJobReadback, Vec<(i64, String)>)> {
+    let mut fixture = TraceFixture::new(dsn);
+    // Every trace has a cancellation before resolution, a stale CAS, and a
+    // replay. Generated actions then explore orderings across three Jobs.
+    let prefix = [(0, 2, 0), (1, 4, 0), (1, 3, 3), (1, 2, 0), (2, 0, 0)];
+    // Complete/replay terminal branches even for a shrunk trace.
+    let suffix = [(1, 3, 3), (1, 2, 0), (0, 3, 1), (2, 3, 0), (2, 5, 0)];
+    let (before, after): (&[_], &[_]) = if expected.is_some() {
+        (&[], &[])
+    } else {
+        (&prefix, &suffix)
+    };
+    for (step, &(index, action, variant)) in before.iter().chain(trace).chain(after).enumerate() {
+        fixture.advance(step, index, action, variant);
+        if let Some(states) = expected {
+            assert_eq!(fixture.observed(), states[step], "Quint step {step}");
+        }
+    }
     if !capture_final {
         return Vec::new();
     }
-    inputs.iter().map(|input| {
-        let snapshot = reader.observe_job_readonly(&input.job_id, &input.expected_source_sha256).unwrap();
-        let events = scratch.admin.query(
+    fixture.inputs.iter().map(|input| {
+        let snapshot = fixture.reader.observe_job_readonly(&input.job_id, &input.expected_source_sha256).unwrap();
+        let events = fixture.scratch.admin.query(
             "SELECT event_sequence,event_type FROM job_events WHERE job_id=$1 ORDER BY event_sequence",
             &[&input.job_id],
         ).unwrap().iter().map(|row| (row.get(0), row.get(1))).collect();
@@ -498,4 +536,82 @@ fn pg18_r4_independent_terminal_operations_commute_with_causal_controls() {
         assert_ne!(left, right, "dependent cancel/terminal order a={a}");
     }
     eprintln!("PG_R4_TRACE_PASS independent_pairs=16 dependent_controls=4 traces=40 steps=208");
+}
+
+// Dynamic upstream trace qualification uses the existing transaction fixture
+// and the existing PgAdmissionTrace model, not a second lifecycle oracle.
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuintPgObservation {
+    cancelled: bool,
+    outcome: i64,
+    action_code: i64,
+    outcome_code: i64,
+}
+
+struct QuintPgDriver {
+    fixture: std::cell::RefCell<Option<TraceFixture>>,
+    steps: usize,
+    action_code: i64,
+    outcome_code: i64,
+}
+
+impl Default for QuintPgDriver {
+    fn default() -> Self {
+        Self {
+            fixture: std::cell::RefCell::new(None),
+            steps: 0,
+            action_code: -1,
+            outcome_code: 0,
+        }
+    }
+}
+impl quint_connect::State<QuintPgDriver> for QuintPgObservation {
+    fn from_driver(driver: &QuintPgDriver) -> quint_connect::Result<Self> {
+        let (mut cancelled, outcome) = driver
+            .fixture
+            .borrow_mut()
+            .as_mut()
+            .expect("init must admit original jobs")
+            .observed();
+        if driver.steps > 0 && std::env::var_os("ORDIVON_QUINT_PG_NEGATIVE_CONTROL").is_some() {
+            cancelled = !cancelled;
+        }
+        Ok(Self {
+            cancelled,
+            outcome,
+            action_code: driver.action_code,
+            outcome_code: driver.outcome_code,
+        })
+    }
+}
+impl quint_connect::Driver for QuintPgDriver {
+    type State = QuintPgObservation;
+    fn step(&mut self, step: &quint_connect::Step) -> quint_connect::Result {
+        quint_connect::switch!(step {
+            init => {
+                self.fixture.replace(Some(TraceFixture::new(&physical_pg_test_dsn())));
+                self.steps = 0;
+                self.action_code = -1;
+                self.outcome_code = 0;
+            }
+            step(a: i64, v: i64) => {
+                self.fixture.get_mut().as_mut().expect("initialized trace")
+                    .advance(self.steps, 0, u8::try_from(a)?, usize::try_from(v)?);
+                self.steps += 1;
+                self.action_code = a;
+                self.outcome_code = v;
+                eprintln!("QUINT_NATIVE_PG_STEP");
+            }
+        })
+    }
+}
+#[quint_connect::quint_run(
+    spec = "../../formal/PgAdmissionTrace.qnt",
+    max_samples = 12,
+    max_steps = 20
+)]
+#[ignore = "requires explicit disposable PostgreSQL and Quint"]
+fn pg18_quint_connect_native_refinement() -> impl quint_connect::Driver {
+    QuintPgDriver::default()
 }
