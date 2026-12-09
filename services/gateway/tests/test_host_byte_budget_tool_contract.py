@@ -112,6 +112,12 @@ def test_gateway_topic_archive_forwarding_uses_existing_owner_tool() -> None:
                     "expectedHighSequence": 5,
                 },
             )
+            # Omitting an operation ID preserves the original payload. A caller
+            # can also distinguish a fresh identical intent from its retry.
+            keyed = {**calls[-1][1], "clientRequestId": "ed93cdca-70a6-48a7-8575-56bdd85d1a72"}
+            result = await client.call_tool("topic.state.set", keyed)
+            assert not result.is_error
+            assert calls[-1] == ("topic.state.set", keyed)
             await client.call_tool(
                 "topic.list",
                 {"spaceRef": "space:fixture", "includeArchived": True},

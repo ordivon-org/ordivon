@@ -282,3 +282,62 @@ def test_concurrent_message_and_close_have_one_serialized_winner() -> None:
     assert outcomes in (["close", "conflict"], ["conflict", "post"])
     state = social.list_topics(space)["topics"][0]["state"]
     assert state == ("closed" if "close" in outcomes else "open")
+
+
+def test_mcp_topic_cycle_distinguishes_new_intent_from_historical_replay() -> None:
+    import asyncio
+    import json
+
+    from mcp import Client
+
+    from ordivon_host_v2.mcp_server import build_server
+
+    _, actor, space, topic = setup_topic()
+    assert DSN is not None
+
+    async def scenario() -> None:
+        async with Client(build_server(DSN), raise_exceptions=False) as client:
+            close = {"topicRef": topic, "actorRef": actor, "expectedState": "open",
+                     "state": "closed", "expectedHighSequence": 0}
+            reopen = {**close, "expectedState": "closed", "state": "open"}
+            old_id, new_id = str(uuid4()), str(uuid4())
+
+            async def state(args):
+                result = await client.call_tool("topic.state.set", args)
+                assert not result.is_error, result.content
+                return result.structured_content
+
+            async def current():
+                result = await client.call_tool("topic.resume", {"topicRef": topic})
+                assert not result.is_error, result.content
+                return result.structured_content["topic"]["state"]
+
+            first = await state({**close, "clientRequestId": old_id})
+            assert first["admission"] == "committed" and await current() == "closed"
+            assert (await state(reopen))["admission"] == "committed"  # existing unkeyed API
+            assert await current() == "open"
+            replay = await state({**close, "clientRequestId": old_id})
+            assert replay == {**first, "admission": "existing"}
+            assert await current() == "open"  # old receipt is not a new effect
+            # An open→open no-op has valid preconditions. Only reuse of the ID
+            # with different content distinguishes this rejection.
+            noop = {**close, "state": "open"}
+            assert (await state({**noop, "clientRequestId": str(uuid4())}))["state"] == "open"
+            conflict = await client.call_tool("topic.state.set", {**noop, "clientRequestId": old_id})
+            assert conflict.is_error
+            assert json.loads(conflict.content[0].text.split(": ", 1)[1])["code"] == "CONFLICT"
+            assert await current() == "open"
+            second = await state({**close, "clientRequestId": new_id})
+            assert second["admission"] == "committed" and await current() == "closed"
+            rejected = await client.call_tool("message.post", {
+                "messageRef": f"message:topic-state:{uuid4().hex}",
+                "authorActorRef": actor, "spaceRef": space, "topicRef": topic,
+                "body": "not admitted after a fresh close", "recordedAtMs": 1,
+            })
+            assert rejected.is_error
+            assert json.loads(rejected.content[0].text.split(": ", 1)[1])["code"] == "CONFLICT"
+            assert (await state({**close, "clientRequestId": new_id})) == {
+                **second, "admission": "existing",
+            }
+
+    asyncio.run(scenario())

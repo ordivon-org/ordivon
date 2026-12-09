@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from mcp.server import MCPServer
 from pydantic import Field, StrictInt
@@ -136,7 +137,9 @@ def register_host_social_tools(
         state: Literal["open", "closed", "archived"],
         expectedState: Literal["open", "closed", "archived"],
         expectedHighSequence: HostNonnegativeInteger,
+        clientRequestId: UUID | None = None,
     ) -> dict[str, Any]:
+        """Reuse clientRequestId for retries; choose a fresh UUID for a new intent."""
         return await _host(
             "topic.state.set",
             {
@@ -145,6 +148,9 @@ def register_host_social_tools(
                 "state": state,
                 "expectedState": expectedState,
                 "expectedHighSequence": expectedHighSequence,
+                **(
+                    {"clientRequestId": str(clientRequestId)} if clientRequestId is not None else {}
+                ),
             },
         )
 

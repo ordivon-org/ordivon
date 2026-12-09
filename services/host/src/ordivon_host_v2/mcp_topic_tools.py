@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Literal
+from uuid import UUID
 
 from mcp.server import MCPServer
 
@@ -44,7 +45,9 @@ def register_topic_tools(
         state: Literal["open", "closed", "archived"],
         expectedState: Literal["open", "closed", "archived"],
         expectedHighSequence: NonnegativeHostInteger,
+        clientRequestId: UUID | None = None,
     ) -> TopicResponse:
+        """Reuse clientRequestId for retries; choose a fresh UUID for a new intent."""
         request = {
             "topicRef": topicRef,
             "actorRef": actorRef,
@@ -58,7 +61,10 @@ def register_topic_tools(
             state=state,
             expected_state=expectedState,
             expected_high_sequence=expectedHighSequence,
-            client_request_id=request_id("topic-state-set", request),
+            client_request_id=(
+                request_id("topic-state-set", request) if clientRequestId is None
+                else request_id("topic-state-intent", [actorRef, str(clientRequestId)])
+            ),
         )
 
     @mcp.tool(name="topic.list")
