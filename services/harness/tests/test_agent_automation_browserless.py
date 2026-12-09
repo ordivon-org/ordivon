@@ -1773,10 +1773,34 @@ class BrowserlessAutomationServiceTests(unittest.TestCase):
             self.assertFalse(result["safeToResend"])
 
     def test_cli_reconcile_routes_to_temporal_admission_not_raw_reconcile(self):
-        text = (ROOT / "scripts/agent_automation_browserless.py").read_text()
-        self.assertIn('elif a.action == "reconcile":', text)
-        self.assertIn('r = svc.launch_reconcile(a.spec, a.agent_id)', text)
-        self.assertNotIn('r = svc.reconcile(a.spec, a.agent_id)', text)
+        import contextlib
+        import io
+
+        from agent_automation_browserless import main
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cp, sp = root / "config.json", root / "spec.json"
+            cp.write_text(json.dumps(config(root)))
+            sp.write_text(json.dumps(spec()))
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(sys, "argv", [
+                    "agent_automation_browserless", "--config", str(cp),
+                    "reconcile", "--spec", str(sp), "--agent-id", "A01",
+                ]),
+                mock.patch("agent_automation_browserless.campaign_census", return_value={
+                    "materializations": [{"agentId": "A01", "materializationStanding": "unknown"}]
+                }),
+                mock.patch.object(BrowserlessAutomationService, "_temporal_admit",
+                                  return_value={"workflowId": "fixture"}) as admit,
+                contextlib.redirect_stdout(stdout),
+            ):
+                self.assertEqual(main(), 0)
+            admit.assert_called_once_with(sp, "reconcile", agent_id="A01")
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["temporal"]["workflowId"], "fixture")
+            self.assertFalse(result["safeToResend"])
 
     def test_reconcile_admission_treats_bound_occurrence_as_converged_noop(self):
         with tempfile.TemporaryDirectory() as d:
