@@ -2708,7 +2708,7 @@ def test_explicit_repository_wrapper_preserves_native_delta_across_provider_outa
         ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
     ).strip()
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(module, "_provider_checks", Mock(side_effect=OSError("offline")))
+    monkeypatch.setattr(github_checks, "_provider_checks", Mock(side_effect=OSError("offline")))
     result = module.decide_with_optional_formal_source_delta(
         repo=module.DEFAULT_REPOSITORY, current_sha=sha, prior_sha=sha,
         check_name="root-verification", include_formal_source_delta=True,
@@ -2732,9 +2732,9 @@ def test_explicit_repository_does_not_run_cwd_bound_selector(
         ).strip()
     prior, current = rev("HEAD^"), rev("HEAD")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(module, "_provider_checks", Mock(return_value=[]))
+    monkeypatch.setattr(github_checks, "_provider_checks", Mock(return_value=[]))
     monkeypatch.setattr(
-        module, "_select_check",
+        github_checks, "_select_check",
         lambda rows, *, sha, **kwargs: dict(GOOD, head_sha=prior) if sha == prior else None,
     )
     selector = Mock(side_effect=AssertionError("wrong checkout"))
