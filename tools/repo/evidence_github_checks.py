@@ -95,14 +95,25 @@ def _check_suite_count(gh: GitHubWorkflowReader, repo: str, sha: str) -> tuple[i
 
 def _provider_checks(gh: GitHubWorkflowReader, repo: str, sha: str) -> list[dict[str, Any]]:
     """Read bounded all-attempts listing and qualify native suite coverage."""
-    before = _check_suite_count(gh, repo, sha)
-    rows = bounded_provider_rows(
-        gh, f"repos/{repo}/commits/{sha}/check-runs?filter=all",
-        key="check_runs", label="GitHub Check Runs",
+    # A moving native listing is an observation race, not a failed check.
+    # Reacquire the entire read-only observation once, never reuse mixed pages.
+    for _ in range(2):
+        before = _check_suite_count(gh, repo, sha)
+        rows = bounded_provider_rows(
+            gh, f"repos/{repo}/commits/{sha}/check-runs?filter=all",
+            key="check_runs", label="GitHub Check Runs",
+        )
+        after = _check_suite_count(gh, repo, sha)
+        if before != after:
+            continue
+        if rows and before[0] == 0:
+            raise CheckObservationError(
+                "UNKNOWN_CHECK_SUITE_COVERAGE", "Check Runs contradict empty Check Suite listing",
+            )
+        return rows
+    raise CheckObservationError(
+        "UNKNOWN_CHECK_SUITE_COVERAGE", "Check Suite listing changed across both observations",
     )
-    if (rows and before[0] == 0) or _check_suite_count(gh, repo, sha) != before:
-        raise CheckObservationError("UNKNOWN_CHECK_SUITE_COVERAGE", "Check Suite listing changed")
-    return rows
 
 
 def _context(row: dict[str, Any], repo: str) -> tuple[int, int]:

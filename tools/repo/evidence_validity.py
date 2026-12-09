@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import convergence_plan
-from github_workflow_observation import GitHubWorkflowReader
 from evidence_check_decision import _decision, _standing
 from evidence_formal_archive import (
     ARCHIVE_PROVENANCE,
@@ -31,6 +30,7 @@ from evidence_github_checks import (
     bounded_provider_rows,
 )
 from evidence_source_policy import qualify_current_selector
+from github_workflow_observation import GitHubWorkflowReader
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -647,6 +647,8 @@ def decide_with_optional_formal_source_delta(
                 "Immutable local Git and prior Artifact evidence are independent",
             ],
         }
+        if isinstance(exc, CheckObservationError):
+            decision["providerDetail"] = str(exc)
         if isinstance(exc, CheckObservationError) and exc.contexts:
             decision["observedWorkflowContexts"] = exc.contexts[:32]
             decision["observedWorkflowContextCount"] = len(exc.contexts)

@@ -10,8 +10,9 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 
-import evidence_github_checks as github_checks
 import pytest
+
+import evidence_github_checks as github_checks
 
 SOURCE = Path(__file__).with_name("evidence_validity.py")
 SPEC = importlib.util.spec_from_file_location("evidence_validity", SOURCE)
@@ -25,11 +26,11 @@ def test_check_evidence_uses_native_reader_without_ci_telemetry():
     subprocess.run(
         [
             sys.executable, "-c",
-            "import sys; sys.modules['ci_telemetry'] = None; "
+            ("import sys; sys.modules['ci_telemetry'] = None; "
             "import evidence_validity, evidence_github_checks; "
             "from github_workflow_observation import GitHubWorkflowReader; "
             "assert evidence_validity.GitHubWorkflowReader is GitHubWorkflowReader; "
-            "assert evidence_github_checks.GitHubWorkflowReader is GitHubWorkflowReader",
+            "assert evidence_github_checks.GitHubWorkflowReader is GitHubWorkflowReader"),
         ],
         cwd=SOURCE.parent, check=True,
     )
@@ -290,6 +291,7 @@ class NativeProviderFixture:
         self.run_reads = 0
         self.suite_reads = 0
         self.suite_count_after = None
+        self.suite_drift_persistent = False
         self.attempt_after = None
         self.calls = []
         self.checks = [
@@ -320,6 +322,8 @@ class NativeProviderFixture:
             self.suite_reads += 1
             count = (self.suite_count_after if self.suite_reads > 1
                      and self.suite_count_after is not None else self.suite_count)
+            if self.suite_drift_persistent:
+                count = 1 + (self.suite_reads + 1) % 2
             return {
                 "total_count": count, "check_suites": [
                     {"id": self.suite_id, "head_sha": self.sha},
@@ -349,6 +353,38 @@ def _native_provider_decision(fixture, *, run_id=None):
         check_name="root-verification", include_formal_source_delta=False,
         github=fixture, current_workflow_run_id=run_id,
     )
+
+
+@pytest.mark.parametrize("status,conclusion,disposition", [
+    ("completed", "failure", "INVESTIGATE_EXISTING_RESULT"),
+    ("completed", "success", "REUSE_CURRENT_RECEIPT"),
+    ("queued", None, "OBSERVE_EXISTING_RUN"),
+])
+def test_transient_suite_drift_reobserves_native_provider_and_resolves(
+    native_provider_protocol, status, conclusion, disposition,
+):
+    fixture = NativeProviderFixture()
+    fixture.suite_count_after = 2
+    fixture.checks[1] = fixture.check(101, status, conclusion)
+    fixture.jobs = [fixture.job(fixture.checks[1])]
+    result = _native_provider_decision(fixture)
+    assert result["disposition"] == disposition
+    assert result["currentEvidence"]["checkRunId"] == 101
+    assert fixture.suite_reads == 4
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+    assert result["proofReuseAdmissible"] is False
+
+
+def test_persistent_suite_drift_exhausts_bounded_observation(native_provider_protocol):
+    fixture = NativeProviderFixture()
+    fixture.suite_drift_persistent = True
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_CHECK_SUITE_COVERAGE"
+    assert result["providerDetail"] == "Check Suite listing changed across both observations"
+    assert result["nextOperation"] == "inspect-native-check-suite-coverage"
+    assert fixture.suite_reads == 4
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+    assert result["existingCheckReceiptReusable"] is False
 
 
 def test_native_provider_current_attempt_not_numeric_id(native_provider_protocol):
@@ -401,7 +437,7 @@ def test_native_provider_ambiguity_and_incomplete_observation_fail_closed(mutati
     if mutation == "suite-cap":
         fixture.suite_count = 1001
     elif mutation == "suite-drift":
-        fixture.suite_count_after = 2
+        fixture.suite_drift_persistent = True
     elif mutation == "distinct-context":
         fixture.checks[0] = fixture.check(999, "completed", "success", run_id=732, suite_id=813)
     elif mutation == "different-workflow":
