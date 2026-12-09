@@ -317,6 +317,115 @@ jobs:
             done
           done
 
+      - name: Materialize native Arch package source from verified Runtime artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY_ARCH_SOURCE'
+          import gzip
+          import hashlib
+          import json
+          import os
+          import re
+          import stat
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "ordivon-runtime-tagged-release"
+          identity = json.loads((root / "release-identity.json").read_text())
+          manifest = json.loads((root / "candidate-manifest.json").read_text())
+          commit = identity["ownerCommit"]
+          tree = identity["ownerTree"]
+          version = identity["version"]
+          if not re.fullmatch(r"[0-9a-f]{40}", commit) or not re.fullmatch(r"[0-9a-f]{40}", tree):
+              raise SystemExit("invalid native package source identity")
+          if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
+              raise SystemExit("invalid native package version")
+          if manifest.get("commit") != commit or manifest.get("sourceOwnerPrefix") != "services/runtime":
+              raise SystemExit("native package source differs from canonical manifest")
+          git_env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE="/dev/null")
+          def git(*args):
+              return subprocess.check_output(["git", "--no-replace-objects", *args], env=git_env)
+          if git("rev-parse", commit + ":services/runtime").decode().strip() != tree:
+              raise SystemExit("native package owner tree differs")
+          epoch = git("show", "-s", "--format=%ct", commit).decode().strip()
+          names = {"ordivon-runtime-pg", "ordivon-runtime-runner"}
+          artifacts = manifest["artifacts"]
+          if len(artifacts) != len(names) or {a["name"] for a in artifacts} != names:
+              raise SystemExit("native package requires the exact verified PG pair")
+          sha = lambda data: hashlib.sha256(data).hexdigest()
+          def archive(directory, entries):
+              raw = subprocess.check_output([
+                  "tar", "--sort=name", "--mtime=@" + epoch, "--owner=0", "--group=0",
+                  "--numeric-owner", "-C", str(directory), "-cf", "-", *entries,
+              ])
+              return gzip.compress(raw, mtime=0)
+          with tempfile.TemporaryDirectory(prefix="arch-source-", dir=root) as temporary:
+              work = Path(temporary)
+              source = work / "source"
+              source.mkdir(mode=0o755)
+              files = {}
+              for item in artifacts:
+                  name = item["name"]
+                  path = root / "attest-subjects" / name
+                  data = path.read_bytes()
+                  if (item["kind"] != "binary" or item["mode"] != 0o755
+                          or stat.S_IMODE(path.stat().st_mode) != 0o755
+                          or item["digest"] != "sha256:" + sha(data)):
+                      raise SystemExit("verified native package input changed: " + name)
+                  (source / name).write_bytes(data)
+                  (source / name).chmod(0o755)
+                  files[name] = sha(data)
+              for name, path in (("mcp_probe.py", "scripts/mcp_probe.py"), ("LICENSE", "LICENSE")):
+                  data = git("show", commit + ":services/runtime/" + path)
+                  (source / name).write_bytes(data)
+                  (source / name).chmod(0o644)
+                  files[name] = sha(data)
+              record = {"releaseIdentity": identity, "sha256": files,
+                        "candidateManifestSha256": sha((root / "candidate-manifest.json").read_bytes())}
+              (source / "input-identity.json").write_text(json.dumps(record, sort_keys=True) + "\n")
+              (source / "input-identity.json").chmod(0o644)
+              bundle = work / "package"
+              bundle.mkdir(mode=0o755)
+              payload = archive(work, ["source"])
+              (bundle / "source.tar.gz").write_bytes(payload)
+              recipe = Path("services/runtime/packaging/arch/pg-payload/PKGBUILD").read_text()
+              fields = {
+                  "pkgver": version.replace("-", ".").replace("+", ".") + ".r" + commit[:12],
+                  "pkgrel": "1",
+                  "source": "('source.tar.gz')",
+                  "sha256sums": "('" + sha(payload) + "')",
+              }
+              for field, value in fields.items():
+                  recipe, count = re.subn(r"(?m)^" + field + r"=.*$", field + "=" + value, recipe)
+                  if count != 1:
+                      raise SystemExit("missing or duplicate native recipe field: " + field)
+              recipe = re.sub(r"(?m)^# Native PG payload from .*", "# Native PG payload from tagged source " + commit, recipe)
+              (bundle / "PKGBUILD").write_text(recipe)
+              for path in bundle.iterdir():
+                  path.chmod(0o644)
+              (root / "arch-package-source.tar.gz").write_bytes(archive(bundle, ["PKGBUILD", "source.tar.gz"]))
+          PY_ARCH_SOURCE
+
+      - name: Attest native Arch package source bundle
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/ordivon-runtime-tagged-release/arch-package-source.tar.gz
+
+      - name: Verify native Arch source bundle provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "$RUNNER_TEMP/ordivon-runtime-tagged-release/arch-package-source.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type "https://slsa.dev/provenance/v1" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
+            --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
+            --source-ref "$GITHUB_REF"
+
       - name: Retain canonical Runtime release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -328,6 +437,7 @@ jobs:
             ${{ runner.temp }}/ordivon-runtime-tagged-release/release-identity.json
             ${{ runner.temp }}/ordivon-runtime-tagged-release/subjects.sha256
             ${{ runner.temp }}/ordivon-runtime-tagged-release/sbom.spdx.json
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/arch-package-source.tar.gz
           if-no-files-found: error
           retention-days: 30
 
