@@ -79,12 +79,14 @@ def test_social_reads_compose_native_checkout_and_read_only_snapshot(pooled, mon
 
     def observed_execute(conn, query, *args, **kwargs):
         result = original_execute(conn, query, *args, **kwargs)
+        isolation = original_execute(conn, "SHOW transaction_isolation").fetchone()
+        readonly = original_execute(conn, "SHOW transaction_read_only").fetchone()
+        cut = (id(conn), isolation["transaction_isolation"], readonly["transaction_read_only"])
+        assert cut[1:] == ("repeatable read", "on")
         if isinstance(query, str) and query.startswith("SET TRANSACTION"):
-            isolation = original_execute(conn, "SHOW transaction_isolation").fetchone()
-            readonly = original_execute(conn, "SHOW transaction_read_only").fetchone()
-            snapshots.append(
-                (id(conn), isolation["transaction_isolation"], readonly["transaction_read_only"])
-            )
+            snapshots.append(cut)
+        else:
+            assert snapshots and cut == snapshots[-1]
         return result
 
     class CountingCheckout(SocialStore):
@@ -104,6 +106,22 @@ def test_social_reads_compose_native_checkout_and_read_only_snapshot(pooled, mon
     with pool as native_pool:
         reader = CountingCheckout(DSN, pool=native_pool)
         monkeypatch.setattr(psycopg.Connection, "execute", observed_execute)
+
+        def exact_message():
+            record = reader.get_message(message, expected_digest=posted["messageDigest"])
+            expected = {
+                "schemaVersion": 1,
+                "kind": "ordivon.host-message-read",
+                "messageRef": message,
+                "messageDigest": posted["messageDigest"],
+                "body": f"read composition witness {token}",
+                "spaceRef": space,
+                "topicRef": topic,
+                "authorActorRef": actor,
+                "recordedAtMs": 1,
+            }
+            return {key: record[key] for key in expected} == expected
+
         reads = [
             lambda: reader.get_space(space)["spaceRef"] == space,
             lambda: reader.list_space_subjects(space)["subjectRefs"] == [subject],
@@ -118,10 +136,7 @@ def test_social_reads_compose_native_checkout_and_read_only_snapshot(pooled, mon
             ),
             lambda: reader.get_topic_cursor(actor_ref=actor, topic_ref=topic)["cursor"] == 0,
             lambda: reader.list_message_relations(message)["relations"] == [],
-            lambda: (
-                reader.get_message(message, expected_digest=posted["messageDigest"])["messageRef"]
-                == message
-            ),
+            lambda: exact_message(),
             lambda: (
                 reader.search_messages(token, space_ref=space, topic_ref=topic)["messages"][0][
                     "messageRef"
@@ -131,9 +146,12 @@ def test_social_reads_compose_native_checkout_and_read_only_snapshot(pooled, mon
         ]
         # A legacy read-only BIGINT ceiling must not narrow to the JCS domain.
         reads.extend(
-            lambda ceiling=ceiling: reader.search_messages(
-                token, space_ref=space, topic_ref=topic, before_sequence=ceiling
-            )["messages"][0]["messageRef"] == message
+            lambda ceiling=ceiling: (
+                reader.search_messages(
+                    token, space_ref=space, topic_ref=topic, before_sequence=ceiling
+                )["messages"][0]["messageRef"]
+                == message
+            )
             for ceiling in (1 << 53, (1 << 53) + 1, (1 << 63) - 1)
         )
         for i, read in enumerate(reads, 1):

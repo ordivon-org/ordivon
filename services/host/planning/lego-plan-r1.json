@@ -113,7 +113,7 @@
         "src/ordivon_host_v2/social_message_queries.py",
         "src/ordivon_host_v2/social_topic_queries.py",
         "src/ordivon_host_v2/social_errors.py",
-        "tests/test_social_query_boundary.py",
+        "tests/test_social_explicit_read_postgres.py",
         "tests/test_social_work_fabric_social_graph.py"
       ],
       "dependencies": [
@@ -178,7 +178,7 @@
         "src/ordivon_host_v2/attention_delta_queries.py",
         "src/ordivon_host_v2/attention_reentry_queries.py",
         "src/ordivon_host_v2/attention_subscription_queries.py",
-        "tests/test_attention_query_boundary.py",
+        "tests/test_native_read_transaction_contract_postgres.py",
         "tests/test_social_work_fabric_attention.py"
       ],
       "dependencies": [
@@ -377,7 +377,7 @@
       "behavioralContract": "Recompute RFC8785 identity from actual record fields before comparing optional expected digest. get, search, topic resume and repeated post must reject corrupt content; claims do not become domain facts.",
       "acceptance": [
         "tests/test_social_message_digest_postgres.py::test_postgresql_corrupt_message_body_fails_closed_in_all_content_consumers",
-        "tests/test_message_get_contract.py::test_get_message_projects_exact_record_and_checks_expected_digest"
+        "tests/test_social_work_fabric_postgres.py::test_topic_message_reply_and_mention_are_structured"
       ],
       "evidence": [
         "src/ordivon_host_v2/social_store.py",
@@ -386,7 +386,7 @@
         "src/ordivon_host_v2/social_topic_queries.py",
         "src/ordivon_host_v2/social_contracts.py",
         "tests/test_social_message_digest_postgres.py",
-        "tests/test_message_get_contract.py"
+        "tests/test_social_explicit_read_postgres.py"
       ],
       "parent": "O02",
       "consumers": [
@@ -517,7 +517,7 @@
         "src/ordivon_host_v2/attention_delta_queries.py",
         "src/ordivon_host_v2/attention_reentry_queries.py",
         "src/ordivon_host_v2/attention_subscription_queries.py",
-        "tests/test_attention_query_boundary.py",
+        "tests/test_native_read_transaction_contract_postgres.py",
         "migrations/versions/0010_social_work_fabric_r2.py",
         "tests/test_social_work_fabric_attention.py",
         "tests/test_social_work_fabric_postgres.py::test_attention_change_clock_serializes_commit_order_and_rollback_has_no_hole",
