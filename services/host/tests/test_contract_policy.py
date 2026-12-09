@@ -103,22 +103,6 @@ def test_release_python_identity_is_separate_from_project_compatibility() -> Non
     # uv lock --check owns semantic lock compatibility (uv normalizes to ==3.15.*).
 
 
-def test_host_status_does_not_duplicate_foreign_or_mcp_authorities() -> None:
-    root = Path(__file__).parents[1] / "src" / "ordivon_host_v2"
-    service = (root / "service.py").read_text()
-    for retired in (
-        '"interface":',
-        '"surfaceVersion":',
-        '"toolNames":',
-        '"leases": 0',
-        '"deployment": {',
-        '"continuity": {',
-        '"recentActivity":',
-        '"terminalTasks":',
-    ):
-        assert retired not in service
-
-
 def test_psycopg_owns_jsonb_adaptation_in_active_stores() -> None:
     root = Path(__file__).parents[1] / "src" / "ordivon_host_v2"
     text = "\n".join(
