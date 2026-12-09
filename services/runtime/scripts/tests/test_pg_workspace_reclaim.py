@@ -269,6 +269,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           job_case: str = "succeeded",
                           owner_released: bool = False,
                           active_at_get: bool = False,
+                          job_changes_before_close: bool = False,
                           integration_ref: str = "refs/remotes/origin/main",
                           second_success: bool = False,
                           require_owner_disposition: bool = False):
@@ -364,14 +365,31 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 mod, "load_environment_file",
                 return_value={"ORDIVON_PG_BIND": "127.0.0.1:0", "ORDIVON_PG_TOKEN": "test"},
             ),
-            patch.object(mod, "_jobs", return_value=job_rows),
+            patch.object(mod, "_jobs", side_effect=lambda env, ids: {
+                k: ((future_ms, "succeeded", 0)
+                    if job_changes_before_close and client.calls and k == self.workspace.name
+                    else v)
+                for k, v in job_rows.items() if k in ids
+            }) as jobs_projection,
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
             patch.object(mod.time, "time", return_value=future_ms / 1000),
             patch.object(mod, "connect_compatible", return_value=client),
         ):
             report = mod.run(args)
+        self.assertGreaterEqual(jobs_projection.call_count, 1)
+        for call in jobs_projection.call_args_list[1:]:
+            self.assertEqual(len(call.args[1]), 1)
         return report, client
+
+    def test_job_admitted_and_finished_after_scan_blocks_close(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, job_changes_before_close=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(report["closed"], [])
+        self.assertEqual(report["skipped"].get("job_activity_changed_at_close"), 1)
+        self.assertTrue(self.workspace.exists())
 
     def test_real_git_dry_run_respects_installed_unintegrated_policy(self):
         disabled, _ = self.run_operator_plan(allow=False)
@@ -817,14 +835,45 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                     first.write_text(f"ORDIVON_PG_SOURCE_SHA256={'c' * 64}\n")
                     overlay.write_text(f"ORDIVON_PG_SOURCE_SHA256={source}\n")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):
-                        mod._jobs(mod.load_environment_file(base))
+                        mod._jobs(mod.load_environment_file(base), {"ws-reclaim"})
                     effective = mod._effective_environment(
                         argparse.Namespace(env_file=base, env_overlay=[first, overlay])
                     )
-                    self.assertEqual(mod._jobs(effective), {"ws-reclaim": (1000, "succeeded", 0)})
+                    self.assertEqual(mod._jobs(effective, {"ws-reclaim"}), {"ws-reclaim": (1000, "succeeded", 0)})
+                    # Exercise late events/attempts, equal creation timestamps,
+                    # unresolved Jobs, absent scope IDs and unrelated history.
+                    for job_id, workspace_id, created, resolution in (
+                        ("j-old", "ws-reclaim", 900, None),
+                        ("j-new", "ws-reclaim", 1000, "failed"),
+                        ("j-foreign", "ws-other", 9999, "succeeded"),
+                    ):
+                        db.execute(
+                            "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+                            "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+                            "execution_plan_digest,created_at_ms,desired_state,resolution) "
+                            "VALUES(%s,'test',%s,'request','operation',%s,'{}','{}','plan',%s,'run',%s)",
+                            (job_id, job_id, workspace_id, created, resolution),
+                        )
+                    db.execute(
+                        "INSERT INTO attempts(attempt_id,job_id,attempt_number,state,termination_intent,"
+                        "launch_token_digest,bundle_path,unit_name,created_at_ms,finished_at_ms) "
+                        "VALUES('a-late','j-old',1,'succeeded','natural','token','bundle','unit',900,8000)"
+                    )
+                    db.execute(
+                        "INSERT INTO job_events(event_id,job_id,event_sequence,event_type,origin,"
+                        "reason_code,detail_json,detail_digest,observed_at_ms) "
+                        "VALUES('e-late','j',1,'TEST','SYSTEM_DERIVED','TEST','{}','detail',7000)"
+                    )
+                    expected = {"ws-reclaim": (8000, "failed", 1), "ws-other": (9999, "succeeded", 0)}
+                    self.assertEqual(mod._jobs(effective, {"ws-reclaim", "missing"}),
+                                     {"ws-reclaim": expected["ws-reclaim"]})
+                    self.assertEqual(mod._jobs(effective, {"ws-other"}),
+                                     {"ws-other": expected["ws-other"]})
+                    self.assertEqual(mod._jobs(effective, set()), {})
+                    self.assertEqual(mod._jobs(effective, set(expected)), expected)
                     db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):
-                        mod._jobs(effective)
+                        mod._jobs(effective, {"ws-reclaim"})
             finally:
                 db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
