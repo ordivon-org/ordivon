@@ -39,46 +39,29 @@ def observe(owner: ObservationOwner):
 
 
 @pytest.mark.parametrize(
-    "corrupt",
+    ("field", "value"),
     [
-        {"status": True},
-        {"status": ["succeeded"]},
-        {"status": None},
-        {"status": ""},
-        {"deliveryDisposition": True},
-        {"deliveryDisposition": {"status": "committed"}},
-        {"deliveryDisposition": ""},
-        {"executionDisposition": False},
-        {"executionDisposition": ["succeeded"]},
-        {"executionDisposition": ""},
-    ],
+        (field, value)
+        for field in ("status", "attemptState", "deliveryDisposition", "executionDisposition")
+        for value in (True, False, 0, [], ["succeeded"], {"status": "committed"}, "", 1.0)
+    ]
+    + [("status", None), ("attemptState", None)],
 )
-def test_observation_rejects_malformed_owner_wire_text(corrupt: dict[str, Any]) -> None:
+def test_observation_rejects_malformed_owner_wire_text(field: str, value: Any) -> None:
     result: dict[str, Any] = {
         "jobId": "job-r6-type-observe",
         "executionTerminal": False,
         "artifactsAvailable": False,
-        "status": "working",
-        "deliveryDisposition": "in_progress",
-        "executionDisposition": "running",
     }
-    result.update(corrupt)
+    # Preserve the sparse Attempt-only case as well as populated Job summaries.
+    if field != "attemptState":
+        result.update(
+            status="working",
+            deliveryDisposition="in_progress",
+            executionDisposition="running",
+        )
+    result[field] = value
     caller = ObservationOwner(result)
-    with pytest.raises(GatewayError, match="Runtime owner response"):
-        observe(caller)
-    assert caller.calls == ["job.observe"]
-
-
-@pytest.mark.parametrize("bad_value", [False, 0, [], None, ""])
-def test_observation_invalid_attempt_state_must_not_become_fake_text(bad_value: Any) -> None:
-    caller = ObservationOwner(
-        {
-            "jobId": "job-r6-type-observe",
-            "executionTerminal": False,
-            "artifactsAvailable": False,
-            "attemptState": bad_value,
-        }
-    )
     with pytest.raises(GatewayError, match="Runtime owner response"):
         observe(caller)
     assert caller.calls == ["job.observe"]
