@@ -53,7 +53,7 @@ def test_rejected_candidate_preserves_old_current(tmp_path):
     final.mkdir()
     (tmp_path / "current").symlink_to(old)
     with (
-        patch.object(m, "MAIN", m.ROOT),
+        patch.object(m, "environment_source_authority", return_value=True),
         patch.object(m, "load_lock", return_value=lock),
         patch.object(m, "project_status", return_value=project),
         patch.object(m, "python_status", return_value=python),
@@ -76,7 +76,7 @@ def test_post_publish_failure_restores_exact_previous_link(tmp_path):
     current = tmp_path / "current"
     current.symlink_to(Path("generations/old"))
     with (
-        patch.object(m, "MAIN", m.ROOT),
+        patch.object(m, "environment_source_authority", return_value=True),
         patch.object(m, "load_lock", return_value=lock),
         patch.object(m, "project_status", return_value=project),
         patch.object(m, "python_status", return_value=python),

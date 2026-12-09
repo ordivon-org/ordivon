@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from artifact_core.external_toolchain import selected_owner_tool as resolve_owner_tool
+from scripts.artifact_temporal_deploy import environment_source_authority
 
 ROOT=Path(__file__).resolve().parents[1]
-MAIN=Path('/root/projects/ordivon/capabilities/artifact')
 LOCK_PATH=ROOT/'artifact-delivery/artifact-python-runtime-v1.lock.json'
 WRAPPER_SOURCE=ROOT/'scripts/artifact_python_wrapper.py'
 def selected_owner_tool(tool:str,override_env:str)->Path:
@@ -193,7 +193,7 @@ def build_generation(base:Path,lock:dict[str,Any],project:dict[str,str],python:d
 
 
 def apply()->dict[str,Any]:
-    if ROOT.resolve()!=MAIN.resolve():raise RuntimeError('Artifact Python environment apply is fenced to canonical /root/projects/ordivon/capabilities/artifact source')
+    if not environment_source_authority(ROOT):raise RuntimeError('Artifact environment apply requires prepared protected immutable source')
     lock=load_lock();project=project_status(lock);python=python_status(lock);base=Path(lock['stableRoot']);base.mkdir(parents=True,exist_ok=True);gid,final,binding=build_generation(base,lock,project,python)
     # Serialize pointer publishers through an owner-local advisory lock.
     # Readers keep using the previous generation until candidate qualification.
@@ -227,6 +227,7 @@ def apply()->dict[str,Any]:
 
 
 def plan()->dict[str,Any]:
+    authorized=environment_source_authority(ROOT)
     lock=load_lock();issues=[]
     try:project=project_status(lock);python=python_status(lock);spec=generation_spec(lock,project,python)
     except Exception as error:project=None;python=None;spec=None;issues.append(str(error))
@@ -237,7 +238,7 @@ def plan()->dict[str,Any]:
         and current.get('ready')
         and current.get('generationId')==desired_generation_id
     )
-    return {'schemaVersion':1,'kind':'artifact-python-environment-plan','mainSourceAuthority':ROOT.resolve()==MAIN.resolve(),'stableRoot':lock['stableRoot'],'stablePython':current['stablePython'],'uvProjectReady':project is not None,'pythonReady':python is not None,'generationSpec':spec,'desiredGenerationId':desired_generation_id,'current':current,'currentMatchesDesired':current_matches_desired,'issues':issues,'applyEligible':ROOT.resolve()==MAIN.resolve() and project is not None and python is not None}
+    return {'schemaVersion':1,'kind':'artifact-python-environment-plan','mainSourceAuthority':authorized,'stableRoot':lock['stableRoot'],'stablePython':current['stablePython'],'uvProjectReady':project is not None,'pythonReady':python is not None,'generationSpec':spec,'desiredGenerationId':desired_generation_id,'current':current,'currentMatchesDesired':current_matches_desired,'issues':issues,'applyEligible':authorized and project is not None and python is not None}
 
 
 def main()->int:

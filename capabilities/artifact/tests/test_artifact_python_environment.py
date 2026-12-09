@@ -45,8 +45,9 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
                     M.selected_owner_tool('uv', 'ARTIFACT_TEST_NONEXISTENT_OVERRIDE')
                 execute.assert_not_called()
 
-    def test_apply_fence_uses_canonical_monorepo_artifact_owner(self):
-        self.assertEqual(M.MAIN, Path("/root/projects/ordivon/capabilities/artifact"))
+    def test_apply_rejects_unprepared_source_before_mutation(self):
+        with self.assertRaisesRegex(RuntimeError, "prepared protected immutable source"):
+            M.apply()
 
     def test_lock_is_uv_owned_complete_python_package_closure(self):
         lock=json.loads((ROOT/'artifact-delivery/artifact-python-runtime-v1.lock.json').read_text())
