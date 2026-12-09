@@ -101,7 +101,26 @@ pub fn inspect_heartbeat(probe: &DispatcherProbe, now: SystemTime) -> ProbeStand
     let Ok(bytes) = std::fs::read(path) else {
         return ProbeStanding::Unreadable;
     };
-    let Ok(heartbeat) = serde_json::from_slice::<Heartbeat>(&bytes) else {
+    let Ok(now_ms) = now.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64) else {
+        return ProbeStanding::Malformed;
+    };
+    evaluate_heartbeat(
+        &bytes,
+        now_ms,
+        max_age.as_millis() as u64,
+        future_skew.as_millis() as u64,
+    )
+}
+
+/// Pure heartbeat evaluation, separated from the filesystem so the parser can
+/// be exercised with generated and adversarial bytes.
+fn evaluate_heartbeat(
+    bytes: &[u8],
+    now_ms: u64,
+    max_age_ms: u64,
+    future_skew_ms: u64,
+) -> ProbeStanding {
+    let Ok(heartbeat) = serde_json::from_slice::<Heartbeat>(bytes) else {
         return ProbeStanding::Malformed;
     };
     if heartbeat.schema_version != 1
@@ -111,13 +130,10 @@ pub fn inspect_heartbeat(probe: &DispatcherProbe, now: SystemTime) -> ProbeStand
     {
         return ProbeStanding::Malformed;
     }
-    let Ok(now_ms) = now.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64) else {
-        return ProbeStanding::Malformed;
-    };
-    if heartbeat.observed_at_ms > now_ms.saturating_add(future_skew.as_millis() as u64) {
+    if heartbeat.observed_at_ms > now_ms.saturating_add(future_skew_ms) {
         return ProbeStanding::FutureDated;
     }
-    if now_ms.saturating_sub(heartbeat.observed_at_ms) > max_age.as_millis() as u64 {
+    if now_ms.saturating_sub(heartbeat.observed_at_ms) > max_age_ms {
         return ProbeStanding::Stale;
     }
     ProbeStanding::Alive
@@ -416,6 +432,94 @@ mod tests {
         )
         .is_none());
         assert!(DispatcherProbe::heartbeat(absolute, Duration::from_secs(9)).is_some());
+    }
+}
+
+#[cfg(test)]
+mod property_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const MAX_AGE_MS: u64 = 90_000;
+    const FUTURE_SKEW_MS: u64 = 30_000;
+
+    fn valid_heartbeat(observed_at_ms: u64) -> String {
+        format!(
+            r#"{{"schemaVersion":1,"pid":42,"imageSha256":"sha256:{}","observedAtMs":{},"generation":7}}"#,
+            "a".repeat(64),
+            observed_at_ms
+        )
+    }
+
+    proptest! {
+        /// A parser in the readiness path must not panic on adversarial bytes.
+        #[test]
+        fn arbitrary_heartbeat_bytes_never_panic(
+            bytes in proptest::collection::vec(any::<u8>(), 0..2048),
+            now_ms in any::<u64>(),
+        ) {
+            let standing = evaluate_heartbeat(&bytes, now_ms, MAX_AGE_MS, FUTURE_SKEW_MS);
+            prop_assert!(matches!(
+                standing,
+                ProbeStanding::Alive
+                    | ProbeStanding::Stale
+                    | ProbeStanding::Missing
+                    | ProbeStanding::Malformed
+                    | ProbeStanding::Unreadable
+                    | ProbeStanding::FutureDated
+            ));
+        }
+
+        /// Freshness is exactly the closed interval [now - max, now + skew].
+        #[test]
+        fn freshness_matches_the_closed_interval(observed in any::<u64>(), now_ms in any::<u64>()) {
+            let body = valid_heartbeat(observed);
+            let standing = evaluate_heartbeat(body.as_bytes(), now_ms, MAX_AGE_MS, FUTURE_SKEW_MS);
+            let expected = if observed > now_ms.saturating_add(FUTURE_SKEW_MS) {
+                ProbeStanding::FutureDated
+            } else if now_ms.saturating_sub(observed) > MAX_AGE_MS {
+                ProbeStanding::Stale
+            } else {
+                ProbeStanding::Alive
+            };
+            prop_assert_eq!(standing, expected);
+        }
+
+        /// A torn write (any strict prefix) is never liveness.
+        #[test]
+        fn every_strict_prefix_is_never_alive(observed in any::<u64>(), now_ms in any::<u64>()) {
+            let body = valid_heartbeat(observed);
+            let bytes = body.as_bytes();
+            for cut in 0..bytes.len() {
+                let standing = evaluate_heartbeat(&bytes[..cut], now_ms, MAX_AGE_MS, FUTURE_SKEW_MS);
+                prop_assert_ne!(standing, ProbeStanding::Alive);
+            }
+        }
+
+        /// Structural corruption is rejected regardless of timestamp.
+        #[test]
+        fn malformed_fields_are_never_alive(
+            observed in any::<u64>(),
+            now_ms in any::<u64>(),
+            schema in 0u32..4,
+            pid in 0u32..4,
+            generation in 0u64..4,
+            digest_hex in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let digest: String = digest_hex.iter().map(|b| format!("{b:02x}")).collect();
+            let body = format!(
+                r#"{{"schemaVersion":{},"pid":{},"imageSha256":"sha256:{}","observedAtMs":{},"generation":{}}}"#,
+                schema, pid, digest, observed, generation
+            );
+            let structurally_valid = schema == 1
+                && pid != 0
+                && generation != 0
+                && digest.len() == 64;
+            let standing = evaluate_heartbeat(body.as_bytes(), now_ms, MAX_AGE_MS, FUTURE_SKEW_MS);
+            if !structurally_valid {
+                prop_assert_ne!(standing, ProbeStanding::Alive);
+            }
+        }
     }
 }
 
