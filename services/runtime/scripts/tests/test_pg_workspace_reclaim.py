@@ -822,6 +822,42 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                         argparse.Namespace(env_file=base, env_overlay=[first, overlay])
                     )
                     self.assertEqual(mod._jobs(effective), {"ws-reclaim": (1000, "succeeded", 0)})
+                    self.assertEqual(mod._jobs(effective, ["ws-reclaim", "missing"]),
+                                     {"ws-reclaim": (1000, "succeeded", 0)})
+                    self.assertEqual(mod._jobs(effective, ["missing"]), {})
+                    self.assertEqual(mod._jobs(effective, []), {})
+                    # Exercise late events/attempts, equal creation timestamps,
+                    # unresolved Jobs, duplicate scope IDs and unrelated history.
+                    for job_id, workspace_id, created, resolution in (
+                        ("j-old", "ws-reclaim", 900, None),
+                        ("j-new", "ws-reclaim", 1000, "failed"),
+                        ("j-foreign", "ws-other", 9999, "succeeded"),
+                    ):
+                        db.execute(
+                            "INSERT INTO jobs(job_id,principal,client_request_id,request_digest,"
+                            "operation_digest,workspace_id,workspace_snapshot_json,execution_plan_json,"
+                            "execution_plan_digest,created_at_ms,desired_state,resolution) "
+                            "VALUES(%s,'test',%s,'request','operation',%s,'{}','{}','plan',%s,'run',%s)",
+                            (job_id, job_id, workspace_id, created, resolution),
+                        )
+                    db.execute(
+                        "INSERT INTO attempts(attempt_id,job_id,attempt_number,state,termination_intent,"
+                        "launch_token_digest,bundle_path,unit_name,created_at_ms,finished_at_ms) "
+                        "VALUES('a-late','j-old',1,'succeeded','natural','token','bundle','unit',900,8000)"
+                    )
+                    db.execute(
+                        "INSERT INTO job_events(event_id,job_id,event_sequence,event_type,origin,"
+                        "reason_code,detail_json,detail_digest,observed_at_ms) "
+                        "VALUES('e-late','j',1,'TEST','SYSTEM_DERIVED','TEST','{}','detail',7000)"
+                    )
+                    expected = {"ws-reclaim": (8000, "failed", 1), "ws-other": (9999, "succeeded", 0)}
+                    self.assertEqual(mod._jobs(effective), expected)
+                    self.assertEqual(mod._jobs(effective, ["ws-reclaim", "missing", "ws-reclaim"]),
+                                     {"ws-reclaim": expected["ws-reclaim"]})
+                    self.assertEqual(mod._jobs(effective, ["ws-other"]),
+                                     {"ws-other": expected["ws-other"]})
+                    self.assertEqual(mod._jobs(effective, []), {})
+                    self.assertEqual(mod._jobs(effective, list(expected)), expected)
                     db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):
                         mod._jobs(effective)

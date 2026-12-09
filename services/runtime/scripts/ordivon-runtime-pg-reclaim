@@ -253,27 +253,35 @@ def _other_repo_managed_workspaces(
     return found
 
 
-def _jobs(environment: dict[str, str]) -> dict[str, tuple[int, str | None, int]]:
+def _jobs(
+    environment: dict[str, str], workspace_ids: list[str] | None = None,
+) -> dict[str, tuple[int, str | None, int]]:
     """Read a small PG projection; native close rechecks physical authority."""
     import psycopg
     from psycopg import sql
     schema = environment["ORDIVON_PG_SCHEMA"]
     query = sql.SQL("""
-        WITH activity AS (
+        WITH owned_jobs AS MATERIALIZED (
+            SELECT job_id, workspace_id, created_at_ms, resolution
+              FROM {schema}.jobs
+             WHERE (%s::text[] IS NULL OR workspace_id = ANY(%s::text[]))
+        ), activity AS (
             SELECT j.workspace_id, j.job_id, j.created_at_ms, j.resolution,
                    GREATEST(
                        j.created_at_ms,
                        COALESCE(events.last_event_ms, 0),
                        COALESCE(attempts.last_finished_ms, 0)
                    ) AS last_activity_ms
-              FROM {schema}.jobs j
+              FROM owned_jobs j
               LEFT JOIN (
-                   SELECT job_id, MAX(observed_at_ms) AS last_event_ms
-                     FROM {schema}.job_events GROUP BY job_id
+                   SELECT e.job_id, MAX(e.observed_at_ms) AS last_event_ms
+                     FROM {schema}.job_events e
+                     JOIN owned_jobs o ON o.job_id = e.job_id GROUP BY e.job_id
               ) events ON events.job_id = j.job_id
               LEFT JOIN (
-                   SELECT job_id, MAX(finished_at_ms) AS last_finished_ms
-                     FROM {schema}.attempts GROUP BY job_id
+                   SELECT a.job_id, MAX(a.finished_at_ms) AS last_finished_ms
+                     FROM {schema}.attempts a
+                     JOIN owned_jobs o ON o.job_id = a.job_id GROUP BY a.job_id
               ) attempts ON attempts.job_id = j.job_id
         )
         SELECT workspace_id, MAX(last_activity_ms) AS last_ms,
@@ -292,7 +300,7 @@ def _jobs(environment: dict[str, str]) -> dict[str, tuple[int, str | None, int]]
             ).format(sql.Identifier(schema))).fetchone()
             if writer != ("QUALIFIED_WRITER", environment["ORDIVON_PG_SOURCE_SHA256"], True):
                 raise RuntimeError("installed PostgreSQL source has no current qualified writer")
-            rows = connection.execute(query).fetchall()
+            rows = connection.execute(query, (workspace_ids, workspace_ids)).fetchall()
     return {row[0]: (row[1], row[2], row[3]) for row in rows}
 
 def _unintegrated_head(
@@ -402,7 +410,6 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("retention hours must be between 1 and 168")
     policy = _retention_policy(args.policy_file)
     require_owner_disposition = args.require_owner_disposition
-    recent = _jobs(env)
     now = int(time.time() * 1000)
     cwd = _active_process_cwds(root)
     results = {
@@ -421,6 +428,7 @@ def run(args: argparse.Namespace) -> dict:
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
+    recent = _jobs(env, sorted(registered_ids))
     # Directories without a Git worktree identity are NOT deletion candidates.
     # Report their cardinality so persistent orphans cannot disappear from
     # resource-cost accounting just because this adapter cannot close them.
