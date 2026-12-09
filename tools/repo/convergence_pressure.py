@@ -116,7 +116,7 @@ def pr_source_duplication_gate(snapshot: dict[str, Any] | None) -> dict[str, Any
         or not isinstance(snapshot.get("pullRequests"), list)
         or not isinstance(snapshot.get("coverage"), dict)
         or type(snapshot["coverage"].get("complete")) is not bool
-        or snapshot["coverage"].get("stateFilter") not in {"all", "open"}
+        or snapshot["coverage"].get("stateFilter") not in ("all", "open")
     ):
         return gate(
             "PR_SOURCE_DUPLICATION", "INSUFFICIENT_EVIDENCE",
@@ -149,7 +149,7 @@ def pr_source_duplication_gate(snapshot: dict[str, Any] | None) -> dict[str, Any
             or not isinstance(head, str)
             or not re.fullmatch(r"[0-9a-fA-F]{40}", base)
             or not re.fullmatch(r"[0-9a-fA-F]{40}", head)
-            or state not in {"OPEN", "CLOSED", "MERGED"}
+            or state not in ("OPEN", "CLOSED", "MERGED")
         ):
             break
         seen.add(number)

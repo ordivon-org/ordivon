@@ -6,11 +6,12 @@ import tomllib
 
 import pytest
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_owner_shards
 import convergence_plan
+import convergence_pressure
 
 # Read the existing declarations independently of the selector under test.
 # Never derive a generator or expected consumer list from the very graph
@@ -179,3 +180,106 @@ def test_root_pytest_lane_uses_native_execution_under_ambient_controls(tmp_path)
     assert bad.returncode == 1, bad.stdout + bad.stderr
     assert "test_independent_failing_sentinel" in bad.stdout
     assert marker.read_text() == "executed"
+
+# SourceCut evidence is a partial equivalence relation over a typed provider
+# observation.  Test the partition law independently of the implementation.
+PR_STATES = ("OPEN", "CLOSED", "MERGED")
+PR_OIDS = tuple(f"{value:040x}" for value in (0, 10, 11, 12))
+
+
+def source_snapshot(rows, complete):
+    return {
+        "kind": "ordivon.gh-pr-sourcecut-snapshot",
+        "observedAt": "2026-10-25T14:20:00Z",
+        "coverage": {"complete": complete, "stateFilter": "all"},
+        "pullRequests": rows,
+    }
+
+
+@settings(max_examples=150, deadline=None, derandomize=True)
+@given(st.lists(st.tuples(st.sampled_from(PR_OIDS), st.sampled_from(PR_OIDS),
+                          st.sampled_from(PR_STATES)), max_size=12),
+       st.booleans())
+@example([(PR_OIDS[1], PR_OIDS[2], "OPEN"),
+          (PR_OIDS[2], PR_OIDS[2], "OPEN")], True)
+@example([(PR_OIDS[1], PR_OIDS[2], "OPEN"),
+          (PR_OIDS[1], PR_OIDS[2], "MERGED")], False)
+@example([(PR_OIDS[1], PR_OIDS[2], "OPEN")], False)
+def test_sourcecut_partition_is_exact_and_representation_invariant(cuts, complete):
+    rows = [
+        {"number": index, "baseRefOid": base, "headRefOid": head, "state": state}
+        for index, (base, head, state) in enumerate(cuts, 1)
+    ]
+    # Independent pairwise relation, not a duplicate of the grouping algorithm.
+    expected_pairs = {
+        (i + 1, j + 1)
+        for i, left in enumerate(cuts)
+        for j, right in enumerate(cuts)
+        if i < j and left[:2] == right[:2]
+    }
+    expected_status = ("PROVEN" if expected_pairs else
+                       "NOT_PROVEN" if complete else "INSUFFICIENT_EVIDENCE")
+    original = convergence_pressure.pr_source_duplication_gate(source_snapshot(rows, complete))
+    transformed = [{**row, "baseRefOid": row["baseRefOid"].upper(),
+                    "headRefOid": row["headRefOid"].upper()} for row in reversed(rows)]
+    assert convergence_pressure.pr_source_duplication_gate(
+        source_snapshot(transformed, complete)) == original
+    actual_pairs = {
+        (left["number"], right["number"])
+        for group in original["evidence"]["duplicateGroups"]
+        for left in group["pullRequests"]
+        for right in group["pullRequests"]
+        if left["number"] < right["number"]
+    }
+    assert actual_pairs == expected_pairs
+    assert original["status"] == expected_status
+    assert original["evidence"]["deleteAuthority"] == "NONE"
+    assert original["allowedExperiments"] == []
+
+
+JSON_ATOMS = st.none() | st.booleans() | st.integers() | st.text(max_size=20)
+JSON_VALUES = st.recursive(JSON_ATOMS, lambda children:
+    st.lists(children, max_size=3) | st.dictionaries(st.text(max_size=8), children, max_size=3),
+    max_leaves=8)
+
+
+@settings(max_examples=250, deadline=None, derandomize=True)
+@given(st.sampled_from(("state", "stateFilter", "number", "headRefOid",
+                        "baseRefOid", "observedAt", "complete")), JSON_VALUES)
+@example("state", [])
+@example("stateFilter", {})
+@example("number", True)
+@example("number", 2)
+@example("headRefOid", "unresolved")
+@example("observedAt", "2026-10-25T14:20:00")
+def test_sourcecut_json_boundary_returns_typed_unknown_not_exception(field, value):
+    # Two real duplicate identities; any malformed field must invalidate the
+    # entire observation, even though the remaining records prove a collision.
+    rows = [{"number": n, "baseRefOid": PR_OIDS[1], "headRefOid": PR_OIDS[2],
+             "state": "MERGED"} for n in (1, 2)]
+    snapshot = source_snapshot(rows, True)
+    if field in ("stateFilter", "complete"):
+        snapshot["coverage"][field] = value
+        valid = type(value) is bool if field == "complete" else value in ("all", "open")
+    elif field == "observedAt":
+        from datetime import datetime
+        try:
+            time = datetime.fromisoformat(value)
+            valid = time.utcoffset() is not None
+        except (ValueError, TypeError, AttributeError):
+            valid = False
+        snapshot[field] = value
+    else:
+        rows[0][field] = value
+        if field == "number":
+            valid = type(value) is int and value > 0 and value != 2
+        elif field == "state":
+            valid = value in PR_STATES
+        else:
+            import re
+            valid = isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{40}", value) is not None
+    result = convergence_pressure.pr_source_duplication_gate(snapshot)
+    assert result["status"] in ("PROVEN", "NOT_PROVEN", "INSUFFICIENT_EVIDENCE")
+    assert result["allowedExperiments"] == []
+    if not valid:
+        assert result["status"] == "INSUFFICIENT_EVIDENCE"
