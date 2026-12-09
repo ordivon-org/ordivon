@@ -104,6 +104,25 @@ class DisposablePg18Contract(unittest.TestCase):
                 self.assertEqual(verify.call_args.args[1], compile_env)
                 self.assertEqual(verify.call_args.kwargs.get("identity"), identity)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux native Runner acceptance")
+    def test_native_root_witness_retains_identity_without_database_authority(self) -> None:
+        original = {"ORDIVON_PG_TEST_DSN": "unrelated", "ORDIVON_PG_STAGE_TEST_DSN": "stage"}
+        with patch.dict(module.os.environ, original, clear=True), patch.object(
+            module.os, "geteuid", return_value=1000
+        ), patch.object(module, "compile_pg_test_binary") as compile_binary:
+            with self.assertRaisesRegex(RuntimeError, "explicit Linux root acceptance"):
+                module.native_root_lane()
+            compile_binary.assert_not_called()
+        with patch.dict(module.os.environ, original, clear=True), patch.object(
+            module.os, "geteuid", return_value=0
+        ), patch.object(module.shutil, "which", return_value="cargo"), patch.object(
+            module, "compile_pg_test_binary"
+        ) as compile_binary, patch.object(module, "verify_native_selection", return_value=1) as verify:
+            self.assertEqual(module.native_root_lane(), 0)
+            self.assertEqual(compile_binary.call_args.args[1], {})
+            self.assertEqual(verify.call_args.args[1], {})
+            self.assertEqual(verify.call_args.kwargs["identity"], module.NATIVE_ROOT_CASE)
+
     def test_pg18_extended_owner_inventory_is_not_a_stale_literal_count(self) -> None:
         names = [
             *[f"pg_admission::live_pg_tests::pg18_case_{i}" for i in range(22)],

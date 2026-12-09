@@ -53,6 +53,7 @@ case "$mode" in
     acceptance_target_dir=$(mktemp -d "${TMPDIR:-/tmp}/ordivon-local-acceptance-target.XXXXXX")
     trap 'rm -rf "$acceptance_target_dir"' EXIT
     export CARGO_TARGET_DIR="$acceptance_target_dir"
+    "$python_bin" scripts/pg_disposable_physical.py --native-root
     cargo build -p ordivon-runtime-core --no-default-features --features transactional-runtime --bin ordivon-runtime-runner
     target_dir=$(cargo metadata --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
     export ORDIVON_RUN_SYSTEMD_SPIKE=1

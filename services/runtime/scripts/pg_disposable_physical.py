@@ -39,7 +39,8 @@ STAGE_CASE = "historical_pg_stage_is_not_an_admission_authority"
 # Every other ignored test in the compiled PG-only Core is part of the
 # disposable PG portfolio, even when its module or business name changes.
 SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence"
-SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
+NATIVE_ROOT_CASE = "pg_native_runner_cancel_wins_after_step_preparation_before_spawn"
+SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE, NATIVE_ROOT_CASE})
 
 PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
 PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. ok$", re.M)
@@ -243,6 +244,28 @@ def explicit_lane(lane: str) -> int:
     return 0
 
 
+def native_root_environment(original: dict[str, str]) -> dict[str, str]:
+    """The native spawn-fence witness needs root ownership, not a database."""
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise RuntimeError("native Runner witness requires explicit Linux root acceptance")
+    env = cargo_environment(original)
+    env.pop("ORDIVON_PG_TEST_DSN", None)
+    env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
+    return env
+
+
+def native_root_lane() -> int:
+    env = native_root_environment(dict(os.environ))
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise RuntimeError("cargo must be installed")
+    count = verify_native_selection(
+        compile_pg_test_binary(cargo, env), env, identity=NATIVE_ROOT_CASE,
+    )
+    print(f"NATIVE_ROOT_WITNESS_PASS={count}/{count}")
+    return 0
+
+
 def run_checked(command: list[str], *, timeout: int = 90) -> None:
     process = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     if process.returncode != 0:
@@ -360,6 +383,12 @@ def main() -> int:
                 compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE
             )
             print(f"DISPOSABLE_WINDOWS_PG_WITNESS_PASS={n}/{n}")
+            # Preserve the complete local acceptance obligation, but do not
+            # misclassify the OS-only witness as a database consumer.
+            n = verify_native_selection(
+                compiled, native_root_environment(fixture_env), identity=NATIVE_ROOT_CASE,
+            )
+            print(f"NATIVE_ROOT_WITNESS_PASS={n}/{n}")
         finally:
             if started:
                 run_checked(
@@ -377,7 +406,9 @@ if __name__ == "__main__":
             raise SystemExit(main())
         if args in (["--physical"], ["--stage"]):
             raise SystemExit(explicit_lane(args[0]))
-        print("usage: pg_disposable_physical.py [--physical | --stage]", file=sys.stderr)
+        if args == ["--native-root"]:
+            raise SystemExit(native_root_lane())
+        print("usage: pg_disposable_physical.py [--physical | --stage | --native-root]", file=sys.stderr)
         raise SystemExit(2)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"PG18_VERIFICATION_UNQUALIFIED: {exc}", file=sys.stderr)
