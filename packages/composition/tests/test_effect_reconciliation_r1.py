@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 
 from ordivon_composition.cognitive_circuit_r1 import CircuitContractError
 from ordivon_composition.effect_reconciliation_r1 import (
+    main,
     qualify_execution_effect_frontier,
 )
 
@@ -216,63 +217,6 @@ def test_actual_pg_native_stop_lost_is_not_a_verified_terminal_effect(delivery):
     }
 
 
-def test_native_cli_rejects_unhashable_gateway_fields_without_traceback(tmp_path):
-    """Real subprocess consumer: invalid JSON is a bounded typed refusal."""
-    observation_path = tmp_path / "gateway.json"
-    proof_graph_path = tmp_path / "graph.json"
-    proof_graph_path.write_text(json.dumps(graph()), encoding="utf8")
-    for field, value in (
-        ("owner_id", ["external.pull"]),
-        ("owner_id", {"id": "external.pull"}),
-        ("delivery_disposition", ["unknown"]),
-        ("delivery_disposition", {"value": "unknown"}),
-    ):
-        obs = gateway_observation()
-        obs[field] = value
-        observation_path.write_text(json.dumps(obs), encoding="utf8")
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "ordivon_composition.effect_reconciliation_r1",
-                str(observation_path),
-                str(proof_graph_path),
-                "--expected-operation-ref",
-                OP,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert result.returncode != 0
-        assert "effect reconciliation refused" in result.stderr
-        assert "Traceback" not in result.stderr
-        assert result.stdout == ""
-
-
-def test_existing_cli_rejects_wrong_operation_and_emits_bounded_impact(tmp_path):
-    observation_path = tmp_path / "gateway.json"
-    proof_graph_path = tmp_path / "graph.json"
-    observation_path.write_text(json.dumps(gateway_observation()))
-    proof_graph_path.write_text(json.dumps(graph()))
-    cmd = [
-        sys.executable,
-        "-m",
-        "ordivon_composition.effect_reconciliation_r1",
-        str(observation_path),
-        str(proof_graph_path),
-        "--expected-operation-ref",
-        OP,
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    value = json.loads(result.stdout)
-    assert value["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
-    assert value["selection"]["proofReuseAdmissible"] is False
-    altered = subprocess.run([*cmd[:-1], OP + "-forged"], capture_output=True, text=True)
-    assert altered.returncode != 0
-    assert "identity mismatch" in altered.stderr
-
-
 @pytest.mark.parametrize("owner", ["runtime.linux", "runtime.windows", "runtime.harness"])
 def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstraction(owner):
     """Exhaust model inputs plus concrete disposition and nullable recovery."""
@@ -307,6 +251,8 @@ def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstra
         result = qualify_execution_effect_frontier(
             observation=obs, expected_operation_ref=op, proof_graph=g
         )
+        assert isinstance(result["nonClaims"], list) and result["nonClaims"]
+        assert all(isinstance(item, str) and item.strip() for item in result["nonClaims"])
         assert result["kind"] == "ordivon.task-local-external-effect-reconciliation-frontier"
         assert result["truthRole"] == "caller-supplied-gateway-shape-not-owner-authenticated"
         assert result["recommendedNextRead"] == expected
@@ -403,3 +349,64 @@ def test_operation_identity_must_match_the_expected_operation():
     obs["native_id"] = "other-attempt"
     with pytest.raises(CircuitContractError):
         qualify(obs)
+
+
+@pytest.mark.parametrize(
+    "case,change",
+    [
+        ("ok", {}),
+        ("wrong_ref", {}),
+        ("invalid", {"owner_id": ["external.pull"]}),
+        ("invalid", {"owner_id": {"id": "external.pull"}}),
+        ("invalid", {"delivery_disposition": ["unknown"]}),
+        ("invalid", {"delivery_disposition": {"value": "unknown"}}),
+        ("missing", {}),
+        ("bad_json", {}),
+        ("missing_graph", {}),
+        ("missing_option", {}),
+    ],
+)
+@pytest.mark.parametrize("entry", ["direct", "process"])
+def test_cli_consumer_contract(case, change, entry, tmp_path, monkeypatch, capsys):
+    """The same consumer relation applies to the callable and native CLI."""
+    ob, gr = tmp_path / "gateway.json", tmp_path / "graph.json"
+    ob.write_text(json.dumps({**gateway_observation(), **change}))
+    gr.write_text(json.dumps(graph()))
+    args = [str(ob), str(gr), "--expected-operation-ref", OP]
+    if case == "wrong_ref":
+        args[-1] += "-forged"
+    elif case == "missing":
+        ob.unlink()
+    elif case == "bad_json":
+        ob.write_text("{")
+    elif case == "missing_graph":
+        gr.unlink()
+    elif case == "missing_option":
+        args = args[:-2]
+    if entry == "process":
+        proc = subprocess.run(
+            [sys.executable, "-m", "ordivon_composition.effect_reconciliation_r1", *args],
+            capture_output=True,
+            text=True,
+        )
+        status, out, err = proc.returncode, proc.stdout, proc.stderr
+    else:
+        monkeypatch.setattr(sys, "argv", ["effect-reconciliation", *args])
+        try:
+            status = main()
+        except SystemExit as exc:
+            status = exc.code if isinstance(exc.code, int) else 1
+            if isinstance(exc.code, str):
+                print(exc.code, file=sys.stderr)
+        out, err = capsys.readouterr()
+    if case == "ok":
+        assert status == 0 and not err
+        assert json.loads(out) == qualify()
+    else:
+        assert status != 0 and not out and "Traceback" not in err
+        if case == "missing_option":
+            assert status == 2
+        else:
+            assert "effect reconciliation refused:" in err
+        if case == "wrong_ref":
+            assert "identity mismatch" in err
