@@ -1157,36 +1157,103 @@ fn pg18_sixteen_distinct_concurrent_admissions_conserve_queued_identity() {
 #[test]
 #[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
 fn pg18_concurrent_duplicate_never_creates_second_job() {
+    use std::time::Instant;
+
     let dsn = physical_pg_test_dsn();
-    let mut scratch = Scratch::new(&dsn);
-    scratch.qualify();
-    let gate = Arc::new(Barrier::new(5));
-    let mut workers = Vec::new();
-    for n in 0..4 {
-        let dsn = dsn.clone();
-        let schema = scratch.name.clone();
-        let gate = gate.clone();
-        workers.push(thread::spawn(move || {
-            let mut store = PgAdmissionStore::connect(&dsn, &schema).unwrap();
-            let request = payload("same-key", &format!("job-{n}"), "workspace-one", 2);
-            gate.wait();
-            store.admit(&request)
-        }));
-    }
-    gate.wait();
-    let mut created = 0usize;
-    for worker in workers {
-        match worker.join().unwrap() {
-            Ok(PgAdmissionOutcome::Created(_)) => created += 1,
-            Ok(PgAdmissionOutcome::Existing(_)) => (),
-            Err(PgAdmissionError::Database(error))
-                if error.code() == Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) => {}
-            unexpected => panic!("unsafe concurrent admission result: {unexpected:?}"),
+    for (round, width) in [2, 4, 8, 4, 8, 2, 4, 8].into_iter().enumerate() {
+        let mut scratch = Scratch::new(&dsn);
+        scratch.qualify();
+        let gate = Arc::new(Barrier::new(width + 1));
+        let clock = Instant::now();
+        let workers: Vec<_> = (0..width)
+            .map(|n| {
+                let mut store = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+                let request = payload("same-key", &format!("job-{n}"), "workspace-one", 2);
+                let gate = gate.clone();
+                thread::spawn(move || {
+                    gate.wait();
+                    let call = clock.elapsed().as_nanos() as u64;
+                    let result = store.admit(&request);
+                    let returned = clock.elapsed().as_nanos() as u64;
+                    (n, request, call, returned, result)
+                })
+            })
+            .collect();
+        gate.wait();
+        let mut history = Vec::new();
+        let mut winner = None;
+        let mut returned_ids = Vec::new();
+        let mut requests = Vec::new();
+        for worker in workers {
+            let (client, request, call, returned, result) = worker.join().unwrap();
+            let (kind, id) = match result {
+                Ok(PgAdmissionOutcome::Created(id)) => {
+                    assert_eq!(id, request.job_id);
+                    assert!(winner.replace(request.clone()).is_none());
+                    ("created", Some(id))
+                }
+                Ok(PgAdmissionOutcome::Existing(id)) => ("existing", Some(id)),
+                Err(PgAdmissionError::Database(error))
+                    if error.code()
+                        == Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) =>
+                {
+                    ("aborted", None)
+                }
+                unexpected => panic!("unsafe concurrent admission result: {unexpected:?}"),
+            };
+            if let Some(id) = &id {
+                returned_ids.push(id.clone());
+            }
+            history.push(serde_json::json!({
+                "client": client, "call": call, "returned": returned,
+                "input": request.job_id, "kind": kind, "id": id
+            }));
+            requests.push(request);
         }
+        let winner = winner.expect("one committed admission");
+        assert!(returned_ids.iter().all(|id| id == &winner.job_id));
+        for table in [
+            "jobs",
+            "idempotency_keys",
+            "attempts",
+            "concurrency_reservations",
+        ] {
+            assert_eq!(scratch.count(table), 1, "round {round}: {table}");
+        }
+        assert_eq!(scratch.count("job_events"), 3);
+        // Independent fresh connection qualifies the exact immutable identity.
+        let mut reader = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        let call = clock.elapsed().as_nanos() as u64;
+        assert_eq!(
+            reader.observe_admission(&winner).unwrap(),
+            PgAdmissionObservation::Confirmed(winner.job_id.clone())
+        );
+        let returned = clock.elapsed().as_nanos() as u64;
+        history.push(serde_json::json!({
+            "client": width, "call": call, "returned": returned,
+            "input": "", "kind": "read", "id": winner.job_id
+        }));
+        // All callers can replay the same semantic request only after the
+        // durable winner is known; do not retry an UNKNOWN commit.
+        for (client, request) in requests.iter().enumerate() {
+            let call = clock.elapsed().as_nanos() as u64;
+            let result = reader.admit(request).unwrap();
+            let returned = clock.elapsed().as_nanos() as u64;
+            let PgAdmissionOutcome::Existing(id) = result else {
+                panic!("replay created a second identity");
+            };
+            assert_eq!(id, winner.job_id);
+            history.push(serde_json::json!({
+                "client": client, "call": call, "returned": returned,
+                "input": request.job_id, "kind": "existing", "id": id
+            }));
+        }
+        assert_eq!(scratch.count("job_events"), 3);
+        eprintln!(
+            "PG_ADMISSION_HISTORY {}",
+            serde_json::json!({
+                "round": round, "width": width, "operations": history
+            })
+        );
     }
-    assert_eq!(created, 1);
-    assert_eq!(scratch.count("jobs"), 1);
-    assert_eq!(scratch.count("idempotency_keys"), 1);
-    assert_eq!(scratch.count("attempts"), 1);
-    assert_eq!(scratch.count("concurrency_reservations"), 1);
 }
