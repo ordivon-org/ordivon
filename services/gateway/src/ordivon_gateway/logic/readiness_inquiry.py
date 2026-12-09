@@ -281,6 +281,33 @@ def _runtime_facts(
         )
 
 
+def _record_invalid_payload_witness(
+    observations: list[ReadinessOwnerStatusWitness],
+    owner_observations: Mapping[str, OwnerObservation],
+    facts: list[ReadinessFact],
+    unresolved: list[str],
+    checks: list[ReadinessCheck],
+) -> None:
+    for witness in observations:
+        response, _error = owner_observations.get(witness.owner_id, (None, None))
+        if witness.disposition != "no_result" or response is None:
+            continue
+        predicate = "owner.status_payload_canonicalizable"
+        facts.append(_fact(witness.owner_id, predicate, "invalid", witness.tool_name))
+        unresolved.append(
+            f"{witness.owner_id}: {predicate} failed; a response was received "
+            "but cannot be bound to a JSON digest"
+        )
+        checks.append(
+            _check(
+                "reverse", witness.owner_id, witness.tool_name,
+                "Canonicalizable native status JSON",
+                request={"detail": "summary"} if witness.tool_name == "host.status"
+                else {"schemaVersion": 1},
+            )
+        )
+
+
 def project_readiness_inquiry(
     descriptor: CapabilityDescriptor,
     route: CapabilityRoute,
@@ -563,6 +590,8 @@ def project_readiness_inquiry(
             _fact(route.owner_id, "owner.readiness", "unobserved", "route_without_adapter")
         )
         unresolved.append("No Owner-specific readiness observer is implemented")
+
+    _record_invalid_payload_witness(observations, owner_observations, facts, unresolved, checks)
 
     # A status-only "ready" must not silently drop an unsatisfied proof
     # obligation. Do not create a second classifier: enumerate each existing

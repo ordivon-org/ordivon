@@ -61,6 +61,9 @@ def _probe_result(inquiry: ReadinessInquiry, category: str, owner_id: str) -> st
     config = _latest_fact(inquiry, owner_id, "gateway.owner_endpoint_qualified")
     if config is None or config.state != "supported":
         return "skipped_unconfigured"
+    payload = _latest_fact(inquiry, owner_id, "owner.status_payload_canonicalizable")
+    if payload is not None and payload.state == "invalid":
+        return "invalid_result"
     predicate = (
         "host.status_envelope_valid" if category == "continuity" else "owner.status_observed"
     )

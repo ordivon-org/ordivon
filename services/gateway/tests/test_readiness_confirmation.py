@@ -326,3 +326,25 @@ def test_real_native_sdk_inquire_confirm_is_typed_and_never_spawns_a_job() -> No
             assert set(action for _, action, _ in owners.calls) == {"runtime.describe"}
 
     asyncio.run(scenario())
+
+
+def test_received_noncanonical_status_is_not_stable_qualified_evidence() -> None:
+    first = runtime("local_linux")
+    second = runtime("local_linux")
+    second["opaqueNativeDiagnostic"] = float("nan")
+    owners = SequencedOwners({"runtime.linux": [first, second]})
+    result = probe(GatewayService(owners), "execution.linux", confirm=True)
+    assert result.verification is not None
+    assert result.verification.receipts[0].outcome == "invalid_result"
+    assert result.verification.verdict != "same_owner_observation_stable"
+    assert any(
+        f.predicate == "owner.status_payload_canonicalizable" and f.state == "invalid"
+        for f in result.inquiry.facts
+    )
+    assert any("cannot be bound to a JSON digest" in q for q in result.inquiry.unresolved_questions)
+    assert any(
+        check.action == "runtime.describe"
+        and check.expected_evidence == "Canonicalizable native status JSON"
+        for check in result.inquiry.next_checks
+    )
+    assert len(owners.calls) == 2
