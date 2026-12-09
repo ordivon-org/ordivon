@@ -179,7 +179,13 @@
         "src/ordivon_harness/ordivon/adaptive_edit_bridge.py",
         "tests/test_p0_execution_binding.py",
         "src/ordivon_harness/plugin_gateway_effect.py",
-        "tests/test_plugin_gateway_effect.py"
+        "tests/plugin_gateway_fixtures.py",
+        "tests/test_plugin_gateway_admission.py",
+        "tests/test_plugin_gateway_artifacts.py",
+        "tests/test_plugin_gateway_claim.py",
+        "tests/test_plugin_gateway_effect.py",
+        "tests/test_plugin_gateway_factory.py",
+        "tests/test_plugin_gateway_receipt.py"
       ],
       "dependencies": [
         "H01",
