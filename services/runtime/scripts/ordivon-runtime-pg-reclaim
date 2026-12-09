@@ -255,7 +255,8 @@ def _other_repo_managed_workspaces(
 
 def _job_projection(
     environment: dict[str, str], workspace_ids: list[str] | None = None,
-) -> dict[str, tuple[int, str | None, int, int, int, str]]:
+    *, durable: bool = False,
+) -> dict[str, tuple]:
     """Read a small PG projection; native close rechecks physical authority."""
     import psycopg
     from psycopg import sql
@@ -304,7 +305,27 @@ def _job_projection(
             if writer != ("QUALIFIED_WRITER", environment["ORDIVON_PG_SOURCE_SHA256"], True):
                 raise RuntimeError("installed PostgreSQL source has no current qualified writer")
             rows = connection.execute(query, (workspace_ids, workspace_ids)).fetchall()
-    return {row[0]: tuple(row[1:]) for row in rows}
+            result = {row[0]: tuple(row[1:]) for row in rows}
+            if durable:
+                if workspace_ids is None:
+                    raise ValueError("durable age qualification requires an explicit scope")
+                ages = connection.execute(sql.SQL(
+                    "SELECT workspace_id,generation,last_created_at_ms "
+                    "FROM {}.workspace_job_activity WHERE workspace_id=ANY(%s)"
+                ).format(sql.Identifier(schema)), (workspace_ids,)).fetchall()
+                generations = {row[0]: tuple(row[1:]) for row in ages}
+                if not result.keys() <= generations.keys():
+                    raise RuntimeError("missing durable Workspace admission generation")
+                for wid, (generation, last) in generations.items():
+                    # A fully pruned history has no known terminal disposition.
+                    # Keep its age witness, but do not invent a successful outcome.
+                    activity, resolution, unresolved, count, created, _ = result.get(
+                        wid, (last, None, 0, 0, None, None)
+                    )
+                    if generation < count or (created is not None and last < created):
+                        raise RuntimeError("inconsistent durable Workspace admission generation")
+                    result[wid] = (activity, resolution, unresolved, generation, last)
+    return result
 
 
 def _jobs(
@@ -440,7 +461,7 @@ def run(args: argparse.Namespace) -> dict:
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
     native_age24 = getattr(args, "native_age24", False)
-    projection = _job_projection(env, sorted(registered_ids)) if native_age24 else {}
+    projection = _job_projection(env, sorted(registered_ids), durable=True) if native_age24 else {}
     recent = (
         {k: (v[4], v[1], v[2]) for k, v in projection.items()}
         if native_age24 else _jobs(env, sorted(registered_ids))
@@ -623,8 +644,8 @@ def run(args: argparse.Namespace) -> dict:
                 row = projection.get(path.name)
                 close_params["age24Fence"] = {
                     "createdMs": workspace["createdAtMs"],
-                    "jobCount": row[3] if row else 0,
-                    "latestJob": [row[4], row[5]] if row else None,
+                    "activityGeneration": row[3] if row else 0,
+                    "lastCreatedMs": row[4] if row else None,
                 }
             elif _jobs(env, [path.name]).get(path.name, (None, None, 0)) != (
                 last_ms, resolution, nonterminal

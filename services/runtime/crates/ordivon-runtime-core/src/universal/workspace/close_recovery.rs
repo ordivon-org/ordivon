@@ -2315,8 +2315,8 @@ mod durable_closing_intent_tests {
         write_json_atomic(&path, &record).unwrap();
         let fence = WorkspaceAge24Fence {
             created_ms: record.created_unix_ms,
-            job_count: 0,
-            latest_job: None,
+            activity_generation: 0,
+            last_created_ms: None,
         };
         let request = WorkspaceCloseRequest {
             schema_version: 1,
@@ -2346,8 +2346,8 @@ mod durable_closing_intent_tests {
         let replay = remove_git_workspace_checked(&config, &request, Some(&never_check)).unwrap();
         assert_eq!(replay.closure_disposition, WorkspaceClosureDisposition::AlreadyClosed);
         let mut wrong = request.clone();
-        wrong.age24_fence.as_mut().unwrap().job_count = 1;
-        wrong.age24_fence.as_mut().unwrap().latest_job = Some((1, "other".into()));
+        wrong.age24_fence.as_mut().unwrap().activity_generation = 1;
+        wrong.age24_fence.as_mut().unwrap().last_created_ms = Some(1);
         assert!(remove_git_workspace_checked(&config, &wrong, Some(&never_check)).is_err());
     }
 

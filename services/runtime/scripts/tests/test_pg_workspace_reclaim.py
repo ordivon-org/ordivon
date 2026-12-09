@@ -343,8 +343,8 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         row = job_rows.get(workspace_id)
                         assert parameters["age24Fence"] == {
                             "createdMs": future_ms - 31 * 3600 * 1000,
-                            "jobCount": 1 if row else 0,
-                            "latestJob": [row[0], "job-fixture"] if row else None,
+                            "activityGeneration": 1 if row else 0,
+                            "lastCreatedMs": row[0] if row else None,
                         }
                     else:
                         assert "age24Fence" not in parameters
@@ -377,7 +377,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             ),
             patch.object(mod, "_jobs", return_value=job_rows),
             patch.object(mod, "_job_projection", return_value={
-                k: (*v, 1, v[0], "job-fixture") for k, v in job_rows.items()
+                k: (*v, 1, v[0]) for k, v in job_rows.items()
             }),
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
@@ -395,8 +395,8 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["closed"], [])
         self.assertTrue(report["errors"][0]["recoveryRequired"])
         request = report["errors"][0]["closeRequest"]
-        self.assertEqual(request["age24Fence"]["jobCount"], 1)
-        self.assertEqual(request["age24Fence"]["latestJob"][1], "job-fixture")
+        self.assertEqual(request["age24Fence"]["activityGeneration"], 1)
+        self.assertIsInstance(request["age24Fence"]["lastCreatedMs"], int)
         self.assertFalse(request["consumerReleased"])
         self.assertTrue(self.workspace.exists())
 
@@ -887,6 +887,16 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                                      {"ws-other": expected["ws-other"]})
                     self.assertEqual(mod._jobs(effective, []), {})
                     self.assertEqual(mod._jobs(effective, list(expected)), expected)
+                    # A strict consumer must never silently fall back to mutable counts.
+                    with self.assertRaises(psycopg.errors.UndefinedTable):
+                        mod._job_projection(effective, ["ws-reclaim"], durable=True)
+                    db.execute((ddl.parent / "pg_workspace_activity_generation_r1.sql").read_text())
+                    durable = mod._job_projection(effective, ["ws-reclaim"], durable=True)
+                    self.assertEqual(durable, {"ws-reclaim": (8000, "failed", 1, 3, 1000)})
+                    db.execute("DELETE FROM jobs WHERE job_id='j-foreign'")
+                    self.assertEqual(mod._job_projection(effective, ["ws-other"], durable=True),
+                                     {"ws-other": (9999, None, 0, 1, 9999)})
+
                     db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):
                         mod._jobs(effective)

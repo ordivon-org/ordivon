@@ -33,15 +33,14 @@ pub struct CompactWorkspaceOpenResult {
     pub retention_notice: Option<String>,
 }
 
-/// Exact age qualification witness for a PG-native retirement. Count plus
-/// latest identity is a generation witness only while the Job ledger is
-/// append-only. This is not an authorization or a consumer release.
+/// Persistent PG admission generation, not the mutable Job ledger count.
+/// A witness does not authorize release or substitute for source CAS.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceAge24Fence {
     pub created_ms: u128,
-    pub job_count: i64,
-    pub latest_job: Option<(i64, String)>,
+    pub activity_generation: i64,
+    pub last_created_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
@@ -86,8 +85,8 @@ impl WorkspaceCloseRequest {
                     "age24Fence",
                 ));
             }
-            if age.job_count < 0 || (age.job_count == 0) != age.latest_job.is_none()
-                || age.latest_job.as_ref().is_some_and(|(t, id)| *t < 0 || id.is_empty())
+            if age.activity_generation < 0 || (age.activity_generation == 0) != age.last_created_ms.is_none()
+                || age.last_created_ms.is_some_and(|t| t < 0)
             {
                 return Err(invalid("invalid age24Fence generation witness", "age24Fence"));
             }
