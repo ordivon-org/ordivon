@@ -86,33 +86,31 @@ class HarnessProviderCallRecordTests(unittest.TestCase):
             previous_record_digest=claimed.digest,
             recorded_at_ms=1_001,
         )
-        completed = replace(
-            dispatching,
-            record_id="harness-provider-call-record:fixture:completed:g1",
-            status=HarnessProviderCallStatus.COMPLETED,
-            result_digest=_digest("result"),
-            result_object_digest=_digest("result-object"),
-            previous_record_digest=dispatching.digest,
-            recorded_at_ms=1_002,
-        )
-        failed = replace(
-            dispatching,
-            record_id="harness-provider-call-record:fixture:failed:g1",
-            status=HarnessProviderCallStatus.FAILED,
-            failure_digest=_digest("provider-rejection"),
-            failure_object_digest=_digest("provider-rejection-object"),
-            previous_record_digest=dispatching.digest,
-            recorded_at_ms=1_002,
-        )
-        unknown = replace(
-            dispatching,
-            record_id="harness-provider-call-record:fixture:unknown:g1",
-            status=HarnessProviderCallStatus.UNKNOWN,
-            failure_digest=_digest("ambiguous-dispatch"),
-            failure_object_digest=_digest("ambiguous-dispatch-object"),
-            previous_record_digest=dispatching.digest,
-            recorded_at_ms=1_002,
-        )
+        terminal = {
+            status: replace(
+                dispatching,
+                record_id=f"harness-provider-call-record:fixture:{status.value}:g1",
+                status=status,
+                previous_record_digest=dispatching.digest,
+                recorded_at_ms=1_002,
+                **evidence,
+            )
+            for status, evidence in (
+                (HarnessProviderCallStatus.COMPLETED, {
+                    "result_digest": _digest("result"),
+                    "result_object_digest": _digest("result-object"),
+                }),
+                (HarnessProviderCallStatus.FAILED, {
+                    "failure_digest": _digest("provider-rejection"),
+                    "failure_object_digest": _digest("provider-rejection-object"),
+                }),
+                (HarnessProviderCallStatus.UNKNOWN, {
+                    "failure_digest": _digest("ambiguous-dispatch"),
+                    "failure_object_digest": _digest("ambiguous-dispatch-object"),
+                }),
+            )
+        }
+        completed = terminal[HarnessProviderCallStatus.COMPLETED]
         reclaimed = replace(
             claimed,
             record_id="harness-provider-call-record:fixture:claimed:g2",
@@ -124,7 +122,7 @@ class HarnessProviderCallRecordTests(unittest.TestCase):
             recorded_at_ms=32_000,
         )
 
-        for record in (claimed, dispatching, completed, failed, unknown, reclaimed):
+        for record in (claimed, dispatching, *terminal.values(), reclaimed):
             with self.subTest(status=record.status, generation=record.claim_generation):
                 self.assertEqual(
                     HarnessProviderCallRecord.from_dict(record.to_dict()),
@@ -161,67 +159,27 @@ class HarnessProviderCallRecordTests(unittest.TestCase):
             previous_record_digest=dispatching.digest,
         )
 
-        extra_field = claimed.to_dict()
-        extra_field["unexpected"] = True
-        invalid_kind = claimed.to_dict()
-        invalid_kind["kind"] = "ordivon.wrong"
-        invalid_source = claimed.to_dict()
-        invalid_source["sourceKind"] = "checkpoint"
-        invalid_status = claimed.to_dict()
-        invalid_status["status"] = "sent"
-        invalid_identity = claimed.to_dict()
-        invalid_identity["providerCallId"] = "model-call:fixture"
-        boolean_sequence = claimed.to_dict()
-        boolean_sequence["turnSequence"] = True
-        invalid_expiry = claimed.to_dict()
-        invalid_expiry["expiresAtMs"] = invalid_expiry["issuedAtMs"]
-        invalid_provider_request = claimed.to_dict()
-        invalid_provider_request["providerRequestDigest"] = "sha256:UPPER"
-        assignment_without_state = claimed.to_dict()
-        assignment_without_state["stateObjectDigest"] = None
-        snapshot_without_state = claimed.to_dict()
-        snapshot_without_state["sourceKind"] = "snapshot"
-        snapshot_without_state["stateObjectDigest"] = None
-        completed_without_result = completed.to_dict()
-        completed_without_result["resultDigest"] = None
-        claim_with_result = claimed.to_dict()
-        claim_with_result["resultDigest"] = _digest("unexpected-result")
-        claim_with_failure = claimed.to_dict()
-        claim_with_failure["failureDigest"] = _digest("unexpected-failure")
-        failed_without_object = dispatching.to_dict()
-        failed_without_object["status"] = "failed"
-        failed_without_object["failureDigest"] = _digest("failure")
-        failure_object_without_digest = dispatching.to_dict()
-        failure_object_without_digest["status"] = "failed"
-        failure_object_without_digest["failureObjectDigest"] = _digest(
-            "failure-object"
-        )
-        unknown_without_failure = dispatching.to_dict()
-        unknown_without_failure["status"] = "unknown"
-        transition_without_previous = dispatching.to_dict()
-        transition_without_previous["previousRecordDigest"] = None
-        reclaim_without_previous = claimed.to_dict()
-        reclaim_without_previous["claimGeneration"] = 2
-
+        claim = claimed.to_dict()
+        dispatch = dispatching.to_dict()
         malformed = (
-            extra_field,
-            invalid_kind,
-            invalid_source,
-            invalid_status,
-            invalid_identity,
-            boolean_sequence,
-            invalid_expiry,
-            invalid_provider_request,
-            assignment_without_state,
-            snapshot_without_state,
-            completed_without_result,
-            claim_with_result,
-            claim_with_failure,
-            failed_without_object,
-            failure_object_without_digest,
-            unknown_without_failure,
-            transition_without_previous,
-            reclaim_without_previous,
+            claim | {"unexpected": True},
+            claim | {"kind": "ordivon.wrong"},
+            claim | {"sourceKind": "checkpoint"},
+            claim | {"status": "sent"},
+            claim | {"providerCallId": "model-call:fixture"},
+            claim | {"turnSequence": True},
+            claim | {"expiresAtMs": claim["issuedAtMs"]},
+            claim | {"providerRequestDigest": "sha256:UPPER"},
+            claim | {"stateObjectDigest": None},
+            claim | {"sourceKind": "snapshot", "stateObjectDigest": None},
+            completed.to_dict() | {"resultDigest": None},
+            claim | {"resultDigest": _digest("unexpected-result")},
+            claim | {"failureDigest": _digest("unexpected-failure")},
+            dispatch | {"status": "failed", "failureDigest": _digest("failure")},
+            dispatch | {"status": "failed", "failureObjectDigest": _digest("failure-object")},
+            dispatch | {"status": "unknown"},
+            dispatch | {"previousRecordDigest": None},
+            claim | {"claimGeneration": 2},
         )
         for index, value in enumerate(malformed):
             with self.subTest(case=index):
@@ -254,20 +212,15 @@ class HarnessProviderCallFailureReceiptTests(unittest.TestCase):
             dispatch_safety="provider_rejected",
             detail="quota rejected",
         )
-        malformed = []
-        extra = receipt.to_dict()
-        extra["retryable"] = True
-        malformed.append(extra)
-        invalid_code = receipt.to_dict()
-        invalid_code["failureCode"] = "maybe"
-        malformed.append(invalid_code)
-        invalid_safety = receipt.to_dict()
-        invalid_safety["dispatchSafety"] = "probably_safe"
-        malformed.append(invalid_safety)
-        oversized = receipt.to_dict()
-        oversized["detail"] = "界" * 683
-        malformed.append(oversized)
-
+        malformed = (
+            receipt.to_dict() | override
+            for override in (
+                {"retryable": True},
+                {"failureCode": "maybe"},
+                {"dispatchSafety": "probably_safe"},
+                {"detail": "界" * 683},
+            )
+        )
         for index, value in enumerate(malformed):
             with self.subTest(case=index):
                 with self.assertRaises(HarnessProtocolError):
@@ -404,44 +357,23 @@ class AgentTurnPersistenceModelTests(unittest.TestCase):
             raw_response_digest=_digest("tool-response"),
         )
 
-        extra_call_field = call.to_dict()
-        extra_call_field["unexpected"] = True
-        partial_diagnostics = call.to_dict()
-        partial_diagnostics["providerArguments"] = {
-            "error": "bad",
-            "rawDigest": _digest("raw"),
+        call_wire = call.to_dict()
+        result_wire = result.to_dict()
+        partial_diagnostics = call_wire | {
+            "providerArguments": {"error": "bad", "rawDigest": _digest("raw")},
         }
-        null_diagnostics = call.to_dict()
-        null_diagnostics["providerArguments"] = None
-        invalid_conclusion = AgentRunConclusion(
-            "needs_input",
-            "Need input.",
-        ).to_dict()
-        invalid_conclusion["artifactRefs"] = "artifact:not-a-list"
-        extra_result_field = result.to_dict()
-        extra_result_field["unexpected"] = True
-        boolean_schema = result.to_dict()
-        boolean_schema["schemaVersion"] = True
-        object_tool_calls = result.to_dict()
-        object_tool_calls["toolCalls"] = {}
-        invalid_content = result.to_dict()
-        invalid_content["content"] = 42
-        invalid_effective_model = result.to_dict()
-        invalid_effective_model["effectiveModelId"] = 42
-        invalid_nested_call = result.to_dict()
-        invalid_nested_call["toolCalls"] = [partial_diagnostics]
-
+        conclusion = AgentRunConclusion("needs_input", "Need input.").to_dict()
         cases = (
-            (AgentToolCall.from_dict, extra_call_field),
+            (AgentToolCall.from_dict, call_wire | {"unexpected": True}),
             (AgentToolCall.from_dict, partial_diagnostics),
-            (AgentToolCall.from_dict, null_diagnostics),
-            (AgentRunConclusion.from_dict, invalid_conclusion),
-            (AgentTurnResult.from_dict, extra_result_field),
-            (AgentTurnResult.from_dict, boolean_schema),
-            (AgentTurnResult.from_dict, object_tool_calls),
-            (AgentTurnResult.from_dict, invalid_content),
-            (AgentTurnResult.from_dict, invalid_effective_model),
-            (AgentTurnResult.from_dict, invalid_nested_call),
+            (AgentToolCall.from_dict, call_wire | {"providerArguments": None}),
+            (AgentRunConclusion.from_dict, conclusion | {"artifactRefs": "artifact:not-a-list"}),
+            (AgentTurnResult.from_dict, result_wire | {"unexpected": True}),
+            (AgentTurnResult.from_dict, result_wire | {"schemaVersion": True}),
+            (AgentTurnResult.from_dict, result_wire | {"toolCalls": {}}),
+            (AgentTurnResult.from_dict, result_wire | {"content": 42}),
+            (AgentTurnResult.from_dict, result_wire | {"effectiveModelId": 42}),
+            (AgentTurnResult.from_dict, result_wire | {"toolCalls": [partial_diagnostics]}),
         )
         for index, (decoder, value) in enumerate(cases):
             with self.subTest(case=index):
