@@ -128,8 +128,8 @@ pub use runtime::{
     any(target_os = "linux", windows)
 ))]
 pub use runtime::pg_runtime::{
-    PgRuntime, PgRuntimeConfig, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
-    WorkspaceClaimReserveRequest,
+    normalize_executable_roots, ExecutableRootsPolicy, PgRuntime, PgRuntimeConfig,
+    WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest,
 };
 
 #[cfg(all(
