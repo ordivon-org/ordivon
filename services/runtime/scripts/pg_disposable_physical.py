@@ -222,6 +222,7 @@ def verify_native_selection(
 
 def explicit_lane(lane: str) -> int:
     stage = lane == "--stage"
+    quint = lane == "--quint-physical"
     variable = "ORDIVON_PG_STAGE_TEST_DSN" if stage else "ORDIVON_PG_TEST_DSN"
     if not os.environ.get(variable, "").strip():
         print(f"{variable} is required for PostgreSQL qualification", file=sys.stderr)
@@ -231,11 +232,15 @@ def explicit_lane(lane: str) -> int:
         raise RuntimeError("cargo must be installed")
     env = cargo_environment(os.environ)
     env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
+    if quint and not shutil.which("quint", path=env.get("PATH")):
+        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
     count = verify_native_selection(
-        compile_pg_test_binary(cargo, env),
-        env, identity=STAGE_CASE if stage else None,
+        compile_pg_test_binary(cargo, env, quint=quint),
+        env,
+        identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
     )
-    print(f"{'STAGE' if stage else 'PHYSICAL'}_PG18_PASS={count}/{count}")
+    label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
+    print(f"{label}_PG18_PASS={count}/{count}")
     return 0
 
 
@@ -379,9 +384,9 @@ if __name__ == "__main__":
             raise SystemExit(main())
         if args == ["--quint"]:
             raise SystemExit(main(quint=True))
-        if args in (["--physical"], ["--stage"]):
+        if args in (["--physical"], ["--stage"], ["--quint-physical"]):
             raise SystemExit(explicit_lane(args[0]))
-        print("usage: pg_disposable_physical.py [--physical | --stage | --quint]", file=sys.stderr)
+        print("usage: pg_disposable_physical.py [--physical | --stage | --quint | --quint-physical]", file=sys.stderr)
         raise SystemExit(2)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"PG18_VERIFICATION_UNQUALIFIED: {exc}", file=sys.stderr)
