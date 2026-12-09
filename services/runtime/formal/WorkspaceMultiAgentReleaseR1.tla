@@ -15,9 +15,10 @@ EXTENDS TLC, FiniteSets
 
 Consumers == {"runA", "runB"}
 
-VARIABLES phase, finished, released, liveJob, gitDependent, age
+VARIABLES phase, finished, released, liveJob, gitDependent, age, answers
 
 vars == <<phase, finished, released, liveJob, gitDependent, age>>
+recoveryVars == <<vars, answers>>
 
 Init ==
     /\ phase = "open"
@@ -89,7 +90,8 @@ Progress ==
     \/ AgeExpires
 
 SafeNext == Progress \/ Close
-SafeSpec == Init /\ [][SafeNext]_vars
+BaseInit == Init /\ answers = {}
+SafeSpec == BaseInit /\ [][SafeNext /\ UNCHANGED answers]_recoveryVars
 FairSafeSpec == SafeSpec /\ WF_vars(Close)
 
 Eligible ==
@@ -130,7 +132,7 @@ UnsafeSingleReleaseClose ==
     /\ UNCHANGED <<finished, released, liveJob, gitDependent, age>>
 
 UnsafeSingleNext == Progress \/ UnsafeSingleReleaseClose
-UnsafeSingleSpec == Init /\ [][UnsafeSingleNext]_vars
+UnsafeSingleSpec == BaseInit /\ [][UnsafeSingleNext /\ UNCHANGED answers]_recoveryVars
 
 \* Existing age-only fallback may close while a Run is paused between Jobs;
 \* this counterexample is a requirement discovery, NOT an installed defect
@@ -145,5 +147,42 @@ UnsafeAgeOnlyClose ==
     /\ UNCHANGED <<finished, released, liveJob, gitDependent, age>>
 
 UnsafeAgeNext == Progress \/ UnsafeAgeOnlyClose
-UnsafeAgeSpec == Init /\ [][UnsafeAgeNext]_vars
+UnsafeAgeSpec == BaseInit /\ [][UnsafeAgeNext /\ UNCHANGED answers]_recoveryVars
+
+\* Durable claim history is not the live Workspace.  Consumers abstracts two
+\* *already bound* (principal, clientRequestId) keys for distinct Runs; it
+\* is not a list of Runs later discovered from active Jobs.  Release(c) above
+\* remains conditional on a trusted external finalizer; a terminal Run alone
+\* is not its implementation.  Here we refine only observations AFTER Close.
+\* A fresh transport or process may submit the same original durable key.
+
+Requests == {"getOriginal", "reserveExact", "reserveChangedRun", "reserveFresh"}
+\* PgRuntime::get_workspace_claim / reserve_workspace_claim: first resolve
+\* the immutable key.  An existing row is replayed only for its original
+\* Workspace, Run and admission digest.  Only a new key needs a live checkout.
+ClosedResult(request) ==
+    CASE request = "reserveFresh" -> "notFound"
+      [] request = "reserveChangedRun" -> "conflict"
+      [] OTHER -> IF "runA" \in released THEN "released" ELSE "held"
+
+ReadAfterClose(request) ==
+    /\ phase = "closed"
+    /\ request \in Requests
+    /\ answers' = answers \cup {<<request, ClosedResult(request)>>}
+    /\ UNCHANGED vars
+
+RecoveryNext ==
+    \/ SafeNext /\ UNCHANGED answers
+    \/ \E r \in Requests : ReadAfterClose(r)
+RecoverySpec == BaseInit /\ [][RecoveryNext]_recoveryVars
+FairRecoverySpec == RecoverySpec /\ WF_vars(Close)
+
+\* Independent consumer oracle. A blanket refusal is as observable as a
+\* new HELD birth; neither can satisfy both safety and the SAME closed trace.
+ExpectedAnswers ==
+    {<<"getOriginal", "released">>, <<"reserveExact", "released">>,
+     <<"reserveChangedRun", "conflict">>, <<"reserveFresh", "notFound">>}
+ClosedRepliesSound == answers \subseteq ExpectedAnswers
+CompleteClosedReadbackUnreachable == ~(phase = "closed" /\ answers = ExpectedAnswers)
+
 =============================================================================
