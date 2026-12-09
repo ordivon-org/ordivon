@@ -151,6 +151,9 @@ def build_report(trace_path: Path, since_ms: int) -> dict[str, Any]:
 
     outcome_count = len(outcomes)
     protocol_call_count = len(protocol_calls)
+    # Volume coverage is an upper bound per tool, not a call-ID match.
+    # Surplus outcomes for one tool cannot account for another tool's calls.
+    missing_outcome_count = sum(tool["missingOutcomes"] for tool in tools.values())
     failed_count = sum(record.get("ok") is False for record in outcomes)
     report = {
         "schemaVersion": 1,
@@ -164,9 +167,9 @@ def build_report(trace_path: Path, since_ms: int) -> dict[str, Any]:
         "malformedLineCount": malformed,
         "protocolCallCount": protocol_call_count,
         "outcomeCount": outcome_count,
-        "missingOutcomeCount": max(0, protocol_call_count - outcome_count),
+        "missingOutcomeCount": missing_outcome_count,
         "outcomeCoverageBasisPoints": (
-            min(10_000, outcome_count * 10_000 // protocol_call_count)
+            (protocol_call_count - missing_outcome_count) * 10_000 // protocol_call_count
             if protocol_call_count
             else None
         ),
