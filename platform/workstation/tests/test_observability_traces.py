@@ -57,8 +57,8 @@ def test_grafana_has_immutable_tempo_datasource() -> None:
 
 
 def test_trace_playbook_keeps_tempo_cold_by_default_and_has_explicit_acceptance() -> None:
-    from jinja2 import Environment, StrictUndefined
     import yaml
+    from jinja2 import Environment, StrictUndefined
 
     play = yaml.safe_load(
         (ROOT / "ansible/observability-traces.yml").read_text(encoding="utf-8")
