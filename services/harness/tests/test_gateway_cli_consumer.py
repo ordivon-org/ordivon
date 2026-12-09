@@ -20,7 +20,7 @@ from tests.pg_test_support import FakeNativeWorkspaceClaimRegistry
 from ordivon_harness import independent_cli
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.postgres_store import PostgresHarnessStore
-from tests.test_plugin_gateway_effect import (
+from tests.plugin_gateway_fixtures import (
     GatewayExecutionFixture,
     FixedClock,
     _adapter,
