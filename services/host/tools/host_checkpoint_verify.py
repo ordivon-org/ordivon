@@ -181,8 +181,6 @@ def verify_checkpoint(
         "manifestRef": pin["manifestRef"],
         "manifestDigest": pin["manifestDigest"],
         "referenceCount": len(snapshot["referenceRefs"]),
-        "retentionPinVerified": False,
-        "currentnessVerified": False,
     }
     if kind == "work-snapshot-checkpoint-manifest-v1":
         _full(manifest, manifest_wire, parts, pin, snapshot)
