@@ -196,6 +196,22 @@ def _native_attempt_selection(
         key="jobs", label="GitHub Attempt Jobs",
     )
     matches = [job for job in jobs if job.get("name") == check_name]
+
+    def missing_witness(detail: str) -> ObservationDrift:
+        # The run is already identified. Absence of a joined witness is not
+        # absence of the run; retain its native generation across reacquisition.
+        after = run_identity()
+        if after[1:3] != before[1:3] or after[0] < attempt:
+            raise CheckObservationError(
+                "UNKNOWN_WORKFLOW_CONTEXT", "workflow identity changed or attempt regressed",
+            )
+        return ObservationDrift(
+            "UNKNOWN_WORKFLOW_ATTEMPT_CHECK", detail,
+            attempt_floor=(suite_id, run_id, after[0]),
+        )
+
+    if not matches:
+        raise missing_witness("native attempt lacks named Job witness")
     if len(matches) != 1:
         raise CheckObservationError(
             "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
@@ -205,9 +221,18 @@ def _native_attempt_selection(
     candidates = [row for row in selected if row["id"] == job["id"]]
     expected_url = f"https://api.github.com/repos/{repo}/check-runs/{job['id']}"
     if (
-        len(candidates) != 1 or job.get("run_id") != run_id
+        job.get("run_id") != run_id
         or job.get("run_attempt") != attempt or job.get("head_sha") != sha
         or job.get("check_run_url") != expected_url
+    ):
+        raise CheckObservationError(
+            "UNKNOWN_WORKFLOW_ATTEMPT_CHECK",
+            "native attempt job and Check Run identity or observed status disagree",
+        )
+    if not candidates:
+        raise missing_witness("native Job lacks matching Check Run witness")
+    if (
+        len(candidates) != 1
         or job.get("status") != candidates[0]["status"]
         or job.get("conclusion") != candidates[0].get("conclusion")
     ):

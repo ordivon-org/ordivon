@@ -480,6 +480,60 @@ def test_observed_generation_floor_cannot_be_forgotten(native_provider_protocol,
     assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
 
 
+@pytest.mark.parametrize("gap", ["job", "check"])
+@pytest.mark.parametrize("persistent", [False, True])
+def test_native_missing_witness_reacquires_without_losing_generation(
+    native_provider_protocol, gap, persistent,
+):
+    class Gap(NativeProviderFixture):
+        def __init__(self):
+            super().__init__()
+            self.rounds = 0
+            self.latest = self.check(102, "queued", None)
+            self.jobs = [self.job(self.latest)]
+
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint:
+                self.rounds += 1
+                self.checks = [self.check(999, "completed", "success")]
+                if gap == "job" or (self.rounds == 2 and not persistent):
+                    self.checks.append(self.latest)
+            if "/attempts/2/jobs?" in endpoint and gap == "job" and (
+                self.rounds == 1 or persistent
+            ):
+                self.calls.append(endpoint)
+                return {"total_count": 0, "jobs": []}
+            return super().api(endpoint)
+
+    fixture = Gap()
+    result = _native_provider_decision(fixture)
+    assert fixture.rounds == 2
+    assert not result["proofReuseAdmissible"]
+    assert not result["existingCheckReceiptReusable"]
+    if persistent:
+        assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+        assert "complete observation budget exhausted" in result["providerDetail"]
+    else:
+        assert result["disposition"] == "OBSERVE_EXISTING_RUN"
+        assert result["currentEvidence"]["checkRunId"] == 102
+        assert result["currentEvidence"]["workflowRunAttempt"] == 2
+
+
+def test_missing_job_reobservation_cannot_erase_witness(native_provider_protocol):
+    class GapThenAbsent(NativeProviderFixture):
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint and self.run_reads:
+                self.checks = []
+            return super().api(endpoint)
+
+    fixture = GapThenAbsent()
+    fixture.jobs = []
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+    assert "minimum attempt 2" in result["providerDetail"]
+    assert not result["existingCheckReceiptReusable"]
+
+
 def test_regressed_attempt_is_not_retried(native_provider_protocol):
     fixture = NativeProviderFixture()
     fixture.attempt_after = 1
