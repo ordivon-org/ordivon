@@ -635,7 +635,7 @@ def apply(request_path: Path) -> dict[str, Any]:
     mutation_started = False
     restarted: list[int] = []
 
-    with release.release_admission_fence(commit) as admission_was_closed:
+    with release.release_admission_fence(commit, CANONICAL_SOURCE_REPO) as admission_was_closed:
         mcp_was_active = release.active(release.MCP_UNIT)
         if not admission_was_closed and not mcp_was_active:
             release._restore_admission_gate(admission_was_closed)
@@ -773,7 +773,7 @@ def finalize(request_path: Path) -> dict[str, Any]:
     sys.path.insert(0, str(ROOT / "scripts"))
     import agent_automation_release as release
 
-    with release.release_admission_fence(commit) as admission_was_closed:
+    with release.release_admission_fence(commit, CANONICAL_SOURCE_REPO) as admission_was_closed:
         if not admission_was_closed:
             release._restore_admission_gate(False)
             raise PromotionError("finalize requires the admission gate retained by promotion apply")

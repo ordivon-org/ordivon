@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +49,10 @@ if [ "$1" = "sync" ]; then
   project=""
   for arg in "$@"; do project="$arg"; done
   test -f "$project/packaging/verify_release.py"
+  if [ "$2" = "--check" ]; then
+    test -x "$project/.venv/bin/python"
+    exit 0
+  fi
   mkdir -p "$project/.venv/bin"
   cat > "$project/.venv/bin/python" <<'NATIVE_SDK_FAKE'
 #!/bin/sh
@@ -77,6 +82,10 @@ def _fake_mise(path: Path, *, uv: Path, python: Path) -> None:
         f'  printf "%s\\n" {shlex.quote(str(uv))}\n'
         'elif [ "$1" = install ] && [ "$2" = python@3.15.1 ]; then\n'
         '  test -d "$MISE_DATA_DIR"\n'
+        '  mkdir -p "$MISE_DATA_DIR/native-python"\n'
+        'elif [ "$1" = where ] && [ "$2" = python ]; then\n'
+        '  test -d "$MISE_DATA_DIR/native-python" || exit 1\n'
+        '  printf "%s\\n" "$MISE_DATA_DIR/native-python"\n'
         'elif [ "$1" = which ] && [ "$2" = python ]; then\n'
         '  test -d "$MISE_DATA_DIR"\n'
         f'  printf "%s\\n" {shlex.quote(str(python))}\n'
@@ -170,7 +179,9 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     assert all(not call.startswith("python ") for call in calls)
     assert mise_log.read_text(encoding="utf-8").splitlines() == [
         "which uv",
+        "where python",
         "install python@3.15.1",
+        "where python",
         "which python",
     ]
     assert f"installed_release={commit}" in result.stdout
@@ -181,6 +192,26 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     # verification just because its name matches a valid commit.
     replay = _run(str(INSTALL), str(repo), commit, str(prefix), env=env)
     assert replay.returncode == 0, replay.stderr
+    # Preparing the exact active release must verify without rebuilding it.
+    runner = release / ".venv" / "bin" / "python"
+    before_runner = runner.stat()
+    before_link = (prefix / "current").lstat()
+    before_uv = uv_call_log.read_text(encoding="utf-8").splitlines()
+    before_mise = mise_log.read_text(encoding="utf-8").splitlines()
+    same_prepare = _run(
+        str(INSTALL), str(repo), commit, str(prefix), expected_tree, "--prepare-only", env=env
+    )
+    assert same_prepare.returncode == 0, same_prepare.stderr
+    assert "activation=NOT_PERFORMED" in same_prepare.stdout
+    assert runner.stat().st_mtime_ns == before_runner.st_mtime_ns
+    assert runner.stat().st_ctime_ns == before_runner.st_ctime_ns
+    assert (prefix / "current").lstat().st_ino == before_link.st_ino
+    assert uv_call_log.read_text(encoding="utf-8").splitlines()[len(before_uv):][0].startswith(
+        "sync --check --locked "
+    )
+    assert mise_log.read_text(encoding="utf-8").splitlines()[len(before_mise):] == [
+        "which uv", "which python"
+    ]
     stale = _run(
         str(INSTALL),
         str(repo),
@@ -222,9 +253,16 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     assert (prefix / "current").resolve() == before_current
     assert not (prefix / "current.next").exists()
 
+    # Different release, same tool generation: no installer or chmod of
+    # the shared interpreter generation after its initial creation.
+    shared_python = tmp_path / "python" / "native-python"
+    shared_before = shared_python.stat()
+    install_count = mise_log.read_text(encoding="utf-8").count("install python@")
     staged = _run(
         str(INSTALL), str(repo), next_commit, str(prefix), expected_tree, "--prepare-only", env=env
     )
+    assert shared_python.stat().st_ctime_ns == shared_before.st_ctime_ns
+    assert mise_log.read_text(encoding="utf-8").count("install python@") == install_count
     assert staged.returncode == 0, staged.stderr
     assert staged_next.is_dir()
     assert (prefix / "current").resolve() == before_current
@@ -244,6 +282,28 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     reverted = _run(str(INSTALL), str(repo), commit, str(prefix), expected_tree, env=env)
     assert reverted.returncode == 0, reverted.stderr
     assert (prefix / "current").resolve() == before_current
+
+    # Concurrent installers for the same new commit must converge through
+    # one materialization and one read-only replay, not rebuild an active venv.
+    _git(repo, "commit", "--allow-empty", "-qm", "concurrent release generation")
+    concurrent_commit = _git(repo, "rev-parse", "HEAD")
+    before_calls = len(uv_call_log.read_text(encoding="utf-8").splitlines())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [
+            pool.submit(_run, str(INSTALL), str(repo), concurrent_commit, str(prefix), expected_tree, env=env)
+            for _ in range(2)
+        ]
+        outcomes = [future.result(timeout=30) for future in pending]
+    assert all(result.returncode == 0 for result in outcomes), [result.stderr for result in outcomes]
+    calls = uv_call_log.read_text(encoding="utf-8").splitlines()[before_calls:]
+    assert len(calls) == 2
+    assert sum(call.startswith("sync --locked ") for call in calls) == 1
+    assert sum(call.startswith("sync --check --locked ") for call in calls) == 1
+    assert (prefix / "current").resolve() == prefix / "releases" / concurrent_commit
+    assert not (prefix / "current.next").exists()
+    # Restore the original fixture pointer through the same native installer.
+    restored = _run(str(INSTALL), str(repo), commit, str(prefix), expected_tree, env=env)
+    assert restored.returncode == 0, restored.stderr
 
     # Unsupported bypass forms never run the installer body.
     call_log_before = uv_call_log.read_text(encoding="utf-8")
