@@ -165,12 +165,23 @@ fn observe_pending_placement(
     candidate: &PendingCandidate,
     matching: bool,
 ) -> RuntimeResult<PlacementObservation> {
+    observe_pending_placement_with(db, candidate, matching, || {
+        NodeResources::observe().map_err(native_resource_error)
+    })
+}
+
+fn observe_pending_placement_with(
+    db: &mut PgAdmissionStore,
+    candidate: &PendingCandidate,
+    matching: bool,
+    observe_node: impl FnOnce() -> RuntimeResult<NodeResources>,
+) -> RuntimeResult<PlacementObservation> {
     let started_at_ms = now()?;
     let outcome = if !matching {
         PlacementOutcome::SubjectChanged
     } else {
         let observation = (|| -> RuntimeResult<PlacementOutcome> {
-            let node = NodeResources::observe().map_err(native_resource_error)?;
+            let node = observe_node()?;
             let (preflight, _) = observe_active_preflight(db)?;
             // The native and PG samples are separate observations, not an atomic grant.
             // Verify that the original accepted Attempt is still pending.
@@ -200,4 +211,137 @@ fn observe_pending_placement(
         finished_at_ms: now()?,
         outcome,
     })
+}
+
+#[cfg(test)]
+mod placement_native_tests {
+    use super::*;
+    use crate::resource_scheduling::{
+        CapacityBlocker, PreflightBlocker, PressureBlocker, PressureDimension, ResourceRequest,
+        ResourceScheduling, WorkspaceAccess,
+    };
+    #[test]
+    #[ignore = "requires explicitly disposable socket-only ORDIVON_PG_TEST_DSN"]
+    fn native_pg_advisory_placement_explains_and_reobserves_without_writes() {
+        let dsn = std::env::var("ORDIVON_PG_TEST_DSN").unwrap();
+        let client = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
+        let mut db = PgAdmissionStore { client };
+        assert!(db.client.query_one("SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''", &[]).unwrap().get::<_,bool>(0));
+        db.client.batch_execute("
+            CREATE TEMP TABLE jobs(job_id text PRIMARY KEY,workspace_id text,current_attempt_id text,desired_state text,resolution text);
+            CREATE TEMP TABLE attempts(attempt_id text PRIMARY KEY,job_id text,state text);
+            CREATE TEMP TABLE job_allocations(attempt_id text PRIMARY KEY,owner text,resources_json text,workspace_access_json text,state text);
+            INSERT INTO jobs VALUES ('j','w','a','run',NULL),('other','w','b','run',NULL);
+            INSERT INTO attempts VALUES ('a','j','accepted'),('b','other','running');
+        ").unwrap();
+        let candidate = PendingCandidate {
+            priority: 0,
+            order: 0,
+            job: "j".into(),
+            principal: "p".into(),
+            attempt_id: "a".into(),
+            workspace_id: "w".into(),
+            spec: ResourceScheduling::default(),
+        };
+        let node = NodeResources {
+            cpu_millis: 1000,
+            memory_total_bytes: 2 * 1024 * 1024 * 1024,
+            memory_available_bytes: 1024 * 1024 * 1024,
+            pid_capacity: Some(10000),
+            pids_available: Some(9000),
+            cpu_pressure: Some(0.0),
+            memory_pressure: Some(0.0),
+            io_pressure: Some(0.0),
+            kernel_low_memory: None,
+        };
+        let observe = |db: &mut PgAdmissionStore, n: NodeResources| {
+            observe_pending_placement_with(db, &candidate, true, || Ok(n))
+                .unwrap()
+                .outcome
+        };
+        assert_eq!(
+            observe(&mut db, node.clone()),
+            PlacementOutcome::FeasibleAdvisory
+        );
+        let mut pressure = node.clone();
+        pressure.memory_pressure = None;
+        assert_eq!(
+            observe(&mut db, pressure),
+            PlacementOutcome::Blocked {
+                blocker: PreflightBlocker::Pressure(PressureBlocker::Missing {
+                    dimension: PressureDimension::Memory
+                })
+            }
+        );
+        let mut capacity = node.clone();
+        capacity.pids_available = None;
+        assert_eq!(
+            observe(&mut db, capacity),
+            PlacementOutcome::Blocked {
+                blocker: PreflightBlocker::Capacity(CapacityBlocker::MissingPidSupply)
+            }
+        );
+        let req = serde_json::to_string(&ResourceRequest::default()).unwrap();
+        let access = serde_json::to_string(&WorkspaceAccess::default()).unwrap();
+        db.client
+            .execute(
+                "INSERT INTO job_allocations VALUES ('b','other',$1,$2,'active')",
+                &[&req, &access],
+            )
+            .unwrap();
+        assert_eq!(
+            observe(&mut db, node.clone()),
+            PlacementOutcome::Blocked {
+                blocker: PreflightBlocker::WorkspaceLease
+            }
+        );
+        db.client
+            .execute(
+                "UPDATE job_allocations SET state='released' WHERE attempt_id='b'",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            observe(&mut db, node.clone()),
+            PlacementOutcome::FeasibleAdvisory
+        );
+        let failed = observe_pending_placement_with(&mut db, &candidate, true, || {
+            Err(native_resource_error("fixture missing native observation"))
+        })
+        .unwrap();
+        assert!(matches!(
+            failed.outcome,
+            PlacementOutcome::ObservationFailed { .. }
+        ));
+        assert_eq!(
+            observe_pending_placement_with(&mut db, &candidate, false, || panic!(
+                "mismatched subject must not read native resources"
+            ))
+            .unwrap()
+            .outcome,
+            PlacementOutcome::SubjectChanged
+        );
+        let live = observe_pending_placement(&mut db, &candidate, true).unwrap();
+        assert_eq!(live.attempt_id, "a");
+        assert!(!matches!(live.outcome, PlacementOutcome::SubjectChanged));
+        eprintln!("LIVE_NATIVE_ADVISORY {:?}", live.outcome);
+        db.client
+            .execute(
+                "UPDATE jobs SET desired_state='cancelled' WHERE job_id='j'",
+                &[],
+            )
+            .unwrap();
+        assert_eq!(observe(&mut db, node), PlacementOutcome::SubjectChanged);
+        assert_eq!(
+            db.client
+                .query_one(
+                    "SELECT count(*) FROM job_allocations WHERE attempt_id='a'",
+                    &[]
+                )
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        eprintln!("PG_ADVISORY_POSITIVE_NEGATIVE_RECOVERY_AND_NO_ALLOCATION_PASS");
+    }
 }
