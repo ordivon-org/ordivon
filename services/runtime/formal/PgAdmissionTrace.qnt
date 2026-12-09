@@ -12,15 +12,19 @@ module PgAdmissionTrace {
   var actionCode: int
   var outcomeCode: int
   action init = all { cancelled' = false, outcome' = -1, actionCode' = -1, outcomeCode' = 0 }
+  // The same transition is available to generated traces and recorded action replay.
+  action applyRecorded(a, v) = all {
+    a.in(Set(0, 1, 2, 3, 4, 5, 6)),
+    v.in(Set(0, 1, 2, 3)),
+    actionCode' = a,
+    outcomeCode' = v,
+    cancelled' = (cancelled or (a == 2 and (outcome == -1 or outcome == 3))),
+    outcome' = (if (a == 3 and outcome == -1) v else outcome)
+  }
   action step = {
     nondet a = Set(0, 1, 2, 3, 4, 5, 6).oneOf()
     nondet v = Set(0, 1, 2, 3).oneOf()
-    all {
-      actionCode' = a,
-      outcomeCode' = v,
-      cancelled' = (cancelled or (a == 2 and (outcome == -1 or outcome == 3))),
-      outcome' = (if (a == 3 and outcome == -1) v else outcome)
-    }
+    applyRecorded(a, v)
   }
   val valid = outcome >= -1 and outcome <= 3
 }
