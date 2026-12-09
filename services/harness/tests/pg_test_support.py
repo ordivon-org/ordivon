@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import os
+import json
 from pathlib import Path
 import unittest
 import uuid
@@ -29,6 +30,46 @@ def isolated_harness_schema():
     finally:
         with psycopg.connect(dsn, autocommit=True) as conn:
             conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def logical_schema_sentinel_hits(dsn, schema, sentinels, *, positive_run_id):
+    """Inspect committed rows and decoded bytea in an isolated test schema.
+
+    Not a WAL, backup, or physical remanence audit. A real CAS row must be
+    found, so a wrong or empty schema cannot silently pass the privacy check.
+    """
+    hits = []
+    cas_positive_control = False
+    with psycopg.connect(dsn) as conn:
+        tables = conn.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = %s AND table_type = 'BASE TABLE'",
+            (schema,),
+        ).fetchall()
+        for (table,) in tables:
+            rows = conn.execute(
+                sql.SQL("SELECT * FROM {}.{}").format(
+                    sql.Identifier(schema), sql.Identifier(table)
+                )
+            ).fetchall()
+            for row in rows:
+                for value in row:
+                    if isinstance(value, (bytes, memoryview)):
+                        payload = bytes(value)
+                        if table == "objects" and positive_run_id.encode() in payload:
+                            cas_positive_control = True
+                    elif isinstance(value, str):
+                        payload = value.encode()
+                    elif isinstance(value, (dict, list)):
+                        payload = json.dumps(value, ensure_ascii=False).encode()
+                    else:
+                        continue
+                    for sentinel in sentinels:
+                        if sentinel.encode() in payload:
+                            hits.append((table, sentinel))
+    if not cas_positive_control:
+        raise AssertionError("isolated Harness CAS positive control not observed")
+    return hits
 
 
 class PostgresAgentRunCase:

@@ -3,8 +3,6 @@ from __future__ import annotations
 import unittest
 
 from anc_canonical import canonical_digest
-import psycopg
-from psycopg import sql
 
 from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunStopCode
 from ordivon_harness.ordivon.model import (
@@ -28,7 +26,7 @@ from ordivon_harness.working_view import (
     compile_working_view,
 )
 
-from tests.pg_test_support import isolated_harness_schema
+from tests.pg_test_support import isolated_harness_schema, logical_schema_sentinel_hits
 from tests.run_fixtures import FixedClock, budget, contract
 from tests.working_set_fixtures import private_agent_contract as private_contract
 
@@ -311,30 +309,9 @@ class MultiTurnWorkingViewProjectionTests(unittest.TestCase):
 
             # Inspect all logical rows in the isolated Harness schema, including
             # decoded bytea CAS contents. This is not a WAL or backup audit.
-            hits = []
-            cas_positive_control = False
-            with psycopg.connect(dsn) as conn:
-                tables = conn.execute(
-                    "SELECT table_name FROM information_schema.tables "
-                    "WHERE table_schema = %s AND table_type = 'BASE TABLE'",
-                    (schema,),
-                ).fetchall()
-                for (table,) in tables:
-                    rows = conn.execute(
-                        sql.SQL("SELECT * FROM {}.{}").format(
-                            sql.Identifier(schema), sql.Identifier(table)
-                        )
-                    ).fetchall()
-                    for row in rows:
-                        for value in row:
-                            if isinstance(value, bytes):
-                                if table == "objects" and run_contract.harness_run_id.encode() in value:
-                                    cas_positive_control = True
-                                if sentinel.encode() in value:
-                                    hits.append(table)
-                            elif isinstance(value, str) and sentinel in value:
-                                hits.append(table)
-            self.assertTrue(cas_positive_control)
+            hits = logical_schema_sentinel_hits(
+                dsn, schema, (sentinel,), positive_run_id=run_contract.harness_run_id
+            )
             self.assertEqual(hits, [])
 
     def test_provider_claim_rejects_view_that_became_stale_after_projection(self) -> None:
