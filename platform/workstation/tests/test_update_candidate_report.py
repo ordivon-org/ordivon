@@ -224,3 +224,23 @@ def test_arch_accepts_only_native_completion_and_complete_row_grammar():
     ]
     for code, output, state in cases:
         assert module.normalize_arch({"returncode": code, "stdout": output})["state"] == state, (code, output)
+
+
+def test_mise_candidates_require_latest_version_evidence():
+    cases = [
+        ({}, "current"),
+        ({"node": {"current": "26.1", "latest": "26.2"}}, "updates_available"),
+        ({"node": {"latest": "26.2"}}, "updates_available"),
+        ({"node": {}}, "unknown"),
+        ({"node": {"latest": None}}, "unknown"),
+        ({"node": {"latest": False}}, "unknown"),
+        ({"node": {"latest": "  "}}, "unknown"),
+        ({"node": {"latest": 26}}, "unknown"),
+        ({"node": {"latest": "26.2"}, "python": {}}, "unknown"),
+    ]
+    for payload, expected in cases:
+        result = module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)})
+        assert result["state"] == expected, payload
+        if expected == "unknown":
+            assert result["items"] == []
+            assert result["reason"] == "mise_unrecognized_json"

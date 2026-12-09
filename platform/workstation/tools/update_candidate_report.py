@@ -83,6 +83,9 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
         for name, info in parsed.items():
             if not isinstance(info, dict):
                 raise ValueError("bad tool entry")
+            latest = info.get("latest")
+            if not isinstance(latest, str) or not latest.strip():
+                raise ValueError("missing version evidence")
             rows.append(
                 {
                     "tool": name,
