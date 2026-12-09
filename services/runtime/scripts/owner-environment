@@ -35,7 +35,7 @@ bootstrap   materialize pinned Python tooling and fetch Cargo.lock dependencies
 doctor      verify Rust toolchain, Cargo.lock, Python and exact Ruff tooling
 test        bootstrap, doctor, Rust workspace tests, Python gates, and local acceptance contract check
 lint        lint Python modules and executable Python entrypoints without Rust tests
-test-lifecycle  non-qualifying lifecycle inner-loop using the current owner environment and Runtime inspector
+test-lifecycle  non-qualifying PG lifecycle inner-loop; full test still covers historical Registry and archive
 cold-start  prove the default test profile with fresh Python env and Cargo target directory
 extended    execute all 512 Registry reference-model property cases in 8 bounded native shards
 
@@ -125,19 +125,26 @@ materialize_runtime_inspect() {
     exit 1
   }
   export ORDIVON_RUNTIME_INSPECT="$inspect_dir/ordivon-runtime-inspect"
-  # The PG pressure consumer uses the exact native binary, not a legacy
-  # inspector or a Python fallback for the pressure decision.
-  if [[ ${1:-} == with-pg && "$(uname -s)" == Linux ]]; then
-    "$cargo_bin" build --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
-    source_pg="$target_dir/debug/ordivon-runtime-pg"
-    [[ -x "$source_pg" ]] || { echo "PG Runtime build is unavailable: $source_pg" >&2; exit 1; }
-    install -m 0755 "$source_pg" "$inspect_dir/ordivon-runtime-pg"
-    cmp -s "$source_pg" "$inspect_dir/ordivon-runtime-pg" || {
-      echo 'materialized PG Runtime differs from Cargo build bytes' >&2
-      exit 1
-    }
-    export ORDIVON_RUNTIME_PG="$inspect_dir/ordivon-runtime-pg"
+}
+
+# Materialize the PG consumer independently of historical SQLite inspection.
+materialize_runtime_pg() {
+  cd "$repo"
+  if [[ "$(uname -s)" != Linux ]]; then
+    return
   fi
+  "$cargo_bin" build --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
+  target_dir=$("$cargo_bin" metadata --locked --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+  source_pg="$target_dir/debug/ordivon-runtime-pg"
+  [[ -x "$source_pg" ]] || { echo "PG Runtime build is unavailable: $source_pg" >&2; exit 1; }
+  inspect_dir="$env_dir/runtime-bin"
+  mkdir -p "$inspect_dir"
+  install -m 0755 "$source_pg" "$inspect_dir/ordivon-runtime-pg"
+  cmp -s "$source_pg" "$inspect_dir/ordivon-runtime-pg" || {
+    echo 'materialized PG Runtime differs from Cargo build bytes' >&2
+    exit 1
+  }
+  export ORDIVON_RUNTIME_PG="$inspect_dir/ordivon-runtime-pg"
 }
 lint_python_sources() {
   # Ruff does not find extensionless Python executables during directory scans.
@@ -168,7 +175,8 @@ run_tests() {
   cd "$repo"
   lint_python_sources
   "$cargo_bin" test --locked --workspace --all-targets --all-features -- --skip request_identity_and_terminal_winner_match_reference_model
-  materialize_runtime_inspect with-pg
+  materialize_runtime_inspect
+  materialize_runtime_pg
   "$python_bin" -m unittest discover -s scripts/tests -q
   PYTHON_BIN="$python_bin" scripts/local-acceptance check
 }
@@ -194,10 +202,11 @@ run_extended() {
 run_lifecycle_tests() {
   ensure_materialized_environment
   cd "$repo"
-  materialize_runtime_inspect
+  materialize_runtime_pg
   echo "lifecycle inner-loop: non-qualifying; run full Runtime verification before submission, integration, or publication"
-  "$python_bin" -m unittest discover -s scripts/tests -p 'test_cache*.py' -q
-  "$python_bin" -m unittest discover -s scripts/tests -p 'test_lifecycle*.py' -q
+  "$python_bin" -m unittest discover -s scripts/tests -p 'test_pg_workspace*.py' -v
+  "$python_bin" -m unittest discover -s scripts/tests -p 'test_pg_cache_pressure_cycle.py' -v
+  "$python_bin" -m unittest discover -s scripts/tests -p 'test_pg_buildcache_eviction_contract.py' -v
 }
 case "$mode" in
   bootstrap) bootstrap ;;
