@@ -390,22 +390,43 @@ jobs:
               bundle.mkdir(mode=0o755)
               payload = archive(work, ["source"])
               (bundle / "source.tar.gz").write_bytes(payload)
-              recipe = Path("services/runtime/packaging/arch/pg-payload/PKGBUILD").read_text()
-              fields = {
-                  "pkgver": version.replace("-", ".").replace("+", ".") + ".r" + commit[:12],
-                  "pkgrel": "1",
-                  "source": "('source.tar.gz')",
-                  "sha256sums": "('" + sha(payload) + "')",
-              }
-              for field, value in fields.items():
-                  recipe, count = re.subn(r"(?m)^" + field + r"=.*$", field + "=" + value, recipe)
-                  if count != 1:
-                      raise SystemExit("missing or duplicate native recipe field: " + field)
+              def native_recipe(package, source_bytes):
+                  # The recipe is part of the immutable owner tree, not a mutable
+                  # checkout file that happens to have the right path.
+                  recipe = git("show", commit + ":services/runtime/packaging/arch/" + package + "/PKGBUILD").decode()
+                  fields = {
+                      "pkgver": version.replace("-", ".").replace("+", ".") + ".r" + commit[:12],
+                      "pkgrel": "1",
+                      "source": "('source.tar.gz')",
+                      "sha256sums": "('" + sha(source_bytes) + "')",
+                  }
+                  for field, value in fields.items():
+                      recipe, count = re.subn(r"(?m)^" + field + r"=.*$", field + "=" + value, recipe)
+                      if count != 1:
+                          raise SystemExit("missing or duplicate native recipe field: " + field)
+                  return recipe
+              recipe = native_recipe("pg-payload", payload)
               recipe = re.sub(r"(?m)^# Native PG payload from .*", "# Native PG payload from tagged source " + commit, recipe)
               (bundle / "PKGBUILD").write_text(recipe)
-              for path in bundle.iterdir():
-                  path.chmod(0o644)
-              (root / "arch-package-source.tar.gz").write_bytes(archive(bundle, ["PKGBUILD", "source.tar.gz"]))
+              # The PG reclaimer is a distinct installed package owner, not an
+              # extra raw file inside the payload package. Bind its source to
+              # the same verified owner tree and retain its own native recipe.
+              reclaim_source = work / "reclaimer-source"
+              reclaim_source.mkdir(mode=0o755)
+              for relative in ("scripts/ordivon-runtime-pg-reclaim", "LICENSE"):
+                  target = reclaim_source / "source" / "services/runtime" / relative
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(git("show", commit + ":services/runtime/" + relative))
+                  target.chmod(0o750 if relative.startswith("scripts/") else 0o644)
+              reclaim_payload = archive(reclaim_source, ["source"])
+              reclaim_bundle = bundle / "reclaimer"
+              reclaim_bundle.mkdir(mode=0o755)
+              (reclaim_bundle / "source.tar.gz").write_bytes(reclaim_payload)
+              (reclaim_bundle / "PKGBUILD").write_text(native_recipe("pg-reclaimer", reclaim_payload))
+              for path in bundle.rglob("*"):
+                  if path.is_file():
+                      path.chmod(0o644)
+              (root / "arch-package-source.tar.gz").write_bytes(archive(bundle, ["PKGBUILD", "source.tar.gz", "reclaimer"]))
           PY_ARCH_SOURCE
 
       - name: Attest native Arch package source bundle

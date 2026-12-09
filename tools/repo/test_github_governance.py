@@ -2114,10 +2114,23 @@ exit 0
             self.assertEqual(produce().returncode, 0)
             self.assertEqual((root / "arch-package-source.tar.gz").read_bytes(), bundle)
             with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
-                self.assertEqual(set(archive.getnames()), {"PKGBUILD", "source.tar.gz"})
+                self.assertEqual(set(archive.getnames()), {
+                    "PKGBUILD", "source.tar.gz", "reclaimer",
+                    "reclaimer/PKGBUILD", "reclaimer/source.tar.gz",
+                })
                 source = archive.extractfile("source.tar.gz").read()
                 self.assertIn(("sha256sums=('"+sha(source)+"')").encode(),
                               archive.extractfile("PKGBUILD").read())
+                reclaim = archive.extractfile("reclaimer/source.tar.gz").read()
+                recipe = archive.extractfile("reclaimer/PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(reclaim)+"')").encode(), recipe)
+                self.assertIn(b"depends=('ordivon-runtime-pg-payload'", recipe)
+            with tarfile.open(fileobj=io.BytesIO(reclaim)) as archive:
+                for name in ("scripts/ordivon-runtime-pg-reclaim", "LICENSE"):
+                    entry = archive.getmember("source/services/runtime/" + name)
+                    self.assertEqual(entry.mode, 0o750 if name.startswith("scripts/") else 0o644)
+                    self.assertEqual(archive.extractfile(entry).read(),
+                                     git("show", commit + ":services/runtime/" + name))
             with tarfile.open(fileobj=io.BytesIO(source)) as archive:
                 for item in artifacts:
                     entry = archive.getmember("source/" + item["name"])
