@@ -24,6 +24,23 @@ SPEC.loader.exec_module(MODULE)
 
 
 
+class GatewayObservationSelectionTests(unittest.TestCase):
+    def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
+        for path, want in (
+            ("services/gateway/formal/GatewayOwnerObservationR1.reachability.cfg", True),
+            ("services/gateway/src/ordivon_gateway/logic/runtime_status.py", True),
+            ("services/runtime/formal/toolchain.lock.json", True),
+            ("services/gateway/mcp-surface.json", False),
+            ("services/gateway/formal/GatewayRoutingR1.tla", False),
+            ("README.md", False),
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIs(plan["gatewayOwnerObservationFormal"], want)
+                if want or path.startswith("services/gateway/"):
+                    self.assertIn("gateway:verify", plan["queueVerifyTasks"])
+
+
 class CandidateSourceRedundancyTests(unittest.TestCase):
     """Independent immutable-Git oracle; no operational deletion side effects."""
 
@@ -1889,6 +1906,10 @@ class ConvergencePlanTests(unittest.TestCase):
             )
             self.assertEqual(cross_cutting["queueClass"], "CROSS_CUTTING")
             self.assertEqual(cross_cutting["verificationOwners"], ["scoped-runtime"])
+            scoped = MODULE.build_plan(changed_files=["mise.toml"], owners=(scoped_owner,),
+                                       dependency_path=path)
+            self.assertFalse(scoped["gatewayOwnerObservationFormal"])
+            self.assertEqual(scoped["verificationOwners"], ["scoped-runtime"])
 
     def test_pinned_upstream_formal_tool_is_not_a_runtime_business_owner_dependency(self) -> None:
         """A public mathematical tool may be shared without merging owner scopes."""
