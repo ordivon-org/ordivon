@@ -197,33 +197,39 @@ mod property_tests {
             prop_assert!(spec.validate().is_err());
         }
 
-        /// The memory bound is exactly `<= i64::MAX`; 0 and MAX+1 are rejected.
-        #[test]
-        fn memory_boundary_is_exact(delta in 0u64..2u64) {
-            let max = i64::MAX as u64;
-            let mut spec = baseline();
-            spec.resources.memory_bytes = max - delta;
-            prop_assert!(spec.validate().is_ok());
-            spec.resources.memory_bytes = max + 1 + delta;
-            prop_assert!(spec.validate().is_err());
-            spec.resources.memory_bytes = 0;
-            prop_assert!(spec.validate().is_err());
-        }
+    }
 
-        /// One invalid field is enough. This pins the OR structure of the
-        /// structural check instead of only the all-invalid case.
-        #[test]
-        fn single_invalid_field_is_rejected(kind in 0u8..6) {
+    // Exhaust the finite structural boundary classes instead of sampling them.
+    #[test]
+    fn structural_boundaries_are_exact() {
+        let max = i64::MAX as u64;
+        for (memory, valid) in [
+            (0, false),
+            (1, true),
+            (max - 1, true),
+            (max, true),
+            (max + 1, false),
+            (max + 2, false),
+            (u64::MAX, false),
+        ] {
             let mut spec = baseline();
-            match kind {
-                0 => spec.resources.memory_bytes = 0,
-                1 => spec.resources.memory_bytes = i64::MAX as u64 + 1,
-                2 => spec.resources.pids = 0,
-                3 => spec.owner = "a".repeat(129),
-                4 => spec.owner = "bad\0owner".to_string(),
-                _ => spec.owner = "bad\nowner".to_string(),
-            }
-            prop_assert!(spec.validate().is_err());
+            spec.resources.memory_bytes = memory;
+            assert_eq!(spec.validate().is_ok(), valid);
+        }
+        for pids in [0, 1, u32::MAX] {
+            let mut spec = baseline();
+            spec.resources.pids = pids;
+            assert_eq!(spec.validate().is_ok(), pids != 0);
+        }
+        for (owner, valid) in [
+            ("a".repeat(128), true),
+            ("a".repeat(129), false),
+            ("bad\0owner".into(), false),
+            ("bad\nowner".into(), false),
+        ] {
+            let mut spec = baseline();
+            spec.owner = owner;
+            assert_eq!(spec.validate().is_ok(), valid);
         }
     }
 }
