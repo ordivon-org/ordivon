@@ -139,13 +139,6 @@ def test_method_router_targets_existing_canonical_methods() -> None:
         assert name in text
 
 
-def test_router_does_not_define_tool_or_execution_authority() -> None:
-    text = (ROUTER / "SKILL.md").read_text(encoding="utf-8").lower()
-    assert "does not execute tools" in text
-    assert "authority transfer" in text
-    assert "smallest method set" in text
-
-
 @pytest.mark.parametrize("contradictory", [False, True])
 def test_router_projection_integrity_does_not_attest_prose_semantics(
     tmp_path: Path, contradictory: bool

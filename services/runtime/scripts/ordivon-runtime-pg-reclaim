@@ -254,7 +254,7 @@ def _other_repo_managed_workspaces(
 
 
 def _job_projection(
-    environment: dict[str, str], workspace_ids: list[str] | None = None,
+    environment: dict[str, str], workspace_ids: list[str] | set[str],
     *, durable: bool = False,
 ) -> dict[str, tuple]:
     """Read a small PG projection; native close rechecks physical authority."""
@@ -263,9 +263,8 @@ def _job_projection(
     schema = environment["ORDIVON_PG_SCHEMA"]
     query = sql.SQL("""
         WITH owned_jobs AS MATERIALIZED (
-            SELECT job_id, workspace_id, created_at_ms, resolution
-              FROM {schema}.jobs
-             WHERE (%s::text[] IS NULL OR workspace_id = ANY(%s::text[]))
+            SELECT workspace_id, job_id, created_at_ms, resolution
+              FROM {schema}.jobs WHERE workspace_id = ANY(%s)
         ), activity AS (
             SELECT j.workspace_id, j.job_id, j.created_at_ms, j.resolution,
                    GREATEST(
@@ -274,16 +273,14 @@ def _job_projection(
                        COALESCE(attempts.last_finished_ms, 0)
                    ) AS last_activity_ms
               FROM owned_jobs j
-              LEFT JOIN (
-                   SELECT e.job_id, MAX(e.observed_at_ms) AS last_event_ms
-                     FROM {schema}.job_events e
-                     JOIN owned_jobs o ON o.job_id = e.job_id GROUP BY e.job_id
-              ) events ON events.job_id = j.job_id
-              LEFT JOIN (
-                   SELECT a.job_id, MAX(a.finished_at_ms) AS last_finished_ms
-                     FROM {schema}.attempts a
-                     JOIN owned_jobs o ON o.job_id = a.job_id GROUP BY a.job_id
-              ) attempts ON attempts.job_id = j.job_id
+              LEFT JOIN LATERAL (
+                   SELECT MAX(observed_at_ms) AS last_event_ms
+                     FROM {schema}.job_events WHERE job_id = j.job_id
+              ) events ON true
+              LEFT JOIN LATERAL (
+                   SELECT MAX(finished_at_ms) AS last_finished_ms
+                     FROM {schema}.attempts WHERE job_id = j.job_id
+              ) attempts ON true
         )
         SELECT workspace_id, MAX(last_activity_ms) AS last_ms,
                (ARRAY_AGG(resolution ORDER BY created_at_ms DESC, job_id DESC))[1]
@@ -304,15 +301,13 @@ def _job_projection(
             ).format(sql.Identifier(schema))).fetchone()
             if writer != ("QUALIFIED_WRITER", environment["ORDIVON_PG_SOURCE_SHA256"], True):
                 raise RuntimeError("installed PostgreSQL source has no current qualified writer")
-            rows = connection.execute(query, (workspace_ids, workspace_ids)).fetchall()
+            rows = connection.execute(query, (sorted(workspace_ids),)).fetchall()
             result = {row[0]: tuple(row[1:]) for row in rows}
             if durable:
-                if workspace_ids is None:
-                    raise ValueError("durable age qualification requires an explicit scope")
                 ages = connection.execute(sql.SQL(
                     "SELECT workspace_id,generation,last_created_at_ms "
                     "FROM {}.workspace_job_activity WHERE workspace_id=ANY(%s)"
-                ).format(sql.Identifier(schema)), (workspace_ids,)).fetchall()
+                ).format(sql.Identifier(schema)), (sorted(workspace_ids),)).fetchall()
                 generations = {row[0]: tuple(row[1:]) for row in ages}
                 if not result.keys() <= generations.keys():
                     raise RuntimeError("missing durable Workspace admission generation")
@@ -329,7 +324,7 @@ def _job_projection(
 
 
 def _jobs(
-    environment: dict[str, str], workspace_ids: list[str] | None = None,
+    environment: dict[str, str], workspace_ids: list[str] | set[str],
 ) -> dict[str, tuple[int, str | None, int]]:
     return {k: v[:3] for k, v in _job_projection(environment, workspace_ids).items()}
 

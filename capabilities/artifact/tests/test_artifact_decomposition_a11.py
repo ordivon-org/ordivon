@@ -1,6 +1,10 @@
 import ast
+import json
+import tempfile
 import unittest
 from pathlib import Path
+
+from artifact_core.json_validation import validate_json_document
 
 ROOT = Path(__file__).resolve().parents[1]
 OCI = ROOT / "scripts/artifact_oci_package.py"
@@ -8,10 +12,24 @@ OCI = ROOT / "scripts/artifact_oci_package.py"
 
 class ArtifactOciDecouplingA11Tests(unittest.TestCase):
     def test_core_owns_generic_json_schema_validation(self):
-        module = ROOT / "artifact_core/json_validation.py"
-        self.assertTrue(module.is_file())
-        source = module.read_text(encoding="utf-8")
-        self.assertIn("def validate_json_document(", source)
+        with tempfile.TemporaryDirectory() as directory:
+            schema = Path(directory) / "schema.json"
+            document = Path(directory) / "document.json"
+            schema.write_text(json.dumps({
+                "type": "object",
+                "properties": {"kind": {"const": "example"}, "count": {"type": "integer"}},
+                "required": ["kind", "count"],
+            }), encoding="utf-8")
+            cases = [
+                ('{"kind":"example","count":1}', "PASS"),
+                ('{"kind":"example","count":"one"}', "FAIL"),
+                ('{"kind":"example","count":1,"count":2}', "FAIL"),
+            ]
+            for payload, expected in cases:
+                with self.subTest(payload=payload):
+                    document.write_text(payload, encoding="utf-8")
+                    result = validate_json_document(document, schema, "example")
+                    self.assertEqual(result["status"], expected, result)
 
     def test_oci_has_zero_delivery_import_or_delivery_facade_projection(self):
         source = OCI.read_text(encoding="utf-8")
