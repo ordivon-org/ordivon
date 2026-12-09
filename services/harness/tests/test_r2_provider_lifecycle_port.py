@@ -51,6 +51,25 @@ class IdentityAdapter:
         )
 
 
+class CompleteDurableBridge:
+    durable_provider_calls_enabled = True
+
+    def begin_provider_call(self, req, *, provider_request_digest):
+        return None
+
+    def admit_provider_call(self, req, *, control):
+        return True
+
+    def complete_provider_call(self, req, result):
+        pass
+
+    def fail_provider_call(self, req, error, *, unknown):
+        pass
+
+    def retry_provider_call(self, req):
+        pass
+
+
 class R2ProviderLifecyclePortTests(unittest.TestCase):
     def test_deadline_rejects_non_integer_or_non_positive_duration_before_clock(self) -> None:
         observed = []
@@ -248,11 +267,8 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
         self.assertEqual([event[0] for event in events[1:]], ["begin", "admit", "fail", "retry", "complete"])
 
     def test_durable_port_rejects_missing_or_invalid_provider_identity(self) -> None:
-        class DurableBridge:
-            durable_provider_calls_enabled = True
-
-            def begin_provider_call(self, req, *, provider_request_digest):
-                return None
+        class DurableBridge(CompleteDurableBridge):
+            pass
 
         class MissingIdentityAdapter:
             adapter_id = "adapter:r2-missing"
@@ -269,9 +285,7 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
             ProviderCallLifecycle(DurableBridge(), InvalidIdentityAdapter()).request_digest(request())
 
     def test_durable_admission_rejects_truthy_or_falsey_non_boolean_receipts(self) -> None:
-        class DurableBridge:
-            durable_provider_calls_enabled = True
-
+        class DurableBridge(CompleteDurableBridge):
             def __init__(self, value):
                 self.value = value
                 self.calls = 0
@@ -302,6 +316,34 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
                 lifecycle = ProviderCallLifecycle(DurableBridge(admitted), IdentityAdapter())
                 self.assertIs(lifecycle.admit(request(), control=control), admitted)
 
+    def test_durable_port_is_closed_under_all_required_transitions(self) -> None:
+        from itertools import product
+        from types import SimpleNamespace
+
+        hooks = (
+            "begin_provider_call", "admit_provider_call", "complete_provider_call",
+            "fail_provider_call", "retry_provider_call",
+        )
+        for mask in product((False, True), repeat=len(hooks)):
+            with self.subTest(mask=mask):
+                calls = []
+                def hook(*args, **kwargs):
+                    calls.append("effect")
+                    return True
+                bridge = SimpleNamespace(
+                    durable_provider_calls_enabled=True,
+                    configure_provider_call=hook,
+                    **{name: hook for name, present in zip(hooks, mask) if present},
+                )
+                if all(mask):
+                    lifecycle = ProviderCallLifecycle(bridge, IdentityAdapter())
+                    self.assertTrue(lifecycle.durable)
+                    self.assertEqual(calls, ["effect"])
+                else:
+                    with self.assertRaisesRegex(ProviderLifecycleError, "incomplete durable Provider"):
+                        ProviderCallLifecycle(bridge, IdentityAdapter())
+                    self.assertEqual(calls, [])
+
     def test_durable_port_requires_dispatch_admission(self) -> None:
         class BeginOnlyBridge:
             durable_provider_calls_enabled = True
@@ -309,13 +351,8 @@ class R2ProviderLifecyclePortTests(unittest.TestCase):
             def begin_provider_call(self, req, *, provider_request_digest):
                 return None
 
-        lifecycle = ProviderCallLifecycle(BeginOnlyBridge(), IdentityAdapter())
-        control = ExecutionControl(
-            CancellationToken(),
-            RunDeadline.after(1000, monotonic_ms=lambda: 0),
-        )
-        with self.assertRaisesRegex(ProviderLifecycleError, "omitted dispatch admission"):
-            lifecycle.admit(request(), control=control)
+        with self.assertRaisesRegex(ProviderLifecycleError, "incomplete durable Provider lifecycle"):
+            ProviderCallLifecycle(BeginOnlyBridge(), IdentityAdapter())
 
 
 if __name__ == "__main__":

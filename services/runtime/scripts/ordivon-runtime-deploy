@@ -145,10 +145,12 @@ def parse_args() -> argparse.Namespace:
     prepare = subparsers.add_parser(
         "prepare", help="build one exact clean commit and write a digest-bound candidate manifest"
     )
-    prepare.add_argument("--source-repo", type=absolute_path, required=True)
+    prepare.add_argument("--source-repo", type=absolute_path)
     prepare.add_argument("--commit", type=exact_commit, required=True)
-    prepare.add_argument("--candidate-dir", type=absolute_path, required=True)
-    prepare.add_argument("--candidate-manifest", type=absolute_path, required=True)
+    prepare.add_argument("--operator-config", type=absolute_path,
+                         help="derive production candidate path and artifact selection from the existing owner config")
+    prepare.add_argument("--candidate-dir", type=absolute_path)
+    prepare.add_argument("--candidate-manifest", type=absolute_path)
     prepare.add_argument("--cargo", type=absolute_path, required=True)
     prepare.add_argument("--binary", action="append", dest="binaries")
     prepare.add_argument("--include-pg-reclaimer", action="store_true")
@@ -257,6 +259,47 @@ def nonnegative_int(value: str) -> int:
     if parsed < 0:
         raise argparse.ArgumentTypeError("value must be nonnegative")
     return parsed
+
+
+def pg_operator_release_selection(config: dict[str, object]) -> dict[str, object]:
+    """One artifact selection for preparation and independent dispatch."""
+    names = config.get("binaries")
+    if (not isinstance(names, list) or len(names) != 2
+            or not all(isinstance(name, str) for name in names)
+            or set(names) != {"ordivon-runtime-pg", "ordivon-runtime-runner"}):
+        raise RuntimeError("complete native PG and Runner release binary set required")
+    selection = {"binaries": list(names)}
+    for key, attr in (
+        ("includePgReclaimer", "include_pg_reclaimer"),
+        ("includePgBuildcacheEvictor", "include_pg_buildcache_evictor"),
+        ("includePgCachePressure", "include_pg_cache_pressure"),
+    ):
+        value = config.get(key, False)
+        if type(value) is not bool:
+            raise RuntimeError(f"{key} must be an exact boolean")
+        selection[attr] = value
+    return selection
+
+
+def pg_release_candidate_path(source_repo: Path, commit: str) -> Path:
+    return source_repo / "target" / "ordivon-release-candidates" / commit / "release"
+
+
+def prepare_from_operator_config(args: argparse.Namespace, config: dict[str, object]) -> None:
+    """Project, never grant or modify, the independent operator's selection."""
+    selection = pg_operator_release_selection(config)
+    if any(getattr(args, key, None) is not None for key in (
+            "source_repo", "candidate_dir", "candidate_manifest", "binaries")) or any(
+            getattr(args, key, False) for key in selection if key != "binaries"):
+        raise RuntimeError("operator-config preparation cannot mix manual paths or artifact flags")
+    source = Path(config["sourceRepo"])
+    if not source.is_absolute() or ".." in source.parts:
+        raise RuntimeError("invalid independently configured sourceRepo")
+    args.source_repo = source
+    args.candidate_dir = pg_release_candidate_path(source, args.commit)
+    args.candidate_manifest = args.candidate_dir / "ordivon-deployment-manifest.json"
+    for key, value in selection.items():
+        setattr(args, key, value)
 
 
 def binaries(args: argparse.Namespace) -> tuple[str, ...]:
@@ -3124,6 +3167,20 @@ def main() -> int:
             print(json.dumps(inspect_candidate_retention(args), sort_keys=True))
             return 0
         if args.command == "prepare":
+            if args.operator_config is not None:
+                config_path = args.operator_config
+                if config_path.is_symlink() or not config_path.is_file():
+                    raise RuntimeError("operator config must be a regular file")
+                metadata = config_path.stat()
+                if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+                    raise RuntimeError("operator config must be root-owned and not group/world writable")
+                config = decode_release_record(config_path.read_bytes())
+                if not isinstance(config, dict) or "sourceRepo" not in config:
+                    raise RuntimeError("operator config is incomplete")
+                prepare_from_operator_config(args, config)
+            elif any(getattr(args, key) is None for key in (
+                    "source_repo", "candidate_dir", "candidate_manifest")):
+                raise RuntimeError("manual preparation requires source-repo, candidate-dir and candidate-manifest")
             value = prepare_candidate(args)
             print(json.dumps(value, indent=2 if args.pretty else None, sort_keys=args.pretty))
             return 0

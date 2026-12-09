@@ -41,6 +41,44 @@ pub(crate) struct AdmissionFenceGuard {
     _file: File,
 }
 
+impl Drop for AdmissionFenceGuard {
+    fn drop(&mut self) {
+        // End the logical fence lifetime even if a concurrent fork briefly
+        // retains the same open file description until exec.
+        let _ = self._file.unlock();
+    }
+}
+
+
+#[cfg(test)]
+mod admission_fence_lifetime_tests {
+    use super::*;
+
+    #[test]
+    fn logical_release_does_not_wait_for_inherited_file_description() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("admission.lock");
+        let guard = AdmissionFenceGuard {
+            _file: acquire_shared_file_fence(
+                &path,
+                "admission fence",
+                RuntimeError::deployment_in_progress(),
+            )
+            .unwrap(),
+        };
+        let inherited = guard._file.try_clone().unwrap();
+        let exclusive = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(exclusive.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(guard);
+        exclusive.try_lock().unwrap();
+        drop(inherited);
+    }
+}
+
 impl Registry {
     pub(super) fn find_idempotent_job(
         &self,

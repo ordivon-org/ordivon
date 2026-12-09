@@ -148,6 +148,39 @@ class PgReleaseDispatchTests(unittest.TestCase):
                 dispatcher.sweep(qualified)
             connect.assert_not_called()
 
+    def test_prepare_projects_same_owner_selection_and_candidate_path_as_dispatch(self) -> None:
+        import argparse
+        import itertools
+        row = {"principal": "pg-consumer", "client_request_id": "r1",
+               "effect_id": "b" * 64, "commit_revision": "c" * 40,
+               "candidate_manifest_digest": "sha256:" + "d" * 64,
+               "expected_tool_count": 21}
+        keys = ("includePgReclaimer", "includePgBuildcacheEvictor", "includePgCachePressure")
+        attrs = ("include_pg_reclaimer", "include_pg_buildcache_evictor", "include_pg_cache_pressure")
+        deploy = dispatcher.operator.DEPLOY
+        for values in itertools.product((False, True), repeat=3):
+            with self.subTest(values=values):
+                self.config.update(zip(keys, values))
+                self.path.write_text(json.dumps(self.config), encoding="utf-8")
+                config = self.owner_config()
+                args = argparse.Namespace(commit=row["commit_revision"], source_repo=None,
+                    candidate_dir=None, candidate_manifest=None, binaries=None,
+                    **dict.fromkeys(attrs, False))
+                deploy["prepare_from_operator_config"](args, config)
+                with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+                    effect = dispatcher.release_effect_to_args(config, row)
+                self.assertEqual(args.source_repo, effect.source_repo)
+                self.assertEqual(args.candidate_dir, effect.candidate_dir)
+                self.assertEqual(args.candidate_manifest, effect.candidate_manifest)
+                self.assertEqual(deploy["release_artifact_specs"](args),
+                                 deploy["release_artifact_specs"](effect))
+                self.assertEqual(tuple(getattr(args, k) for k in attrs), values)
+        args = argparse.Namespace(commit=row["commit_revision"], source_repo=None,
+            candidate_dir=self.root / "other", candidate_manifest=None, binaries=None,
+            **dict.fromkeys(attrs, False))
+        with self.assertRaisesRegex(RuntimeError, "manual"):
+            deploy["prepare_from_operator_config"](args, config)
+
     def test_optional_pg_reclaimer_contract_from_owner_config(self) -> None:
         # No implicit sidecar promotion: only the existing root-owned config
         # may opt in, and the PG operator must see this same value.

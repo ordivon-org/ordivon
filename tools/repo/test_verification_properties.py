@@ -106,17 +106,25 @@ def test_exact_finance_consumer_survives_equivalent_path():
     assert selection(["./" + path]) == original
 
 
-@settings(max_examples=80, deadline=None, derandomize=True)
-@given(st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=5, unique=True),
-       st.sampled_from(["prefix", "inner-dot", "double-slash"]))
-def test_path_alias_preserves_consumer_selection(paths, alias):
-    def transform(path):
+@settings(max_examples=100, deadline=None, derandomize=True)
+@given(
+    st.lists(st.sampled_from(PATH_CASES), min_size=1, max_size=5, unique=True),
+    st.lists(st.sampled_from(["prefix", "inner-dot", "double-slash"]), min_size=1, max_size=6),
+)
+def test_path_alias_preserves_consumer_selection(paths, aliases):
+    # Equivalent path transformations compose. Test every prefix of the
+    # generated trajectory, not only a single normalization example.
+    expected = selection(paths)
+    current = paths
+    for alias in aliases:
         if alias == "prefix":
-            return "./" + path
-        if alias == "inner-dot":
-            return path.replace("/", "/./", 1)
-        return path.replace("/", "//", 1)
-    assert selection([transform(path) for path in paths]) == selection(paths)
+            current = ["./" + path for path in current]
+        elif alias == "inner-dot":
+            current = [path.replace("/", "/./", 1) for path in current]
+        else:
+            current = [path.replace("/", "//", 1) for path in current]
+        assert selection(current) == expected
+    assert selection(list(reversed(current))) == expected
 
 
 @settings(max_examples=80, deadline=None, derandomize=True)

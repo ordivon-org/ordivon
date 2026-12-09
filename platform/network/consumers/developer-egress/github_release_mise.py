@@ -93,42 +93,50 @@ def verify_release_signature(archive: Path, bundle: Path) -> None:
     )
 
 
-def restore_signed_pair(cache: Path | None, base: Path) -> bool:
+def mise_release_material() -> tuple[tuple[str, int, str], ...]:
+    return (
+        (ASSET_NAME, ASSET_SIZE, ASSET_SHA256),
+        (BUNDLE_NAME, BUNDLE_SIZE, BUNDLE_SHA256),
+    )
+
+
+def restore_release_material(
+    cache: Path | None, base: Path, material: tuple[tuple[str, int, str], ...],
+) -> bool:
     """Materialize untrusted cache bytes into the private verification directory."""
     if cache is None:
         return False
     if not cache.is_absolute() or cache.is_symlink():
-        raise ValueError("invalid signed-pair cache directory")
+        raise ValueError("invalid release material cache directory")
     if not cache.exists():
         return False
     if not cache.is_dir():
-        raise ValueError("invalid signed-pair cache directory")
+        raise ValueError("invalid release material cache directory")
     members = {entry.name for entry in cache.iterdir()}
     if not members:
         return False
-    if members != {ASSET_NAME, BUNDLE_NAME}:
-        raise ValueError("incomplete or unexpected signed-pair cache")
-    for name, size, digest in (
-        (ASSET_NAME, ASSET_SIZE, ASSET_SHA256),
-        (BUNDLE_NAME, BUNDLE_SIZE, BUNDLE_SHA256),
-    ):
+    if members != {name for name, _, _ in material}:
+        raise ValueError("incomplete or unexpected release material cache")
+    for name, size, digest in material:
         src = cache / name
         if src.is_symlink() or not src.is_file():
-            raise ValueError("invalid signed-pair cache member")
+            raise ValueError("invalid release material cache member")
         dst = base / name
         shutil.copyfile(src, dst)
         if dst.stat().st_size != size or file_sha256(dst) != digest:
-            raise ValueError("signed-pair cache content mismatch")
+            raise ValueError("release material cache content mismatch")
     return True
 
 
-def publish_signed_pair(cache: Path, base: Path) -> None:
-    """Publish the complete pair atomically; never cache a verification receipt."""
+def publish_release_material(
+    cache: Path, base: Path, material: tuple[tuple[str, int, str], ...],
+) -> None:
+    """Publish complete upstream material atomically; never cache a receipt."""
     cache.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".mise-pair-", dir=cache.parent) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".release-material-", dir=cache.parent) as tmp:
         staged = Path(tmp) / "pair"
         staged.mkdir()
-        for name in (ASSET_NAME, BUNDLE_NAME):
+        for name, _, _ in material:
             shutil.copyfile(base / name, staged / name)
         # A nonempty competing cache cannot be replaced by this rename.
         os.replace(staged, cache)
@@ -142,7 +150,7 @@ def provision() -> Path:
         base = Path(tmp)
         archive = base / ASSET_NAME
         bundle = base / BUNDLE_NAME
-        restored = restore_signed_pair(cache, base)
+        restored = restore_release_material(cache, base, mise_release_material())
         if not restored:
             acquire_pinned_asset(archive, ASSET_ID, ASSET_SIZE, ASSET_SHA256)
             acquire_pinned_asset(bundle, BUNDLE_ID, BUNDLE_SIZE, BUNDLE_SHA256)
@@ -158,7 +166,7 @@ def provision() -> Path:
             raise ValueError("extracted mise binary does not match pinned identity")
         if target.is_file() and not target.is_symlink() and file_sha256(target) == BINARY_SHA256:
             if cache is not None and not restored:
-                publish_signed_pair(cache, base)
+                publish_release_material(cache, base, mise_release_material())
             print("NETWORK_GH_API_MISE_SIGNED_REUSED", VERSION)
             return target
         binary.chmod(0o755)
@@ -170,7 +178,7 @@ def provision() -> Path:
         if actual != VERSION:
             raise ValueError("executable version does not match pin")
         if cache is not None and not restored:
-            publish_signed_pair(cache, base)
+            publish_release_material(cache, base, mise_release_material())
         target.parent.mkdir(parents=True, exist_ok=True)
         staged = target.with_name(f".mise-{os.getpid()}.new")
         try:
@@ -217,41 +225,45 @@ def provision_python() -> Path:
             return target
         raise ValueError("existing mise python version mismatches pinned release")
 
-    response = subprocess.run(
-        ["gh", "api", f"repos/{PYTHON_REPO}/releases/assets/{PYTHON_ASSET_ID}"],
-        check=True, capture_output=True, text=True, timeout=35,
-    )
-    row = json.loads(response.stdout)
-    if (
-        row.get("id") != PYTHON_ASSET_ID
-        or row.get("name") != PYTHON_ASSET_NAME
-        or row.get("size") != PYTHON_ASSET_SIZE
-        or row.get("digest") != "sha256:" + PYTHON_ASSET_SHA256
-        or row.get("state") != "uploaded"
-    ):
-        raise ValueError("official Python release metadata disagrees with pin")
-
+    cache_value = os.environ.get("ORDIVON_PYTHON_ARCHIVE_CACHE_DIR")
+    cache = Path(cache_value) if cache_value else None
+    material = ((PYTHON_ASSET_NAME, PYTHON_ASSET_SIZE, PYTHON_ASSET_SHA256),)
     with tempfile.TemporaryDirectory(prefix="ordivon-ci-python-") as tmp:
         root = Path(tmp)
         archive = root / PYTHON_ASSET_NAME
-        for attempt in range(1, 4):
-            try:
-                with archive.open("wb") as out:
-                    subprocess.run(
-                        ["gh", "api", "-H", "Accept: application/octet-stream",
-                         f"repos/{PYTHON_REPO}/releases/assets/{PYTHON_ASSET_ID}"],
-                        stdout=out, check=True, timeout=150,
-                    )
-                break
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                if attempt == 3:
-                    raise
-                time.sleep(attempt)
-        if (
-            archive.stat().st_size != PYTHON_ASSET_SIZE
-            or file_sha256(archive) != PYTHON_ASSET_SHA256
-        ):
-            raise ValueError("official Python release asset partial or digest mismatched")
+        restored = restore_release_material(cache, root, material)
+        if not restored:
+            response = subprocess.run(
+                ["gh", "api", f"repos/{PYTHON_REPO}/releases/assets/{PYTHON_ASSET_ID}"],
+                check=True, capture_output=True, text=True, timeout=35,
+            )
+            row = json.loads(response.stdout)
+            if (
+                row.get("id") != PYTHON_ASSET_ID
+                or row.get("name") != PYTHON_ASSET_NAME
+                or row.get("size") != PYTHON_ASSET_SIZE
+                or row.get("digest") != "sha256:" + PYTHON_ASSET_SHA256
+                or row.get("state") != "uploaded"
+            ):
+                raise ValueError("official Python release metadata disagrees with pin")
+            for attempt in range(1, 4):
+                try:
+                    with archive.open("wb") as out:
+                        subprocess.run(
+                            ["gh", "api", "-H", "Accept: application/octet-stream",
+                             f"repos/{PYTHON_REPO}/releases/assets/{PYTHON_ASSET_ID}"],
+                            stdout=out, check=True, timeout=150,
+                        )
+                    break
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    if attempt == 3:
+                        raise
+                    time.sleep(attempt)
+            if (
+                archive.stat().st_size != PYTHON_ASSET_SIZE
+                or file_sha256(archive) != PYTHON_ASSET_SHA256
+            ):
+                raise ValueError("official Python release asset partial or digest mismatched")
         target.parent.mkdir(parents=True, exist_ok=True)
         staging = target.parent / f".python-3.15.1-{os.getpid()}.new"
         staging.mkdir(parents=True, exist_ok=False)
@@ -275,6 +287,8 @@ def provision_python() -> Path:
                 raise ValueError("Python interpreter does not satisfy mise pin")
             if target.exists():
                 raise ValueError("concurrent mise Python materialization detected")
+            if cache is not None and not restored:
+                publish_release_material(cache, root, material)
             os.replace(staging, target)
         finally:
             if staging.exists():

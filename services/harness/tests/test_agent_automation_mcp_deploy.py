@@ -23,6 +23,7 @@ class DeployTests(unittest.TestCase):
             "pydantic": "2.14.1",
             "jsonschema": "4.26.0",
             "rfc8785": "0.1.4",
+            "psycopg": "3.3.6",
         }
         with tempfile.TemporaryDirectory() as td:
             py = Path(td) / "python"
@@ -50,6 +51,7 @@ class DeployTests(unittest.TestCase):
             "pydantic": "2.14.1",
             "jsonschema": "4.26.0",
             "rfc8785": "0.1.4",
+            "psycopg": "3.3.6",
         }
         with tempfile.TemporaryDirectory() as td:
             py = Path(td) / "python"
@@ -77,6 +79,7 @@ class DeployTests(unittest.TestCase):
             "pydantic": "2.14.1",
             "jsonschema": "4.26.0",
             "rfc8785": "0.1.4",
+            "psycopg": "3.3.6",
         }
         with tempfile.TemporaryDirectory() as td:
             py = Path(td) / "python"
@@ -97,6 +100,15 @@ class DeployTests(unittest.TestCase):
             self.assertEqual(observed["pythonVersion"], "3.15.1")
             self.assertEqual(observed["sqliteVersion"], "3.54.0")
             self.assertEqual(observed["versions"], versions)
+            for drift in (None, "0.0.0"):
+                mismatched = dict(current, versions=dict(versions))
+                if drift is None:
+                    del mismatched["versions"]["psycopg"]
+                else:
+                    mismatched["versions"]["psycopg"] = drift
+                with self.subTest(psycopg=drift), patch.object(d, "_runtime_versions", return_value=mismatched):
+                    with self.assertRaisesRegex(RuntimeError, "MCP runtime versions differ"):
+                        d.runtime_check(c)
 
     def test_loaded_mcp_unit_rejects_stale_systemd_projection(self):
         import subprocess

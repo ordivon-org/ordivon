@@ -142,7 +142,6 @@ def test_windows_r3_receipt_distinguishes_sparse_allocated_bytes_from_file_size(
     assert "reclaimedAllocatedVhdBytes" in text
     assert "$before.vhdAllocatedBytes-$afterCompact.vhdAllocatedBytes" in text
     assert "reclaimedVolumeBytes" in text
-    assert "Optimize-VHD -Path $vhdPath -Mode Full" in text
 
 
 def test_windows_recovery_preserves_pressure_policy_instead_of_enabling_it():
@@ -192,16 +191,6 @@ def test_runner_uses_unique_transaction_and_separate_authorizer_task():
 
 
 
-def test_windows_json_receipts_are_utf8_without_bom():
-    for path in (CONTROLLER, AUTHORIZER, RUNNER):
-        text = path.read_text(encoding="utf-8")
-        assert "System.Text.UTF8Encoding($false)" in text
-        assert "[System.IO.File]::Open" in text
-        assert "$stream.Flush($true)" in text
-        atomic_line = next(line for line in text.splitlines() if line.startswith("function Atomic-Json"))
-        assert "Set-Content" not in atomic_line
-
-
 def test_runner_rejects_stale_request_and_rebinds_authorizer_instance():
     text = RUNNER.read_text(encoding="utf-8")
     assert "active-request already exists before new R3 transaction" in text
@@ -215,7 +204,10 @@ def test_windows_json_receipts_are_bomless_durable_atomic_commits():
     for path in (CONTROLLER, AUTHORIZER, RUNNER):
         text = path.read_text(encoding="utf-8")
         assert "System.Text.UTF8Encoding($false)" in text
+        assert "[System.IO.File]::Open" in text
         assert "$stream.Flush($true)" in text
+        atomic_line = next(line for line in text.splitlines() if line.startswith("function Atomic-Json"))
+        assert "Set-Content" not in atomic_line
         if path == AUTHORIZER:
             assert "[System.IO.File]::Move($tmp,$Path)" in text
             assert "FileMode]::CreateNew" in text

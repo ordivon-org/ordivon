@@ -96,3 +96,134 @@ mod resource_request_business_tests {
         assert!(scheduling.validate().is_err());
     }
 }
+
+#[cfg(test)]
+mod property_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn arb_text() -> impl Strategy<Value = String> {
+        proptest::collection::vec(any::<char>(), 0..40)
+            .prop_map(|chars| chars.into_iter().collect())
+    }
+
+    fn arb_paths() -> impl Strategy<Value = Vec<String>> {
+        proptest::collection::vec(arb_text(), 0..4)
+    }
+
+    fn baseline() -> ResourceScheduling {
+        ResourceScheduling {
+            resources: ResourceRequest {
+                cpu_millis: 10,
+                memory_bytes: 1024,
+                pids: 1,
+                io_intensive: false,
+            },
+            workspace_access: WorkspaceAccess::default(),
+            owner: "owner".to_string(),
+            priority: 0,
+            memory_high_bytes: None,
+            io_weight: None,
+        }
+    }
+
+    proptest! {
+        /// Untrusted admission input: validation must be total (no panic) on
+        /// arbitrary Unicode, including NUL, newlines, ':' and separators.
+        #[test]
+        fn validation_is_total(
+            owner in arb_text(),
+            read_only in any::<bool>(),
+            reads in arb_paths(),
+            writes in arb_paths(),
+            memory in any::<u64>(),
+            pids in any::<u32>(),
+        ) {
+            let spec = ResourceScheduling {
+                resources: ResourceRequest {
+                    cpu_millis: 0,
+                    memory_bytes: memory,
+                    pids,
+                    io_intensive: false,
+                },
+                workspace_access: WorkspaceAccess {
+                    read_only,
+                    read_paths: reads,
+                    write_paths: writes,
+                },
+                owner,
+                priority: 0,
+                memory_high_bytes: None,
+                io_weight: None,
+            };
+            let _ = spec.validate();
+        }
+
+        /// Absolute paths are never accepted, whatever the suffix.
+        #[test]
+        fn absolute_paths_are_rejected(suffix in arb_text()) {
+            let mut spec = baseline();
+            spec.workspace_access.read_only = true;
+            spec.workspace_access.read_paths = vec![format!("/{suffix}")];
+            prop_assert!(spec.validate().is_err());
+        }
+
+        /// `.git` and parent traversal are rejected inside any prefix.
+        #[test]
+        fn dotgit_and_parent_traversal_are_rejected(prefix in "[a-z]{0,6}") {
+            let mut spec = baseline();
+            spec.workspace_access.write_paths = vec![format!("{prefix}/.git")];
+            prop_assert!(spec.validate().is_err());
+            spec.workspace_access.write_paths = vec![format!("{prefix}/../foreign")];
+            prop_assert!(spec.validate().is_err());
+        }
+
+        /// A canonical request is accepted; validation is not vacuously false.
+        #[test]
+        fn canonical_request_is_accepted(cpu in 0u32..10_000, memory in 1u64..(1u64 << 40), pids in 1u32..1_000) {
+            let mut spec = baseline();
+            spec.resources = ResourceRequest { cpu_millis: cpu, memory_bytes: memory, pids, io_intensive: false };
+            spec.workspace_access.read_only = true;
+            spec.workspace_access.read_paths = vec!["src".to_string(), "docs/api".to_string()];
+            prop_assert!(spec.validate().is_ok());
+        }
+
+        /// readOnly is mutually exclusive with declared writes.
+        #[test]
+        fn read_only_rejects_writes(path in "[a-z]{1,6}") {
+            let mut spec = baseline();
+            spec.workspace_access.read_only = true;
+            spec.workspace_access.write_paths = vec![path];
+            prop_assert!(spec.validate().is_err());
+        }
+
+        /// The memory bound is exactly `<= i64::MAX`; 0 and MAX+1 are rejected.
+        #[test]
+        fn memory_boundary_is_exact(delta in 0u64..2u64) {
+            let max = i64::MAX as u64;
+            let mut spec = baseline();
+            spec.resources.memory_bytes = max - delta;
+            prop_assert!(spec.validate().is_ok());
+            spec.resources.memory_bytes = max + 1 + delta;
+            prop_assert!(spec.validate().is_err());
+            spec.resources.memory_bytes = 0;
+            prop_assert!(spec.validate().is_err());
+        }
+
+        /// One invalid field is enough. This pins the OR structure of the
+        /// structural check instead of only the all-invalid case.
+        #[test]
+        fn single_invalid_field_is_rejected(kind in 0u8..6) {
+            let mut spec = baseline();
+            match kind {
+                0 => spec.resources.memory_bytes = 0,
+                1 => spec.resources.memory_bytes = i64::MAX as u64 + 1,
+                2 => spec.resources.pids = 0,
+                3 => spec.owner = "a".repeat(129),
+                4 => spec.owner = "bad\0owner".to_string(),
+                _ => spec.owner = "bad\nowner".to_string(),
+            }
+            prop_assert!(spec.validate().is_err());
+        }
+    }
+}

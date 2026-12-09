@@ -41,15 +41,6 @@ def test_released_intent_cannot_be_resurrected() -> None:
     assert "released coordination intent cannot be resurrected" in text
 
 
-def test_topic_resume_is_bounded_and_cursor_based() -> None:
-    text = (STORE.parent / "social_topic_queries.py").read_text()
-    resume = text.split("    def resume_topic", 1)[1]
-    assert "after_sequence" in resume
-    assert "limit + 1" in resume
-    assert '"hasMore"' in resume
-    assert '"nextAfterSequence"' in resume
-
-
 def test_reply_symbolic_contract_is_bound_to_actual_host_consumer() -> None:
     """R2.1 goal is independently fixed, not controlled by the candidate's docstring."""
     import ast

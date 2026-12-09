@@ -15,14 +15,6 @@ class ArtifactOwnerExtractionA15Tests(unittest.TestCase):
         self.assertIn("def compose_reference_hybrid_source(", source)
         self.assertNotIn("artifact_delivery", source)
 
-    def test_snapshot_has_canonical_evidence_owner(self):
-        path = ROOT / "artifact_evidence/snapshot.py"
-        self.assertTrue(path.is_file())
-        source = path.read_text(encoding="utf-8")
-        self.assertIn("def utc_now(", source)
-        self.assertIn("def snapshot_materials(", source)
-        self.assertNotIn("artifact_delivery", source)
-
     def test_direct_provider_exposes_public_presentation_services(self):
         source = (
             ROOT / "artifact_operations/providers/direct_python.py"

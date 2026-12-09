@@ -17,15 +17,14 @@ import browserless_image_promotion as promotion  # noqa: E402
 
 CANONICAL_SECURITY_ROOT = Path("/root/projects/ordivon/platform/security")
 CANONICAL_REPO_ROOT = Path("/root/projects/ordivon")
-CANONICAL_HARNESS_ROOT = CANONICAL_REPO_ROOT / "services/harness"
 
 
 class SecurityOwnerLocatorTests(unittest.TestCase):
-    def test_default_harness_source_uses_git_root_plus_explicit_owner_subtree(self) -> None:
-        self.assertEqual(release.SOURCE_REPO, CANONICAL_REPO_ROOT)
+    def test_explicit_harness_source_uses_git_root_plus_owner_subtree(self) -> None:
         self.assertEqual(release.SOURCE_SUBTREE, Path("services/harness"))
-        self.assertEqual(release.SOURCE_REPO / release.SOURCE_SUBTREE, CANONICAL_HARNESS_ROOT)
-        self.assertEqual(release.source_repo_identity(ROOT), str(ROOT.parents[1]))
+        source = Path(release.source_repo_identity(ROOT))
+        self.assertEqual(source / release.SOURCE_SUBTREE, ROOT)
+        self.assertEqual(release.source_repo_identity(source), str(source))
         self.assertEqual(promotion.CANONICAL_SOURCE_REPO, CANONICAL_REPO_ROOT)
 
     def test_default_security_root_is_canonical_monorepo_owner(self) -> None:

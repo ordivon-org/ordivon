@@ -1079,6 +1079,7 @@ fn workspace_headroom_guard_blocks_new_open_but_not_close() {
 
     let closed = guarded
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: existing_id.to_string(),
             force: true,
@@ -1265,6 +1266,7 @@ fn projection_and_workspace_guards_do_not_dispatch_accepted_jobs() {
 
     let close_error = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -3862,6 +3864,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3879,6 +3882,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -3888,6 +3892,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
         .unwrap();
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3958,6 +3963,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3971,6 +3977,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -3980,6 +3987,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
         .unwrap();
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -4010,6 +4018,7 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
     let child_head = git_output(&child_workspace, &["rev-parse", "HEAD"]);
     let parent_close = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -4024,6 +4033,7 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
     );
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -4042,6 +4052,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
         workspace_fixture("workspace-dependent-race", "workspace-race-bootstrap");
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-race-bootstrap".to_string(),
             force: true,
@@ -4084,6 +4095,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
         let close_thread = thread::spawn(move || {
             close_barrier.wait();
             close_runtime.close_workspace(&WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                 workspace_id: close_parent_id,
                 force: true,
@@ -4117,6 +4129,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
                     >= 40);
                 runtime
                     .close_workspace(&WorkspaceCloseRequest {
+                        age24_fence: None,
                         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                         workspace_id: child_id.clone(),
                         force: true,
@@ -4126,6 +4139,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
                     .unwrap();
                 runtime
                     .close_workspace(&WorkspaceCloseRequest {
+                        age24_fence: None,
                         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                         workspace_id: parent_id.clone(),
                         force: true,

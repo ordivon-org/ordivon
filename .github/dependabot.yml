@@ -10,6 +10,12 @@ updates:
       # CodeQL init/analyze share release-specific persisted state.
       codeql-release:
         patterns: ["github/codeql-action/*"]
+      # The SBOM and attestation actions share the Runtime release carrier.
+      # Only ordinary compatible version updates; keep security updates independent.
+      release-evidence-compatible:
+        applies-to: version-updates
+        patterns: ["anchore/sbom-action", "actions/attest"]
+        update-types: ["minor", "patch"]
       same-dependency:
         patterns: ["*"]
         group-by: dependency-name

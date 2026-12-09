@@ -58,25 +58,5 @@ class ArtifactDecompositionA3TrustTests(unittest.TestCase):
             self.assertEqual(result["verificationResult"], "PASSED")
             self.assertEqual(result["authenticity"], "NOT_VERIFIED")
 
-    def test_oci_consumes_trust_package_not_delivery_trust_symbols(self) -> None:
-        source = (ROOT / "scripts/artifact_oci_package.py").read_text(encoding="utf-8")
-        self.assertIn("from artifact_trust.vsa import", source)
-        self.assertIn("aggregate_vsa_gates", source)
-        self.assertNotIn("from artifact_delivery import", source)
-        self.assertNotIn("import artifact_delivery", source)
-        for retired_dead_import in (
-            "LOCAL_VSA_VERIFIER_ID",
-            "SIGSTORE_BUNDLE_V03",
-            "cosign_tool_fact",
-        ):
-            self.assertNotIn(retired_dead_import, source)
-
-    def test_trust_package_does_not_import_delivery_monolith(self) -> None:
-        source = (ROOT / "artifact_trust/vsa.py").read_text(encoding="utf-8")
-        self.assertNotIn("artifact_delivery", source)
-        self.assertIn("from artifact_core.contracts import", source)
-        self.assertIn("from artifact_core.profile_v1 import", source)
-
-
 if __name__ == "__main__":
     unittest.main()

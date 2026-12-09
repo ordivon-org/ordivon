@@ -43,7 +43,7 @@
       ],
       "nextAction": "Per-Owner Consumer-Driven Contract qualification of surviving divergent histories; no redundant Git scanner.",
       "consumerBindings": [
-        "tools/repo/test_source_history_legos.py::source_history_legos.history",
+        "tools/repo/test_source_history_identity.py::source_history_legos.history",
         "tools/repo/test_architecture_docs.py::test_git01_graph_projection_has_exact_repository_owner_lego_registration"
       ],
       "behavioralContract": [

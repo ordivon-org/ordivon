@@ -55,6 +55,8 @@ impl PgRuntime {
                 value.stdout_available_bytes,
                 value.stderr_available_bytes,
                 value.artifacts.len(),
+                value.attempt_id.clone(),
+                value.progress_revision,
             );
             let changed = initial_signature
                 .as_ref()
