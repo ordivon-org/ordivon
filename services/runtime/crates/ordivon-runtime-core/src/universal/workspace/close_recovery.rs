@@ -748,6 +748,17 @@ pub(crate) fn remove_git_workspace(
     config: &UniversalExecutorConfig,
     request: &WorkspaceCloseRequest,
 ) -> Result<WorkspaceCloseResult, UniversalExecError> {
+    remove_git_workspace_checked(config, request, None)
+}
+
+/// The optional precondition is evaluated for a new OPEN close before any
+/// irreversible worktree/cache effect. Existing closing intents/tombstones
+/// continue through the original reconciliation path.
+pub(crate) fn remove_git_workspace_checked(
+    config: &UniversalExecutorConfig,
+    request: &WorkspaceCloseRequest,
+    check_open: Option<&dyn Fn(u128) -> Result<(), UniversalExecError>>,
+) -> Result<WorkspaceCloseResult, UniversalExecError> {
     request.validate_shape()?;
     config.ensure_store()?;
     // Never inspect the private Git candidate before the existing lifecycle
@@ -759,6 +770,14 @@ pub(crate) fn remove_git_workspace(
     let target = config.workspace_path(&request.workspace_id);
 
     if !record_path.exists() {
+        if check_open.is_some() {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::RevisionMismatch,
+                "cannot establish age-qualified retirement without Workspace identity",
+                Some("workspaceId"),
+                false,
+            ));
+        }
         if target.exists() {
             return Err(UniversalExecError::new(
                 UniversalExecErrorCode::MetadataCorrupt,
@@ -813,6 +832,9 @@ pub(crate) fn remove_git_workspace(
         &request.workspace_id,
         decode_open_workspace_record(&bytes, &request.workspace_id)?,
     )?;
+    if let Some(check) = check_open {
+        check(record.created_unix_ms)?;
+    }
 
     #[cfg(target_os = "linux")]
     ensure_no_closing_workspace_systemd_consumer(&target)?;
