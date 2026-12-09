@@ -380,11 +380,93 @@ def test_persistent_suite_drift_exhausts_bounded_observation(native_provider_pro
     fixture.suite_drift_persistent = True
     result = _native_provider_decision(fixture)
     assert result["providerQualification"] == "UNKNOWN_CHECK_SUITE_COVERAGE"
-    assert result["providerDetail"] == "Check Suite listing changed across both observations"
+    assert "complete observation budget exhausted" in result["providerDetail"]
+    assert result["providerDetail"].count("Check Suite listing changed during observation") == 2
     assert result["nextOperation"] == "inspect-native-check-suite-coverage"
     assert fixture.suite_reads == 4
     assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
     assert result["existingCheckReceiptReusable"] is False
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_native_page_count_drift_reacquires_from_page_one(native_provider_protocol, persistent):
+    class Paging(NativeProviderFixture):
+        def __init__(self):
+            super().__init__()
+            self.pages = []
+            self.checks = [self.check(101, "completed", "failure")] + [
+                dict(GOOD, id=1000+i, name="other-check") for i in range(101)
+            ]
+            self.jobs = [self.job(self.checks[0])]
+
+        def api(self, endpoint):
+            if "/check-runs?" in endpoint:
+                page = int(endpoint.rsplit("=", 1)[1])
+                self.pages.append(page)
+                if page == 1:
+                    return {"total_count": 101 if len(self.pages) == 1 or persistent else 102,
+                            "check_runs": self.checks[:100]}
+                return {"total_count": 102, "check_runs": self.checks[100:]}
+            return super().api(endpoint)
+
+    fixture = Paging()
+    result = _native_provider_decision(fixture)
+    assert fixture.pages == [1, 2, 1, 2]
+    if persistent:
+        assert result["providerQualification"] == "UNKNOWN_PROVIDER_PAGE_DRIFT"
+        assert not result["existingCheckReceiptReusable"]
+    else:
+        assert result["disposition"] == "INVESTIGATE_EXISTING_RESULT"
+        assert result["currentEvidence"]["checkRunId"] == 101
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_native_attempt_drift_reacquires_latest_generation(native_provider_protocol, persistent):
+    class Rerunning(NativeProviderFixture):
+        def api(self, endpoint):
+            if endpoint.endswith(f"/actions/runs/{self.run_id}") and (
+                self.run_reads == 1 or (persistent and self.run_reads == 3)
+            ):
+                self.attempt += 1
+                self.checks = [self.check(900+self.attempt, "queued", None)]
+                self.jobs = [self.job(self.checks[0])]
+            return super().api(endpoint)
+
+    fixture = Rerunning()
+    result = _native_provider_decision(fixture)
+    assert fixture.run_reads == 4
+    assert sum("/check-runs?" in endpoint for endpoint in fixture.calls) == 2
+    if persistent:
+        assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+        assert not result["existingCheckReceiptReusable"]
+    else:
+        assert result["disposition"] == "OBSERVE_EXISTING_RUN"
+        assert result["currentEvidence"]["workflowRunAttempt"] == 3
+        assert result["currentEvidence"]["checkRunId"] == 903
+    assert not result["proofReuseAdmissible"]
+
+
+def test_mixed_suite_and_attempt_drift_share_one_retry_budget(native_provider_protocol):
+    fixture = NativeProviderFixture()
+    fixture.suite_count_after = 2
+    fixture.attempt_after = 3
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_ATTEMPT_CHECK"
+    assert "First observation: Check Suite listing changed" in result["providerDetail"]
+    assert "second observation: workflow attempt changed" in result["providerDetail"]
+    assert fixture.suite_reads == 4
+    assert fixture.run_reads == 2
+    assert not result["existingCheckReceiptReusable"]
+
+
+def test_regressed_attempt_is_not_retried(native_provider_protocol):
+    fixture = NativeProviderFixture()
+    fixture.attempt_after = 1
+    result = _native_provider_decision(fixture)
+    assert result["providerQualification"] == "UNKNOWN_WORKFLOW_CONTEXT"
+    assert fixture.run_reads == 2
+    assert fixture.suite_reads == 2
+    assert not result["existingCheckReceiptReusable"]
 
 
 def test_native_provider_current_attempt_not_numeric_id(native_provider_protocol):
@@ -452,6 +534,14 @@ def test_native_provider_ambiguity_and_incomplete_observation_fail_closed(mutati
         fixture.jobs[0]["check_run_url"] = "https://api.github.com/repos/ordivon-org/ordivon/check-runs/999"
     elif mutation == "attempt-drift":
         fixture.attempt_after = 3
+        original_api = fixture.api
+
+        def missing_generation(endpoint):
+            if "/attempts/3/jobs?" in endpoint:
+                return {"total_count": 0, "jobs": []}
+            return original_api(endpoint)
+
+        fixture.api = missing_generation
     elif mutation == "duplicate-named-job":
         fixture.jobs.append(fixture.job(fixture.checks[0]))
     result = _native_provider_decision(fixture)
