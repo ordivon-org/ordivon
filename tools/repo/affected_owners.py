@@ -150,8 +150,6 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     return tuple(aliases)
 
 
-# Verification admission is strict for executable owners. Read-only owner
-# discovery stays permissive so unknown paths remain inspectable.
 EXECUTABLE_OWNER_ROOTS = (
     "apps/",
     "services/",
