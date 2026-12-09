@@ -402,5 +402,73 @@ mod property_tests {
                 prop_assert!(preflight.newly_reserved_pids <= available);
             }
         }
+
+        /// The preflight filter is exactly `allows`, not a superset.
+        #[test]
+        fn retain_initially_feasible_keeps_exactly_the_allowed(
+            specs in arb_specs(0),
+            node in arb_node(),
+        ) {
+            let mut candidates = candidates_from(specs);
+            let preflight = SchedulerPreflight::default();
+            let expected: Vec<String> = candidates
+                .iter()
+                .filter(|candidate| preflight.allows(candidate, &node))
+                .map(|candidate| candidate.job.clone())
+                .collect();
+            preflight.retain_initially_feasible(&mut candidates, &node);
+            let observed: Vec<String> = candidates.iter().map(|c| c.job.clone()).collect();
+            prop_assert_eq!(observed, expected);
+        }
+
+        /// Dominant share is exactly the max of the three normalized dimensions.
+        #[test]
+        fn dominant_share_is_the_max_normalized_dimension(
+            cpu_usage in 0u64..1_000u64,
+            memory_usage in 0u64..(1u64 << 30),
+            pid_usage in 0u64..10_000u64,
+        ) {
+            let node = node_with(1_000, 1u64 << 30, 1u64 << 30);
+            let mut usage = BTreeMap::new();
+            usage.insert("a".to_string(), (cpu_usage, memory_usage, pid_usage));
+            let observed = dominant_share("a", &usage, &node);
+            let expected = (cpu_usage as f64 / 1_000.0)
+                .max(memory_usage as f64 / (1u64 << 30) as f64)
+                .max(pid_usage as f64 / 10_000.0);
+            prop_assert!((observed - expected).abs() < 1e-9, "{observed} vs {expected}");
+        }
+
+        /// Readback is the exact truth table of its four facts.
+        #[test]
+        fn readback_state_is_the_exact_truth_table(
+            attempt in prop::option::of(prop::sample::select(vec!["accepted", "running"])),
+            desired in prop::sample::select(vec!["run", "stop"]),
+            resolution in prop::option::of(prop::sample::select(vec!["succeeded", "failed"])),
+            allocated in any::<bool>(),
+        ) {
+            let value = scheduling_readback(
+                ResourceScheduling::default(),
+                attempt,
+                desired,
+                resolution,
+                allocated,
+            );
+            let pending = attempt == Some("accepted")
+                && desired == "run"
+                && resolution.is_none()
+                && !allocated;
+            let expected_state = if allocated {
+                "allocated"
+            } else if pending {
+                "pending"
+            } else {
+                "released"
+            };
+            prop_assert_eq!(value["state"].as_str(), Some(expected_state));
+            prop_assert_eq!(
+                value["pendingReason"].as_str(),
+                if pending { Some("cause_unobserved") } else { None }
+            );
+        }
     }
 }
