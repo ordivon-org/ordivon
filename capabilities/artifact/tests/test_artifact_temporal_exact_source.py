@@ -153,3 +153,42 @@ def test_worker_source_readiness_rejects_persistent_identity_mismatch(tmp_path,w
     ):
         with pytest.raises(RuntimeError, match="did not qualify"):
             deploy.worker_source_pid(root,timeout=0)
+
+
+def test_environment_bootstrap_consumes_protected_sealed_source_without_service(tmp_path):
+    repo = tmp_path / "checkout with spaces"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    source = repo / deploy.SUBTREE / "scripts"
+    source.mkdir(parents=True)
+    script = source / "artifact_temporal_deploy.py"
+    script.write_bytes(Path(deploy.__file__).read_bytes())
+    (source / "environment.py").write_text("locked environment source")
+    git("add", ".")
+    git("commit", "-qm", "qualified source")
+    revision = git("rev-parse", "HEAD")
+    remote = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(remote)], check=True)
+    git("remote", "add", "origin", str(remote))
+    with (
+        patch.object(deploy, "REPO", repo),
+        patch.object(deploy, "RELEASES", tmp_path / "sealed releases"),
+        patch.object(deploy, "__file__", str(script)),
+        patch.object(deploy, "active", side_effect=AssertionError("service consulted")),
+        patch.object(deploy, "temporal_sdk_version", side_effect=AssertionError("runtime consulted")),
+    ):
+        assert not deploy.environment_source_authority(repo / deploy.SUBTREE)
+        receipt = deploy.prepare_source(revision)
+        sealed = Path(receipt["sourceRoot"])
+        assert deploy.environment_source_authority(sealed)
+        assert not deploy.environment_source_authority(tmp_path / "unrelated")
+        with pytest.raises(RuntimeError, match="protected source"):
+            deploy.prepare_source(None)
+        (sealed / "scripts/environment.py").chmod(0o644)
+        assert not deploy.environment_source_authority(sealed)

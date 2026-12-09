@@ -30,9 +30,9 @@ import tempfile
 from typing import Any
 
 from artifact_core.contracts import sha256_file
+from scripts.artifact_temporal_deploy import environment_source_authority
 
 ROOT=Path(__file__).resolve().parents[1]
-MAIN=Path('/root/projects/ordivon/capabilities/artifact')
 LOCK_PATH=ROOT/'artifact-delivery/openxml-runtime-v1.lock.json'
 DOTNET_WRAPPER=ROOT/'scripts/artifact_openxml_dotnet_wrapper.py'
 VALIDATOR_WRAPPER=ROOT/'scripts/artifact_openxml_validator_wrapper.py'
@@ -262,14 +262,15 @@ def status(base:Path|None=None)->dict[str,Any]:
     return result
 
 def plan()->dict[str,Any]:
+    authorized=environment_source_authority(ROOT)
     lock=load_lock();issues=[]
     try:dotnet=nix_dotnet_status(lock);ng=nuget_sources(lock);spec=generation_spec(lock,dotnet,ng)
     except Exception as e:dotnet=None;ng=[];spec=None;issues.append(str(e))
     current=status(Path(lock['stableRoot']))
-    return {'schemaVersion':1,'kind':'artifact-openxml-environment-plan','mainSourceAuthority':ROOT.resolve()==MAIN.resolve(),'nixDotnetReady':dotnet is not None,'nugetClosureReady':bool(ng),'generationSpec':spec,'current':current,'issues':issues,'applyEligible':ROOT.resolve()==MAIN.resolve() and dotnet is not None and bool(ng)}
+    return {'schemaVersion':1,'kind':'artifact-openxml-environment-plan','mainSourceAuthority':authorized,'nixDotnetReady':dotnet is not None,'nugetClosureReady':bool(ng),'generationSpec':spec,'current':current,'issues':issues,'applyEligible':authorized and dotnet is not None and bool(ng)}
 
 def apply()->dict[str,Any]:
-    if ROOT.resolve()!=MAIN.resolve():raise RuntimeError('OpenXML environment apply is fenced to canonical /root/projects/ordivon/capabilities/artifact source')
+    if not environment_source_authority(ROOT):raise RuntimeError('Artifact environment apply requires prepared protected immutable source')
     lock=load_lock();ng=nuget_sources(lock);base=Path(lock['stableRoot']);base.mkdir(parents=True,exist_ok=True)
     # Keep the Nix-native temporary root alive until the durable generation
     # root has been registered and publication read back. No GC invocation.
