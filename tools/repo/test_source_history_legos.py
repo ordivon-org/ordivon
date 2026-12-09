@@ -11,23 +11,16 @@ from pathlib import Path
 from tools.repo import source_history_legos
 from tools.repo.source_history_legos import history
 
-from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git
+from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git, init_git, write_runtime_owner
 
 
 class SourceHistoryLegosTests(unittest.TestCase):
     def test_complete_graph_and_patch_equivalence_no_automatic_retirement(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-history-legos-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             owner = root / "tools/repo/owners.toml"
-            owner.parent.mkdir(parents=True)
-            owner.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(owner)
             (root / "README").write_text("base\n")
             git(root, "add", ".")
             git(root, "commit", "-qm", "base")
@@ -120,16 +113,9 @@ class SourceHistoryLegosTests(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory(prefix="ordivon-patch-id-semantic-") as temp:
             repo = Path(temp)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "Ordivon Test")
-            git(repo, "config", "user.email", "test@example.invalid")
+            init_git(repo)
             owner = repo / "tools/repo/owners.toml"
-            owner.parent.mkdir(parents=True)
-            owner.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(owner)
             source = repo / "services/runtime/consumer.py"
             source.parent.mkdir(parents=True)
             base = (
@@ -190,9 +176,7 @@ class SourceHistoryLegosTests(unittest.TestCase):
         # either commit being cherry-pick-equivalent or consumer-equivalent.
         with tempfile.TemporaryDirectory(prefix="ordivon-history-relocation-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             owner = root / "tools/repo/owners.toml"
             owner.parent.mkdir(parents=True)
             owner.write_text(
@@ -270,9 +254,7 @@ class SourceHistoryLegosTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="ordivon-literal-patch-id-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Patch oracle")
-            git(root, "config", "user.email", "patch-oracle@example.invalid")
+            init_git(root, "Patch oracle", "patch-oracle@example.invalid")
 
             def native(*args, data=None):
                 return subprocess.check_output(
@@ -386,16 +368,9 @@ class SourceHistoryLegosTests(unittest.TestCase):
         """Native tree entries, not presentation, determine historical owner demand."""
         with tempfile.TemporaryDirectory(prefix="ordivon-history-gitlink-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Source oracle")
-            git(root, "config", "user.email", "source-oracle@example.invalid")
+            init_git(root, "Source oracle", "source-oracle@example.invalid")
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             (root / "README").write_text("first")
             git(root, "add", ".")
             git(root, "commit", "-qm", "first nested identity")
@@ -450,16 +425,9 @@ class SourceHistoryLegosTests(unittest.TestCase):
     def test_merge_connectors_are_preserved_not_mistaken_for_patch_proofs(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-history-merge-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             (root / "README").write_text("base")
             git(root, "add", ".")
             git(root, "commit", "-qm", "base")
@@ -489,16 +457,9 @@ class SourceHistoryLegosTests(unittest.TestCase):
     def test_merge_conflict_resolution_has_real_owner_and_nonpatch_effect(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-history-resolution-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             consumer = root / "services/runtime/consumer.txt"
             consumer.parent.mkdir(parents=True)
             consumer.write_text("base\n")
@@ -544,16 +505,9 @@ class SourceHistoryLegosTests(unittest.TestCase):
         # Git paths are byte strings: line splitting or C-quoting changes owner identity.
         with tempfile.TemporaryDirectory(prefix="ordivon-history-weird-path-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             git(root, "add", ".")
             git(root, "commit", "-qm", "base")
             git(root, "branch", "remote-main")

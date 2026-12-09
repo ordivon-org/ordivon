@@ -9,16 +9,14 @@ from pathlib import Path
 
 from tools.repo import source_history_legos
 
-from tools.repo.source_history_test_support import git
+from tools.repo.source_history_test_support import git, init_git
 
 
 class AgentCompactSourceImpactTests(unittest.TestCase):
     def test_unchanged_scope_does_not_promote_proof_and_skips_expensive_members(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-agent-opaque-source-") as temp:
             repo = Path(temp)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "Agent Source CDC")
-            git(repo, "config", "user.email", "cdc@example.invalid")
+            init_git(repo, "Agent Source CDC", "cdc@example.invalid")
             impl = repo / "services/runtime/src/public.py"
             impl.parent.mkdir(parents=True)
             impl.write_text("def handle(): return 1\\n")
@@ -93,9 +91,7 @@ class SourceHistoryMembershipTests(unittest.TestCase):
         """Negative dependencies require querying the namespace, not only old files."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-membership-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             namespace = root / "services/runtime/providers"
             namespace.mkdir(parents=True)
             (namespace / "a.rs").write_text("healthy", encoding="utf-8")
@@ -149,9 +145,7 @@ class SourceHistoryMembershipTests(unittest.TestCase):
             prefix="ordivon-git-membership-fence-"
         ) as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             (root / "provider.txt").write_text("one", encoding="utf-8")
             git(root, "add", ".")
             git(root, "commit", "-qm", "base")
@@ -189,9 +183,7 @@ class SourceHistoryMembershipTests(unittest.TestCase):
         """One real Git delta must separate paths from negative namespace reads."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-delta-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             prefix = "services/runtime/registry/"
             directory = root / prefix
             directory.mkdir(parents=True)
@@ -258,9 +250,7 @@ class SourceHistoryMembershipTests(unittest.TestCase):
             # cannot alias each other's source-root or proof-dependency refs.
             second = root / "other-repository"
             second.mkdir()
-            git(second, "init", "-q", "-b", "main")
-            git(second, "config", "user.name", "Ordivon Test")
-            git(second, "config", "user.email", "test@example.invalid")
+            init_git(second)
             matching = second / prefix / "cas.rs"
             matching.parent.mkdir(parents=True)
             matching.write_text("state == accepted", encoding="utf8")
@@ -275,9 +265,7 @@ class SourceHistoryMembershipTests(unittest.TestCase):
         """Opposite Git branches are a comparison, not a previous/current transition."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-delta-history-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             path = root / "services" / "runtime" / "proving" / "a.rs"
             path.parent.mkdir(parents=True)
             path.write_text("base", encoding="utf8")

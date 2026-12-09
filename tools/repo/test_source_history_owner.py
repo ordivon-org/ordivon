@@ -8,16 +8,14 @@ from pathlib import Path
 from tools.repo import source_history_legos
 from tools.repo.source_history_legos import history
 
-from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git
+from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git, init_git, write_runtime_owner
 
 
 class SourceHistoryOwnerTests(unittest.TestCase):
     def test_declared_owner_with_no_commits_has_valid_zero_delta_view(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-empty-owner-cut-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
             manifest.parent.mkdir(parents=True)
             manifest.write_text(
@@ -97,16 +95,9 @@ class SourceHistoryOwnerTests(unittest.TestCase):
         # consumer-based permission to revive/retire a historical project.
         with tempfile.TemporaryDirectory(prefix="ordivon-unmapped-presence-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             shared = root / "both-present.txt"
             shared.write_text("base")
             absent = root / "both-absent.txt"
@@ -152,16 +143,9 @@ class SourceHistoryOwnerTests(unittest.TestCase):
     def test_owner_type_universe_is_bound_to_right_source_not_worktree(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-history-owners-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             git(root, "add", ".")
             git(root, "commit", "-qm", "base")
             git(root, "branch", "remote-main")
@@ -203,16 +187,9 @@ class SourceHistoryOwnerTests(unittest.TestCase):
         # despite not being a domain entry in owners.toml.
         with tempfile.TemporaryDirectory(prefix="ordivon-history-repo-owner-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(manifest)
             (root / "README").write_text("base\n")
             git(root, "add", ".")
             git(root, "commit", "-qm", "base")
@@ -237,9 +214,7 @@ class SourceHistoryOwnerTests(unittest.TestCase):
         # Commit source-bound evidence still uses the repo's native Owner type.
         with tempfile.TemporaryDirectory(prefix="ordivon-invalid-owner-source-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             manifest = root / "tools/repo/owners.toml"
             manifest.parent.mkdir(parents=True)
             manifest.write_text(

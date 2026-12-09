@@ -9,7 +9,7 @@ from pathlib import Path
 from tools.repo import source_history_legos
 from tools.repo.source_history_legos import history
 
-from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git
+from tools.repo.source_history_test_support import git, init_git, write_runtime_owner
 
 
 class SourceHistoryGitEnvironmentTests(unittest.TestCase):
@@ -32,9 +32,7 @@ class SourceHistoryGitEnvironmentTests(unittest.TestCase):
             actual, foreign = root / "actual", root / "foreign"
             for repo in (actual, foreign):
                 repo.mkdir()
-                git(repo, "init", "-q")
-                git(repo, "config", "user.name", "History Env CDC")
-                git(repo, "config", "user.email", "history@example.invalid")
+                init_git(repo, "History Env CDC", "history@example.invalid", init_args=("-q",))
                 (repo / "init.txt").write_text(repo.name + "\\n")
                 git(repo, "add", ".")
                 git(repo, "commit", "-qm", "initial")
@@ -72,9 +70,7 @@ class ExactCommitIdentityTests(unittest.TestCase):
         """A full Git object ID is not necessarily an exact commit ID."""
         with tempfile.TemporaryDirectory(prefix="ordivon-exact-commit-") as temp:
             repo = Path(temp)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "SourceCut Test")
-            git(repo, "config", "user.email", "cdc@example.invalid")
+            init_git(repo, "SourceCut Test", "cdc@example.invalid")
             git(repo, "commit", "--allow-empty", "-qm", "base")
             before = git(repo, "rev-parse", "HEAD")
             git(repo, "tag", "-a", "-m", "before", "before")
@@ -98,9 +94,7 @@ class ExactCommitIdentityTests(unittest.TestCase):
     def test_exact_membership_rejects_noncommit_and_missing_object(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-exact-object-") as temp:
             repo = Path(temp)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "SourceCut Test")
-            git(repo, "config", "user.email", "cdc@example.invalid")
+            init_git(repo, "SourceCut Test", "cdc@example.invalid")
             git(repo, "commit", "--allow-empty", "-qm", "base")
             commit = git(repo, "rev-parse", "HEAD")
             tree = git(repo, "rev-parse", "HEAD^{tree}")
@@ -123,9 +117,7 @@ class NativeGitGraftIsolationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="ordivon-graft-source-cdc-") as temp:
             repo = Path(temp)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "Formal Source CDC")
-            git(repo, "config", "user.email", "formal@example.invalid")
+            init_git(repo, "Formal Source CDC", "formal@example.invalid")
             target = repo / "sources" / "owner.py"
             target.parent.mkdir(parents=True)
             target.write_text("VALUE = 1\n")
@@ -182,9 +174,7 @@ class SourceHistoryGraphCompletenessTests(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory(prefix="ordivon-r21-shallow-graph-") as temp:
             repo = Path(temp)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "R2.1 Graph CDC")
-            git(repo, "config", "user.email", "graph@example.invalid")
+            init_git(repo, "R2.1 Graph CDC", "graph@example.invalid")
             path = repo / "source"
             for i in range(3):
                 path.write_text(f"revision={i}\n")
@@ -241,9 +231,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
         # claiming one canonical ancestor would lose provenance information.
         with tempfile.TemporaryDirectory(prefix="ordivon-history-crisscross-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "-b", "left")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root, init_args=("-q", "-b", "left"))
             owner = root / "tools/repo/owners.toml"
             owner.parent.mkdir(parents=True)
             owner.write_text(
@@ -274,9 +262,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
     def test_source_cut_ignores_git_replace(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            git(root, "init", "-q")
-            git(root, "config", "user.name", "Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root, "Test", "test@example.invalid", init_args=("-q",))
             (root / "sources").mkdir()
             p = root / "sources" / "a.txt"
             p.write_text("original")
@@ -296,9 +282,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
             outer = Path(temp)
             source = outer / "source"
             source.mkdir()
-            git(source, "init", "-q", "-b", "main")
-            git(source, "config", "user.name", "Ordivon Test")
-            git(source, "config", "user.email", "test@example.invalid")
+            init_git(source)
             prefix = "services/runtime/providers/"
             provider = source / prefix / "cas.rs"
             provider.parent.mkdir(parents=True)
@@ -324,9 +308,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
             # automatically the same authority, even when blobs are equal.
             unrelated = outer / "unrelated"
             unrelated.mkdir()
-            git(unrelated, "init", "-q", "-b", "main")
-            git(unrelated, "config", "user.name", "Ordivon Test")
-            git(unrelated, "config", "user.email", "test@example.invalid")
+            init_git(unrelated)
             another = unrelated / prefix / "cas.rs"
             another.parent.mkdir(parents=True)
             another.write_text("accepted", encoding="utf-8")
@@ -341,9 +323,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
         """A replace ref must not turn divergent commits into a valid temporal delta."""
         with tempfile.TemporaryDirectory(prefix="ordivon-ancestry-spoof-") as td:
             root = Path(td)
-            git(root, "init", "-q")
-            git(root, "config", "user.name", "Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root, "Test", "test@example.invalid", init_args=("-q",))
             (root / "a").write_text("A")
             git(root, "add", ".")
             git(root, "commit", "-qm", "A")
@@ -378,9 +358,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
         """A 64-byte-format object name is not a shortened SHA-1 source cut."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-sha256-sourcecut-") as temp:
             root = Path(temp)
-            git(root, "init", "-q", "--object-format=sha256")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root, init_args=("-q", "--object-format=sha256"))
             namespace = root / "providers"
             namespace.mkdir()
             (namespace / "a.rs").write_text("pass", encoding="utf8")
@@ -427,9 +405,7 @@ class SourceHistoryIdentityTests(unittest.TestCase):
         # SourceCut solely because the local checkout grafts a fake parent.
         with tempfile.TemporaryDirectory(prefix="ordivon-legacy-graft-") as td:
             repo = Path(td)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "SourceCut Test")
-            git(repo, "config", "user.email", "cdc@example.invalid")
+            init_git(repo, "SourceCut Test", "cdc@example.invalid")
             first = repo / "scope" / "first.rs"
             first.parent.mkdir(parents=True)
             first.write_text("pub fn first() {}\n")
@@ -469,16 +445,9 @@ class SourceHistoryIdentityTests(unittest.TestCase):
         """Every DAG-count and merge-parent read must share exact Git semantics."""
         with tempfile.TemporaryDirectory(prefix="ordivon-history-graft-") as td:
             repo = Path(td)
-            git(repo, "init", "-q", "-b", "main")
-            git(repo, "config", "user.name", "Ordivon Test")
-            git(repo, "config", "user.email", "test@example.invalid")
+            init_git(repo)
             owner = repo / "tools/repo/owners.toml"
-            owner.parent.mkdir(parents=True)
-            owner.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(owner)
             base_file = repo / "services/runtime/base.txt"
             base_file.parent.mkdir(parents=True)
             base_file.write_text("base")
@@ -511,16 +480,9 @@ class SourceHistoryIdentityTests(unittest.TestCase):
         """Exact Git DAG and patch paths must not change under refs/replace."""
         with tempfile.TemporaryDirectory(prefix="ordivon-history-replace-") as td:
             root = Path(td)
-            git(root, "init", "-q", "-b", "main")
-            git(root, "config", "user.name", "Ordivon Test")
-            git(root, "config", "user.email", "test@example.invalid")
+            init_git(root)
             owner = root / "tools/repo/owners.toml"
-            owner.parent.mkdir(parents=True)
-            owner.write_text(
-                CANONICAL_OWNER_HEADER
-                + '[[owners]]\nname = "runtime"\nroot = "services/runtime/"\n'
-                + 'verify_task = "runtime:verify"\n'
-            )
+            write_runtime_owner(owner)
             path = root / "services/runtime/contract.txt"
             path.parent.mkdir(parents=True)
             path.write_text("base\n", encoding="utf-8")
