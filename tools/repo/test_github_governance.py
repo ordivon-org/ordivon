@@ -329,10 +329,17 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-        for lane in ("root-preflight", "repo-mechanics", "owner-verification"):
-            history = next(step for step in workflow["jobs"][lane]["steps"]
-                           if step["name"] == "Preserve Authority registration history across Git changes")
-            self.assertEqual(history["run"].strip(), "bash tools/repo/verify_authority_history.sh")
+        jobs = workflow["jobs"]
+        history_calls = [
+            (lane, step)
+            for lane, job in jobs.items()
+            for step in job.get("steps", [])
+            if "bash tools/repo/verify_authority_history.sh" in step.get("run", "")
+        ]
+        self.assertEqual([lane for lane, _ in history_calls], ["root-preflight"])
+        self.assertIn("root-preflight", jobs["owner-verification"]["needs"])
+        self.assertIn("root-preflight", jobs["root-verification"]["needs"])
+        self.assertEqual(history_calls[0][1]["run"].strip(), "bash tools/repo/verify_authority_history.sh")
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             checker = folder / "python3"
