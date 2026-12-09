@@ -35,12 +35,29 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
                 resolved = {row["name"]: row["version"] for row in lock["package"]}
                 self.assertEqual(resolved["temporalio"], expected)
         self.assertEqual(version("temporalio"), expected)
-    def test_launcher_duplicate_policy(self):
-        text=(ROOT/'scripts/artifact_temporal_launch.py').read_text();self.assertIn('WorkflowIDReusePolicy.REJECT_DUPLICATE',text);self.assertIn('WorkflowIDConflictPolicy.FAIL',text);self.assertIn('signal-trust',text)
-    def test_receipt_fence_replays_same_build(self):
-        m=load_support()
+    def test_receipt_replay_preserves_committed_state_and_detects_drift(self):
+        m = load_support()
         with tempfile.TemporaryDirectory() as d:
-            ex=m.ReceiptFencedArtifactExecutor(Path(d)/'state');req=ROOT/'artifact-delivery/examples/presentation-native-smoke-request-r1.json';v={'operationId':'test/build/same','request':{'path':str(req),'sha256':hashlib.sha256(req.read_bytes()).hexdigest()}};a=ex.build(v);b=ex.build(v);self.assertFalse(a['replayed']);self.assertTrue(b['replayed']);self.assertEqual(a['roles']['artifact']['sha256'],b['roles']['artifact']['sha256']);self.assertEqual(a['roles']['artifact']['path'],b['roles']['artifact']['path'])
+            ex = m.ReceiptFencedArtifactExecutor(Path(d) / "state")
+            req = ROOT / "artifact-delivery/examples/presentation-native-smoke-request-r1.json"
+            value = {"operationId": "test/build/replay-drift", "request": {
+                "path": str(req), "sha256": hashlib.sha256(req.read_bytes()).hexdigest()}}
+            first = ex.build(value)
+            directory = Path(first["operationDirectory"])
+            def snapshot():
+                return {p.relative_to(directory): p.read_bytes()
+                        for p in directory.rglob("*") if p.is_file()}
+            committed = snapshot()
+            self.assertFalse(first["replayed"])
+            second = ex.build(value)
+            self.assertTrue(second["replayed"])
+            self.assertEqual(first["roles"], second["roles"])
+            self.assertEqual(committed, snapshot())
+            artifact = Path(first["roles"]["artifact"]["path"])
+            artifact.write_bytes(artifact.read_bytes() + b"drift")
+            with self.assertRaisesRegex(RuntimeError, "committed operation output drift"):
+                ex.build(value)
+
     def test_receipt_fence_rejects_operation_id_collision(self):
         m=load_support()
         with tempfile.TemporaryDirectory() as d:
@@ -56,12 +73,6 @@ class TemporalArtifactDeliveryContractTests(unittest.TestCase):
         m=load_support()
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);state=root/'state';ex=m.ReceiptFencedArtifactExecutor(state);req=ROOT/'artifact-delivery/examples/presentation-native-smoke-request-r1.json';oid='test/build/abandoned';key=operation_key('build',oid);abandoned=state/'operations'/'build'/key;abandoned.mkdir(parents=True);(abandoned/'partial.bin').write_bytes(b'partial');value={'operationId':oid,'request':{'path':str(req),'sha256':hashlib.sha256(req.read_bytes()).hexdigest()}};result=ex.build(value);self.assertFalse(result['replayed']);self.assertFalse((abandoned/'partial.bin').exists());self.assertTrue((abandoned/'activity-receipt.json').is_file())
-
-    def test_committed_output_drift_fails_closed(self):
-        m=load_support()
-        with tempfile.TemporaryDirectory() as d:
-            ex=m.ReceiptFencedArtifactExecutor(Path(d)/'state');req=ROOT/'artifact-delivery/examples/presentation-native-smoke-request-r1.json';value={'operationId':'test/build/drift','request':{'path':str(req),'sha256':hashlib.sha256(req.read_bytes()).hexdigest()}};result=ex.build(value);artifact=Path(result['roles']['artifact']['path']);artifact.write_bytes(artifact.read_bytes()+b'drift')
-            with self.assertRaisesRegex(RuntimeError,'committed operation output drift'):ex.build(value)
 
     @pytest.mark.integration
     def test_package_activity_uses_oci_layout_and_receipt_fences_every_blob(self):
@@ -169,3 +180,41 @@ def test_artifact_worker_service_fail_closed_for_carrier_integrity():
     assert "StartLimitIntervalSec=5min" in unit
     assert "StartLimitBurst=6" in unit
     assert "RestartSec=2s" in unit
+
+def test_launcher_duplicate_policy(tmp_path, monkeypatch, capsys):
+    import asyncio
+    import sys
+    from unittest.mock import AsyncMock, Mock
+
+    from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import artifact_temporal_launch as launcher
+    from artifact_temporal_workflow import ARTIFACT_WORKFLOW, TRUST_MATERIAL_SIGNAL
+
+    request = tmp_path / "request.json"
+    request.write_text("{}")
+    material = tmp_path / "material.json"
+    envelope = {"trustPolicy": {"path": "fixture-policy", "sha256": "a" * 64}, "bundles": {}, "signerIds": {}}
+    material.write_text(json.dumps(envelope))
+    handle = Mock(id="fixture", first_execution_run_id="run", signal=AsyncMock())
+    client = Mock(start_workflow=AsyncMock(return_value=handle), get_workflow_handle=Mock(return_value=handle))
+    monkeypatch.setattr(launcher.Client, "connect", AsyncMock(return_value=client))
+
+    monkeypatch.setattr(sys, "argv", ["launcher", "start", "--request", str(request), "--workflow-id", "fixture"])
+    assert asyncio.run(launcher.main_async()) == 0
+    client.start_workflow.assert_awaited_once_with(
+        ARTIFACT_WORKFLOW,
+        {"request": {"path": str(request), "sha256": hashlib.sha256(request.read_bytes()).hexdigest()},
+         "allowLocalUnsignedDevelopment": False},
+        id="fixture", task_queue="ordivon-artifact",
+        id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+        id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+    )
+    assert json.loads(capsys.readouterr().out)["status"] == "STARTED"
+
+    monkeypatch.setattr(sys, "argv", ["launcher", "signal-trust", "--workflow-id", "fixture", "--trust-material", str(material)])
+    assert asyncio.run(launcher.main_async()) == 0
+    client.get_workflow_handle.assert_called_once_with("fixture")
+    handle.signal.assert_awaited_once_with(TRUST_MATERIAL_SIGNAL, envelope)
+    assert json.loads(capsys.readouterr().out)["status"] == "SIGNALLED"
