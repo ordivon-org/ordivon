@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Immutable PG candidate snapshot. Dominant shares are rescored after every
 /// successful allocation; execution plans need not be queried or decoded again.
+#[derive(Clone)]
 pub(super) struct PendingCandidate {
     pub(super) priority: i16,
     pub(super) order: usize,
@@ -150,4 +151,256 @@ pub(in super::super) fn scheduling_readback(
         "request": request,
         "pendingReason": if pending {Some("cause_unobserved")} else {None}
     })
+}
+
+#[cfg(test)]
+mod property_tests {
+    use super::*;
+    use crate::resource_scheduling::{NodeResources, ResourceRequest};
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    fn node_with(cpu: u64, total_memory: u64, available_memory: u64) -> NodeResources {
+        NodeResources {
+            cpu_millis: cpu,
+            memory_total_bytes: total_memory,
+            memory_available_bytes: available_memory,
+            pid_capacity: Some(10_000),
+            pids_available: Some(10_000),
+            cpu_pressure: Some(0.0),
+            memory_pressure: Some(0.0),
+            io_pressure: Some(0.0),
+            kernel_low_memory: None,
+        }
+    }
+
+    fn candidate_at(
+        owner: &str,
+        priority: i16,
+        order: usize,
+        cpu: u32,
+        memory: u64,
+        pids: u32,
+    ) -> PendingCandidate {
+        PendingCandidate {
+            priority,
+            order,
+            job: format!("job-{order}"),
+            principal: owner.into(),
+            attempt_id: format!("attempt-{order}"),
+            workspace_id: format!("workspace-{owner}"),
+            spec: ResourceScheduling {
+                resources: ResourceRequest {
+                    cpu_millis: cpu,
+                    memory_bytes: memory.max(1),
+                    pids,
+                    io_intensive: false,
+                },
+                owner: owner.into(),
+                priority,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn candidates_from(specs: Vec<(String, i16, u32, u64, u32)>) -> Vec<PendingCandidate> {
+        specs
+            .into_iter()
+            .enumerate()
+            .map(|(order, (owner, priority, cpu, memory, pids))| {
+                candidate_at(&owner, priority, order, cpu, memory, pids)
+            })
+            .collect()
+    }
+
+    type Spec = (String, i16, u32, u64, u32);
+
+    fn arb_specs(min: usize) -> impl Strategy<Value = Vec<Spec>> {
+        proptest::collection::vec(
+            (
+                prop::sample::select(vec!["a", "b", "c", "d"]).prop_map(|owner| owner.to_string()),
+                -2i16..3,
+                0u32..2_000,
+                1u64..(1u64 << 30),
+                1u32..64,
+            ),
+            min..8,
+        )
+    }
+
+    fn arb_node() -> impl Strategy<Value = NodeResources> {
+        (1u64..5_000, 1u64..(8u64 << 30), 1u64..(8u64 << 30))
+            .prop_map(|(cpu, total, available)| node_with(cpu, total, available.min(total)))
+    }
+
+    proptest! {
+        /// Selection is total, in bounds, and deterministic.
+        #[test]
+        fn selection_is_total_deterministic_and_in_bounds(specs in arb_specs(0), node in arb_node()) {
+            let candidates = candidates_from(specs);
+            let usage = BTreeMap::new();
+            let first = next_candidate(&candidates, &usage, &node);
+            let second = next_candidate(&candidates, &usage, &node);
+            prop_assert_eq!(first, second);
+            prop_assert_eq!(first.is_some(), !candidates.is_empty());
+            if let Some(index) = first {
+                prop_assert!(index < candidates.len());
+            }
+        }
+
+        /// A unique highest priority always wins, regardless of share or order.
+        #[test]
+        fn unique_highest_priority_wins(specs in arb_specs(1), node in arb_node()) {
+            let candidates = candidates_from(specs);
+            let max = candidates.iter().map(|c| c.priority).max().unwrap();
+            if candidates.iter().filter(|c| c.priority == max).count() == 1 {
+                let picked = &candidates[next_candidate(&candidates, &BTreeMap::new(), &node).unwrap()];
+                prop_assert_eq!(picked.priority, max);
+            }
+        }
+
+        /// With equal priority and zero recorded usage, FIFO order decides.
+        #[test]
+        fn equal_priority_zero_share_is_fifo(specs in arb_specs(1), node in arb_node()) {
+            let mut specs = specs;
+            for spec in &mut specs {
+                spec.1 = 0;
+            }
+            let candidates = candidates_from(specs);
+            let picked = &candidates[next_candidate(&candidates, &BTreeMap::new(), &node).unwrap()];
+            prop_assert_eq!(picked.order, 0);
+        }
+
+        /// Order is an explicit field: reversing positions cannot change the winner.
+        #[test]
+        fn position_permutation_does_not_change_the_winner(specs in arb_specs(1), node in arb_node()) {
+            let candidates = candidates_from(specs);
+            let usage = BTreeMap::new();
+            let picked = next_candidate(&candidates, &usage, &node).map(|i| candidates[i].job.clone());
+            let mut reversed = candidates.clone();
+            reversed.reverse();
+            let picked_after = next_candidate(&reversed, &usage, &node).map(|i| reversed[i].job.clone());
+            prop_assert_eq!(picked, picked_after);
+        }
+
+        /// A lower live dominant share outranks a higher share at equal priority,
+        /// even when the lower-share candidate arrived later.
+        #[test]
+        fn lower_share_wins_at_equal_priority(high in 1u32..1_000u32) {
+            let node = node_with(1_000, 1 << 30, 1 << 30);
+            let candidates = vec![
+                candidate_at("a", 0, 0, high, 1, 1),
+                candidate_at("b", 0, 1, 10, 1, 1),
+            ];
+            let mut usage = BTreeMap::new();
+            usage.insert("a".to_string(), (u64::from(high), 0, 0));
+            usage.insert("b".to_string(), (0, 0, 0));
+            let picked = &candidates[next_candidate(&candidates, &usage, &node).unwrap()];
+            prop_assert_eq!(picked.spec.owner.as_str(), "b");
+        }
+
+        /// Duplicate accounting is rejected and cannot double-charge the preflight.
+        #[test]
+        fn duplicate_allocation_is_rejected_without_changing_reservations(
+            cpu in 1u32..1_000,
+            memory in 1u64..(1u64 << 20),
+            pids in 1u32..32,
+        ) {
+            let candidate = candidate_at("a", 0, 0, cpu, memory, pids);
+            let mut preflight = SchedulerPreflight::default();
+            prop_assert!(preflight.record_allocation(&candidate));
+            let before = (
+                preflight.reserved_cpu,
+                preflight.newly_reserved_memory,
+                preflight.newly_reserved_pids,
+            );
+            prop_assert!(!preflight.record_allocation(&candidate));
+            prop_assert_eq!(
+                (
+                    preflight.reserved_cpu,
+                    preflight.newly_reserved_memory,
+                    preflight.newly_reserved_pids,
+                ),
+                before
+            );
+        }
+
+        /// Recording an allowed candidate makes an over-capacity successor infeasible.
+        #[test]
+        fn recorded_allocation_tightens_capacity(capacity in 100u64..10_000u64, request in 1u64..99u64) {
+            let node = node_with(capacity, 1 << 30, 1 << 30);
+            let first = candidate_at("a", 0, 0, request as u32, 1, 1);
+            let mut preflight = SchedulerPreflight::default();
+            prop_assert!(preflight.allows(&first, &node));
+            prop_assert!(preflight.record_allocation(&first));
+            let remaining = capacity - request;
+            let successor = candidate_at("b", 0, 1, (remaining + 1) as u32, 1, 1);
+            prop_assert!(!preflight.allows(&successor, &node));
+        }
+
+        /// An already-accepted Attempt resumes even when the node is hostile.
+        #[test]
+        fn accepted_attempt_bypasses_admission_limits(cpu in 1u32..2_000, memory in 1u64..(1u64 << 20)) {
+            let candidate = candidate_at("a", 0, 0, cpu, memory, 1);
+            let mut preflight = SchedulerPreflight::default();
+            preflight.active_attempts.insert(candidate.attempt_id.clone());
+            let hostile = NodeResources {
+                cpu_millis: 0,
+                memory_total_bytes: 0,
+                memory_available_bytes: 0,
+                pid_capacity: Some(0),
+                pids_available: Some(0),
+                cpu_pressure: Some(100.0),
+                memory_pressure: Some(100.0),
+                io_pressure: Some(100.0),
+                kernel_low_memory: Some(true),
+            };
+            prop_assert!(preflight.allows(&candidate, &hostile));
+        }
+
+        /// Kernel low-memory denies every fresh candidate regardless of size.
+        #[test]
+        fn kernel_low_memory_denies_fresh_candidates(cpu in 0u32..100) {
+            let candidate = candidate_at("a", 0, 0, cpu, 1, 1);
+            let mut node = node_with(10_000, 1 << 30, 1 << 30);
+            node.kernel_low_memory = Some(true);
+            prop_assert!(!SchedulerPreflight::default().allows(&candidate, &node));
+        }
+
+        /// An exclusive lease on a Workspace denies any second access to it.
+        #[test]
+        fn exclusive_lease_denies_a_second_candidate(cpu in 1u32..100) {
+            let candidate = candidate_at("a", 0, 0, cpu, 1, 1);
+            let node = node_with(10_000, 1 << 30, 1 << 30);
+            let mut preflight = SchedulerPreflight::default();
+            preflight
+                .leases
+                .insert(candidate.workspace_id.clone(), vec![Default::default()]);
+            prop_assert!(!preflight.allows(&candidate, &node));
+        }
+
+        /// A whole admission sequence: recorded reservations are exactly the sum
+        /// of accepted candidates and never exceed observed capacity.
+        #[test]
+        fn recorded_reservations_are_the_exact_sum(specs in arb_specs(0), node in arb_node()) {
+            let candidates = candidates_from(specs);
+            let mut preflight = SchedulerPreflight::default();
+            let (mut cpu, mut memory, mut pids) = (0u64, 0u64, 0u64);
+            for candidate in &candidates {
+                if preflight.allows(candidate, &node) && preflight.record_allocation(candidate) {
+                    cpu += u64::from(candidate.spec.resources.cpu_millis);
+                    memory += candidate.spec.resources.memory_bytes;
+                    pids += u64::from(candidate.spec.resources.pids);
+                }
+            }
+            prop_assert_eq!(preflight.reserved_cpu, cpu);
+            prop_assert_eq!(preflight.newly_reserved_memory, memory);
+            prop_assert_eq!(preflight.newly_reserved_pids, pids);
+            prop_assert!(preflight.reserved_cpu <= node.cpu_millis);
+            prop_assert!(preflight.newly_reserved_memory <= node.memory_available_bytes);
+            if let Some(available) = node.pids_available {
+                prop_assert!(preflight.newly_reserved_pids <= available);
+            }
+        }
+    }
 }
