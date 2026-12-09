@@ -1,10 +1,13 @@
 """Deliberate counterexamples to the SQL source/dialect gate."""
 import ast
+import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tools.repo.check_sql_dialects import (
     OSQUERY_DEFAULT_TIMEOUT_SECONDS,
@@ -27,6 +30,23 @@ from tools.repo.check_sql_dialects import (
 )
 
 
+@contextmanager
+def _isolated_git_fixture_directory():
+    """Bind temporary Git fixtures to their own repository, not the caller's."""
+    local_variables = set(
+        subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True
+        ).splitlines()
+    )
+    environment = {
+        key: value for key, value in os.environ.items() if key not in local_variables
+    }
+    with tempfile.TemporaryDirectory() as directory, patch.dict(
+        os.environ, environment, clear=True
+    ):
+        yield directory
+
+
 def _sqlite_transaction_only_lines(text: str) -> list[int]:
     """Find direct sqlite3.connect used as a context: transactions != close."""
     root = ast.parse(text)
@@ -44,6 +64,49 @@ def _sqlite_transaction_only_lines(text: str) -> list[int]:
 
 
 class SQLDialectBoundaryTests(unittest.TestCase):
+    def test_temporary_git_fixture_does_not_inherit_foreign_repository(self):
+        with _isolated_git_fixture_directory() as directory:
+            foreign = Path(directory) / "foreign"
+            subprocess.run(["git", "init", "-q", str(foreign)], check=True)
+            (foreign / "foreign.sql").write_text("SELECT 1;", encoding="utf-8")
+            subprocess.run(["git", "-C", str(foreign), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(foreign), "-c", "user.name=Fixture",
+                 "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"],
+                check=True,
+            )
+            git_dir = foreign / ".git"
+            before = {
+                name: (git_dir / name).read_bytes()
+                for name in ("config", "index", "HEAD")
+            }
+            head = subprocess.check_output(["git", "-C", str(foreign), "rev-parse", "HEAD"])
+            inherited = {
+                "GIT_DIR": str(git_dir),
+                "GIT_WORK_TREE": str(foreign),
+                "GIT_INDEX_FILE": str(git_dir / "index"),
+            }
+            with patch.dict(os.environ, inherited):
+                with _isolated_git_fixture_directory() as nested:
+                    repo = Path(nested)
+                    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                    (repo / "own.sql").write_text("SELECT 2;", encoding="utf-8")
+                    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+                    self.assertEqual(tracked_sql(repo), ["own.sql"])
+                self.assertEqual(
+                    {key: os.environ[key] for key in inherited}, inherited
+                )
+            self.assertEqual(
+                {name: (git_dir / name).read_bytes() for name in before}, before
+            )
+            self.assertEqual(
+                subprocess.check_output(["git", "-C", str(foreign), "rev-parse", "HEAD"]),
+                head,
+            )
+            self.assertEqual(tracked_sql(foreign), ["foreign.sql"])
+            self.assertEqual((foreign / "foreign.sql").read_text(encoding="utf-8"), "SELECT 1;")
+
+
     def test_direct_sqlite_transaction_context_requires_native_close(self):
         """Owner test code may not mistake transaction commit for fd lifecycle."""
         tracked = subprocess.check_output(
@@ -130,7 +193,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
             "capabilities/demo/store.js": 'require("node:sqlite");\n',
             "capabilities/demo/store.mjs": 'import("node:sqlite");\n',
         }
-        with tempfile.TemporaryDirectory() as directory:
+        with _isolated_git_fixture_directory() as directory:
             root = Path(directory)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             for path, source in cases.items():
@@ -228,7 +291,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         )
 
     def test_core_sqlite_source_symlink_replacement_fails_closed(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with _isolated_git_fixture_directory() as directory:
             root = Path(directory)
             repo = root / "repo"
             target = repo / "services/runtime/rogue.py"
@@ -416,7 +479,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         self.assertLessEqual(max(OSQUERY_TIMEOUT_SECONDS.values()), 120)
 
     def test_tracked_sql_symlink_cannot_certify_external_source(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with _isolated_git_fixture_directory() as directory:
             root = Path(directory)
             outside = root / "external-query"
             outside.write_text("SELECT 1;", encoding="utf-8")
@@ -429,7 +492,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
                 tracked_sql(repo)
 
     def test_tracked_sql_rejects_parent_directory_symlink_drift(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with _isolated_git_fixture_directory() as directory:
             root = Path(directory)
             repo = root / "repo"
             (repo / "queries").mkdir(parents=True)
@@ -448,7 +511,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
                 tracked_sql(repo)
 
     def test_git_index_symlink_cannot_be_masked_by_local_regular_file(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with _isolated_git_fixture_directory() as directory:
             root = Path(directory)
             repo = root / "repo"
             repo.mkdir()
@@ -464,7 +527,7 @@ class SQLDialectBoundaryTests(unittest.TestCase):
                 tracked_sql(repo)
 
     def test_git_tracked_sql_parent_symlink_inside_checkout_is_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with _isolated_git_fixture_directory() as directory:
             repo = Path(directory) / "repo"
             (repo / "queries").mkdir(parents=True)
             (repo / "queries" / "sample.sql").write_text("SELECT 1;", encoding="utf-8")
