@@ -31,8 +31,7 @@ try:
         campaign_census,
         compile_campaign,
     )
-    from sqlite_conversation_materializer import SQLiteConversationMaterializer
-    from materialization_reconciliation_archive import project_archive
+    from materialization_reconciliation_archive import project_ledger_doctor
     from sqlite_conversation_binding import (
         ConversationBindingConflict,
         SQLiteConversationBindingStore,
@@ -56,8 +55,7 @@ except ModuleNotFoundError:
         campaign_census,
         compile_campaign,
     )
-    from scripts.sqlite_conversation_materializer import SQLiteConversationMaterializer
-    from scripts.materialization_reconciliation_archive import project_archive
+    from scripts.materialization_reconciliation_archive import project_ledger_doctor
     from scripts.sqlite_conversation_binding import (
         ConversationBindingConflict,
         SQLiteConversationBindingStore,
@@ -1864,30 +1862,16 @@ class BrowserlessAutomationService:
     def doctor(self) -> dict:
         health = self._doctor_browser_substrate_health()
 
-        class Noop:
-            def materialize(self, request):
-                raise AssertionError
-
-            def reconcile(self, request):
-                raise AssertionError
-
-        ledger = SQLiteConversationMaterializer(self.config.ledger, Noop()).doctor()
-        archive = project_archive(
+        ledger = project_ledger_doctor(
             self.config.ledger,
             self.config.state_root / "materialization-reconciliation-archive.json",
         )
-        ledger = {
-            **ledger,
-            "historicalArchivedUnresolved": archive["activeArchivedUnresolved"],
-            "actionableUnresolved": archive["actionableUnresolved"],
-            "actionableEffectOutcomeAmbiguous": archive["actionableEffectOutcomeAmbiguous"],
-            "actionableHumanRequired": archive["actionableHumanRequired"],
-            "administrativeArchive": archive,
-        }
         return {
             "schemaVersion": 1,
             "kind": "ordivon.browserless-agent-automation-doctor",
-            "healthy": health["healthy"] and ledger["healthy"] and archive["healthy"],
+            "healthy": (
+                health["healthy"] and ledger["healthy"] and ledger["administrativeArchive"]["healthy"]
+            ),
             "browserSubstrate": health,
             "providerBoundaryPolicy": provider_boundary_policy(),
             "ledger": ledger,
