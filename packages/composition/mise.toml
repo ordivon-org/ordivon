@@ -168,11 +168,14 @@ import pathlib
 import sys
 path = pathlib.Path(sys.argv[1])
 source = path.read_text(encoding="utf-8")
-old = '    /' + chr(92) + ' receiptAttemptBinding = "attempt-bound"'
-new = '    /' + chr(92) + ' receiptAttemptBinding ' + chr(92) + 'in {"attempt-bound", "foreign"}'
-if source.count(old) != 1:
+old = '    /' + chr(92) + ' verifiedEpoch = epoch'
+new = '    /' + chr(92) + ' verifiedEpoch <= epoch'
+start = source.index("HostAccept ==")
+end = source.index("Next ==", start)
+block = source[start:end]
+if block.count(old) != 1:
     raise SystemExit("Host receipt mutation target missing or ambiguous")
-path.write_text(source.replace(old, new, 1), encoding="utf-8")
+path.write_text(source[:start] + block.replace(old, new, 1) + source[end:], encoding="utf-8")
 PY_FOREIGN_RECEIPT_RED
   if (
     cd "$red_dir"
@@ -182,9 +185,9 @@ PY_FOREIGN_RECEIPT_RED
     exit 1
   fi
   if ! grep -Fq "Error: Invariant NoHostAcceptanceWithoutAttemptBoundReceipt is violated." "$probe_output" ||
-     ! grep -Fq 'receiptAttemptBinding = "foreign"' "$probe_output"; then
+     ! grep -Fq 'verifiedEpoch = 0' "$probe_output"; then
     cat "$probe_output" >&2
-    echo "TLC guard mutation did not produce a named foreign-receipt counterexample" >&2
+    echo "TLC guard mutation did not produce a named unbound-receipt counterexample" >&2
     exit 1
   fi
   echo "TLC foreign receipt Host-guard mutation negative control: PASS"
@@ -196,11 +199,14 @@ import pathlib
 import sys
 path = pathlib.Path(sys.argv[1])
 source = path.read_text(encoding="utf-8")
-old = '    /' + chr(92) + ' receiptAttemptBinding ' + chr(92) + 'in {"none", "foreign"}'
-new = '    /' + chr(92) + ' receiptAttemptBinding = "none"'
-if source.count(old) != 1:
+old = '    /' + chr(92) + ' verifiedEpoch # epoch'
+new = old + "\\n    /" + chr(92) + ' receiptAttemptBinding # "foreign"'
+start = source.index("RuntimeBindCommittedReceipt ==")
+end = source.index("AuthorityAdvanceEpoch ==", start)
+block = source[start:end]
+if block.count(old) != 1:
     raise SystemExit("Runtime receipt recovery mutation target missing or ambiguous")
-path.write_text(source.replace(old, new, 1), encoding="utf-8")
+path.write_text(source[:start] + block.replace(old, new, 1) + source[end:], encoding="utf-8")
 PY_FOREIGN_RECOVERY_RED
   if (
     cd "$red_dir"
@@ -216,6 +222,92 @@ PY_FOREIGN_RECOVERY_RED
     exit 1
   fi
   echo "TLC foreign receipt recovery mutation negative control: PASS"
+  # Conditional progress must not be vacuous: both an adverse initial
+  # consumer witness with a qualified replacement available and actual
+  # qualified acceptance must be reachable.
+  for pair in "bad-evidence-recovery-probe BadEvidenceWithAvailableRecoveryIsUnreachable" "qualified-acceptance-probe QualifiedAcceptanceIsUnreachable"; do
+    read -r probe_name invariant <<< "$pair"
+    rc=0
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "Lego21OwnerBoundary.$probe_name.cfg" Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
+    if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant $invariant is violated." "$probe_output" ||
+       ! grep -Fq 'qualifiedEvidenceAvailable = TRUE' "$probe_output"; then
+      cat "$probe_output" >&2
+      echo "TLC qualified progress reachability not established: $invariant" >&2
+      exit 1
+    fi
+    echo "TLC $invariant nonvacuity: PASS"
+  done
+  # Remove the recovery guard's ability to replace a first wrong witness.
+  # The independently stated ENABLED property must fail, not just parse.
+  cp Lego21OwnerBoundary.tla Lego21OwnerBoundary.direct-local.cfg "$red_dir/"
+  python3 - "$red_dir/Lego21OwnerBoundary.tla" <<'PY_CONSUMER_RECOVERY_RED'
+import pathlib
+import sys
+path = pathlib.Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+start = source.index("ConsumerBindQualifiedEvidence ==")
+end = source.index("HostAccept ==", start)
+block = source[start:end]
+old = '    /' + chr(92) + ' (consumerEvidence # "matching" ' + chr(92) + '/ sourceEvidenceBinding # "admission-bound")'
+new = '    /' + chr(92) + ' consumerEvidence = "none"'
+if block.count(old) != 1:
+    raise SystemExit("Consumer recovery mutation target missing or ambiguous")
+path.write_text(source[:start] + block.replace(old, new) + source[end:], encoding="utf-8")
+PY_CONSUMER_RECOVERY_RED
+  rc=0
+  (cd "$red_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla) >"$probe_output" 2>&1 || rc=$?
+  if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant NoBadEvidenceBlocksQualifiedRecovery is violated." "$probe_output"; then
+    cat "$probe_output" >&2
+    echo "TLC consumer recovery mutation failed to falsify invariant" >&2
+    exit 1
+  fi
+  echo "TLC consumer recovery mutation negative control: PASS"
+  # Weak fairness does not force acceptance when repeated foreign receipts
+  # intermittently disable HostAccept. Require an actual liveness counterexample.
+  rc=0
+  java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.weak-acceptance-probe.cfg Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
+  if [[ "$rc" -ne 13 ]] || ! grep -Fq "Temporal properties were violated" "$probe_output" ||
+     ! grep -Fq "Back to state" "$probe_output" ||
+     ! grep -Fq 'qualifiedEvidenceAvailable = TRUE' "$probe_output"; then
+    cat "$probe_output" >&2
+    echo "TLC weak acceptance fairness mutation failed to expose liveness counterexample" >&2
+    exit 1
+  fi
+  echo "TLC weak acceptance fairness negative control: PASS"
+  # Keep hostile observations, real epoch invalidation and requalification
+  # reachable. A matching-looking presentation alone must remain unqualified.
+  for pair in "foreign-after-acceptance-probe ForeignAfterAcceptanceIsUnreachable" "revoked-history-probe RevokedHistoricalAcceptanceIsUnreachable" "requalified-epoch-probe RequalifiedSecondEpochIsUnreachable" "unbound-matching-probe MatchingPresentationWithoutBindingIsUnreachable"; do
+    read -r probe_name invariant <<< "$pair"
+    rc=0
+    java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config "Lego21OwnerBoundary.$probe_name.cfg" Lego21OwnerBoundary.tla >"$probe_output" 2>&1 || rc=$?
+    if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant $invariant is violated." "$probe_output"; then
+      cat "$probe_output" >&2
+      exit 1
+    fi
+    echo "TLC $invariant nonvacuity: PASS"
+  done
+  # Stale epoch qualification must not authorize current acceptance.
+  cp Lego21OwnerBoundary.tla Lego21OwnerBoundary.direct-local.cfg "$red_dir/"
+  python3 - "$red_dir/Lego21OwnerBoundary.tla" <<'PY_STALE_EPOCH_RED'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+old = '    /' + chr(92) + ' verifiedEpoch = epoch'
+start = s.index("HostAccept ==")
+end = s.index("Next ==", start)
+block = s[start:end]
+assert block.count(old) == 1
+p.write_text(s[:start] + block.replace(old, '    /' + chr(92) + ' verifiedEpoch > 0') + s[end:])
+PY_STALE_EPOCH_RED
+  rc=0
+  (cd "$red_dir"; java -XX:+UseParallelGC -cp "$ORDIVON_TLA_TOOLS_JAR" tlc2.TLC -workers 1 -config Lego21OwnerBoundary.direct-local.cfg Lego21OwnerBoundary.tla) >"$probe_output" 2>&1 || rc=$?
+  if [[ "$rc" -ne 12 ]] || ! grep -Fq "Error: Invariant NoHostAcceptanceWithoutAttemptBoundReceipt is violated." "$probe_output" ||
+     ! grep -Fq 'epoch = 2' "$probe_output" || ! grep -Fq 'verifiedEpoch = 1' "$probe_output"; then
+    cat "$probe_output" >&2
+    exit 1
+  fi
+  echo "TLC stale epoch qualification negative control: PASS"
   formal_cut_after="$(sha256sum "${formal_cut_files[@]}")"
   if [[ "$formal_cut_before" != "$formal_cut_after" ]]; then
     echo "TLC SourceCut input bytes changed during this verification window: UNKNOWN" >&2
