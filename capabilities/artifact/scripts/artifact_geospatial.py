@@ -74,7 +74,8 @@ def sql_identifier(value: str) -> str:
 
 def sqlite_json(path: Path, sql: str) -> tuple[int, Any, str]:
     p = run([str(SQLITE), "-json", str(path), sql])
-    value: Any = None
+    # SQLite JSON mode emits no bytes for a successful zero-row result.
+    value: Any = [] if p.returncode == 0 and not p.stdout.strip() else None
     if p.stdout.strip():
         try:
             value = json.loads(p.stdout)

@@ -59,6 +59,43 @@ class ArtifactGeospatialTests(unittest.TestCase):
             self.assertTrue(value['attributeCrossView']['exactMatch'])
             self.assertEqual(value['featureBounds']['featureCount'],3)
 
+    def test_sqlite_json_distinguishes_empty_rows_from_query_failure(self):
+        if not MODULE.SQLITE.is_file():
+            self.skipTest("required SQLite unavailable")
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "empty.sqlite"
+            subprocess.run([str(MODULE.SQLITE), str(db),
+                            "CREATE TABLE items(id INTEGER);"], check=True)
+            rc, rows, _ = MODULE.sqlite_json(db, "SELECT * FROM items;")
+            self.assertEqual((rc, rows), (0, []))
+            rc, rows, _ = MODULE.sqlite_json(db, "SELECT count(*) AS n FROM items;")
+            self.assertEqual((rc, rows), (0, [{"n": 0}]))
+            rc, rows, _ = MODULE.sqlite_json(db, "SELECT * FROM missing;")
+            self.assertNotEqual(rc, 0)
+            self.assertIsNone(rows)
+
+    def test_empty_geopackage_satisfies_zero_feature_contract(self):
+        self.require_tools()
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            source = build_gpkg(root)
+            gpkg = root / "empty.gpkg"
+            subprocess.run(
+                [str(OGR2OGR), "-f", "GPKG", str(gpkg), str(source), "places",
+                 "-where", "code < 0", "-dsco", "VERSION=1.4",
+                 "-lco", "GEOMETRY_NAME=geom"],
+                check=True, capture_output=True, text=True,
+            )
+            contract = json.loads(BASE.read_text())
+            contract["layer"].update(minimumFeatures=0, maximumFeatures=0)
+            contract_path = root / "zero.json"
+            contract_path.write_text(json.dumps(contract))
+            value = MODULE.verify_geopackage(gpkg, contract_path, root / "evidence")
+            self.assertEqual(value["status"], "PASS", value)
+            self.assertEqual(value["featureBounds"]["featureCount"], 0)
+            self.assertTrue(value["attributeCrossView"]["exactMatch"])
+            self.assertEqual(value["attributeCrossView"]["rowCount"], 0)
+
     def test_sqlite_validity_does_not_launder_bad_geopackage_application_id(self):
         self.require_tools()
         with tempfile.TemporaryDirectory() as d:
