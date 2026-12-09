@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
-import tempfile
 import unittest
 
 from anc_canonical import canonical_digest
@@ -21,7 +19,8 @@ from ordivon_harness.ordivon.model import (
 )
 from ordivon_harness.ordivon.agent_bridge import HarnessAgentBridge
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
-from ordivon_harness.sqlite_store import SQLiteHarnessStore
+from ordivon_harness.postgres_store import PostgresHarnessStore
+from tests.pg_test_support import isolated_harness_schema
 from ordivon_harness.standalone import StandaloneHarnessRunner
 from ordivon_harness.structured_result_conformance import (
     JSON_SCHEMA_DRAFT_2020_12_URI,
@@ -338,9 +337,7 @@ class StructuredResultConformanceTests(unittest.TestCase):
             completion_contract
         )
         clock = FixedClock()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            store = SQLiteHarnessStore.initialize(root)
+        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract, clock_ms=clock)
             bridge = CountingDomainGateBridge(run_contract, continuity)
@@ -362,7 +359,6 @@ class StructuredResultConformanceTests(unittest.TestCase):
                 bridge.validated_summaries[0],
                 encode_structured_completion_result(completion_contract, valid),
             )
-            store.close()
 
     def test_runner_rejects_invalid_result_then_accepts_corrected_result(self) -> None:
         completion_contract = completion()
@@ -379,9 +375,7 @@ class StructuredResultConformanceTests(unittest.TestCase):
             completion_contract
         )
         clock = FixedClock()
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "state"
-            store = SQLiteHarnessStore.initialize(root)
+        with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
             store.create_run(run_contract)
             continuity = EventSourcedRunContinuity(store, run_contract, clock_ms=clock)
             bridge = HarnessAgentBridge(run_contract, continuity)
@@ -407,7 +401,6 @@ class StructuredResultConformanceTests(unittest.TestCase):
             rejected = [event for event in result.trace.events if event.kind == "conclusion_rejected"]
             self.assertEqual(len(rejected), 1)
             self.assertEqual(rejected[0].payload["errorKind"], "model_correctable")
-            store.close()
 
 
 if __name__ == "__main__":
