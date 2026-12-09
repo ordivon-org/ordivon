@@ -797,7 +797,9 @@ exit 0
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = {step["name"]: step for step in required_ci_steps(workflow)}
-        selected = steps["Verify affected owners"]["run"]
+        selected = steps["Verify affected owners"]["run"].replace(
+            "$" + "{{ github.run_id }}", "123456789"
+        )
         formal_step = steps["Verify changed core Formal source"]
         self.assertEqual(formal_step["if"], "steps.affected.outputs.formal == 'true'")
         self.assertIn("KANI_HOME", formal_step["env"])
@@ -854,6 +856,7 @@ exit 0
             env["MISE_TRUSTED_CONFIG_PATHS"] = str(ROOT)
             env.update({
                 "RUNNER_TEMP": str(folder),
+                "PAPER_PG_PORT": "15432",  # fixture metadata; fake mise performs no DB I/O
                 "MISE_RECORD": str(log),
                 "FORMAL_MOCK_RECEIPT": str(report_path),
                 "FORMAL_FAKE_BINARY_DIR": str(folder / "fake-formal-tool-binaries"),
@@ -879,7 +882,10 @@ exit 0
             )
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(
-                log.read_text().splitlines(), ["run runtime:verify", "run host:queue"]
+                log.read_text().splitlines(), ["run runtime:verify",
+                 "--cd services/runtime run test:postgres-registry:physical",
+                 "--cd services/runtime run test:postgres-registry:quint-physical",
+                 "run host:queue"]
             )
             dedicated = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
@@ -889,7 +895,10 @@ exit 0
             self.assertEqual(dedicated.returncode, 0, dedicated.stderr)
             self.assertEqual(
                 log.read_text().splitlines(),
-                ["run runtime:verify", "run host:queue",
+                ["run runtime:verify",
+                 "--cd services/runtime run test:postgres-registry:physical",
+                 "--cd services/runtime run test:postgres-registry:quint-physical",
+                 "run host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
 
@@ -1107,6 +1116,12 @@ exit 0
             )
             self.assertEqual(failure.returncode, 37)
             self.assertEqual(log.read_text().splitlines(), ["run runtime:verify"])
+            # The port belongs to the disposable CI service, not an implicit
+            # production/default libpq connection.
+            env.pop("PAPER_PG_PORT")
+            missing_port = actual_queue(["runtime:verify"], formal="false")
+            self.assertEqual(missing_port.returncode, 44, missing_port.stderr)
+            self.assertEqual(log.read_text(), "")
             no_formal = actual_queue(["host:queue"], formal="false")
             self.assertEqual(no_formal.returncode, 0)
             self.assertEqual(log.read_text().splitlines(), ["run host:queue"])
@@ -1123,7 +1138,7 @@ exit 0
         }
         queue_script = steps["Verify affected owners"]["run"].replace(
             "$" + "{{ steps.affected.outputs.formal }}", "true"
-        )
+        ).replace("$" + "{{ github.run_id }}", "123456789")
         formal_script = steps["Verify changed core Formal source"]["run"]
         mechanics = steps["Repository mechanics"]["run"]
         for script in (queue_script, mechanics):
@@ -1234,6 +1249,7 @@ exit 0
             record = work / "mise-record.txt"
             env = os.environ.copy()
             env["RUNNER_TEMP"] = str(work)
+            env["PAPER_PG_PORT"] = "15432"  # fixture metadata; no actual connection
             env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
             env["MISE_RECORD"] = str(record)
             env["FORMAL_MOCK_RECEIPT"] = str(report)
@@ -1253,7 +1269,9 @@ exit 0
                 )
 
             for script, calls in (
-                (queue_script, ["run runtime:verify"]),
+                (queue_script, ["run runtime:verify",
+                                "--cd services/runtime run test:postgres-registry:physical",
+                                "--cd services/runtime run test:postgres-registry:quint-physical"]),
                 (formal_script, ["install", "-C tools/formal exec -- kani --version", "run formal:verify"]),
             ):
                 accepted = invoke(script)
