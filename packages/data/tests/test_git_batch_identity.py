@@ -12,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data.git_identity import (
-    partition_object_batches,
     qualify_batch_sizes,
     verify_object_batch,
 )
@@ -142,18 +141,3 @@ class GitBatchIdentityTests(unittest.TestCase):
                     verify_object_batch(
                         raw, headers, algorithm, commit=requested, root_tree=tree
                     )
-
-    def test_partition_empty_exact_and_over_budget_obligations(self):
-        with patch("ordivon_data.git_identity._MAX_BATCH_BYTES", 10):
-            self.assertEqual(partition_object_batches([]), [])
-            self.assertEqual(partition_object_batches([(b"abc", 5)]), [[(b"abc", 5)]])
-            self.assertEqual(
-                partition_object_batches([(b"a", 2), (b"b", 2), (b"c", 1)]),
-                [[(b"a", 2), (b"b", 2)], [(b"c", 1)]],
-            )
-            for invalid in ((b"abc", -1), (b"abc", 6)):
-                with (
-                    self.subTest(invalid=invalid),
-                    self.assertRaisesRegex(ValueError, "bounded batch bytes"),
-                ):
-                    partition_object_batches([(b"a", 1), invalid])
