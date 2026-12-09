@@ -57,13 +57,58 @@ def test_grafana_has_immutable_tempo_datasource() -> None:
 
 
 def test_trace_playbook_keeps_tempo_cold_by_default_and_has_explicit_acceptance() -> None:
-    text = (ROOT / "ansible/observability-traces.yml").read_text(encoding="utf-8")
-    assert "tempo_image:" in text
-    assert "podman, image, exists" in text
-    assert "Keep Tempo cold by default" in text
-    assert "Start Tempo for explicit trace acceptance" in text
-    assert "http://127.0.0.1:3200/ready" in text
-    assert "ordivon_trace_observability_acceptance" in text
+    from jinja2 import Environment, StrictUndefined
+    import yaml
+
+    play = yaml.safe_load(
+        (ROOT / "ansible/observability-traces.yml").read_text(encoding="utf-8")
+    )[0]
+    flag = "ordivon_trace_observability_acceptance"
+    assert play["vars"][flag] is False
+    assert play["vars"]["tempo_image"]
+    tasks = play["tasks"]
+    admissions = [
+        i for i, task in enumerate(tasks)
+        if task.get("ansible.builtin.command", {}).get("argv")
+        == ["/usr/bin/podman", "image", "exists", "{{ tempo_image }}"]
+    ]
+    assert len(admissions) == 1
+    transitions = [
+        (i, task, task["ansible.builtin.systemd_service"])
+        for i, task in enumerate(tasks)
+        if task.get("ansible.builtin.systemd_service", {}).get("name")
+        == "ordivon-tempo.service"
+    ]
+    readiness = [
+        (i, task) for i, task in enumerate(tasks)
+        if task.get("ansible.builtin.uri", {}).get("url")
+        == "http://127.0.0.1:3200/ready"
+    ]
+    assert len(transitions) == 2
+    assert len(readiness) == 1
+    env = Environment(undefined=StrictUndefined)
+    # Only the two supported Boolean inputs are modeled here.
+    env.filters["bool"] = bool
+
+    def selected(task, acceptance):
+        condition = task.get("when")
+        return condition is None or bool(
+            env.compile_expression(condition)(**{flag: acceptance})
+        )
+
+    for acceptance in (False, True):
+        active = [(i, args) for i, task, args in transitions
+                  if selected(task, acceptance)]
+        assert len(active) == 1
+        index, args = active[0]
+        assert admissions[0] < index
+        assert args["enabled"] is False
+        assert args["state"] == ("started" if acceptance else "stopped")
+        checks = [i for i, task in readiness if selected(task, acceptance)]
+        if acceptance:
+            assert len(checks) == 1 and index < checks[0]
+        else:
+            assert not checks
 
 
 def test_heavy_profile_includes_tempo_without_boot_enablement() -> None:
