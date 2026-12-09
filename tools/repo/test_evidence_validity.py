@@ -1431,7 +1431,11 @@ def test_ci_formal_receipt_published_only_after_existing_scoped_validator():
     )
     assert "name: ordivon-core-formal-" + chr(36) + "{{ github.sha }}-attempt-" + chr(36) + "{{ github.run_attempt }}" in selected
     origin = 'git --no-replace-objects show "$cut:tools/repo/formal_github_origin.py"'
-    assert workflow.index(validation) < workflow.index(origin) < workflow.index(publishing)
+    assert workflow.count(origin) == 2
+    early = workflow.index(origin)
+    late = workflow.index(origin, early + len(origin))
+    assert early < workflow.index("mise install", early) < workflow.index(validation) < late < workflow.index(publishing)
+    assert "python3 - --check-only" in workflow[early:workflow.index("mise install", early)]
     assert "ordivon-core-formal-report.json" in selected
     assert "if-no-files-found: error" in selected
 
@@ -1516,6 +1520,34 @@ def original_event_git(tmp_path):
     event_path.write_text(json.dumps(event))
     env["GITHUB_EVENT_PATH"] = str(event_path)
     return repo, git, initial, base, head, cut, report, env, event
+
+
+def test_formal_origin_precheck_rejects_stale_event_before_proof(original_event_git, tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from formal_github_origin import PRODUCER
+
+    repo, git, initial, _base, _head, cut, report, env, event = original_event_git
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    code = git("show", cut + ":" + PRODUCER)
+    command = [sys.executable, "-", "--check-only"]
+    result = subprocess.run(command, input=code, cwd=repo, env={**os.environ, **env},
+                            text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(path.read_text()) == report
+    stale = dict(event, pull_request=dict(event["pull_request"], base={"sha": initial}))
+    stale_path = tmp_path / "stale.json"
+    stale_path.write_text(json.dumps(stale))
+    result = subprocess.run(command, input=code, cwd=repo,
+                            env={**os.environ, **env, "GITHUB_EVENT_PATH": str(stale_path)},
+                            text=True, capture_output=True, check=False)
+    assert result.returncode != 0
+    assert "original PR event and native Git parents disagree" in result.stderr
+    assert json.loads(path.read_text()) == report
 
 
 def test_formal_origin_executes_committed_producer_preserves_report(original_event_git, tmp_path):

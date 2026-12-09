@@ -216,8 +216,17 @@ def read_json(path, limit=MAX_BYTES):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path)
+    parser.add_argument("report", type=Path, nargs="?")
+    parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
+    if args.check_only:
+        if args.report is not None:
+            parser.error("--check-only does not accept a report")
+        event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]), MAX_EVENT_BYTES)
+        capture_origin(Path.cwd(), os.environ, event)
+        return
+    if args.report is None:
+        parser.error("report is required")
     report = read_json(args.report)
     if (
         not isinstance(report, dict)

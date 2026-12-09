@@ -318,6 +318,11 @@ jobs:
             echo "ERROR: Formal executable source differs from exact Git HEAD" >&2
             exit 43
           }
+          # Reject an unqualifiable original event before expensive proof work.
+          # The same strict producer revalidates the event before publication.
+          cut="$(git --no-replace-objects rev-parse HEAD)"
+          git --no-replace-objects show "$cut:tools/repo/formal_github_origin.py" |
+            python3 - --check-only
           cd tools/formal
           mise install
           cd ../..
