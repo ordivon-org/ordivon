@@ -12,7 +12,7 @@ set -euo pipefail
 uv lock --check
 uv sync --locked
 uv run ruff check .
-uv run python -m pytest --ignore=tests/test_workstation_consequences.py
+env -u ORDIVON_PICT_EXECUTABLE uv run python -m pytest --ignore=tests/test_workstation_consequences.py
 (
   cd providers/cloudflare
   pnpm install --frozen-lockfile
@@ -83,5 +83,5 @@ run = """
 set -euo pipefail
 pict=$(nix --extra-experimental-features 'nix-command flakes' build --impure --no-write-lock-file --no-link --print-out-paths --expr 'let f = builtins.getFlake ("path:" + toString ./workstation/nix); in import ./workstation/nix/pict.nix f.inputs.nixpkgs.legacyPackages.x86_64-linux')
 export ORDIVON_PICT_EXECUTABLE="$pict/bin/pict"
-python -m unittest discover -s tests -p pict_backup_transition_contract.py -v
+uv run --locked python -m pytest -o addopts= -q -s tests/test_backup_transition.py -k test_capacity_matrix
 """
