@@ -250,4 +250,7 @@ ForeignTerminalReceiptIsUnreachable ==
 WrongSourceEvidenceIsUnreachable ==
     ~(consumerEvidence = "matching" /\ sourceEvidenceBinding = "different-source")
 
+(* Positive progress cover: a normal authorized Work must be able to complete. *)
+HostAcceptanceUnreachable == host # "accepted"
+
 =============================================================================
