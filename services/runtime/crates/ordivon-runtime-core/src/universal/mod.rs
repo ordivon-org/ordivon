@@ -32,7 +32,7 @@ pub use types::{
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CompactWorkspaceReadResult,
     CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, WorkspaceChangeCursor,
     WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
-    WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
+    WorkspaceChangePageResult, WorkspaceAge24Fence, WorkspaceCloseRequest, WorkspaceCloseResult,
     WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
     WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
     WorkspaceFileRequest, WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation,

@@ -271,12 +271,13 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           active_at_get: bool = False,
                           integration_ref: str = "refs/remotes/origin/main",
                           second_success: bool = False,
-                          require_owner_disposition: bool = False):
+                          require_owner_disposition: bool = False,
+                          native_age24: bool = False):
         import argparse
         from unittest.mock import patch
         import time
 
-        future_ms = int((time.time() + 6 * 3600) * 1000)
+        future_ms = int((time.time() + (30 if native_age24 else 6) * 3600) * 1000)
         policy_path = self.policy_file(
             allow, pinned=pinned, released=owner_released
         )
@@ -294,6 +295,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             policy_file=policy_path,
             integration_ref=integration_ref,
             require_owner_disposition=require_owner_disposition,
+            native_age24=native_age24,
         )
         # Isolated PG projection only. Real Git worktrees, status, commits and
         # durable retention refs are used. Native PG close is a separate owner.
@@ -330,13 +332,22 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         "activeJobIds": (["job-new"] if active_at_get else []),
                         "sourceRepo": str(self.enclosing.repo.resolve()),
                         "currentHeadRevision": self.enclosing.head,
-                        "createdAtMs": future_ms - 7 * 3600 * 1000,
+                        "createdAtMs": future_ms - (31 if native_age24 else 7) * 3600 * 1000,
                         "sourceStateDigest": "sha256:" + "f" * 64,
                     }
                 if name == "workspace.close":
                     assert parameters["force"] is False
                     assert parameters["consumerReleased"] is False
                     assert parameters["expectedSourceStateDigest"] == "sha256:" + "f" * 64
+                    if native_age24:
+                        row = job_rows.get(workspace_id)
+                        assert parameters["age24Fence"] == {
+                            "createdMs": future_ms - 31 * 3600 * 1000,
+                            "jobCount": 1 if row else 0,
+                            "latestJob": [row[0], "job-fixture"] if row else None,
+                        }
+                    else:
+                        assert "age24Fence" not in parameters
                     if close_transport_uncertain:
                         raise TimeoutError("the test transport has no effect receipt")
                     self.enclosing.git(
@@ -351,7 +362,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                             "lost", "orphaned", "no_job", "active"}
         job_rows = {} if job_case == "no_job" else {
             self.workspace.name: (
-                future_ms - 5 * 3600 * 1000,
+                future_ms - (25 if native_age24 else 5) * 3600 * 1000,
                 job_case if job_case != "active" else None,
                 1 if job_case == "active" else 0,
             )
@@ -365,6 +376,9 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 return_value={"ORDIVON_PG_BIND": "127.0.0.1:0", "ORDIVON_PG_TOKEN": "test"},
             ),
             patch.object(mod, "_jobs", return_value=job_rows),
+            patch.object(mod, "_job_projection", return_value={
+                k: (*v, 1, v[0], "job-fixture") for k, v in job_rows.items()
+            }),
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
             patch.object(mod.time, "time", return_value=future_ms / 1000),
@@ -372,6 +386,19 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         ):
             report = mod.run(args)
         return report, client
+
+    def test_native_age24_exact_generation_reaches_close_and_uncertain_receipt(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, native_age24=True, close_transport_uncertain=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertEqual(report["closed"], [])
+        self.assertTrue(report["errors"][0]["recoveryRequired"])
+        request = report["errors"][0]["closeRequest"]
+        self.assertEqual(request["age24Fence"]["jobCount"], 1)
+        self.assertEqual(request["age24Fence"]["latestJob"][1], "job-fixture")
+        self.assertFalse(request["consumerReleased"])
+        self.assertTrue(self.workspace.exists())
 
     def test_real_git_dry_run_respects_installed_unintegrated_policy(self):
         disabled, _ = self.run_operator_plan(allow=False)
@@ -826,6 +853,8 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                                      {"ws-reclaim": (1000, "succeeded", 0)})
                     self.assertEqual(mod._jobs(effective, ["missing"]), {})
                     self.assertEqual(mod._jobs(effective, []), {})
+                    self.assertEqual(mod._job_projection(effective, ["ws-reclaim"]),
+                                     {"ws-reclaim": (1000, "succeeded", 0, 1, 1000, "j")})
                     # Exercise late events/attempts, equal creation timestamps,
                     # unresolved Jobs, duplicate scope IDs and unrelated history.
                     for job_id, workspace_id, created, resolution in (

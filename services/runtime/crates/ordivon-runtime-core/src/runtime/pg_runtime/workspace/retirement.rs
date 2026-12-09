@@ -58,12 +58,7 @@ pub(super) fn require_recent_pg_job_consumer_continuation(
 // count/latest identity catches an admission with the same timestamp, provided
 // the durable Job ledger is append-only. A persistent generation is required
 // if ledger compaction can remove/rewrite Jobs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WorkspaceAge24Fence {
-    pub(crate) created_ms: u128,
-    pub(crate) job_count: i64,
-    pub(crate) latest_job: Option<(i64, String)>,
-}
+use universal::WorkspaceAge24Fence;
 
 const WORKSPACE_AGE_24H_MS: u128 = 86_400_000;
 
@@ -159,25 +154,8 @@ impl PgRuntime {
         &self,
         request: &WorkspaceCloseRequest,
     ) -> RuntimeResult<WorkspaceCloseResult> {
-        self.close_workspace_with_age24(request, None)
-    }
-
-    /// Internal native R2 candidate; the caller/transport must supply an
-    /// observed age witness. No new registry or cleanup authority.
-    pub(crate) fn close_workspace_age24(
-        &self,
-        request: &WorkspaceCloseRequest,
-        expected: &WorkspaceAge24Fence,
-    ) -> RuntimeResult<WorkspaceCloseResult> {
-        if request.consumer_released || request.expected_source_state_digest.is_none() {
-            return Err(RuntimeError::new(
-                RuntimeErrorCode::WorkspaceStateMismatch,
-                "age-qualified retirement requires exact source CAS without a consumer-release assertion",
-                Some("expectedSourceStateDigest"),
-                false,
-            ));
-        }
-        self.close_workspace_with_age24(request, Some(expected))
+        request.validate_shape().map_err(super::super::error::map_universal_error)?;
+        self.close_workspace_with_age24(request, request.age24_fence.as_ref())
     }
 
     fn close_workspace_with_age24(

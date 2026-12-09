@@ -12,7 +12,7 @@ pub use workspace_identity::GitWorkspaceCreateRequest;
 mod workspace_lifecycle;
 pub(crate) use workspace_lifecycle::WorkspaceRecord;
 pub use workspace_lifecycle::{
-    CompactWorkspaceOpenResult, WorkspaceCloseRequest, WorkspaceCloseResult,
+    CompactWorkspaceOpenResult, WorkspaceAge24Fence, WorkspaceCloseRequest, WorkspaceCloseResult,
     WorkspaceClosureDisposition,
 };
 

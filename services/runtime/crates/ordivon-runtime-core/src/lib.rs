@@ -37,7 +37,7 @@ pub use universal::{
     CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, UniversalExecError,
     UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceChangeCursor, WorkspaceChangeEntry,
     WorkspaceChangeKind, WorkspaceChangePageRequest, WorkspaceChangePageResult,
-    WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceClosureDisposition,
+    WorkspaceAge24Fence, WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceClosureDisposition,
     WorkspaceContentMetadata, WorkspaceContentReadResult, WorkspaceContentRequest,
     WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult, WorkspaceFileRequest,
     WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation, WorkspaceMutationMode,

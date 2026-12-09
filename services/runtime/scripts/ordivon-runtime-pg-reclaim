@@ -253,9 +253,9 @@ def _other_repo_managed_workspaces(
     return found
 
 
-def _jobs(
+def _job_projection(
     environment: dict[str, str], workspace_ids: list[str] | None = None,
-) -> dict[str, tuple[int, str | None, int]]:
+) -> dict[str, tuple[int, str | None, int, int, int, str]]:
     """Read a small PG projection; native close rechecks physical authority."""
     import psycopg
     from psycopg import sql
@@ -287,7 +287,10 @@ def _jobs(
         SELECT workspace_id, MAX(last_activity_ms) AS last_ms,
                (ARRAY_AGG(resolution ORDER BY created_at_ms DESC, job_id DESC))[1]
                    AS last_resolution,
-               COUNT(*) FILTER (WHERE resolution IS NULL) AS nonterminal
+               COUNT(*) FILTER (WHERE resolution IS NULL) AS nonterminal,
+               COUNT(*) AS job_count, MAX(created_at_ms) AS latest_created_ms,
+               (ARRAY_AGG(job_id ORDER BY created_at_ms DESC, job_id DESC))[1]
+                   AS latest_job_id
           FROM activity GROUP BY workspace_id
     """).format(schema=sql.Identifier(schema))
     with psycopg.connect(environment["ORDIVON_PG_DSN"], connect_timeout=8) as connection:
@@ -301,7 +304,13 @@ def _jobs(
             if writer != ("QUALIFIED_WRITER", environment["ORDIVON_PG_SOURCE_SHA256"], True):
                 raise RuntimeError("installed PostgreSQL source has no current qualified writer")
             rows = connection.execute(query, (workspace_ids, workspace_ids)).fetchall()
-    return {row[0]: (row[1], row[2], row[3]) for row in rows}
+    return {row[0]: tuple(row[1:]) for row in rows}
+
+
+def _jobs(
+    environment: dict[str, str], workspace_ids: list[str] | None = None,
+) -> dict[str, tuple[int, str | None, int]]:
+    return {k: v[:3] for k, v in _job_projection(environment, workspace_ids).items()}
 
 def _unintegrated_head(
     repo: Path, head: str, integration_ref: str = "refs/remotes/origin/main"
@@ -404,8 +413,10 @@ def run(args: argparse.Namespace) -> dict:
         raise ValueError("configured GC integration ref is unavailable")
     if root != WORKSPACE_ROOT:
         raise ValueError("PG Runtime must own the exact Workspace root")
-    if not (repo / ".git").exists() and not (repo / ".git").is_file():
-        raise ValueError("sourceRepo is not a Git authority")
+    if not (repo / ".git").exists():
+        bare = _git(repo, "rev-parse", "--is-bare-repository")
+        if bare.returncode or bare.stdout.strip() != "true":
+            raise ValueError("sourceRepo is not a Git authority")
     if args.min_age_hours < 1 or args.min_age_hours > 168:
         raise ValueError("retention hours must be between 1 and 168")
     policy = _retention_policy(args.policy_file)
@@ -428,7 +439,13 @@ def run(args: argparse.Namespace) -> dict:
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
-    recent = _jobs(env, sorted(registered_ids))
+    native_age24 = getattr(args, "native_age24", False)
+    projection = _job_projection(env, sorted(registered_ids)) if native_age24 else {}
+    recent = (
+        {k: (v[4], v[1], v[2]) for k, v in projection.items()}
+        if native_age24 else _jobs(env, sorted(registered_ids))
+    )
+    results["nativeAge24"] = native_age24
     # Directories without a Git worktree identity are NOT deletion candidates.
     # Report their cardinality so persistent orphans cannot disappear from
     # resource-cost accounting just because this adapter cannot close them.
@@ -471,7 +488,9 @@ def run(args: argparse.Namespace) -> dict:
             changed_at_ms = path.stat().st_ctime * 1000
         except FileNotFoundError:
             skip("workspace_disappeared");continue
-        if changed_at_ms > now - retention_ms:
+        if native_age24:
+            retention_ms = max(retention_ms, 86_400_000)
+        if not native_age24 and changed_at_ms > now - retention_ms:
             skip("directory_recently_changed");continue
         # No Job and definite failed/timed-out/cancelled Jobs should not leak
         # forever purely because "succeeded" was never written. This scan
@@ -562,6 +581,8 @@ def run(args: argparse.Namespace) -> dict:
             current_age, current_unintegrated_allowed = _workspace_retention(
                 current_policy, path.name, args.min_age_hours
             )
+            if native_age24 and current_age is not None:
+                current_age = max(current_age, 86_400_000)
             if (current_age is None or current_age > retention_ms
                     or (currently_unintegrated and not current_unintegrated_allowed)):
                 skip("retention_policy_changed");continue
@@ -595,16 +616,22 @@ def run(args: argparse.Namespace) -> dict:
                     repo, path.name, head, digest
                 )
                 results["preserved"].append(result)
+            close_params = {"schemaVersion": 1, "workspaceId": path.name,
+                            "force": False, "consumerReleased": False,
+                            "expectedSourceStateDigest": digest}
+            if native_age24:
+                row = projection.get(path.name)
+                close_params["age24Fence"] = {
+                    "createdMs": workspace["createdAtMs"],
+                    "jobCount": row[3] if row else 0,
+                    "latestJob": [row[4], row[5]] if row else None,
+                }
+            elif _jobs(env, [path.name]).get(path.name, (None, None, 0)) != (
+                last_ms, resolution, nonterminal
+            ):
+                skip("job_activity_changed_at_close");continue
             close_requested = True
-            closed = client.call_tool(
-                "workspace.close",
-                {"schemaVersion":1,"workspaceId":path.name,"force":False,
-                 # A quiet successful Job is NOT evidence of a semantic
-                 # consumer release. After the >=4h continuation grace the
-                 # Runtime can close without asserting consumerReleased=true.
-                 "consumerReleased":False,
-                 "expectedSourceStateDigest":digest},
-            )
+            closed = client.call_tool("workspace.close", close_params)
             if closed.get("closureDisposition") not in ("removed","already_closed"):
                 raise RuntimeError("Runtime did not confirm closed disposition")
             results["closed"].append(path.name)
@@ -619,6 +646,7 @@ def run(args: argparse.Namespace) -> dict:
                 "nativeCloseRequested": close_requested,
                 "physicalCloseStanding": "UNKNOWN" if close_requested else "NOT_REQUESTED",
                 "recoveryRequired": close_requested,
+                **({"closeRequest": close_params} if close_requested and native_age24 else {}),
                 "nextProtocolStep": (
                     "RECONCILE_NATIVE_WORKSPACE_GET_OR_CLOSED_TOMBSTONE"
                     if close_requested else "RECHECK_SOURCE_AND_POLICY"
@@ -653,6 +681,8 @@ def main() -> int:
         "--require-owner-disposition", action="store_true",
         help="Require an exact operator-certified consumer disposition for every candidate",
     )
+    parser.add_argument("--native-age24", action="store_true",
+                        help="Require deployed native PG age24Fence; no fallback to manual close")
     parser.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     if not 1<=args.limit<=100:
