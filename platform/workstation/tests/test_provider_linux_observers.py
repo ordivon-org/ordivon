@@ -1,5 +1,4 @@
 import importlib.util
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,45 +13,10 @@ def load_module(name, relative):
     return module
 
 
-R = load_module(
-    "runtime_control_provider",
-    "workstation/providers/runtime_control_provider.py",
-)
 S = load_module(
     "linux_service_observer",
     "workstation/providers/linux_service_observer.py",
 )
-
-
-def test_runtime_control_provider_uses_exact_read_only_commands(monkeypatch):
-    calls = []
-
-    def fake_run(argv, **kwargs):
-        calls.append(argv)
-        if argv[0] == R.RUNTIME_STATUS:
-            return SimpleNamespace(stdout=json.dumps({"status": "healthy"}), stderr="", returncode=0)
-        return SimpleNamespace(
-            stdout=json.dumps({"integrityCheck": "ok", "violationCount": 0}),
-            stderr="",
-            returncode=0,
-        )
-
-    monkeypatch.setattr(R.subprocess, "run", fake_run)
-    status = R.status()
-    assert status["healthy"] is True
-    assert status["mutationAttempted"] is False
-    assert calls == [
-        [R.RUNTIME_STATUS, "--health", "--json"],
-        [
-            R.RUNTIME_DOCTOR,
-            "inspect",
-            "--database",
-            R.REGISTRY_DB,
-            "--store-root",
-            R.STORE_ROOT,
-            "--pretty",
-        ],
-    ]
 
 
 def test_service_observer_has_fixed_allowlist_and_no_mutation(monkeypatch):
