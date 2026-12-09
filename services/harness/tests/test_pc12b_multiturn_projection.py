@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
 
 from anc_canonical import canonical_digest
 
-from ordivon_harness.core_contracts import HarnessPrivacyPolicy
 from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunStopCode
 from ordivon_harness.ordivon.model import (
     AgentRunConclusion,
@@ -31,17 +29,9 @@ from ordivon_harness.working_view import (
 )
 
 from tests.run_fixtures import FixedClock, budget, contract
+from tests.working_set_fixtures import private_agent_contract as private_contract
 
 
-def private_contract(suffix: str):
-    return replace(
-        contract(suffix),
-        privacy=HarnessPrivacyPolicy(
-            content_policy="bounded-private-content",
-            allow_model_content=True,
-            allow_tool_content=False,
-        ),
-    )
 
 
 def candidate_result(suffix: str, summary: str) -> AgentTurnResult:

@@ -15,7 +15,7 @@ import uuid
 
 from anc_canonical import canonical_digest
 from ordivon_harness.working_view import AgentWorkingSetTransitionProposal, compile_working_view
-import tests.test_pc13_agent_owned_working_set as pc13_fixture
+import tests.working_set_fixtures as pc13_fixture
 import tests.test_r3_supported_agent_run as supported_run_fixture
 from ordivon_harness.agent_run import HarnessAgentRun
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
@@ -722,7 +722,7 @@ class PostgresHarnessStoreTests(unittest.TestCase):
         self.store.create_run(run)
         clock = MutableClock()
         continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        committed_source, pin_b, *_ = pc13_fixture.AgentOwnedWorkingSetTests.prepare(continuity)
+        committed_source, pin_b, *_ = pc13_fixture.prepare_working_set(continuity)
         source_view_digest = compile_working_view(committed_source, self.store).digest
         proposal = AgentWorkingSetTransitionProposal(
             next_attempt_id="working-attempt:pg-h06-b",

@@ -20,7 +20,7 @@ from ordivon_harness.working_view import (
 )
 
 from tests.test_p0_sqlite_runtime_bridge import FakeRuntime, FixedClock, execution_binding
-from tests.test_pc13_agent_owned_working_set import transition_result
+from tests.working_set_fixtures import transition_result
 from tests.test_pc15_epistemic_control import (
     needs_input_turn,
     private_contract,

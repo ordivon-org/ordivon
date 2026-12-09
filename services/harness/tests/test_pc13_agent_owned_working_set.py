@@ -11,7 +11,7 @@ import unittest
 from anc_canonical import canonical_bytes, canonical_digest, loads_strict
 
 from ordivon_harness.ordivon.deepseek import DeepSeekSettings, DeepSeekTurnAdapter
-from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunBudget, RunStopCode
+from ordivon_harness.ordivon.loop import OrdivonAgentLoop, RunStopCode
 from ordivon_harness.ordivon.model import (
     AgentTurnCapabilities,
     AgentRunConclusion,
@@ -26,32 +26,16 @@ from ordivon_harness.store import HarnessEventWrite
 from ordivon_harness.working_view import (
     AgentWorkingSetTransitionProposal,
     HarnessWorkingSetPin,
-    HarnessWorkingSetSpec,
-    HarnessWorkingViewSource,
     WorkingSetViewProjector,
     compile_working_view,
 )
 
 from tests.run_fixtures import FixedClock
-from tests.test_pc12b_multiturn_projection import private_contract
+from tests.working_set_fixtures import cognition_budget, cognition_contract, prepare_working_set, transition_result, private_agent_contract as private_contract
 
 
-def cognition_budget() -> RunBudget:
-    return RunBudget(
-        max_model_calls=2,
-        max_tool_calls=0,
-        max_observation_bytes=16_384,
-        max_wall_time_ms=10_000,
-        max_total_tokens=10_000,
-        max_model_retries=1,
-    )
 
 
-def cognition_contract(suffix: str):
-    current = private_contract(suffix)
-    claimed = dict(current.budget)
-    claimed["maxToolCalls"] = 0
-    return replace(current, budget=claimed)
 
 
 class RecordingTransport:
@@ -204,81 +188,9 @@ def completed_result(suffix: str) -> AgentTurnResult:
     )
 
 
-def transition_result(proposal: AgentWorkingSetTransitionProposal) -> AgentTurnResult:
-    return AgentTurnResult(
-        model_call_id="model-call:pc13-transition",
-        model_id=ScriptedTurnAdapter.model_id,
-        content="replace my Working View with the exact successor",
-        tool_calls=(),
-        conclusion=None,
-        usage={"inputTokens": 12, "outputTokens": 6},
-        finish_reason="tool_calls",
-        raw_response_digest=canonical_digest({"response": "pc13-transition"}),
-        working_set_transition=proposal,
-    )
 
 
 class AgentOwnedWorkingSetTests(unittest.TestCase):
-    @staticmethod
-    def prepare(
-        continuity: EventSourcedRunContinuity,
-    ) -> tuple[
-        HarnessWorkingSetSpec,
-        HarnessWorkingSetPin,
-        HarnessWorkingSetPin,
-        HarnessWorkingViewSource,
-        HarnessWorkingViewSource,
-        HarnessWorkingViewSource,
-    ]:
-        source_a = HarnessWorkingViewSource(
-            logical_ref="source://pc13/current",
-            logical_generation="generation:a",
-            messages=(
-                {
-                    "role": "user",
-                    "content": "View A. Exact successor source identities are already known.",
-                },
-            ),
-        )
-        source_b = HarnessWorkingViewSource(
-            logical_ref="source://pc13/current",
-            logical_generation="generation:b",
-            messages=({"role": "user", "content": "VIEW_B_SELECTED_BY_AGENT"},),
-        )
-        source_c = HarnessWorkingViewSource(
-            logical_ref="source://pc13/current",
-            logical_generation="generation:c",
-            messages=({"role": "user", "content": "VIEW_C_COMPETING_AGENT"},),
-        )
-        stored_a = continuity.store_working_view_source(source_a)
-        stored_b = continuity.store_working_view_source(source_b)
-        stored_c = continuity.store_working_view_source(source_c)
-        pin_a = HarnessWorkingSetPin(
-            slot="primary",
-            logical_ref=source_a.logical_ref,
-            logical_generation=source_a.logical_generation,
-            resolved_digest=stored_a.digest,
-        )
-        pin_b = HarnessWorkingSetPin(
-            slot="primary",
-            logical_ref=source_b.logical_ref,
-            logical_generation=source_b.logical_generation,
-            resolved_digest=stored_b.digest,
-        )
-        pin_c = HarnessWorkingSetPin(
-            slot="primary",
-            logical_ref=source_c.logical_ref,
-            logical_generation=source_c.logical_generation,
-            resolved_digest=stored_c.digest,
-        )
-        initial = HarnessWorkingSetSpec.initial(
-            "working-attempt:pc13-a",
-            pins=(pin_a,),
-        )
-        continuity.record_working_set(initial)
-        committed_a = initial.commit("initial caller-selected view")
-        continuity.record_working_set(committed_a)
-        return committed_a, pin_b, pin_c, source_a, source_b, source_c
 
     def test_deepseek_control_tool_normalizes_to_cognition_not_runtime_tool(self) -> None:
         pin = HarnessWorkingSetPin(
@@ -343,7 +255,7 @@ class AgentOwnedWorkingSetTests(unittest.TestCase):
                 continuity = EventSourcedRunContinuity(
                     store, run_contract, clock_ms=clock
                 )
-                _, pin_b, _, source_a, source_b, _ = self.prepare(continuity)
+                _, pin_b, _, source_a, source_b, _ = prepare_working_set(continuity)
                 proposal = AgentWorkingSetTransitionProposal(
                     next_attempt_id="working-attempt:pc13-deepseek-b",
                     pins=(pin_b,),
@@ -413,7 +325,7 @@ class AgentOwnedWorkingSetTests(unittest.TestCase):
                 continuity = EventSourcedRunContinuity(
                     store, run_contract, clock_ms=clock
                 )
-                committed_a, pin_b, _, source_a, source_b, _ = self.prepare(
+                committed_a, pin_b, _, source_a, source_b, _ = prepare_working_set(
                     continuity
                 )
                 proposal = AgentWorkingSetTransitionProposal(
@@ -500,7 +412,7 @@ class AgentOwnedWorkingSetTests(unittest.TestCase):
             continuity = EventSourcedRunContinuity(
                 store, run_contract, clock_ms=clock
             )
-            _, pin_b, _, _, source_b, _ = self.prepare(continuity)
+            _, pin_b, _, _, source_b, _ = prepare_working_set(continuity)
             proposal = AgentWorkingSetTransitionProposal(
                 next_attempt_id="working-attempt:pc13-provider-replay-b",
                 pins=(pin_b,),
@@ -589,7 +501,7 @@ class AgentOwnedWorkingSetTests(unittest.TestCase):
                 continuity = EventSourcedRunContinuity(
                     store, run_contract, clock_ms=clock
                 )
-                committed_a, pin_b, _, _, _, _ = self.prepare(continuity)
+                committed_a, pin_b, _, _, _, _ = prepare_working_set(continuity)
                 source_view_digest = compile_working_view(committed_a, store).digest
                 proposal = AgentWorkingSetTransitionProposal(
                     next_attempt_id="working-attempt:pc13-idempotent-b",
@@ -634,7 +546,7 @@ class AgentOwnedWorkingSetTests(unittest.TestCase):
                 continuity = EventSourcedRunContinuity(
                     store, run_contract, clock_ms=clock
                 )
-                committed_a, pin_b, _, _, _, _ = self.prepare(continuity)
+                committed_a, pin_b, _, _, _, _ = prepare_working_set(continuity)
                 source_view_digest = compile_working_view(committed_a, store).digest
                 good = AgentWorkingSetTransitionProposal(
                     next_attempt_id="working-attempt:pc13-doctor-b",
@@ -718,7 +630,7 @@ class AgentOwnedWorkingSetTests(unittest.TestCase):
                 continuity = EventSourcedRunContinuity(
                     store, run_contract, clock_ms=clock
                 )
-                committed_a, pin_b, pin_c, _, _, _ = self.prepare(continuity)
+                committed_a, pin_b, pin_c, _, _, _ = prepare_working_set(continuity)
                 source_view_digest = compile_working_view(committed_a, store).digest
 
             proposals = (
