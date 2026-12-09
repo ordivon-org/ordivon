@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from ordivon_host_v2.work_inputs import (
     ActorKind,
@@ -26,68 +28,56 @@ def _snapshot() -> WorkSnapshotInput:
     )
 
 
-@pytest.mark.parametrize("bad_revision", [True, False, 1.0, 2.0, "1", 0, -1])
-def test_host_work_cas_revision_is_exact_positive_integer_before_db(
-    monkeypatch, bad_revision
-) -> None:
-    """Invalid wire equality aliases must never touch physical Host CAS."""
+@given(revision=st.one_of(st.integers(), st.floats(), st.text(max_size=8), st.none()))
+@settings(max_examples=100, deadline=None, derandomize=True)
+@example(revision=True)
+@example(revision=False)
+@example(revision=1.0)
+@example(revision=2.0)
+@example(revision="1")
+@example(revision=-1)
+@example(revision=0)
+@example(revision=1)
+@example(revision=2)
+@example(revision=None)
+@example(revision=(1 << 53) - 2)
+@example(revision=(1 << 53) - 1)
+@example(revision=1 << 53)
+def test_work_revision_interval_at_native_boundary(revision) -> None:
     from ordivon_host_v2 import work_store
-    from ordivon_host_v2.work_store import WorkStore
-
-    def fail_if_connected(*args, **kwargs):
-        raise AssertionError("invalid Host revision must not request DB connection")
-
-    monkeypatch.setattr(work_store.psycopg, "connect", fail_if_connected)
-    store = WorkStore("postgresql://unused.invalid/host")
-    with pytest.raises(ValueError, match="expected_revision"):
-        store.commit_snapshot(
-            "work:type-cas",
-            expected_revision=bad_revision,
-            snapshot=_snapshot(),
-            actor_ref="actor:agent:a17",
-            client_request_id="typed-revision-negative",
-        )
-
-
-@pytest.mark.parametrize("bad_revision", [True, False, 1.0, 2.0, "1", 0, -1])
-def test_host_work_read_revision_is_exact_positive_integer_before_db(
-    monkeypatch, bad_revision
-) -> None:
-    from ordivon_host_v2 import work_store
-    from ordivon_host_v2.work_store import WorkStore
-
-    def fail_if_connected(*args, **kwargs):
-        raise AssertionError("invalid Host read revision must not request DB connection")
-
-    monkeypatch.setattr(work_store.psycopg, "connect", fail_if_connected)
-    store = WorkStore("postgresql://unused.invalid/host")
-    with pytest.raises(ValueError, match="revision"):
-        store.get_work("work:type-cas", revision=bad_revision)
-
-
-@pytest.mark.parametrize("valid_revision", [1, 2])
-def test_valid_host_work_revision_retains_native_store_path(monkeypatch, valid_revision) -> None:
-    from ordivon_host_v2 import work_store
+    from ordivon_host_v2.work_queries import WorkReadQueries
     from ordivon_host_v2.work_store import WorkStore
 
     class ConnectionReached(Exception):
         pass
 
-    def witness_connection(*args, **kwargs):
+    def checkout(*_args, **_kwargs):
         raise ConnectionReached
 
-    monkeypatch.setattr(work_store.psycopg, "connect", witness_connection)
-    store = WorkStore("postgresql://unused.invalid/host")
-    with pytest.raises(ConnectionReached):
-        store.get_work("work:type-cas", revision=valid_revision)
-    with pytest.raises(ConnectionReached):
-        store.commit_snapshot(
-            "work:type-cas",
-            expected_revision=valid_revision,
-            snapshot=_snapshot(),
-            actor_ref="actor:agent:a17",
-            client_request_id="typed-revision-positive",
-        )
+    # Reads may select the current revision; CAS must leave room for its successor.
+    exact = type(revision) is int
+    read_valid = revision is None or (exact and 1 <= revision <= (1 << 53) - 1)
+    cas_valid = exact and 1 <= revision < (1 << 53) - 1
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(work_store.psycopg, "connect", checkout)
+        store = WorkStore("postgresql://unused.invalid/host")
+        for read in (WorkReadQueries(checkout).get_work, store.get_work):
+            with pytest.raises(
+                ConnectionReached if read_valid else ValueError,
+                match=None if read_valid else "revision",
+            ):
+                read("work:type-cas", revision=revision)
+        with pytest.raises(
+            ConnectionReached if cas_valid else ValueError,
+            match=None if cas_valid else "expected_revision",
+        ):
+            store.commit_snapshot(
+                "work:type-cas",
+                expected_revision=revision,
+                snapshot=_snapshot(),
+                actor_ref="actor:agent:a17",
+                client_request_id="typed-revision",
+            )
 
 
 def test_actor_ref_is_stable_reference_not_identity_claim() -> None:
