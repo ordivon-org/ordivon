@@ -29,6 +29,7 @@ from .model import (
     AgentTurnCallHandle,
     AgentTurnDispatchSafety,
     AgentTurnFailureCode,
+    AgentTurnResult,
 )
 from .provider_lifecycle import ProviderCallLifecycle, ProviderLifecycleError
 from .run_contract import AgentLoopResult, RunBudget, RunStopCode
@@ -200,12 +201,16 @@ class OrdivonAgentLoop:
         )
 
     @staticmethod
-    def _cancel_and_drain_model_call(handle: AgentTurnCallHandle) -> None:
-        handle.cancel()
+    def _cancel_and_drain_model_call(handle: AgentTurnCallHandle) -> AgentTurnResult | None:
         try:
-            handle.poll(0.5)
+            handle.cancel()
+        except Exception:  # noqa: BLE001 - a failed cancel is not a Provider outcome.
+            pass
+        try:
+            result = handle.poll(0.5)
+            return result if isinstance(result, AgentTurnResult) else None
         except Exception:  # noqa: BLE001 - cancellation drain is best effort.
-            return
+            return None
 
     def _run(
         self,
@@ -1549,7 +1554,10 @@ class OrdivonAgentLoop:
                         handle = start_invoke(request, control)
                         while True:
                             if cancellation.cancelled or execution_deadline_expired():
-                                self._cancel_and_drain_model_call(handle)
+                                result = self._cancel_and_drain_model_call(handle)
+                                if result is not None:
+                                    # Reuse normal result accounting and the post-return stop check.
+                                    break
                                 interrupted = AgentTurnAdapterError(
                                     (
                                         "Provider cancellation outcome is unknown"
