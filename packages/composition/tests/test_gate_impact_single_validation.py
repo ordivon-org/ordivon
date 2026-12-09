@@ -41,7 +41,27 @@ def test_actual_profile_golden_and_two_validations(manifest):
         assert validate.call_count == 2
         assert validate.call_args_list[0].args[0] is manifest
         assert validate.call_args_list[1].args[0] is current
-        assert canonical_digest(result) == digest
+        # Preserve the exact old projection contract, while qualifying the
+        # deliberately added recovery frontier and its own canonical identity.
+        selection = dict(result["selection"])
+        projection_digest = selection.pop("projectionDigest")
+        assert canonical_digest(selection) == projection_digest
+        frontier = selection.pop("resolutionFrontier")
+        selection["projectionDigest"] = canonical_digest(selection)
+        assert canonical_digest({**result, "selection": selection}) == digest
+        proof_ids = [row["id"] for row in selection["standingByObligation"]]
+        assert frontier["causes"] == [
+            {
+                "kind": "DEPENDENCY_READSET_INCOMPLETE",
+                "refs": sorted(proof_ids),
+                "nextAction": "QUALIFY_DEPENDENCY_READSET",
+            }
+        ]
+        changed_gates = set(result["changedLocalGateIds"])
+        assert frontier["affectedDependencyEdges"] == [
+            {"dependency": f"source:gate:{gate}", "consumer": f"proof:gate:{gate}"}
+            for gate in sorted(changed_gates)
+        ]
         assert result["proofReuseAdmissible"] is False
 
 
