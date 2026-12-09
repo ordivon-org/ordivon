@@ -792,10 +792,11 @@ check_workspace_multi_agent_release() {
 falsify_workspace_multi_agent_release() {
   verify_jar
   local label config invariant result output
-  for label in reachability unsafe-single unsafe-age; do
+  for label in reachability unsafe-single unsafe-age recovery-probe; do
     config="WorkspaceMultiAgentReleaseR1.$label.cfg"
     invariant="ClosedImpliesEveryConsumerReleased"
     if [[ "$label" == reachability ]]; then invariant="ClosedUnreachable"; fi
+    if [[ "$label" == recovery-probe ]]; then invariant="CompleteClosedReadbackUnreachable"; fi
     set +e
     output=$(cd "$ROOT/formal" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 \
       -config "$config" WorkspaceMultiAgentReleaseR1.tla 2>&1)

@@ -64,7 +64,7 @@
         "crates/ordivon-runtime-mcp/src/server/tests/projection_contract.rs",
         "mise.toml",
         "scripts/tests/test_focused_verification_contract.py",
-        "scripts/tests/test_deploy_reclaim.py::DeployReclaimTests.test_disposable_git_fixture_never_schedules_implicit_maintenance"
+        "scripts/tests/test_release_source_identity.py::ReleaseSourceIdentityTests.test_disposable_git_fixture_never_schedules_implicit_maintenance"
       ],
       "dependencies": [
         "R00"

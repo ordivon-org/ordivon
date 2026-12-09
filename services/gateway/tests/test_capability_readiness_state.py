@@ -27,28 +27,33 @@ def _descriptor(
     )
 
 
-@pytest.mark.parametrize(
-    ("configured", "available", "error", "expected"),
-    [
-        (True, True, None, "ready"),
-        (False, False, None, "not_ready"),
-        (False, False, "not configured", "unknown"),
-        (True, False, None, "not_ready"),
-        (True, False, "TimeoutError: observation UNKNOWN", "unknown"),
-        (True, True, "another owner failed", "ready"),
-    ],
-)
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("available", [False, True])
+@pytest.mark.parametrize("error", [None, "", "observation unavailable"])
+@pytest.mark.parametrize("claimed", ["ready", "not_ready", "unknown"])
 def test_readiness_is_derived_and_serialized_without_duplicate_authority(
-    configured: bool, available: bool, error: str | None, expected: str
+    configured: bool, available: bool, error: str | None, claimed: str
 ) -> None:
+    # Availability is an independent observed fact. Configuration and
+    # caller-supplied readiness are not additional readiness authorities.
+    expected = {
+        (True, False): "ready",
+        (True, True): "ready",
+        (False, False): "not_ready",
+        (False, True): "unknown",
+    }[available, error is not None]
     item = _descriptor(configured=configured, available=available, observation_error=error)
     assert item.readiness_state == expected
     payload = item.model_dump(mode="json")
     assert payload["readiness_state"] == expected
-    assert CapabilityDescriptor.model_validate(payload).readiness_state == expected
-    # A caller-supplied contradictory discriminator is normalized, not trusted.
-    payload["readiness_state"] = "ready" if expected != "ready" else "unknown"
-    assert CapabilityDescriptor.model_validate(payload).readiness_state == expected
+    payload["readiness_state"] = claimed
+    restored = CapabilityDescriptor.model_validate(payload)
+    assert restored.readiness_state == expected
+    assert (restored.configured, restored.available, restored.observation_error) == (
+        configured,
+        available,
+        error,
+    )
 
 
 def test_invalid_runtime_status_preserves_configured_gateway_route_but_unknown_readiness() -> None:

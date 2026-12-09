@@ -13,6 +13,7 @@ import unittest
 from anc_canonical import canonical_digest
 from ordivon_harness.agent_run import HarnessAgentRun
 from ordivon_harness.runtime_port import HarnessWorkspaceAdmissionUnavailable
+from ordivon_harness.workspace_claim import WorkspaceRunClaim
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
 from tests.pg_test_support import PostgresAgentRunCase
 from tests.test_r3_supported_agent_run import (
@@ -74,6 +75,45 @@ class NativeClaimFixture:
             return False
         original_file.unlink()
         return True
+
+
+class NativeClaimReadbackTests(unittest.TestCase):
+    def test_malformed_claim_readback_never_authorizes_reentry_or_reserve(self):
+        for field, invalid in (
+            ("schemaVersion", True),
+            ("schemaVersion", "1"),
+            ("schemaVersion", None),
+            ("state", []),
+            ("state", {}),
+            ("state", None),
+            ("state", "unknown"),
+        ):
+            with self.subTest(field=field, invalid=invalid):
+                native = NativeClaimFixture()
+                claim = WorkspaceRunClaim(
+                    contract("readback-shape", tools=True), native.workspace_id, native,
+                )
+                original = claim.reserve_or_recover()
+                self.assertEqual(original["state"], "held")
+                native.claim[field] = invalid
+                with self.assertRaises(HarnessWorkspaceAdmissionUnavailable):
+                    claim.reserve_or_recover()
+                self.assertEqual(native.reserve_count, 1)
+                native.claim = dict(original)
+                self.assertEqual(claim.reserve_or_recover(), original)
+                self.assertEqual(native.reserve_count, 1)
+
+    def test_released_claim_is_readable_but_cannot_reenter(self):
+        native = NativeClaimFixture()
+        claim = WorkspaceRunClaim(
+            contract("readback-released", tools=True), native.workspace_id, native,
+        )
+        original = claim.reserve_or_recover()
+        native.claim["state"] = "released"
+        self.assertEqual(claim.get()["claimId"], original["claimId"])
+        with self.assertRaises(HarnessWorkspaceAdmissionUnavailable):
+            claim.reserve_or_recover()
+        self.assertEqual(native.reserve_count, 1)
 
 
 class NativeWorkspaceClaimBirthTests(PostgresAgentRunCase, unittest.TestCase):

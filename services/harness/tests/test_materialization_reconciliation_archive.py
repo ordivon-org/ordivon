@@ -245,3 +245,74 @@ def test_invalid_archival_evidence_cannot_mask_unresolved(tmp_path: Path, mutati
     assert projection["activeArchivedUnresolved"] == 0
     assert projection["actionableUnresolved"] == 1
     assert projection["archiveAuthorizesDataRelease"] is False
+
+def _doctor(ledger, monkeypatch):
+    from types import SimpleNamespace
+    from agent_automation_browserless import BrowserlessAutomationService
+    service = BrowserlessAutomationService(SimpleNamespace(state_root=ledger.parent, ledger=ledger))
+    monkeypatch.setattr(service, "_doctor_browser_substrate_health", lambda: {"healthy": True})
+    return service.doctor()
+
+
+@pytest.mark.parametrize("source", ["absent", "shared", "empty"])
+def test_doctor_observes_source_without_initializing_it(tmp_path, monkeypatch, source):
+    ledger = tmp_path / "materialization-ledger.sqlite"
+    if source == "shared":
+        with closing(sqlite3.connect(ledger)) as db:
+            db.execute("CREATE TABLE other_binding(id INTEGER PRIMARY KEY)")
+    elif source == "empty":
+        create_ledger(ledger, [])
+    before = ledger.read_bytes() if ledger.exists() else None
+    result = _doctor(ledger, monkeypatch)
+    assert (ledger.read_bytes() if ledger.exists() else None) == before
+    assert result["healthy"]
+    assert result["ledger"]["sourceStanding"] == {
+        "absent": "ledger-absent", "shared": "requests-table-absent", "empty": "observed",
+    }[source]
+    assert result["ledger"]["requests"] == 0
+
+
+def test_doctor_cannot_qualify_lost_ledger_with_retained_archive(tmp_path, monkeypatch):
+    ledger = tmp_path / "materialization-ledger.sqlite"
+    archive = tmp_path / "materialization-reconciliation-archive.json"
+    subject = "sha256:" + "a" * 64
+    create_ledger(ledger, [(subject, "unknown")])
+    write_archive(ledger, archive, [observed(subject)], archived_at_ms=300)
+    ledger.rename(tmp_path / "offline-backup.sqlite")
+    result = _doctor(ledger, monkeypatch)
+    assert not ledger.exists()
+    assert not result["healthy"]
+    detail = result["ledger"]
+    assert detail["sourceStanding"] == "ledger-absent"
+    assert not detail["healthy"]
+    assert not detail["administrativeArchive"]["archiveAuthorizesDataRelease"]
+
+
+def test_doctor_counts_and_archive_share_the_same_ledger_snapshot(tmp_path, monkeypatch):
+    ledger = tmp_path / "materialization-ledger.sqlite"
+    subject = "sha256:" + "b" * 64
+    create_ledger(ledger, [(subject, "unknown")])
+    connect = sqlite3.connect
+    changed = []
+
+    class ConcurrentConnection(sqlite3.Connection):
+        read_subjects = False
+
+        def execute(self, sql, *args, **kwargs):
+            if sql.lower().startswith("select") and " from requests" in sql.lower():
+                self.read_subjects = True
+            return super().execute(sql, *args, **kwargs)
+
+        def close(self):
+            super().close()
+            if self.read_subjects and not changed:
+                changed.append(True)
+                with closing(connect(ledger)) as writer, writer:
+                    writer.execute("UPDATE requests SET standing='ready-confirmed'")
+
+    monkeypatch.setattr(sqlite3, "connect",
+                        lambda *a, **kw: connect(*a, factory=ConcurrentConnection, **kw))
+    result = _doctor(ledger, monkeypatch)["ledger"]
+    assert changed == [True]
+    assert result["unresolved"] == 1
+    assert result["actionableUnresolved"] + result["historicalArchivedUnresolved"] == 1

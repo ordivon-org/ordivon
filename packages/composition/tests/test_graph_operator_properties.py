@@ -1,13 +1,14 @@
 """Consumer invariants for the existing graphlib-backed LEGO DAG operator.
 
-Deterministic seeded graph families provide bounded property coverage without
-adding a second graph engine, third-party orchestrator, or unbounded fuzz task.
+Native Hypothesis explores graph shapes and representation permutations;
+independent exhaustive and long-chain witnesses retain their distinct coverage.
 """
 
 import copy
-import random
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from test_cognitive_circuit_r1 import valid_manifest
 
 from ordivon_composition import cognitive_circuit_r1 as compiler
@@ -17,32 +18,26 @@ from ordivon_composition.cognitive_circuit_r1 import (
 )
 
 
-def _manifest_for_seed(seed: int) -> dict:
-    rng = random.Random(seed)
-    result = valid_manifest()
-    count = 24
-    stages = []
-    for index in range(count):
-        available = [f"stage:{previous:02d}" for previous in range(index)]
-        parents = [parent for parent in available if rng.random() < 0.22]
-        if index == count - 1 and "stage:00" not in parents:
-            parents.append("stage:00")
-        stages.append(
-            {
-                "id": f"stage:{index:02d}",
-                "ownerId": "research",
-                "responsibility": f"Verify independent operator {index}.",
-                "dependsOn": parents,
-                "methodBindings": [],
-                "capabilityBindings": [],
-                "inputs": [],
-                "outputs": [],
-            }
-        )
-    result["stages"] = stages
-    result["edges"] = []
-    result["gateRequirements"] = []
-    return result
+def _manifest_for_graph(count: int, edges: set[tuple[int, int]]) -> dict:
+    manifest = valid_manifest()
+    manifest["stages"] = [
+        {
+            "id": f"stage:{index:02d}",
+            "ownerId": "research",
+            "responsibility": f"Verify independent operator {index}.",
+            "dependsOn": [
+                f"stage:{parent:02d}" for child, parent in sorted(edges) if child == index
+            ],
+            "methodBindings": [],
+            "capabilityBindings": [],
+            "inputs": [],
+            "outputs": [],
+        }
+        for index in range(count)
+    ]
+    manifest["edges"] = []
+    manifest["gateRequirements"] = []
+    return manifest
 
 
 def _assert_valid_topological_projection(manifest: dict, order: list[str]) -> None:
@@ -56,33 +51,47 @@ def _assert_valid_topological_projection(manifest: dict, order: list[str]) -> No
             assert positions[parent] < positions[stage["id"]]
 
 
-@pytest.mark.parametrize("seed", list(range(8)))
-def test_seeded_dag_family_is_deterministic_and_respects_every_edge(seed: int):
-    manifest = _manifest_for_seed(seed)
-    baseline = compile_manifest(manifest)
-    expected_order = baseline["stageOrder"]
-    _assert_valid_topological_projection(manifest, expected_order)
-    rng = random.Random(seed + 1337)
-    for _ in range(6):
-        reshuffled = copy.deepcopy(manifest)
-        rng.shuffle(reshuffled["stages"])
-        for stage in reshuffled["stages"]:
-            rng.shuffle(stage["dependsOn"])
-        actual = compile_manifest(reshuffled)
-        _assert_valid_topological_projection(reshuffled, actual["stageOrder"])
-        assert actual["stageOrder"] == expected_order
+@settings(max_examples=64, deadline=None)
+@given(count=st.integers(min_value=1, max_value=24), data=st.data())
+def test_dag_projection_respects_dependencies_and_representation(count, data):
+    possible = [(child, parent) for child in range(count) for parent in range(child)]
+    edges = data.draw(st.sets(st.sampled_from(possible))) if possible else set()
+    manifest = _manifest_for_graph(count, edges)
+    # Vertex labels need not encode the dependency order.
+    labels = [row["id"] for row in manifest["stages"]]
+    renaming = dict(zip(labels, data.draw(st.permutations(labels)), strict=True))
+    for row in manifest["stages"]:
+        row["id"] = renaming[row["id"]]
+        row["dependsOn"] = [renaming[parent] for parent in row["dependsOn"]]
+    order = compile_manifest(manifest)["stageOrder"]
+    _assert_valid_topological_projection(manifest, order)
+    # Check canonical priority independently of graphlib and heap operations.
+    parents = {row["id"]: set(row["dependsOn"]) for row in manifest["stages"]}
+    completed = set()
+    for stage in order:
+        ready = [
+            name for name, deps in parents.items() if name not in completed and deps <= completed
+        ]
+        assert stage == min(ready)
+        completed.add(stage)
+    reshuffled = copy.deepcopy(manifest)
+    reshuffled["stages"] = list(data.draw(st.permutations(reshuffled["stages"])))
+    for stage in reshuffled["stages"]:
+        stage["dependsOn"] = list(data.draw(st.permutations(stage["dependsOn"])))
+    assert compile_manifest(reshuffled)["stageOrder"] == order
 
 
-@pytest.mark.parametrize("seed", [0, 7, 23])
-def test_added_cycle_and_unknown_dependency_fail_closed(seed: int):
-    manifest = _manifest_for_seed(seed)
-    cyclic = copy.deepcopy(manifest)
-    cyclic["stages"][0]["dependsOn"] = ["stage:23"]
-    with pytest.raises(CircuitContractError, match="dependency cycle"):
+@settings(max_examples=32, deadline=None)
+@given(count=st.integers(min_value=1, max_value=24), data=st.data())
+def test_invalid_graph_dependencies_fail_closed(count, data):
+    # A directed cycle of arbitrary length, including a self-loop.
+    cyclic = _manifest_for_graph(count, {(i, (i - 1) % count) for i in range(count)})
+    with pytest.raises(CircuitContractError):
         compile_manifest(cyclic)
-    unknown = copy.deepcopy(manifest)
-    unknown["stages"][12]["dependsOn"] = ["stage:missing"]
-    with pytest.raises(CircuitContractError, match="depends on unknown stages"):
+    unknown = _manifest_for_graph(count, set())
+    index = data.draw(st.integers(min_value=0, max_value=count - 1))
+    unknown["stages"][index]["dependsOn"] = ["stage:missing"]
+    with pytest.raises(CircuitContractError):
         compile_manifest(unknown)
 
 
@@ -110,7 +119,7 @@ def test_long_acyclic_lego_dependency_chain_is_valid_without_recursion() -> None
 
 
 def test_long_dependency_chain_cycle_fails_as_contract_error() -> None:
-    manifest = _manifest_for_seed(2)
+    manifest = _manifest_for_graph(1, set())
     manifest["stages"] = [
         {
             "id": f"stage:{n:04}",
@@ -131,7 +140,7 @@ def test_long_dependency_chain_cycle_fails_as_contract_error() -> None:
 
 def test_ready_successor_precedes_unrelated_late_root() -> None:
     """Canonical topological priority must survive replacing the DAG engine."""
-    manifest = _manifest_for_seed(0)
+    manifest = _manifest_for_graph(3, set())
     manifest["stages"] = [
         {**manifest["stages"][0], "id": "stage:z", "dependsOn": []},
         {**manifest["stages"][1], "id": "stage:a", "dependsOn": []},
@@ -211,7 +220,7 @@ def test_compile_discharges_dag_validation_once_not_twice(monkeypatch: pytest.Mo
         return native(rows)
 
     monkeypatch.setattr(compiler, "_topological_order", bound_once)
-    manifest = _manifest_for_seed(13)
+    manifest = _manifest_for_graph(24, {(i, i - 1) for i in range(1, 24)})
     assert compiler.validate_manifest(manifest) is None
     calls.clear()
     compiled = compiler.compile_manifest(manifest)

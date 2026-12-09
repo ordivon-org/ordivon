@@ -113,7 +113,7 @@ PY
 }
 materialize_runtime_inspect() {
   cd "$repo"
-  "$cargo_bin" build --locked -p ordivon-runtime-core --features operator-tools --bin ordivon-runtime-inspect
+  "$cargo_bin" build --locked -p ordivon-runtime-core --no-default-features --features operator-tools --bin ordivon-runtime-inspect
   target_dir=$("$cargo_bin" metadata --locked --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
   source_inspect="$target_dir/debug/ordivon-runtime-inspect"
   [[ -x "$source_inspect" ]] || { echo "Runtime inspector build is unavailable: $source_inspect" >&2; exit 1; }
@@ -127,7 +127,7 @@ materialize_runtime_inspect() {
   export ORDIVON_RUNTIME_INSPECT="$inspect_dir/ordivon-runtime-inspect"
   # The PG pressure consumer uses the exact native binary, not a legacy
   # inspector or a Python fallback for the pressure decision.
-  if [[ "$(uname -s)" == Linux ]]; then
+  if [[ ${1:-} == with-pg && "$(uname -s)" == Linux ]]; then
     "$cargo_bin" build --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
     source_pg="$target_dir/debug/ordivon-runtime-pg"
     [[ -x "$source_pg" ]] || { echo "PG Runtime build is unavailable: $source_pg" >&2; exit 1; }
@@ -168,7 +168,7 @@ run_tests() {
   cd "$repo"
   lint_python_sources
   "$cargo_bin" test --locked --workspace --all-targets --all-features -- --skip request_identity_and_terminal_winner_match_reference_model
-  materialize_runtime_inspect
+  materialize_runtime_inspect with-pg
   "$python_bin" -m unittest discover -s scripts/tests -q
   PYTHON_BIN="$python_bin" scripts/local-acceptance check
 }

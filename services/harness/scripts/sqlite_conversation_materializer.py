@@ -411,34 +411,9 @@ class SQLiteConversationMaterializer:
             )
         return self._apply(request, observation, now_ms=now)
 
-    def doctor(self) -> dict[str, int | bool]:
-        with closing(self._connect()) as db:
-            rows = db.execute(
-                "SELECT standing,COUNT(*) AS n FROM requests GROUP BY standing"
-            ).fetchall()
-            counts = {row["standing"]: int(row["n"]) for row in rows}
-            total = sum(counts.values())
-            unresolved = sum(
-                counts.get(value.value, 0)
-                for value in (
-                    MaterializationStanding.PREPARED,
-                    MaterializationStanding.SUBMIT_OBSERVED,
-                    MaterializationStanding.HUMAN_REQUIRED,
-                    MaterializationStanding.UNKNOWN,
-                )
-            )
-            ambiguous = counts.get(MaterializationStanding.SUBMIT_OBSERVED.value, 0) + counts.get(
-                MaterializationStanding.UNKNOWN.value, 0
-            )
-            return {
-                "healthy": True,
-                "requests": total,
-                # Compatibility aggregate: this is a truth-preserving backlog count, not a health
-                # failure count and never implies permission to retry an ambiguous provider effect.
-                "unresolved": unresolved,
-                "standingCounts": counts,
-                "effectOutcomeAmbiguous": ambiguous,
-                "humanRequired": counts.get(MaterializationStanding.HUMAN_REQUIRED.value, 0),
-                "prepared": counts.get(MaterializationStanding.PREPARED.value, 0),
-                "unresolvedAffectsHealth": False,
-            }
+    def doctor(self) -> dict[str, object]:
+        if __package__:
+            from .materialization_reconciliation_archive import read_ledger_counts
+        else:
+            from materialization_reconciliation_archive import read_ledger_counts
+        return read_ledger_counts(self.path)
