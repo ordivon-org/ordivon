@@ -88,6 +88,13 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
         self.assertTrue("wrongAttempt" in final, bad.stdout)
         self.assertTrue("released" in final, bad.stdout)
 
+        # Bind the shared positive witness to the two original predicates.
+        # This is an obligation-identity check, not a model-to-code proof.
+        self.assertRegex(
+            source,
+            r"(?m)^CompleteTwoOutputAndIndependentReleaseUnreachable ==\n"
+            r"    CompleteTwoOutputReleaseUnreachable \\/ IndependentAcceptedReleaseUnreachable$",
+        )
         # One counterexample to the disjunction witnesses both complete
         # two-output release and independent accepted release in the same
         # state. Keep the distinct empty and incomplete-census obligations.
@@ -98,6 +105,7 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
             witness = run(source, invariant)
             self.assertTrue(witness.returncode == 12, witness.stdout)
             self.assertTrue(f"Invariant {invariant} is violated." in witness.stdout)
+            self.assertRegex(witness.stdout, r"(?m)^State [1-9][0-9]*:")
 
         # Mutant: one exact receipt is treated as accepting all required outputs.
         # Hold original finalization, delivery and native quiescence fixed.
