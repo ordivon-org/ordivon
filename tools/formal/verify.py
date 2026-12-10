@@ -104,24 +104,34 @@ def qualified_source_cut() -> dict[str, object]:
     head = git("rev-parse", "--verify", "HEAD^{commit}")
     if len(head) != object_len or re.fullmatch(r"[0-9a-f]+", head) is None:
         raise ValueError("unqualified formal Git SourceCut")
-    blobs: dict[str, str] = {}
+    # Use native Git's multi-path operations for this fixed readset.
+    # Every path still needs a regular worktree file and an exact tree blob.
     for relative in SOURCE_FILES:
         path = REPO / relative
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"missing or nonregular formal source: {relative}")
-        record = git("ls-tree", head, "--", relative)
-        match = re.fullmatch(
-            r"(100644|100755) blob ([0-9a-f]+)\t" + re.escape(relative),
-            record,
-        )
-        if match is None or len(match.group(2)) != object_len:
-            raise ValueError(f"nonregular or untracked Git formal source: {relative}")
-        committed = match.group(2)
-        # Hash actual bytes, not Git index stat/skip-worktree flags.
-        observed = git("hash-object", "--no-filters", "--", relative)
-        if observed != committed:
+    records = git("ls-tree", "-z", head, "--", *SOURCE_FILES).split("\0")
+    blobs: dict[str, str] = {}
+    for record in records:
+        if not record:
+            continue
+        match = re.fullmatch(r"(100644|100755) blob ([0-9a-f]+)\t(.+)", record)
+        if (match is None or len(match.group(2)) != object_len
+                or match.group(3) not in SOURCE_FILES or match.group(3) in blobs):
+            raise ValueError("nonregular or untracked Git formal source in exact readset")
+        blobs[match.group(3)] = match.group(2)
+    if set(blobs) != set(SOURCE_FILES):
+        missing = sorted(set(SOURCE_FILES) - set(blobs))
+        raise ValueError(f"nonregular or untracked Git formal source: {missing}")
+    # hash-object emits one object ID per argument in input order.
+    # It still hashes actual bytes without filters or index stat shortcuts.
+    observed = git("hash-object", "--no-filters", "--", *SOURCE_FILES).splitlines()
+    if len(observed) != len(SOURCE_FILES):
+        raise ValueError("Git formal source hash inventory differs from readset")
+    for relative, digest in zip(SOURCE_FILES, observed, strict=True):
+        if digest != blobs[relative]:
             raise ValueError(f"Git formal source differs from SourceCut: {relative}")
-        blobs[relative] = committed
+    blobs = {relative: blobs[relative] for relative in SOURCE_FILES}
     return {"gitHead": head, "gitObjectFormat": object_format, "sourceBlobs": blobs}
 
 

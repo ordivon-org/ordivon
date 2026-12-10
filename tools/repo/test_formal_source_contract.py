@@ -959,7 +959,9 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             git(root, "config", "user.email", "formal-test@invalid.example")
             source = root / "source.lean"
             source.write_text("def identity (n : Nat) := n\n", encoding="utf-8")
-            git(root, "add", "source.lean")
+            other = root / "other.lean"
+            other.write_text("def other := true\n", encoding="utf-8")
+            git(root, "add", "source.lean", "other.lean")
             git(root, "commit", "-qm", "immutable formal input")
             with patch.object(formal, "REPO", root), patch.object(
                 formal, "SOURCE_FILES", ("source.lean",)
@@ -971,6 +973,21 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                     formal.qualified_source_cut()
                 source.write_text("def identity (n : Nat) := n\n", encoding="utf-8")
                 self.assertEqual(evidence, formal.qualified_source_cut())
+                # Git tree order need not match the requested hash order.
+                with patch.object(formal, "SOURCE_FILES", ("source.lean", "other.lean")):
+                    expected = {
+                        name: git(root, "rev-parse", f"HEAD:{name}")
+                        for name in ("source.lean", "other.lean")
+                    }
+                    self.assertEqual(formal.qualified_source_cut()["sourceBlobs"], expected)
+                    source_bytes, other_bytes = source.read_bytes(), other.read_bytes()
+                    source.write_bytes(other_bytes)
+                    other.write_bytes(source_bytes)
+                    with self.assertRaisesRegex(ValueError, "differs from SourceCut"):
+                        formal.qualified_source_cut()
+                    source.write_bytes(source_bytes)
+                    other.write_bytes(other_bytes)
+                    self.assertEqual(formal.qualified_source_cut()["sourceBlobs"], expected)
                 untracked = root / "new-proof.lean"
                 untracked.write_text("def x := 1\n", encoding="utf-8")
                 with patch.object(formal, "SOURCE_FILES", ("new-proof.lean",)):
