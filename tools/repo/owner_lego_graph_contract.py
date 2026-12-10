@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
@@ -92,6 +93,16 @@ def _reject_source_only_authority_claim(row: dict[str, Any], identity: str) -> N
             )
 
 
+class SliceState(StrEnum):
+    PROPOSED = "PROPOSED"
+    IN_PROGRESS = "IN_PROGRESS"
+    IMPLEMENTED = "IMPLEMENTED"
+    VERIFIED = "VERIFIED"
+    COMPLETE = "COMPLETE"
+    RETIRED = "RETIRED"
+    BLOCKED = "BLOCKED"
+
+
 def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
     """Check all Owner slices reference typed vertices, including unregistered ones.
 
@@ -151,38 +162,33 @@ def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
     # prerequisite graph, not a historical reason to keep work blocked.
     # Do not infer completion from released blockers; the slice stays
     # PROPOSED until its own acceptance evidence exists.
-    slice_states = {row["id"]: row.get("status") for row in slices}
-    # Reuse the stdlib DAG checker; these are planning prerequisites, not
-    # executable workflows, and no new scheduler or registry is admitted.
-    slice_prerequisites: dict[str, set[str]] = {name: set() for name in slice_states}
-    # Finite planning states are types, not descriptive free text. Unknown
-    # states must not silently bypass blocker/progress admission.
-    lifecycle_states = {
-        "PROPOSED", "IN_PROGRESS", "IMPLEMENTED", "VERIFIED",
-        "COMPLETE", "RETIRED",
-    }
+    slice_states: dict[str, SliceState] = {}
     for row in slices:
-        state = row.get("status")
-        if (
-            not isinstance(state, str)
-            or (state not in lifecycle_states and not state.startswith("BLOCKED_ON_"))
-        ):
-            raise ArchitectureDocsError(f"invalid LEGO slice status: {row['id']}")
-        if not state.startswith("BLOCKED_ON_"):
+        try:
+            slice_states[row["id"]] = SliceState(row.get("status"))
+        except (ValueError, TypeError) as error:
+            raise ArchitectureDocsError(f"invalid LEGO slice status: {row['id']}") from error
+
+    slice_prerequisites: dict[str, set[str]] = {name: set() for name in slice_states}
+    for row in slices:
+        identity = row["id"]
+        state = slice_states[identity]
+        if state != SliceState.BLOCKED:
+            if "prerequisites" in row:
+                raise ArchitectureDocsError(f"unexpected LEGO blocking prerequisites: {identity}")
             continue
-        blockers = row.get("blockers")
+        prerequisites = row.get("prerequisites")
         if (
-            not isinstance(blockers, list)
-            or not blockers
-            or any(not isinstance(ref, str) or ref not in slice_states for ref in blockers)
-            or len(blockers) != len(set(blockers))
-            or state != "BLOCKED_ON_" + "_".join(blockers)
-            or any(slice_states[ref] in {"COMPLETE", "RETIRED"} for ref in blockers)
+            "blockers" in row
+            or not isinstance(prerequisites, list)
+            or not prerequisites
+            or any(not isinstance(ref, str) or ref not in slice_states for ref in prerequisites)
+            or len(prerequisites) != len(set(prerequisites))
+            or any(slice_states[ref] in {SliceState.COMPLETE, SliceState.RETIRED}
+                   for ref in prerequisites)
         ):
-            raise ArchitectureDocsError(
-                f"invalid LEGO blocking prerequisites: {row['id']}"
-            )
-        slice_prerequisites[row["id"]].update(blockers)
+            raise ArchitectureDocsError(f"invalid LEGO blocking prerequisites: {identity}")
+        slice_prerequisites[identity].update(prerequisites)
     try:
         TopologicalSorter(slice_prerequisites).prepare()
     except CycleError as error:
