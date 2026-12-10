@@ -70,6 +70,7 @@ fn check_age24(
     expected: &WorkspaceAge24Fence,
     observed: &WorkspaceAge24Fence,
     server_now_ms: i64,
+    consumer_released: bool,
 ) -> Result<(), Age24Rejected> {
     if observed.activity_generation < 0
         || (observed.activity_generation == 0) != observed.last_created_ms.is_none()
@@ -84,8 +85,13 @@ fn check_age24(
     let last = observed
         .created_ms
         .max(observed.last_created_ms.map_or(0, |t| t as u128));
+    let minimum_age_ms = if consumer_released {
+        0
+    } else {
+        WORKSPACE_AGE_24H_MS
+    };
     if last
-        .checked_add(WORKSPACE_AGE_24H_MS)
+        .checked_add(minimum_age_ms)
         .is_some_and(|deadline| deadline <= server_now_ms as u128)
     {
         Ok(())
@@ -222,14 +228,16 @@ impl PgRuntime {
                     activity_generation: *generation,
                     last_created_ms: *latest,
                 };
-                check_age24(expected, &observed, *now).map_err(|reason| {
-                    universal::UniversalExecError::new(
-                        universal::UniversalExecErrorCode::RevisionMismatch,
-                        format!("age-qualified retirement rejected: {reason:?}"),
-                        Some("workspaceId"),
-                        true,
-                    )
-                })?;
+                check_age24(expected, &observed, *now, request.consumer_released).map_err(
+                    |reason| {
+                        universal::UniversalExecError::new(
+                            universal::UniversalExecErrorCode::RevisionMismatch,
+                            format!("age-qualified retirement rejected: {reason:?}"),
+                            Some("workspaceId"),
+                            true,
+                        )
+                    },
+                )?;
             }
             Ok(())
         };
@@ -298,25 +306,43 @@ mod age24_fence_tests {
         }
     }
     #[test]
+    fn explicit_release_retires_age_but_not_admission_generation_or_clock() {
+        let w = witness(1000, 1, Some(2000));
+        let same_time_new_job = witness(1000, 2, Some(2000));
+        assert_eq!(check_age24(&w, &w, 2000, true), Ok(()));
+        assert_eq!(
+            check_age24(&w, &w, 1999, true),
+            Err(Age24Rejected::NotExpired)
+        );
+        assert_eq!(
+            check_age24(&w, &same_time_new_job, 2000, true),
+            Err(Age24Rejected::StaleWitness)
+        );
+        assert_eq!(
+            check_age24(&w, &w, 2000, false),
+            Err(Age24Rejected::NotExpired)
+        );
+    }
+    #[test]
     fn never_job_creation_boundary() {
         let w = witness(1000, 0, None);
         assert_eq!(
-            check_age24(&w, &w, 86_400_999),
+            check_age24(&w, &w, 86_400_999, false),
             Err(Age24Rejected::NotExpired)
         );
-        assert_eq!(check_age24(&w, &w, 86_401_000), Ok(()));
+        assert_eq!(check_age24(&w, &w, 86_401_000, false), Ok(()));
     }
     #[test]
     fn last_birth_and_creation_max() {
         let w = witness(1000, 1, Some(2000));
         assert_eq!(
-            check_age24(&w, &w, 86_401_999),
+            check_age24(&w, &w, 86_401_999, false),
             Err(Age24Rejected::NotExpired)
         );
-        assert_eq!(check_age24(&w, &w, 86_402_000), Ok(()));
+        assert_eq!(check_age24(&w, &w, 86_402_000, false), Ok(()));
         let b = witness(2000, 1, Some(1000));
         assert_eq!(
-            check_age24(&b, &b, 86_401_999),
+            check_age24(&b, &b, 86_401_999, false),
             Err(Age24Rejected::NotExpired)
         );
     }
@@ -325,7 +351,7 @@ mod age24_fence_tests {
         let w = witness(1000, 1, Some(2000));
         let new = witness(1000, 2, Some(2000));
         assert_eq!(
-            check_age24(&w, &new, 999_000_000),
+            check_age24(&w, &new, 999_000_000, false),
             Err(Age24Rejected::StaleWitness)
         );
     }
@@ -334,7 +360,7 @@ mod age24_fence_tests {
         let w = witness(1000, 1, Some(2000));
         let new = witness(1000, 2, Some(2000));
         assert_eq!(
-            check_age24(&w, &new, 999_000_000),
+            check_age24(&w, &new, 999_000_000, false),
             Err(Age24Rejected::StaleWitness)
         );
     }
@@ -343,11 +369,11 @@ mod age24_fence_tests {
         let w = witness(1000, 1, Some(2000));
         let new = witness(1000, 2, Some(90_000_000));
         assert_eq!(
-            check_age24(&w, &new, 90_001_000),
+            check_age24(&w, &new, 90_001_000, false),
             Err(Age24Rejected::StaleWitness)
         );
         assert_eq!(
-            check_age24(&new, &new, 90_001_000),
+            check_age24(&new, &new, 90_001_000, false),
             Err(Age24Rejected::NotExpired)
         );
     }
@@ -356,7 +382,7 @@ mod age24_fence_tests {
         let w = witness(1000, 0, None);
         let new = witness(2000, 0, None);
         assert_eq!(
-            check_age24(&w, &new, 999_000_000),
+            check_age24(&w, &new, 999_000_000, false),
             Err(Age24Rejected::StaleWitness)
         );
     }
@@ -369,17 +395,20 @@ mod age24_fence_tests {
             witness(0, 1, Some(-1)),
         ] {
             assert_eq!(
-                check_age24(&w, &w, 999_000_000),
+                check_age24(&w, &w, 999_000_000, false),
                 Err(Age24Rejected::InvalidEvidence)
             );
         }
         let w = witness(u128::MAX, 0, None);
         assert_eq!(
-            check_age24(&w, &w, i64::MAX),
+            check_age24(&w, &w, i64::MAX, false),
             Err(Age24Rejected::NotExpired)
         );
         let w = witness(1000, 0, None);
-        assert_eq!(check_age24(&w, &w, -1), Err(Age24Rejected::InvalidEvidence));
+        assert_eq!(
+            check_age24(&w, &w, -1, false),
+            Err(Age24Rejected::InvalidEvidence)
+        );
     }
     #[test]
     fn monotone_deadline_boundaries() {
@@ -388,7 +417,10 @@ mod age24_fence_tests {
                 let w = witness(created, 1, Some(last));
                 let deadline = (created.max(last as u128) + WORKSPACE_AGE_24H_MS) as i64;
                 for delta in [-1, 0, 1, 1000] {
-                    assert_eq!(check_age24(&w, &w, deadline + delta).is_ok(), delta >= 0);
+                    assert_eq!(
+                        check_age24(&w, &w, deadline + delta, false).is_ok(),
+                        delta >= 0
+                    );
                 }
             }
         }
