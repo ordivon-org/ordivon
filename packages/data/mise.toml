@@ -19,5 +19,12 @@ set -euo pipefail
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataTransportProjection.lean)
 # Symbolic Python implementation check; bounded search is not a kernel proof.
 # Float the auxiliary verifier; the shared Lean kernel remains pinned.
-uvx --from crosshair-tool crosshair check src/ordivon_data/verification.py --analysis_kind PEP316 --per_condition_timeout 12 --per_path_timeout 3
+receipt=$(mktemp -t ordivon-data-crosshair-XXXXXX)
+trap 'rm -f "$receipt"' EXIT
+uvx --from crosshair-tool crosshair check src/ordivon_data/verification.py --analysis_kind PEP316 --per_condition_timeout 12 --per_path_timeout 3 --report_all > "$receipt"
+cat "$receipt"
+# Match the existing Harness confirmation contract: exit 0 alone is insufficient.
+test "$(grep -Fc 'info: Confirmed over all paths.' "$receipt")" -eq 4
+test "$(wc -l < "$receipt")" -eq 4
+test "$(sort -u "$receipt" | wc -l)" -eq 4
 """
