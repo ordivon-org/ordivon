@@ -585,109 +585,43 @@ def test_gateway_committed_inventory_cannot_forge_complete_artifact_id_set(
 
 
 @pytest.mark.parametrize(
-    ("fault", "reason"),
-    (
-        ("missing-recovery", "recoveryRequired"),
-        ("null-recovery", "recoveryRequired"),
-        ("missing-execution", "executionDisposition"),
-        ("uncertain-execution", "executionDisposition"),
-        ("unknown-enum", "executionDisposition"),
-    ),
+    ("request_id", "field", "value", "remove", "reason"),
+    [
+        ("request:strict-physical-terminal-evidence", "recovery_required", None, True, "recoveryRequired"),
+        ("request:strict-physical-terminal-evidence", "recovery_required", None, False, "recoveryRequired"),
+        ("request:strict-physical-terminal-evidence", "execution_disposition", None, True, "executionDisposition"),
+        ("request:strict-physical-terminal-evidence", "execution_disposition", "lost", False, "executionDisposition"),
+        ("request:strict-physical-terminal-evidence", "execution_disposition", "fake_succeeded", False, "executionDisposition"),
+        ("request:owner-terminal-truth", "state", "queued", False, "state"),
+        ("request:owner-terminal-truth", "state", "working", False, "state"),
+        ("request:owner-terminal-truth", "state", "failed", False, "state"),
+        ("request:owner-terminal-truth", "execution_disposition", "failed", False, "state"),
+        ("request:owner-terminal-truth", "exit_code", 7, False, "exitCode"),
+        ("request:owner-terminal-truth", "exit_code", None, True, "exitCode"),
+        ("request:owner-terminal-truth", "exit_code", True, False, "exitCode"),
+    ],
 )
-def test_gateway_terminal_committed_needs_complete_conclusive_runtime_status_before_artifact_read(
-    fault: str, reason: str
+def test_gateway_terminal_evidence_must_be_conclusive_before_artifact_read(
+    request_id, field, value, remove, reason
 ) -> None:
-    """An incomplete Runtime projection must not be promoted to Tool success.
-
-    The Gateway wire observation's two Optional fields are unknown until
-    established by the physical Runtime Owner. No model preview read should
-    occur under terminal/committed/complete projection alone.
-    """
-
+    """A terminal projection requires coherent physical evidence before preview."""
     class UnqualifiedTerminal(GatewayTextArtifacts):
         def call_tool(self, name, arguments):
             is_error, payload = super().call_tool(name, arguments)
             if name == "execution.get":
                 payload = dict(payload)
-                if fault == "missing-recovery":
-                    payload.pop("recovery_required")
-                elif fault == "null-recovery":
-                    payload["recovery_required"] = None
-                elif fault == "missing-execution":
-                    payload.pop("execution_disposition")
-                elif fault == "uncertain-execution":
-                    payload["execution_disposition"] = "lost"
+                if remove:
+                    payload.pop(field)
                 else:
-                    payload["execution_disposition"] = "fake_succeeded"
+                    payload[field] = value
             return is_error, payload
 
     client = UnqualifiedTerminal()
     factory = _factory(client)
     adapter = GatewayMcpRuntimeAdapter(
-        factory.component,
-        client,
-        factory.execution_grant,
-        artifact_read_enabled=True,
+        factory.component, client, factory.execution_grant, artifact_read_enabled=True,
     )
-    adapter._operation_requests[client.native_id] = "request:strict-physical-terminal-evidence"
-    with pytest.raises(HarnessRuntimeClientError, match=reason):
-        adapter._observe_operation(client.operation_ref, client.native_id, wait_ms=0)
-    assert [name for name, _ in client.calls] == ["execution.get", "execution.resolve"]
-
-
-@pytest.mark.parametrize(
-    ("fault", "reason"),
-    (
-        ("queued-terminal", "state"),
-        ("working-terminal", "state"),
-        ("failed-status-success-disposition", "state"),
-        ("succeeded-status-failed-disposition", "state"),
-        ("nonzero-success-exit", "exitCode"),
-        ("missing-success-exit", "exitCode"),
-        ("boolean-success-exit", "exitCode"),
-    ),
-)
-def test_gateway_terminal_owner_state_and_exit_evidence_cannot_launder_tool_success(
-    fault: str, reason: str
-) -> None:
-    """The native Job Owner reports status from the same committed resolution.
-
-    A mixed-version/stale Gateway state or missing/nonzero OS success exit
-    must not become a successful Harness Tool message or trigger artifact.read.
-    This consumer test does not claim the installed Gateway has emitted such
-    a mixed record.
-    """
-
-    class ContradictoryOwnerTerminal(GatewayTextArtifacts):
-        def call_tool(self, name, arguments):
-            is_error, payload = super().call_tool(name, arguments)
-            if name == "execution.get":
-                payload = dict(payload)
-                if fault == "queued-terminal":
-                    payload["state"] = "queued"
-                elif fault == "working-terminal":
-                    payload["state"] = "working"
-                elif fault == "failed-status-success-disposition":
-                    payload["state"] = "failed"
-                elif fault == "succeeded-status-failed-disposition":
-                    payload["execution_disposition"] = "failed"
-                elif fault == "nonzero-success-exit":
-                    payload["exit_code"] = 7
-                elif fault == "missing-success-exit":
-                    payload.pop("exit_code")
-                else:
-                    payload["exit_code"] = True
-            return is_error, payload
-
-    client = ContradictoryOwnerTerminal()
-    factory = _factory(client)
-    adapter = GatewayMcpRuntimeAdapter(
-        factory.component,
-        client,
-        factory.execution_grant,
-        artifact_read_enabled=True,
-    )
-    adapter._operation_requests[client.native_id] = "request:owner-terminal-truth"
+    adapter._operation_requests[client.native_id] = request_id
     with pytest.raises(HarnessRuntimeClientError, match=reason):
         adapter._observe_operation(client.operation_ref, client.native_id, wait_ms=0)
     assert [name for name, _ in client.calls] == ["execution.get", "execution.resolve"]

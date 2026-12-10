@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1751,6 +1752,34 @@ exit 0
         self.assertEqual(selected.returncode, 0, selected.stderr)
         self.assertEqual(selected.stdout.strip(), "authority-catalog:verify")
 
+    def assert_media_processing_qualification(self, script: str) -> None:
+        # The current owner task uses simple standalone command lines. Compare
+        # argv, not spelling; a comment or an echo is not an invoked check.
+        required = [
+            ".venv/bin/python", "scripts/run-unittest.py", "processing/tests",
+            "--pattern", "test_processing_tool_resolution.py", "--strict",
+        ]
+        commands = [shlex.split(line, comments=True) for line in script.splitlines()]
+        self.assertEqual(commands.count(required), 1, "missing unique strict Media processing check")
+
+    def test_media_processing_qualification_command_semantics(self) -> None:
+        command = (
+            ".venv/bin/python scripts/run-unittest.py processing/tests "
+            "--pattern 'test_processing_tool_resolution.py' --strict"
+        )
+        for equivalent in (command, "  " + command.replace(" ", "  "), command.replace("'", '"')):
+            with self.subTest(equivalent=equivalent):
+                self.assert_media_processing_qualification(equivalent)
+        for invalid in (
+            "", "# " + command, "echo " + command,
+            command.replace(" --strict", ""),
+            command.replace("test_processing_tool_resolution.py", "test_other.py"),
+            command.replace(".venv/bin/python", "python"),
+            command + "\n" + command,
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                self.assert_media_processing_qualification(invalid)
+
     def test_media_root_queue_replaces_non_discovered_nested_ci(self) -> None:
         """Media's live root-queue contract supersedes its old nested CI YAML.
 
@@ -1785,10 +1814,10 @@ exit 0
             "pnpm bootstrap:python",
             ".venv/bin/ruff check .",
             "pnpm check",
-            "python -m unittest discover",
             "git ls-files -z -- '*.sh' | xargs -0 -r shellcheck",
         ):
             self.assertIn(requirement, checks)
+        self.assert_media_processing_qualification(checks)
         root_ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = required_ci_steps(root_ci)
         select = next(x["run"] for x in steps if x.get("name") == "Select affected owners")
