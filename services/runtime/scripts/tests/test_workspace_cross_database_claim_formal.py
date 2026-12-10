@@ -72,11 +72,6 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
         self.assertTrue(foreign.returncode == 12, foreign.stdout)
         self.assertTrue("Invariant ForeignRecipientObservationUnreachable is violated." in foreign.stdout)
 
-        # The original positive recipient-release reachability control still applies.
-        positive = run(source, "IndependentAcceptedReleaseUnreachable")
-        self.assertTrue(positive.returncode == 12, positive.stdout)
-        self.assertTrue("Invariant IndependentAcceptedReleaseUnreachable is violated." in positive.stdout)
-
         # Change only the release guard: a same-Run receipt for a wrong Attempt
         # is independently authenticated but does not refer to the original effect.
         start, end = source.index("NativeRelease(r) =="), source.index("AbortNeverIssuedReservation(r) ==")
@@ -93,9 +88,11 @@ class WorkspaceCrossDatabaseClaimFormalTests(unittest.TestCase):
         self.assertTrue("wrongAttempt" in final, bad.stdout)
         self.assertTrue("released" in final, bad.stdout)
 
-        # A complete empty Run and a complete two-output Run both release.
+        # One counterexample to the disjunction witnesses both complete
+        # two-output release and independent accepted release in the same
+        # state. Keep the distinct empty and incomplete-census obligations.
         for invariant in ("CompleteEmptyReleaseUnreachable",
-                          "CompleteTwoOutputReleaseUnreachable",
+                          "CompleteTwoOutputAndIndependentReleaseUnreachable",
                           "PartialReceiptUnreachable",
                           "UnknownEmptyCensusUnreachable"):
             witness = run(source, invariant)
