@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Current CampaignSpec registry with read-only observation of retired fields."""
+"""Current CampaignSpec registry with strict schema and content-addressed identity."""
 
 from __future__ import annotations
 
@@ -28,7 +28,6 @@ ROOT = Path(__file__).resolve().parents[1]
 CURRENT_SCHEMA_PATH = ROOT / "schemas" / "agent-automation" / "campaign-spec-v2.schema.json"
 CURRENT_MEDIA_TYPE = "application/vnd.ordivon.agent-campaign.v2+json"
 CURRENT_SCHEMA_ID = "urn:ordivon:schema:agent-campaign-spec:2"
-RETIRED_FIELDS = frozenset({"sharedAttachments", "workBinding"})
 
 
 def _load_current_schema() -> dict[str, Any]:
@@ -228,22 +227,6 @@ class CampaignRegistry:
     def inspect(self, campaign_ref: str) -> dict[str, Any]:
         digest_hex = self._parse_ref(campaign_ref)
         _, value, descriptor = self._read_verified_blob(digest_hex)
-        retired = RETIRED_FIELDS.intersection(value)
-        if retired:
-            # This projection is ONLY for a metadata observation. The original
-            # bytes and identity remain intact; retired field values are not
-            # validated, returned or interpreted as an executable spec.
-            spec = self._current_spec({k: v for k, v in value.items() if k not in retired})
-            return {
-                **self._registration_view(
-                    spec, campaign_ref=campaign_ref,
-                    disposition="retired-read-only", descriptor=descriptor,
-                ),
-                "schema": None,
-                "standing": "RETIRED_FIELDS_PRESENT_NOT_RUNNABLE",
-                "runnable": False,
-                "retiredFields": sorted(retired),
-            }
         spec = self._current_spec(value)
         return self._registration_view(
             spec, campaign_ref=campaign_ref, disposition="observed", descriptor=descriptor,
@@ -252,17 +235,12 @@ class CampaignRegistry:
     def list_registered(self) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         issues: list[dict[str, str]] = []
-        retired: list[dict[str, Any]] = []
         for path in sorted(self.blob_root.iterdir()):
             if not path.is_file() or path.is_symlink():
                 continue
             ref = self.PREFIX + path.name
             try:
-                view = self.inspect(ref)
-                if view.get("runnable") is False:
-                    retired.append(view)
-                else:
-                    rows.append(view)
+                rows.append(self.inspect(ref))
             except Exception as error:
                 issues.append({"campaignRef": ref, "error": f"{type(error).__name__}: {error}"})
         return {
@@ -270,6 +248,5 @@ class CampaignRegistry:
             "kind": "ordivon.agent-automation-campaign-registry-census",
             "registered": len(rows),
             "campaigns": rows,
-            "retiredReadOnly": retired,
             "issues": issues,
         }
