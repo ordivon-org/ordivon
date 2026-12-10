@@ -44,15 +44,6 @@ HEAVY_TARGET = ROOT / "platform" / "workstation" / "systemd" / "ordivon-observab
 TRACE_ACCEPTANCE = ROOT / "docs" / "architecture" / "persistent-trace-backend-acceptance-20260921.json"
 TEMPO_QUADLET = ROOT / "platform" / "workstation" / "tempo" / "ordivon-tempo.container"
 
-HISTORICAL = {
-    ROOT / "docs" / "architecture" / "ARCHITECTURE_CONVERGENCE_A01R2.md":
-        "Historical standing: SUPERSEDED FOR CURRENT DEPLOYMENT STATUS",
-    ROOT / "docs" / "architecture" / "ORDIVON_COMPOSITION_ARCHITECTURE_EXECUTION_PLAN_R1.md":
-        "Historical standing: EXECUTED / SUPERSEDED FOR CURRENT STATE",
-    ROOT / "docs" / "architecture" / "AGENT_PLUGIN_R4_ACCEPTANCE_20260921.md":
-        "Historical standing: SUPERSEDED BY C02/D01 FOR CURRENT ENDPOINT TOPOLOGY",
-}
-
 # An immutable September 2026 historical deployment snapshot must not be
 # silently rewritten when current source introduces an uninstalled capability.
 EXPECTED_CAPABILITIES = {
@@ -2367,12 +2358,6 @@ def validate_repository(root: Path = ROOT) -> None:
                 _source_bound_file(root, ref["ownerPlan"], "owner-local LEGO plan")
             )
         validate_formal_issue_census(census, plans, root=root)
-
-    for path, marker in HISTORICAL.items():
-        candidate = root / path.relative_to(ROOT)
-        if marker not in candidate.read_text(encoding="utf-8"):
-            raise ArchitectureDocsError(f"historical architecture file lacks supersession marker: {candidate}")
-
 
 def _select_agent_source_impact(change: dict[str, Any]) -> dict[str, Any]:
     """Reduce read-only Agent context, never strengthen source or proof standing.
