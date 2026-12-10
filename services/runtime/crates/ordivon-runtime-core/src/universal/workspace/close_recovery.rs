@@ -2528,6 +2528,39 @@ mod durable_closing_intent_tests {
     }
 
     #[test]
+    fn linked_source_path_is_a_dependency_even_with_external_common_dir() {
+        let (_temp, config, parent, _digest) = source_workspace("ws-linked-source-parent");
+        let peer = create_git_workspace_record(
+            &config,
+            &GitWorkspaceCreateRequest {
+                schema_version: 1,
+                workspace_id: "ws-linked-source-peer".to_string(),
+                source_repo: parent.workspace_path.clone(),
+                source_revision: parent.source_revision.clone(),
+            },
+        )
+        .expect("peer from an actual linked worktree");
+        let common = workspace_git_common_dir_at(Path::new(&peer.workspace_path)).unwrap();
+        assert!(!common.starts_with(Path::new(&parent.workspace_path)));
+        let expected = vec![peer.workspace_id.clone()];
+        assert_eq!(
+            workspace_cleanup_dependents(&config, &parent.workspace_id).unwrap(),
+            expected
+        );
+        let peer_digest =
+            workspace_source_state_digest_at(Path::new(&peer.workspace_path)).unwrap();
+        let request = closing_fixture(&config, &peer, &peer_digest);
+        assert_eq!(
+            workspace_cleanup_dependents(&config, &parent.workspace_id).unwrap(),
+            expected
+        );
+        remove_git_workspace(&config, &request).expect("finish original peer close");
+        assert!(workspace_cleanup_dependents(&config, &parent.workspace_id)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn age24_close_persists_generation_and_replay_requires_exact_witness() {
         let (_temp, config, mut record, digest) = source_workspace("ws-age24-replay");
         record.created_unix_ms = now_unix_ms().unwrap() - 25 * 60 * 60 * 1000;
