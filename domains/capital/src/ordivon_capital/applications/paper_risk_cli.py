@@ -9,18 +9,14 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .._input_values import unique_json_pairs
 from ..markets.etf_eod_snapshot import SnapshotAdmissionError, admit_etf_eod_snapshot
 from ..risk.paper_close_risk import PaperRiskEvidenceError, review_paper_close_risk
 from ..risk.risk_values import PortfolioRiskError
 
 
 def _pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    record: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in record:
-            raise PaperRiskEvidenceError("duplicate JSON input key")
-        record[key] = value
-    return record
+    return unique_json_pairs(pairs, PaperRiskEvidenceError, 'duplicate JSON input key')
 
 
 def main() -> int:

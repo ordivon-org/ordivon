@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .._input_values import unique_json_pairs
 from ..markets.etf_eod_snapshot import admit_etf_eod_snapshot
 from ..portfolio.paper_close_performance import (
     PaperPerformanceError,
@@ -18,12 +19,7 @@ from ..portfolio.paper_close_performance import (
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for name, value in pairs:
-        if name in result:
-            raise PaperPerformanceError("duplicate JSON input key")
-        result[name] = value
-    return result
+    return unique_json_pairs(pairs, PaperPerformanceError, 'duplicate JSON input key')
 
 
 def _reject_constant(value: str) -> None:

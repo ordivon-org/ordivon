@@ -26,6 +26,8 @@ from ordivon_capital.portfolio.passive_benchmark import (
     replay_passive_benchmark,
 )
 
+from .._input_values import unique_json_pairs
+
 _ROOT_FIELDS = frozenset({"schemaVersion", "kind", "source", "policy"})
 _SOURCE_FIELDS = frozenset({
     "repository", "commit", "commitAt", "path", "sha256", "gitBlobSha", "originStanding",
@@ -276,12 +278,7 @@ def replay_paper_investment(
 
 
 def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for name, value in pairs:
-        if name in result:
-            raise PaperInvestmentError("duplicate input JSON key")
-        result[name] = value
-    return result
+    return unique_json_pairs(pairs, PaperInvestmentError, 'duplicate input JSON key')
 
 
 def _reject_constant(value: str) -> None:
