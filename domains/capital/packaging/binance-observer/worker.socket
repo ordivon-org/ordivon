@@ -1,0 +1,11 @@
+# Source-only, default off; the dedicated trusted issuer must be provisioned independently.
+[Unit]
+Description=Private Finance single-read ingress for the current approved issuer
+[Socket]
+ListenSequentialPacket=/run/ordivon-finance-observer/issuer.sock
+Accept=yes
+SocketUser=ordivon-finance-issuer
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=4
