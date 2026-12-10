@@ -185,6 +185,42 @@ class SourceHistoryMembershipTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "membership bound exceeded"):
                 query(root, git(root, "rev-parse", "HEAD"), "services/", max_members=1)
 
+    def test_literal_subtree_projection_matches_full_tree_oracle(self):
+        with tempfile.TemporaryDirectory(prefix="ordivon-literal-membership-") as temp:
+            root = Path(temp)
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.name", "Ordivon Test")
+            git(root, "config", "user.email", "test@example.invalid")
+            prefixes = ("src/", "src/[x]*/", "src/:(glob)/", "src/odd:%\n/",
+                        "src/x/", "unrelated/", "src/empty/")
+            for prefix in prefixes[:-1]:
+                path = root / prefix / "member.py"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("same bytes", encoding="utf-8")
+            (root / "src" / "plain").write_text("not a directory")
+            (root / "src" / "link").symlink_to("x")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "literal namespaces")
+            initial = git(root, "rev-parse", "HEAD")
+            git(root, "update-index", "--add", "--cacheinfo",
+                f"160000,{initial},src/gitlink")
+            git(root, "commit", "-qm", "opaque gitlink")
+            cut = git(root, "rev-parse", "HEAD")
+            full = source_history_legos.current_tree(root, cut)
+            for prefix in (*prefixes, "src/missing/nested/"):
+                with self.subTest(prefix=prefix):
+                    actual = source_history_legos.source_membership_query(root, cut, prefix)
+                    expected = [{"path": path, "gitIdentity": identity}
+                                for path, identity in sorted(full.items())
+                                if path.startswith(prefix)]
+                    self.assertEqual(actual["members"], expected)
+            for path in ("src/plain/", "src/plain/nested/", "src/link/nested/",
+                         "src/gitlink/", "src/gitlink/nested/"):
+                with self.subTest(path=path), self.assertRaisesRegex(
+                    ValueError, "non-directory source boundary"
+                ):
+                    source_history_legos.source_membership_query(root, cut, path)
+
     def test_source_membership_delta_is_selective_and_fails_closed_on_additions(self):
         """One real Git delta must separate paths from negative namespace reads."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-delta-") as temp:
@@ -270,6 +306,102 @@ class SourceHistoryMembershipTests(unittest.TestCase):
             second_scope = delta(second, other_cut, other_cut, prefix)
             assert second_scope["sourceScopeRef"] != no_change["sourceScopeRef"]
             assert set(second_scope["authorityRefs"]).isdisjoint(no_change["authorityRefs"])
+
+    def test_native_cutoff_preserves_literal_scope_modes_gitlinks_and_boundaries(self):
+        with tempfile.TemporaryDirectory(prefix="ordivon-native-cutoff-") as temp:
+            repo = Path(temp)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.name", "Source Cut Test")
+            git(repo, "config", "user.email", "cdc@example.invalid")
+            prefix = "sc[ope]/"
+            scoped = repo / prefix / "run"
+            scoped.parent.mkdir()
+            scoped.write_text("same bytes")
+            other = repo / "scope" / "run"
+            other.parent.mkdir()
+            other.write_text("outside")
+            odd = repo / "line\nbreak" / "member"
+            odd.parent.mkdir()
+            odd.write_text("literal path")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "base")
+            first = git(repo, "rev-parse", "HEAD")
+            git(repo, "update-index", "--add", "--cacheinfo",
+                f"160000,{first},{prefix}linked")
+            git(repo, "commit", "-qm", "gitlink")
+            before = git(repo, "rev-parse", "HEAD")
+            query = source_history_legos.source_membership_query
+            delta = source_history_legos.source_membership_delta
+            self.assertEqual(query(repo, before, prefix)["memberCount"], 2)
+            other.write_text("new outside bytes")
+            git(repo, "add", "scope/run")
+            git(repo, "commit", "-qm", "unrelated")
+            outside = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(delta(repo, before, outside, prefix)["changedRefs"], [])
+            self.assertEqual(delta(repo, before, outside, "line\nbreak/")["changedRefs"], [])
+            git(repo, "commit", "--allow-empty", "-qm", "same root distinct commit")
+            equal_root = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(delta(repo, outside, equal_root, prefix)["changedRefs"], [])
+            git(repo, "config", "diff.ignoreSubmodules", "all")
+            git(repo, "update-index", "--cacheinfo",
+                f"160000,{before},{prefix}linked")
+            git(repo, "commit", "-qm", "gitlink only")
+            linked = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(delta(repo, outside, linked, prefix)["changedValuePaths"],
+                             [prefix + "linked"])
+            git(repo, "update-index", "--chmod=+x", prefix + "run")
+            git(repo, "commit", "-qm", "mode only")
+            changed = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(delta(repo, linked, changed, prefix)["changedValuePaths"],
+                             [prefix + "run"])
+            git(repo, "rm", "--cached", prefix + "linked")
+            git(repo, "rm", "-f", prefix + "run")
+            scoped.parent.symlink_to("scope")
+            git(repo, "add", prefix[:-1])
+            git(repo, "commit", "-qm", "namespace becomes symlink")
+            blocked = git(repo, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(ValueError, "non-directory source boundary"):
+                delta(repo, changed, blocked, prefix)
+            with self.assertRaisesRegex(ValueError, "non-directory source boundary"):
+                delta(repo, before, blocked, prefix + "missing/")
+            self.assertEqual(delta(repo, before, before, prefix)["changedRefs"], [])
+
+    def test_scoped_membership_requires_only_its_own_native_tree_objects(self):
+        with tempfile.TemporaryDirectory(prefix="ordivon-scoped-tree-availability-") as temp:
+            repo = Path(temp)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.name", "Scoped Source Test")
+            git(repo, "config", "user.email", "source@example.invalid")
+            for relative in ("scope/a", "outside/b"):
+                path = repo / relative
+                path.parent.mkdir()
+                path.write_text(relative)
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "baseline")
+            before = git(repo, "rev-parse", "HEAD")
+            (repo / "outside/b").write_text("changed outside")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "outside change")
+            after = git(repo, "rev-parse", "HEAD")
+            query = source_history_legos.source_membership_query
+            delta = source_history_legos.source_membership_delta
+            expected_query = query(repo, after, "scope/")
+            expected_delta = delta(repo, before, after, "scope/")
+
+            def remove_tree(relative):
+                oid = git(repo, "rev-parse", after + ":" + relative)
+                (repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+
+            remove_tree("outside")
+            self.assertEqual(query(repo, after, "scope/"), expected_query)
+            self.assertEqual(delta(repo, before, after, "scope/"), expected_delta)
+            remove_tree("scope")
+            for operation in (
+                lambda: query(repo, after, "scope/"),
+                lambda: delta(repo, before, after, "scope/"),
+            ):
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    operation()
 
     def test_source_membership_delta_requires_ancestral_order_for_proof_evolution(self):
         """Opposite Git branches are a comparison, not a previous/current transition."""

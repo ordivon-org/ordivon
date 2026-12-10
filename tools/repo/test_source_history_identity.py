@@ -13,6 +13,26 @@ from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git
 
 
 class SourceHistoryGitEnvironmentTests(unittest.TestCase):
+    def test_batched_merge_parent_paths_preserve_empty_and_literal_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.name", "History Test")
+            git(repo, "config", "user.email", "history@example.invalid")
+            git(repo, "commit", "--allow-empty", "-qm", "base")
+            base = git(repo, "rev-parse", "HEAD")
+            names = {"\nleading-newline", source_history_legos.HEADER + base}
+            for name in names:
+                (repo / name).write_text("content")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "changed")
+            tip = git(repo, "rev-parse", "HEAD")
+            pairs = [(tip, base), (tip, tip)] * 130
+            self.assertEqual(
+                list(source_history_legos.merge_parent_paths(repo, pairs)),
+                [names, set()] * 130,
+            )
+
     def test_source_git_env_disables_promisor_lazy_fetch(self):
         from unittest.mock import patch
 
