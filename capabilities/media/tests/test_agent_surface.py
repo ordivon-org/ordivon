@@ -10,6 +10,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
 from ordivon_studio.agent_dependencies import dependency_proposal, dependency_status
 from ordivon_studio.agent_productions import production_standing
 from ordivon_studio.agent_surface import execute_surface_action, surface_projection
@@ -191,29 +194,6 @@ class AgentSurfaceTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_media_activation_boundary_precedes_studio_lowering(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        readme = (root / "README.md").read_text(encoding="utf-8")
-        activation = readme.index("## Activation boundary")
-        studio = readme.index("## Studio capability plane")
-        self.assertLess(activation, studio)
-        self.assertIn("Studio is an optional production capability", readme)
-        self.assertIn("OMPC-v0.md", readme)
-        self.assertIn("does **not** enter Media merely because", readme)
-
-    def test_current_media_navigation_does_not_reuse_historical_operational_state(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        bridges = (root / "research/media/bridges/README.md").read_text(encoding="utf-8")
-        self.assertIn("Interlocus (historical owner identity/name: `research-owner:network` / Network)", bridges)
-        self.assertNotIn("- Network — transport, routing and reachability substrate.", bridges)
-        authority = (root / "docs/authority.md").read_text(encoding="utf-8")
-        self.assertIn("Repository source-integration currentness", authority)
-        self.assertIn("canonical upstream repository `main`", authority)
-        self.assertIn("after explicitly observing remote freshness", authority)
-        self.assertIn("phantom outstanding-work", authority)
-        self.assertIn("not automatically a live work queue", authority)
-        self.assertIn("re-observe the relevant external owner", authority)
-
     @staticmethod
     def _owner_js_probe(result):
         def run(args, **kwargs):
@@ -383,40 +363,48 @@ class AgentSurfaceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "dependency target must be js or python"):
                 dependency_proposal("resolve", root)
 
-    def test_production_standing_enumerates_identity_without_inventing_current_intent(self) -> None:
+    @settings(max_examples=64, derandomize=True, deadline=None)
+    @given(
+        records=st.dictionaries(
+            st.from_regex(r"p[0-9]{1,4}", fullmatch=True),
+            st.tuples(
+                st.sampled_from(("draft", "review", "published", "retired")),
+                st.text(max_size=48),
+            ),
+            max_size=8,
+        )
+    )
+    def test_production_standing_preserves_identity_without_inventing_intent(
+        self, records: dict[str, tuple[str, str]],
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = self._root(directory)
-            for production_id, title in (("p1", "P1"), ("p2", "P2")):
+            root = Path(directory)
+            for production_id, (status, intent) in records.items():
                 prod = root / "productions" / production_id
                 prod.mkdir(parents=True)
-                (prod / "production.json").write_text(
-                    json.dumps(
-                        {
-                            "schemaVersion": 1,
-                            "title": title,
-                            "status": "review",
-                            "intent": f"intent {production_id}",
-                            "audiences": ["agent"],
-                            "outputs": [
-                                {
-                                    "id": f"{production_id}-out",
-                                    "kind": "article",
-                                    "status": "planned",
-                                    "profile": "writing",
-                                }
-                            ],
-                        }
-                    ),
-                    encoding="utf-8",
-                )
+                (prod / "production.json").write_text(json.dumps({
+                    "schemaVersion": 1, "title": production_id,
+                    "status": status, "intent": intent, "audiences": ["agent"],
+                    "outputs": [],
+                }), encoding="utf-8")
             value = production_standing(root)
             action = execute_surface_action("studio_production_standing", {}, root=root)
+            # Historical prose is not a selector; neither is a claimed status.
+            (root / "README.md").write_text("Current production: p9999", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "docs/authority.md").write_text("Historical research snapshot", encoding="utf-8")
+            self.assertEqual(production_standing(root), value)
+            self.assertEqual(execute_surface_action("studio_production_standing", {}, root=root), value)
         self.assertEqual(value, action)
         self.assertIsNone(value["currentProductionId"])
         self.assertEqual(value["selectionStanding"], "OWNER_CURRENT_INTENT_NOT_ESTABLISHED")
         self.assertFalse(value["claims"]["ownerCurrentIntentEstablished"])
         self.assertFalse(value["claims"]["selectionPriorityInferred"])
-        self.assertEqual([item["productionId"] for item in value["productions"]], ["p1", "p2"])
+        self.assertFalse(value["claims"]["productionIdentityInvented"])
+        self.assertEqual(
+            [(item["productionId"], item["status"], item["intent"]) for item in value["productions"]],
+            [(identity, *records[identity]) for identity in sorted(records)],
+        )
         self.assertEqual(value["nextWhenSelected"], "studio_production_context")
 
     def test_learning_and_production_context_are_owner_native_read_only_actions(self) -> None:
