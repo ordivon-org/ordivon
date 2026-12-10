@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import re
 import subprocess
 import tomllib
 
@@ -55,13 +54,13 @@ def test_pnpm_first_path_uses_mise_and_project_package_manager() -> None:
 def test_bash_login_and_nonlogin_match_home_manager_policy() -> None:
     # The candidate Home Manager source defines one value; both Bash modes
     # and both Nix consumers must share it.
-    nix = (pathlib.Path(__file__).resolve().parents[1]
-           / "workstation/nix/nix/home.nix").read_text()
-    matches = re.findall(r'(?m)^\s*interactiveShellPath = "([^"]+)";$', nix)
-    assert len(matches) == 1, "Home Manager must define one interactive PATH"
-    assert nix.count("PATH = interactiveShellPath;") == 1
-    assert nix.count('export PATH="' + '$' + '{interactiveShellPath}"') == 1
-    expected_path = matches[0]
+    flake = pathlib.Path(__file__).resolve().parents[1] / "workstation/nix"
+    expected_path = subprocess.check_output(
+        ["/usr/bin/nix", "--extra-experimental-features", "nix-command flakes",
+         "eval", "--offline", "--no-write-lock-file", "--raw",
+         f"path:{flake}#homeConfigurations.root.config.programs.bash.sessionVariables.PATH"],
+        text=True, timeout=60,
+    ).strip()
     parts = expected_path.split(":")
     assert parts[:3] == [
         "/root/.local/share/mise/shims", "/root/tools/bin", "/root/.cargo/bin"
@@ -89,6 +88,50 @@ def test_bash_login_and_nonlogin_match_home_manager_policy() -> None:
         assert values["HISTCONTROL"] == "ignoreboth:erasedups"
         assert int(values["NOFILE"]) >= 65536
         assert values["CDF"] == values["FF"] == values["FP"] == "function"
+
+
+def test_home_manager_relocation_preserves_native_policy() -> None:
+    flake = pathlib.Path(__file__).resolve().parents[1] / "workstation/nix"
+    expression = f"""
+      let
+        f = builtins.getFlake {json.dumps("path:" + str(flake))};
+        pkgs = import f.inputs.nixpkgs {{ system = "x86_64-linux"; }};
+        h = f.inputs.home-manager.lib.homeManagerConfiguration {{
+          inherit pkgs;
+          modules = [
+            {{
+              home.username = "relocated";
+              home.homeDirectory = "/home/relocated";
+              xdg.dataHome = "/srv/relocated-data";
+              xdg.configHome = "/srv/relocated-config";
+            }}
+            (builtins.toPath {json.dumps(str(flake / "nix/home.nix"))})
+          ];
+        }};
+      in {{
+        path = h.config.programs.bash.sessionVariables.PATH;
+        projects = h.config.programs.bash.sessionVariables.PROJECTS;
+        starship = h.config.programs.bash.sessionVariables.STARSHIP_CONFIG;
+        mise = h.config.xdg.configFile."mise/config.toml".text;
+        bash = h.config.programs.bash.bashrcExtra;
+      }}
+    """
+    projected = json.loads(subprocess.check_output(
+        ["/usr/bin/nix", "--extra-experimental-features", "nix-command flakes",
+         "eval", "--offline", "--no-write-lock-file", "--impure", "--json",
+         "--expr", expression], text=True, timeout=60,
+    ))
+    assert projected["path"].split(":")[:3] == [
+        "/srv/relocated-data/mise/shims", "/home/relocated/tools/bin",
+        "/home/relocated/.cargo/bin",
+    ]
+    assert projected["projects"] == "/home/relocated/projects"
+    assert projected["starship"] == "/srv/relocated-config/starship.toml"
+    assert projected["path"] in projected["bash"]
+    assert tomllib.loads(projected["mise"])["settings"]["trusted_config_paths"] == [
+        "/home/relocated/projects/ordivon/domains/game",
+        "/home/relocated/projects/ordivon/capabilities/media",
+    ]
 
 
 def test_default_workstation_observability_services_remain_cold() -> None:

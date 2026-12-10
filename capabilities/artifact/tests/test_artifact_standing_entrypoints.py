@@ -128,7 +128,7 @@ class ArtifactStandingEntrypointsTests(unittest.TestCase):
                 native["pendingRequiredGates"],
             )
             self.assertEqual(
-                native["standingCoverage"]["verificationStatus"], "UNKNOWN"
+                native["standingCoverage"]["verificationStatus"], "REQUIRED_EVIDENCE_MISSING"
             )
             self.assertEqual(
                 native["standingCoverage"]["consumerAcceptance"],
@@ -178,7 +178,7 @@ class ArtifactStandingEntrypointsTests(unittest.TestCase):
         ungrounded_failure = assess_required_statuses(
             required, statuses, issues=("native status pointer mismatch",)
         )
-        self.assertEqual(ungrounded_failure["verificationStatus"], "UNKNOWN")
+        self.assertEqual(ungrounded_failure["verificationStatus"], "EVIDENCE_REJECTED")
         self.assertFalse(ungrounded_failure["complete"])
 
     def test_trust_release_and_domain_acceptance_are_external_to_projection(self):

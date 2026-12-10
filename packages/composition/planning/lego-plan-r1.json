@@ -15,6 +15,13 @@
       "tests/test_cognitive_circuit_r1.py",
       "tests/test_interface_contract_core.py",
       "tests/test_verification_obligation_r1.py",
+      "tests/test_verification_source_readset_r1.py",
+      "tests/test_verification_obligation_contract_r1.py",
+      "tests/test_verification_proof_impact_r1.py",
+      "tests/test_verification_environment_impact_r1.py",
+      "tests/test_verification_manifest_impact_r1.py",
+      "tests/test_verification_recursive_impact_r1.py",
+      "tests/test_verification_git_sourcecut_r1.py",
       "tests/test_successor_contract_r1.py",
       "src/ordivon_composition/effect_reconciliation_r1.py",
       "tests/test_effect_reconciliation_r1.py",
@@ -139,7 +146,7 @@
       ],
       "evidence": [
         "src/ordivon_composition/verification_obligation_r1.py",
-        "tests/test_verification_obligation_r1.py",
+        "tests/test_verification_obligation_contract_r1.py",
         "tests/test_identity_token_grammar.py"
       ],
       "dependencies": [
@@ -182,7 +189,13 @@
       ],
       "evidence": [
         "src/ordivon_composition/verification_obligation_r1.py",
-        "tests/test_verification_obligation_r1.py"
+        "tests/test_verification_obligation_r1.py",
+        "tests/test_verification_source_readset_r1.py",
+        "tests/test_verification_proof_impact_r1.py",
+        "tests/test_verification_environment_impact_r1.py",
+        "tests/test_verification_manifest_impact_r1.py",
+        "tests/test_verification_recursive_impact_r1.py",
+        "tests/test_verification_git_sourcecut_r1.py"
       ],
       "dependencies": [
         "C01",
@@ -201,7 +214,7 @@
           "standing": "SOURCE_AST_DIRECT_IMPORT_AND_CALL; NATIVE_TEST_CONSUMER_CONFIRMED; INSTALLED_AND_DOMAIN_EFFECT_UNKNOWN"
         },
         {
-          "path": "packages/composition/tests/test_verification_obligation_r1.py",
+          "path": "packages/composition/tests/test_verification_proof_impact_r1.py",
           "operation": "select_impacted_obligations local test and CLI",
           "standing": "SOURCE_TEST_AND_CLI_CONSUMER_EXTERNAL_UNKNOWN"
         }

@@ -131,6 +131,10 @@ pub struct JobObservation {
     #[serde(default, skip_serializing_if = "is_false")]
     /// True only when at least one registered Runtime Artifact exists for this Job.
     pub artifacts_available: bool,
+    /// Cardinality of the complete registered Artifact inventory in the same qualified Job snapshot.
+    /// Absent when a producer cannot establish the single-snapshot contract.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_inventory_count: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<ArtifactDescriptor>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -107,7 +107,8 @@ def evaluate_live_test_account(
         "decisionImplementation": DECISION_IMPLEMENTATION,
         "venue": venue,
         "standing": "ADMITTED_EMPTY_LIVE_TEST_ACCOUNT" if admitted else "BLOCKED",
-        "orderSubmissionAllowed": admitted,
+        # This assessment grants account qualification, never a separate order authority.
+        "orderSubmissionAllowed": False,
         "productionTradingAuthorized": False,
         "withdrawalAuthorized": False,
         "transferAuthorized": False,

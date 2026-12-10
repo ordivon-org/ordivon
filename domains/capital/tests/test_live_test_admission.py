@@ -15,10 +15,10 @@ def base(**overrides):
     x.update(overrides); return x
 
 
-def test_empty_near_zero_live_account_can_be_admitted_as_test_only():
+def test_empty_live_account_can_qualify_without_order_authority():
     x=evaluate_live_test_account(repo=ROOT,config_path=POLICY_CONFIG,reality=base(),quote_asset='USDT',permission={'trade':True,'withdraw':False,'transfer':False},clock_passed=True,reconciliation_healthy=True)
     assert x['standing']=='ADMITTED_EMPTY_LIVE_TEST_ACCOUNT'
-    assert x['orderSubmissionAllowed'] is True
+    assert x['orderSubmissionAllowed'] is False
     assert x['productionTradingAuthorized'] is False
 
 

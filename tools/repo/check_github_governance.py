@@ -217,18 +217,11 @@ def main() -> int:
     ):
         assert required in runtime_release, f"Runtime release workflow missing contract: {required}"
 
-    # Keep the immutable SHA contract without freezing a historical release.
-    # These are two actual SBOM consumers; newer bot versions replace only pins.
-    harness_release = ROOT / "services/harness/.github/workflows/release-acceptance.yml"
-    for workflow_name, workflow_source in (
-        ("Runtime", runtime_release),
-        ("Harness", harness_release.read_text(encoding="utf-8")),
-    ):
-        refs = re.findall(
-            r"(?m)^\s*uses:\s*anchore/sbom-action@([0-9a-f]{40})(?=\s|$)",
-            workflow_source,
-        )
-        assert len(refs) == 1, f"{workflow_name} must use one SHA-pinned SBOM action"
+    refs = re.findall(
+        r"(?m)^\s*uses:\s*anchore/sbom-action@([0-9a-f]{40})(?=\s|$)",
+        runtime_release,
+    )
+    assert len(refs) == 1, "Runtime must use one SHA-pinned SBOM action"
     owners = load_owners()
     # GitHub does not load CODEOWNERS files of 3 MB or more, even if every
     # textual rule is valid. Verify source bytes rather than false lexical
@@ -236,16 +229,13 @@ def main() -> int:
     assert CODEOWNERS.stat().st_size < 3_000_000, "CODEOWNERS exceeds GitHub 3 MB limit"
     codeowners = active_rooted_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
     for owner in owners:
-        root = "/" + owner.root
         assert (ROOT / owner.root).is_dir(), (
             f"owner root does not exist: {owner.name}={owner.root}"
         )
-        assert root in codeowners, f"missing active CODEOWNERS boundary: {root}"
-
-    for root in ("/.github/", "/tools/repo/", "/mise.toml"):
-        assert root in codeowners, (
-            f"missing active repository-mechanics CODEOWNERS boundary: {root}"
-        )
+    # The validated catch-all already covers every root; only explicit
+    # overrides add routing information. Keep orphan overrides invalid.
+    for root in codeowners:
+        assert (ROOT / root.lstrip("/")).exists(), f"orphan CODEOWNERS rule: {root}"
 
     mise_path = ROOT / "mise.toml"
     mise = mise_path.read_text(encoding="utf-8")

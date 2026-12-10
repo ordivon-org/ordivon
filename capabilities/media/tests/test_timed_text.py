@@ -1,8 +1,19 @@
 from __future__ import annotations
 
 import unittest
+from fractions import Fraction
+from itertools import product
 
-from ordivon_studio.timed_text import export_srt, export_webvtt, validate_timed_text_delivery
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
+
+from ordivon_studio.timed_text import (
+    CueIntervalCollapsed,
+    DeliveryIssueCode,
+    export_srt,
+    export_webvtt,
+    validate_timed_text_delivery,
+)
 
 DOCUMENT = {
     "language": "en",
@@ -70,31 +81,6 @@ class TimedTextTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_timed_text_delivery(document, media_duration_seconds="3.000")
 
-    def test_submillisecond_cue_is_not_silently_exported_as_zero_duration(self) -> None:
-        # Former real counterexample: valid 0.1 ms source becomes 0 --> 0 ms
-        # in both delivery formats, which is not a valid WebVTT cue interval.
-        document = {
-            "language": "en",
-            "timeBase": {"ticksPerSecond": 10_000},
-            "cues": [
-                {
-                    "id": "short",
-                    "startTick": 1,
-                    "endTick": 2,
-                    "text": "A",
-                    "status": "locked",
-                    "kind": "caption",
-                }
-            ],
-        }
-        result = validate_timed_text_delivery(document, media_duration_seconds="1")
-        self.assertFalse(result["ok"])
-        self.assertTrue(any("collapses at millisecond" in err for err in result["errors"]))
-        for encoder in (export_srt, export_webvtt):
-            with self.subTest(format=encoder.__name__):
-                with self.assertRaisesRegex(ValueError, "short interval collapses"):
-                    encoder(document)
-
     def test_millisecond_rounding_matches_independent_integer_oracle(self) -> None:
         # Bounded implementation-refinement witness for exactly the modeled
         # quotient/remainder and ties-even decision, not a universal Python proof.
@@ -113,24 +99,60 @@ class TimedTextTests(unittest.TestCase):
                     expected = quotient + (quotient % 2)
                 self.assertEqual(_milliseconds(tick, rate), expected, (tick, rate))
 
-    def test_exact_rational_millisecond_conversion_preserves_representable_cues(self) -> None:
-        document = {
-            "language": "en",
-            "timeBase": {"ticksPerSecond": 10_000},
-            "cues": [
-                {
-                    "id": "representable",
-                    "startTick": 10,
-                    "endTick": 20,
-                    "text": "Exactly one millisecond",
-                    "status": "locked",
-                    "kind": "dialogue",
-                },
-            ],
-        }
-        self.assertTrue(validate_timed_text_delivery(document, media_duration_seconds="1")["ok"])
-        self.assertIn("00:00:00.001 --> 00:00:00.002", export_webvtt(document))
-        self.assertIn("00:00:00,001 --> 00:00:00,002", export_srt(document))
+    @settings(max_examples=300, derandomize=True, database=None)
+    @given(
+        rate=st.integers(1, 100_000),
+        start=st.integers(0, 10**16),
+        length=st.integers(1, 100_000),
+        scale=st.integers(1, 100),
+    )
+    @example(rate=10_000, start=1, length=1, scale=2)
+    @example(rate=10_000, start=10, length=10, scale=3)
+    @example(rate=48_000, start=1, length=1, scale=2)
+    @example(rate=48_000, start=0, length=48, scale=7)
+    @example(rate=2000, start=1, length=2, scale=5)
+    def test_delivery_precision_and_tick_rescaling(
+        self, rate: int, start: int, length: int, scale: int
+    ) -> None:
+        end = start + length
+        expected = []
+        for tick in (start, end):
+            q, r = divmod(tick * 1000, rate)
+            expected.append(q + int(2 * r > rate or (2 * r == rate and q % 2 == 1)))
+        renderable = expected[0] < expected[1]
+        rendered = []
+        for factor in (1, scale):
+            document = {
+                "language": "en",
+                "timeBase": {"ticksPerSecond": rate * factor},
+                "cues": [{
+                    "id": "cue", "startTick": start * factor, "endTick": end * factor,
+                    "text": "A", "status": "locked", "kind": "caption",
+                }],
+            }
+            result = validate_timed_text_delivery(
+                document, media_duration_seconds=str(Fraction(end, rate))
+            )
+            self.assertEqual(result["ok"], renderable)
+            if not renderable:
+                self.assertEqual([issue["code"] for issue in result["issues"]],
+                                 [DeliveryIssueCode.COLLAPSED_INTERVAL])
+            for encoder in (export_srt, export_webvtt):
+                if not renderable:
+                    with self.assertRaises(CueIntervalCollapsed):
+                        encoder(document)
+                    continue
+                output = encoder(document)
+                interval = next(line for line in output.splitlines() if " --> " in line)
+                observed = []
+                for timestamp in interval.replace(",", ".").split(" --> "):
+                    hours, minutes, seconds = timestamp.split(":")
+                    observed.append((int(hours) * 3600 + int(minutes) * 60) * 1000
+                                    + int(Fraction(seconds) * 1000))
+                self.assertEqual(observed, expected)
+                rendered.append(output)
+        if renderable:
+            self.assertEqual(rendered[:2], rendered[2:])
 
     def test_delivery_validation_binds_locked_cues_to_media_duration(self) -> None:
         result = validate_timed_text_delivery(DOCUMENT, media_duration_seconds="3.000")
@@ -139,24 +161,44 @@ class TimedTextTests(unittest.TestCase):
         self.assertEqual(result["mediaDurationTicks"], "3000")
         self.assertEqual(result["semanticCaptionCoverage"], "not-evaluated")
 
-    def test_delivery_validation_rejects_overrun_and_provisional_cue(self) -> None:
-        document = {
-            **DOCUMENT,
-            "cues": [
-                DOCUMENT["cues"][0],
-                {**DOCUMENT["cues"][1], "endTick": 3200, "status": "provisional"},
-            ],
-        }
-        result = validate_timed_text_delivery(document, media_duration_seconds="3.000")
-        self.assertFalse(result["ok"])
-        self.assertTrue(any("after media duration" in error for error in result["errors"]))
-        self.assertTrue(any("not locked" in error for error in result["errors"]))
-
-    def test_delivery_validation_rejects_non_delivery_kind(self) -> None:
-        document = {**DOCUMENT, "cues": [{**DOCUMENT["cues"][0], "kind": "chapter"}]}
-        result = validate_timed_text_delivery(document, media_duration_seconds="3")
-        self.assertFalse(result["ok"])
-        self.assertTrue(any("allowed delivery kinds" in error for error in result["errors"]))
+    def test_delivery_issue_product_matches_independent_predicates(self) -> None:
+        for collapsed, overrun, empty, unlocked, wrong_kind, lock, text, kind in product(
+            (False, True), repeat=8
+        ):
+            document = {
+                "language": "en",
+                "timeBase": {"ticksPerSecond": 10000},
+                "cues": [
+                    {"id": "good", "startTick": 0, "endTick": 10,
+                     "text": "A", "status": "locked", "kind": "caption"},
+                    {"id": "subject", "startTick": 20, "endTick": 21 if collapsed else 30,
+                     "text": " " if empty else "B",
+                     "status": "provisional" if unlocked else "locked",
+                     "kind": "chapter" if wrong_kind else "caption"},
+                ],
+            }
+            expected = [
+                code for condition, code in (
+                    (collapsed, DeliveryIssueCode.COLLAPSED_INTERVAL),
+                    (overrun, DeliveryIssueCode.AFTER_MEDIA_DURATION),
+                    (empty and text, DeliveryIssueCode.EMPTY_TEXT),
+                    (unlocked and lock, DeliveryIssueCode.NOT_LOCKED),
+                    (wrong_kind and kind, DeliveryIssueCode.DISALLOWED_KIND),
+                ) if condition
+            ]
+            result = validate_timed_text_delivery(
+                document, media_duration_seconds="0.0015" if overrun else "1",
+                require_locked=lock, require_nonempty_text=text,
+                allowed_kinds=("caption", "dialogue") if kind else (),
+            )
+            with self.subTest(expected=expected):
+                self.assertEqual(result["ok"], not expected)
+                self.assertEqual(
+                    [(issue["cueId"], issue["code"]) for issue in result["issues"]],
+                    [("subject", code) for code in expected],
+                )
+                self.assertEqual(result["errors"],
+                                 [issue["message"] for issue in result["issues"]])
 
 
 if __name__ == "__main__":

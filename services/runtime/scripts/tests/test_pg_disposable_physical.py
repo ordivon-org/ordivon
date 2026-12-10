@@ -19,6 +19,30 @@ spec.loader.exec_module(module)
 
 
 class DisposablePg18Contract(unittest.TestCase):
+    def test_quint_explicit_lane_selects_only_dynamic_native_case(self) -> None:
+        from unittest.mock import call
+
+        original = {
+            "ORDIVON_PG_TEST_DSN": "fixture-only",
+            "ORDIVON_PG_STAGE_TEST_DSN": "unrelated-stage",
+            "PATH": "/qualified",
+        }
+        with (
+            patch.dict(module.os.environ, original, clear=True),
+            patch.object(module.shutil, "which", side_effect=lambda name, **_: "/qualified/" + name),
+            patch.object(module, "compile_pg_test_binary", return_value=(Path("/native"), "digest")) as compile_binary,
+            patch.object(module, "verify_native_selection", return_value=1) as verify,
+        ):
+            self.assertEqual(module.explicit_lane("--quint-physical"), 0)
+        env = {"ORDIVON_PG_TEST_DSN": "fixture-only", "PATH": "/qualified"}
+        self.assertEqual(compile_binary.call_args, call("/qualified/cargo", env, quint=True))
+        self.assertEqual(verify.call_args, call((Path("/native"), "digest"), env, identity=module.QUINT_CASE))
+
+    def test_quint_explicit_lane_requires_test_dsn_before_compile(self) -> None:
+        with patch.dict(module.os.environ, {}, clear=True), patch.object(module, "compile_pg_test_binary") as compile_binary:
+            self.assertEqual(module.explicit_lane("--quint-physical"), 2)
+        compile_binary.assert_not_called()
+
     def test_external_dsn_is_overridden_and_stage_removed(self) -> None:
         env = module.fixture_environment(
             {"ORDIVON_PG_TEST_DSN": "host=PRODUCTION", "ORDIVON_PG_STAGE_TEST_DSN": "stage", "EXISTING": "keep"},

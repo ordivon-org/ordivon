@@ -237,17 +237,27 @@ def test_public_solver_result_matches_independent_economic_spec(problem: OnePeri
     assert_one_period_economic_replay(problem, solve_one_period(problem))
 
 
+@pytest.fixture(scope="module")
+def economic_replay_witness() -> tuple[OnePeriodProblem, OnePeriodSolution]:
+    # Immutable input/output; the negative controls mutate fresh replacements,
+    # not the numerical solver. Keep the real solve and independent replay.
+    problem = _solver_contract_cases()[2]
+    result = solve_one_period(problem)
+    assert_one_period_economic_replay(problem, result)
+    return problem, result
+
+
 @pytest.mark.parametrize(
     "field", (
-        "risky_weights", "cash_weight", "transaction_cost", "post_trade_equity",
+        "risky_weights", "cash_weight", "debt_weight", "transaction_cost", "post_trade_equity",
         "scenario_equities", "expected_equity", "expected_utility", "certainty_equivalent",
         "standing",
     ),
 )
-def test_independent_spec_rejects_forged_success_even_with_zero_residual(field: str) -> None:
-    problem = _solver_contract_cases()[2]
-    result = solve_one_period(problem)
-    assert_one_period_economic_replay(problem, result)
+def test_independent_spec_rejects_forged_success_even_with_zero_residual(
+    field: str, economic_replay_witness: tuple[OnePeriodProblem, OnePeriodSolution],
+) -> None:
+    problem, result = economic_replay_witness
     value = getattr(result, field)
     if field == "standing":
         forged = "FORWARD_VERIFIED"
@@ -379,17 +389,20 @@ def _integer_crra_tangent_upper_excess(
 
     # LP proposes a certificate. Reconstruct using independent exact
     # arithmetic; even an inexact dual is safe with finite-box correction.
-    proposed = linprog(
-        [-float(v) for v in gradient],
-        A_ub=[[float(v) for v in row] for row in rows],
-        b_ub=list(map(float, rhs)), A_eq=[list(map(float, budget))], b_eq=[1.0],
-        bounds=[(0, float(v)) for v in box], method="highs",
-    )
-    assert proposed.success
-    y = tuple(max(zero, -q(float(v))) for v in proposed.ineqlin.marginals)
-    lam = -q(float(proposed.eqlin.marginals[0]))
     if discard_dual:
+        # The negative control uses an explicit zero dual; no LP proposal
+        # can affect this witness. The paired normal path still solves the LP.
         y, lam = (zero,) * len(rows), zero
+    else:
+        proposed = linprog(
+            [-float(v) for v in gradient],
+            A_ub=[[float(v) for v in row] for row in rows],
+            b_ub=list(map(float, rhs)), A_eq=[list(map(float, budget))], b_eq=[1.0],
+            bounds=[(0, float(v)) for v in box], method="highs",
+        )
+        assert proposed.success
+        y = tuple(max(zero, -q(float(v))) for v in proposed.ineqlin.marginals)
+        lam = -q(float(proposed.eqlin.marginals[0]))
     residual = tuple(
         g - lam * a - sum(multiplier * row[j] for multiplier, row in zip(y, rows, strict=True))
         for j, (g, a) in enumerate(zip(gradient, budget, strict=True))

@@ -146,9 +146,10 @@ those legacy commands; native PostgreSQL backup/recovery is a database Owner
 duty, not a second Harness SQLite restoration implementation.
 
 
-The direct `SQLiteHarnessStore` Python API remains a distinct legacy
-consumer; its removal requires PostgreSQL-native and real recovery
-qualification. Historical evidence preserves original file names.
+The legacy Run Store and its file CAS are retired. Run persistence uses
+`PostgresHarnessStore`; backend-neutral recovery contracts now run against
+isolated PostgreSQL. Historical Git evidence preserves the former files.
+Separate browser automation migration inputs are not Run Store authority.
 
 ## Why Harness exists
 
@@ -207,7 +208,7 @@ only the Owner's existing `HarnessRecoveryConsequence`,
 string must never bypass CANCEL_REQUESTED Runtime Job binding,
 EFFECT_DISPATCH_PENDING active-intent fencing, or recovery classification.
 Implementation: `src/ordivon_harness/protocol.py`. Native negative consumers:
-`tests/test_p0_sqlite_tool_store.py`, including `python -O` fault cases;
+`tests/test_postgres_tool_continuity.py`, including `python -O` fault cases;
 acceptance: `mise run verify`. This is Harness bounded-Run continuity, not
 external-effect truth and not a new status registry.
 

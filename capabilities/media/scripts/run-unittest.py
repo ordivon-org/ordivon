@@ -6,6 +6,16 @@ import os
 import unittest
 
 
+class QualificationResult(unittest.TextTestResult):
+    """Count actual ordinary successes via unittest's native result callback."""
+
+    passed = 0
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.passed += 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory")
@@ -14,10 +24,10 @@ def main() -> int:
     args = parser.parse_args()
     strict = args.strict or os.environ.get("ORDIVON_MEDIA_STRICT_TESTS") == "1"
     suite = unittest.TestLoader().discover(args.directory, pattern=args.pattern)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    result = unittest.TextTestRunner(verbosity=2, resultclass=QualificationResult).run(suite)
     print(
         f"qualification={'strict' if strict else 'bounded'} "
-        f"executed={result.testsRun} skipped={len(result.skipped)} "
+        f"started={result.testsRun} passed={result.passed} skipped={len(result.skipped)} "
         f"expectedFailures={len(result.expectedFailures)}"
     )
     if not result.testsRun or not result.wasSuccessful():

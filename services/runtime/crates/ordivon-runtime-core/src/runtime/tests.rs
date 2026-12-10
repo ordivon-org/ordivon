@@ -5,7 +5,9 @@ use super::engine::{
 use super::engine::{canonical_credential_binding_requests, verify_credential_snapshot};
 #[cfg(feature = "operator-tools")]
 use super::inspection::RUNTIME_INSPECTION_SCHEMA_VERSION;
-use super::registry::{set_test_commit_fault, TestCommitFault, TestCommitPoint};
+use super::registry::{
+    set_test_commit_fault, TestCommitFault, TestCommitPoint, PENDING_RUNTIME_RELEASE_SQL,
+};
 #[cfg(feature = "operator-tools")]
 use super::repair::{AdminRepairAudit, AdminRepairOperation};
 use super::supervisor::AttemptSupervisorOwner;
@@ -1077,6 +1079,7 @@ fn workspace_headroom_guard_blocks_new_open_but_not_close() {
 
     let closed = guarded
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: existing_id.to_string(),
             force: true,
@@ -1263,6 +1266,7 @@ fn projection_and_workspace_guards_do_not_dispatch_accepted_jobs() {
 
     let close_error = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: workspace_id.to_string(),
             force: false,
@@ -1664,6 +1668,41 @@ fn deployment_fence_blocks_only_new_admission_and_preserves_exact_replay() {
         sandbox.registry.submit(&new_request).unwrap(),
         AdmissionOutcome::Created(_)
     ));
+}
+
+#[test]
+fn pending_runtime_release_query_keeps_release_side_outermost() {
+    let sandbox = Sandbox::new("pending-runtime-release-query-plan", 5_000);
+    let connection = Connection::open(&sandbox.registry.config().db_path).unwrap();
+    let mut statement = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {PENDING_RUNTIME_RELEASE_SQL}"))
+        .unwrap();
+    let details: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+
+    let release_scan = details
+        .iter()
+        .position(|detail| detail.contains("SCAN release"))
+        .unwrap_or_else(|| panic!("release side table is not scanned explicitly: {details:?}"));
+    assert!(
+        !details
+            .iter()
+            .any(|detail| detail == "SCAN j" || detail.starts_with("SCAN j ")),
+        "pending release admission must not scan the Job history: {details:?}"
+    );
+    let job_lookup = details
+        .iter()
+        .position(|detail| detail.contains("SEARCH j"))
+        .unwrap_or_else(|| {
+            panic!("Job row should be looked up from the release side row: {details:?}")
+        });
+    assert!(
+        release_scan < job_lookup,
+        "release side must stay outside Job-history lookup: {details:?}"
+    );
 }
 
 #[test]
@@ -3825,6 +3864,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3842,6 +3882,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -3851,6 +3892,7 @@ fn workspace_close_preserves_git_authority_owned_by_an_open_child() {
         .unwrap();
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3921,6 +3963,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 
     let blocked = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3934,6 +3977,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -3943,6 +3987,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
         .unwrap();
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3973,6 +4018,7 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
     let child_head = git_output(&child_workspace, &["rev-parse", "HEAD"]);
     let parent_close = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: parent_id.to_string(),
             force: true,
@@ -3987,6 +4033,7 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
     );
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: child_id.to_string(),
             force: true,
@@ -4005,6 +4052,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
         workspace_fixture("workspace-dependent-race", "workspace-race-bootstrap");
     runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
             workspace_id: "workspace-race-bootstrap".to_string(),
             force: true,
@@ -4047,6 +4095,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
         let close_thread = thread::spawn(move || {
             close_barrier.wait();
             close_runtime.close_workspace(&WorkspaceCloseRequest {
+                age24_fence: None,
                 schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                 workspace_id: close_parent_id,
                 force: true,
@@ -4080,6 +4129,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
                     >= 40);
                 runtime
                     .close_workspace(&WorkspaceCloseRequest {
+                        age24_fence: None,
                         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                         workspace_id: child_id.clone(),
                         force: true,
@@ -4089,6 +4139,7 @@ fn concurrent_workspace_open_and_parent_close_never_create_a_broken_child() {
                     .unwrap();
                 runtime
                     .close_workspace(&WorkspaceCloseRequest {
+                        age24_fence: None,
                         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
                         workspace_id: parent_id.clone(),
                         force: true,
@@ -10302,11 +10353,21 @@ mod registry_reference_model_properties {
         }
     }
 
-    // One reference state machine, 512 attempts in either execution mode.
-    // A bounded sharded owner runner assigns 8 independent 64-case RNG seeds.
-    // Direct cargo test without shard controls still executes all 512 cases.
+    // Direct Cargo retains the original 512-case property and manual shard controls.
+    // Owner extended verification uses eight separately discoverable native tests.
+    fn reference_model_shard_config(index: u32, count: u32) -> ProptestConfig {
+        assert!(matches!(count, 2 | 4 | 8 | 16));
+        assert!(index < count, "shard index out of range");
+        ProptestConfig {
+            cases: 512 / count,
+            max_shrink_iters: 16_384,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(0x0D10_2026_0000 + u64::from(index)),
+            ..ProptestConfig::default()
+        }
+    }
+
     fn reference_model_config() -> ProptestConfig {
-        let mut config = ProptestConfig {
+        let config = ProptestConfig {
             cases: 512,
             max_shrink_iters: 16_384,
             ..ProptestConfig::default()
@@ -10320,9 +10381,7 @@ mod registry_reference_model_properties {
                     .expect("shard count must be u32");
                 assert!(matches!(count, 2 | 4 | 8 | 16));
                 assert!(index < count, "shard index out of range");
-                config.cases = 512 / count;
-                config.rng_seed =
-                    proptest::test_runner::RngSeed::Fixed(0x0D10_2026_0000 + u64::from(index));
+                return reference_model_shard_config(index, count);
             }
             Err(std::env::VarError::NotPresent) => {
                 assert!(
@@ -10337,6 +10396,126 @@ mod registry_reference_model_properties {
         config
     }
 
+    fn check_reference_model(operations: Vec<ModelOp>) -> Result<(), TestCaseError> {
+        let sandbox = Sandbox::new("registry-reference-model", 5_000);
+        let client_request_id = "request:registry-reference-model";
+        let attempt = running_attempt_for_commit_fault(&sandbox, client_request_id);
+        let job_id = attempt.job_id.clone();
+        let original = request(&sandbox, client_request_id, 1);
+        let mut changed = original.clone();
+        changed.plan.timeout_ms += 1;
+        let mut winner: Option<(AttemptState, String)> = None;
+        let mut stop_requested = false;
+
+        for (index, operation) in operations.iter().enumerate() {
+            match operation {
+                ModelOp::ReplaySame => {
+                    let replay = sandbox.registry.submit(&original).unwrap();
+                    let replay_job_id = match replay {
+                        AdmissionOutcome::Existing { job } => job.job_id,
+                        AdmissionOutcome::Created(_) => {
+                            return Err(TestCaseError::fail("exact replay created a second Job"));
+                        }
+                    };
+                    prop_assert_eq!(replay_job_id, job_id.clone());
+                }
+                ModelOp::ReplayChanged => {
+                    let error = sandbox.registry.submit(&changed).unwrap_err();
+                    prop_assert_eq!(error.code, RuntimeErrorCode::IdempotencyConflict);
+                }
+                ModelOp::Cancel => {
+                    let projection = sandbox
+                        .registry
+                        .request_cancel(&job_id, 20 + index as u64)
+                        .unwrap();
+                    prop_assert_eq!(projection.job_id, job_id.clone());
+                    if winner.is_none() {
+                        stop_requested = true;
+                    }
+                }
+                ModelOp::CommitSucceeded | ModelOp::CommitFailed => {
+                    let (state, result_digest, exit_code, reason_code) =
+                        terminal_identity(operation).unwrap();
+                    let current = sandbox.registry.get_attempt(&attempt.attempt_id).unwrap();
+                    let terminal = TerminalCommit {
+                        attempt_id: attempt.attempt_id.clone(),
+                        expected_row_version: current.row_version,
+                        state,
+                        result_digest: result_digest.clone(),
+                        exit_code,
+                        infrastructure_error_digest: None,
+                        finished_at_ms: 100 + index as u64,
+                        artifacts: Vec::new(),
+                        reason_code: reason_code.to_string(),
+                    };
+                    match &winner {
+                        None => {
+                            let projection = sandbox.registry.commit_terminal(&terminal).unwrap();
+                            prop_assert_eq!(projection.job_id, job_id.clone());
+                            winner = Some((state, result_digest));
+                        }
+                        Some((winner_state, winner_digest))
+                            if *winner_state == state && *winner_digest == result_digest =>
+                        {
+                            let projection = sandbox.registry.commit_terminal(&terminal).unwrap();
+                            prop_assert_eq!(projection.job_id, job_id.clone());
+                        }
+                        Some(_) => {
+                            let error = sandbox.registry.commit_terminal(&terminal).unwrap_err();
+                            prop_assert_eq!(error.code, RuntimeErrorCode::ResultIdentityConflict);
+                        }
+                    }
+                }
+            }
+
+            let current = sandbox.registry.get_attempt(&attempt.attempt_id).unwrap();
+            let current_job = sandbox.registry.get_job(&job_id).unwrap();
+            prop_assert_eq!(current.job_id, job_id.clone());
+            prop_assert_eq!(current_job.job_id, job_id.clone());
+            match &winner {
+                Some((state, result_digest)) => {
+                    prop_assert_eq!(current.state, *state);
+                    prop_assert_eq!(
+                        current.result_digest.as_deref(),
+                        Some(result_digest.as_str())
+                    );
+                    prop_assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 0);
+                }
+                None if stop_requested => {
+                    prop_assert_eq!(current.state, AttemptState::Stopping);
+                    prop_assert_eq!(
+                        current.termination_intent,
+                        AttemptTerminationIntent::StopRequested
+                    );
+                    prop_assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 1);
+                }
+                None => {
+                    prop_assert_eq!(current.state, AttemptState::Running);
+                    prop_assert_eq!(
+                        current.termination_intent,
+                        AttemptTerminationIntent::Natural
+                    );
+                    prop_assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 1);
+                }
+            }
+        }
+
+        let connection = Connection::open(&sandbox.registry.config().db_path).unwrap();
+        let job_count: u32 = connection
+            .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+            .unwrap();
+        let dispatch_count: u32 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM job_events WHERE job_id=?1 AND event_type='DISPATCH_ISSUED'",
+                [&job_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        prop_assert_eq!(job_count, 1);
+        prop_assert_eq!(dispatch_count, 1);
+        Ok(())
+    }
+
     proptest! {
         #![proptest_config(reference_model_config())]
 
@@ -10344,115 +10523,56 @@ mod registry_reference_model_properties {
         fn request_identity_and_terminal_winner_match_reference_model(
             operations in prop::collection::vec(op_strategy(), 1..48),
         ) {
-            let sandbox = Sandbox::new("registry-reference-model", 5_000);
-            let client_request_id = "request:registry-reference-model";
-            let attempt = running_attempt_for_commit_fault(&sandbox, client_request_id);
-            let job_id = attempt.job_id.clone();
-            let original = request(&sandbox, client_request_id, 1);
-            let mut changed = original.clone();
-            changed.plan.timeout_ms += 1;
-            let mut winner: Option<(AttemptState, String)> = None;
-            let mut stop_requested = false;
-
-            for (index, operation) in operations.iter().enumerate() {
-                match operation {
-                    ModelOp::ReplaySame => {
-                        let replay = sandbox.registry.submit(&original).unwrap();
-                        let replay_job_id = match replay {
-                            AdmissionOutcome::Existing { job } => job.job_id,
-                            AdmissionOutcome::Created(_) => {
-                                return Err(TestCaseError::fail("exact replay created a second Job"));
-                            }
-                        };
-                        prop_assert_eq!(replay_job_id, job_id.clone());
-                    }
-                    ModelOp::ReplayChanged => {
-                        let error = sandbox.registry.submit(&changed).unwrap_err();
-                        prop_assert_eq!(error.code, RuntimeErrorCode::IdempotencyConflict);
-                    }
-                    ModelOp::Cancel => {
-                        let projection = sandbox
-                            .registry
-                            .request_cancel(&job_id, 20 + index as u64)
-                            .unwrap();
-                        prop_assert_eq!(projection.job_id, job_id.clone());
-                        if winner.is_none() {
-                            stop_requested = true;
-                        }
-                    }
-                    ModelOp::CommitSucceeded | ModelOp::CommitFailed => {
-                        let (state, result_digest, exit_code, reason_code) =
-                            terminal_identity(operation).unwrap();
-                        let current = sandbox.registry.get_attempt(&attempt.attempt_id).unwrap();
-                        let terminal = TerminalCommit {
-                            attempt_id: attempt.attempt_id.clone(),
-                            expected_row_version: current.row_version,
-                            state,
-                            result_digest: result_digest.clone(),
-                            exit_code,
-                            infrastructure_error_digest: None,
-                            finished_at_ms: 100 + index as u64,
-                            artifacts: Vec::new(),
-                            reason_code: reason_code.to_string(),
-                        };
-                        match &winner {
-                            None => {
-                                let projection = sandbox.registry.commit_terminal(&terminal).unwrap();
-                                prop_assert_eq!(projection.job_id, job_id.clone());
-                                winner = Some((state, result_digest));
-                            }
-                            Some((winner_state, winner_digest))
-                                if *winner_state == state && *winner_digest == result_digest =>
-                            {
-                                let projection = sandbox.registry.commit_terminal(&terminal).unwrap();
-                                prop_assert_eq!(projection.job_id, job_id.clone());
-                            }
-                            Some(_) => {
-                                let error = sandbox.registry.commit_terminal(&terminal).unwrap_err();
-                                prop_assert_eq!(error.code, RuntimeErrorCode::ResultIdentityConflict);
-                            }
-                        }
-                    }
-                }
-
-                let current = sandbox.registry.get_attempt(&attempt.attempt_id).unwrap();
-                let current_job = sandbox.registry.get_job(&job_id).unwrap();
-                prop_assert_eq!(current.job_id, job_id.clone());
-                prop_assert_eq!(current_job.job_id, job_id.clone());
-                match &winner {
-                    Some((state, result_digest)) => {
-                        prop_assert_eq!(current.state, *state);
-                        prop_assert_eq!(current.result_digest.as_deref(), Some(result_digest.as_str()));
-                        prop_assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 0);
-                    }
-                    None if stop_requested => {
-                        prop_assert_eq!(current.state, AttemptState::Stopping);
-                        prop_assert_eq!(current.termination_intent, AttemptTerminationIntent::StopRequested);
-                        prop_assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 1);
-                    }
-                    None => {
-                        prop_assert_eq!(current.state, AttemptState::Running);
-                        prop_assert_eq!(current.termination_intent, AttemptTerminationIntent::Natural);
-                        prop_assert_eq!(sandbox.registry.active_reservation_count().unwrap(), 1);
-                    }
-                }
-            }
-
-            let connection = Connection::open(&sandbox.registry.config().db_path).unwrap();
-            let job_count: u32 = connection
-                .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
-                .unwrap();
-            let dispatch_count: u32 = connection
-                .query_row(
-                    "SELECT COUNT(*) FROM job_events WHERE job_id=?1 AND event_type='DISPATCH_ISSUED'",
-                    [&job_id],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            prop_assert_eq!(job_count, 1);
-            prop_assert_eq!(dispatch_count, 1);
+            check_reference_model(operations)?;
         }
     }
+
+    macro_rules! reference_model_shard {
+        ($name:ident, $index:expr) => {
+            proptest! {
+                #![proptest_config(reference_model_shard_config($index, 8))]
+
+                #[test]
+                #[ignore = "explicit owner extended property verification"]
+                fn $name(operations in prop::collection::vec(op_strategy(), 1..48)) {
+                    check_reference_model(operations)?;
+                }
+            }
+        };
+    }
+
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_0,
+        0
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_1,
+        1
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_2,
+        2
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_3,
+        3
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_4,
+        4
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_5,
+        5
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_6,
+        6
+    );
+    reference_model_shard!(
+        request_identity_and_terminal_winner_match_reference_model_shard_7,
+        7
+    );
 }
 
 #[test]

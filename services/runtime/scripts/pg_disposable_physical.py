@@ -34,6 +34,7 @@ CARGO_ARGS = (
 # a Windows production Writer or a second persistent test authority.
 WINDOWS_PG_WITNESS_CASE = "windows_pg_bundle_consumer_reads_real_admission_without_claiming_process"
 STAGE_CASE = "historical_pg_stage_is_not_an_admission_authority"
+QUINT_CASE = "pg18_quint_connect_native_refinement"
 
 # Distinct native capability lanes, not an allowlist of PG test names.
 # Every other ignored test in the compiled PG-only Core is part of the
@@ -132,7 +133,7 @@ def required_pg_physical_witnesses(inventory: frozenset[str]) -> frozenset[str]:
     )
 
 
-def compile_pg_test_binary(cargo: str, env: dict[str, str]) -> tuple[Path, str]:
+def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = False) -> tuple[Path, str]:
     """Build once using Cargo's original artifact identity; no test DSN at build time."""
     if __package__:
         from .verify_formal_trace import _native_cargo_test_artifact, sha256
@@ -142,8 +143,9 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str]) -> tuple[Path, str]:
     build_env = dict(env)
     build_env.pop("ORDIVON_PG_TEST_DSN", None)
     build_env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
+    args = (*CARGO_ARGS[:-1], "quint-model-trace") if quint else CARGO_ARGS
     built = subprocess.run(
-        [cargo, *CARGO_ARGS, "--no-run", "--message-format=json"], cwd=ROOT,
+        [cargo, *args, "--no-run", "--message-format=json"], cwd=ROOT,
         env=build_env, capture_output=True, text=True, timeout=400,
     )
     if built.returncode:
@@ -220,6 +222,7 @@ def verify_native_selection(
 
 def explicit_lane(lane: str) -> int:
     stage = lane == "--stage"
+    quint = lane == "--quint-physical"
     variable = "ORDIVON_PG_STAGE_TEST_DSN" if stage else "ORDIVON_PG_TEST_DSN"
     if not os.environ.get(variable, "").strip():
         print(f"{variable} is required for PostgreSQL qualification", file=sys.stderr)
@@ -229,11 +232,15 @@ def explicit_lane(lane: str) -> int:
         raise RuntimeError("cargo must be installed")
     env = cargo_environment(os.environ)
     env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
+    if quint and not shutil.which("quint", path=env.get("PATH")):
+        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
     count = verify_native_selection(
-        compile_pg_test_binary(cargo, env),
-        env, identity=STAGE_CASE if stage else None,
+        compile_pg_test_binary(cargo, env, quint=quint),
+        env,
+        identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
     )
-    print(f"{'STAGE' if stage else 'PHYSICAL'}_PG18_PASS={count}/{count}")
+    label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
+    print(f"{label}_PG18_PASS={count}/{count}")
     return 0
 
 
@@ -282,7 +289,7 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
     return env
 
 
-def main() -> int:
+def main(*, quint: bool = False) -> int:
     if sys.platform != "linux":
         raise RuntimeError("disposable PG18 fixture supports Linux only")
     initdb = shutil.which("initdb")
@@ -290,6 +297,8 @@ def main() -> int:
     cargo = shutil.which("cargo")
     if not all((initdb, pg_ctl, cargo)):
         raise RuntimeError("initdb, pg_ctl and cargo must be installed")
+    if quint and not shutil.which("quint"):
+        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
     prefix: list[str] = []
     with (
         tempfile.TemporaryDirectory(prefix="ordivon-pg18-", dir="/var/tmp") as raw,
@@ -347,13 +356,17 @@ def main() -> int:
             dirty = bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True).strip())
             print(f"sourceCut={source} standing={'DIRTY_UNQUALIFIED' if dirty else 'CLEAN'}")
             fixture_env = fixture_environment(qualified_env, root, port)
-            compiled = compile_pg_test_binary(cargo, fixture_env)
-            n = verify_native_selection(compiled, fixture_env)
-            print(f"DISPOSABLE_PG18_PASS={n}/{n}")
-            n = verify_native_selection(
-                compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE
-            )
-            print(f"DISPOSABLE_WINDOWS_PG_WITNESS_PASS={n}/{n}")
+            compiled = compile_pg_test_binary(cargo, fixture_env, quint=quint)
+            if quint:
+                n = verify_native_selection(compiled, fixture_env, identity=QUINT_CASE)
+                print(f"DISPOSABLE_QUINT_PG18_PASS={n}/{n}")
+            else:
+                n = verify_native_selection(compiled, fixture_env)
+                print(f"DISPOSABLE_PG18_PASS={n}/{n}")
+                n = verify_native_selection(
+                    compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE
+                )
+                print(f"DISPOSABLE_WINDOWS_PG_WITNESS_PASS={n}/{n}")
         finally:
             if started:
                 run_checked(
@@ -369,9 +382,11 @@ if __name__ == "__main__":
         args = sys.argv[1:]
         if not args:
             raise SystemExit(main())
-        if args in (["--physical"], ["--stage"]):
+        if args == ["--quint"]:
+            raise SystemExit(main(quint=True))
+        if args in (["--physical"], ["--stage"], ["--quint-physical"]):
             raise SystemExit(explicit_lane(args[0]))
-        print("usage: pg_disposable_physical.py [--physical | --stage]", file=sys.stderr)
+        print("usage: pg_disposable_physical.py [--physical | --stage | --quint | --quint-physical]", file=sys.stderr)
         raise SystemExit(2)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"PG18_VERIFICATION_UNQUALIFIED: {exc}", file=sys.stderr)

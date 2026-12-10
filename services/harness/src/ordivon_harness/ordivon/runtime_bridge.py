@@ -1016,7 +1016,8 @@ class HarnessRuntimeBridge(HarnessAgentBridge):
         queries: tuple[str, ...] | None = None,
     ) -> HarnessToolObservation:
         current = dict(payload)
-        for _ in range(20):
+        # Classify every reply, including the last permitted read, before pausing.
+        for reads_left in range(20, -1, -1):
             try:
                 delivery_state = _runtime_delivery_state(current)
             except HarnessRuntimeClientError as error:
@@ -1087,6 +1088,8 @@ class HarnessRuntimeBridge(HarnessAgentBridge):
                         current.get("jobId") if isinstance(current.get("jobId"), str) else None
                     ),
                 )
+            if reads_left == 0:
+                break
             job_id = current.get("jobId")
             if not isinstance(job_id, str):
                 return self._unknown_observation(

@@ -1217,13 +1217,19 @@ def _python_module_path(
 def static_python_import_frontier(repo: Path, source: str,
                                   focus_prefix: str | None = None) -> dict:
     """Exact-Git AST import hints. Never proves actual import/call/consumer closure."""
+    return _static_python_import_frontiers(repo, source, (focus_prefix,))[0]
+
+
+def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> list[dict]:
+    """Observe one exact cut; materialize only each requested projection."""
     exact_commit(repo, source)
-    if focus_prefix is not None and (
-            not focus_prefix or focus_prefix.startswith("/")
-            or chr(92) in focus_prefix
-            or any(part in ("", ".", "..") for part in
-                   focus_prefix.rstrip("/").split("/"))):
-        raise ValueError("focus prefix is not canonical Git-relative")
+    for focus_prefix in focus_prefixes:
+        if focus_prefix is not None and (
+                not focus_prefix or focus_prefix.startswith("/")
+                or chr(92) in focus_prefix
+                or any(part in ("", ".", "..") for part in
+                       focus_prefix.rstrip("/").split("/"))):
+            raise ValueError("focus prefix is not canonical Git-relative")
     py = [row for row in tree(repo, source) if row["path"].endswith(".py")]
     by_module: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
     by_path = {}
@@ -1338,54 +1344,60 @@ def static_python_import_frontier(repo: Path, source: str,
                                    "standing": "UNRESOLVED_OR_EXTERNAL_IMPORT_SYNTAX"})
     all_edges = sorted(edge_set)
     counts = (len(all_edges), len(unresolved), len(dynamic))
-    if focus_prefix is not None:
-        all_edges = [e for e in all_edges if
-                     e[0].startswith(focus_prefix) or e[1].startswith(focus_prefix)]
-        unresolved = [e for e in unresolved if e["consumerPath"].startswith(focus_prefix)]
-        dynamic = [e for e in dynamic if e["consumerPath"].startswith(focus_prefix)]
-        skipped = [e for e in skipped if e["path"].startswith(focus_prefix)]
-    return {
-        "kind": "ordivon.phase1.exact-git-python-static-consumer-hints",
-        "sourceCut": source,
-        "sourceTree": git(repo, "rev-parse", f"{source}^{{tree}}").decode().strip(),
-        "focusPrefix": focus_prefix,
-        "truthBoundary": "STATIC_PYTHON_AST_ONLY; no import resolution, executed calls, installed behavior or proof",
-        "proofReuseAdmissible": False,
-        "summary": {
-            "gitPythonPaths": len(py),
-            "sourceModuleLayoutIndexed": len(by_path),
-            "sourceModuleLayoutUnknown": len(py) - len(by_path),
-            "moduleNameCandidates": len(by_module),
-            "ambiguousModuleNames": sum(len(v) > 1 for v in by_module.values()),
-            "allStaticCandidateEdges": counts[0],
-            "allUnresolvedImportStatements": counts[1],
-            "allDynamicSyntaxSites": counts[2],
-            "selectedEdges": len(all_edges),
-            "selectedUnresolved": len(unresolved),
-            "selectedDynamicSyntaxSites": len(dynamic),
-            "skippedSelectedPaths": len(skipped),
-            "zeroStaticEdgesProvesNoConsumers": False,
-        },
-        "unindexedModuleLayoutSamples": [
-            x["path"] for x in py if x["path"] not in by_path
-        ][:20],
-        "staticCandidateEdges": [
-            {"consumerPath": e[0], "providerPath": e[1], "line": e[2],
-             "syntax": e[3], "moduleExpression": e[4], "candidateSearchRoot": e[5],
-             "agentQueryHandle": "python-module:" + e[4],
-             "consumerSourceRole": ("TEST_SOURCE_IMPORT_SYNTAX"
-                                    if "/tests/" in e[0] or
-                                    e[0].rsplit("/", 1)[-1].startswith("test_")
-                                    else "SOURCE_IMPORT_SYNTAX"),
-             "sourceStanding": "STATIC_AST_MODULE_MATCH_ONLY",
-             "runtimeConsumerStanding": "UNKNOWN"}
-            for e in all_edges
-        ],
-        "unresolvedImportStatements": unresolved,
-        "dynamicSyntaxSites": dynamic,
-        "skippedPaths": skipped,
-    }
+    observations = all_edges, unresolved, dynamic, skipped
+    source_tree = git(repo, "rev-parse", f"{source}^{{tree}}").decode().strip()
 
+    def project(focus_prefix):
+        all_edges, unresolved, dynamic, skipped = observations
+        if focus_prefix is not None:
+            all_edges = [e for e in all_edges if
+                         e[0].startswith(focus_prefix) or e[1].startswith(focus_prefix)]
+            unresolved = [e for e in unresolved if e["consumerPath"].startswith(focus_prefix)]
+            dynamic = [e for e in dynamic if e["consumerPath"].startswith(focus_prefix)]
+            skipped = [e for e in skipped if e["path"].startswith(focus_prefix)]
+        return {
+            "kind": "ordivon.phase1.exact-git-python-static-consumer-hints",
+            "sourceCut": source,
+            "sourceTree": source_tree,
+            "focusPrefix": focus_prefix,
+            "truthBoundary": "STATIC_PYTHON_AST_ONLY; no import resolution, executed calls, installed behavior or proof",
+            "proofReuseAdmissible": False,
+            "summary": {
+                "gitPythonPaths": len(py),
+                "sourceModuleLayoutIndexed": len(by_path),
+                "sourceModuleLayoutUnknown": len(py) - len(by_path),
+                "moduleNameCandidates": len(by_module),
+                "ambiguousModuleNames": sum(len(v) > 1 for v in by_module.values()),
+                "allStaticCandidateEdges": counts[0],
+                "allUnresolvedImportStatements": counts[1],
+                "allDynamicSyntaxSites": counts[2],
+                "selectedEdges": len(all_edges),
+                "selectedUnresolved": len(unresolved),
+                "selectedDynamicSyntaxSites": len(dynamic),
+                "skippedSelectedPaths": len(skipped),
+                "zeroStaticEdgesProvesNoConsumers": False,
+            },
+            "unindexedModuleLayoutSamples": [
+                x["path"] for x in py if x["path"] not in by_path
+            ][:20],
+            "staticCandidateEdges": [
+                {"consumerPath": e[0], "providerPath": e[1], "line": e[2],
+                 "syntax": e[3], "moduleExpression": e[4], "candidateSearchRoot": e[5],
+                 "agentQueryHandle": "python-module:" + e[4],
+                 "consumerSourceRole": ("TEST_SOURCE_IMPORT_SYNTAX"
+                                        if "/tests/" in e[0] or
+                                        e[0].rsplit("/", 1)[-1].startswith("test_")
+                                        else "SOURCE_IMPORT_SYNTAX"),
+                 "sourceStanding": "STATIC_AST_MODULE_MATCH_ONLY",
+                 "runtimeConsumerStanding": "UNKNOWN"}
+                for e in all_edges
+            ],
+            "unresolvedImportStatements": unresolved,
+            "dynamicSyntaxSites": dynamic,
+            "skippedPaths": skipped,
+        }
+
+    return [project(prefix) for prefix in focus_prefixes]
 
 
 def _local_git_lexical_grep(repo: Path, source: str, flags: tuple[str, ...],

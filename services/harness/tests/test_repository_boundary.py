@@ -43,7 +43,7 @@ class RepositoryBoundaryTests(unittest.TestCase):
         self.assertEqual(set(slices["HS2"]["nodeIds"]), {"H03", "H04"})
         self.assertFalse(any("alternate-harness adapter" in gap for gap in plan["gaps"]))
 
-    def test_active_owner_tasks_and_release_source_use_locked_audit_closure(self) -> None:
+    def test_active_owner_tasks_use_locked_audit_closure(self) -> None:
         """Native merge/verify tasks replace historical, undiscovered nested CI."""
         audit_export = (
             "uv export --locked --no-default-groups --no-emit-project "
@@ -57,9 +57,6 @@ class RepositoryBoundaryTests(unittest.TestCase):
         sources = {
             "queue": native_tasks["queue"]["run"],
             "verify": native_tasks["verify"]["run"],
-            "release-acceptance.yml": (
-                ROOT / ".github/workflows/release-acceptance.yml"
-            ).read_text(),
         }
         self.assertFalse((ROOT / ".github/workflows/ci.yml").exists())
         for name, source in sources.items():
@@ -104,8 +101,6 @@ class RepositoryBoundaryTests(unittest.TestCase):
         source_root = ROOT / "src" / "ordivon_harness"
         violations: list[str] = []
         for path in source_root.rglob("*.py"):
-            if path.name == "sqlite_store.py":
-                continue
             tree = ast.parse(path.read_text(), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):

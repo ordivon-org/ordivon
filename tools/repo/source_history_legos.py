@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from collections.abc import Iterator
 import json
 import os
 import subprocess
@@ -64,11 +65,44 @@ def owners(repo: Path, canonical_revision: str) -> list[tuple[str, str]]:
     return owner_regions(source_owners(repo, canonical_revision))
 
 
-def current_tree(repo: Path, revision: str) -> dict[str, str]:
+def current_tree(
+    repo: Path, revision: str, *, prefix: str | None = None,
+    paths: tuple[str, ...] | None = None,
+) -> dict[str, str]:
+    if paths is not None and prefix is not None:
+        raise ValueError("exact member paths and directory prefix are exclusive")
+    # A bounded literal pathspec is a projection, not a namespace query.
+    # Retain the complete-tree fallback for noncanonical or oversized input.
+    scoped = paths is not None and bool(paths) and all(
+        "\0" not in path and path == "/".join(Path(path).parts)
+        and not path.startswith("/") and ".." not in Path(path).parts
+        for path in paths
+    ) and sum(len(os.fsencode(path)) + 1 for path in paths) <= 32768
+    command = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo),
+               "ls-tree", "-z", "--full-tree"]
     raw = subprocess.check_output(
-        ["git", "--no-replace-objects", "-C", str(repo), "ls-tree", "-rz", "--full-tree", revision],
+        [*command, "-r", revision, *(["--", *paths] if scoped else
+                                  ["--", prefix] if prefix is not None else [])],
         env=_source_git_env(),
     )
+    result = _tree_members(raw)
+    if paths is not None:
+        return {path: result[path] for path in paths if path in result}
+    if prefix is not None:
+        # Git can return the gitlink itself for a directory pathspec.
+        # An empty result can mean absence OR a non-directory ancestor.
+        parts = prefix[:-1].split("/")
+        ancestors = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+        boundary = result or _tree_members(subprocess.check_output(
+            [*command, revision, "--", *ancestors], env=_source_git_env(),
+        ))
+        for ancestor in ancestors:
+            if ancestor in boundary:
+                raise ValueError(f"query crosses a non-directory source boundary: {ancestor}")
+    return result
+
+
+def _tree_members(raw: bytes) -> dict[str, str]:
     result = {}
     for entry in raw.split(b"\x00"):
         if not entry:
@@ -83,31 +117,62 @@ def current_tree(repo: Path, revision: str) -> dict[str, str]:
 
 
 
-def _require_exact_git_oid(repo: Path, source_cut: str) -> None:
-    """Validate a full, literal commit ID using Git's native object format."""
+def _exact_git_trees(
+    repo: Path, cuts: tuple[str, ...], *, scopes: tuple[str, ...] = (),
+) -> tuple[tuple[str, dict[str, str | None]], ...]:
+    """Resolve exact root and eligible scoped tree identities in one Git batch."""
     import re
 
     object_format = git(repo, "rev-parse", "--show-object-format=storage").strip()
-    sizes = {"sha1": 40, "sha256": 64}
-    width = sizes.get(object_format)
+    width = {"sha1": 40, "sha256": 64}.get(object_format)
     if width is None:
         raise ValueError(f"unsupported native Git object format: {object_format}")
-    if (
-        not isinstance(source_cut, str)
-        or re.fullmatch(r"[0-9a-f]{" + str(width) + r"}", source_cut) is None
-    ):
-        raise ValueError(f"sourceCut must be an exact {width}-hex Git commit")
-    # Native revision traversal peels annotated tags. A syntactically full
-    # OID must instead resolve to itself as a commit, for every consumer.
+    pattern = r"[0-9a-f]{" + str(width) + r"}"
+    for cut in cuts:
+        if not isinstance(cut, str) or re.fullmatch(pattern, cut) is None:
+            raise ValueError(f"sourceCut must be an exact {width}-hex Git commit")
+    # Keep the existing LF-framed Git batch protocol. A path containing a
+    # framing byte is ineligible for this shortcut, never for the full query.
+    eligible = tuple(dict.fromkeys(
+        scope for scope in scopes if not any(c in scope for c in "\n\r\0")
+    ))
+    queries = []
+    for cut in cuts:
+        queries.extend((cut, cut + "^{tree}"))
+        queries.extend(cut + ":" + scope for scope in eligible)
     try:
-        exact = git(
-            repo, "--no-replace-objects", "rev-parse", "--verify",
-            source_cut + "^{commit}",
-        ).strip()
+        rows = subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(repo),
+             "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            input=("\n".join(queries) + "\n").encode("utf-8", "surrogateescape"),
+            stderr=subprocess.PIPE, env=_source_git_env(),
+        ).decode("utf-8", "surrogateescape").split("\n")
+        if rows and rows[-1] == "":
+            rows.pop()
     except subprocess.CalledProcessError as exc:
         raise ValueError("sourceCut is not an exact existing Git commit") from exc
-    if exact != source_cut:
-        raise ValueError("sourceCut did not resolve to the exact requested commit")
+    stride = 2 + len(eligible)
+    if len(rows) != stride * len(cuts):
+        raise ValueError("sourceCut exact commit/tree batch incomplete")
+
+    def tree_identity(row: str) -> str | None:
+        fields = row.split()
+        if len(fields) == 2 and fields[1] == "tree" and re.fullmatch(pattern, fields[0]):
+            return fields[0]
+        return None
+
+    trees = []
+    for i, cut in enumerate(cuts):
+        offset = stride * i
+        if rows[offset] != cut + " commit":
+            raise ValueError("sourceCut is not an exact existing Git commit")
+        tree = tree_identity(rows[offset + 1])
+        if tree is None:
+            raise ValueError("sourceCut exact commit tree unavailable")
+        scoped = {scope: tree_identity(rows[offset + 2 + j])
+                  for j, scope in enumerate(eligible)}
+        trees.append((tree, scoped))
+    return tuple(trees)
 
 
 def source_membership_query(
@@ -120,9 +185,16 @@ def source_membership_query(
     dependencies such as "all providers in this namespace satisfy P".
     This query's closed domain is only one immutable Git source tree.
     """
+    ((tree_oid, _),) = _exact_git_trees(repo, (source_cut,))
+    return _source_membership_at_tree(repo, source_cut, tree_oid, prefix, max_members)
+
+
+def _source_membership_at_tree(
+    repo: Path, source_cut: str, tree_oid: str, prefix: str, max_members: int,
+    *, containing_members: list[dict[str, str]] | None = None,
+) -> dict:
     import hashlib
 
-    _require_exact_git_oid(repo, source_cut)
     if (
         not isinstance(prefix, str)
         or not prefix.endswith("/")
@@ -136,19 +208,24 @@ def source_membership_query(
     if type(max_members) is not int or max_members < 1:
         raise ValueError("max_members must be a positive integer")
 
-    tree_oid = git(repo, "--no-replace-objects", "rev-parse", source_cut + "^{tree}").strip()
-    # Reuse Git's existing exhaustive NUL-delimited native tree enumeration.
-    tree = current_tree(repo, source_cut)
-    parts = prefix[:-1].split("/")
-    for index in range(1, len(parts) + 1):
-        ancestor = "/".join(parts[:index])
-        if ancestor in tree:
-            # A Git blob, symlink or gitlink is not a directory. In particular
-            # a submodule's member set is NOT inside this parent Git tree.
-            raise ValueError(f"query crosses a non-directory source boundary: {ancestor}")
-    matches = sorted(
-        (path, identity) for path, identity in tree.items() if path.startswith(prefix)
-    )
+    if containing_members is None:
+        tree = current_tree(repo, source_cut, prefix=prefix)
+    else:
+        # A previously qualified enclosing subtree is complete at this exact
+        # cut. Preserve the native non-directory ancestor rejection, including
+        # symlinks and gitlinks, before projecting its child membership.
+        parts = prefix[:-1].split("/")
+        ancestors = {"/".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        tree = {}
+        for member in containing_members:
+            path = member["path"]
+            if path in ancestors:
+                raise ValueError(f"query crosses a non-directory source boundary: {path}")
+            if path.startswith(prefix):
+                tree[path] = member["gitIdentity"]
+    if any(not path.startswith(prefix) for path in tree):
+        raise ValueError("Git returned a member outside the exact query prefix")
+    matches = sorted(tree.items())
     if len(matches) > max_members:
         raise ValueError("query membership bound exceeded; result is UNKNOWN")
 
@@ -185,9 +262,17 @@ def require_ancestral_source_cuts(repo: Path, previous_cut: str, current_cut: st
     Comparing sibling tips belongs to history analysis or an exact merge-tree
     candidate, not a before/after proof-evolution claim.
     """
+    _require_ancestral_source_trees(repo, previous_cut, current_cut)
+
+
+def _require_ancestral_source_trees(
+    repo: Path, previous_cut: str, current_cut: str, *, scopes: tuple[str, ...] = (),
+) -> tuple[tuple[str, dict[str, str | None]], tuple[str, dict[str, str | None]]]:
     try:
-        _require_exact_git_oid(repo, previous_cut)
-        _require_exact_git_oid(repo, current_cut)
+        if previous_cut == current_cut:
+            (tree,) = _exact_git_trees(repo, (previous_cut,), scopes=scopes)
+            return tree, tree
+        before, after = _exact_git_trees(repo, (previous_cut, current_cut), scopes=scopes)
     except ValueError as exc:
         raise ValueError(f"sourceCut ancestry requires exact Git commits: {exc}") from exc
     relation = subprocess.run(
@@ -197,6 +282,7 @@ def require_ancestral_source_cuts(repo: Path, previous_cut: str, current_cut: st
     )
     if relation.returncode != 0:
         raise ValueError("sourceCut ancestry not established for proof-impact evolution")
+    return before, after
 
 
 def source_membership_delta(
@@ -213,12 +299,69 @@ def source_membership_delta(
 
     No runtime/configuration/installed/consumer dependency is discovered here.
     """
-    import hashlib
-    from urllib.parse import quote_from_bytes
+    return source_membership_deltas(
+        repo, previous_cut, current_cut, [prefix], max_members=max_members,
+    )[0]
 
-    require_ancestral_source_cuts(repo, previous_cut, current_cut)
-    before = source_membership_query(repo, previous_cut, prefix, max_members=max_members)
-    after = source_membership_query(repo, current_cut, prefix, max_members=max_members)
+
+def source_membership_deltas(
+    repo: Path, previous_cut: str, current_cut: str, prefixes: list[str], *,
+    max_members: int = 10000,
+) -> list[dict]:
+    """Observe exact source deltas for one stable repository and cut pair.
+
+    One native Git batch qualifies the roots and all eligible scoped trees.
+    Ancestry and repository identity are shared only within this call.
+    Missing/non-tree scopes still use the native membership boundary checks.
+    """
+    if not prefixes:
+        raise ValueError("source membership batch requires at least one prefix")
+    scopes = tuple(
+        prefix[:-1] for prefix in prefixes
+        if isinstance(prefix, str) and prefix.endswith("/")
+        and not prefix.startswith("/") and chr(92) not in prefix
+        and all(part not in {"", ".", ".."} for part in prefix[:-1].split("/"))
+    )
+    (before_tree, before_scopes), (after_tree, after_scopes) = _require_ancestral_source_trees(
+        repo, previous_cut, current_cut, scopes=scopes,
+    )
+    result = []
+    scope_ref = None
+    before_members: dict[str, list[dict[str, str]]] = {}
+    after_members: dict[str, list[dict[str, str]]] = {}
+
+    def observe(cut: str, tree: str, prefix: str, observed: dict) -> dict:
+        parent = None
+        if isinstance(prefix, str) and not any(c in prefix for c in "\n\r\0"):
+            parent = max((scope for scope in observed if prefix.startswith(scope)),
+                         key=len, default=None)
+        return _source_membership_at_tree(
+            repo, cut, tree, prefix, max_members,
+            containing_members=observed[parent] if parent is not None else None,
+        )
+
+    for prefix in prefixes:
+        before = observe(previous_cut, before_tree, prefix, before_members)
+        before_scope = before_scopes.get(prefix[:-1])
+        after_scope = after_scopes.get(prefix[:-1])
+        unchanged = before_tree == after_tree or (
+            before_scope is not None and before_scope == after_scope
+        )
+        after = before if unchanged else observe(
+            current_cut, after_tree, prefix, after_members,
+        )
+        before_members[prefix] = before["members"]
+        after_members[prefix] = after["members"]
+        if scope_ref is None:
+            scope_ref = _source_scope_ref(repo)
+        result.append(_source_membership_delta_from_facts(
+            previous_cut, current_cut, prefix, scope_ref, before, after,
+        ))
+    return result
+
+
+def _source_scope_ref(repo: Path) -> str:
+    import hashlib
 
     # A detached Runtime Workspace is a Git *worktree*, not a new source
     # authority. Use the common Git metadata root shared by all worktrees
@@ -238,38 +381,62 @@ def source_membership_delta(
     )
     if not git_common_dir.is_dir():
         raise ValueError("Git common repository path is not a directory")
-    source_scope_ref = "git:repo:" + hashlib.sha256(
+    return "git:repo:" + hashlib.sha256(
         str(git_common_dir).encode("utf-8", "surrogateescape")
     ).hexdigest()
 
+
+
+def _source_membership_delta_from_facts(
+    previous_cut: str, current_cut: str, prefix: str, source_scope_ref: str,
+    before: dict, after: dict,
+) -> dict:
+    from urllib.parse import quote_from_bytes
+
     def ref(kind: str, name: str) -> str:
-        # Git paths are bytes, and may contain newlines or invalid UTF-8.
-        # Quoting the exact surrogateescape bytes gives unambiguous typed IDs.
+        # Git path identities preserve arbitrary native bytes via surrogateescape.
         encoded = quote_from_bytes(name.encode("utf-8", "surrogateescape"), safe="/")
         return f"{source_scope_ref}:{kind}:{encoded}"
 
     old = {item["path"]: item["gitIdentity"] for item in before["members"]}
     new = {item["path"]: item["gitIdentity"] for item in after["members"]}
-    added = sorted(new.keys() - old.keys())
-    removed = sorted(old.keys() - new.keys())
-    changed = sorted(
-        path for path in old.keys() & new.keys() if old[path] != new[path]
-    )
+    added = []
+    removed = []
+    changed = []
+    membership_ref = ref("members", prefix)
+    authority_refs = [membership_ref]
+    changed_refs = []
+
+    for path, identity in old.items():
+        if path not in new:
+            removed.append(path)
+            path_changed = True
+        else:
+            path_changed = identity != new[path]
+            if path_changed:
+                changed.append(path)
+        path_ref = ref("path", path)
+        authority_refs.append(path_ref)
+        if path_changed:
+            changed_refs.append(path_ref)
+
+    for path in new:
+        if path not in old:
+            added.append(path)
+            path_ref = ref("path", path)
+            authority_refs.append(path_ref)
+            changed_refs.append(path_ref)
+
+    added.sort()
+    removed.sort()
+    changed.sort()
     member_set_changed = bool(added or removed)
     values_changed = bool(member_set_changed or changed)
+    if member_set_changed:
+        changed_refs.append(membership_ref)
+    changed_refs.sort()
+    authority_refs.sort()
 
-    # Root refs are query identities: consumers can declare one file,
-    # the entire namespace, or both in the existing Composition DAG.
-    membership_ref = ref("members", prefix)
-    file_refs = [
-        ref("path", path) for path in sorted(set(added + removed + changed))
-    ]
-    changed_refs = sorted(
-        file_refs + ([membership_ref] if member_set_changed else [])
-    )
-    authority_refs = sorted(
-        [membership_ref] + [ref("path", path) for path in old.keys() | new.keys()]
-    )
     if member_set_changed != (before["memberSetDigest"] != after["memberSetDigest"]):
         raise ValueError("Git membership digest contradicts exact native paths")
     if values_changed != (before["memberValuesDigest"] != after["memberValuesDigest"]):
@@ -433,6 +600,44 @@ def literal_patch_ids(repo: Path, spec: str, expected: set[str]) -> dict[str, st
     return result
 
 
+def merge_parent_paths(repo: Path, pairs: list[tuple[str, str]]) -> Iterator[set[str]]:
+    """Native batched parent diffs, in input order, including empty changes."""
+    for start in range(0, len(pairs), 256):
+        batch = pairs[start:start + 256]
+        raw = subprocess.check_output(
+            [
+                "git", "--no-replace-objects", "-C", str(repo), "diff-tree",
+                "--stdin", "--always", "--format=%x00" + HEADER + "%H%x00",
+                "-r", "--name-only", "--no-renames", "--ignore-submodules=none",
+                "--no-relative", "--no-ext-diff", "--no-textconv", "-z",
+            ],
+            input="".join(f"{child} {parent}\n" for child, parent in batch).encode("ascii"),
+            stderr=subprocess.PIPE, env=_source_git_env(),
+        )
+        fields = raw.split(b"\x00")
+        pos = 0
+        for child, _ in batch:
+            if fields[pos:pos + 3] != [b"", (HEADER + child).encode("ascii"), b""]:
+                raise ValueError("missing or mismatched native merge parent record")
+            pos += 3
+            result = set()
+            first_path = True
+            while pos < len(fields) and fields[pos]:
+                path = fields[pos]
+                if first_path:
+                    if not path.startswith(b"\n"):
+                        raise ValueError("missing Git path separator")
+                    path = path[1:]
+                    first_path = False
+                if not path:
+                    raise ValueError("empty Git merge path")
+                result.add(path.decode("utf-8", errors="surrogateescape"))
+                pos += 1
+            yield result
+        if fields[pos:] != [b""]:
+            raise ValueError("unexpected native merge parent records")
+
+
 def history(repo: Path, left: str, right: str) -> dict:
     left_oid = git(repo, "--no-replace-objects", "rev-parse", "--verify", left + "^{commit}").strip()
     right_oid = git(repo, "--no-replace-objects", "rev-parse", "--verify", right + "^{commit}").strip()
@@ -533,69 +738,19 @@ def history(repo: Path, left: str, right: str) -> dict:
     # source tree. Project its exact first-parent path transition so downstream
     # owner/consumer qualification never silently drops merge-only effects.
     # Do not treat this diff as patch-ID or behavioral equivalence evidence.
-    for record in all_commits.values():
-        if record["kind"] != "merge-provenance":
-            continue
-        raw_merge_paths = subprocess.check_output(
-            [
-                "git",
-                "--no-replace-objects",
-                "-C",
-                str(repo),
-                "diff-tree",
-                "-r",
-                "--name-only",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "--no-relative",
-                "--no-ext-diff",
-                "--no-textconv",
-                "-z",
-                record["parents"][0],
-                record["commit"],
-            ],
-            stderr=subprocess.PIPE,
-            env=_source_git_env(),
-        )
-        record["changedPaths"] = sorted(
-            {
-                path.decode("utf-8", errors="surrogateescape")
-                for path in raw_merge_paths.split(b"\x00")
-                if path
-            }
-        )
-        # A first-parent delta can merely import behavior from another parent.
-        # Only paths whose resulting mode/blob differs from *every* parent
-        # are possible merge-specific additions; owner CDC still decides.
-        distinct_from_all = set(record["changedPaths"])
-        for parent in record["parents"][1:]:
-            against_parent = subprocess.check_output(
-                [
-                    "git",
-                    "--no-replace-objects",
-                    "-C",
-                    str(repo),
-                    "diff-tree",
-                    "-r",
-                    "--name-only",
-                    "--no-renames",
-                    "--ignore-submodules=none",
-                    "--no-relative",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "-z",
-                    parent,
-                    record["commit"],
-                ],
-                stderr=subprocess.PIPE,
-                env=_source_git_env(),
-            )
-            distinct_from_all.intersection_update(
-                path.decode("utf-8", errors="surrogateescape")
-                for path in against_parent.split(b"\x00")
-                if path
-            )
+    merges = [r for r in all_commits.values() if r["kind"] == "merge-provenance"]
+    pairs = [(r["commit"], parent) for r in merges for parent in r["parents"]]
+    paths = iter(merge_parent_paths(repo, pairs))
+    for record in merges:
+        first = next(paths)
+        record["changedPaths"] = sorted(first)
+        distinct_from_all = first.copy()
+        for _ in record["parents"][1:]:
+            distinct_from_all.intersection_update(next(paths))
         record["resultDistinctFromAllParentsPaths"] = sorted(distinct_from_all)
+    # Exhaust the final batch so its trailing-record check also runs.
+    if next(paths, None) is not None:
+        raise ValueError("unexpected native merge parent record")
 
     missing = [
         r["commit"]
@@ -742,7 +897,17 @@ def owner_slice(projection: dict, owner: str) -> dict:
         raise ValueError("invalid source-bound Owner universe")
     if owner not in declared:
         raise ValueError(f"unknown Owner in source history: {owner!r}")
-    if any(name not in declared for item in records for name in item["owners"]):
+
+    bound = (
+        set(declared)
+        if type(declared) is list and all(type(name) is str for name in declared)
+        else None
+    )
+    if any(
+        name not in (bound if bound is not None and type(name) is str else declared)
+        for item in records
+        for name in item["owners"]
+    ):
         raise ValueError("unbound historical Owner membership")
     global_counts = collections.Counter(item["side"] for item in records)
     if {side: global_counts[side] for side in ("local", "remote")} != projection["counts"]:

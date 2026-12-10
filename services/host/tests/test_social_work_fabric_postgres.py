@@ -1451,84 +1451,105 @@ def test_two_real_host_works_share_one_harness_pg_effect_without_losing_work_evi
         assert distinct["admittedToSend"] is True
 
 
-def test_concurrent_agents_rebase_unique_work_evidence_after_real_host_cas_race() -> None:
-    """Loss-free recovery uses owner readback + explicit evidence reconciliation.
-
-    A Host revision CAS loser must not infer that its unique evidence committed.
-    Nor may its stale payload replace the winner's evidence after a reread.
-    """
+@pytest.mark.parametrize("width", [2, 3, 4, 8])
+def test_concurrent_agents_rebase_unique_work_evidence_after_real_host_cas_race(width) -> None:
+    """Each CAS round adds exactly one distinct fact; losing facts remain pending."""
     assert DSN is not None
     store = WorkStore(DSN)
-    actor_a, work_ref = refs("hk02-two-agent-reconcile")
-    actor_b, _ = refs("hk02-competing-writer")
-    declare_actor(store, actor_a)
-    declare_actor(store, actor_b)
+    creator, work_ref = refs("hk02-concurrent-reconcile")
+    actors = [creator, *(refs("hk02-competing-writer")[0] for _ in range(width - 1))]
+    facts = {actor: f"evidence:agent:{i}" for i, actor in enumerate(actors)}
+    for actor in actors:
+        declare_actor(store, actor)
     shared_effect = "turn:hk02:evidence:" + uuid4().hex
+    initial = WorkSnapshotInput(
+        objective="preserve independent facts",
+        frontier="before competing evidence",
+        reference_refs=[shared_effect],
+    )
+    prefix = f"race:{work_ref}:"
     store.create_work(
         WorkCreateInput(
-            work_ref=work_ref, kind="task", actor_ref=actor_a,
-            initial_snapshot=WorkSnapshotInput(
-                objective="preserve both independent facts",
-                frontier="before competing evidence",
-                reference_refs=[shared_effect],
-            ),
+            work_ref=work_ref, kind="task", actor_ref=creator, initial_snapshot=initial,
         ),
-        client_request_id=f"create:{work_ref}",
+        client_request_id=f"{prefix}create",
     )
-    barrier = Barrier(2)
+    pending = dict(facts)
+    committed = []
+    history = [(creator, [])]
+    receipts = {}
+    rejected = set()
+    while pending:
+        revision = len(history)
+        observed = store.get_work(work_ref)
+        assert observed["revision"] == revision
+        assert observed["snapshot"]["established"] == committed
+        barrier = Barrier(len(pending))
 
-    def competing_commit(actor: str, unique_evidence: str):
-        barrier.wait(timeout=10)
-        try:
-            row = store.commit_snapshot(
-                work_ref, expected_revision=1,
-                snapshot=WorkSnapshotInput(
-                    objective="preserve both independent facts",
-                    frontier="one Agent has new evidence",
-                    established=[unique_evidence],
-                    reference_refs=[shared_effect],
-                ),
-                actor_ref=actor,
-                client_request_id=f"compete:{work_ref}:{actor}",
-            )
-            return unique_evidence, row["admission"]
-        except ConflictError:
-            return unique_evidence, "conflict"
+        def compete(actor):
+            key = f"{prefix}{revision}:{actor}"
+            payload = WorkSnapshotInput.model_validate({
+                **observed["snapshot"],
+                "frontier": "explicitly reconciled evidence",
+                "established": [*committed, pending[actor]],
+            })
+            barrier.wait(timeout=10)
+            try:
+                row = store.commit_snapshot(
+                    work_ref, expected_revision=revision, snapshot=payload,
+                    actor_ref=actor, client_request_id=key,
+                )
+                return actor, key, payload, row
+            except ConflictError:
+                return actor, key, payload, None
 
-    facts = ("evidence:agent:A", "evidence:agent:B")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(
-            pool.map(
-                lambda a: competing_commit(*a),
-                ((actor_a, facts[0]), (actor_b, facts[1])),
-            )
-        )
-    assert sorted(standing for _, standing in outcomes) == ["committed", "conflict"]
-    winner = next(fact for fact, status in outcomes if status == "committed")
-    loser = next(fact for fact, status in outcomes if status == "conflict")
-    assert winner != loser
-    observed = store.get_work(work_ref)
-    assert observed["revision"] == 2
-    assert observed["snapshot"]["established"] == [winner]
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            outcomes = list(pool.map(compete, pending))
+        winners = [(actor, key, payload, row) for actor, key, payload, row in outcomes
+                   if row is not None]
+        assert len(winners) == 1
+        actor, key, payload, row = winners[0]
+        assert row["admission"] == "committed"
+        committed.append(pending.pop(actor))
+        assert row["revision"] == revision + 1
+        assert row["writerActorRef"] == actor
+        assert row["snapshot"]["established"] == committed
+        assert row["snapshot"]["referenceRefs"] == [shared_effect]
+        history.append((actor, list(committed)))
+        receipts[key] = (revision, actor, payload, row)
+        rejected.update(key for _, key, _, row in outcomes if row is None)
 
-    # A new revision can still replace the entire snapshot. Thus only an
-    # independently checked read/union/submit loop preserves both facts.
-    # The loser carries unique provenance but reuses the exact owner snapshot.
-    reconciled = WorkSnapshotInput.model_validate({
-        **observed["snapshot"],
-        "frontier": "conflicting evidence explicitly reconciled",
-        "established": [*observed["snapshot"]["established"], loser],
-    })
-    recovered = store.commit_snapshot(
-        work_ref, expected_revision=observed["revision"],
-        snapshot=reconciled, actor_ref=actor_b,
-        client_request_id=f"reconcile:{work_ref}:{loser}",
-    )
-    assert recovered["revision"] == 3
+    assert len(committed) == width
+    assert set(committed) == set(facts.values())
+    assert len(rejected) == width * (width - 1) // 2
+    # Replaying an old successful request cannot modify its original revision.
+    for key, (revision, actor, payload, original) in receipts.items():
+        assert store.commit_snapshot(
+            work_ref, expected_revision=revision, snapshot=payload,
+            actor_ref=actor, client_request_id=key,
+        ) == {**original, "admission": "existing"}
+    for revision, (actor, expected) in enumerate(history, 1):
+        row = store.get_work(work_ref, revision=revision)
+        assert row["writerActorRef"] == actor
+        assert row["snapshot"]["established"] == expected
+        assert row["snapshot"]["referenceRefs"] == [shared_effect]
     final = store.get_work(work_ref)
-    assert final["snapshot"]["established"] == [winner, loser]
-    assert final["snapshot"]["referenceRefs"] == [shared_effect]
-    assert store.get_work(work_ref, revision=2)["snapshot"]["established"] == [winner]
+    assert final["revision"] == width + 1
+    assert final["snapshot"]["established"] == committed
+    # Independent durable rows, including absence of every rejected receipt.
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute(
+            "SELECT revision,writer_actor_ref,payload FROM work_snapshots "
+            "WHERE work_ref=%s ORDER BY revision", (work_ref,),
+        ).fetchall()
+        durable = conn.execute(
+            "SELECT client_request_id,response IS NOT NULL FROM command_receipts "
+            "WHERE client_request_id LIKE %s", (prefix + "%",),
+        ).fetchall()
+    assert [(r, a, p["established"]) for r, a, p in rows] == [
+        (r, a, e) for r, (a, e) in enumerate(history, 1)
+    ]
+    assert dict(durable) == {f"{prefix}create": True, **dict.fromkeys(receipts, True)}
 
 
 def test_subscription_desired_state_serializes_opposing_commands_for_one_actor() -> None:

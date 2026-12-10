@@ -6,8 +6,10 @@ This package-local module has no domain I/O, portfolio policy or model fitting.
 from __future__ import annotations
 
 import math
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, localcontext
 from typing import Any
+
+from .._input_values import finite_decimal
 
 
 class PortfolioRiskError(ValueError):
@@ -15,13 +17,7 @@ class PortfolioRiskError(ValueError):
 
 
 def _d(value: Any, label: str) -> Decimal:
-    try:
-        out = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError) as exc:
-        raise PortfolioRiskError(f"invalid decimal for {label}") from exc
-    if not out.is_finite():
-        raise PortfolioRiskError(f"non-finite decimal for {label}")
-    return out
+    return finite_decimal(value, label, PortfolioRiskError)
 
 
 def _fmt_lossless(value: Decimal) -> str:

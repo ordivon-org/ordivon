@@ -7,8 +7,12 @@ its success is *not* a machine-checked proof of the implementation.
 
 from __future__ import annotations
 
+from typing import Literal
 
-def digest_verdict(declared: str | None, observed: str | None) -> str:
+DigestVerdict = Literal["UNKNOWN", "VERIFIED", "FALSIFIED"]
+
+
+def digest_verdict(declared: str | None, observed: str | None) -> DigestVerdict:
     """
     post: __return__ in ("UNKNOWN", "VERIFIED", "FALSIFIED")
     post: (__return__ == "UNKNOWN") == (declared is None or observed is None)

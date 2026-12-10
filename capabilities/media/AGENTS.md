@@ -168,13 +168,18 @@ stricter than merely trusting `dependsOn`. Distinguish
 `NO_BYTE_DRIFT_OBSERVED` (only the explicitly declared byte cut matched).
 Do **not** treat the last state as reproducible execution, cache authorization,
 semantic quality, or a licence to skip work. Every row has `actionKey=null`,
-`cacheReuseAuthorized=false`, unknown full tool/environment/recipe identity.
+`cacheReuseAuthorized=false`. The projection-wide `qualificationScope`
+identifies the unevaluated tool/environment/recipe evidence and what an
+action-qualification consumer would need.
 
 **Agent:** read the selected production, inspect the 5-step `operationLineage`
-and `revalidateStepIds`/`unresolvedStepIds`. On a changed source, propose
+and `revalidateStepIds`/`unresolvedStepIds` independently; both may contain
+the same step. Follow `unresolvedByteEvidenceStepIds` to each root's
+`unresolvedByteEvidence` and its concrete next observation. On a changed source, propose
 only the downstream checks to the human or Runtime planner; do not invoke
 SoX/FFmpeg or accept cache results without separately qualified invocation,
-tool and environment evidence. On missing bytes, preserve UNKNOWN. On local
+tool and environment evidence. On missing bytes, follow the explicit
+observation cause rather than discarding it. On local
 file-match observations, do not infer historical Runtime Job recovery or
 publication. Use `tests/test_operation_impact.py` for independent falsifiers.
 

@@ -209,6 +209,16 @@ service-token credentials per workload before assigning separate Actors.
 The existing shared local Harness Bearer similarly proves only one
 machine Principal, not the identity of each calling Agent.
 
+Owner endpoint declarations distinguish absent, incomplete and configured
+references. If a credential-file reference is present without its endpoint URL,
+the route stays declared but fails readiness and dispatch with the missing
+URL environment variable named. A blank credential-file reference likewise
+fails before transport. These checks do not authenticate credentials; a
+configured route must still pass the native Owner observation. In particular,
+an incomplete optional Host read route is not a request to fall back to Host.
+Gateway public request IDs and native Runtime request IDs are different
+namespaces: recover through the original interface and identity.
+
 ## HTTP Artifact Policy Enforcement — source contract, 2026-11-08
 
 The normal CLI `main()` previously called `build_server(gateway)` without

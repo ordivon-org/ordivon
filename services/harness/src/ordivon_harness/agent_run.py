@@ -253,27 +253,6 @@ class HarnessAgentRun:
         )
         return value
 
-    def release_workspace_after_delivery(
-        self,
-        *,
-        recipient_ack: dict[str, JsonValue],
-        verify_delivered_and_drained: Callable[[dict[str, JsonValue], dict[str, JsonValue]], bool],
-    ) -> dict[str, JsonValue] | None:
-        """Fail closed: caller ACK/callback is not an independent release authority.
-
-        Kept for compatibility only. An ordinary Run cannot decide the fate
-        of its unique Workspace bytes, even when it is COMPLETED. The real
-        trusted Finalizer must verify a natural Domain receiver and native
-        OS no-future-spawn under a separate authority, then release the
-        original Claim itself. Neither authority is currently provided here.
-        """
-        if self.workspace_claim is None:
-            return None
-        raise HarnessWorkspaceAdmissionUnavailable(
-            "original Workspace Claim remains HELD: caller-supplied recipient "
-            "ACK/verifier cannot qualify independent Domain and native OS drain"
-        )
-
     @staticmethod
     def _select_workspace_claim(
         contract: HarnessRunContract,

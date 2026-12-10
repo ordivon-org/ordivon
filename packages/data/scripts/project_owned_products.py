@@ -52,7 +52,13 @@ def main() -> int:
             "local data file bytes."
         ),
     )
+    parser.add_argument(
+        "--source-repo", type=Path,
+        help="Existing Git checkout containing --at-commit; no checkout is created.",
+    )
     args = parser.parse_args()
+    if args.source_repo is not None and not args.at_commit:
+        parser.error("--source-repo requires --at-commit")
     if args.at_commit and args.product:
         parser.error("--at-commit and --product are mutually exclusive")
     bindings = tuple(
@@ -67,7 +73,9 @@ def main() -> int:
     )
     try:
         if args.at_commit:
-            revision, source_files = committed_owner_products(REPO, args.at_commit)
+            revision, source_files = committed_owner_products(
+                args.source_repo or REPO, args.at_commit
+            )
         else:
             revision = None
             source_files = args.product or tracked_owner_products(REPO)

@@ -32,106 +32,39 @@ GOOD_AV_PROBE = {"streams": [GOOD_VIDEO, GOOD_AUDIO]}
 
 
 class VideoQcTests(unittest.TestCase):
-    def test_accepts_expected_motion_render(self) -> None:
-        self.assertEqual(
-            validate_video_probe(
-                GOOD_PROBE,
-                width=1920,
-                height=1080,
-                frame_rate="30/1",
-                codec="h264",
-                pixel_format="yuv420p",
-                color_space="bt709",
-                color_range="tv",
-                expect_audio=False,
-            ),
-            [],
-        )
-
-    def test_accepts_profile_bound_audio_facts(self) -> None:
-        self.assertEqual(
-            validate_video_probe(
-                GOOD_AV_PROBE,
-                width=1920,
-                height=1080,
-                frame_rate="30/1",
-                codec="h264",
-                pixel_format="yuv420p",
-                color_space="bt709",
-                color_range="tv",
-                expect_audio=True,
-                audio_stream_count=1,
-                audio_codec="aac",
-                audio_sample_rate=48000,
-                audio_channels=1,
-                audio_channel_layout="mono",
-            ),
-            [],
-        )
-
-    def test_rejects_wrong_audio_profile_facts(self) -> None:
-        probe = {
-            "streams": [
-                GOOD_VIDEO,
-                {**GOOD_AUDIO, "sample_rate": "44100", "channels": 2, "channel_layout": "stereo"},
-            ]
-        }
-        errors = validate_video_probe(
-            probe,
-            width=1920,
-            height=1080,
-            frame_rate="30/1",
-            codec="h264",
-            pixel_format="yuv420p",
-            color_space="bt709",
-            color_range="tv",
-            expect_audio=True,
-            audio_stream_count=1,
-            audio_codec="aac",
-            audio_sample_rate=48000,
-            audio_channels=1,
-            audio_channel_layout="mono",
-        )
-        self.assertTrue(any("sample_rate" in error for error in errors))
-        self.assertTrue(any("channels" in error for error in errors))
-        self.assertTrue(any("channel_layout" in error for error in errors))
-
-    def test_rejects_wrong_color_and_empty_audio_track(self) -> None:
-        probe = {
-            "streams": [
-                {**GOOD_VIDEO, "pix_fmt": "yuvj420p", "color_space": "bt470bg"},
-                {"codec_type": "audio", "codec_name": "aac"},
-            ]
-        }
-        errors = validate_video_probe(
-            probe,
-            width=1920,
-            height=1080,
-            frame_rate="30/1",
-            codec="h264",
-            pixel_format="yuv420p",
-            color_space="bt709",
-            color_range="tv",
+    def test_video_probe_profile_contract_matrix(self) -> None:
+        video_profile = dict(
+            width=1920, height=1080, frame_rate="30/1", codec="h264",
+            pixel_format="yuv420p", color_space="bt709", color_range="tv",
             expect_audio=False,
         )
-        self.assertTrue(any("pix_fmt" in error for error in errors))
-        self.assertTrue(any("color_space" in error for error in errors))
-        self.assertTrue(any("no audio" in error for error in errors))
-
-    def test_audio_expectations_cannot_hide_behind_no_audio_profile(self) -> None:
-        errors = validate_video_probe(
-            GOOD_PROBE,
-            width=1920,
-            height=1080,
-            frame_rate="30/1",
-            codec="h264",
-            pixel_format="yuv420p",
-            color_space="bt709",
-            color_range="tv",
-            expect_audio=False,
-            audio_sample_rate=48000,
+        audio_profile = dict(
+            expect_audio=True, audio_stream_count=1, audio_codec="aac",
+            audio_sample_rate=48000, audio_channels=1, audio_channel_layout="mono",
         )
-        self.assertTrue(any("require expect_audio=True" in error for error in errors))
+        wrong_audio = {"streams": [
+            GOOD_VIDEO,
+            {**GOOD_AUDIO, "sample_rate": "44100", "channels": 2, "channel_layout": "stereo"},
+        ]}
+        wrong_color = {"streams": [
+            {**GOOD_VIDEO, "pix_fmt": "yuvj420p", "color_space": "bt470bg"},
+            {"codec_type": "audio", "codec_name": "aac"},
+        ]}
+        for name, probe, overrides, expected_errors in (
+            ("motion", GOOD_PROBE, {}, ()),
+            ("bound_audio", GOOD_AV_PROBE, audio_profile, ()),
+            ("wrong_audio", wrong_audio, audio_profile, ("sample_rate", "channels", "channel_layout")),
+            ("wrong_color_audio", wrong_color, {}, ("pix_fmt", "color_space", "no audio")),
+            ("contradictory_profile", GOOD_PROBE, {"audio_sample_rate": 48000},
+             ("require expect_audio=True",)),
+        ):
+            with self.subTest(profile=name):
+                errors = validate_video_probe(probe, **(video_profile | overrides))
+                if expected_errors:
+                    for field in expected_errors:
+                        self.assertTrue(any(field in error for error in errors), errors)
+                else:
+                    self.assertEqual(errors, [])
 
 
 class LoudnessQcTests(unittest.TestCase):

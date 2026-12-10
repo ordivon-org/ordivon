@@ -255,12 +255,20 @@ def findings_for_text(
     source = owner_for_path(source_path, owners)
     if source is None:
         return ()
+    # Negative-only file prefilter: a line cannot contain a root absent
+    # from its complete source text. Keep the exact boundary matcher and
+    # original line/Owner ordering for every remaining candidate.
+    targets = tuple(
+        (target, root)
+        for target in owners
+        if target.name != source.name
+        and (root := target.root.rstrip("/")) in text
+    )
+    if not targets:
+        return ()
     findings: list[Finding] = []
     for line_number, line in enumerate(text.splitlines(), start=1):
-        for target in owners:
-            if target.name == source.name:
-                continue
-            target_literal = target.root.rstrip("/")
+        for target, target_literal in targets:
             if _mentions_owner_path(line, target_literal):
                 findings.append(
                     Finding(

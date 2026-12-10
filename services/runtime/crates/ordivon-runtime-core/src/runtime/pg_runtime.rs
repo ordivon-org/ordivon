@@ -155,6 +155,9 @@ fn pg_read_error(error: postgres::Error) -> RuntimeError {
 }
 
 fn pg(e: PgAdmissionError) -> RuntimeError {
+    if matches!(&e, PgAdmissionError::PendingEffect) {
+        return RuntimeError::pending_runtime_release();
+    }
     let issuer_not_current = matches!(&e, PgAdmissionError::IssuerNotCurrent);
     let aborted = matches!(
         &e,
@@ -187,6 +190,21 @@ fn pg(e: PgAdmissionError) -> RuntimeError {
 #[cfg(test)]
 mod pg_transaction_error_contract_tests {
     use super::*;
+
+    #[test]
+    fn pending_release_fence_is_not_registry_failure() {
+        let pending = pg(PgAdmissionError::PendingEffect);
+        assert_eq!(pending, RuntimeError::pending_runtime_release());
+        assert_eq!(pending.code, RuntimeErrorCode::DeploymentInProgress);
+        assert!(pending.retryable);
+        assert_eq!(pending.retry_after_ms, Some(1_000));
+        assert!(pending.operation_id.is_none());
+
+        let unqualified = pg(PgAdmissionError::Unqualified);
+        assert_eq!(unqualified.code, RuntimeErrorCode::RegistryUnavailable);
+        assert!(!unqualified.retryable);
+        assert_eq!(unqualified.retry_after_ms, None);
+    }
 
     #[test]
     fn only_true_postgres_transaction_aborts_are_transient() {
@@ -268,6 +286,7 @@ fn decode<T: serde::de::DeserializeOwned>(s: &str) -> RuntimeResult<T> {
 
 mod artifact;
 mod claim;
+mod executable_roots;
 mod job;
 mod native_stop;
 mod node_query;
@@ -278,6 +297,7 @@ mod scheduling;
 mod windows_native;
 mod workspace;
 pub use claim::{WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest};
+pub use executable_roots::{normalize_executable_roots, ExecutableRootsPolicy};
 
 impl PgRuntime {
     pub fn new(config: PgRuntimeConfig) -> RuntimeResult<Self> {

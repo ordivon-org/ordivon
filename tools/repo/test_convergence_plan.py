@@ -24,6 +24,23 @@ SPEC.loader.exec_module(MODULE)
 
 
 
+class GatewayObservationSelectionTests(unittest.TestCase):
+    def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
+        for path, want in (
+            ("services/gateway/formal/GatewayOwnerObservationR1.reachability.cfg", True),
+            ("services/gateway/src/ordivon_gateway/logic/runtime_status.py", True),
+            ("services/runtime/formal/toolchain.lock.json", True),
+            ("services/gateway/mcp-surface.json", False),
+            ("services/gateway/formal/GatewayRoutingR1.tla", False),
+            ("README.md", False),
+        ):
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIs(plan["gatewayOwnerObservationFormal"], want)
+                if want or path.startswith("services/gateway/"):
+                    self.assertIn("gateway:verify", plan["queueVerifyTasks"])
+
+
 class CandidateSourceRedundancyTests(unittest.TestCase):
     """Independent immutable-Git oracle; no operational deletion side effects."""
 
@@ -592,6 +609,20 @@ def _reuse_fixed_native_mise_validation(test):
 
 
 class ConvergencePlanTests(unittest.TestCase):
+    def test_original_issuer_locator_runs_once_per_graph_evaluation(self) -> None:
+        original = MODULE._original_harness_issuer_behavior_source
+        with mock.patch.object(
+            MODULE, "_original_harness_issuer_behavior_source", wraps=original,
+        ) as locate:
+            first_consumers = []
+            first = MODULE.load_dependency_graph(test_only_consumers=first_consumers)
+            self.assertEqual(locate.call_count, 1)
+            second_consumers = []
+            second = MODULE.load_dependency_graph(test_only_consumers=second_consumers)
+            self.assertEqual(locate.call_count, 2)
+        self.assertEqual(first, second)
+        self.assertEqual(first_consumers, second_consumers)
+
     @_reuse_fixed_native_mise_validation
     def test_all_native_owner_combinations_preserve_mandatory_queue_closure(self) -> None:
         """A finite consumer CDC bridge for existing R2.1 monotone-impact laws.
@@ -1775,8 +1806,10 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertIn("ordivon-convergence-plan.json", workflow)
         self.assertIn('mise run "$task"', workflow)
 
+    @_reuse_fixed_native_mise_validation
     def test_real_github_queue_inline_validator_rejects_forged_formal_tasks(self) -> None:
         """Execute the exact inline Python consumer, not a duplicate example."""
+        from contextlib import chdir
         root = MODULE_PATH.parents[2]
         workflow = (root / ".github/workflows/ci.yml").read_text()
         marker = (
@@ -1837,27 +1870,43 @@ class ConvergencePlanTests(unittest.TestCase):
                 ([], [], changed, False),
             )
         self.assertEqual(len(examples) - original_cases, 2 * len(cohorts))
+        compiled = compile(code, "<github-queue-inline>", "exec")
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             owners_path = folder / "owners.txt"
             tasks_path = folder / "tasks.txt"
             plan_path = folder / "plan.json"
-            for owners, tasks, changed, accepted in examples:
+            for index, (owners, tasks, changed, accepted) in enumerate(examples):
                 with self.subTest(owners=owners, tasks=tasks, changed=changed):
                     owners_path.write_text("\n".join(owners) + "\n")
                     tasks_path.write_text("\n".join(tasks) + "\n")
                     plan_path.write_text(__import__("json").dumps({
                         "changedPaths": changed,
                     }))
-                    result = subprocess.run(
-                        [sys.executable, "-c", code,
-                         str(owners_path), str(tasks_path), str(plan_path)],
-                        cwd=root, capture_output=True, text=True, timeout=20,
-                    )
-                    self.assertEqual(
-                        result.returncode == 0, accepted,
-                        result.stdout + result.stderr,
-                    )
+                    arguments = [str(owners_path), str(tasks_path), str(plan_path)]
+                    if index < original_cases:
+                        # Preserve the original fresh-process CLI integration cases.
+                        result = subprocess.run(
+                            [sys.executable, "-c", code, *arguments],
+                            cwd=root, capture_output=True, text=True, timeout=20,
+                        )
+                        self.assertEqual(
+                            result.returncode == 0, accepted,
+                            result.stdout + result.stderr,
+                        )
+                    else:
+                        # All finite cohorts still execute the exact compiled CI
+                        # source with fresh globals and newly written input files.
+                        # The fixed-manifest native validator is bracketed by
+                        # the existing before/after native validation witness.
+                        with chdir(root), mock.patch.object(
+                            sys, "argv", ["-c", *arguments]
+                        ), mock.patch.object(sys, "path", list(sys.path)):
+                            if accepted:
+                                exec(compiled, {"__name__": "__main__"})
+                            else:
+                                with self.assertRaisesRegex(SystemExit, "queue source impact"):
+                                    exec(compiled, {"__name__": "__main__"})
 
     def test_explicit_owner_universe_is_used_for_direct_selection(self) -> None:
         # Scoped owner sets must not leak global owner identities into plans.
@@ -1889,6 +1938,10 @@ class ConvergencePlanTests(unittest.TestCase):
             )
             self.assertEqual(cross_cutting["queueClass"], "CROSS_CUTTING")
             self.assertEqual(cross_cutting["verificationOwners"], ["scoped-runtime"])
+            scoped = MODULE.build_plan(changed_files=["mise.toml"], owners=(scoped_owner,),
+                                       dependency_path=path)
+            self.assertFalse(scoped["gatewayOwnerObservationFormal"])
+            self.assertEqual(scoped["verificationOwners"], ["scoped-runtime"])
 
     def test_pinned_upstream_formal_tool_is_not_a_runtime_business_owner_dependency(self) -> None:
         """A public mathematical tool may be shared without merging owner scopes."""

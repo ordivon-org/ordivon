@@ -23,6 +23,8 @@ mod host_dependency;
 mod inspection;
 mod inspection_contract;
 mod job_attempt_state;
+#[cfg(feature = "runtime-contract")]
+pub mod release_dispatch;
 pub(crate) use job_attempt_state::AttemptLifecycleContract;
 #[cfg(feature = "transactional-runtime")]
 mod lifecycle_locks;

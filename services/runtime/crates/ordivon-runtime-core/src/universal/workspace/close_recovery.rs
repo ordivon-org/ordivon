@@ -493,7 +493,9 @@ fn reconcile_closing_workspace(
     let workspace_id = &request.workspace_id;
     validate_open_identity(&closing.record, workspace_id)?;
     let record = bind_workspace_record_path(config, workspace_id, closing.record)?;
-    if closing.force != request.force || closing.consumer_released != request.consumer_released {
+    if closing.force != request.force || closing.consumer_released != request.consumer_released
+        || closing.age24_fence != request.age24_fence
+    {
         return Err(UniversalExecError::new(
             UniversalExecErrorCode::WorkspaceStateMismatch,
             "Workspace closing reconciliation requires the originally admitted close parameters",
@@ -618,7 +620,7 @@ fn reconcile_closing_workspace(
         }
         cleanup_workspace_caches(config, workspace_id)?;
     }
-    write_closed_workspace_record(record_path, Some(closing.source_state_digest.clone()))?;
+    write_closed_workspace_record(record_path, Some(closing.source_state_digest.clone()), closing.age24_fence)?;
     Ok(WorkspaceCloseResult {
         workspace_id: workspace_id.clone(),
         removed: target_meta.is_some(),
@@ -648,21 +650,29 @@ fn workspace_private_git_has_outputs(
     if !meta.is_dir() || private_git_reparse(&meta) {
         return Ok(true);
     }
-    let head = fs::read_to_string(private.join("HEAD"))
+    let head_path = private.join("HEAD");
+    let head_meta = fs::symlink_metadata(&head_path)
+        .map_err(|e| io_error(&head_path, "inspect private Git HEAD", e))?;
+    if !head_meta.is_file() || private_git_reparse(&head_meta) {
+        return Ok(true);
+    }
+    let head = fs::read_to_string(&head_path)
         .map_err(|_| unfinished_open_error("private Git HEAD not readable"))?;
     if head.trim() != "ref: refs/heads/agent-work" {
         return Ok(true);
     }
-    let ref_path = private.join("refs/heads/agent-work");
-    let ref_meta = fs::symlink_metadata(&ref_path)
-        .map_err(|_| unfinished_open_error("private Git original ref missing"))?;
-    if !ref_meta.is_file() || private_git_reparse(&ref_meta) {
-        return Ok(true);
-    }
-    let base = fs::read_to_string(&ref_path)
-        .map_err(|_| unfinished_open_error("private Git original ref unreadable"))?;
-    if base.trim() != original_sha || private.join("packed-refs").exists() {
-        return Ok(true);
+    // Reject replaced paths without requiring one particular Git ref representation.
+    // A packed ref need not have a loose file; Git resolves either representation.
+    for (name, directory) in [("refs", true), ("refs/heads", true),
+        ("refs/heads/agent-work", false), ("packed-refs", false)] {
+        let path = private.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !private_git_reparse(&meta)
+                && if directory { meta.is_dir() } else { meta.is_file() } => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&path, "inspect private Git ref path", error)),
+            _ => return Ok(true),
+        }
     }
     // Native Git is the authority for the complete ref namespace, not
     // a filesystem scan of only branches/tags. Stash, notes, remote and
@@ -671,13 +681,13 @@ fn workspace_private_git_has_outputs(
     let refs = workspace_git_command()
         .arg("--git-dir")
         .arg(git_cli_path(private))
-        .args(["for-each-ref", "--count=2", "--format=%(refname)%00%(objectname)"])
+        .args(["for-each-ref", "--count=2", "--format=%(refname)%00%(objectname)%00%(symref)"])
         .output()
         .map_err(|e| tool_unavailable("git for-each-ref", e))?;
     if !refs.status.success() || !refs.stderr.is_empty() {
         return Err(unfinished_open_error("cannot prove complete private Git ref inventory"));
     }
-    let expected = format!("refs/heads/agent-work\0{original_sha}\n");
+    let expected = format!("refs/heads/agent-work\0{original_sha}\0\n");
     if refs.stdout != expected.as_bytes() {
         return Ok(true);
     }
@@ -748,7 +758,21 @@ pub(crate) fn remove_git_workspace(
     config: &UniversalExecutorConfig,
     request: &WorkspaceCloseRequest,
 ) -> Result<WorkspaceCloseResult, UniversalExecError> {
+    remove_git_workspace_checked(config, request, None)
+}
+
+/// The optional precondition is evaluated for a new OPEN close before any
+/// irreversible worktree/cache effect. Existing closing intents/tombstones
+/// continue through the original reconciliation path.
+pub(crate) fn remove_git_workspace_checked(
+    config: &UniversalExecutorConfig,
+    request: &WorkspaceCloseRequest,
+    check_open: Option<&dyn Fn(u128) -> Result<(), UniversalExecError>>,
+) -> Result<WorkspaceCloseResult, UniversalExecError> {
     request.validate_shape()?;
+    if request.age24_fence.is_some() != check_open.is_some() {
+        return Err(invalid("age24Fence requires the native PG admission fence", "age24Fence"));
+    }
     config.ensure_store()?;
     // Never inspect the private Git candidate before the existing lifecycle
     // quiescence fence; an already-running nonroot task could still commit
@@ -759,6 +783,14 @@ pub(crate) fn remove_git_workspace(
     let target = config.workspace_path(&request.workspace_id);
 
     if !record_path.exists() {
+        if check_open.is_some() {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::RevisionMismatch,
+                "cannot establish age-qualified retirement without Workspace identity",
+                Some("workspaceId"),
+                false,
+            ));
+        }
         if target.exists() {
             return Err(UniversalExecError::new(
                 UniversalExecErrorCode::MetadataCorrupt,
@@ -787,6 +819,14 @@ pub(crate) fn remove_git_workspace(
     let bytes = read_workspace_record_bytes(&record_path)?;
     if let Some(closed) = decode_closed_workspace_record(&bytes)? {
         validate_closed_identity(&closed, &request.workspace_id)?;
+        if request.age24_fence.is_some() && request.age24_fence != closed.age24_fence {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::RevisionMismatch,
+                "closed Workspace does not have the requested age24Fence",
+                Some("age24Fence"),
+                false,
+            ));
+        }
         if let Some(expected) = &request.expected_source_state_digest {
             if closed.source_state_digest.as_deref() != Some(expected.as_str()) {
                 return Err(UniversalExecError::new(
@@ -813,6 +853,9 @@ pub(crate) fn remove_git_workspace(
         &request.workspace_id,
         decode_open_workspace_record(&bytes, &request.workspace_id)?,
     )?;
+    if let Some(check) = check_open {
+        check(record.created_unix_ms)?;
+    }
 
     #[cfg(target_os = "linux")]
     ensure_no_closing_workspace_systemd_consumer(&target)?;
@@ -849,7 +892,7 @@ pub(crate) fn remove_git_workspace(
             ));
         }
         cleanup_workspace_caches(config, &request.workspace_id)?;
-        write_closed_workspace_record(&record_path, None)?;
+        write_closed_workspace_record(&record_path, None, None)?;
         return Ok(WorkspaceCloseResult {
             workspace_id: request.workspace_id.clone(),
             removed: false,
@@ -910,7 +953,7 @@ pub(crate) fn remove_git_workspace(
         } else {
             remove_residual_workspace_directory(&target)?;
         }
-        write_closed_workspace_record(&record_path, None)?;
+        write_closed_workspace_record(&record_path, None, None)?;
         return Ok(WorkspaceCloseResult {
             workspace_id: request.workspace_id.clone(),
             removed: true,
@@ -953,7 +996,7 @@ pub(crate) fn remove_git_workspace(
             )?;
             cleanup_workspace_caches(config, &request.workspace_id)?;
             remove_git_worktree_from_workspace(&recorded, true)?;
-            write_closed_workspace_record(&record_path, None)?;
+            write_closed_workspace_record(&record_path, None, None)?;
             return Ok(WorkspaceCloseResult {
                 workspace_id: request.workspace_id.clone(),
                 removed: true,
@@ -1006,11 +1049,12 @@ pub(crate) fn remove_git_workspace(
         final_head,
         force: request.force,
         consumer_released: request.consumer_released,
+        age24_fence: request.age24_fence.clone(),
     };
     write_json_atomic(&record_path, &closing)?;
     cleanup_workspace_caches(config, &request.workspace_id)?;
     remove_git_worktree_from_workspace(&recorded, request.force)?;
-    write_closed_workspace_record(&record_path, Some(source_state_digest.clone()))?;
+    write_closed_workspace_record(&record_path, Some(source_state_digest.clone()), request.age24_fence.clone())?;
     Ok(WorkspaceCloseResult {
         workspace_id: request.workspace_id.clone(),
         removed: true,
@@ -1098,12 +1142,17 @@ fn cleanup_workspace_caches(
             Err(error) => return Err(io_error(&path, "remove Workspace cache", error)),
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = retire_unreferenced_private_git_pack(config) {
+        tracing::warn!(?error, "optional Pack cache retirement unavailable");
+    }
     Ok(())
 }
 
 fn write_closed_workspace_record(
     record_path: &Path,
     source_state_digest: Option<String>,
+    age24_fence: Option<WorkspaceAge24Fence>,
 ) -> Result<(), UniversalExecError> {
     let closed = ClosedWorkspaceRecord {
         schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
@@ -1113,6 +1162,7 @@ fn write_closed_workspace_record(
         _legacy_source_revision: None,
         _legacy_final_head: None,
         source_state_digest,
+        age24_fence,
         _legacy_closed_unix_ms: None,
         _legacy_removal_result: None,
     };
@@ -1760,6 +1810,225 @@ mod durable_closing_intent_tests {
             .to_string()
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_git_open_reuses_only_identical_immutable_pack_and_closes_independently() {
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("native root ownership fixture requires root");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q"]);
+        git(&source, &["config", "user.name", "Native Pack Test"]);
+        git(&source, &["config", "user.email", "fixture@example.invalid"]);
+        let mut state = 3418u32;
+        for i in 0..160 {
+            let payload: Vec<u8> = (0..8192).map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            }).collect();
+            fs::write(source.join(format!("blob-{i}")), payload).unwrap();
+        }
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-qm", "initial"]);
+        let rev = git(&source, &["rev-parse", "HEAD"]);
+        let cfg = UniversalExecutorConfig {
+            store_root: tmp.path().join("store"),
+            workspace_root: None,
+            workspace_uid: Some(65534),
+            workspace_gid: Some(65534),
+            runner_path: Some(PathBuf::from("/usr/bin/true")),
+            allowed_executable_roots: vec![PathBuf::from("/usr/bin")],
+            max_runtime_ms: 10000,
+            max_output_bytes: 1048576,
+        };
+        let open = |id: &str, revision: &str| {
+            create_git_workspace_record(&cfg, &GitWorkspaceCreateRequest {
+                schema_version: 1, workspace_id: id.to_owned(),
+                source_repo: source.to_string_lossy().into_owned(),
+                source_revision: revision.to_owned(),
+            }).unwrap()
+        };
+        let pack = |id: &str| {
+            let path = cfg.workspace_private_git_path(id).join("objects/pack");
+            let files: Vec<_> = fs::read_dir(&path).unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "pack")).collect();
+            assert_eq!(files.len(), 1, "{path:?}");
+            files[0].clone()
+        };
+        cfg.ensure_store().unwrap();
+        let shared = cfg.shared_caches_root();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let isolated = open("ws-pack-no-public-seed", &rev);
+        assert!(!shared.join(PRIVATE_GIT_PACK_SEED).exists());
+        let digest = workspace_source_state_digest_at(Path::new(&isolated.workspace_path)).unwrap();
+        assert!(remove_git_workspace(&cfg, &WorkspaceCloseRequest {
+            age24_fence: None, schema_version: 1, workspace_id: isolated.workspace_id.clone(),
+            expected_source_state_digest: Some(digest), force: false, consumer_released: true,
+        }).unwrap().removed);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+        // Explicitly reproduce the production Git UMask=0077 Pack mode
+        // even when this native test is launched under a different mask.
+        let fixture = tmp.path().join("private-mode-fixture");
+        initialize_private_git_snapshot(&fixture, &source, &rev, &source).unwrap();
+        let fixture_pack = fs::read_dir(fixture.join("objects/pack")).unwrap()
+            .map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|ext| ext == "pack")).unwrap();
+        fs::set_permissions(&fixture_pack, fs::Permissions::from_mode(0o400)).unwrap();
+        reuse_private_git_pack(&cfg, &fixture).unwrap();
+        let qualified = fs::metadata(&fixture_pack).unwrap();
+        assert!(immutable_root_pack(&qualified));
+        assert_eq!(qualified.nlink(), 2);
+        fs::remove_dir_all(&fixture).unwrap();
+        retire_unreferenced_private_git_pack(&cfg).unwrap();
+        assert!(!shared.join(PRIVATE_GIT_PACK_SEED).exists());
+        let a = open("ws-pack-a", &rev);
+        let seed = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_SEED);
+        let pair = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_PAIR);
+        let old_pair = fs::read(&pair).unwrap();
+        let staging = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_STAGING);
+        // Simulate interruption before publication of the cache link.
+        fs::hard_link(&seed, &staging).unwrap();
+        let (b, d) = std::thread::scope(|scope| {
+            let b = scope.spawn(|| open("ws-pack-b", &rev));
+            let d = scope.spawn(|| open("ws-pack-d", &rev));
+            (b.join().unwrap(), d.join().unwrap())
+        });
+        assert!(!staging.exists());
+        let pa = pack(&a.workspace_id);
+        let pb = pack(&b.workspace_id);
+        let ma = fs::metadata(&pa).unwrap();
+        let mb = fs::metadata(&pb).unwrap();
+        assert_eq!((ma.dev(), ma.ino()), (mb.dev(), mb.ino()));
+        assert_eq!(ma.nlink(), 4);
+        assert_eq!(fs::metadata(pack(&d.workspace_id)).unwrap().ino(), ma.ino());
+        assert!(immutable_root_pack(&ma));
+        assert_eq!(ma.uid(), 0);
+        assert_eq!(fs::metadata(pa.parent().unwrap()).unwrap().mode() & 0o7777, 0o770);
+        assert_eq!(fs::metadata(&a.workspace_path).unwrap().mode() & 0o7777, 0o1770);
+        let sha = sha256_file(&pa).unwrap();
+        let allocated = ma.blocks() * 512;
+        // A different exact source revision must not acquire the old Pack.
+        fs::write(source.join("blob-new"), b"different source").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-qm", "second"]);
+        let next = git(&source, &["rev-parse", "HEAD"]);
+        let c = open("ws-pack-c", &next);
+        let pc = pack(&c.workspace_id);
+        assert_ne!(fs::metadata(&pc).unwrap().ino(), ma.ino());
+        assert_ne!(sha256_file(&pc).unwrap(), sha);
+        let current_pair = fs::read(&pair).unwrap();
+        assert_ne!(old_pair, current_pair);
+        let probe = tmp.path().join("prefill-native-probe");
+        write_bytes_atomic(&pair, &old_pair).unwrap();
+        assert!(!try_initialize_private_git_from_seed(&cfg, &probe, &source, &next,
+            Path::new(&c.workspace_path)).unwrap());
+        assert!(!probe.exists());
+        write_bytes_atomic(&pair, &current_pair).unwrap();
+        // Simulate a process dying with a derived, unadmitted scratch.
+        let scratch = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_INIT);
+        fs::create_dir(&scratch).unwrap();
+        fs::write(scratch.join("partial"), b"derived scratch").unwrap();
+        assert!(try_initialize_private_git_from_seed(&cfg, &probe, &source, &next,
+            Path::new(&c.workspace_path)).unwrap());
+        assert!(!scratch.exists());
+        let probe_pack = fs::read_dir(probe.join("objects/pack")).unwrap()
+            .map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|s| s == "pack")).unwrap();
+        assert_eq!(fs::metadata(&probe_pack).unwrap().ino(), fs::metadata(&pc).unwrap().ino());
+        assert_ne!(fs::metadata(probe_pack.with_extension("idx")).unwrap().ino(),
+            fs::metadata(pc.with_extension("idx")).unwrap().ino());
+        let private_c = cfg.workspace_private_git_path(&c.workspace_id);
+        for name in ["shallow", "FETCH_HEAD", "index"] {
+            assert_eq!(fs::read(probe.join(name)).unwrap(), fs::read(private_c.join(name)).unwrap());
+        }
+        fs::remove_dir_all(&probe).unwrap();
+        assert_eq!(fs::metadata(&pa).unwrap().nlink(), 3);
+        for record in [&a, &b, &c, &d] {
+            let private = cfg.workspace_private_git_path(&record.workspace_id);
+            assert_eq!(git(&private, &["rev-parse", "HEAD"]), record.source_revision);
+            git(&private, &["fsck", "--connectivity-only", "--no-reflogs"]);
+        }
+        let close = |record: &WorkspaceRecord| {
+            let digest = workspace_source_state_digest_at(Path::new(&record.workspace_path)).unwrap();
+            assert!(remove_git_workspace(&cfg, &WorkspaceCloseRequest {
+                age24_fence: None, schema_version: 1, workspace_id: record.workspace_id.clone(),
+                expected_source_state_digest: Some(digest), force: false, consumer_released: true,
+            }).unwrap().removed);
+        };
+        let old_commit = workspace_git_command().arg("--git-dir")
+            .arg(cfg.workspace_private_git_path(&c.workspace_id))
+            .args(["cat-file", "-e", &rev]).output().unwrap();
+        assert!(!old_commit.status.success(), "new shallow snapshot unexpectedly contains old commit");
+        // Exercise the exact resumed private-snapshot ownership subroutine.
+        create_workspace_private_git_snapshot(&cfg, &b.workspace_id, &source, &rev,
+            Path::new(&b.workspace_path)).unwrap();
+        assert!(immutable_root_pack(&fs::metadata(&pb).unwrap()));
+        assert_eq!(fs::metadata(&pb).unwrap().ino(), ma.ino());
+        close(&a);
+        assert!(!pa.exists());
+        assert_eq!(sha256_file(&pb).unwrap(), sha);
+        assert_eq!(fs::metadata(&pb).unwrap().nlink(), 2);
+        close(&d);
+        assert_eq!(fs::metadata(&pb).unwrap().nlink(), 1);
+        git(&cfg.workspace_private_git_path(&b.workspace_id), &["fsck", "--connectivity-only", "--no-reflogs"]);
+        close(&b);
+        assert!(!pb.exists());
+        assert!(seed.exists()); // revision c still consumes it
+        close(&c);
+        assert!(!seed.exists());
+        assert!(!pair.exists());
+        eprintln!("native Pack duplicate allocated bytes avoided={}; three consumer inode identity and last-link retirement verified", 2 * allocated);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_git_close_is_independent_of_native_ref_packing() {
+        let (_tmp, cfg, record, digest) = source_workspace("ws-private-packed-refs");
+        let source = Path::new(&record.source_repo);
+        let workspace = Path::new(&record.workspace_path);
+        let private = cfg.workspace_private_git_path(&record.workspace_id);
+        fs::create_dir_all(private.parent().unwrap()).unwrap();
+        initialize_private_git_snapshot(&private, source, &record.source_revision, workspace).unwrap();
+        git(&private, &["pack-refs", "--all", "--prune"]);
+        assert!(private.join("packed-refs").is_file());
+        assert!(!private.join("refs/heads/agent-work").exists());
+        assert!(!workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
+        let packed = private.join("packed-refs");
+        let saved = private.join("packed-refs.fixture");
+        fs::rename(&packed, &saved).unwrap();
+        std::os::unix::fs::symlink(&saved, &packed).unwrap();
+        assert!(workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
+        fs::remove_file(&packed).unwrap();
+        fs::rename(&saved, &packed).unwrap();
+
+        let request = WorkspaceCloseRequest {
+            age24_fence: None,
+            schema_version: 1,
+            workspace_id: record.workspace_id.clone(),
+            expected_source_state_digest: Some(digest),
+            force: false,
+            consumer_released: true,
+        };
+        git(&private, &["update-ref", "refs/ordivon/retained", &record.source_revision]);
+        git(&private, &["pack-refs", "--all", "--prune"]);
+        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code, UniversalExecErrorCode::WorkspaceDirty);
+        git(&private, &["update-ref", "-d", "refs/ordivon/retained"]);
+
+        let staged = workspace_git_command().arg("--git-dir").arg(&private)
+            .arg("--work-tree").arg(workspace).args(["rm", "--cached", "--", "tracked.txt"])
+            .output().unwrap();
+        assert!(staged.status.success(), "{}", String::from_utf8_lossy(&staged.stderr));
+        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code, UniversalExecErrorCode::WorkspaceDirty);
+        git(&private, &["read-tree", "HEAD"]);
+        assert!(remove_git_workspace(&cfg, &request).unwrap().removed);
+        assert!(!private.exists());
+        assert_eq!(git(source, &["rev-parse", "HEAD"]), record.source_revision);
+    }
+
     #[cfg(unix)]
     #[test]
     fn private_git_close_holds_all_native_ref_namespaces() {
@@ -1790,13 +2059,7 @@ mod durable_closing_intent_tests {
                     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
                     String::from_utf8(output.stdout).unwrap().trim().to_owned()
                 };
-                let output = workspace_git_command().args(["init", "--quiet", "--bare"])
-                    .arg(&private).output().unwrap();
-                assert!(output.status.success());
-                run(&["fetch", "--no-tags", "--depth=1", source.to_str().unwrap(), &record.source_revision]);
-                run(&["update-ref", "refs/heads/agent-work", &record.source_revision]);
-                run(&["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
-                run(&["read-tree", "HEAD"]);
+                initialize_private_git_snapshot(&private, source, &record.source_revision, workspace).unwrap();
                 assert!(!workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
                 run(&["-c", "user.name=Private Witness", "-c", "user.email=witness@example.invalid",
                     "commit", "--allow-empty", "-qm", "private witness"]);
@@ -1807,6 +2070,7 @@ mod durable_closing_intent_tests {
                 assert_eq!(git(workspace, &["rev-parse", "HEAD"]), record.source_revision);
                 assert_eq!(workspace_source_state_digest_at(workspace).unwrap(), digest);
                 let request = WorkspaceCloseRequest {
+                    age24_fence: None,
                     schema_version: 1,
                     workspace_id: record.workspace_id.clone(),
                     expected_source_state_digest: Some(digest.clone()),
@@ -1852,12 +2116,7 @@ mod durable_closing_intent_tests {
             assert!(result.status.success(), "{args:?}: {}", String::from_utf8_lossy(&result.stderr));
             String::from_utf8(result.stdout).unwrap().trim().to_owned()
         };
-        assert!(workspace_git_command().args(["init", "--quiet", "--bare"])
-            .arg(&private).status().unwrap().success());
-        run(&["fetch", "--no-tags", "--depth=1", source.to_str().unwrap(), &record.source_revision]);
-        run(&["update-ref", "refs/heads/agent-work", &record.source_revision]);
-        run(&["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
-        run(&["read-tree", "HEAD"]);
+        initialize_private_git_snapshot(&private, source, &record.source_revision, workspace).unwrap();
         let payload = b"independent recipient proof\nunique committed bytes\n";
         fs::write(workspace.join("tracked.txt"), payload).unwrap();
         run(&["add", "tracked.txt"]);
@@ -1869,6 +2128,7 @@ mod durable_closing_intent_tests {
         let changed_digest = workspace_source_state_digest_at(workspace).unwrap();
         assert_ne!(changed_digest, original_digest);
         let mut request = WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             expected_source_state_digest: Some(changed_digest.clone()),
@@ -1973,6 +2233,7 @@ mod durable_closing_intent_tests {
             final_head: git(Path::new(&record.workspace_path), &["rev-parse", "HEAD"]),
             force: false,
             consumer_released: true,
+            age24_fence: None,
         };
         write_json_atomic(
             &config.workspace_record_path(&record.workspace_id),
@@ -1980,6 +2241,7 @@ mod durable_closing_intent_tests {
         )
         .expect("durably recorded first-class close intent");
         WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             force: false,
@@ -2007,6 +2269,7 @@ mod durable_closing_intent_tests {
         assert!(issue.error.message.contains("CLOSING"));
 
         let unauthorized = WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             force: false,
@@ -2265,9 +2528,54 @@ mod durable_closing_intent_tests {
     }
 
     #[test]
+    fn age24_close_persists_generation_and_replay_requires_exact_witness() {
+        let (_temp, config, mut record, digest) = source_workspace("ws-age24-replay");
+        record.created_unix_ms = now_unix_ms().unwrap() - 25 * 60 * 60 * 1000;
+        let path = config.workspace_record_path(&record.workspace_id);
+        write_json_atomic(&path, &record).unwrap();
+        let fence = WorkspaceAge24Fence {
+            created_ms: record.created_unix_ms,
+            activity_generation: 0,
+            last_created_ms: None,
+        };
+        let request = WorkspaceCloseRequest {
+            schema_version: 1,
+            workspace_id: record.workspace_id.clone(),
+            force: false,
+            consumer_released: false,
+            expected_source_state_digest: Some(digest.clone()),
+            age24_fence: Some(fence.clone()),
+        };
+        // Legacy execution cannot silently ignore the age precondition.
+        assert!(remove_git_workspace(&config, &request).is_err());
+        assert!(Path::new(&record.workspace_path).is_dir());
+        let check = |created| {
+            assert_eq!(created, fence.created_ms);
+            Ok(())
+        };
+        let closed = remove_git_workspace_checked(&config, &request, Some(&check)).unwrap();
+        assert!(closed.removed);
+        let stored = decode_closed_workspace_record(&read_workspace_record_bytes(&path).unwrap())
+            .unwrap().unwrap();
+        assert_eq!(stored.age24_fence, Some(fence));
+        // Once closed, replay uses the original persisted witness rather than
+        // an open-record timestamp or a reconstructed current Job count.
+        let never_check = |_| -> Result<(), UniversalExecError> {
+            panic!("closed replay must not evaluate an OPEN precondition")
+        };
+        let replay = remove_git_workspace_checked(&config, &request, Some(&never_check)).unwrap();
+        assert_eq!(replay.closure_disposition, WorkspaceClosureDisposition::AlreadyClosed);
+        let mut wrong = request.clone();
+        wrong.age24_fence.as_mut().unwrap().activity_generation = 1;
+        wrong.age24_fence.as_mut().unwrap().last_created_ms = Some(1);
+        assert!(remove_git_workspace_checked(&config, &wrong, Some(&never_check)).is_err());
+    }
+
+    #[test]
     fn normal_close_produces_exact_closed_record_not_intermediate_closing() {
         let (_temp, config, record, digest) = source_workspace("ws-close-uninterrupted");
         let request = WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: record.workspace_id.clone(),
             force: false,

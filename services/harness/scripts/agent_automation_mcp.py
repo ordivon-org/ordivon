@@ -273,7 +273,7 @@ def build_server(settings: McpSettings) -> MCPServer:
     @server.tool(
         name="campaign.inspect",
         title="Inspect registered campaign",
-        description="Read one exact registered campaignRef identity without provider effects.",
+        description="Read one exact current-schema registered campaignRef identity without provider effects. Noncurrent specs are rejected.",
         annotations=ToolAnnotations(
             readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
         ),

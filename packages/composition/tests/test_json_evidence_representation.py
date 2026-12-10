@@ -5,13 +5,20 @@ import json
 from itertools import product
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from ordivon_composition import CircuitContractError, canonical_digest
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
+@settings(max_examples=40, deadline=None)
+@given(path=st.lists(st.booleans(), max_size=12))
+@example(path=[])
+@example(path=[True, False, True, False])
+def test_non_json_representations_are_refused(path):
+    # Preserve every original counterexample, then generate arbitrary mixed
+    # object/array contexts. Invalid representation is closed under embedding.
+    for value in (
         {1: "x"},
         {"e": {True: "yes"}},
         {"e": (1, 2)},
@@ -20,11 +27,11 @@ from ordivon_composition import CircuitContractError, canonical_digest
         {"e": [0, {3: "nested"}]},
         {"e": {1, 2}},
         {1: "x", "1": "y"},
-    ],
-)
-def test_non_json_representations_are_refused(value):
-    with pytest.raises(CircuitContractError):
-        canonical_digest(value)
+    ):
+        for object_context in path:
+            value = {"context": value} if object_context else [None, value]
+        with pytest.raises(CircuitContractError):
+            canonical_digest(value)
 
 
 def test_cycles_have_typed_refusal():

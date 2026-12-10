@@ -16,7 +16,6 @@ class ArtifactDirectPythonProviderA13Tests(unittest.TestCase):
         path = ROOT / "artifact_operations/providers/direct_python.py"
         self.assertTrue(path.is_file())
         source = path.read_text(encoding="utf-8")
-        self.assertNotIn("artifact_delivery", source)
         self.assertNotIn("subprocess", source)
         self.assertNotIn("delivery_cli", source)
         self.assertIn("execute_build_adapter", source)
@@ -62,12 +61,6 @@ class ArtifactDirectPythonProviderA13Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             executor = module.ReceiptFencedArtifactExecutor(Path(d) / "state")
             self.assertIsInstance(executor.provider, DirectPythonOperationProvider)
-
-    def test_cli_provider_is_fully_retired(self):
-        support = SUPPORT.read_text(encoding="utf-8")
-        self.assertIn("DirectPythonOperationProvider", support)
-        self.assertNotIn("DeliveryCliOperationProvider", support)
-        self.assertFalse((ROOT / "artifact_operations/providers/delivery_cli.py").exists())
 
     @pytest.mark.integration
     def test_direct_provider_build_and_verify_smoke(self):

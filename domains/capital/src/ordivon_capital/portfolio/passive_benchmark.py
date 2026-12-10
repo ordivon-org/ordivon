@@ -14,6 +14,8 @@ from decimal import Decimal, DecimalException, Inexact, InvalidOperation, localc
 from pathlib import Path
 from typing import Any
 
+from .._input_values import unique_json_pairs
+
 _ROW_FIELDS = frozenset({
     "periodEndAt", "depositAtStart", "strategyGrossReturn",
     "benchmarkGrossReturn", "strategyExpenseFractionAtStart",
@@ -234,12 +236,7 @@ def replay_fund_nav_benchmark(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    output: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in output:
-            raise PassiveBenchmarkError("duplicate JSON key")
-        output[key] = value
-    return output
+    return unique_json_pairs(pairs, PassiveBenchmarkError, 'duplicate JSON key')
 
 
 def main() -> int:

@@ -215,9 +215,11 @@ class GatewayExecutionPort:
                     if self.poll_interval_seconds:
                         time.sleep(min(self.poll_interval_seconds, remaining))
                     continue
-                artifact_ids = _field(last, 'artifact_ids', 'artifactIds') or []
-                if not isinstance(artifact_ids, list) or any(
-                    not isinstance(item, str) for item in artifact_ids
+                artifact_ids = _field(last, 'artifact_ids', 'artifactIds')
+                if (
+                    not isinstance(artifact_ids, list)
+                    or any(not isinstance(item, str) or not item.strip() for item in artifact_ids)
+                    or len(set(artifact_ids)) != len(artifact_ids)
                 ):
                     raise GatewayExecutionError('Gateway observation artifact ids are invalid')
                 artifact_count = _field(last, 'artifact_count', 'artifactCount')

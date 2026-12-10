@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from statistics import median
 from typing import Any
+
+from .._input_values import finite_decimal
 
 
 class MarketSensorError(ValueError):
@@ -11,13 +13,7 @@ class MarketSensorError(ValueError):
 
 
 def _d(value: Any, label: str) -> Decimal:
-    try:
-        result = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError) as exc:
-        raise MarketSensorError(f"invalid decimal for {label}") from exc
-    if not result.is_finite():
-        raise MarketSensorError(f"non-finite decimal for {label}")
-    return result
+    return finite_decimal(value, label, MarketSensorError)
 
 
 def qualified_public_bbo(bid: Any, ask: Any, *, source: str) -> tuple[Decimal, Decimal]:

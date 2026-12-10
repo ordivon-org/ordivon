@@ -25,32 +25,14 @@ from ordivon_composition.cross_domain_binding_r3 import resolve_repo_file, valid
 from .cognitive_circuit_r1 import _load_json as _load
 
 
-def _binding_section(binding: dict[str, Any]) -> dict[str, Any]:
-    validate_binding(binding)
-    section = binding.get("researchArtifact")
-    if not isinstance(section, dict):
-        raise CircuitContractError("binding researchArtifact section is required")
-    required = (
-        "profilePath",
-        "dogfoodPath",
-        "expectedScientificTruth",
-        "expectedCarrierMechanics",
-        "expectedDistributionEffect",
-    )
-    if any(not isinstance(section.get(key), str) or not section[key] for key in required):
-        raise CircuitContractError("binding researchArtifact section is incomplete")
-    return section
-
-
 def _evidence_ref(prefix: str, value: dict[str, Any]) -> str:
     return f"{prefix}:{canonical_digest(value)}"
 
 
 def _profile_boundary_ok(
     profile: dict[str, Any],
-    binding: dict[str, Any],
+    section: dict[str, Any],
 ) -> bool:
-    section = _binding_section(binding)
     bindings = profile.get("ownerBindings")
     if not isinstance(bindings, dict):
         return False
@@ -94,14 +76,15 @@ def build_gate_result(
     *,
     gate_id: str = "gate:research-artifact-carrier",
 ) -> dict[str, Any]:
-    _binding_section(binding)
+    validate_binding(binding)
+    section = binding["researchArtifact"]
     compiled = compile_manifest(manifest)
     gates = {row["id"]: row for row in manifest["gateRequirements"]}
     gate = gates.get(gate_id)
     if gate is None:
         raise CircuitContractError(f"manifest does not declare {gate_id}")
 
-    profile_ok = _profile_boundary_ok(profile, binding)
+    profile_ok = _profile_boundary_ok(profile, section)
     dogfood_ok = _dogfood_boundary_ok(dogfood)
     standing = "SATISFIED" if profile_ok and dogfood_ok else "UNSATISFIED"
 
@@ -138,7 +121,8 @@ def main() -> int:
     try:
         manifest = _load(args.manifest)
         binding = _load(args.binding)
-        section = _binding_section(binding)
+        validate_binding(binding)
+        section = binding["researchArtifact"]
         result = build_gate_result(
             manifest,
             binding,

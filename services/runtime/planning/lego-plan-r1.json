@@ -64,7 +64,7 @@
         "crates/ordivon-runtime-mcp/src/server/tests/projection_contract.rs",
         "mise.toml",
         "scripts/tests/test_focused_verification_contract.py",
-        "scripts/tests/test_deploy_reclaim.py::DeployReclaimTests.test_disposable_git_fixture_never_schedules_implicit_maintenance"
+        "scripts/tests/test_release_source_identity.py::ReleaseSourceIdentityTests.test_disposable_git_fixture_never_schedules_implicit_maintenance"
       ],
       "dependencies": [
         "R00"
@@ -1014,7 +1014,7 @@
     {
       "id": "RW5",
       "objective": "Thin MCP and operator surfaces over the extracted LEGO composition.",
-      "status": "BLOCKED_ON_RW4",
+      "status": "BLOCKED",
       "nodeIds": [
         "R14",
         "R15"
@@ -1025,7 +1025,7 @@
         "Deploy/status/lifecycle/reclaim/cache lose duplicate mechanics rather than merely moving code."
       ],
       "evidence": [],
-      "blockers": [
+      "prerequisites": [
         "RW4"
       ],
       "nextAction": "Migrate one MCP execution Tool and one operator path, prove parity, then expand."
@@ -1033,7 +1033,7 @@
     {
       "id": "RW6",
       "objective": "Prove whole-system substitutability and define the stable public evolution envelope.",
-      "status": "BLOCKED_ON_RW3_RW5",
+      "status": "BLOCKED",
       "nodeIds": [
         "R16",
         "R17"
@@ -1044,7 +1044,7 @@
         "Stable versus evolvable contracts are explicit enough for a future 1.0 decision."
       ],
       "evidence": [],
-      "blockers": [
+      "prerequisites": [
         "RW3",
         "RW5"
       ],
@@ -1053,7 +1053,7 @@
     {
       "id": "RW7",
       "objective": "Delete obsolete aggregation and freeze the LEGO-centric architecture.",
-      "status": "BLOCKED_ON_RW6",
+      "status": "BLOCKED",
       "nodeIds": [
         "R18"
       ],
@@ -1063,7 +1063,7 @@
         "Owner-native verification, extended property tests, real-system acceptance, root repo:ci and release/rollback proof are all green."
       ],
       "evidence": [],
-      "blockers": [
+      "prerequisites": [
         "RW6"
       ],
       "nextAction": "Delete only code whose replacement has current acceptance evidence."

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from bisect import bisect_left
 import hashlib
 import json
 import math
@@ -976,10 +977,20 @@ def project_owner_lego_source_change(
         for node in view["vertices"] for anchor in node["sourceAnchors"]
     }
     unindexed = changed_paths - visible_anchors - plan_paths
+    # Equal owner prefixes have identical unindexed-source observations.
+    # Sorted paths make each exact directory-prefix witness a lower bound.
+    unindexed_paths = sorted(unindexed)
+    owner_hits: dict[str, bool] = {}
     rows = []
     for ref in sorted(new_nodes):
         owner = ref.split("/planning/", 1)[0]
-        owner_unindexed = any(path.startswith(owner + "/") for path in unindexed)
+        if owner not in owner_hits:
+            prefix = owner + "/"
+            index = bisect_left(unindexed_paths, prefix)
+            owner_hits[owner] = (
+                index < len(unindexed_paths) and unindexed_paths[index].startswith(prefix)
+            )
+        owner_unindexed = owner_hits[owner]
         status = (
             "RECHECK_REQUIRED" if ref in affected
             else "UNKNOWN" if owner_unindexed or ref in potential
@@ -1956,19 +1967,19 @@ def validate_formal_issue_census(
 
 
 
-def validate_architecture_consumer_witnesses(document: str, *, root: Path = ROOT) -> None:
+def validate_architecture_consumer_witnesses(*, root: Path = ROOT) -> None:
     """Validate source-bound consumer witnesses, not a prescribed mathematical representation."""
     disabled = {
         "unittest.skip", "unittest.skipIf", "unittest.skipUnless",
         "pytest.mark.skip", "pytest.mark.skipif", "pytest.mark.xfail",
     }
 
-    # The architecture prose names these existing tests as Owner consumers.
+    # Current source-bound witnesses are independent of historical prose.
     # Mere file existence is a false-green: a removed test body would still
     # allow the R2.1 document to claim an executable native witness.
     # AST is the mature Python parser; this proves callable identity only,
     # never test execution, refinement, or domain acceptance.
-    for relative, class_name, symbol in (
+    witnesses: tuple[tuple[str, str | None, str], ...] = (
         ("services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
          "ReconciliationContractTests", "test_reconciliation_fails_closed_if_attempt_identity_changes"),
         ("services/host/tests/test_social_work_fabric_postgres.py",
@@ -1977,9 +1988,8 @@ def validate_architecture_consumer_witnesses(document: str, *, root: Path = ROOT
          "BrowserlessAutomationServiceTests", "test_birth_replay_does_not_materialize_again"),
         ("platform/network/tests/test_claude_egress_readiness_consumer.py",
          None, "test_real_consumer_readiness_fails_closed_for_upstream_faults"),
-    ):
-        if relative not in document:
-            raise ArchitectureDocsError(f"R2.1 missing current consumer witness: {relative}")
+    )
+    for relative, class_name, symbol in witnesses:
         # Reuse this Repo Owner's existing source-bound path validator: the
         # named witness may not be borrowed from outside the frozen source.
         path = _source_bound_file(root, relative, "R2.1 consumer witness")
@@ -2277,12 +2287,7 @@ def validate_repository(root: Path = ROOT) -> None:
     method_router = root / METHOD_ROUTER.relative_to(ROOT)
 
     validate_architecture_snapshot_document(current.read_text(encoding="utf-8"))
-    validate_architecture_consumer_witnesses(
-        (root / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md").read_text(
-            encoding="utf-8"
-        ),
-        root=root,
-    )
+    validate_architecture_consumer_witnesses(root=root)
     graph = _load_json(deployed)
     validate_deployed_graph(graph)
     validate_plugin(_load_json(plugin))

@@ -24,6 +24,20 @@ DEPENDENCY_PATH = Path(__file__).with_name("dependency_contracts.toml")
 ROOT_TASKS_PATH = Path(__file__).resolve().parents[2] / "mise.toml"
 
 
+# Finite readset for this Owner's positive readiness witness, not a repository-wide gate.
+_GATEWAY_OBSERVATION_INPUTS = {
+    *("services/gateway/formal/GatewayOwnerObservationR1" + ext for ext in
+      (".tla", ".cfg", ".unsafe.cfg", ".reachability.cfg")),
+    "services/gateway/formal/check_owner_status_contract.py",
+    "services/gateway/src/ordivon_gateway/logic/capability_projection.py",
+    "services/gateway/src/ordivon_gateway/logic/runtime_status.py",
+    "services/gateway/src/ordivon_gateway/capabilities/discovery.py",
+    "services/gateway/src/ordivon_gateway/capabilities/owner_observation.py",
+    "services/runtime/formal/toolchain.lock.json", "services/runtime/scripts/tla-formal",
+    "mise.toml", ".github/workflows/ci.yml", "tools/repo/convergence_plan.py",
+}
+
+
 def _git(*args: str) -> str:
     proc = subprocess.run(
         # Pin SourceCut/tree identity to Git objects, not locally configured
@@ -65,6 +79,7 @@ def load_dependency_graph(
     seams = data.get("seams", [])
     if not isinstance(seams, list):
         raise ValueError("dependency contract seams must be a list")
+    original_issuer_source: Path | None = None
     for index, seam in enumerate(seams):
         if not isinstance(seam, dict):
             raise ValueError(f"dependency seam {index} must be a table")
@@ -183,7 +198,11 @@ def load_dependency_graph(
             if source == _RUNTIME_PG_CORE_ROOT:
                 # Resolve the true test by executable Cargo behavior. No
                 # exact pg_admission.rs/issuer_cases.rs file-shape assertion.
-                actual = repo / _original_harness_issuer_behavior_source(repo)
+                # All rows refer to the same unique consumer in this graph
+                # evaluation. Resolve it once; still check each row below.
+                if original_issuer_source is None:
+                    original_issuer_source = repo / _original_harness_issuer_behavior_source(repo)
+                actual = original_issuer_source
             else:
                 actual = repo / source if isinstance(source, str) else repo
             if (
@@ -484,6 +503,12 @@ def build_plan(
         queue_class = "REPOSITORY_ONLY"
 
     by_name = {owner.name: owner for owner in owners}
+    gateway_witness = "gateway" in by_name and not _GATEWAY_OBSERVATION_INPUTS.isdisjoint(normalized_paths)
+    if gateway_witness and "gateway" not in verification_names:
+        # A change to the shared TLC runner/pin selects its real Gateway consumer,
+        # not a new business dependency between the entire Runtime and Gateway.
+        verification_names = tuple(sorted((*verification_names, "gateway")))
+
     # Formal proofs live in the existing repository Tool source region, not an
     # invented domain Owner. A changed proof/checker source must still route to
     # the already declared root mise formal:verify consumer task.
@@ -520,6 +545,7 @@ def build_plan(
         "directOwners": list(direct_names),
         "verificationOwners": list(verification_names),
         "taskLocalTestConsumers": list(supplemental),
+        "gatewayOwnerObservationFormal": gateway_witness,
         "verifyTasks": list(verify_tasks),
         "queueVerifyTasks": list(queue_verify_tasks),
         "scopeIds": list(scope_ids),
@@ -544,9 +570,19 @@ def explain_source_impacts(
 
     if repo is None:
         repo = Path(__file__).resolve().parents[2]
+    from selector_source_contract import qualify_selector_source
+
+    repo = repo.resolve()
+    if repo != Path(__file__).resolve().parents[2]:
+        raise ValueError("verification contract outside active Git repository")
+    for path in (affected_owners.MANIFEST_PATH, DEPENDENCY_PATH, ROOT_TASKS_PATH):
+        if not path.resolve().is_relative_to(repo):
+            raise ValueError("verification contract outside active Git repository")
     declared_head = plan.get("headRevision")
     if declared_head is not None and source_cut != declared_head:
         raise ValueError("SourceCut mismatch with change plan headRevision")
+    cut = source_tools.exact_commit(repo, source_cut)
+    qualify_selector_source(repo, cut, scope="projection")
     changed = plan.get("changedPaths")
     if not isinstance(changed, list) or len(changed) > 32:
         raise ValueError("bounded source impact requires at most 32 changed paths")
@@ -576,37 +612,6 @@ def explain_source_impacts(
     ):
         if plan.get(name) != canonical[name]:
             raise ValueError("noncanonical source impact: changed-path verification selection")
-    cut = source_tools.exact_commit(repo, source_cut)
-    if cut != _git("rev-parse", "HEAD"):
-        raise ValueError("SourceCut mismatch with active native verification contract")
-    # Queue tasks come from working-tree TOML, while AST hints come from Git.
-    # Reject the projection if either native verification policy has drifted
-    # from the SAME exact Git cut, rather than mixing unrelated authorities.
-    for contract in (
-        affected_owners.MANIFEST_PATH,
-        DEPENDENCY_PATH,
-        repo / "mise.toml",
-    ):
-        try:
-            relative = contract.relative_to(repo).as_posix()
-        except ValueError as exc:
-            raise ValueError("verification contract outside active Git repository") from exc
-        if contract.read_bytes() != source_tools.git(repo, "show", f"{cut}:{relative}"):
-            raise ValueError("verification contract differs from exact Git SourceCut")
-    # Source evidence and task selection are *executed* by these concrete
-    # native Python producers. Bind their on-disk bytes to the same Git cut;
-    # checking only policy TOML would permit a mutable implementation to
-    # issue statements about a different committed implementation.
-    for relative in (
-        "tools/repo/convergence_plan.py",
-        "tools/repo/affected_owners.py",
-        "tools/repo/exhaustive_coverage.py",
-    ):
-        producer = repo / relative
-        if producer.is_symlink() or not producer.is_file():
-            raise ValueError("executed producer source is not a regular Git file")
-        if producer.read_bytes() != source_tools.git(repo, "show", f"{cut}:{relative}"):
-            raise ValueError("executed producer source differs from exact Git SourceCut")
     inventory = source_tools.classification(repo, cut)
     problems = source_tools.derived_problem_legos(inventory, repo=repo)
     imports = source_tools.static_python_import_frontier(repo, cut)
@@ -651,6 +656,7 @@ def explain_source_impacts(
             "installedStanding": "UNKNOWN",
             "formalRefinementStanding": "UNKNOWN",
         })
+    qualify_selector_source(repo, cut, scope="projection")
     return {
         "schemaVersion": 1,
         "kind": "ordivon.self-bootstrap-source-impact-explanation",
@@ -698,7 +704,7 @@ def build_qualified_temporal_impact(
     or permission to reuse stale proofs.
     """
     import exhaustive_coverage as source
-    from source_history_legos import compact_source_impact, source_membership_delta
+    from source_history_legos import compact_source_impact, source_membership_deltas
 
     if not prefixes or len(prefixes) > 8 or len(set(prefixes)) != len(prefixes):
         raise ValueError("temporal impact requires 1..8 distinct scoped Git prefixes")
@@ -706,12 +712,14 @@ def build_qualified_temporal_impact(
     current = source.exact_commit(repo, _git("rev-parse", "HEAD"))
     if head != current:
         raise ValueError("temporal impact requires exact current HEAD SourceCut")
+    from selector_source_contract import qualify_selector_source
+
+    qualify_selector_source(repo, current, scope="projection")
     # Each selector has a distinct input contract; no caller-provided changed
     # path overrides these immutable Git membership observations.
     slices = []
     changed: set[str] = set()
-    for prefix in prefixes:
-        delta = source_membership_delta(repo, base, head, prefix)
+    for delta in source_membership_deltas(repo, base, head, prefixes):
         slices.append(compact_source_impact(delta))
         changed.update(delta["addedPaths"])
         changed.update(delta["removedPaths"])
@@ -848,7 +856,12 @@ def assess_candidate_source_redundancy(
 
     def tree_values(revision: str) -> dict[str, tuple[str, str, str]]:
         index: dict[str, tuple[str, str, str]] = {}
-        for entry in native("ls-tree", "-r", "-z", revision).split(b"\0"):
+        if not paths:
+            return index
+        for entry in native(
+            "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree",
+            revision, "--", *paths,
+        ).split(b"\0"):
             if not entry:
                 continue
             metadata, path = entry.split(b"\t", 1)

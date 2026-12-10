@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
+
+from .._input_values import finite_decimal
 
 
 class PortfolioCounterfactualError(ValueError):
@@ -13,13 +15,7 @@ _ACTIONS = {"DE_RISK", "HEDGE", "DIVERSIFY", "HOLD", "RECONCILE"}
 
 
 def _d(value: Any, label: str) -> Decimal:
-    try:
-        out = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError) as exc:
-        raise PortfolioCounterfactualError(f"invalid decimal for {label}") from exc
-    if not out.is_finite():
-        raise PortfolioCounterfactualError(f"non-finite decimal for {label}")
-    return out
+    return finite_decimal(value, label, PortfolioCounterfactualError)
 
 
 def _fmt(value: Decimal | None, places: str = "0.000001") -> str | None:

@@ -35,16 +35,16 @@ pub use universal::{
     read_workspace_text_compact, workspace_changes_page, workspace_diff_compact,
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CompactWorkspaceReadResult,
     CompactWorkspaceSliceResult, GitWorkspaceCreateRequest, UniversalExecError,
-    UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceChangeCursor, WorkspaceChangeEntry,
-    WorkspaceChangeKind, WorkspaceChangePageRequest, WorkspaceChangePageResult,
-    WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceClosureDisposition,
-    WorkspaceContentMetadata, WorkspaceContentReadResult, WorkspaceContentRequest,
-    WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult, WorkspaceFileRequest,
-    WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation, WorkspaceMutationMode,
-    WorkspaceMutationResult, WorkspaceReadRequest, WorkspaceReadSliceRequest, WorkspaceRenamedPath,
-    ENVIRONMENT_VARIABLE_NAME_PATTERN, MAX_WORKSPACE_CHANGE_PAGE_ENTRIES, MAX_WORKSPACE_IO_BYTES,
-    UNIVERSAL_EXEC_SCHEMA_VERSION, WORKSPACE_ID_MAX_LENGTH, WORKSPACE_ID_MIN_LENGTH,
-    WORKSPACE_ID_PATTERN,
+    UniversalExecErrorCode, UniversalExecutorConfig, WorkspaceAge24Fence, WorkspaceChangeCursor,
+    WorkspaceChangeEntry, WorkspaceChangeKind, WorkspaceChangePageRequest,
+    WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
+    WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
+    WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
+    WorkspaceFileRequest, WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation,
+    WorkspaceMutationMode, WorkspaceMutationResult, WorkspaceReadRequest,
+    WorkspaceReadSliceRequest, WorkspaceRenamedPath, ENVIRONMENT_VARIABLE_NAME_PATTERN,
+    MAX_WORKSPACE_CHANGE_PAGE_ENTRIES, MAX_WORKSPACE_IO_BYTES, UNIVERSAL_EXEC_SCHEMA_VERSION,
+    WORKSPACE_ID_MAX_LENGTH, WORKSPACE_ID_MIN_LENGTH, WORKSPACE_ID_PATTERN,
 };
 
 #[cfg(all(feature = "universal-executor", unix))]
@@ -54,6 +54,8 @@ pub use universal::run_job_runner;
 pub use runtime::inspect_incremental_cache;
 #[cfg(feature = "runtime-contract")]
 pub use runtime::observe_storage_pressure;
+#[cfg(feature = "runtime-contract")]
+pub use runtime::release_dispatch;
 
 #[cfg(feature = "runtime-contract")]
 pub use runtime::{
@@ -128,8 +130,8 @@ pub use runtime::{
     any(target_os = "linux", windows)
 ))]
 pub use runtime::pg_runtime::{
-    PgRuntime, PgRuntimeConfig, WorkspaceClaimKeyRequest, WorkspaceClaimProjection,
-    WorkspaceClaimReserveRequest,
+    normalize_executable_roots, ExecutableRootsPolicy, PgRuntime, PgRuntimeConfig,
+    WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest,
 };
 
 #[cfg(all(

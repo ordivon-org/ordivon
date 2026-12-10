@@ -1453,7 +1453,25 @@ fn structured_release_source_resolves_owner_commit_inside_monorepo() {
 }
 
 #[test]
-fn release_apply_schema_binds_workspace_identity() {
+fn structured_release_keeps_workspace_identity_out_of_deployer_cli() {
+    let tools_source = include_str!("tools.rs");
+    let release_start = tools_source
+        .find("name = \"release.apply\"")
+        .expect("release.apply source");
+    let release_end = tools_source[release_start..]
+        .find("name = \"release.get\"")
+        .map(|offset| release_start + offset)
+        .expect("release.get source");
+    let release_apply_source = &tools_source[release_start..release_end];
+    assert!(
+        !release_apply_source.contains("\"--workspace-id\""),
+        "workspace identity belongs to the Runtime release effect, not the deployer CLI"
+    );
+    assert!(
+        release_apply_source.contains("workspace_id: request.workspace_id.clone()"),
+        "release effect identity must continue to bind the Workspace"
+    );
+
     let server = Sandbox::new("release-workspace-owner").server();
     let tool = server
         .tool_router
@@ -1539,6 +1557,7 @@ fn job_observation_serializes_discoverable_artifacts() {
         stdout_truncated: false,
         stderr_truncated: false,
         artifacts_available: true,
+        artifact_inventory_count: None,
         artifacts: vec![ArtifactDescriptor {
             artifact_id: "attempt-test.stdout".to_string(),
             attempt_id: "attempt-test".to_string(),
@@ -1561,7 +1580,19 @@ fn job_observation_serializes_discoverable_artifacts() {
         failed_step_index: None,
         error_summary: None,
     };
+    let qualified = JobObservation {
+        artifact_inventory_count: Some(1),
+        ..observation.clone()
+    };
+    let qualified_value = serde_json::to_value(qualified).unwrap();
+    assert_eq!(
+        qualified_value
+            .pointer("/artifactInventoryCount")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
     let value = serde_json::to_value(observation).unwrap();
+    assert!(value.get("artifactInventoryCount").is_none());
     assert_eq!(
         value.pointer("/operationDigest").and_then(Value::as_str),
         Some("sha256:operation-test")

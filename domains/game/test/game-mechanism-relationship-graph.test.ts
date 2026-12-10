@@ -22,21 +22,93 @@ test("relationship graph is a derived memory projection rather than a mechanic o
   assert.equal(graph.policy.humanEvidenceInherited, false);
 });
 
-test("mechanism nodes and within-experience edges are mechanically closed over the experience library", () => {
-  const expectedMechanisms = new Set(library.experiences.flatMap((experience: any) => experience.mechanisms));
-  const expectedEdges = library.experiences.reduce((sum: number, experience: any) => sum + (experience.mechanisms.length * (experience.mechanisms.length - 1)) / 2, 0);
-  assert.equal(graph.mechanismNodes.length, expectedMechanisms.size);
-  assert.equal(graph.withinExperienceEdges.length, expectedEdges);
-  assert.ok(unique(graph.mechanismNodes.map((node: any) => node.id)));
-  assert.ok(unique(graph.withinExperienceEdges.map((edge: any) => edge.id)));
-  const nodeIds = new Set(graph.mechanismNodes.map((node: any) => node.id));
-  const experienceIds = new Set(library.experiences.map((experience: any) => experience.id));
-  for (const edge of graph.withinExperienceEdges) {
-    assert.ok(nodeIds.has(edge.a), `${edge.id} missing a`);
-    assert.ok(nodeIds.has(edge.b), `${edge.id} missing b`);
-    assert.ok(experienceIds.has(edge.experienceRef), `${edge.id} missing experience`);
+type Experience = {
+  id: string;
+  mechanisms: string[];
+  referenceGame: string;
+  kind: string;
+};
+
+type MechanismNode = {
+  id: string;
+  experienceRefs: string[];
+  referenceGames: string[];
+  relationKinds: string[];
+  appearanceCount: number;
+  authority: string;
+  closedVocabulary: boolean;
+};
+type ExperienceEdge = {
+  id: string;
+  a: string;
+  b: string;
+  experienceRef: string;
+  referenceGame: string;
+  relationKind: string;
+  authority: string;
+  causalRelationEstablished: boolean;
+  canBlockNovelCombination: boolean;
+};
+
+test("mechanism projection preserves exact incidence, provenance and permutation equivalence", () => {
+  const experiences: Experience[] = library.experiences;
+  const mechanisms = new Set(experiences.flatMap(experience => experience.mechanisms));
+  const nodes: MechanismNode[] = graph.mechanismNodes;
+  assert.deepEqual(new Set(nodes.map(node => node.id)), mechanisms);
+  assert.ok(unique(nodes.map(node => node.id)));
+  for (const node of nodes) {
+    const witnesses = experiences.filter(experience => experience.mechanisms.includes(node.id));
+    assert.deepEqual(new Set(node.experienceRefs), new Set(witnesses.map(x => x.id)));
+    assert.deepEqual(new Set(node.referenceGames), new Set(witnesses.map(x => x.referenceGame)));
+    assert.deepEqual(new Set(node.relationKinds), new Set(witnesses.map(x => x.kind)));
+    assert.equal(node.appearanceCount, witnesses.reduce(
+      (n, x) => n + x.mechanisms.filter(mechanism => mechanism === node.id).length, 0,
+    ));
+    assert.equal(node.authority, "RETRIEVAL_INDEX_ONLY");
+    assert.equal(node.closedVocabulary, false);
+  }
+
+  // Independent ordered-product relation, quotiented by endpoint symmetry.
+  const expected = new Set<string>();
+  for (const x of experiences) {
+    for (const a of x.mechanisms) {
+      for (const b of x.mechanisms) {
+        if (a < b) expected.add(JSON.stringify([x.id, a, b, x.referenceGame, x.kind]));
+      }
+    }
+  }
+  const edges: ExperienceEdge[] = graph.withinExperienceEdges;
+  assert.ok(unique(edges.map(edge => edge.id)));
+  assert.equal(edges.length, expected.size);
+  assert.deepEqual(new Set(edges.map(edge => JSON.stringify([
+    edge.experienceRef, edge.a, edge.b, edge.referenceGame, edge.relationKind,
+  ]))), expected);
+  for (const edge of edges) {
     assert.equal(edge.authority, "OBSERVED_WITHIN_SOURCE_GROUNDED_EXPERIENCE");
+    assert.equal(edge.causalRelationEstablished, false);
     assert.equal(edge.canBlockNovelCombination, false);
+  }
+
+  // Input enumeration may change edge order and source digest, but not the
+  // relation itself or the authored facet/conditionality projections.
+  for (const reverseExperiences of [false, true]) {
+    for (const reverseMechanisms of [false, true]) {
+      const reordered = {
+        ...library,
+        experiences: (reverseExperiences ? [...experiences].reverse() : experiences).map(x => ({
+          ...x, mechanisms: reverseMechanisms ? [...x.mechanisms].reverse() : x.mechanisms,
+        })),
+      };
+      const projected = buildMechanismRelationshipGraphFromSources(
+        {raw: JSON.stringify(reordered), value: reordered},
+        {raw: specRaw, value: spec},
+      );
+      assert.deepEqual(projected.mechanismNodes, graph.mechanismNodes);
+      const byId = (items: typeof edges) => [...items].sort((a, b) => a.id.localeCompare(b.id));
+      assert.deepEqual(byId(projected.withinExperienceEdges), byId(edges));
+      assert.deepEqual(projected.retrievalFacets, graph.retrievalFacets);
+      assert.deepEqual(projected.conditionalities, graph.conditionalities);
+    }
   }
 });
 

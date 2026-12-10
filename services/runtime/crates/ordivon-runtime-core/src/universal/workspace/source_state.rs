@@ -144,8 +144,8 @@ fn workspace_source_state_digest_with_unborn_policy(
         }
         Err(error) => return Err(error),
     };
-    let staged_index = git_output_bytes(&workspace, ["ls-files", "--stage", "-z"])?;
-    let index_flags = git_output_bytes(&workspace, ["ls-files", "-v", "-z"])?;
+    let index = git_output_bytes(&workspace, ["ls-files", "-v", "--stage", "-z"])?;
+    let (staged_index, index_flags) = split_source_index_views(&index)?;
     let index_digest = sha256_bytes(
         format!(
             "workspace-index-v1\0{}\0{}",
@@ -191,6 +191,39 @@ fn workspace_source_state_digest_with_unborn_policy(
         )
     })?;
     Ok(sha256_bytes(&bytes))
+}
+
+// Git's combined native index observation has the same two wire projections
+// as the separate --stage and -v observations. Preserve their original bytes
+// and digest schema without asking Git to load the mutable index twice.
+fn split_source_index_views(raw: &[u8]) -> Result<(Vec<u8>, Vec<u8>), UniversalExecError> {
+    let mut staged = Vec::with_capacity(raw.len());
+    let mut flags = Vec::new();
+    let malformed = || UniversalExecError::new(
+        UniversalExecErrorCode::MetadataCorrupt,
+        "invalid combined Git index observation",
+        Some("workspaceId"),
+        false,
+    );
+    if !raw.is_empty() && raw.last() != Some(&0) {
+        return Err(malformed());
+    }
+    for row in raw.get(..raw.len().saturating_sub(1)).unwrap_or_default().split(|byte| *byte == 0) {
+        if raw.is_empty() { break; }
+        if row.len() < 3 || row[1] != b' ' || !row[0].is_ascii() {
+            return Err(malformed());
+        }
+        let tab = row.iter().position(|byte| *byte == b'\t').ok_or_else(malformed)?;
+        if tab <= 2 || tab + 1 == row.len() {
+            return Err(malformed());
+        }
+        staged.extend_from_slice(&row[2..]);
+        staged.push(0);
+        flags.extend_from_slice(&row[..2]);
+        flags.extend_from_slice(&row[tab + 1..]);
+        flags.push(0);
+    }
+    Ok((staged, flags))
 }
 
 fn parse_tracked_index_paths(
@@ -652,3 +685,66 @@ mod gitlink_worktree_root_tests {
 #[path = "source_readset.rs"]
 mod source_readset;
 pub(crate) use source_readset::workspace_source_readset_digest_at;
+
+#[cfg(test)]
+mod native_index_projection_tests {
+    use super::*;
+
+    #[test]
+    fn native_index_projection_preserves_exact_wire_observations() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let out = workspace_git_command().arg("-C").arg(git_cli_path(root))
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "{:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Index Fixture"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        let check = || {
+            let expected_stage = git(&["ls-files", "--stage", "-z"]);
+            let expected_flags = git(&["ls-files", "-v", "-z"]);
+            let joint = git(&["ls-files", "-v", "--stage", "-z"]);
+            assert_eq!(split_source_index_views(&joint).unwrap(), (expected_stage, expected_flags));
+        };
+        check();
+        for name in ["ordinary", "skip", "assume", "conflict"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        #[cfg(unix)]
+        fs::write(root.join("tab\tnewline\n"), b"exact bytes").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        check();
+        git(&["update-index", "--assume-unchanged", "assume"]);
+        git(&["update-index", "--skip-worktree", "skip"]);
+        fs::write(root.join("ordinary"), b"edited").unwrap();
+        fs::write(root.join("intent"), b"new").unwrap();
+        git(&["add", "-N", "intent"]);
+        check();
+        git(&["update-index", "--split-index"]);
+        check();
+        // Construct a native three-stage index entry; all stage rows must
+        // retain their corresponding flag projection without deduplication.
+        let oid = String::from_utf8(git(&["rev-parse", "HEAD:conflict"])).unwrap();
+        let oid = oid.trim();
+        let mut child = workspace_git_command().arg("-C").arg(git_cli_path(root))
+            .args(["update-index", "--index-info"])
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        use std::io::Write;
+        let zeros = "0".repeat(oid.len());
+        write!(child.stdin.take().unwrap(), "0 {zeros}\tconflict\n100644 {oid} 1\tconflict\n100644 {oid} 2\tconflict\n100644 {oid} 3\tconflict\n").unwrap();
+        assert!(child.wait().unwrap().success());
+        check();
+        assert_eq!(git(&["ls-files", "--stage", "--", "conflict"]).iter().filter(|&&b| b == b'\n').count(), 3);
+    }
+
+    #[test]
+    fn malformed_index_projection_is_not_accepted() {
+        for raw in [b"H no-tab\0".as_slice(), b"H x\tfile", b"\0", b"H x\t\0", b"HHx\tfile\0"] {
+            assert!(split_source_index_views(raw).is_err());
+        }
+    }
+}

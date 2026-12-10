@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from time import monotonic_ns
 from uuid import uuid4
 
 import pytest
@@ -47,41 +49,58 @@ def _racing_requests(fn, count: int) -> list[str]:
         return list(pool.map(invoke, range(count)))
 
 
-def test_parallel_identical_space_creation_has_one_winner_and_no_storage_errors() -> None:
+@pytest.mark.parametrize(
+    "purposes,subjects_by_purpose",
+    [
+        (("same",) * 12, {"same": ["subject:one", "subject:two"]}),
+        (("a", "b"), {"a": [], "b": []}),
+        (("a", "b", "a", "b", "a", "b"), {"a": ["subject:one", "subject:two"], "b": []}),
+    ],
+    ids=["identical", "purpose-conflict", "mixed"],
+)
+def test_parallel_space_creation_refines_single_assignment(
+    purposes: tuple[str, ...], subjects_by_purpose: dict[str, list[str]], record_property
+) -> None:
     assert DSN is not None
     actor = _actor()
     space = f"space:create-race:{uuid4().hex}"
     store = SocialStore(DSN)
-    payload = SpaceInput(
-        space_ref=space, purpose="same canonical social scope", actor_ref=actor,
-        subject_refs=["subject:one", "subject:two"],
-    )
-    outcomes = _racing_requests(
-        lambda index: store.create_space(
-            payload, client_request_id=f"space:create-race:{space}:{index}"
-        )["admission"],
-        12,
-    )
-    assert sorted(outcomes) == ["committed", *(["existing"] * 11)], outcomes
-    assert store.get_space(space)["subjectRefs"] == ["subject:one", "subject:two"]
+    barrier = Barrier(len(purposes))
 
+    def invoke(index: int) -> tuple[int, int, str, str, str | None]:
+        purpose = purposes[index]
+        subjects = subjects_by_purpose[purpose]
+        payload = SpaceInput(space_ref=space, purpose=purpose, actor_ref=actor, subject_refs=subjects)
+        barrier.wait(timeout=15)
+        start = monotonic_ns()
+        try:
+            result = store.create_space(payload, client_request_id=f"space:race:{space}:{index}")
+        except ConflictError:
+            return start, monotonic_ns(), purpose, "conflict", None
+        end = monotonic_ns()
+        assert result["subjectRefs"] == subjects
+        return start, end, purpose, result["admission"], result["purpose"]
 
-def test_parallel_incompatible_space_semantics_are_domain_conflicts() -> None:
-    assert DSN is not None
-    actor = _actor()
-    space = f"space:create-incompatible:{uuid4().hex}"
-    store = SocialStore(DSN)
-    outcomes = _racing_requests(
-        lambda index: store.create_space(
-            SpaceInput(
-                space_ref=space, actor_ref=actor,
-                purpose=f"distinct initial semantic {index}", subject_refs=[],
-            ),
-            client_request_id=f"space:incompatible:{space}:{index}",
-        )["admission"],
-        2,
-    )
-    assert sorted(outcomes) == ["committed", "conflict"], outcomes
+    with ThreadPoolExecutor(max_workers=len(purposes)) as pool:
+        history = list(pool.map(invoke, range(len(purposes))))
+    # A single-assignment object has exactly one committing invocation.
+    # Every other completed operation can linearize after it, within its own
+    # observed interval, iff it returns the matching existing/conflict verdict.
+    (winner,) = [row for row in history if row[3] == "committed"]
+    for start, end, purpose, admission, returned in history:
+        assert start <= end and winner[0] <= end, history
+        expected = "existing" if purpose == winner[2] else "conflict"
+        if admission != "committed":
+            assert admission == expected, history
+        assert returned == (winner[2] if admission != "conflict" else None), history
+    read_start = monotonic_ns()
+    readback = store.get_space(space)
+    read_end = monotonic_ns()
+    assert readback["purpose"] == winner[2]
+    assert readback["subjectRefs"] == subjects_by_purpose[winner[2]]
+    record_property("space_creation_history", json.dumps({
+        "operations": history, "read": [read_start, read_end, readback["purpose"]],
+    }))
 
 
 def test_parallel_identical_intent_declaration_has_one_winner() -> None:

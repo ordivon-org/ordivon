@@ -69,7 +69,7 @@ def test_legacy_path_observed_drift_after_native_cannot_promote(tmp_path):
     assert result["status"] == "FAIL", result
     assert not result["profileVerificationComplete"]
     assert result["verification"]["status"] == "PASS"
-    assert result["standingCoverage"]["verificationStatus"] == "UNKNOWN"
+    assert result["standingCoverage"]["verificationStatus"] == "EVIDENCE_REJECTED"
     assert any("subject" in issue and "drift" in issue for issue in result["failures"])
 
 

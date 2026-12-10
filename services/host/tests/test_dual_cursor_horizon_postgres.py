@@ -7,6 +7,10 @@ An invalid Topic cursor must not masquerade as an empty successfully read page.
 from __future__ import annotations
 
 import os
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import contextmanager
+from multiprocessing import get_context
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -164,3 +168,64 @@ def test_has_more_false_is_only_one_time_cut_not_forever_no_messages() -> None:
     second = _post(social, actor, space, topic, number=2)
     later = social.resume_topic(topic, after_sequence=empty_after_first["nextAfterSequence"])
     assert [row["messageRef"] for row in later["messages"]] == [second["messageRef"]]
+
+def _ack(domain, actor, topic, store, cursor, request):
+    if domain == "attention":
+        return store.ack(actor, cursor=cursor, client_request_id=request)
+    return store.ack_topic_cursor(
+        actor_ref=actor, topic_ref=topic, cursor=cursor, client_request_id=request,
+    )
+
+
+def _commit_two_from_fresh_process(dsn, domain, actor, topic, key):
+    store = (AttentionStore if domain == "attention" else SocialStore)(dsn)
+    first = _ack(domain, actor, topic, store, 1, key)
+    second = _ack(domain, actor, topic, store, 2, f"advance:{uuid4().hex}")
+    return first, second
+
+
+@pytest.mark.parametrize("domain", ["attention", "topic"])
+@pytest.mark.parametrize("same_payload", [True, False])
+def test_inflight_cursor_key_survives_fresh_process(domain, same_payload):
+    """A stable command key spans callers; an old ACK is not a fresh cursor read."""
+    assert DSN
+    actor, space, topic, _, social, _ = _create_topic_pair()
+    _post(social, actor, space, topic, number=1)
+    _post(social, actor, space, topic, number=2)
+    key = f"ack:delayed:{uuid4().hex}"
+    entered, release = Event(), Event()
+    store_class = AttentionStore if domain == "attention" else SocialStore
+
+    class OlderCaller(store_class):
+        @contextmanager
+        def _connect(self):
+            with super()._connect() as connection:
+                entered.set()  # Real session alive, before its receipt INSERT.
+                assert release.wait(30), "test did not unblock older caller"
+                yield connection
+
+    with ThreadPoolExecutor(1) as old, ProcessPoolExecutor(
+        1, mp_context=get_context("spawn")
+    ) as new:
+        delayed = old.submit(
+            _ack, domain, actor, topic, OlderCaller(DSN), 1 if same_payload else 2, key,
+        )
+        try:
+            assert entered.wait(10), "old command did not enter the Host call"
+            first, second = new.submit(
+                _commit_two_from_fresh_process, DSN, domain, actor, topic, key,
+            ).result(timeout=20)
+        finally:
+            release.set()
+        assert (first["previousCursor"], first["cursor"]) == (0, 1)
+        assert (second["previousCursor"], second["cursor"]) == (1, 2)
+        if same_payload:
+            assert delayed.result(timeout=10) == {**first, "admission": "existing"}
+        else:
+            with pytest.raises(ConflictError):
+                delayed.result(timeout=10)
+
+    if domain == "topic":
+        assert social.get_topic_cursor(actor_ref=actor, topic_ref=topic)["cursor"] == 2
+    else:
+        assert AttentionStore(DSN).get(actor)["afterSequence"] == 2

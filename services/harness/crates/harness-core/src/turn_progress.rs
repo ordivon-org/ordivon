@@ -81,9 +81,21 @@ pub enum ProgressError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedActivity {
+    None,
+    ObservationOnly,
+    Action,
+}
+
+impl ObservedActivity {
+    pub fn flags(self) -> (bool, bool) {
+        (self == Self::ObservationOnly, self == Self::Action)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgressDecision<T = u64> {
-    pub observation_only: bool,
-    pub action_progress: bool,
+    pub activity: ObservedActivity,
     pub new_evidence: bool,
     pub counters: ProgressCounters<T>,
     pub gate: Option<Gate<T>>,
@@ -100,11 +112,8 @@ pub fn decide_progress(
     prior: ProgressCounters,
     limits: GateLimits,
 ) -> Result<ProgressDecision, ProgressError> {
-    let (observation_only, action_progress) =
-        classify_observed_names(observed_names.iter().copied(), observation_only_names);
-    decide_progress_from_flags(
-        observation_only,
-        action_progress,
+    decide_progress_from_activity(
+        classify_observed_names(observed_names.iter().copied(), observation_only_names),
         new_evidence,
         prior,
         limits,
@@ -115,32 +124,31 @@ pub fn decide_progress(
 fn classify_observed_names<'a>(
     observed_names: impl IntoIterator<Item = &'a str>,
     observation_only_names: &[&str],
-) -> (bool, bool) {
+) -> ObservedActivity {
     let allowed: HashSet<&str> = observation_only_names.iter().copied().collect();
-    let mut has_observation = false;
+    let mut activity = ObservedActivity::None;
     for name in observed_names {
         if !allowed.contains(name) {
-            return (false, true);
+            return ObservedActivity::Action;
         }
-        has_observation = true;
+        activity = ObservedActivity::ObservationOnly;
     }
-    (has_observation, false)
+    activity
 }
 
-fn decide_progress_from_flags<T: Counter>(
-    observation_only: bool,
-    action_progress: bool,
+fn decide_progress_from_activity<T: Counter>(
+    activity: ObservedActivity,
     new_evidence: bool,
     prior: ProgressCounters<T>,
     limits: GateLimits<T>,
 ) -> Result<ProgressDecision<T>, ProgressError> {
     let counters = ProgressCounters {
-        observation_only_turns: if observation_only {
+        observation_only_turns: if activity == ObservedActivity::ObservationOnly {
             prior.observation_only_turns.increment()?
         } else {
             T::default()
         },
-        no_progress_turns: if action_progress || new_evidence {
+        no_progress_turns: if activity == ObservedActivity::Action || new_evidence {
             T::default()
         } else {
             prior.no_progress_turns.increment()?
@@ -148,8 +156,7 @@ fn decide_progress_from_flags<T: Counter>(
     };
     let gate = gate_for(counters.clone(), limits);
     Ok(ProgressDecision {
-        observation_only,
-        action_progress,
+        activity,
         new_evidence,
         counters,
         gate,
@@ -197,7 +204,7 @@ mod tests {
                         .collect();
                     let observed_set: HashSet<&str> = observed.iter().copied().collect();
                     assert_eq!(
-                        classify_observed_names(observed.iter().copied(), &allowed),
+                        classify_observed_names(observed.iter().copied(), &allowed).flags(),
                         (
                             !observed_set.is_empty() && observed_set.is_subset(&allowed_set),
                             !observed_set.is_subset(&allowed_set)
@@ -209,93 +216,88 @@ mod tests {
     }
 
     #[test]
-    fn repeated_observation_increments_both_counters() {
-        let p = decide_progress(
-            &["read_workspace"],
-            &["read_workspace"],
-            false,
-            ProgressCounters {
-                no_progress_turns: 1,
-                observation_only_turns: 2,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(
-            p.counters,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 3
+    fn progress_matches_bounded_trace_suffix_model() {
+        // Six abstract actions: no observed tool, observation, action,
+        // each with and without independently established new evidence.
+        // Reference counters are suffix lengths of the whole trace, not
+        // another implementation of the incremental counter update.
+        let actions: [(&[&str], bool); 6] = [
+            (&[], false),
+            (&[], true),
+            (&["read"], false),
+            (&["read"], true),
+            (&["read", "edit"], false),
+            (&["read", "edit"], true),
+        ];
+        let limit_pairs = (0..=3)
+            .flat_map(|n| (0..=3).map(move |o| (n, o)))
+            .chain([(3, 6)]);
+        for (no_progress_limit, observation_limit) in limit_pairs {
+            let length = if observation_limit == 6 { 6 } else { 5 };
+            let limits = GateLimits {
+                max_no_progress_turns: no_progress_limit,
+                max_observation_only_turns: observation_limit,
+            };
+            for trace in 0..6usize.pow(length) {
+                let mut encoded = trace;
+                let mut prior = ProgressCounters::default();
+                let mut history = Vec::with_capacity(length as usize);
+                for _ in 0..length {
+                    let action = encoded % 6;
+                    encoded /= 6;
+                    history.push(action);
+                    let (names, evidence) = actions[action];
+                    let actual = decide_progress(names, &["read"], evidence, prior, limits)
+                        .expect("bounded trace");
+                    let no_progress = history
+                        .iter()
+                        .rev()
+                        .take_while(|&&a| matches!(a, 0 | 2))
+                        .count() as u64;
+                    let observation = history
+                        .iter()
+                        .rev()
+                        .take_while(|&&a| matches!(a, 2 | 3))
+                        .count() as u64;
+                    let expected_gate = [
+                        (
+                            no_progress_limit,
+                            no_progress,
+                            Gate::NoProgress { turns: no_progress },
+                        ),
+                        (
+                            observation_limit,
+                            observation,
+                            Gate::ObservationOnly { turns: observation },
+                        ),
+                    ]
+                    .into_iter()
+                    .find(|(limit, count, _)| *limit != 0 && count >= limit)
+                    .map(|(_, _, gate)| gate);
+                    assert_eq!(
+                        (
+                            actual.activity.flags(),
+                            actual.new_evidence,
+                            actual.counters,
+                            actual.gate
+                        ),
+                        (
+                            (matches!(action, 2 | 3), matches!(action, 4 | 5)),
+                            evidence,
+                            ProgressCounters {
+                                no_progress_turns: no_progress,
+                                observation_only_turns: observation
+                            },
+                            expected_gate
+                        ),
+                        "trace prefix {history:?}, limits {limits:?}"
+                    );
+                    prior = actual.counters;
+                }
             }
-        );
-        assert_eq!(p.gate, None);
+        }
     }
-    #[test]
-    fn new_evidence_resets_no_progress_but_not_observation_only() {
-        let p = decide_progress(
-            &["read_workspace"],
-            &["read_workspace"],
-            true,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 1,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(
-            p.counters,
-            ProgressCounters {
-                no_progress_turns: 0,
-                observation_only_turns: 2
-            }
-        );
-        assert!(!p.action_progress);
-    }
-    #[test]
-    fn mutation_resets_both_counters() {
-        let p = decide_progress(
-            &["read_workspace", "edit_workspace"],
-            &["read_workspace"],
-            false,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 5,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(p.counters, ProgressCounters::default());
-        assert!(p.action_progress);
-    }
-    #[test]
-    fn unknown_outcome_must_not_count_as_observed_progress() {
-        let p = decide_progress(
-            &[],
-            &["read_workspace"],
-            false,
-            ProgressCounters {
-                no_progress_turns: 2,
-                observation_only_turns: 1,
-            },
-            GateLimits {
-                max_no_progress_turns: 3,
-                max_observation_only_turns: 6,
-            },
-        )
-        .expect("bounded counters");
-        assert_eq!(p.gate, Some(Gate::NoProgress { turns: 3 }));
-        assert!(!p.action_progress);
-    }
+
     #[test]
     fn no_progress_has_precedence_if_both_gates_reached() {
         let p = decide_progress(

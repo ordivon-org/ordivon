@@ -10,58 +10,10 @@ import unittest
 import ordivon_harness
 import ordivon_harness.api as api
 from ordivon_harness.version import package_version
+from tests.public_api_fixtures import EXPECTED_API
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_API = {
-    "AgentTurnAdapter",
-    "HarnessAgentExecution",
-    "HarnessAgentRun",
-    "HarnessAgentRunCompositionError",
-    "HarnessToolBridgeFactory",
-    "PluginGatewayExecutionBridgeFactory",
-    "PluginGatewayExecutionGrant",
-    "AgentPluginComposition",
-    "AgentPluginCompositionError",
-    "OfficialMcpClient",
-    "PluginMcpObservationBridge",
-    "HarnessCognitionProfile",
-    "HarnessCognitionSeed",
-    "HarnessCognitionSeedSource",
-    "HarnessWorkingViewSource",
-    "AgentTurnRequest",
-    "AgentTurnResult",
-    "DeepSeekSettings",
-    "DeepSeekTurnAdapter",
-    "HarnessBoundReference",
-    "HarnessExecutionBinding",
-    "AgentToolDefinition",
-    "DomainToolBridge",
-    "DomainToolCatalog",
-    "DomainToolLoopPlan",
-    "DomainToolLoopRunner",
-    "ToolBridgeError",
-    "ToolBridgeErrorKind",
-    "HarnessToolObservation",
-    "HarnessPrivacyPolicy",
-    "HarnessRunContract",
-    "HarnessRuntimeClient",
-    "HarnessRuntimeClientError",
-    "HarnessRuntimeErrorDetail",
-    "HarnessRuntimeToolRejected",
-    "INDEPENDENT_SEARCH_TOOL_GRANT_DIGEST",
-    "INDEPENDENT_SEARCH_TOOL_SURFACE_DIGEST",
-    "NO_TOOL_AGENT_GRANT_DIGEST",
-    "NO_TOOL_AGENT_SURFACE_DIGEST",
-    "IndependentCompletionProposal",
-    "IndependentHarnessRunReceipt",
-    "RunBudget",
-    "RunStopCode",
-    "STRUCTURED_COMPLETION_MODE",
-    "decode_structured_completion_result",
-    "structured_completion_contract_digest",
-    "structured_completion_result_schema",
-}
 
 
 class PublicApiTests(unittest.TestCase):

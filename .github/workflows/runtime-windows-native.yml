@@ -7,6 +7,11 @@ on:
       - 'services/runtime/**'
       - '.github/workflows/runtime-windows-native.yml'
   workflow_dispatch:
+    inputs:
+      build_isolated_pg_package:
+        description: Build a non-release Windows PG package for isolated verification
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +30,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify read-only Windows PG reachability and refusal matrix
+        shell: powershell
+        run: |
+          & ./services/runtime/tests/windows-pg-readback-matrix.ps1 -EntryPath ./services/runtime/scripts/windows-native-runtime-pg-acceptance.ps1
       - name: Verify native Workspace private Git inventory
         working-directory: services/runtime
         shell: pwsh
@@ -41,3 +50,32 @@ jobs:
           if ($code -ne 0 -or -not ($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
             throw 'The exact native Windows regression did not pass'
           }
+
+  isolated-pg-package:
+    # This is not a tagged release. Keep the normal signed producer and
+    # installation qualification unchanged; only the test build is independent.
+    if: github.event_name == 'workflow_dispatch' && inputs.build_isolated_pg_package
+    name: windows-pg-isolated-verification-package
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build isolated Windows PostgreSQL package
+        shell: pwsh
+        run: |
+          python services/runtime/scripts/prepare_windows_pg_release.py --commit $env:GITHUB_SHA --output (Join-Path $env:RUNNER_TEMP "ordivon-windows-pg-isolated")
+          exit $LASTEXITCODE
+      - name: Retain unsigned isolated verification package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-pg-isolated-unqualified-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ordivon-windows-pg-isolated/*.zip
+            ${{ runner.temp }}/ordivon-windows-pg-isolated/subjects.sha256
+          if-no-files-found: error
+          retention-days: 7
