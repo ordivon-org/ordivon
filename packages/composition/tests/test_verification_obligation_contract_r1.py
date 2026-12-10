@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from itertools import product
 
 import pytest
 from verification_fixtures import _binding_set, _digest, _manifest
@@ -55,66 +56,52 @@ def test_cross_circuit_obligation_is_rejected_even_with_consistent_digests() -> 
         validate_obligation_set(obligation_set)
 
 
-def test_exact_binding_resolves_without_granting_authority() -> None:
-    obligation_set = compile_verification_obligations(_manifest())
-    resolution = resolve_verifier_bindings(
-        obligation_set,
-        _binding_set(obligation_set),
-    )
-
-    assert resolution["standing"] == "VERIFIER_BINDINGS_RESOLVED"
-    assert resolution["mechanicalResolution"] is True
-    assert resolution["executionAuthorityGranted"] is False
-    assert resolution["domainAcceptanceEstablished"] is False
-    assert resolution["missingRequiredGateIds"] == []
-
-
-def test_missing_required_binding_remains_open() -> None:
-    obligation_set = compile_verification_obligations(_manifest())
-    binding_set = _binding_set(obligation_set)
-    binding_set["bindings"] = []
-
-    resolution = resolve_verifier_bindings(obligation_set, binding_set)
-
-    assert resolution["standing"] == "VERIFIER_BINDINGS_OPEN"
-    assert resolution["mechanicalResolution"] is False
-    assert resolution["missingRequiredGateIds"] == ["gate:candidate-contract"]
-
-
-@pytest.mark.parametrize("optional_only", [False, True])
-def test_zero_required_gates_cannot_claim_mechanical_verifier_closure(
-    optional_only: bool,
-) -> None:
-    manifest = _manifest(required=False)
-    if not optional_only:
-        manifest["gateRequirements"] = []
-    obligation_set = compile_verification_obligations(manifest)
-    binding_set = {
-        "schemaVersion": 1,
-        "kind": "ordivon.task-local-verifier-binding-set",
-        "circuitRef": copy.deepcopy(obligation_set["circuitRef"]),
-        "obligationSetDigest": obligation_set["obligationSetDigest"],
-        "bindings": [],
-        "nonClaims": ["No verification has occurred."],
-    }
-    result = resolve_verifier_bindings(obligation_set, binding_set)
-    assert result["mechanicalResolution"] is False
-    assert result["standing"] == "VERIFIER_BINDINGS_OPEN"
-    assert result["missingRequiredGateIds"] == []
-    assert result["executionAuthorityGranted"] is False
-    assert result["domainAcceptanceEstablished"] is False
-
-
-def test_unbound_optional_obligation_does_not_invent_required_resolution() -> None:
-    obligation_set = compile_verification_obligations(_manifest(required=False))
-    binding_set = _binding_set(obligation_set)
-    binding_set["bindings"] = []
-
-    resolution = resolve_verifier_bindings(obligation_set, binding_set)
-
-    assert resolution["standing"] == "VERIFIER_BINDINGS_OPEN"
-    assert resolution["mechanicalResolution"] is False
-    assert resolution["unboundOptionalGateIds"] == ["gate:candidate-contract"]
+def test_binding_resolution_matches_finite_set_oracle() -> None:
+    # Exhaust every combination of optional/required and absent/present
+    # bindings for zero through three gates, including mixed gate sets.
+    template = _manifest()
+    seed = template["gateRequirements"][0]
+    for size in range(4):
+        for states in product(
+            ((False, False), (False, True), (True, False), (True, True)), repeat=size
+        ):
+            manifest = copy.deepcopy(template)
+            manifest["gateRequirements"] = [
+                {**seed, "id": f"gate:g{i}", "required": required}
+                for i, (required, _) in enumerate(states)
+            ]
+            obligations = compile_verification_obligations(manifest)
+            by_id = {row["gateId"]: row for row in obligations["obligations"]}
+            required = {f"gate:g{i}" for i, (r, _) in enumerate(states) if r}
+            present = {f"gate:g{i}" for i, (_, b) in enumerate(states) if b}
+            binding_set = {
+                "schemaVersion": 1,
+                "kind": "ordivon.task-local-verifier-binding-set",
+                "circuitRef": obligations["circuitRef"],
+                "obligationSetDigest": obligations["obligationSetDigest"],
+                "bindings": [
+                    _binding_set(
+                        {
+                            "circuitRef": obligations["circuitRef"],
+                            "obligationSetDigest": obligations["obligationSetDigest"],
+                            "obligations": [by_id[gate]],
+                        }
+                    )["bindings"][0]
+                    for gate in sorted(present, reverse=True)
+                ],
+                "nonClaims": ["No verification has occurred."],
+            }
+            result = resolve_verifier_bindings(obligations, binding_set)
+            closed = bool(required) and required <= present
+            assert result["mechanicalResolution"] is closed, states
+            assert result["standing"] == (
+                "VERIFIER_BINDINGS_RESOLVED" if closed else "VERIFIER_BINDINGS_OPEN"
+            ), states
+            assert result["missingRequiredGateIds"] == sorted(required - present)
+            assert result["unboundOptionalGateIds"] == sorted(set(by_id) - required - present)
+            assert [row["gateId"] for row in result["resolvedBindings"]] == sorted(present)
+            assert result["executionAuthorityGranted"] is False
+            assert result["domainAcceptanceEstablished"] is False
 
 
 def test_stale_obligation_set_binding_fails_closed() -> None:
