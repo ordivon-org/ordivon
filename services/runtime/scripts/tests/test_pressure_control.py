@@ -101,6 +101,19 @@ class PressureControlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "schemaVersion"):
                 self.module["load_policy"](path)
 
+    def test_pressure_policy_requires_explicit_storage_carrier(self):
+        load = self.module["load_policy"]
+        with tempfile.TemporaryDirectory() as directory:
+            policy_file = Path(directory) / "policy.json"
+            for value in ({}, {"hostStoragePath": None}, {"hostStoragePath": "relative"}):
+                with self.subTest(value=value):
+                    policy_file.write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "hostStoragePath must be absolute"):
+                        load(policy_file)
+            policy_file.write_text(json.dumps({"hostStoragePath": directory}), encoding="utf-8")
+            self.assertEqual(load(policy_file)["hostStoragePath"], directory)
+            self.assertEqual(load(POLICY)["hostStoragePath"], self.policy["hostStoragePath"])
+
     def test_policy_separates_hard_floor_from_soft_trigger(self):
         self.assertEqual(self.policy["hardFloorBytes"], 20 * 1024**3)
         self.assertEqual(self.policy["softTriggerBytes"], 28 * 1024**3)
@@ -118,6 +131,20 @@ class PressureControlTests(unittest.TestCase):
         update(state, now_ms=3_000, yield_bytes=self.policy["minimumEffectiveYieldBytes"], policy=self.policy)
         self.assertEqual(state["zeroYieldStreak"], 0)
         self.assertEqual(state["lastCooldownSeconds"], self.policy["baseCooldownSeconds"])
+
+    def test_unknown_yield_is_not_zero_yield_evidence(self):
+        update = self.module["update_backoff"]
+        for prior in (0, 1, 7, 20):
+            with self.subTest(prior=prior):
+                state = {"zeroYieldStreak": prior}
+                for now in (1000, 2000, 3000):
+                    update(state, now_ms=now, yield_bytes=None, policy=self.policy)
+                    self.assertEqual(state["zeroYieldStreak"], prior)
+                    self.assertIsNone(state["lastYieldBytes"])
+                    self.assertEqual(state["nextExpensiveProbeAfterMs"],
+                                     now + 1000 * self.policy["baseCooldownSeconds"])
+                update(state, now_ms=4000, yield_bytes=0, policy=self.policy)
+                self.assertEqual(state["zeroYieldStreak"], min(prior + 1, 20))
 
     def test_corrupted_backoff_streak_cannot_escape_bounded_integer_state(self):
         """A corrupt historical counter must not become a negative/float cooldown."""
@@ -367,8 +394,13 @@ class PressureControlTests(unittest.TestCase):
                     self.assertEqual(len(calls), 2)
                     self.assertEqual(result["status"], "completed" if mode == "qualified" else "partial")
                     self.assertEqual(result["action"]["reclaim"][0]["closed"], ["fixture"])
-                    self.assertEqual(json.loads(args.state_file.read_text())["lastYieldBytes"],
-                                     1 if mode == "qualified" else 0)
+                    saved = json.loads(args.state_file.read_text())
+                    qualified = mode == "qualified"
+                    self.assertEqual(saved["lastYieldBytes"], 1 if qualified else None)
+                    self.assertEqual(saved["zeroYieldStreak"], 1 if qualified else 0)
+                    self.assertEqual(saved["lastCooldownSeconds"],
+                                     (2 if qualified else 1) * policy["baseCooldownSeconds"])
+                    self.assertEqual(result["action"]["observedFreeDeltaBytes"], 1)
                     self.assertEqual(json.loads((Path(result["receipt"]) / "result.json").read_text()), result)
 
     def test_pg_cycle_no_action_and_epoch_drift_never_reclaim(self):
