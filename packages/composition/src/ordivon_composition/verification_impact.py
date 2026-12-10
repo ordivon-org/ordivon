@@ -640,8 +640,7 @@ def select_impacted_obligations(
             status = "REUSE_CANDIDATE"
         statuses[identity] = status
     # Standard monotone worklist over the existing declared dependency graph.
-    # Each node can be raised at most twice in the three-element lattice, so
-    # unrelated proof nodes are not repeatedly rescanned on every change.
+    # Use descending ranks so a node is expanded only at its final standing.
     from collections import deque
 
     dependents: dict[str, set[str]] = {identity: set() for identity in statuses}
@@ -649,13 +648,18 @@ def select_impacted_obligations(
         for dependency in claim["dependsOn"]:
             dependents[dependency].add(identity)
 
-    pending = deque(sorted(identity for identity, status in statuses.items() if rank[status] > 0))
-    while pending:
-        dependency = pending.popleft()
-        for consumer in sorted(dependents[dependency]):
-            if rank[statuses[dependency]] > rank[statuses[consumer]]:
-                statuses[consumer] = statuses[dependency]
-                pending.append(consumer)
+    # Propagate stronger evidence first. Once a rank has closed, lower
+    # ranks cannot raise any of its members; every node is expanded once.
+    for standing in ("RECHECK_REQUIRED", "UNKNOWN"):
+        pending = deque(
+            identity for identity in statuses if statuses[identity] == standing
+        )
+        while pending:
+            dependency = pending.popleft()
+            for consumer in dependents[dependency]:
+                if rank[standing] > rank[statuses[consumer]]:
+                    statuses[consumer] = standing
+                    pending.append(consumer)
 
     # Preserve unresolved causes even when a stronger standing dominates.
     # Factor paths into edges rather than duplicating transitive cause sets.
