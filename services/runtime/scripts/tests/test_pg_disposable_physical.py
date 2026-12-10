@@ -38,6 +38,31 @@ class DisposablePg18Contract(unittest.TestCase):
         self.assertEqual(compile_binary.call_args, call("/qualified/cargo", env, quint=True))
         self.assertEqual(verify.call_args, call((Path("/native"), "digest"), env, identity=module.QUINT_CASE))
 
+    def test_disposable_quint_requires_only_its_actual_native_consumers(self) -> None:
+        from unittest.mock import MagicMock
+
+        # Only orchestration is doubled here; the actual native lane is
+        # separately exercised by test:postgres-registry:quint.
+        with (
+            patch.dict(module.os.environ, {"PATH": "/qualified"}, clear=True),
+            patch.object(module.shutil, "which", side_effect=lambda name, **_: "/qualified/" + name),
+            patch.object(module.os, "geteuid", return_value=1000),
+            patch.object(module, "prepare_harness_python", side_effect=AssertionError("unneeded Harness preparation")),
+            patch.object(module, "run_checked") as fixture,
+            patch.object(module.socket, "socket") as sock,
+            patch.object(module.subprocess, "check_output", side_effect=["a" * 40, ""]),
+            patch.object(module, "compile_pg_test_binary", return_value=(Path("/native"), "digest")) as build,
+            patch.object(module, "verify_native_selection", return_value=1) as verify,
+        ):
+            sock.return_value.__enter__.return_value = MagicMock()
+            sock.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 54321)
+            self.assertEqual(module.main(quint=True), 0)
+            self.assertEqual(fixture.call_count, 3)
+            self.assertTrue(build.call_args.kwargs["quint"])
+            self.assertEqual(verify.call_count, 1)
+            self.assertEqual(verify.call_args.kwargs["identity"], module.QUINT_CASE)
+            self.assertNotIn("HARNESS_PG_PYTHON", verify.call_args.args[1])
+
     def test_quint_explicit_lane_requires_test_dsn_before_compile(self) -> None:
         with patch.dict(module.os.environ, {}, clear=True), patch.object(module, "compile_pg_test_binary") as compile_binary:
             self.assertEqual(module.explicit_lane("--quint-physical"), 2)

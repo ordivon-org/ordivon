@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from contextlib import nullcontext
 
 ROOT = Path(__file__).resolve().parents[1]
 # One native Cargo build profile for every PG lane. Selection uses native inventory.
@@ -302,9 +303,12 @@ def main(*, quint: bool = False) -> int:
     prefix: list[str] = []
     with (
         tempfile.TemporaryDirectory(prefix="ordivon-pg18-", dir="/var/tmp") as raw,
-        tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp") as python_root,
+        (nullcontext(None) if quint else
+         tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp")) as python_root,
     ):
-        qualified_env = prepare_harness_python(dict(os.environ), Path(python_root))
+        qualified_env = dict(os.environ)
+        if python_root is not None:
+            qualified_env = prepare_harness_python(qualified_env, Path(python_root))
         root = Path(raw)
         if os.geteuid() == 0:
             import pwd
