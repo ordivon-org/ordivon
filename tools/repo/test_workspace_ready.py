@@ -61,6 +61,14 @@ class WorkspaceReadyTests(unittest.TestCase):
         self.env = dict(os.environ, MISE_BIN=str(self.mise), RECORDER=str(self.log))
         self.env["PATH"] = "/usr/bin:/bin"
 
+    def tool_fixture(self, name, source):
+        toolbin = self.root / "toolbin"
+        toolbin.mkdir()
+        binary = toolbin / name
+        binary.write_text(source)
+        binary.chmod(0o755)
+        return toolbin, binary
+
     def events(self):
         # Normalize the transport-only env layer; cases inspect the command
         # and the separate shadowed-tool test inspects actual binary identity.
@@ -206,11 +214,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         nested.mkdir()
         (nested / "package.json").write_text('{"name":"nested-consumer"}\n')
         (nested / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text("#!/bin/sh\nprintf 'pnpm:%s\\n' \"$*\" >> \"$RECORDER\"\n")
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', "#!/bin/sh\nprintf 'pnpm:%s\\n' \"$*\" >> \"$RECORDER\"\n")
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         result = self.run_ready("services/harness/node", "--", "/usr/bin/pwd")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -293,16 +297,10 @@ class WorkspaceReadyTests(unittest.TestCase):
             '{"name":"nested","packageManager":"pnpm@12.14.0"}\n'
         )
         (nested / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text(
-            "#!/bin/sh\n"
+        toolbin, pnpm = self.tool_fixture('pnpm', "#!/bin/sh\n"
             'if [ "$1" = "--version" ]; then echo 12.15.0; exit 0; fi\n'
             'printf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
-            'printf "pnpm-policy:%s\\n" "${pnpm_config_pm_on_fail:-unset}" >> "$RECORDER"\n'
-        )
-        pnpm.chmod(0o755)
+            'printf "pnpm-policy:%s\\n" "${pnpm_config_pm_on_fail:-unset}" >> "$RECORDER"\n')
         node = toolbin / "node"
         node.write_text("#!/bin/sh\necho pnpm@12.14.0\n")
         node.chmod(0o755)
@@ -330,19 +328,13 @@ class WorkspaceReadyTests(unittest.TestCase):
             '{"name":"owner","packageManager":"pnpm@12.14.0"}\n'
         )
         (self.scope / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text(
-            "#!/bin/sh\n"
+        toolbin, pnpm = self.tool_fixture('pnpm', "#!/bin/sh\n"
             'if [ "$1" = "--version" ]; then\n'
             '  if [ -f package.json ] && grep -q "12.14.0" package.json; then\n'
             '    echo 12.14.0; else echo 12.15.0; fi\n'
             "  exit 0\n"
             "fi\n"
-            'printf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
-        )
-        pnpm.chmod(0o755)
+            'printf "pnpm:%s\\n" "$*" >> "$RECORDER"\n')
         node = toolbin / "node"
         node.write_text("#!/bin/sh\necho pnpm@12.14.0\n")
         node.chmod(0o755)
@@ -562,11 +554,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         nested.mkdir(parents=True)
         (nested / "package.json").write_text('{"name":"cloudflare"}\n')
         (nested / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text('#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n')
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         result = self.run_ready("--", "/usr/bin/pwd", cwd=nested)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -580,11 +568,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         member = self.scope / "apps" / "preview"
         member.mkdir(parents=True)
         (member / "package.json").write_text('{"name":"preview"}\n')
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text('#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n')
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         result = self.run_ready("--", "/usr/bin/pwd", cwd=member)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -596,11 +580,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         nested.mkdir(parents=True)
         (nested / "pyproject.toml").write_text('[project]\nname="sample"\nversion="0.1.0"\n')
         (nested / "uv.lock").write_text('version = 1\n')
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        uv = toolbin / "uv"
-        uv.write_text('#!/bin/sh\nprintf "uv:%s\\n" "$*" >> "$RECORDER"\n')
-        uv.chmod(0o755)
+        toolbin, uv = self.tool_fixture('uv', '#!/bin/sh\nprintf "uv:%s\\n" "$*" >> "$RECORDER"\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         self.env["MISE_SELECTED_PYTHON"] = "/usr/bin/python3"
         result = self.run_ready("--", "/usr/bin/pwd", cwd=nested)
@@ -614,11 +594,7 @@ class WorkspaceReadyTests(unittest.TestCase):
         nested.mkdir(parents=True)
         (nested / "package.json").write_text('{"name":"cloudflare"}\n')
         (nested / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text("#!/bin/sh\nexit 0\n")
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', "#!/bin/sh\nexit 0\n")
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         self.mise.write_text(
             "#!/bin/sh\n"
@@ -642,14 +618,8 @@ class WorkspaceReadyTests(unittest.TestCase):
     def test_cached_pnpm_dependencies_bootstrap_without_vpn_or_provider(self):
         (self.scope / "package.json").write_text('{"name":"cache-ready"}\n')
         (self.scope / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text(
-            '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
-            '[ "$3" = "--offline" ] || exit 82\n'
-        )
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
+            '[ "$3" = "--offline" ] || exit 82\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         self.env["MISE_INSTALLED"] = "true"
         self.env["ORDIVON_DEV_VPN"] = "off"
@@ -662,14 +632,8 @@ class WorkspaceReadyTests(unittest.TestCase):
     def test_missing_pnpm_cache_uses_existing_network_provider_as_fallback(self):
         (self.scope / "package.json").write_text('{"name":"cache-missing"}\n')
         (self.scope / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text(
-            '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
-            'case "$*" in *--offline*) exit 73;; esac\n'
-        )
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
+            'case "$*" in *--offline*) exit 73;; esac\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         self.env["MISE_INSTALLED"] = "true"
         self.provider.write_text(
@@ -690,14 +654,8 @@ class WorkspaceReadyTests(unittest.TestCase):
             '[project]\nname="cached-python"\nversion="0.1.0"\n'
         )
         (self.scope / "uv.lock").write_text("version = 1\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        uv = toolbin / "uv"
-        uv.write_text(
-            '#!/bin/sh\nprintf "uv:%s\\n" "$*" >> "$RECORDER"\n'
-            '[ "$3" = "--offline" ] || exit 82\n'
-        )
-        uv.chmod(0o755)
+        toolbin, uv = self.tool_fixture('uv', '#!/bin/sh\nprintf "uv:%s\\n" "$*" >> "$RECORDER"\n'
+            '[ "$3" = "--offline" ] || exit 82\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         self.env["MISE_INSTALLED"] = "true"
         self.env["MISE_SELECTED_PYTHON"] = "/usr/bin/python3"
@@ -710,13 +668,7 @@ class WorkspaceReadyTests(unittest.TestCase):
     def test_missing_offline_cache_does_not_disable_vpn_policy(self):
         (self.scope / "package.json").write_text('{"name":"offline-missing"}\n')
         (self.scope / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        toolbin = self.root / "toolbin"
-        toolbin.mkdir()
-        pnpm = toolbin / "pnpm"
-        pnpm.write_text(
-            '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\nexit 73\n'
-        )
-        pnpm.chmod(0o755)
+        toolbin, pnpm = self.tool_fixture('pnpm', '#!/bin/sh\nprintf "pnpm:%s\\n" "$*" >> "$RECORDER"\nexit 73\n')
         self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
         self.env["MISE_INSTALLED"] = "true"
         self.env["ORDIVON_DEV_VPN"] = "off"

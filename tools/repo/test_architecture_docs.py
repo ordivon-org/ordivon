@@ -812,7 +812,8 @@ def test_convergence_observation_r2_keeps_control_out_of_observation() -> None:
 FORMAL_ISSUE_CENSUS = ROOT / "docs" / "architecture" / "evidence" / "FORMAL_LEGO_ISSUE_CENSUS_20261024_R1.json"
 
 
-def formal_issue_inputs():
+@pytest.fixture(scope="module")
+def formal_issue_baseline():
     census = json.loads(FORMAL_ISSUE_CENSUS.read_text(encoding="utf-8"))
     plans = {
         ref["ownerPlan"]: json.loads((ROOT / ref["ownerPlan"]).read_text(encoding="utf-8"))
@@ -821,34 +822,40 @@ def formal_issue_inputs():
     return census, plans
 
 
+@pytest.fixture
+def formal_issue_inputs(formal_issue_baseline):
+    # Each case may mutate nested records; never expose the shared baseline.
+    return copy.deepcopy(formal_issue_baseline)
+
+
 @pytest.mark.parametrize("role", ["protectedGithubMain", "linuxLocalMain", "mergeBase", "researchLocalMain"])
-def test_formal_issue_census_rejects_untyped_git_source_cut(role: str) -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_untyped_git_source_cut(role: str, formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     census["source"][role] = "not-an-exact-git-oid"
     with pytest.raises(module.ArchitectureDocsError, match=f"invalid Git source revision: {role}"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_missing_protected_source_cut() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_missing_protected_source_cut(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     del census["source"]["protectedGithubMain"]
     with pytest.raises(module.ArchitectureDocsError, match="lacks protected Git source revision"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_incremental_source_cut_is_valid() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_incremental_source_cut_is_valid(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     census["source"] = {"protectedGithubMain": census["source"]["protectedGithubMain"]}
     module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_preserves_existing_owner_legos() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_preserves_existing_owner_legos(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     module.validate_formal_issue_census(census, plans)
 
 
-def test_workspace_lifecycle_issue_binds_existing_runtime_state_lego() -> None:
-    census, plans = formal_issue_inputs()
+def test_workspace_lifecycle_issue_binds_existing_runtime_state_lego(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(issue for issue in census["issues"] if issue["id"] == "WS-01")
     assert issue["naturalOwner"] == "services/runtime"
     assert issue["registration"] == {
@@ -863,8 +870,8 @@ def test_workspace_lifecycle_issue_binds_existing_runtime_state_lego() -> None:
     assert "R02" in runtime_slice["nodeIds"]
     module.validate_formal_issue_census(census, plans)
 
-def test_runtime_workspace_lego_unknown_slice_state_is_rejected() -> None:
-    census, plans = formal_issue_inputs()
+def test_runtime_workspace_lego_unknown_slice_state_is_rejected(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     runtime_plan = plans["services/runtime/planning/lego-plan-r1.json"]
     slice_ = next(x for x in runtime_plan["slices"] if x["id"] == "RW1")
     slice_["status"] = "UNKNOWN"
@@ -872,8 +879,8 @@ def test_runtime_workspace_lego_unknown_slice_state_is_rejected() -> None:
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_unbound_lego_node() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_unbound_lego_node(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     owner_plan = census["registrations"][0]["ownerPlan"]
     slice_id = census["registrations"][0]["slice"]
     next(item for item in plans[owner_plan]["slices"] if item["id"] == slice_id)["nodeIds"].append("UNKNOWN-NODE")
@@ -881,8 +888,8 @@ def test_formal_issue_census_rejects_unbound_lego_node() -> None:
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_duplicate_problem_identity() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_duplicate_problem_identity(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     census["issues"].append(copy.deepcopy(census["issues"][0]))
     with pytest.raises(module.ArchitectureDocsError, match="duplicate issue"):
         module.validate_formal_issue_census(census, plans)
@@ -897,9 +904,9 @@ def test_formal_issue_census_rejects_duplicate_problem_identity() -> None:
         "   ",
     ),
 )
-def test_formal_issue_identity_rejects_opaque_aliases(alias: str) -> None:
+def test_formal_issue_identity_rejects_opaque_aliases(alias: str, formal_issue_inputs) -> None:
     """Problem LEGO references need the same canonical key law as owner LEGO IDs."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     mutated = copy.deepcopy(census["issues"][0])
     mutated["id"] = alias
     census["issues"].append(mutated)
@@ -907,23 +914,23 @@ def test_formal_issue_identity_rejects_opaque_aliases(alias: str) -> None:
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_cannot_grant_authority() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_cannot_grant_authority(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     census["truthRole"] = "semantic-authority"
     with pytest.raises(module.ArchitectureDocsError, match="non-authoritative"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_representation_first_all_issues_have_one_primary_and_witness() -> None:
-    census, plans = formal_issue_inputs()
+def test_representation_first_all_issues_have_one_primary_and_witness(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     module.validate_formal_issue_census(census, plans)
     census["issues"][0].pop("representation")
     with pytest.raises(module.ArchitectureDocsError, match="representation"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_representation_first_rejects_unknown_or_unbounded_methods() -> None:
-    census, plans = formal_issue_inputs()
+def test_representation_first_rejects_unknown_or_unbounded_methods(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     for issue in census["issues"]:
         issue["representation"] = {
             "primary": "type",
@@ -943,8 +950,8 @@ def test_representation_first_rejects_unknown_or_unbounded_methods() -> None:
         module.validate_formal_issue_census(census, plans)
 
 
-def test_representation_first_rejects_unbound_skill_and_missing_evidence() -> None:
-    census, plans = formal_issue_inputs()
+def test_representation_first_rejects_unbound_skill_and_missing_evidence(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     for issue in census["issues"]:
         issue["representation"] = {
             "primary": "type",
@@ -962,8 +969,8 @@ def test_representation_first_rejects_unbound_skill_and_missing_evidence() -> No
         module.validate_formal_issue_census(census, plans)
 
 
-def test_representation_first_rejects_non_scalar_values_without_crashing() -> None:
-    census, plans = formal_issue_inputs()
+def test_representation_first_rejects_non_scalar_values_without_crashing(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     census["issues"][0]["representation"]["primary"] = ["graph"]
     with pytest.raises(module.ArchitectureDocsError, match="primary representation"):
         module.validate_formal_issue_census(census, plans)
@@ -974,9 +981,9 @@ def test_representation_first_rejects_non_scalar_values_without_crashing() -> No
 
 
 @pytest.mark.parametrize("alias_fragment", ("/planning/./", "/planning//"))
-def test_owner_lego_registration_rejects_path_identity_alias(alias_fragment: str) -> None:
+def test_owner_lego_registration_rejects_path_identity_alias(alias_fragment: str, formal_issue_inputs) -> None:
     """Different path spellings must not mint a second source-bound LEGO identity."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     registration = census["registrations"][0]
     original = registration["ownerPlan"]
     alias = original.replace("/planning/", alias_fragment)
@@ -991,23 +998,23 @@ def test_owner_lego_registration_rejects_path_identity_alias(alias_fragment: str
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_missing_registration_disposition() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_missing_registration_disposition(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     del census["issues"][0]["registration"]
     with pytest.raises(module.ArchitectureDocsError, match="lacks registration disposition"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_unbound_problem_slice() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_unbound_problem_slice(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(issue for issue in census["issues"] if issue["id"] == "NET-01")
     issue["registration"]["slice"] = "NS-NOT-DEFINED"
     with pytest.raises(module.ArchitectureDocsError, match="links unknown owner-local LEGO"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_cross_owner_problem_link() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_cross_owner_problem_link(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(issue for issue in census["issues"] if issue["id"] == "NET-01")
     issue["registration"]["ownerPlan"] = "services/harness/planning/lego-plan-r1.json"
     issue["registration"]["slice"] = "HS2"
@@ -1015,16 +1022,16 @@ def test_formal_issue_census_rejects_cross_owner_problem_link() -> None:
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_unexplained_gap() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_unexplained_gap(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(issue for issue in census["issues"] if issue["id"] == "GIT-02")
     issue["registration"]["reason"] = " "
     with pytest.raises(module.ArchitectureDocsError, match="lacks unregistered reason"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_unconsumed_lego_registration() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_unconsumed_lego_registration(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     for issue in census["issues"]:
         if issue["registration"].get("slice") == "NS2":
             issue["registration"] = {"state": "UNREGISTERED", "reason": "no consumer linkage"}
@@ -1032,16 +1039,16 @@ def test_formal_issue_census_rejects_unconsumed_lego_registration() -> None:
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_malformed_link_shape() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_malformed_link_shape(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(issue for issue in census["issues"] if issue["id"] == "NET-01")
     issue["registration"]["ownerPlan"] = ["platform/network/planning/lego-plan-r1.json"]
     with pytest.raises(module.ArchitectureDocsError, match="invalid owner-local LEGO link"):
         module.validate_formal_issue_census(census, plans)
 
 
-def test_formal_issue_census_rejects_gap_disguised_as_link() -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_gap_disguised_as_link(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(issue for issue in census["issues"] if issue["id"] == "GIT-02")
     issue["registration"]["ownerPlan"] = "platform/network/planning/lego-plan-r1.json"
     with pytest.raises(module.ArchitectureDocsError, match="mixes gap and linked registration"):
@@ -1049,8 +1056,8 @@ def test_formal_issue_census_rejects_gap_disguised_as_link() -> None:
 
 
 @pytest.mark.parametrize("owner", ["services/unknown", "services/runtime-shadow", "tools/unknown"])
-def test_formal_issue_census_rejects_undeclared_natural_owner(owner: str) -> None:
-    census, plans = formal_issue_inputs()
+def test_formal_issue_census_rejects_undeclared_natural_owner(owner: str, formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     census["issues"][0]["naturalOwner"] = owner
     with pytest.raises(module.ArchitectureDocsError, match="undeclared naturalOwner"):
         module.validate_formal_issue_census(census, plans)
@@ -1072,8 +1079,8 @@ def test_historical_migrated_owner_remains_valid_without_rewriting_evidence() ->
         module.validate_formal_issue_census(census, plans)
 
 
-def test_issue_owner_source_cut_is_explicit(tmp_path: Path) -> None:
-    census, plans = formal_issue_inputs()
+def test_issue_owner_source_cut_is_explicit(tmp_path: Path, formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     owner_file = tmp_path / "tools" / "repo" / "owners.toml"
     owner_file.parent.mkdir(parents=True)
     owner_file.write_text(
@@ -1149,9 +1156,9 @@ def test_ci_telemetry_collects_all_jobs_of_one_run() -> None:
     assert [job["id"] for job in observed.jobs["7"]] == list(range(1, 102))
     assert any("page=2" in endpoint and "/jobs?" in endpoint for endpoint in calls)
 
-def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None:
+def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path, formal_issue_inputs) -> None:
     """A Skill in the tool's checkout must not validate another source cut."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     owner_manifest = tmp_path / "tools/repo/owners.toml"
     owner_manifest.parent.mkdir(parents=True)
     owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
@@ -1178,9 +1185,9 @@ def test_formal_issue_skill_is_bound_to_candidate_source(tmp_path: Path) -> None
     module.validate_formal_issue_census(census, plans, root=tmp_path)
 
 
-def test_formal_issue_skill_symlink_cannot_escape_source_cut(tmp_path: Path) -> None:
+def test_formal_issue_skill_symlink_cannot_escape_source_cut(tmp_path: Path, formal_issue_inputs) -> None:
     """Existence outside the candidate source tree is not source-bound proof."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     owner_manifest = tmp_path / "tools/repo/owners.toml"
     owner_manifest.parent.mkdir(parents=True)
     owner_manifest.write_bytes((ROOT / "tools/repo/owners.toml").read_bytes())
@@ -1203,9 +1210,9 @@ def test_formal_issue_skill_symlink_cannot_escape_source_cut(tmp_path: Path) -> 
         module.validate_formal_issue_census(census, plans, root=tmp_path)
 
 
-def test_retired_hux_milestone_history_has_no_live_harness_consumer() -> None:
+def test_retired_hux_milestone_history_has_no_live_harness_consumer(formal_issue_inputs) -> None:
     """HUX plan edits and their retirement are one obsolete responsibility, not two features."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     entry = next(
         row for row in issue["consumerSelections"]
@@ -1227,9 +1234,9 @@ def test_retired_hux_milestone_history_has_no_live_harness_consumer() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_exact_committed_tree_secret_scanner_preserves_current_ci_and_local_scopes() -> None:
+def test_git01_exact_committed_tree_secret_scanner_preserves_current_ci_and_local_scopes(formal_issue_inputs) -> None:
     """Only the historic committed-source scan is reused; do not narrow current CI."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     selected = {row["localCommit"]: row for row in issue["consumerSelections"]}
     old = "334d0eb75adb297b676b35b39808c9bac661ec76"
@@ -1251,9 +1258,9 @@ def test_git01_exact_committed_tree_secret_scanner_preserves_current_ci_and_loca
     module.validate_formal_issue_census(census, plans)
 
 
-def test_retired_next_historical_owner_cohorts_are_not_reintroduced() -> None:
+def test_retired_next_historical_owner_cohorts_are_not_reintroduced(formal_issue_inputs) -> None:
     """Six nonmerge historic commits select four retired Next responsibilities."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     entries = {row["localCommit"]: row for row in issue["consumerSelections"]}
     cases = {
@@ -1321,11 +1328,11 @@ def test_retired_next_historical_owner_cohorts_are_not_reintroduced() -> None:
 )
 def test_git01_formal_selection_type_invariants_fail_closed(
     mutation: str, expected_error: str
-) -> None:
+, formal_issue_inputs) -> None:
     """Parallel history cohorts cannot silently change type or deletion authority."""
     import copy
 
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     census = copy.deepcopy(census)
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     row = next(
@@ -1362,11 +1369,11 @@ def test_git01_formal_selection_type_invariants_fail_closed(
         module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_network_uv_nonmerge_uses_current_native_route_consumer() -> None:
+def test_git01_network_uv_nonmerge_uses_current_native_route_consumer(formal_issue_inputs) -> None:
     """One absent historic source; native Network verifies the current route."""
     import tomllib
 
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     rows = [row for row in issue["consumerSelections"] if row["localCommit"] == "167112a8e6e1ba7f9af776fe6b85124b60d97cbe"]
     assert len(rows) == 1
@@ -1397,8 +1404,8 @@ def test_git01_network_uv_nonmerge_uses_current_native_route_consumer() -> None:
 )
 def test_git01_owner_proof_union_cannot_silently_weaken_preexisting_guards(
     mutation: str, error: str
-) -> None:
-    census, plans = formal_issue_inputs()
+, formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     rows = issue["consumerSelections"]
     if mutation == "overlap_cohort":
@@ -1425,9 +1432,9 @@ def test_git01_owner_proof_union_cannot_silently_weaken_preexisting_guards(
 )
 def test_git01_cohort_members_have_one_owner_decision(
     order: str, message: str
-) -> None:
+, formal_issue_inputs) -> None:
     """Every SHA within a historical cohort has exactly one disposition."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     entries = issue["consumerSelections"]
     primary = next(x for x in entries if len(x.get("historicalCohort", [])) > 1)
@@ -1453,9 +1460,9 @@ def test_git01_cohort_members_have_one_owner_decision(
         module.validate_formal_issue_census(census, plans)
 
 
-def test_git_source_comparison_consumes_local_commit_as_owner_lego() -> None:
+def test_git_source_comparison_consumes_local_commit_as_owner_lego(formal_issue_inputs) -> None:
     """A Git-only commit cannot be called unique without a source-bound consumer comparison."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     source = issue["consumerSourceCut"]
     assert source["localMain"] == "13704d0cac9e113b395f2d5a21b5bf8119aa04a5"
@@ -1532,9 +1539,9 @@ def test_git_source_comparison_consumes_local_commit_as_owner_lego() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_divergent_history_does_not_weaken_frozen_artifact_receipts() -> None:
+def test_divergent_history_does_not_weaken_frozen_artifact_receipts(formal_issue_inputs) -> None:
     """Semantically identical output does not qualify a different frozen source SHA."""
-    census, _ = formal_issue_inputs()
+    census, _ = formal_issue_inputs
     git_issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     blockers = git_issue["consumerBlockedSelections"]
     assert len({entry["localCommit"] for entry in blockers}) == len(blockers)
@@ -1549,9 +1556,9 @@ def test_divergent_history_does_not_weaken_frozen_artifact_receipts() -> None:
     assert any(entry["localCommit"].startswith("e9547525bae3") for entry in blockers)
 
 
-def test_formal_issue_owner_plan_cannot_escape_source_cut(tmp_path: Path) -> None:
+def test_formal_issue_owner_plan_cannot_escape_source_cut(tmp_path: Path, formal_issue_inputs) -> None:
     """A plausible LEGO plan outside the candidate checkout is not an owner link."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     source = tmp_path / "source"
     owner_manifest = source / "tools/repo/owners.toml"
     owner_manifest.parent.mkdir(parents=True)
@@ -1613,9 +1620,9 @@ def test_formal_registry_sources_bound_before_loading(
         module._source_bound_file(source, relative, label)
 
 
-def test_git01_graph_projection_has_exact_repository_owner_lego_registration() -> None:
+def test_git01_graph_projection_has_exact_repository_owner_lego_registration(formal_issue_inputs) -> None:
     """The executable GIT-01 graph belongs to repo mechanics, not the census."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     registration = issue["registration"]
     assert registration["state"] == "LINKED"
@@ -1687,9 +1694,9 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
     assert callable(module.validate_formal_issue_census)
 
 
-def test_git02_unadmitted_historical_finance_and_network_consumers_remain_source_bound() -> None:
+def test_git02_unadmitted_historical_finance_and_network_consumers_remain_source_bound(formal_issue_inputs) -> None:
     """Historical CDC success must not invent current consumers or authorize deletion."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-02")
     candidates = issue["historicalUnadmittedOwnerConsumers"]
     assert {row["historicalCommit"] for row in candidates} == {
@@ -1742,9 +1749,9 @@ def test_git02_unadmitted_historical_finance_and_network_consumers_remain_source
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git02_gateway_historical_branch_is_consumer_scoped_not_mass_deletable() -> None:
+def test_git02_gateway_historical_branch_is_consumer_scoped_not_mass_deletable(formal_issue_inputs) -> None:
     """Branch-tip difference is not a consumer-qualified reason to cherry-pick or delete."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-02")
     source = issue["historicalGatewaySourceCut"]
     assert source["historicalHead"] == "bb26e32ed40e4c37534ae6f367fbdf747317682c"
@@ -1769,9 +1776,9 @@ def test_git02_gateway_historical_branch_is_consumer_scoped_not_mass_deletable()
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git02_unique_codex_oauth_discovery_history_is_not_relabelled_redundant() -> None:
+def test_git02_unique_codex_oauth_discovery_history_is_not_relabelled_redundant(formal_issue_inputs) -> None:
     """A passing historical consumer absent from Main is a preservation candidate."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-02")
     entry = issue["historicalCodexOAuthSourceCut"]
     assert entry["historicalCommit"] == "228d789a752386ebe31a3706925bfaf5f665ad94"
@@ -1785,9 +1792,9 @@ def test_git02_unique_codex_oauth_discovery_history_is_not_relabelled_redundant(
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_four_distinct_patch_equivalents_preserve_consumers_and_actual_source_cut() -> None:
+def test_git01_four_distinct_patch_equivalents_preserve_consumers_and_actual_source_cut(formal_issue_inputs) -> None:
     """Patch equivalence alone grants no branch deletion, owner effects remain typed."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     selected = {row["localCommit"][:12]: row for row in issue["consumerSelections"]}
     four = ("225192c6e711", "2919a6d8406a", "495b45d4610d", "f93faa57cf99")
@@ -1813,9 +1820,9 @@ def test_git01_four_distinct_patch_equivalents_preserve_consumers_and_actual_sou
     assert selected["f93faa57cf99"]["sourceQualification"]["tipRelation"] == "SAME_BLOB_AND_MODE"
     module.validate_formal_issue_census(census, plans)
 
-def test_git01_workstation_history_inverse_pair_is_a_single_non_live_effect() -> None:
+def test_git01_workstation_history_inverse_pair_is_a_single_non_live_effect(formal_issue_inputs) -> None:
     """An adjacent add/revert is one historical identity, not two live LEGo parts."""
-    census, _ = formal_issue_inputs()
+    census, _ = formal_issue_inputs
     issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     additions = [x for x in issue["consumerSelections"] if x["localCommit"].startswith("e51472db")]
     assert len(additions) == 1
@@ -1835,9 +1842,9 @@ def test_git01_workstation_history_inverse_pair_is_a_single_non_live_effect() ->
     assert all(not (ROOT / path).exists() for path in files)
 
 
-def test_git01_three_selected_historical_owner_effects_have_sufficient_source_proof() -> None:
+def test_git01_three_selected_historical_owner_effects_have_sufficient_source_proof(formal_issue_inputs) -> None:
     """An exact Git source cut plus paths replaces redundant duplicated Git blob hashes."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     selected = {entry["localCommit"][:12]: entry for entry in issue["consumerSelections"]}
     expected = {
@@ -1885,7 +1892,7 @@ def test_git01_three_selected_historical_owner_effects_have_sufficient_source_pr
     module.validate_formal_issue_census(census, plans)
 
 
-def test_retired_repository_status_projections_stay_absent() -> None:
+def test_retired_repository_status_projections_stay_absent(formal_issue_inputs) -> None:
     """Deleted status/reporting helpers had no current callers; the owner verifier remains."""
     legacy = (
         "tools/repo/document_currentness.py",
@@ -1900,7 +1907,7 @@ def test_retired_repository_status_projections_stay_absent() -> None:
     assert (ROOT / "tools/repo/check_architecture_docs.py").is_file()
     for relative in legacy:
         assert not (ROOT / relative).exists(), f"unconsumed historical tool restored: {relative}"
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     row = next(x for x in issue["consumerSelections"] if x["localCommit"].startswith("9c0684c02c"))
     assert len(row["historicalCohort"]) == len(set(row["historicalCohort"])) == 10
@@ -1913,9 +1920,9 @@ def test_retired_repository_status_projections_stay_absent() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_retired_network_router_cohort_has_one_qualified_lego() -> None:
+def test_git01_retired_network_router_cohort_has_one_qualified_lego(formal_issue_inputs) -> None:
     """Eight obsolete commits describe one removed service, not eight providers."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     rows = [
         x for x in issue["consumerSelections"]
@@ -1937,8 +1944,8 @@ def test_git01_retired_network_router_cohort_has_one_qualified_lego() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_retired_history_cohorts_are_owner_scoped() -> None:
-    census, plans = formal_issue_inputs()
+def test_git01_retired_history_cohorts_are_owner_scoped(formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     rows = [item for item in issue["consumerSelections"]
             if item["disposition"] == "SKIP_RETIRED_UNCONSUMED"]
@@ -1954,9 +1961,9 @@ def test_git01_retired_history_cohorts_are_owner_scoped() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_proofs() -> None:
+def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_proofs(formal_issue_inputs) -> None:
     # Immutable SourceCut projection, not a second dynamic Git-history authority.
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     partition = issue["frozenDualMainCommitEffectPartition"]
     assert partition["localMain"] == census["source"]["linuxLocalMain"]
@@ -1988,9 +1995,9 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_old_capital_r3_office_has_no_current_consumer() -> None:
+def test_git01_old_capital_r3_office_has_no_current_consumer(formal_issue_inputs) -> None:
     """Deleted R3 Office is an historical LEGO, not current capital authority."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     entry = next(x for x in issue["consumerSelections"] if x["localCommit"].startswith("d116d1e468"))
     assert entry["owner"] == "domains/capital"
@@ -2010,9 +2017,9 @@ def test_git01_old_capital_r3_office_has_no_current_consumer() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_browser_harness_legacy_nonmerge_effects_are_source_bound() -> None:
+def test_git01_browser_harness_legacy_nonmerge_effects_are_source_bound(formal_issue_inputs) -> None:
     """Two historical patches have distinct Owners and do not override the live browser."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     by_sha = {item["localCommit"]: item for item in issue["consumerSelections"]}
     observer = by_sha["ee1f938010915f348ce96413a06d7407d5434efe"]
@@ -2044,9 +2051,9 @@ def test_git01_browser_harness_legacy_nonmerge_effects_are_source_bound() -> Non
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_retired_standalone_catalog_checker_has_next_owner_consumer() -> None:
+def test_git01_retired_standalone_catalog_checker_has_next_owner_consumer(formal_issue_inputs) -> None:
     """Source-absent historical helper cannot supersede the live Next authority provider."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     selected = [row for row in issue["consumerSelections"] if row["localCommit"] == "733481b66259399671888eeb109ad6c6ad3edae6"]
     assert len(selected) == 1
@@ -2062,9 +2069,9 @@ def test_git01_retired_standalone_catalog_checker_has_next_owner_consumer() -> N
     module.validate_formal_issue_census(census, plans)
 
 
-def test_nonmerge_runtime_formal_history_preserves_stronger_current_acceptance() -> None:
+def test_nonmerge_runtime_formal_history_preserves_stronger_current_acceptance(formal_issue_inputs) -> None:
     """Selected historical nonmerge effects must retain their proof scope."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     selections = {entry["localCommit"]: entry for entry in issue["consumerSelections"]}
     accepted = selections["e66aaa1eabcb21b02b58e139b687162dac0e930f"]
@@ -2081,9 +2088,9 @@ def test_nonmerge_runtime_formal_history_preserves_stronger_current_acceptance()
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_environment_preflight_history_reuses_current_native_consumers() -> None:
+def test_git01_environment_preflight_history_reuses_current_native_consumers(formal_issue_inputs) -> None:
     """Three local non-merge commits have current fail-closed owner consumers."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     selected = {x["localCommit"][:12]: x for x in issue["consumerSelections"]}
     for sha in ("abbeace5d271", "96a5d01aa5dc", "492efb2d28a3"):
@@ -2099,9 +2106,9 @@ def test_git01_environment_preflight_history_reuses_current_native_consumers() -
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_historical_agent_patch_shim_is_not_restored_without_consumer() -> None:
+def test_git01_historical_agent_patch_shim_is_not_restored_without_consumer(formal_issue_inputs) -> None:
     """An absent historical provider cannot justify reinstalling a parallel Runtime patch API."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     rows = {row["localCommit"]: row for row in issue["consumerSelections"]}
     historical = rows["40479e09d849401f5cfd4297fbe43db0372fe011"]
@@ -2118,9 +2125,9 @@ def test_git01_historical_agent_patch_shim_is_not_restored_without_consumer() ->
     module.validate_formal_issue_census(census, plans)
 
 
-def test_host_historical_retirement_snapshot_is_not_a_live_consumer() -> None:
+def test_host_historical_retirement_snapshot_is_not_a_live_consumer(formal_issue_inputs) -> None:
     """Keep current SWF Owner proof, not the deleted one-off historical receipt."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     selected = next(
         item for item in issue["consumerSelections"]
@@ -2145,9 +2152,9 @@ def test_host_historical_retirement_snapshot_is_not_a_live_consumer() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_historical_node_types_pin_has_both_current_owner_consumers() -> None:
+def test_historical_node_types_pin_has_both_current_owner_consumers(formal_issue_inputs) -> None:
     """One historical patch may have multiple natural consumers without a new registry."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     git_issue = next(x for x in census["issues"] if x["id"] == "GIT-01")
     commit = "557e436d19b79fb6983c5c8fdc4e3965d0e25ddd"
     matches = [x for x in git_issue["consumerSelections"] if x["localCommit"] == commit]
@@ -2162,7 +2169,7 @@ def test_historical_node_types_pin_has_both_current_owner_consumers() -> None:
 
 
 def test_historical_git_consumer_proof_allows_future_owner_dependency_upgrades(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, formal_issue_inputs,
 ) -> None:
     """Immutable source-cut proof must not reject newer Owner-native package manifests."""
     original_read = Path.read_text
@@ -2180,7 +2187,7 @@ def test_historical_git_consumer_proof_allows_future_owner_dependency_upgrades(
         return content
 
     monkeypatch.setattr(Path, "read_text", future_manifest)
-    test_historical_node_types_pin_has_both_current_owner_consumers()
+    test_historical_node_types_pin_has_both_current_owner_consumers(formal_issue_inputs)
 
 
 def test_repo_test_function_names_are_unique() -> None:
@@ -2218,11 +2225,11 @@ def test_mise_managed_uv_requests_follow_latest() -> None:
         assert "required-version" not in config["tool"]["uv"]
 
 
-def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() -> None:
+def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers(formal_issue_inputs) -> None:
     """Old uv 0.13.5 patches must not replace the current native Owner graph."""
     import tomllib
 
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     selected = {item["localCommit"][:12]: item for item in issue["consumerSelections"]}
     qualification = {
@@ -2255,9 +2262,9 @@ def test_git01_three_uv_owner_nonmerge_effects_use_current_verified_consumers() 
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_gateway_windows_release_historical_verifier_consumer() -> None:
+def test_git01_gateway_windows_release_historical_verifier_consumer(formal_issue_inputs) -> None:
     """Do not replay an old Gateway verifier when current owner has stronger CDC."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     owner = next(issue for issue in census["issues"] if issue["id"] == "GIT-01")
     matches = [entry for entry in owner["consumerSelections"]
                if entry["localCommit"].startswith("d91d63b70da5")]
@@ -2276,9 +2283,9 @@ def test_git01_gateway_windows_release_historical_verifier_consumer() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_git01_workstation_cloudflare_gateway_tunnel_historical_correction() -> None:
+def test_git01_workstation_cloudflare_gateway_tunnel_historical_correction(formal_issue_inputs) -> None:
     """Keep the 2026-10-24 historical verdict, qualify today's actual Owner route."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     ledger = next(x for x in census["issues"] if x["id"] == "GIT-01")
     matches = [x for x in ledger["consumerSelections"]
                if x["localCommit"].startswith("0fbdd2445e1a")]
@@ -2311,9 +2318,9 @@ def test_git01_workstation_cloudflare_gateway_tunnel_historical_correction() -> 
         "wrong_patch_relation",
     ],
 )
-def test_git01_cancelled_pair_requires_equal_typed_full_trees(fault: str) -> None:
+def test_git01_cancelled_pair_requires_equal_typed_full_trees(fault: str, formal_issue_inputs) -> None:
     """A cancelled pair must carry an internally consistent full-tree witness."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     selections = next(
         issue["consumerSelections"] for issue in census["issues"]
         if issue["id"] == "GIT-01"
@@ -2350,9 +2357,9 @@ def test_git01_cancelled_pair_requires_equal_typed_full_trees(fault: str) -> Non
 )
 def test_formal_git01_evidence_cannot_escalate_historical_consumer_admission(
     evidence_scope: str, false_disposition: str,
-) -> None:
+ formal_issue_inputs) -> None:
     """Proof level cannot silently become stronger when parallel Agents merge."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     row = next(
         item
         for item in next(x for x in census["issues"] if x["id"] == "GIT-01")["consumerSelections"]
@@ -2363,9 +2370,9 @@ def test_formal_git01_evidence_cannot_escalate_historical_consumer_admission(
         module.validate_formal_issue_census(census, plans)
 
 
-def test_opa_empty_suite_historical_effect_retains_consumer_proof() -> None:
+def test_opa_empty_suite_historical_effect_retains_consumer_proof(formal_issue_inputs) -> None:
     """Code-green Security cannot silently drop its source-qualified Git proof."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     decisions = next(x for x in census["issues"] if x["id"] == "GIT-01")["consumerSelections"]
     required = {
         "3d93b188d1022d58040c297f735dd548d8eb076e": "PORT_REQUIRED_OWNER_EFFECT",
@@ -2385,9 +2392,9 @@ def test_opa_empty_suite_historical_effect_retains_consumer_proof() -> None:
     module.validate_formal_issue_census(census, plans)
 
 
-def test_opa_port_required_without_native_consumer_is_rejected() -> None:
+def test_opa_port_required_without_native_consumer_is_rejected(formal_issue_inputs) -> None:
     """Reject vacuous effect-port evidence even when Git SHA and Owner are real."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     negative = json.loads(json.dumps(census))
     rows = next(x for x in negative["issues"] if x["id"] == "GIT-01")["consumerSelections"]
     selected = next(
@@ -2434,8 +2441,8 @@ def test_formal_r21_nonprerequisite_feedback_is_not_silently_scheduled() -> None
 )
 def test_formal_lego21_registered_owner_graph_rejects_cycle(
     owner: str, cycle_a: str, cycle_b: str
-) -> None:
-    census, plans = formal_issue_inputs()
+, formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     nodes = {node["id"]: node for node in plans[owner]["nodes"]}
     nodes[cycle_a]["dependencies"] = [cycle_b]
     nodes[cycle_b]["dependencies"] = [cycle_a]
@@ -2454,8 +2461,8 @@ def test_formal_lego21_registered_owner_graph_rejects_cycle(
 )
 def test_formal_lego21_runtime_dependency_relation_is_typed(
     mutation: str, reason: str
-) -> None:
-    census, plans = formal_issue_inputs()
+, formal_issue_inputs) -> None:
+    census, plans = formal_issue_inputs
     nodes = plans["services/runtime/planning/lego-plan-r1.json"]["nodes"]
     node = next(n for n in nodes if n["id"] == "R01")
     if mutation == "dangling":
@@ -2480,9 +2487,9 @@ def test_formal_r21_empty_host_owner_graph_must_not_pass_owner_admission() -> No
         module.validate_owner_lego_dependencies(plan, "services/host")
 
 
-def test_formal_r21_empty_harness_graph_must_not_pass_registered_census() -> None:
+def test_formal_r21_empty_harness_graph_must_not_pass_registered_census(formal_issue_inputs) -> None:
     """Census links may not bless empty Owner graph after its node list was erased."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     owner = "services/harness/planning/lego-plan-r1.json"
     plans[owner]["nodes"] = []
     plans[owner]["edges"] = []
@@ -2756,9 +2763,9 @@ def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
     else:
         module.validate_architecture_consumer_witnesses(document, root=tmp_path)
 
-def test_runtime_storage_retention_problem_is_registered_without_deletion_authority() -> None:
+def test_runtime_storage_retention_problem_is_registered_without_deletion_authority(formal_issue_inputs) -> None:
     """Disk pressure is a typed owner problem, not evidence to delete recovery."""
-    census, plans = formal_issue_inputs()
+    census, plans = formal_issue_inputs
     issue = next(item for item in census["issues"] if item["id"] == "RECOVERY-01")
     assert issue["naturalOwner"] == "services/runtime"
     assert issue["problemClass"] == "RECOVERY_SNAPSHOT_RETENTION_UNPROVEN"
