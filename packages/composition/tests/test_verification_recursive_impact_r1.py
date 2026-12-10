@@ -162,3 +162,32 @@ def test_recursive_proof_detection_scales_to_long_acyclic_and_cyclic_chains() ->
     assert _cyclic_proof_members([{"id": "proof:self", "dependsOn": ["proof:self"]}]) == {
         "proof:self"
     }
+
+
+def test_retired_support_and_recursive_assumptions_preserve_stronger_rank():
+    roots = ["source:runtime", "source:host"]
+    before = [
+        {"id": "proof:a", "dependsOn": ["source:runtime", "proof:b"], "dependenciesComplete": True},
+        {"id": "proof:b", "dependsOn": ["proof:a"], "dependenciesComplete": True},
+        {"id": "proof:independent", "dependsOn": ["source:host"], "dependenciesComplete": True},
+    ]
+    after = [{**before[0], "dependsOn": ["proof:b"]}, before[1], before[2]]
+    result = select_impacted_obligations(
+        authority_refs=["source:host"],
+        obligations=after,
+        changed_refs=[],
+        unknown_refs=["proof:b"],
+        previous_graph={"authorityRefs": roots, "obligations": before},
+    )
+    assert _statuses(result) == {
+        "proof:a": "RECHECK_REQUIRED",
+        "proof:b": "RECHECK_REQUIRED",
+        "proof:independent": "REUSE_CANDIDATE",
+    }
+    assert result["cyclicObligationIds"] == ["proof:a", "proof:b"]
+    assert result["unindexedChangeRefs"] == []
+    assert {c["kind"] for c in result["resolutionFrontier"]["causes"]} == {
+        "OBSERVATION_UNRESOLVED",
+        "RECURSIVE_ASSUMPTION",
+    }
+    assert result["proofReuseAdmissible"] is False
