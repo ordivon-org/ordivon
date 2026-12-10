@@ -34,7 +34,8 @@ LEGO_RELATION_KINDS = frozenset({
 })
 
 def _validated_owner_lego_edges(
-    edges: Any, vertices: set[str],
+    edges: Any, vertices: set[str], *,
+    relation_kinds: frozenset[str] = LEGO_RELATION_KINDS,
 ) -> list[tuple[str, str, str]]:
     """One total typed relation check; scheduling semantics remain separate."""
     if not isinstance(edges, list):
@@ -46,7 +47,7 @@ def _validated_owner_lego_edges(
         kind = edge.get("type")
         if not isinstance(kind, str) or not kind.strip() or kind != kind.strip():
             raise ArchitectureDocsError("LEGO edge requires a type")
-        if kind not in LEGO_RELATION_KINDS:
+        if kind not in relation_kinds:
             raise ArchitectureDocsError("unknown LEGO edge type")
         source, target = edge.get("from"), edge.get("to")
         if (
@@ -103,18 +104,10 @@ class SliceState(StrEnum):
     BLOCKED = "BLOCKED"
 
 
-def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
-    """Check all Owner slices reference typed vertices, including unregistered ones.
-
-    Registered dependency DAGs and typed edges have separate existing laws.
-    This does not assert behavioral currentness or execution authority.
-    """
-    _require_exact_schema_one(plan, "owner LEGO graph")
-    if plan.get("kind") != "ordivon.project-lego-plan":
-        raise ArchitectureDocsError("owner LEGO graph has unexpected kind")
-    if plan.get("truthRole") != "planning-projection-not-project-truth":
-        raise ArchitectureDocsError("owner LEGO graph must remain non-authoritative")
-
+def _validate_lego_vertices_and_slices(
+    plan: dict[str, Any],
+) -> tuple[set[str], list[dict[str, Any]]]:
+    """Shared reference structure, independent of a carrier's lifecycle."""
     nodes = plan.get("nodes")
     if not isinstance(nodes, list) or not nodes:
         raise ArchitectureDocsError("owner LEGO graph needs nodes")
@@ -157,6 +150,33 @@ def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
             raise ArchitectureDocsError(f"unknown LEGO slice node in {identity}")
         if len(refs) != len(set(refs)):
             raise ArchitectureDocsError(f"duplicate LEGO slice node in {identity}")
+
+    return identities, slices
+
+
+def validate_lego_graph_structure(
+    plan: dict[str, Any], *, relation_kinds: frozenset[str],
+) -> None:
+    """Validate reference structure after the caller admits the carrier envelope."""
+    identities, _ = _validate_lego_vertices_and_slices(plan)
+    _validated_owner_lego_edges(
+        plan.get("edges", []), identities, relation_kinds=relation_kinds,
+    )
+
+
+def validate_owner_lego_graph(plan: dict[str, Any]) -> None:
+    """Check all Owner slices reference typed vertices, including unregistered ones.
+
+    Registered dependency DAGs and typed edges have separate existing laws.
+    This does not assert behavioral currentness or execution authority.
+    """
+    _require_exact_schema_one(plan, "owner LEGO graph")
+    if plan.get("kind") != "ordivon.project-lego-plan":
+        raise ArchitectureDocsError("owner LEGO graph has unexpected kind")
+    if plan.get("truthRole") != "planning-projection-not-project-truth":
+        raise ArchitectureDocsError("owner LEGO graph must remain non-authoritative")
+
+    identities, slices = _validate_lego_vertices_and_slices(plan)
 
     # A blocked slice is a derived claim over the *current* declared
     # prerequisite graph, not a historical reason to keep work blocked.
