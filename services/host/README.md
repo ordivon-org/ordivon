@@ -166,7 +166,7 @@ Work Graph relation commands and cycle detection now live in src/ordivon_host_v2
 
 ## Current product surface
 
-Host v2 runs Social Work Fabric schema 17 **when this source release is installed**; the running production schema must be read independently. The release-owned
+The required schema is defined by the [Alembic migration head](migrations/versions/) and the running service's [schema readiness check](src/ordivon_host_v2/service.py); the running production schema must be read independently. The release-owned
 [`mcp-surface.json`](mcp-surface.json) is the single declared inventory of
 MCP tools; native tests compare that manifest with the actual server surface.
 Do not maintain an independent count or partial list of current tools here.
