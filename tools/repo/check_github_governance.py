@@ -236,16 +236,13 @@ def main() -> int:
     assert CODEOWNERS.stat().st_size < 3_000_000, "CODEOWNERS exceeds GitHub 3 MB limit"
     codeowners = active_rooted_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
     for owner in owners:
-        root = "/" + owner.root
         assert (ROOT / owner.root).is_dir(), (
             f"owner root does not exist: {owner.name}={owner.root}"
         )
-        assert root in codeowners, f"missing active CODEOWNERS boundary: {root}"
-
-    for root in ("/.github/", "/tools/repo/", "/mise.toml"):
-        assert root in codeowners, (
-            f"missing active repository-mechanics CODEOWNERS boundary: {root}"
-        )
+    # The validated catch-all already covers every root; only explicit
+    # overrides add routing information. Keep orphan overrides invalid.
+    for root in codeowners:
+        assert (ROOT / root.lstrip("/")).exists(), f"orphan CODEOWNERS rule: {root}"
 
     mise_path = ROOT / "mise.toml"
     mise = mise_path.read_text(encoding="utf-8")

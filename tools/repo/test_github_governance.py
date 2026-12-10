@@ -2619,10 +2619,8 @@ exit 0
         self.assertIn("optimized Python", result.stderr)
 
 
-    def test_codeowners_explicit_root_rules_cannot_be_comments_prefixes_or_ownerless(
-        self,
-    ) -> None:
-        """GitHub ignores comments and a later rule can erase explicit ownership."""
+    def test_codeowners_effective_coverage_and_override_contract(self) -> None:
+        """A valid catch-all covers every owner root; malformed overrides still fail."""
         import importlib.util
 
         sys.path.insert(0, str(SCRIPT.parent))
@@ -2635,44 +2633,31 @@ exit 0
         spec.loader.exec_module(governance)
 
         canonical = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        rule = "/services/runtime/ @zycxfyh"
-        self.assertEqual(canonical.count(rule), 1)
+        default = next(line for line in canonical.splitlines() if line.startswith("* "))
+        principal = default.split()[1]
+        uniform = default + "\n"
         defects = {
-            "commented_only": "# " + rule,
-            "prefix_impersonator": "/services/runtime/impersonator/ @zycxfyh",
-            "ownerless": "/services/runtime/",
-            "later_ownerless_override": rule + "\n/services/runtime/",
-            "later_unowned_catchall": rule + "\n*",
-            # GitHub will not load any CODEOWNERS file at/above its 3 MB
-            # limit, regardless of whether its visible root rules are valid.
-            "oversized_ignored_by_github": rule + "\n# " + ("x" * 3_000_000),
+            "commented_only": "# " + default,
+            "ownerless_default": "*",
+            "ownerless_override": uniform + "/services/runtime/\n",
+            "later_unowned_catchall": uniform + "*",
+            "duplicate_default": uniform + uniform,
+            "orphan_override": uniform + "/__missing_codeowner_root__/ " + principal,
+            "unsupported_pattern": uniform + "/services/*/ " + principal,
+            "oversized_ignored_by_github": uniform + "# " + ("x" * 3_000_000),
         }
         with tempfile.TemporaryDirectory() as folder:
             relocated = Path(folder) / "CODEOWNERS"
             governance.CODEOWNERS = relocated
-            for name, replacement in defects.items():
+            for source in (uniform, uniform + "/services/runtime/ @example-maintainer\n"):
+                with self.subTest(valid=source):
+                    relocated.write_text(source, encoding="utf-8")
+                    self.assertEqual(governance.main(), 0)
+            for name, source in defects.items():
                 with self.subTest(name=name):
-                    relocated.write_text(
-                        canonical.replace(rule, replacement), encoding="utf-8"
-                    )
+                    relocated.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(AssertionError, "CODEOWNERS"):
                         governance.main()
-
-    def test_explicit_codeowner_rules_target_existing_sources(self) -> None:
-        """Literal root CODEOWNERS overrides must have real current consumers."""
-        source = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        for line in source.splitlines():
-            raw = line.strip()
-            if not raw or raw.startswith("#"):
-                continue
-            pattern = raw.split()[0]
-            if not pattern.startswith("/") or any(c in pattern for c in "*?[]"):
-                continue
-            with self.subTest(pattern=pattern):
-                self.assertTrue(
-                    (ROOT / pattern.lstrip("/")).exists(),
-                    f"orphan CODEOWNERS rule: {pattern}",
-                )
 
     def test_artifact_native_verification_replaces_nondiscovered_nested_ci(self) -> None:
         """Use root GitHub CI plus Artifact's pinned native queue, not nested CI.
