@@ -207,7 +207,7 @@ Never persist this ephemeral local URI as the canonical cross-host identity.
 - Agent workflow: [AGENTS.md](AGENTS.md), the closest scoped instructions.
 - Native: `mise run data:verify` (Owner CLI and actual study consumers).
 - [Formal contract and implementation/consumer boundary](docs/FORMAL_VERIFICATION.md).
-- Formal: `mise run data:formal:verify` (Lean models and source-bound Z3 digest refinement).
+- Formal: `mise run data:formal:verify` (Lean models and source-bound digest equality quotient).
 
 The capability table is a bounded observed/candidate inventory, not a registry
 or a claim that every named tool is installed. Skills are advisory methods,

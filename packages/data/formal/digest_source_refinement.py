@@ -1,117 +1,90 @@
-"""Qualify the digest classifier's pure equality-only Python fragment.
+"""Exhaust the equality quotient of the admitted Python digest classifier.
 
-The carrier is exact built-in str or None, not arbitrary Python objects.
-Equality on digest values is abstracted by an uninterpreted SMT sort.
-Unsupported syntax is not a proof. No implementation or result is cached.
+Only exact built-in str/None are in scope. The grammar cannot observe strings
+except through equality, so renaming distinct present values preserves every
+branch and return. The native Python compiler executes the actual source.
 """
-from __future__ import annotations
-
 import ast
-import subprocess
 from pathlib import Path
+from types import CodeType, FunctionType
 
-ROOT = Path(__file__).resolve().parents[1]
 NAMES = {"declared", "observed"}
 VERDICTS = {"UNKNOWN", "VERIFIED", "FALSIFIED"}
-PRELUDE = """(declare-sort Digest 0)
-(declare-datatypes ((OptionalDigest 0)) (((missing) (present (value Digest)))))
-(declare-datatypes ((Verdict 0)) (((UNKNOWN) (VERIFIED) (FALSIFIED))))
-(declare-const declared OptionalDigest)
-(declare-const observed OptionalDigest)
-"""
-MISSING = "(or (= declared missing) (= observed missing))"
-EQUAL = "(= declared observed)"
 
 
-def term(node: ast.expr) -> str:
+def condition(node: ast.expr) -> bool:
     match node:
-        case ast.Name(id=name) if name in NAMES:
-            return name
-        case ast.Constant(value=None):
-            return "missing"
-        case ast.Constant(value=str() as value) if value in VERDICTS:
-            return value
-        case ast.Compare(left=left, ops=[ast.Is()], comparators=[ast.Constant(value=None)]):
-            if not isinstance(left, ast.Name) or left.id not in NAMES:
-                raise ValueError("unsupported identity comparison")
-            return f"(= {term(left)} missing)"
-        case ast.Compare(left=ast.Name(id=l), ops=[ast.Eq()], comparators=[ast.Name(id=r)]) if l in NAMES and r in NAMES:
-            return f"(= {l} {r})"
-        case ast.BoolOp(op=ast.Or(), values=values):
-            return "(or " + " ".join(map(term, values)) + ")"
-        case ast.BoolOp(op=ast.And(), values=values):
-            return "(and " + " ".join(map(term, values)) + ")"
+        case ast.Compare(left=ast.Name(id=l), ops=[ast.Is()], comparators=[ast.Constant(value=None)]):
+            return l in NAMES
+        case ast.Compare(left=ast.Name(id=l), ops=[ast.Eq()], comparators=[ast.Name(id=r)]):
+            return l in NAMES and r in NAMES
+        case ast.BoolOp(op=ast.And() | ast.Or(), values=values):
+            return all(map(condition, values))
+        case ast.UnaryOp(op=ast.Not(), operand=value):
+            return condition(value)
+        case _:
+            return False
+
+
+def verdict(node: ast.expr | None) -> bool:
+    match node:
+        case ast.Constant(value=str() as value):
+            return value in VERDICTS
         case ast.IfExp(test=test, body=body, orelse=other):
-            return f"(ite {term(test)} {term(body)} {term(other)})"
+            return condition(test) and verdict(body) and verdict(other)
         case _:
-            raise ValueError(f"unsupported expression: {ast.dump(node)}")
+            return False
 
 
-def result(statements: list[ast.stmt]) -> str:
-    match statements:
-        case [ast.Return(value=ast.expr() as value)]:
-            return term(value)
-        case [ast.If(test=test, body=body, orelse=[]), *rest] if rest:
-            return f"(ite {term(test)} {result(body)} {result(rest)})"
-        case [ast.If(test=test, body=body, orelse=other)] if other:
-            return f"(ite {term(test)} {result(body)} {result(other)})"
-        case _:
-            raise ValueError("unsupported control flow")
+def suite(nodes: list[ast.stmt]) -> bool:
+    return all(
+        verdict(n.value) if isinstance(n, ast.Return) else
+        condition(n.test) and suite(n.body) and suite(n.orelse) if isinstance(n, ast.If) else
+        False for n in nodes
+    )
 
 
-def source_expression(source: str) -> str:
+def qualify(source: str) -> None:
     module = ast.parse(source)
-    functions = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "digest_verdict"]
-    if len(functions) != 1:
-        raise ValueError("expected exactly one digest classifier")
+    functions = [n for n in module.body if isinstance(n, ast.FunctionDef)]
+    if len(functions) != 1 or functions[0].name != "digest_verdict":
+        raise ValueError("unsupported classifier module")
     fn = functions[0]
-    # The admitted module must not redefine the classifier after its definition.
-    preamble = [
-        n for n in module.body if n is not fn
-        and not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
-                 and isinstance(n.value.value, str))
+    required = [
+        ast.dump(n) for n in ast.parse(
+            'from __future__ import annotations\nfrom typing import Literal\n'
+            'DigestVerdict = Literal["UNKNOWN", "VERIFIED", "FALSIFIED"]'
+        ).body
     ]
-    allowed = (
-        ast.parse("from __future__ import annotations").body
-        + ast.parse('from typing import Literal\nDigestVerdict = Literal["UNKNOWN", "VERIFIED", "FALSIFIED"]').body
-    )
-    if any(not any(ast.dump(n) == ast.dump(a) for a in allowed) for n in preamble):
-        raise ValueError("unsupported module-level statement")
-    args = fn.args
-    if ([a.arg for a in args.args] != ["declared", "observed"] or args.posonlyargs
-            or args.kwonlyargs or args.vararg or args.kwarg or args.defaults or fn.decorator_list):
-        raise ValueError("unsupported classifier signature")
+    preamble = [ast.dump(n) for n in module.body if not (
+        isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
+        and isinstance(n.value.value, str)
+    )]
+    signature = ast.parse("def f(declared: str | None, observed: str | None) -> DigestVerdict: ...").body[0]
+    if (ast.dump(fn.args) != ast.dump(signature.args)
+            or ast.dump(fn.returns) != ast.dump(signature.returns)
+            or fn.decorator_list or fn.type_params
+            or preamble != required + [ast.dump(fn)]):
+        raise ValueError("unsupported classifier boundary")
     body = fn.body[1:] if ast.get_docstring(fn) is not None else fn.body
-    return result(body)
+    if not suite(body):
+        raise ValueError("unsupported equality fragment")
 
-
-def proof_script(expression: str) -> str:
-    # Three independent partition obligations; the Verdict datatype enforces
-    # the former fourth obligation (legal output domain).
-    obligations = (
-        f"(= (= actual UNKNOWN) {MISSING})",
-        f"(= (= actual VERIFIED) (and (not {MISSING}) {EQUAL}))",
-        f"(= (= actual FALSIFIED) (and (not {MISSING}) (not {EQUAL})))",
-    )
-    return PRELUDE + f"(define-fun actual () Verdict {expression})\n" + "".join(
-        f"(push)\n(assert (not {p}))\n(check-sat)\n(pop)\n" for p in obligations
-    )
-
-
-def solve(source: str) -> list[str]:
-    script = proof_script(source_expression(source))
-    check = subprocess.run(
-        ["mise", "exec", "--", "z3", "-in"],
-        cwd=ROOT.parents[1] / "tools/formal",
-        input=script, text=True, capture_output=True, check=True,
-    )
-    if check.stderr:
-        raise RuntimeError(check.stderr)
-    return check.stdout.splitlines()
+    # Execute only the admitted function's native code object, not module
+    # initialization, annotations, imports or arbitrary top-level statements.
+    codes = [c for c in compile(module, "<digest-source>", "exec").co_consts
+             if isinstance(c, CodeType) and c.co_name == fn.name]
+    if len(codes) != 1 or codes[0].co_freevars:
+        raise ValueError("unsupported compiled classifier")
+    classify = FunctionType(codes[0], {"__builtins__": {}})
+    for declared, observed, expected in (
+        (None, None, "UNKNOWN"), (None, "", "UNKNOWN"), ("", None, "UNKNOWN"),
+        ("", "", "VERIFIED"), ("", "x", "FALSIFIED"),
+    ):
+        if classify(declared, observed) != expected:
+            raise ValueError(f"digest quotient counterexample: {declared!r}, {observed!r}")
 
 
 if __name__ == "__main__":
-    outcomes = solve((ROOT / "src/ordivon_data/verification.py").read_text())
-    if outcomes != ["unsat"] * 3:
-        raise SystemExit(f"digest source refinement not established: {outcomes}")
-    print("digest source refinement: three universal equality-fragment obligations UNSAT")
+    qualify((Path(__file__).resolve().parents[1] / "src/ordivon_data/verification.py").read_text())
+    print("digest source refinement: all five equality quotient classes qualified")
