@@ -28,6 +28,8 @@ def _require_json_representation(value: Any) -> None:
     seen: set[int] = set()
     while pending:
         item = pending.pop()
+        if type(item) is str:
+            continue
         if isinstance(item, (dict, list)):
             identity = id(item)
             if identity in seen:
