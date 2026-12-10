@@ -81,13 +81,31 @@ def snapshot() -> dict[str, Any]:
     return result
 
 
-def host_tree(repo: Path, commit: str) -> str:
-    if not SHA.fullmatch(commit):
+def host_trees(repo: Path, *commits: str) -> dict[str, str]:
+    """Resolve exact commit/tree pairs in one native Git read, without a cache."""
+    unique = tuple(dict.fromkeys(commits))
+    if not unique or not all(SHA.fullmatch(commit) for commit in unique):
         raise ValueError("full commit required")
-    resolved = command("/usr/bin/git", "-C", str(repo), "rev-parse", "--verify", commit + "^{commit}")
-    if resolved != commit:
-        raise ValueError("unresolved commit")
-    return command("/usr/bin/git", "-C", str(repo), "rev-parse", commit + ":services/host")
+    queries = "".join(f"{commit}^{{commit}}\n{commit}:services/host\n" for commit in unique)
+    rows = subprocess.run(
+        ["/usr/bin/git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        input=queries, check=True, text=True, capture_output=True, timeout=5,
+    ).stdout.splitlines()
+    if len(rows) != 2 * len(unique):
+        raise ValueError("Git observation count differs")
+    result = {}
+    for i, commit in enumerate(unique):
+        if rows[2 * i] != f"{commit} commit":
+            raise ValueError("unresolved commit")
+        tree, sep, kind = rows[2 * i + 1].partition(" ")
+        if not sep or kind != "tree" or not SHA.fullmatch(tree):
+            raise ValueError("unresolved Host tree")
+        result[commit] = tree
+    return result
+
+
+def host_tree(repo: Path, commit: str) -> str:
+    return host_trees(repo, commit)[commit]
 
 
 async def local_contract() -> dict[str, Any]:
@@ -122,9 +140,9 @@ def protected_denial() -> bool:
 
 async def observe(repo: Path, desired: str) -> dict[str, Any]:
     try:
-        target_tree = host_tree(repo, desired)
         before = snapshot()
-        live_tree = host_tree(repo, before["release"])
+        trees = host_trees(repo, desired, before["release"])
+        target_tree, live_tree = trees[desired], trees[before["release"]]
         manifest = json.loads(
             (PREFIX / "releases" / before["release"] / "mcp-surface.json").read_text()
         )
@@ -162,8 +180,7 @@ async def next_effect(repo: Path, desired: str, previous: str) -> dict[str, Any]
     try:
         if desired == previous or not SHA.fullmatch(previous):
             raise ValueError("distinct full previous release required")
-        tree = host_tree(repo, desired)
-        host_tree(repo, previous)
+        tree = host_trees(repo, desired, previous)[desired]
         before = physical_snapshot()
         pointer = before["release"]
         writer, reader = before["generations"]
