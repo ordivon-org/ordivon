@@ -114,11 +114,14 @@ class McpOwnerCaller:
         for owner_id, value in owners.items():
             endpoint = OwnerEndpoint(value) if isinstance(value, str) else value
             url = endpoint.url.strip()
-            if not url and all(ref is None for ref in (
-                endpoint.bearer_token_file,
-                endpoint.access_client_id_file,
-                endpoint.access_client_secret_file,
-            )):
+            if not url and all(
+                ref is None
+                for ref in (
+                    endpoint.bearer_token_file,
+                    endpoint.access_client_id_file,
+                    endpoint.access_client_secret_file,
+                )
+            ):
                 continue
             has_id = endpoint.access_client_id_file is not None
             has_secret = endpoint.access_client_secret_file is not None
@@ -227,7 +230,11 @@ class McpOwnerCaller:
         endpoint = self._owners.get(owner_id)
         configuration_error = self.configuration_error(owner_id)
         if configuration_error is not None:
-            code = "OWNER_NOT_CONFIGURED" if endpoint is None or not endpoint.url else "OWNER_AUTH_NOT_CONFIGURED"
+            code = (
+                "OWNER_NOT_CONFIGURED"
+                if endpoint is None or not endpoint.url
+                else "OWNER_AUTH_NOT_CONFIGURED"
+            )
             raise OwnerCallError(
                 f"{configuration_error}: {owner_id}",
                 owner_id=owner_id,

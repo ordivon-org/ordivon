@@ -93,6 +93,7 @@ def test_partial_protected_read_route_is_visible_but_not_qualified(monkeypatch):
     assert caller.has_route("host.read")
     assert not caller.is_configured("host.read")
     assert "ORDIVON_GATEWAY_HOST_READ_URL" in caller.configuration_error("host.read")
+
     def unexpected(*args, **kwargs):
         pytest.fail("incomplete protected route must not fall back or reach transport")
 
@@ -107,4 +108,6 @@ def test_blank_runtime_bearer_reference_is_not_configured(monkeypatch):
     caller = McpOwnerCaller.from_env()
     assert caller.has_route("runtime.linux")
     assert not caller.is_configured("runtime.linux")
-    assert "ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE" in caller.configuration_error("runtime.linux")
+    assert "ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE" in caller.configuration_error(
+        "runtime.linux"
+    )
