@@ -708,11 +708,12 @@ def test_cross_sha_policy_mismatch_cannot_emit_source_affected(monkeypatch):
 def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     import subprocess
 
-    import evidence_source_policy as policy
+    import evidence_validity as policy
+    from selector_source_contract import control_inputs
 
     repo = tmp_path.resolve()
     monkeypatch.setattr(
-        policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py")
+        policy, "__file__", str(repo / "tools/repo/evidence_validity.py")
     )
 
     def git(*args):
@@ -723,7 +724,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     git("init", "-q")
     git("config", "user.name", "Evidence Test")
     git("config", "user.email", "evidence-test@example.invalid")
-    for relative in policy.CONTROL_INPUTS:
+    for relative in control_inputs("evidence"):
         path = repo / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("control input " + relative + "\n")
@@ -733,7 +734,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     git("commit", "-qm", "exact policy fixture")
     cut = git("rev-parse", "HEAD")
     policy.qualify_current_selector(repo, cut)
-    for relative in policy.CONTROL_INPUTS:
+    for relative in control_inputs("evidence"):
         path = repo / relative
         original = path.read_bytes()
         path.write_bytes(original + b"changed")
@@ -741,7 +742,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
             policy.qualify_current_selector(repo, cut)
         path.write_bytes(original)
     policy.qualify_current_selector(repo, cut)
-    executable = repo / policy.CONTROL_INPUTS[0]
+    executable = repo / control_inputs("evidence")[0]
     original_mode = executable.stat().st_mode
     executable.chmod(original_mode | 0o100)
     with pytest.raises(ValueError, match="differs from exact Git SourceCut"):
@@ -750,7 +751,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     policy.qualify_current_selector(repo, cut)
     with pytest.raises(ValueError, match="SourceCut mismatch"):
         policy.qualify_current_selector(repo, "0" * len(cut))
-    path = repo / policy.CONTROL_INPUTS[0]
+    path = repo / control_inputs("evidence")[0]
     original = path.read_bytes()
     path.unlink()
     with pytest.raises(ValueError, match="not a regular Git file"):
@@ -2856,7 +2857,6 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
     """Exact bytes can describe invalid data; no untyped source qualification failure."""
     import subprocess
 
-    import evidence_source_policy as policy
     import evidence_validity as native
     from selector_source_contract import control_inputs, qualify_selector_source
 
@@ -2895,7 +2895,7 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
     # Only the provider observations and the unreachable plan are fixtures.
     # Native Git, ancestry, and the real source qualifier execute.
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py"))
+    monkeypatch.setattr(native, "__file__", str(repo / "tools/repo/evidence_validity.py"))
     plan = Mock(side_effect=AssertionError("invalid shape must not reach domain selector"))
     monkeypatch.setattr(native.convergence_plan, "build_plan", plan)
     observed = native.decide(
@@ -2914,11 +2914,12 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
 def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path):
     import subprocess
 
-    import evidence_source_policy as policy
+    import evidence_validity as policy
     from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+    from selector_source_contract import control_inputs
 
     repo = tmp_path.resolve()
-    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py"))
+    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_validity.py"))
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
@@ -2932,7 +2933,7 @@ def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path)
     git("init", "-q")
     git("config", "user.name", "Evidence Test")
     git("config", "user.email", "evidence-test@example.invalid")
-    for relative in policy.CONTROL_INPUTS:
+    for relative in control_inputs("evidence"):
         write(relative, "control input\n")
     write("docs/architecture/structure-r2-transition-r1.json", '{"mappings":[]}')
     source = write("services/gateway/tests/consumer.py", "provider fragment\n")
