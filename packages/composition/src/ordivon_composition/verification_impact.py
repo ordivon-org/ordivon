@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import quote_from_bytes
 
 from .cognitive_circuit_r1 import CircuitContractError, canonical_digest, compile_manifest
-from .json_evidence import _git_path_bytes, _git_scope_projection_digest
+from .json_evidence import _canonical_bytes, _git_path_bytes, _git_scope_projection_digest
 
 
 class _GateSourceIndex:
@@ -109,13 +109,19 @@ def _compare_validated_gate_source_scopes(
     old_gates = {item["id"] for item in previous_manifest["gateRequirements"]}
     new_gates = {item["id"] for item in current_manifest["gateRequirements"]}
     common = old_gates & new_gates
-    previous_index = _GateSourceIndex(previous_manifest)
-    current_index = _GateSourceIndex(current_manifest)
-    changed = [
-        identity
-        for identity in sorted(common)
-        if previous_index.digest(identity) != current_index.digest(identity)
-    ]
+    if previous_digest == current_digest and _canonical_bytes(
+        previous_manifest
+    ) == _canonical_bytes(current_manifest):
+        # Reflexivity on exact validated source, not admission of a verifier result.
+        changed = []
+    else:
+        previous_index = _GateSourceIndex(previous_manifest)
+        current_index = _GateSourceIndex(current_manifest)
+        changed = [
+            identity
+            for identity in sorted(common)
+            if previous_index.digest(identity) != current_index.digest(identity)
+        ]
     unchanged = sorted(common - set(changed))
     added = sorted(new_gates - old_gates)
     removed = sorted(old_gates - new_gates)
