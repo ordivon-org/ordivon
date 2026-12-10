@@ -5,6 +5,25 @@ inputs:
     description: Install isolated SQL validation CLIs; false is reserved for root preflight.
     required: false
     default: 'true'
+  bash-artifact-id:
+    description: Immutable artifact ID from this workflow's successful preflight.
+    required: false
+    default: ''
+  bash-artifact-identity:
+    description: Preflight run, attempt, checkout and hosted image identity.
+    required: false
+    default: ''
+  bash-artifact-sha256:
+    description: Exact binary digest from the qualified preflight producer.
+    required: false
+    default: ''
+outputs:
+  bash-identity:
+    description: Qualified hosted image and execution identity, or empty.
+    value: ${{ steps.bash-identity.outputs.identity }}
+  bash-sha256:
+    description: SHA-256 of the verified installed Bash executable.
+    value: ${{ steps.install-bash.outputs.sha256 }}
 runs:
   using: composite
   steps:
@@ -78,20 +97,87 @@ runs:
           sleep $((attempt * 3))
         done
 
+    - name: Qualify same-run Bash producer
+      id: bash-identity
+      shell: bash
+      env:
+        BASH_ARTIFACT_ID: ${{ inputs.bash-artifact-id }}
+        BASH_ARTIFACT_IDENTITY: ${{ inputs.bash-artifact-identity }}
+        BASH_ARTIFACT_SHA256: ${{ inputs.bash-artifact-sha256 }}
+      run: |
+        set -euo pipefail
+        identity=""
+        reuse=false
+        # Bind the actual installer inputs to this provider checkout.
+        [[ "$(git --no-replace-objects rev-parse HEAD)" == "$GITHUB_SHA" ]]
+        for source in tools/repo/install_latest_stable_bash.sh tools/repo/bash-5.3.20.sha256; do
+          [[ -f "$source" && ! -L "$source" ]]
+          git --no-replace-objects ls-tree HEAD -- "$source" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]' >/dev/null
+          git --no-replace-objects show "HEAD:$source" | cmp -s - "$source"
+        done
+        # Unknown, different image or rerun attempt: use the native source
+        # builder. Never infer compatibility from a version string alone.
+        if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux &&
+              -n "${RUNNER_ARCH:-}" && -n "${ImageOS:-}" && -n "${ImageVersion:-}" &&
+              -n "${GITHUB_REPOSITORY:-}" && -n "${GITHUB_RUN_ID:-}" &&
+              -n "${GITHUB_RUN_ATTEMPT:-}" ]] &&
+           libc="$(getconf GNU_LIBC_VERSION)" && [[ -n "$libc" ]]; then
+          identity="$(printf '%s\0' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_RUN_ID" \
+            "$GITHUB_RUN_ATTEMPT" "$RUNNER_OS" "$RUNNER_ARCH" "$ImageOS" "$ImageVersion" \
+            "$(uname -m)" "$libc" | sha256sum)"
+          identity="${identity%% *}"
+        fi
+        if [[ -n "$BASH_ARTIFACT_ID" && -n "$identity" && "$BASH_ARTIFACT_IDENTITY" == "$identity" ]]; then
+          [[ "$BASH_ARTIFACT_ID" =~ ^[0-9]+$ && "$BASH_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ ! -e "$RUNNER_TEMP/ordivon-bash-received" && ! -L "$RUNNER_TEMP/ordivon-bash-received" ]]
+          reuse=true
+        fi
+        printf 'identity=%s\nreuse=%s\n' "$identity" "$reuse" >> "$GITHUB_OUTPUT"
+
+    - name: Download verified GNU Bash from this run
+      if: steps.bash-identity.outputs.reuse == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.bash-artifact-id }}
+        path: ${{ runner.temp }}/ordivon-bash-received
+        merge-multiple: true
+        digest-mismatch: error
+
     - name: Cache verified GNU Bash source bytes
+      if: steps.bash-identity.outputs.reuse != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ordivon-bash-distribution
         key: bash-distribution-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/repo/bash-5.3.20.sha256', 'tools/repo/install_latest_stable_bash.sh') }}
 
     - name: Install verified GNU Bash 5.3.20
+      id: install-bash
       env:
         ORDIVON_BASH_DIST_CACHE_DIR: ${{ runner.temp }}/ordivon-bash-distribution
+        BASH_REUSE: ${{ steps.bash-identity.outputs.reuse }}
+        BASH_ARTIFACT_SHA256: ${{ inputs.bash-artifact-sha256 }}
       shell: bash
       run: |
         set -euo pipefail
-        tools/repo/install_latest_stable_bash.sh "$RUNNER_TEMP/ordivon-bash-5.3.20"
-        echo "$RUNNER_TEMP/ordivon-bash-5.3.20/bin" >> "$GITHUB_PATH"
+        target="$RUNNER_TEMP/ordivon-bash-5.3.20"
+        if [[ "$BASH_REUSE" == true ]]; then
+          received="$RUNNER_TEMP/ordivon-bash-received/bash"
+          [[ -f "$received" && ! -L "$received" && ! -L "$(dirname "$received")" ]]
+          [[ ! -e "$target" && ! -L "$target" && "$BASH_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$BASH_ARTIFACT_SHA256" "$received" | sha256sum --check --status
+          mkdir -p "$target/bin"
+          install -m 755 -- "$received" "$target/bin/bash"
+          printf '%s  %s\n' "$BASH_ARTIFACT_SHA256" "$target/bin/bash" | sha256sum --check --status
+          # Execute only after exact producer digest qualification. Expand in the child.
+          # shellcheck disable=SC2016
+          "$target/bin/bash" -c '[[ "$BASH_VERSION" == "5.3.20(1)-release" ]]'
+          echo "Same-run verified GNU Bash reused"
+        else
+          tools/repo/install_latest_stable_bash.sh "$target"
+        fi
+        digest="$(sha256sum "$target/bin/bash")"
+        printf 'sha256=%s\n' "${digest%% *}" >> "$GITHUB_OUTPUT"
+        echo "$target/bin" >> "$GITHUB_PATH"
 
     - name: Cache verified SQL distribution bytes
       if: inputs.sql-verifiers == 'true'
