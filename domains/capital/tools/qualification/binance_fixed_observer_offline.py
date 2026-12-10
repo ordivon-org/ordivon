@@ -24,9 +24,10 @@ from ordivon_capital.trading.binance_usdm_private_capture import _read_access_st
 def seal(root, name, data):
     fd = os.memfd_create("fixture", os.MFD_ALLOW_SEALING)
     os.write(fd, data)
-    flags = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
-    fcntl.fcntl(fd, fcntl.F_ADD_SEALS, flags)
-    assert fcntl.fcntl(fd, fcntl.F_GET_SEALS) & flags == flags
+    # Linux UAPI also applies to standalone CPython builds lacking the symbolic exports.
+    flags = 0x000F
+    fcntl.fcntl(fd, getattr(fcntl, "F_ADD_SEALS", 1033), flags)
+    assert fcntl.fcntl(fd, getattr(fcntl, "F_GET_SEALS", 1034)) & flags == flags
     (root / name).symlink_to(f"/proc/self/fd/{fd}")
     return fd
 

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Prepare a NEW non-serving Finance generation. No activation, service or credential operations.
+set -euo pipefail
+if [[ $# != 4 || ! $2 =~ ^[0-9a-f]{40}$ || $3 != /* || $4 != /* ]]; then
+  echo "usage: prepare REPO EXACT_COMMIT NEW_ABSOLUTE_DIRECTORY ABSOLUTE_PYTHON_3_15_1" >&2; exit 2
+fi
+repo=$(git -C "$1" rev-parse --show-toplevel); commit=$2; out=$3; python=$4
+[[ $(git -C "$repo" rev-parse --verify "$commit^{commit}") == "$commit" ]]
+[[ $("$python" -BI -c 'import platform;print(platform.python_version())') == 3.15.1 ]]
+# The operator selects the containing protected prefix. Refuse reuse or in-place modification.
+(umask 022; mkdir "$out")
+export PYTHONDONTWRITEBYTECODE=1 UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT="$out/.venv"
+unset UV_INDEX UV_INDEX_URL UV_EXTRA_INDEX_URL UV_DEFAULT_INDEX
+for file in pyproject.toml uv.lock; do
+  git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/$file" > "$out/$file"
+done
+uv --no-config sync --locked --no-editable --no-dev --no-build --link-mode copy \
+  --default-index https://pypi.org/simple --python "$python" --project "$out"
+site=$("$out/.venv/bin/python" -BI -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+[[ "$site" == "$out/.venv/"* ]]
+base=domains/capital/src/ordivon_capital
+dest="$site/ordivon_capital"
+mkdir -p "$dest/trading"
+for file in __init__.py binance_sdk.py trading/__init__.py trading/binance_observer_service.py trading/binance_usdm_private_capture.py; do
+  git -C "$repo" cat-file blob "$commit:$base/$file" > "$dest/$file"
+done
+"$out/.venv/bin/python" -BI -c 'from importlib.metadata import version; from ordivon_capital.trading.binance_observer_service import METHOD; assert version("binance-sdk-derivatives-trading-usds-futures")=="17.4.0"; print("prepared",METHOD)'
+printf '%s\n' "$commit" > "$out/source-commit"
+# No current symlink, network authorization, running identity, or install receipt is asserted.
+printf 'activation=NOT_PERFORMED\n'
