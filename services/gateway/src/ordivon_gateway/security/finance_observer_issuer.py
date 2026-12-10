@@ -122,6 +122,21 @@ def _qualifies(view, admitted, binding, cfg, attempt):
     )
 
 
+async def _current_purpose_second(binding, pep, ctx):
+    """A boolean PDP observation carries no expiry. Never extend its one-second permit window."""
+    start = int(time.time())
+    await binding.require_current(pep, ctx)
+    end = int(time.time())
+    if end == start:
+        return end
+    if end < start:
+        return None
+    # The first ALLOW may already have expired. Observe the same purpose again;
+    # this has no dispatch, manager connection, permit write or provider effect.
+    await binding.require_current(pep, ctx)
+    return end if int(time.time()) == end else None
+
+
 async def _prior(caller, admitted, binding, cfg):
     no_receipt = result("REQUEST_ALREADY_SETTLED_NO_NEW_READ")
     view = await caller.call_tool(
@@ -290,8 +305,7 @@ async def observe_once(caller, pep, ctx):
                     )
                     if not _qualifies(view, admitted, binding, cfg, attempt):
                         return result("NATIVE_DISPATCH_UNCONFIRMED")
-                    checked_second = int(time.time())
-                    await binding.require_current(pep, ctx)
+                    checked_second = await _current_purpose_second(binding, pep, ctx)
                     # Stay within the wall-clock second in which fresh permission was evaluated.
                     if _native_attempt(pid) != attempt or select.select([fd], [], [], 0)[0]:
                         return result("ISSUER_PEER_UNQUALIFIED")

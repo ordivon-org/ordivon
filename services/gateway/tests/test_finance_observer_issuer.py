@@ -121,3 +121,38 @@ def test_no_implicit_frontdoor(monkeypatch):
     tools = asyncio.run(s.list_tools())
     t = next(t for t in (tools.tools if hasattr(tools, "tools") else tools) if t.name == ACTION)
     assert not t.input_schema.get("properties", {})
+
+
+@pytest.mark.parametrize(
+    ("observed", "decisions", "expected", "checks"),
+    [
+        ([100.3, 100.45], [True], 100, 1),
+        ([100.95, 101.02, 101.10], [True, True], 101, 2),
+        ([100.95, 101.02], [True, False], "denied", 2),
+        ([100.95, 101.02, 102.02], [True, True], None, 2),
+        ([100.95, 99.99], [True], None, 1),
+    ],
+)
+def test_current_purpose_read_is_bounded_and_never_extends_old_time(
+    monkeypatch, observed, decisions, expected, checks
+):
+    from ordivon_gateway.security import finance_observer_issuer as module
+    from ordivon_gateway.security.authzen_authorizer import FinanceReadDenied
+
+    calls = []
+    clock = iter(observed)
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: next(clock)))
+
+    class Binding:
+        async def require_current(self, policy, ctx):
+            assert policy is pep and ctx is original
+            calls.append(1)
+            if not decisions[len(calls) - 1]:
+                raise FinanceReadDenied("revoked or expired")
+
+    pep, original = object(), object()
+    try:
+        actual = asyncio.run(module._current_purpose_second(Binding(), pep, original))
+    except FinanceReadDenied:
+        actual = "denied"
+    assert (actual, len(calls)) == (expected, checks)

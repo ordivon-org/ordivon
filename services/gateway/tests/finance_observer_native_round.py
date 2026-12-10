@@ -54,7 +54,7 @@ tokenfile = Path(f"/proc/self/fd/{pdp_fd}")
 policyfile = T / "data"
 
 
-def active(on):
+def active(on, *, expires_at=None):
     now = int(time.time())
     g = dict(
         active=True,
@@ -68,7 +68,7 @@ def active(on):
         carrierGeneration=cfg["carrierGeneration"],
         workerRelease=cfg["workerRelease"],
         validFrom=now - 1,
-        validUntil=now + 90,
+        validUntil=expires_at if expires_at is not None else now + 90,
     )
     policyfile.write_text(
         json.dumps(
@@ -96,13 +96,27 @@ cl = TestClient(
 
 
 class Sess:
-    n = 0
+    def __init__(self):
+        self.n = 0
+        self.opa_ms = []
 
     def post(self, url, **k):
         if arg == "authority-down":
             raise requests.Timeout("isolated authority transport failure")
+        barrier = None
+        if self.n == 1 and arg in {"allowed", "expired-boundary"}:
+            # Delay the already-returned second OPA decision, not OPA's own clock.
+            # For expiry keep the signed native policy current until this exact boundary.
+            barrier = int(time.time()) + (2 if arg == "expired-boundary" else 1)
+            if arg == "expired-boundary":
+                active(True, expires_at=barrier)
+        started = time.monotonic_ns()
         x = cl.post("/access/v1/evaluation", json=k["json"], headers=k["headers"])
+        self.opa_ms.append(round((time.monotonic_ns() - started) / 1_000_000, 2))
         self.n += 1
+        if barrier is not None:
+            assert x.json()["decision"] is True
+            time.sleep(max(0, barrier + 0.02 - time.time()))
         if arg == "revoked" and self.n == 1:
             active(False)
         r = requests.Response()
@@ -112,10 +126,11 @@ class Sess:
         return r
 
 
+pdp = Sess()
 pep = AuthZenPrincipalAuthorizer(
     "http://127.0.0.1:80/access/v1/evaluation",
     bearer_token_provider=lambda: secret,
-    session=Sess(),
+    session=pdp,
     allow_insecure_loopback=True,
 )
 
@@ -236,13 +251,19 @@ expected = {
     "denied": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
     "authority-down": ["FINANCE_AUTHORITY_UNAVAILABLE"],
     "revoked": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
+    "expired-boundary": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
     "wrong-release": ["WORKER_CUT_MISMATCH"],
     "bad-binding": ["NETWORK_ROUTE_BINDING_UNAVAILABLE"],
     "bad-route": ["NETWORK_ROUTE_NOT_READY"],
     "allowed": ["SIGNED_READ_CONFIRMED", "PRIOR_SIGNED_READ_CONFIRMED_NO_NEW_READ"],
 }
 print("case", arg, "states", states, "submissions", owner.submits, "views", owner.views, flush=True)
+print("PDP observations", arg, pdp.n, "native evaluation ms", pdp.opa_ms, flush=True)
 assert states == expected[arg]
+if arg == "expired-boundary":
+    assert pdp.n == 3 and len(owner.submits) == 1
+if arg == "allowed":
+    assert pdp.n == 4  # admission, two final reads, and prior-status admission; one actual GET
 if arg in {"denied", "authority-down"}:
     assert not owner.submits
 if arg == "allowed":

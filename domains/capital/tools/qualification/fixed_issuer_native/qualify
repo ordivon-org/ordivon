@@ -69,7 +69,7 @@ touch /run/ordinate-fixture
 /opt/native/boot
 install -o ordivon-gateway -g ordivon-gateway -m0400 /run/fixture-token /run/gw-ephemeral-local-token
 /usr/bin/python3 -IB -c 'import sys;sys.path.insert(0,"/opt/native");import driver; print("native-workspace",driver.checked("workspace.open",dict(workspaceId="ws-finance-lab",sourceRepo="/work/repo",sourceRevision="HEAD"))["workspaceId"],flush=True)'
-for scenario in denied authority-down revoked wrong-release bad-binding bad-route allowed; do
+for scenario in denied authority-down revoked wrong-release bad-binding bad-route expired-boundary allowed; do
  src=/etc/network-v2/finance/binance-usdm-rest-authority.json; cp "$src" /tmp/route.saved; if test "$scenario" = bad-binding; then sed -i 's/"directFallback": false/"directFallback": true/' "$src";fi
  cp /etc/ordivon/gateway/finance-observer.json /tmp/cfg.saved
  if test "$scenario" = wrong-release; then /usr/bin/sed -i -E 's/"workerRelease":"sha256:[a-f0-9]{64}"/"workerRelease":"sha256:0000000000000000000000000000000000000000000000000000000000000000"/' /etc/ordivon/gateway/finance-observer.json; fi
