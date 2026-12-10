@@ -39,7 +39,11 @@ from ..security import (
 from ..security import (
     _validate_windows_private_secret_file as _validate_windows_private_secret_file,
 )
-from .owner_endpoint_config import harness_profile_configuration_error, owner_endpoints_from_env
+from .owner_endpoint_config import (
+    harness_profile_configuration_error,
+    owner_endpoint_reference_error,
+    owner_endpoints_from_env,
+)
 from .owner_error_decode import extract_owner_tool_error as _extract_owner_tool_error
 
 _LOG = logging.getLogger("ordivon_gateway.upstream")
@@ -110,7 +114,11 @@ class McpOwnerCaller:
         for owner_id, value in owners.items():
             endpoint = OwnerEndpoint(value) if isinstance(value, str) else value
             url = endpoint.url.strip()
-            if not url:
+            if not url and all(ref is None for ref in (
+                endpoint.bearer_token_file,
+                endpoint.access_client_id_file,
+                endpoint.access_client_secret_file,
+            )):
                 continue
             has_id = endpoint.access_client_id_file is not None
             has_secret = endpoint.access_client_secret_file is not None
@@ -169,6 +177,9 @@ class McpOwnerCaller:
         endpoint = self._owners.get(owner_id)
         if endpoint is None:
             return "owner endpoint is not configured"
+        error = owner_endpoint_reference_error(owner_id, endpoint)
+        if error is not None:
+            return error
         if owner_id == "runtime.harness":
             error = harness_profile_configuration_error(endpoint, self._owners.get("runtime.linux"))
             if error is not None:
@@ -216,7 +227,7 @@ class McpOwnerCaller:
         endpoint = self._owners.get(owner_id)
         configuration_error = self.configuration_error(owner_id)
         if configuration_error is not None:
-            code = "OWNER_NOT_CONFIGURED" if endpoint is None else "OWNER_AUTH_NOT_CONFIGURED"
+            code = "OWNER_NOT_CONFIGURED" if endpoint is None or not endpoint.url else "OWNER_AUTH_NOT_CONFIGURED"
             raise OwnerCallError(
                 f"{configuration_error}: {owner_id}",
                 owner_id=owner_id,
