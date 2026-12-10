@@ -36,6 +36,69 @@ class _GateSourceIndex:
         for gate in manifest["gateRequirements"]:
             self.gates_by_consumer[gate["consumerStageId"]].append(gate)
 
+    def shared_context(self) -> dict[str, Any]:
+        return {
+            **{
+                key: self.manifest[key]
+                for key in (
+                    "schemaVersion",
+                    "kind",
+                    "circuitId",
+                    "objectiveRef",
+                    "nonClaims",
+                )
+            },
+            "unresolvedAssumptions": sorted(self.manifest["unresolvedAssumptions"]),
+        }
+
+    def affected_roots(self, current: _GateSourceIndex) -> set[str] | None:
+        """Conservative dirty closure for source scope only; None means compare all."""
+        # Shared-context/binding changes can affect every branch. Use existing
+        # direct scope comparator rather than constructing a redundant dirty graph.
+        if any(
+            old != new or _canonical_bytes(old) != _canonical_bytes(new)
+            for old, new in (
+                (self.shared_context(), current.shared_context()),
+                (self.methods, current.methods),
+                (self.capabilities, current.capabilities),
+            )
+        ):
+            return None
+
+        dirty = {
+            key
+            for key in self.stages.keys() | current.stages.keys()
+            if key not in self.stages
+            or key not in current.stages
+            or self.stages[key] != current.stages[key]
+            or _canonical_bytes(self.stages[key]) != _canonical_bytes(current.stages[key])
+        }
+        if dirty == self.stages.keys() | current.stages.keys():
+            return None
+        # Negative membership is evidence: additions/removals of edges or
+        # upstream Gates affect a consumer even if the old readset lacked them.
+        for old, new in (
+            (self.edges_by_target, current.edges_by_target),
+            (self.gates_by_consumer, current.gates_by_consumer),
+        ):
+            dirty.update(
+                key
+                for key in old.keys() | new.keys()
+                if _canonical_bytes(sorted(old.get(key, ()), key=lambda row: row["id"]))
+                != _canonical_bytes(sorted(new.get(key, ()), key=lambda row: row["id"]))
+            )
+        reverse: dict[str, set[str]] = defaultdict(set)
+        for index in (self, current):
+            for key, stage in index.stages.items():
+                for dependency in stage["dependsOn"]:
+                    reverse[dependency].add(key)
+        pending = list(dirty)
+        while pending:
+            for key in reverse[pending.pop()] - dirty:
+                dirty.add(key)
+                pending.append(key)
+        return dirty
+
     def digest(self, gate_id: str) -> str:
         """Bounded upstream source readset, not a qualified proof readset."""
         gate = self.gates[gate_id]
@@ -50,14 +113,8 @@ class _GateSourceIndex:
         stage_rows = [self.stages[key] for key in sorted(included)]
         method_ids = {method for stage in stage_rows for method in stage["methodBindings"]}
         capability_ids = {cap for stage in stage_rows for cap in stage["capabilityBindings"]}
-        manifest = self.manifest
         scoped: dict[str, Any] = {
-            "schemaVersion": manifest["schemaVersion"],
-            "kind": manifest["kind"],
-            "circuitId": manifest["circuitId"],
-            "objectiveRef": manifest["objectiveRef"],
-            "unresolvedAssumptions": sorted(manifest["unresolvedAssumptions"]),
-            "nonClaims": manifest["nonClaims"],
+            **self.shared_context(),
             "stages": stage_rows,
             "methodBindings": [self.methods[key] for key in sorted(method_ids)],
             "capabilityBindings": [self.capabilities[key] for key in sorted(capability_ids)],
@@ -117,10 +174,19 @@ def _compare_validated_gate_source_scopes(
     else:
         previous_index = _GateSourceIndex(previous_manifest)
         current_index = _GateSourceIndex(current_manifest)
+        dirty = previous_index.affected_roots(current_index)
         changed = [
             identity
             for identity in sorted(common)
-            if previous_index.digest(identity) != current_index.digest(identity)
+            if (
+                dirty is None
+                or any(
+                    index.gates[identity][field] in dirty
+                    for index in (previous_index, current_index)
+                    for field in ("producerStageId", "consumerStageId")
+                )
+            )
+            and previous_index.digest(identity) != current_index.digest(identity)
         ]
     unchanged = sorted(common - set(changed))
     added = sorted(new_gates - old_gates)

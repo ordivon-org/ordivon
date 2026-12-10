@@ -181,3 +181,42 @@ def test_equal_manifest_digest_is_not_a_source_equivalence_proof():
     assert expected
     assert actual["changedGateIds"] == expected
     assert actual["proofReuseAdmissible"] is False
+
+
+@pytest.mark.parametrize(
+    "change", ["stage", "gate-add", "gate-remove", "edge-identity", "reorder", "binding"]
+)
+def test_sparse_consumer_relative_comparison(change):
+    old = independent_branches(4)
+    new = copy.deepcopy(old)
+    if change == "stage":
+        new["stages"][-1]["responsibility"] += " R2 local."
+    elif change == "gate-add":
+        gate = copy.deepcopy(new["gateRequirements"][-1])
+        gate["id"] += "-extra"
+        new["gateRequirements"].append(gate)
+    elif change == "gate-remove":
+        new["gateRequirements"].pop(0)
+    elif change == "binding":
+        new["capabilityBindings"][0]["truthBoundary"] += " Changed."
+    elif change == "edge-identity":
+        new["edges"][0]["id"] += "-holdout"
+    else:
+        for field in (
+            "stages",
+            "edges",
+            "gateRequirements",
+            "methodBindings",
+            "capabilityBindings",
+        ):
+            new[field].reverse()
+    common = {g["id"] for g in old["gateRequirements"]} & {g["id"] for g in new["gateRequirements"]}
+    expected = sorted(k for k in common if scalar_scope(old, k) != scalar_scope(new, k))
+    original = _GateSourceIndex.digest
+    with patch.object(_GateSourceIndex, "digest", autospec=True, side_effect=original) as digests:
+        actual = compare_gate_source_scopes(old, new)
+    assert actual["changedGateIds"] == expected
+    assert actual["proofReuseAdmissible"] is False
+    if change != "binding":
+        assert digests.call_count < 2 * len(common)
+    assert compare_gate_source_scopes(new, old)["changedGateIds"] == expected
