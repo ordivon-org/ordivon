@@ -28,7 +28,6 @@ from evidence_github_checks import (
     bounded_provider_rows,
     observe_check,
 )
-from evidence_source_policy import qualify_current_selector
 from formal_github_origin import (
     KIND as ORIGIN_KIND,
 )
@@ -39,6 +38,7 @@ from formal_github_origin import (
     qualify_origin,
 )
 from github_workflow_observation import GitHubWorkflowReader
+from selector_source_contract import qualify_selector_source
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -58,6 +58,13 @@ def _exact_commit(sha: str, *, repo: Path | None = None) -> str:
     if actual != sha:
         raise ValueError("evidence SourceCut does not match native Git commit")
     return sha
+
+
+def qualify_current_selector(repo: Path, source_cut: str) -> None:
+    repo = repo.resolve()
+    if repo != Path(__file__).resolve().parents[2]:
+        raise ValueError("selector policy checkout differs from requested SourceCut")
+    qualify_selector_source(repo, source_cut, scope="evidence")
 
 
 def decide(
