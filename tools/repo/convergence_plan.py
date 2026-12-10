@@ -522,15 +522,15 @@ def build_plan(
         scope_ids = ("owner-component:ALL",)
         queue_class = "CROSS_CUTTING"
     elif direct_names:
-        verification_names = tuple(sorted(set(connected_closure(verification_seeds, graph)) | set(supplemental)))
-        scope_ids = tuple(
-            sorted(
-                {
-                    component_id(connected_closure((name,), graph))
-                    for name in verification_seeds
-                }
-            )
-        )
+        covered: set[str] = set()
+        scopes: list[str] = []
+        for name in verification_seeds:
+            if name not in covered:
+                members = connected_closure((name,), graph)
+                covered.update(members)
+                scopes.append(component_id(members))
+        verification_names = tuple(sorted(covered | set(supplemental)))
+        scope_ids = tuple(sorted(scopes))
         queue_class = "SCOPED"
     else:
         verification_names = ()
