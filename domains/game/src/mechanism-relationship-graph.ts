@@ -49,11 +49,13 @@ export function buildMechanismRelationshipGraphFromSources(libraryFile: JsonSour
     }
     for (let i = 0; i < experience.mechanisms.length; i++) {
       for (let j = i + 1; j < experience.mechanisms.length; j++) {
-        const pair = [experience.mechanisms[i], experience.mechanisms[j]].sort();
+        let a: string = experience.mechanisms[i];
+        let b: string = experience.mechanisms[j];
+        if (a > b) [a, b] = [b, a];
         withinExperienceEdges.push({
-          id: `edge.${experience.id}.${pair[0]}::${pair[1]}`,
-          a: pair[0],
-          b: pair[1],
+          id: `edge.${experience.id}.${a}::${b}`,
+          a,
+          b,
           experienceRef: experience.id,
           referenceGame: experience.referenceGame,
           relationKind: experience.kind,
