@@ -146,6 +146,25 @@ class PressureControlTests(unittest.TestCase):
                 update(state, now_ms=4000, yield_bytes=0, policy=self.policy)
                 self.assertEqual(state["zeroYieldStreak"], min(prior + 1, 20))
 
+    def test_incomplete_yield_deadline_is_consumed_by_native_planner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            free = self.module["physical_free_bytes"](root)
+            self.assertGreater(free, 2)
+            policy = dict(self.policy, hostStoragePath=directory,
+                          hardFloorBytes=free // 2, softTriggerBytes=free * 2)
+            signal = {"backend": "postgresql", "writerEpoch": "test", "jobsTotal": 2,
+                      "activeReservations": 0, "heldReservations": 0,
+                      "unfinishedTransitionAttempts": 0}
+            state = {"registrySignal": signal, "samples": []}
+            self.module["update_backoff"](state, now_ms=1000, yield_bytes=None, policy=policy)
+            deadline = state["nextExpensiveProbeAfterMs"]
+            plan = self.module["native_pressure_plan"]
+            before = plan(now_ms=deadline - 1, policy=policy, registry=signal, state=state)["decision"]
+            at = plan(now_ms=deadline, policy=policy, registry=signal, state=state)["decision"]
+            self.assertFalse(before["action"])
+            self.assertEqual((at["action"], at["reason"]), (True, "SOFT_PRESSURE_INCOMPLETE_RETRY"))
+
     def test_corrupted_backoff_streak_cannot_escape_bounded_integer_state(self):
         """A corrupt historical counter must not become a negative/float cooldown."""
         update = self.module["update_backoff"]

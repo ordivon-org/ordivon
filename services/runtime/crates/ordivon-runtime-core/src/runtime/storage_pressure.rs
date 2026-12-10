@@ -2,7 +2,7 @@
 //! Workspace/Claim/Job lifecycle, never with this observation.
 use super::workspace_headroom::filesystem_available_bytes;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -142,6 +142,12 @@ fn plan(request: &Value, free: u64) -> Result<Value, String> {
     } else if free <= soft {
         if changed && since_at_least(event_interval) {
             (true, "REGISTRY_ACTIVITY_CHANGED")
+        } else if state.get("lastYieldBytes").is_some_and(Value::is_null)
+            && last
+                .zip(next)
+                .is_some_and(|(at, retry)| at < retry && retry <= now)
+        {
+            (true, "SOFT_PRESSURE_INCOMPLETE_RETRY")
         } else if since_at_least(max_interval) && cooldown_elapsed {
             (true, "MAX_PROBE_INTERVAL_ELAPSED")
         } else if cooldown_elapsed && last.is_none() {
@@ -264,6 +270,54 @@ mod tests {
         assert_eq!(
             plan(&r, 50 * GIB).unwrap()["decision"]["reason"],
             "TIME_TO_FLOOR_WITHIN_REACTION_HORIZON"
+        );
+    }
+
+    #[test]
+    fn incomplete_reclaim_retries_only_after_its_recorded_deadline() {
+        let mut r = request();
+        let now = 20_000_000u64;
+        let current = r["registry"].clone();
+        for (yield_value, retry, expected) in [
+            (Value::Null, now - 1, true),
+            (Value::Null, now, true),
+            (Value::Null, now + 1, false),
+            (json!(0), now, false),
+            (json!(1), now, false),
+            (json!("unknown"), now, false),
+            (Value::Null, now - 1_800_000, false),
+        ] {
+            r["state"] = json!({"registrySignal":current,
+                "lastYieldBytes":yield_value,
+                "lastExpensiveProbeAtMs":now-1_800_000,
+                "nextExpensiveProbeAfterMs":retry});
+            let result = plan(&r, 26 * GIB).unwrap();
+            assert_eq!(result["decision"]["action"], expected);
+            assert_eq!(
+                result["decision"]["reason"],
+                if expected {
+                    "SOFT_PRESSURE_INCOMPLETE_RETRY"
+                } else {
+                    "SOFT_PRESSURE_COOLDOWN"
+                }
+            );
+            assert_eq!(plan(&r, 30 * GIB).unwrap()["decision"]["action"], false);
+            assert_eq!(
+                plan(&r, 20 * GIB).unwrap()["decision"]["reason"],
+                "HARD_FLOOR_REACHED"
+            );
+        }
+        r["state"]["nextExpensiveProbeAfterMs"] = json!(now);
+        r["state"].as_object_mut().unwrap().remove("lastYieldBytes");
+        assert_eq!(plan(&r, 26 * GIB).unwrap()["decision"]["action"], false);
+        r["state"]["lastYieldBytes"] = Value::Null;
+        r["state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("lastExpensiveProbeAtMs");
+        assert_ne!(
+            plan(&r, 26 * GIB).unwrap()["decision"]["reason"],
+            "SOFT_PRESSURE_INCOMPLETE_RETRY"
         );
     }
 
