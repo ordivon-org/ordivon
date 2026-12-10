@@ -144,7 +144,10 @@ fn evaluate_heartbeat(
 pub enum ReceiptDisposition {
     Deployed,
     RolledBack,
-    NotCommitted,
+    /// Qualified zero-dispatch no-effect receipt.
+    NotCommittedBeforeDispatch,
+    /// Qualified no-commit receipt after the durable dispatch boundary.
+    NotCommittedAfterDispatch,
     RollbackFailed,
     ReconciliationRequired,
 }
@@ -165,7 +168,7 @@ pub struct EffectSnapshot {
     pub terminal: bool,
     /// A `RELEASE_OPERATOR_DISPATCH_ISSUED` event was durably committed.
     pub dispatch_issued: bool,
-    /// The admission-created reservation is still active/held.
+    /// The admission-created reservation is still active (not held or released).
     pub reservation_active: bool,
     /// Immutable receipt readback, if any.
     pub receipt: ReceiptStanding,
@@ -194,6 +197,9 @@ pub fn decide(snapshot: EffectSnapshot) -> DispatcherAction {
     if snapshot.terminal {
         return DispatcherAction::Idle;
     }
+    if !snapshot.reservation_active {
+        return DispatcherAction::ReconcileOnly;
+    }
     match (snapshot.dispatch_issued, snapshot.receipt) {
         (true, ReceiptStanding::Observed(ReceiptDisposition::Deployed)) => {
             DispatcherAction::SettleDeployed
@@ -201,7 +207,10 @@ pub fn decide(snapshot: EffectSnapshot) -> DispatcherAction {
         (true, ReceiptStanding::Observed(ReceiptDisposition::RolledBack)) => {
             DispatcherAction::SettleRolledBack
         }
-        // A physical boundary was already crossed: absence, ambiguity and
+        (true, ReceiptStanding::Observed(ReceiptDisposition::NotCommittedAfterDispatch)) => {
+            DispatcherAction::SettleNotCommitted
+        }
+        // A durable dispatch boundary was already crossed: absence, ambiguity and
         // pre-dispatch outcomes can only be reconciled, never re-executed.
         (true, ReceiptStanding::Unobserved | ReceiptStanding::Ambiguous) => {
             DispatcherAction::ReconcileOnly
@@ -209,35 +218,32 @@ pub fn decide(snapshot: EffectSnapshot) -> DispatcherAction {
         (
             true,
             ReceiptStanding::Observed(
-                ReceiptDisposition::NotCommitted
+                ReceiptDisposition::NotCommittedBeforeDispatch
                 | ReceiptDisposition::RollbackFailed
                 | ReceiptDisposition::ReconciliationRequired,
             ),
         ) => DispatcherAction::ReconcileOnly,
         // No dispatch boundary was crossed.  An authoritative pre-dispatch
         // receipt may settle the Job without any host effect.
-        (false, ReceiptStanding::Observed(ReceiptDisposition::NotCommitted)) => {
+        (false, ReceiptStanding::Observed(ReceiptDisposition::NotCommittedBeforeDispatch)) => {
             DispatcherAction::SettleNotCommitted
         }
-        (false, ReceiptStanding::Observed(ReceiptDisposition::RolledBack)) => {
-            DispatcherAction::SettleRolledBack
-        }
-        // Deployed without dispatch is impossible evidence, and ambiguity is
+        // A receipt requiring dispatch without that boundary is contradictory,
+        // and ambiguity is
         // never authority.
         (
             false,
             ReceiptStanding::Observed(
                 ReceiptDisposition::Deployed
+                | ReceiptDisposition::RolledBack
+                | ReceiptDisposition::NotCommittedAfterDispatch
                 | ReceiptDisposition::RollbackFailed
                 | ReceiptDisposition::ReconciliationRequired,
             )
             | ReceiptStanding::Ambiguous,
         ) => DispatcherAction::ReconcileOnly,
         // A missing durable reservation is corruption, not a dispatch grant.
-        (false, ReceiptStanding::Unobserved) if snapshot.reservation_active => {
-            DispatcherAction::ClaimAndDispatch
-        }
-        (false, ReceiptStanding::Unobserved) => DispatcherAction::ReconcileOnly,
+        (false, ReceiptStanding::Unobserved) => DispatcherAction::ClaimAndDispatch,
     }
 }
 
@@ -281,7 +287,7 @@ mod tests {
         for receipt in [
             ReceiptStanding::Unobserved,
             ReceiptStanding::Ambiguous,
-            ReceiptStanding::Observed(ReceiptDisposition::NotCommitted),
+            ReceiptStanding::Observed(ReceiptDisposition::NotCommittedBeforeDispatch),
             ReceiptStanding::Observed(ReceiptDisposition::RollbackFailed),
             ReceiptStanding::Observed(ReceiptDisposition::ReconciliationRequired),
         ] {
@@ -312,7 +318,7 @@ mod tests {
                 false,
                 false,
                 true,
-                ReceiptStanding::Observed(ReceiptDisposition::NotCommitted)
+                ReceiptStanding::Observed(ReceiptDisposition::NotCommittedBeforeDispatch)
             )),
             DispatcherAction::SettleNotCommitted
         );
@@ -323,8 +329,61 @@ mod tests {
                 true,
                 ReceiptStanding::Observed(ReceiptDisposition::RolledBack)
             )),
-            DispatcherAction::SettleRolledBack
+            DispatcherAction::ReconcileOnly
         );
+    }
+
+    #[test]
+    fn settlement_requires_dispatch_for_rollback() {
+        assert_eq!(
+            decide(snapshot(
+                false,
+                false,
+                true,
+                ReceiptStanding::Observed(ReceiptDisposition::RolledBack)
+            )),
+            DispatcherAction::ReconcileOnly
+        );
+    }
+
+    #[test]
+    fn settlement_requires_active_reservation() {
+        assert_eq!(
+            decide(snapshot(
+                false,
+                true,
+                false,
+                ReceiptStanding::Observed(ReceiptDisposition::Deployed)
+            )),
+            DispatcherAction::ReconcileOnly
+        );
+    }
+
+    #[test]
+    fn qualified_not_committed_receipts_require_their_exact_dispatch_boundary() {
+        for (receipt, dispatch) in [
+            (ReceiptDisposition::NotCommittedBeforeDispatch, false),
+            (ReceiptDisposition::NotCommittedAfterDispatch, true),
+        ] {
+            assert_eq!(
+                decide(snapshot(
+                    false,
+                    dispatch,
+                    true,
+                    ReceiptStanding::Observed(receipt)
+                )),
+                DispatcherAction::SettleNotCommitted
+            );
+            assert_eq!(
+                decide(snapshot(
+                    false,
+                    !dispatch,
+                    true,
+                    ReceiptStanding::Observed(receipt)
+                )),
+                DispatcherAction::ReconcileOnly
+            );
+        }
     }
 
     #[test]
@@ -426,11 +485,13 @@ mod tests {
                 .is_none()
         );
         assert!(DispatcherProbe::heartbeat(absolute.clone(), Duration::ZERO).is_none());
-        assert!(DispatcherProbe::heartbeat(
-            absolute.join("..").join("escape.json"),
-            Duration::from_secs(9)
-        )
-        .is_none());
+        assert!(
+            DispatcherProbe::heartbeat(
+                absolute.join("..").join("escape.json"),
+                Duration::from_secs(9)
+            )
+            .is_none()
+        );
         assert!(DispatcherProbe::heartbeat(absolute, Duration::from_secs(9)).is_some());
     }
 }
@@ -613,21 +674,22 @@ mod kani_proofs {
             1 => ReceiptStanding::Ambiguous,
             2 => ReceiptStanding::Observed(ReceiptDisposition::Deployed),
             3 => ReceiptStanding::Observed(ReceiptDisposition::RolledBack),
-            4 => ReceiptStanding::Observed(ReceiptDisposition::NotCommitted),
+            4 => ReceiptStanding::Observed(ReceiptDisposition::NotCommittedBeforeDispatch),
             5 => ReceiptStanding::Observed(ReceiptDisposition::RollbackFailed),
-            _ => ReceiptStanding::Observed(ReceiptDisposition::ReconciliationRequired),
+            6 => ReceiptStanding::Observed(ReceiptDisposition::ReconciliationRequired),
+            _ => ReceiptStanding::Observed(ReceiptDisposition::NotCommittedAfterDispatch),
         }
     }
 
     /// Symbolic proof over the actual `decide` implementation: every boolean
-    /// fact and all seven receipt standings (2^3 * 7 = 56 cases).
+    /// fact and all eight receipt standings (2^3 * 8 = 64 cases).
     #[kani::proof]
     fn proof_release_dispatch_safety_envelope() {
         let terminal: bool = kani::any();
         let dispatch_issued: bool = kani::any();
         let reservation_active: bool = kani::any();
         let receipt_id: u8 = kani::any();
-        kani::assume(receipt_id < 7);
+        kani::assume(receipt_id < 8);
         let receipt = receipt_from_id(receipt_id);
         let action = decide(EffectSnapshot {
             terminal,
@@ -658,6 +720,28 @@ mod kani_proofs {
             assert!(matches!(
                 receipt,
                 ReceiptStanding::Observed(ReceiptDisposition::Deployed)
+            ));
+        }
+        if !terminal && !reservation_active {
+            assert_eq!(action, DispatcherAction::ReconcileOnly);
+        }
+        if action == DispatcherAction::SettleRolledBack {
+            assert!(dispatch_issued);
+            assert!(matches!(
+                receipt,
+                ReceiptStanding::Observed(ReceiptDisposition::RolledBack)
+            ));
+        }
+        if action == DispatcherAction::SettleNotCommitted {
+            assert!(matches!(
+                (dispatch_issued, receipt),
+                (
+                    false,
+                    ReceiptStanding::Observed(ReceiptDisposition::NotCommittedBeforeDispatch)
+                ) | (
+                    true,
+                    ReceiptStanding::Observed(ReceiptDisposition::NotCommittedAfterDispatch)
+                )
             ));
         }
         if matches!(receipt, ReceiptStanding::Ambiguous) {
