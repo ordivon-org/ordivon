@@ -797,6 +797,11 @@ contract_ref = "fixture/harness.py"
           '{"mappings":[{"mode":"move","standing":"DEPLOYED",'
           '"sourcePaths":["old/root/"],"targetPaths":["fixture/runtime/"]}]}')
     rust = write("fixture/runtime/issuer.rs", "// original test\n")
+    # Exercise more than one bounded native hash batch, with a late
+    # member that cannot be accepted based on the earlier batch.
+    for index in range(65):
+        write(f"fixture/runtime/member_{index:02d}.rs", f"// member {index}\n")
+    late = repo / "fixture/runtime/member_64.rs"
     write("fixture/harness.py", "# witness\n")
     git("add", ".")
     git("commit", "-qm", "qualified source fixture")
@@ -816,6 +821,10 @@ contract_ref = "fixture/harness.py"
     rust.write_bytes(original + b"changed")
     all_reject("differs from exact Git SourceCut")
     rust.write_bytes(original)
+    late_original = late.read_bytes()
+    late.write_bytes(late_original + b"changed")
+    all_reject("differs from exact Git SourceCut")
+    late.write_bytes(late_original)
     extra = write("fixture/runtime/extra.rs", "// new member\n")
     all_reject("Rust membership differs")
     extra.unlink()

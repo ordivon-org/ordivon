@@ -100,22 +100,43 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
 
     verified: set[str] = set()
 
+    def verify_files(relatives) -> None:
+        pending = []
+        for relative in relatives:
+            rel = _canonical(relative)
+            if rel in verified:
+                continue
+            path = repo / rel
+            identity = tree.get(rel)
+            category = "executed producer source" if rel.endswith(".py") else "verification contract"
+            if (identity is None or identity[0] not in ("100644", "100755")
+                    or identity[1] != "blob" or not path.is_file()
+                    or path.is_symlink() or path.resolve() != path):
+                raise ValueError(f"{category} is not a regular Git file: {rel}")
+            mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
+            if mode != identity[0]:
+                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
+            pending.append((rel, identity[2], category))
+            # Bound argv size while sharing one native Git process across
+            # regular files. --no-filters retains physical-byte identity.
+            if len(pending) == 64:
+                verify_batch(pending)
+                pending.clear()
+        if pending:
+            verify_batch(pending)
+
+    def verify_batch(pending: list[tuple[str, str, str]]) -> None:
+        actual = _native(repo, "hash-object", "--no-filters", "--",
+                         *(rel for rel, _, _ in pending)).decode().splitlines()
+        if len(actual) != len(pending):
+            raise ValueError("incomplete Git selector source identity batch")
+        for (rel, expected, category), oid in zip(pending, actual, strict=True):
+            if oid != expected:
+                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
+            verified.add(rel)
+
     def verify_file(relative: object) -> None:
-        rel = _canonical(relative)
-        if rel in verified:
-            return
-        path = repo / rel
-        identity = tree.get(rel)
-        category = "executed producer source" if rel.endswith(".py") else "verification contract"
-        if (identity is None or identity[0] not in ("100644", "100755")
-                or identity[1] != "blob" or not path.is_file()
-                or path.is_symlink() or path.resolve() != path):
-            raise ValueError(f"{category} is not a regular Git file: {rel}")
-        mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
-        actual = _native(repo, "hash-object", "--no-filters", "--", rel).decode().strip()
-        if mode != identity[0] or actual != identity[2]:
-            raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
-        verified.add(rel)
+        verify_files((relative,))
 
     def presence(relative: object) -> None:
         rel = _canonical(relative)
@@ -128,8 +149,7 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         elif path.exists() or path.is_symlink():
             raise ValueError(f"selector source presence differs from exact Git SourceCut: {rel}")
 
-    for rel in control_inputs(scope):
-        verify_file(rel)
+    verify_files(control_inputs(scope))
 
     # Derive witnesses from the existing dependency contract, not a new
     # registry. Parse the committed bytes after their live qualification.
@@ -164,8 +184,7 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
             }
             if not expected or actual != expected:
                 raise ValueError(f"selector Rust membership differs from exact Git SourceCut: {rel}")
-            for member in sorted(expected):
-                verify_file(member)
+            verify_files(sorted(expected))
             scanned.add(rel)
         else:
             verify_file(rel)
