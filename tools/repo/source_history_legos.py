@@ -881,7 +881,17 @@ def owner_slice(projection: dict, owner: str) -> dict:
         raise ValueError("invalid source-bound Owner universe")
     if owner not in declared:
         raise ValueError(f"unknown Owner in source history: {owner!r}")
-    if any(name not in declared for item in records for name in item["owners"]):
+
+    bound = (
+        set(declared)
+        if type(declared) is list and all(type(name) is str for name in declared)
+        else None
+    )
+    if any(
+        name not in (bound if bound is not None and type(name) is str else declared)
+        for item in records
+        for name in item["owners"]
+    ):
         raise ValueError("unbound historical Owner membership")
     global_counts = collections.Counter(item["side"] for item in records)
     if {side: global_counts[side] for side in ("local", "remote")} != projection["counts"]:
