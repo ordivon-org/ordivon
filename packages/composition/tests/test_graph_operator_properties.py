@@ -122,21 +122,6 @@ def test_long_lego_dependency_chain(cyclic: bool) -> None:
         assert compile_manifest(manifest)["stageOrder"] == [f"stage:{n:04d}" for n in range(1500)]
 
 
-def test_ready_successor_precedes_unrelated_late_root() -> None:
-    """Canonical topological priority must survive replacing the DAG engine."""
-    manifest = _manifest_for_graph(3, set())
-    manifest["stages"] = [
-        {**manifest["stages"][0], "id": "stage:z", "dependsOn": []},
-        {**manifest["stages"][1], "id": "stage:a", "dependsOn": []},
-        {**manifest["stages"][2], "id": "stage:b", "dependsOn": ["stage:a"]},
-    ]
-    assert compile_manifest(manifest)["stageOrder"] == [
-        "stage:a",
-        "stage:b",
-        "stage:z",
-    ]
-
-
 def test_all_three_node_directed_graphs_match_permutation_oracle() -> None:
     """Bounded exhaustive LEGO graph proof independent of graphlib's algorithm.
 
@@ -175,6 +160,16 @@ def test_all_three_node_directed_graphs_match_permutation_oracle() -> None:
                 permutation.index(source) < permutation.index(target) for target, source in edges
             )
         ]
+        expected_order = list(min(valid_orders)) if valid_orders else None
+        rows_by_id = {row["id"]: row for row in stages}
+        for input_order in permutations(names):
+            rows = [rows_by_id[name] for name in input_order]
+            if expected_order is None:
+                with pytest.raises(CircuitContractError):
+                    compiler._topological_order(rows)
+            else:
+                assert compiler._topological_order(rows) == expected_order
+
         if not valid_orders:
             cycle_count += 1
             with pytest.raises(CircuitContractError, match="dependency cycle"):
