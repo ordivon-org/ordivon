@@ -27,31 +27,19 @@ from tests.run_fixtures import (
     MutableClock, provider_contract as contract, provider_state as state, provider_failure, provider_result,
 )
 from tests.pg_test_support import PostgresHarnessStoreCase
+from tests.run_fixtures import observation_intent
 
 
 class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
     def test_unresolved_tool_cannot_be_replaced_by_new_intent(self) -> None:
         """Original PG must not forget a pending or UNKNOWN physical Tool."""
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        first = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-unsettled-first",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-unsettled-first",
-            tool_call_id="tool-call:pg-unsettled-first",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "first"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-unsettled-first",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        first = observation_intent(
+            run, binding, 'pg-unsettled-first',
+            call_digest=canonical_digest({'toolCall': 'first'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(first)
@@ -177,26 +165,14 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
     def test_issued_epoch_rejects_reused_runtime_client_request_id(self) -> None:
         """A second prepared Intent cannot reuse the first Runtime Job key."""
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        first = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:duplicate-epoch-a",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:duplicate-epoch-a",
-            tool_call_id="tool-call:duplicate-epoch-a",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"call": "a"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"path": "first"}),
-            client_request_id="request:duplicate-runtime-epoch",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        first = observation_intent(
+            run, binding, 'duplicate-epoch-a',
+            call_digest=canonical_digest({'call': 'a'}),
+            arguments_digest=canonical_digest({'path': 'first'}),
             created_at_ms=clock(),
+            client_request_id='request:duplicate-runtime-epoch',
         )
         continuity.prepare_tool_step(first)
         observed = {
@@ -278,10 +254,7 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
         each other while original PG cannot certify the Provider outcome.
         """
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         claimed = continuity.claim_provider_call(
             source=continuity.assignment_provider_source(),
             turn_id="turn:pg-unsettled-provider",
@@ -295,20 +268,10 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
         )
         self.assertEqual(claimed.record.status.value, "claimed")
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-while-provider-unsettled",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-while-provider-unsettled",
-            tool_call_id="tool-call:pg-while-provider-unsettled",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "while-provider-unsettled"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-while-provider-unsettled",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-while-provider-unsettled',
+            call_digest=canonical_digest({'toolCall': 'while-provider-unsettled'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         revision = self.store.load_run(run.harness_run_id).revision
@@ -338,10 +301,7 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
     def test_settled_provider_does_not_block_normal_tool_admission(self) -> None:
         """A complete Provider is not an unresolved effect; no overblocking."""
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         claimed = continuity.claim_provider_call(
             source=continuity.assignment_provider_source(),
             turn_id="turn:pg-provider-completed",
@@ -359,20 +319,10 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
         )
         self.assertEqual(completed.record.status.value, "completed")
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-after-provider-completed",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-after-provider-completed",
-            tool_call_id="tool-call:pg-after-provider-completed",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "after-provider-completed"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-after-provider-completed",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-after-provider-completed',
+            call_digest=canonical_digest({'toolCall': 'after-provider-completed'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -381,25 +331,12 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
     def test_pending_tool_cannot_admit_new_provider_claim(self) -> None:
         """Provider may not dispatch while an older Tool effect is pending."""
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-pending-before-provider",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-pending-before-provider",
-            tool_call_id="tool-call:pg-pending-before-provider",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "pending-before-provider"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-pending-before-provider",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-pending-before-provider',
+            call_digest=canonical_digest({'toolCall': 'pending-before-provider'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         pending_snapshot = continuity.prepare_tool_step(intent)
@@ -459,21 +396,12 @@ class PostgresHarnessContinuityTests(PostgresHarnessStoreCase):
         legacy = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
         legacy.bind_state(state())
         binding = legacy.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:legacy-tool-before-provider",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:legacy-tool-before-provider",
-            tool_call_id="tool-call:legacy-tool-before-provider",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "legacy-before-provider"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:legacy-before-provider",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'legacy-tool-before-provider',
+            call_digest=canonical_digest({'toolCall': 'legacy-before-provider'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
+            client_request_id='request:legacy-before-provider',
         )
         snapshot = legacy.prepare_tool_step(intent)
         claim_args = dict(

@@ -19,7 +19,7 @@ from ordivon_harness.store_errors import (
     HarnessTerminalConflict,
 )
 from ordivon_harness.protocol import (
-    HarnessRecoveryConsequence, HarnessToolStepIntent, HarnessToolStepReceipt,
+    HarnessToolStepReceipt,
     HarnessToolStepStatus,
 )
 import tests.run_fixtures as tool_fixture
@@ -28,9 +28,10 @@ from ordivon_harness.store import (
 )
 from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from tests.run_fixtures import (
-    MutableClock, provider_contract as contract, provider_state as state,
+    provider_contract as contract,
 )
 from tests.pg_test_support import PostgresHarnessStoreCase
+from tests.run_fixtures import observation_intent
 
 
 class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
@@ -76,25 +77,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         identity must remain visible for a future authenticated Owner lookup.
         """
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-nonterminal-inspection",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-nonterminal-inspection",
-            tool_call_id="tool-call:pg-nonterminal-inspection",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"call": "pg-nonterminal-inspection"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-nonterminal-inspection",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-nonterminal-inspection',
+            call_digest=canonical_digest({'call': 'pg-nonterminal-inspection'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -116,10 +104,7 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         same full-history diagnostic even when Run is not terminal.
         """
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         claimed = continuity.claim_provider_call(
             source=continuity.assignment_provider_source(),
             turn_id="turn:pg-nonterminal-provider",
@@ -154,10 +139,7 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from unittest.mock import patch
 
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         original = self.store.list_run_events
         once = False
 
@@ -361,25 +343,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.ordivon.run_contract import AgentLoopResult, RunStopCode
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:stopped-unknown-owner",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:stopped-unknown-owner",
-            tool_call_id="tool-call:stopped-unknown-owner",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"call": "stopped-unknown-owner"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"path": "README.md"}),
-            client_request_id="request:stopped-unknown-owner",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'stopped-unknown-owner',
+            call_digest=canonical_digest({'call': 'stopped-unknown-owner'}),
+            arguments_digest=canonical_digest({'path': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -497,10 +466,7 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.store_errors import HarnessTerminalConflict
 
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         claimed = continuity.claim_provider_call(
             source=continuity.assignment_provider_source(),
             turn_id="turn:pg-terminal-claimed-provider",
@@ -546,25 +512,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.store_errors import HarnessTerminalConflict
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-terminal-prepared",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-terminal-prepared",
-            tool_call_id="tool-call:pg-terminal-prepared",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"tool": "pg-terminal-prepared"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-terminal-prepared",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-terminal-prepared',
+            call_digest=canonical_digest({'tool': 'pg-terminal-prepared'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -643,25 +596,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.store_errors import HarnessTerminalConflict
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:false-terminal-completed",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:false-terminal-completed",
-            tool_call_id="tool-call:false-terminal-completed",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "false-terminal-completed"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:false-terminal-completed",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'false-terminal-completed',
+            call_digest=canonical_digest({'toolCall': 'false-terminal-completed'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -709,25 +649,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.ordivon.run_contract import AgentLoopResult, RunStopCode
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:failed-hold",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:failed-hold",
-            tool_call_id="tool-call:failed-hold",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "failed-hold"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:failed-hold",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'failed-hold',
+            call_digest=canonical_digest({'toolCall': 'failed-hold'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -781,25 +708,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.store_errors import HarnessTerminalConflict
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-quarantine-unknown",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-quarantine-unknown",
-            tool_call_id="tool-call:pg-quarantine-unknown",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"tool": "pg-quarantine-unknown"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"path": "README.md"}),
-            client_request_id="request:pg-quarantine-unknown",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-quarantine-unknown',
+            call_digest=canonical_digest({'tool': 'pg-quarantine-unknown'}),
+            arguments_digest=canonical_digest({'path': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -942,10 +856,7 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.store_errors import HarnessJournalCorruption
 
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         continuity.claim_provider_call(
             source=continuity.assignment_provider_source(),
             turn_id="turn:pg-foreign-completed-pending-provider",
@@ -1000,25 +911,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         from ordivon_harness.store_errors import HarnessTerminalConflict
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:spoofed-unknown",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:spoofed-unknown",
-            tool_call_id="tool-call:spoofed-unknown",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"tool": "spoofed-unknown"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"path": "README.md"}),
-            client_request_id="request:spoofed-unknown",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'spoofed-unknown',
+            call_digest=canonical_digest({'tool': 'spoofed-unknown'}),
+            arguments_digest=canonical_digest({'path': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -1052,25 +950,12 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         )
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:finalization-001",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:finalization-001",
-            tool_call_id="tool-call:finalization-001",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "finalization-001"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:finalization-001",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'finalization-001',
+            call_digest=canonical_digest({'toolCall': 'finalization-001'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)

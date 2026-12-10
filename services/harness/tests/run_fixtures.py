@@ -12,7 +12,9 @@ from ordivon_harness.ordivon.model import (
     ScriptedTurnAdapter, static_provider_request_digest,
 )
 
-from ordivon_harness.protocol import HarnessProviderCallFailureReceipt
+from ordivon_harness.protocol import (
+    HarnessProviderCallFailureReceipt, HarnessRecoveryConsequence, HarnessToolStepIntent,
+)
 from ordivon_harness.run_state import HarnessRunState
 
 DIGEST_A = "sha256:" + "a" * 64
@@ -263,4 +265,25 @@ def private_tool_contract():
             allow_model_content=True,
             allow_tool_content=True,
         ),
+    )
+
+
+def observation_intent(run, binding, suffix, *, call_digest, arguments_digest,
+                       created_at_ms, client_request_id=None) -> HarnessToolStepIntent:
+    """Exact shared read-observation fixture; identities and digest inputs stay explicit."""
+    return HarnessToolStepIntent(
+        intent_id=f"harness-tool-step-intent:{suffix}",
+        harness_run_id=run.harness_run_id,
+        assignment_id=binding.assignment_id,
+        assignment_generation=binding.assignment_generation,
+        assignment_digest=binding.assignment_digest,
+        turn_id=f"turn:{suffix}",
+        tool_call_id=f"tool-call:{suffix}",
+        tool_name="workspace.read",
+        tool_call_digest=call_digest,
+        runtime_operation="workspace.read",
+        runtime_arguments_digest=arguments_digest,
+        client_request_id=(f"request:{suffix}" if client_request_id is None else client_request_id),
+        recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        created_at_ms=created_at_ms,
     )

@@ -157,6 +157,16 @@ class FakeNativeWorkspaceClaimRegistry:
 
 @unittest.skipUnless(os.environ.get("HARNESS_PG_TEST_DSN"), "real PG DSN not supplied")
 class PostgresHarnessStoreCase(unittest.TestCase):
+    def bind_run(self, run):
+        from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
+        from tests.run_fixtures import MutableClock, provider_state
+
+        self.store.create_run(run)
+        clock = MutableClock()
+        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
+        continuity.bind_state(provider_state())
+        return clock, continuity
+
     def setUp(self) -> None:
         self.dsn = os.environ["HARNESS_PG_TEST_DSN"]
         self.schema = "hpg_" + uuid.uuid4().hex[:18]

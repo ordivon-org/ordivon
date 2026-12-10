@@ -25,7 +25,7 @@ from ordivon_harness.store_errors import (
     HarnessEventConflict, HarnessLeaseHeld, HarnessObjectCorrupt, HarnessRevisionConflict,
 )
 from ordivon_harness.protocol import (
-    HarnessRecoveryConsequence, HarnessToolStepIntent, HarnessToolStepReceipt,
+    HarnessToolStepReceipt,
     HarnessToolStepStatus,
 )
 from ordivon_harness.ordivon.run_store_port import HarnessSuperseded
@@ -38,6 +38,7 @@ from tests.run_fixtures import (
     MutableClock, provider_contract as contract, provider_state as state,
 )
 from tests.pg_test_support import PostgresHarnessStoreCase
+from tests.run_fixtures import observation_intent
 
 
 class PostgresHarnessStoreTests(PostgresHarnessStoreCase):
@@ -689,10 +690,7 @@ class PostgresHarnessStoreTests(PostgresHarnessStoreCase):
 
     def test_existing_continuity_port_runs_on_postgres_without_sqlite_state(self) -> None:
         run = contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         self.assertTrue(continuity.binding)
         self.assertTrue(self.store.doctor()["healthy"])
         # New connection replays the exact persisted Agent continuity state.
@@ -759,25 +757,12 @@ class PostgresHarnessStoreTests(PostgresHarnessStoreCase):
     def test_pg_tool_intent_receipt_fencing_survives_reconnection(self) -> None:
         """H04 native Tool consumer, not just an abstract PG event Store."""
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-proof-001",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-proof-001",
-            tool_call_id="tool-call:pg-proof-001",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "pg-proof"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-proof-001",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-proof-001',
+            call_digest=canonical_digest({'toolCall': 'pg-proof'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
@@ -816,25 +801,12 @@ class PostgresHarnessStoreTests(PostgresHarnessStoreCase):
         from psycopg import errors
 
         run = tool_fixture.private_tool_contract()
-        self.store.create_run(run)
-        clock = MutableClock()
-        continuity = EventSourcedRunContinuity(self.store, run, clock_ms=clock)
-        continuity.bind_state(state())
+        clock, continuity = self.bind_run(run)
         binding = continuity.binding
-        intent = HarnessToolStepIntent(
-            intent_id="harness-tool-step-intent:pg-native-cut-r24",
-            harness_run_id=run.harness_run_id,
-            assignment_id=binding.assignment_id,
-            assignment_generation=binding.assignment_generation,
-            assignment_digest=binding.assignment_digest,
-            turn_id="turn:pg-native-cut-r24",
-            tool_call_id="tool-call:pg-native-cut-r24",
-            tool_name="workspace.read",
-            tool_call_digest=canonical_digest({"toolCall": "pg-native-cut-r24"}),
-            runtime_operation="workspace.read",
-            runtime_arguments_digest=canonical_digest({"relativePath": "README.md"}),
-            client_request_id="request:pg-native-cut-r24",
-            recovery_consequence=HarnessRecoveryConsequence.OBSERVATION_ONLY,
+        intent = observation_intent(
+            run, binding, 'pg-native-cut-r24',
+            call_digest=canonical_digest({'toolCall': 'pg-native-cut-r24'}),
+            arguments_digest=canonical_digest({'relativePath': 'README.md'}),
             created_at_ms=clock(),
         )
         continuity.prepare_tool_step(intent)
