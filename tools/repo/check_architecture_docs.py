@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from bisect import bisect_left
 import hashlib
 import json
 import math
@@ -976,10 +977,20 @@ def project_owner_lego_source_change(
         for node in view["vertices"] for anchor in node["sourceAnchors"]
     }
     unindexed = changed_paths - visible_anchors - plan_paths
+    # Equal owner prefixes have identical unindexed-source observations.
+    # Sorted paths make each exact directory-prefix witness a lower bound.
+    unindexed_paths = sorted(unindexed)
+    owner_hits: dict[str, bool] = {}
     rows = []
     for ref in sorted(new_nodes):
         owner = ref.split("/planning/", 1)[0]
-        owner_unindexed = any(path.startswith(owner + "/") for path in unindexed)
+        if owner not in owner_hits:
+            prefix = owner + "/"
+            index = bisect_left(unindexed_paths, prefix)
+            owner_hits[owner] = (
+                index < len(unindexed_paths) and unindexed_paths[index].startswith(prefix)
+            )
+        owner_unindexed = owner_hits[owner]
         status = (
             "RECHECK_REQUIRED" if ref in affected
             else "UNKNOWN" if owner_unindexed or ref in potential
