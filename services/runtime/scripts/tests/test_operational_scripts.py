@@ -306,6 +306,10 @@ class OperationalScriptTests(unittest.TestCase):
             capture_output=True,
         )
         self.assertIn("lifecycle inner-loop: non-qualifying", result.stdout.lower())
+        # Observe the actual native unittest runner, not shell source spelling.
+        for module in ("test_pg_workspace_reclaim", "test_pg_cache_pressure_cycle",
+                       "test_pg_buildcache_eviction_contract"):
+            self.assertIn(module + ".", result.stderr)
 
     def test_owner_environment_extended_reuses_a_complete_offline_environment(self) -> None:
         owner = (REPO / "scripts/owner-environment").read_text(encoding="utf-8")

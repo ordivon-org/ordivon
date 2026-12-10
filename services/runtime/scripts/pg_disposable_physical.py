@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,6 +213,11 @@ def verify_native_selection(
         if line.startswith("test ") or line.startswith("test result:"):
             print(line[:230])
     if result.returncode:
+        # Diagnostics are not receipts. Retain libtest's bounded failure
+        # locations separately so missing fixture capabilities can be diagnosed.
+        for line in result.stdout.splitlines():
+            if "panicked at " in line and len(line) <= 500:
+                print("PG_FAILURE_LOCATION:", line, file=sys.stderr)
         raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
     count = exact_test_count(result.stdout, expected)
     print(f"PG_LIBTEST_ARTIFACT_SHA256={digest}")
@@ -234,11 +240,18 @@ def explicit_lane(lane: str) -> int:
     env.pop("ORDIVON_PG_TEST_DSN" if stage else "ORDIVON_PG_STAGE_TEST_DSN", None)
     if quint and not shutil.which("quint", path=env.get("PATH")):
         raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
-    count = verify_native_selection(
-        compile_pg_test_binary(cargo, env, quint=quint),
-        env,
-        identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
-    )
+    # The full native inventory includes the original Harness source consumer.
+    # Reuse the same locked fixture as the existing disposable lane.
+    context = (nullcontext(None) if stage or quint else
+               tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp"))
+    with context as private:
+        if private is not None:
+            env = prepare_harness_python(env, Path(private))
+        count = verify_native_selection(
+            compile_pg_test_binary(cargo, env, quint=quint),
+            env,
+            identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
+        )
     label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
     print(f"{label}_PG18_PASS={count}/{count}")
     return 0
@@ -289,22 +302,16 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
     return env
 
 
-def main(*, quint: bool = False) -> int:
+@contextmanager
+def disposable_postgres():
     if sys.platform != "linux":
         raise RuntimeError("disposable PG18 fixture supports Linux only")
     initdb = shutil.which("initdb")
     pg_ctl = shutil.which("pg_ctl")
-    cargo = shutil.which("cargo")
-    if not all((initdb, pg_ctl, cargo)):
-        raise RuntimeError("initdb, pg_ctl and cargo must be installed")
-    if quint and not shutil.which("quint"):
-        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
+    if not initdb or not pg_ctl:
+        raise RuntimeError("initdb and pg_ctl must be installed")
     prefix: list[str] = []
-    with (
-        tempfile.TemporaryDirectory(prefix="ordivon-pg18-", dir="/var/tmp") as raw,
-        tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp") as python_root,
-    ):
-        qualified_env = prepare_harness_python(dict(os.environ), Path(python_root))
+    with tempfile.TemporaryDirectory(prefix="ordivon-pg18-", dir="/var/tmp") as raw:
         root = Path(raw)
         if os.geteuid() == 0:
             import pwd
@@ -352,6 +359,64 @@ def main(*, quint: bool = False) -> int:
                 timeout=60,
             )
             started = True
+            yield root, port
+        finally:
+            if started:
+                run_checked(
+                    prefix + [pg_ctl, "-D", str(data_dir), "-m", "immediate", "-w", "stop"],
+                    timeout=45,
+                )
+    print("DISPOSABLE_POSTGRESQL_STOPPED_AND_REMOVED=1")
+
+
+def reclaim_tests() -> int:
+    """Consume the existing socket-only native Python tests, never an external DSN."""
+    createdb = shutil.which("createdb")
+    if not createdb:
+        raise RuntimeError("createdb must be installed")
+    # The invoking Owner Python is already hash-locked by owner-environment.
+    with disposable_postgres() as (root, port):
+        # Do not let libpq environment defaults redirect either native consumer.
+        clean = {key: value for key, value in os.environ.items()
+                 if not key.startswith("PG")}
+        env = fixture_environment(clean, root, port)
+        env["ORDIVON_PG_RECLAIM_TEST_DSN"] = (
+            f"host={root} port={port} user=postgres dbname=ordivon_reclaim_test"
+        )
+        subprocess.run([createdb, "-h", str(root), "-p", str(port), "-U", "postgres",
+                        "--maintenance-db=postgres", "ordivon_reclaim_test"],
+                       env=env, timeout=30, check=True)
+        # Use native unittest discovery of the two existing physical classes,
+        # not the other Reclaimer tests or a second runner. Reject skip evidence.
+        command = [sys.executable, "-c", (
+            "import sys, unittest; "
+            "from pathlib import Path; "
+            "sys.path.insert(0, str(Path('scripts/tests').resolve())); "
+            "from test_pg_workspace_activity_generation import NativeWorkspaceActivityGenerationTests; "
+            "from test_pg_workspace_reclaim import NativeReclaimerWriterTests; "
+            "loader=unittest.defaultTestLoader; "
+            "suite=unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in "
+            "(NativeWorkspaceActivityGenerationTests, NativeReclaimerWriterTests)); "
+            "expected=suite.countTestCases(); "
+            "result=unittest.TextTestRunner(verbosity=2).run(suite); "
+            "sys.exit(0 if expected and result.testsRun==expected and result.wasSuccessful() "
+            "and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses else 1)"
+        )]
+        result = subprocess.run(command, cwd=ROOT, env=env, timeout=120, check=False)
+        if result.returncode:
+            raise RuntimeError(f"native Reclaimer verification failed (exit={result.returncode})")
+    return 0
+
+
+def main(*, quint: bool = False) -> int:
+    cargo = shutil.which("cargo")
+    if not cargo:
+        raise RuntimeError("cargo must be installed")
+    if quint and not shutil.which("quint"):
+        raise RuntimeError("Quint must be provided by the existing pinned formal toolchain")
+    with tempfile.TemporaryDirectory(prefix="ordivon-pg18-harness-", dir="/var/tmp") as python_root:
+        qualified_env = prepare_harness_python(dict(os.environ), Path(python_root))
+        with disposable_postgres() as (root, port):
             source = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
             dirty = bool(subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain"], text=True).strip())
             print(f"sourceCut={source} standing={'DIRTY_UNQUALIFIED' if dirty else 'CLEAN'}")
@@ -367,13 +432,6 @@ def main(*, quint: bool = False) -> int:
                     compiled, fixture_env, identity=WINDOWS_PG_WITNESS_CASE
                 )
                 print(f"DISPOSABLE_WINDOWS_PG_WITNESS_PASS={n}/{n}")
-        finally:
-            if started:
-                run_checked(
-                    prefix + [pg_ctl, "-D", str(data_dir), "-m", "immediate", "-w", "stop"],
-                    timeout=45,
-                )
-    print("DISPOSABLE_POSTGRESQL_STOPPED_AND_REMOVED=1")
     return 0
 
 
@@ -382,11 +440,13 @@ if __name__ == "__main__":
         args = sys.argv[1:]
         if not args:
             raise SystemExit(main())
+        if args == ["--reclaim"]:
+            raise SystemExit(reclaim_tests())
         if args == ["--quint"]:
             raise SystemExit(main(quint=True))
         if args in (["--physical"], ["--stage"], ["--quint-physical"]):
             raise SystemExit(explicit_lane(args[0]))
-        print("usage: pg_disposable_physical.py [--physical | --stage | --quint | --quint-physical]", file=sys.stderr)
+        print("usage: pg_disposable_physical.py [--physical | --stage | --quint | --quint-physical | --reclaim]", file=sys.stderr)
         raise SystemExit(2)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"PG18_VERIFICATION_UNQUALIFIED: {exc}", file=sys.stderr)
