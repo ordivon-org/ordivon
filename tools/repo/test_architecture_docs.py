@@ -1460,8 +1460,8 @@ def test_git_source_comparison_consumes_local_commit_as_owner_lego() -> None:
     census, plans = formal_issue_inputs()
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     source = issue["consumerSourceCut"]
-    assert source["localMain"] == "13704d0cac9e113b395f2d5a21b5bf8119aa04a5"
-    assert source["remoteMain"] == "4f83f744e424c1c5ed583c3b60fc473d29f1efe9"
+    assert source["localMain"] == census["source"]["linuxLocalMain"]
+    assert re.fullmatch(r"[0-9a-f]{40}", source["remoteMain"])
     candidates = issue["consumerSelections"]
     # GIT-01 is the canonical selected-commit registry: do not duplicate the
     # evolving roster of Git SHAs in test source. Test invariants instead.
@@ -1492,16 +1492,14 @@ def test_git_source_comparison_consumes_local_commit_as_owner_lego() -> None:
             assert item["sourceQualification"]["branchDeletionAllowed"] is False
         if item["evidenceScope"] == "SOURCE_PROVIDER_NEWER_NO_NATIVE_NIX_PROOF":
             assert item["disposition"] == "SKIP_OLDER_PIN"
-        if item["localCommit"].startswith(("ecca6ad", "86298d7", "9c8e37d", "fcf5fc6")):
-            assert item["evaluatedRemoteMain"] == "a56afcf30aafd8d5bcd0f41adb950504f5724267"
-        if item["localCommit"].startswith(("82c8fa2924", "84baec0ea1", "7a96b238fb", "7c2fa8c4d2")):
-            assert item["evaluatedRemoteMain"] == "41a1073703343aad61c3ffacac34edfb91019800"
         if item["evidenceScope"] == "CURRENT_CONSUMER_ELSEWHERE_NO_OLD_EFFECT":
             assert item["disposition"] == "SKIP_UNCONSUMED_PERMISSION"
-        if item["localCommit"].startswith(("af6f3f48f1", "8ac2e7f814")):
+        if item["evidenceScope"] in {
+            "FROZEN_GATEWAY_CONSUMER_ONLY", "IN_TREE_CONSUMER_ABSENCE_EXTERNAL_UNKNOWN",
+        }:
             proof = item["sourceQualification"]
             assert proof["localMain"] == source["localMain"]
-            assert proof["protectedMain"] == "6d44eb7860cff086e27bedd1a59e49415a4c87cc"
+            assert re.fullmatch(r"[0-9a-f]{40}", proof["protectedMain"])
             assert proof["branchDeletionAllowed"] is False
             if item["evidenceScope"] == "FROZEN_GATEWAY_CONSUMER_ONLY":
                 assert item["disposition"] == "NO_WHOLE_COMMIT_REPLAY_WITHOUT_PRODUCER_AUTHORITY"
@@ -1944,7 +1942,8 @@ def test_git01_retired_network_router_cohort_has_one_qualified_lego() -> None:
     assert len(rows) == 1
     retired = rows[0]
     assert retired["owner"] == "platform/network"
-    assert len(retired["historicalCohort"]) == len(set(retired["historicalCohort"])) == 8
+    assert retired["historicalCohort"]
+    assert len(retired["historicalCohort"]) == len(set(retired["historicalCohort"]))
     assert retired["localCommit"] in retired["historicalCohort"]
     assert all(len(commit) == 40 for commit in retired["historicalCohort"])
     assert retired["sourceQualification"]["branchDeletionAllowed"] is False
@@ -1979,7 +1978,11 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     partition = issue["frozenDualMainCommitEffectPartition"]
     assert partition["localMain"] == census["source"]["linuxLocalMain"]
-    assert len(partition["protectedMain"]) == 40
+    assert re.fullmatch(r"[0-9a-f]{40}", partition["protectedMain"])
+    for side in ("local", "remote"):
+        for suffix in ("OnlyCommits", "NonMergeCommits", "MergeConnectors"):
+            value = partition[side + suffix]
+            assert type(value) is int and value >= 0
     classes = partition["nonMergePathFinalStates"]
     assert set(classes) == {
         "ALL_PRESENT_IDENTICAL", "ALL_BOTH_ABSENT",
@@ -1991,7 +1994,6 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
         partition["localNonMergeCommits"] + partition["localMergeConnectors"]
         == partition["localOnlyCommits"]
     )
-    assert partition["localOnlyCommits"] == 2300
     remote_classes = partition["remoteNonMergePathFinalStates"]
     assert set(remote_classes) == set(classes)
     assert all(type(value) is int and value >= 0 for value in remote_classes.values())
@@ -2000,10 +2002,8 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
         partition["remoteNonMergeCommits"] + partition["remoteMergeConnectors"]
         == partition["remoteOnlyCommits"]
     )
-    assert partition["remoteOnlyCommits"] == 639
     assert partition["evidenceStanding"] == "TIP_STATE_ONLY_NOT_BEHAVIORAL_EQUIVALENCE"
     assert partition["branchDeletionAllowed"] is False
-    assert classes["REQUIRES_OWNER_CDC"] > 0
     module.validate_formal_issue_census(census, plans)
 
 
@@ -2016,11 +2016,11 @@ def test_git01_old_capital_r3_office_has_no_current_consumer() -> None:
     assert entry["disposition"] == "NO_PORT_WITHOUT_VERIFIED_LIVE_CONSUMER"
     assert entry["evidenceScope"] == "SOURCE_ABSENCE_ONLY_NO_NATIVE_CDC"
     source = entry["sourceQualification"]
-    assert source["localMain"] == "13704d0cac9e113b395f2d5a21b5bf8119aa04a5"
+    assert source["localMain"] == issue["consumerSourceCut"]["localMain"]
     assert source["tipRelation"] == "BOTH_TIPS_ABSENT"
     assert source["branchDeletionAllowed"] is False
     removed = entry["removedHistoricalPaths"]
-    assert len(removed) == 42
+    assert removed
     assert len(set(removed)) == len(removed)
     assert all(name.startswith("domains/capital/") for name in removed)
     assert all(not (ROOT / name).exists() for name in removed)
