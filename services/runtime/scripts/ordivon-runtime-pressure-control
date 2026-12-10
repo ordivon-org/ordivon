@@ -17,7 +17,7 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 DEFAULT_POLICY = {
     "schemaVersion": 1,
-    "hostStoragePath": "/mnt/d",
+    "hostStoragePath": None,  # Required explicit carrier; never infer a host drive.
     "hardFloorBytes": 20 * 1024**3,
     "softTriggerBytes": 28 * 1024**3,
     "reactionHorizonSeconds": 2 * 3600,

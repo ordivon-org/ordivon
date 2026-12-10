@@ -101,6 +101,19 @@ class PressureControlTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "schemaVersion"):
                 self.module["load_policy"](path)
 
+    def test_pressure_policy_requires_explicit_storage_carrier(self):
+        load = self.module["load_policy"]
+        with tempfile.TemporaryDirectory() as directory:
+            policy_file = Path(directory) / "policy.json"
+            for value in ({}, {"hostStoragePath": None}, {"hostStoragePath": "relative"}):
+                with self.subTest(value=value):
+                    policy_file.write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaisesRegex(RuntimeError, "hostStoragePath must be absolute"):
+                        load(policy_file)
+            policy_file.write_text(json.dumps({"hostStoragePath": directory}), encoding="utf-8")
+            self.assertEqual(load(policy_file)["hostStoragePath"], directory)
+            self.assertEqual(load(POLICY)["hostStoragePath"], self.policy["hostStoragePath"])
+
     def test_policy_separates_hard_floor_from_soft_trigger(self):
         self.assertEqual(self.policy["hardFloorBytes"], 20 * 1024**3)
         self.assertEqual(self.policy["softTriggerBytes"], 28 * 1024**3)
