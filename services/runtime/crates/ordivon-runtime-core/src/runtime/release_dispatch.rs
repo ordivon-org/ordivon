@@ -485,13 +485,11 @@ mod tests {
                 .is_none()
         );
         assert!(DispatcherProbe::heartbeat(absolute.clone(), Duration::ZERO).is_none());
-        assert!(
-            DispatcherProbe::heartbeat(
-                absolute.join("..").join("escape.json"),
-                Duration::from_secs(9)
-            )
-            .is_none()
-        );
+        assert!(DispatcherProbe::heartbeat(
+            absolute.join("..").join("escape.json"),
+            Duration::from_secs(9)
+        )
+        .is_none());
         assert!(DispatcherProbe::heartbeat(absolute, Duration::from_secs(9)).is_some());
     }
 }
