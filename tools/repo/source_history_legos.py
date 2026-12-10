@@ -105,9 +105,9 @@ def _tree_members(raw: bytes) -> dict[str, str]:
 
 
 def _exact_git_trees(
-    repo: Path, cuts: tuple[str, ...], *, scope: str | None = None,
-) -> tuple[tuple[str, str | None], ...]:
-    """Resolve exact root and optional scoped tree identities in one Git batch."""
+    repo: Path, cuts: tuple[str, ...], *, scopes: tuple[str, ...] = (),
+) -> tuple[tuple[str, dict[str, str | None]], ...]:
+    """Resolve exact root and eligible scoped tree identities in one Git batch."""
     import re
 
     object_format = git(repo, "rev-parse", "--show-object-format=storage").strip()
@@ -120,13 +120,13 @@ def _exact_git_trees(
             raise ValueError(f"sourceCut must be an exact {width}-hex Git commit")
     # Keep the existing LF-framed Git batch protocol. A path containing a
     # framing byte is ineligible for this shortcut, never for the full query.
-    if scope is not None and any(c in scope for c in "\n\r\0"):
-        scope = None
+    eligible = tuple(dict.fromkeys(
+        scope for scope in scopes if not any(c in scope for c in "\n\r\0")
+    ))
     queries = []
     for cut in cuts:
         queries.extend((cut, cut + "^{tree}"))
-        if scope is not None:
-            queries.append(cut + ":" + scope)
+        queries.extend(cut + ":" + scope for scope in eligible)
     try:
         rows = subprocess.check_output(
             ["git", "--no-replace-objects", "-C", str(repo),
@@ -138,7 +138,7 @@ def _exact_git_trees(
             rows.pop()
     except subprocess.CalledProcessError as exc:
         raise ValueError("sourceCut is not an exact existing Git commit") from exc
-    stride = 2 if scope is None else 3
+    stride = 2 + len(eligible)
     if len(rows) != stride * len(cuts):
         raise ValueError("sourceCut exact commit/tree batch incomplete")
 
@@ -156,7 +156,8 @@ def _exact_git_trees(
         tree = tree_identity(rows[offset + 1])
         if tree is None:
             raise ValueError("sourceCut exact commit tree unavailable")
-        scoped = tree_identity(rows[offset + 2]) if scope is not None else None
+        scoped = {scope: tree_identity(rows[offset + 2 + j])
+                  for j, scope in enumerate(eligible)}
         trees.append((tree, scoped))
     return tuple(trees)
 
@@ -237,13 +238,13 @@ def require_ancestral_source_cuts(repo: Path, previous_cut: str, current_cut: st
 
 
 def _require_ancestral_source_trees(
-    repo: Path, previous_cut: str, current_cut: str, *, scope: str | None = None,
-) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+    repo: Path, previous_cut: str, current_cut: str, *, scopes: tuple[str, ...] = (),
+) -> tuple[tuple[str, dict[str, str | None]], tuple[str, dict[str, str | None]]]:
     try:
         if previous_cut == current_cut:
-            (tree,) = _exact_git_trees(repo, (previous_cut,), scope=scope)
+            (tree,) = _exact_git_trees(repo, (previous_cut,), scopes=scopes)
             return tree, tree
-        before, after = _exact_git_trees(repo, (previous_cut, current_cut), scope=scope)
+        before, after = _exact_git_trees(repo, (previous_cut, current_cut), scopes=scopes)
     except ValueError as exc:
         raise ValueError(f"sourceCut ancestry requires exact Git commits: {exc}") from exc
     relation = subprocess.run(
@@ -270,29 +271,54 @@ def source_membership_delta(
 
     No runtime/configuration/installed/consumer dependency is discovered here.
     """
-    import hashlib
-    from urllib.parse import quote_from_bytes
+    return source_membership_deltas(
+        repo, previous_cut, current_cut, [prefix], max_members=max_members,
+    )[0]
 
-    scope = (
-        prefix[:-1]
+
+def source_membership_deltas(
+    repo: Path, previous_cut: str, current_cut: str, prefixes: list[str], *,
+    max_members: int = 10000,
+) -> list[dict]:
+    """Observe exact source deltas for one stable repository and cut pair.
+
+    One native Git batch qualifies the roots and all eligible scoped trees.
+    Ancestry and repository identity are shared only within this call.
+    Missing/non-tree scopes still use the native membership boundary checks.
+    """
+    if not prefixes:
+        raise ValueError("source membership batch requires at least one prefix")
+    scopes = tuple(
+        prefix[:-1] for prefix in prefixes
         if isinstance(prefix, str) and prefix.endswith("/")
         and not prefix.startswith("/") and chr(92) not in prefix
         and all(part not in {"", ".", ".."} for part in prefix[:-1].split("/"))
-        else None
     )
-    (before_tree, before_scope), (after_tree, after_scope) = _require_ancestral_source_trees(
-        repo, previous_cut, current_cut, scope=scope,
+    (before_tree, before_scopes), (after_tree, after_scopes) = _require_ancestral_source_trees(
+        repo, previous_cut, current_cut, scopes=scopes,
     )
-    before = _source_membership_at_tree(repo, previous_cut, before_tree, prefix, max_members)
-    # Equal immutable Git trees imply equal complete leaf projections.
-    # A missing/non-tree scope has no equality witness; query both unless
-    # the roots themselves match. The delta consumes only member data/digests.
-    unchanged = before_tree == after_tree or (
-        before_scope is not None and before_scope == after_scope
-    )
-    after = before if unchanged else _source_membership_at_tree(
-        repo, current_cut, after_tree, prefix, max_members,
-    )
+    result = []
+    scope_ref = None
+    for prefix in prefixes:
+        before = _source_membership_at_tree(repo, previous_cut, before_tree, prefix, max_members)
+        before_scope = before_scopes.get(prefix[:-1])
+        after_scope = after_scopes.get(prefix[:-1])
+        unchanged = before_tree == after_tree or (
+            before_scope is not None and before_scope == after_scope
+        )
+        after = before if unchanged else _source_membership_at_tree(
+            repo, current_cut, after_tree, prefix, max_members,
+        )
+        if scope_ref is None:
+            scope_ref = _source_scope_ref(repo)
+        result.append(_source_membership_delta_from_facts(
+            previous_cut, current_cut, prefix, scope_ref, before, after,
+        ))
+    return result
+
+
+def _source_scope_ref(repo: Path) -> str:
+    import hashlib
 
     # A detached Runtime Workspace is a Git *worktree*, not a new source
     # authority. Use the common Git metadata root shared by all worktrees
@@ -312,9 +338,17 @@ def source_membership_delta(
     )
     if not git_common_dir.is_dir():
         raise ValueError("Git common repository path is not a directory")
-    source_scope_ref = "git:repo:" + hashlib.sha256(
+    return "git:repo:" + hashlib.sha256(
         str(git_common_dir).encode("utf-8", "surrogateescape")
     ).hexdigest()
+
+
+
+def _source_membership_delta_from_facts(
+    previous_cut: str, current_cut: str, prefix: str, source_scope_ref: str,
+    before: dict, after: dict,
+) -> dict:
+    from urllib.parse import quote_from_bytes
 
     def ref(kind: str, name: str) -> str:
         # Git paths are bytes, and may contain newlines or invalid UTF-8.
