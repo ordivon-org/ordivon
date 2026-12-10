@@ -4,6 +4,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from jsonschema.validators import validator_for
 from mcp import Client
 from mcp.types import Tool
 
@@ -144,10 +145,13 @@ def test_windows_context_is_dynamic_data_not_gateway_schema_enum() -> None:
             assert "capability.list" not in by_name
             assert "capability.describe" in by_name
             submit = by_name["execution.submit"].input_schema
-            assert "enum" not in submit["properties"]["context"]
             context_schema = submit["properties"]["context"]
-            assert "string" in str(context_schema)
-            assert "object" in str(context_schema)
+            assert "enum" not in context_schema
+            validator = validator_for(submit)(submit).evolve(schema=context_schema)
+            for value in (None, "", "arbitrary-context", {}, {"arbitrary": [1, None]}):
+                assert validator.is_valid(value)
+            for value in (False, 0, 1.25, [], ["arbitrary-context"]):
+                assert not validator.is_valid(value)
             assert "enum" not in submit["properties"]["capability"]
             assert "stdoutLimitBytes" in submit["properties"]
             assert "stderrLimitBytes" in submit["properties"]
