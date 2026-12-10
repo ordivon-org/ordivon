@@ -66,10 +66,24 @@ def owners(repo: Path, canonical_revision: str) -> list[tuple[str, str]]:
 
 
 def current_tree(
-    repo: Path, revision: str, *, prefix: str | None = None
+    repo: Path, revision: str, *, prefix: str | None = None,
+    paths: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
     command = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo),
                "ls-tree", "-z", "--full-tree"]
+    if paths is not None:
+        if prefix is not None:
+            raise ValueError("choose exact paths or a directory prefix, not both")
+        # Exact declared members need neither recursive enumeration nor
+        # unrelated tree objects. Reject noncanonical names as absent.
+        names = {path for path in paths if "\x00" not in path
+                 and all(part not in ("", ".", "..") for part in path.split("/"))}
+        if not names:
+            return {}
+        selected = _tree_members(subprocess.check_output(
+            [*command, revision, "--", *sorted(names)], env=_source_git_env(),
+        ))
+        return {path: value for path, value in selected.items() if path in names}
     raw = subprocess.check_output(
         [*command, "-r", revision, *(["--", prefix] if prefix is not None else [])],
         env=_source_git_env(),
