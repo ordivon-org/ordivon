@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_tempo_is_digest_pinned_private_and_profile_owned() -> None:
+    import yaml
+
     quadlet = (ROOT / "tempo/ordivon-tempo.container").read_text(encoding="utf-8")
-    assert (
-        "Image=docker.io/grafana/tempo@sha256:"
-        "0296560ac66f8a3600d7fb3014a52c189d4d9c3549ad6ff441bf2409855d68d5"
-        in quadlet
-    )
+    image_lines = re.findall(r"^Image=(.+)$", quadlet, re.MULTILINE)
+    assert len(image_lines) == 1
+    image, = image_lines
+    assert re.fullmatch(r"docker\.io/grafana/tempo@sha256:[0-9a-f]{64}", image)
+    play = yaml.safe_load((ROOT / "ansible/observability-traces.yml").read_text())[0]
+    assert play["vars"]["tempo_image"] == image
     assert "Network=host" in quadlet
     assert "User=10001" in quadlet
     assert "Group=10001" in quadlet
