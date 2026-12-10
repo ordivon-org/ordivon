@@ -1,7 +1,7 @@
 """Single-purpose Finance observation worker for an already-authorized, connected Unix peer.
 
 Never registers a listener, installs credentials, grants a caller permission, or retries a read.
-Production activation requires an independently admitted native issuer and a verified worker image.
+Production activation requires an independently admitted native issuer and its protected, versioned release.
 """
 
 from __future__ import annotations
@@ -11,19 +11,17 @@ import fcntl
 import json
 import os
 import re
-import resource
 import select
 import socket
 import stat
 import struct
-import subprocess
 import time
+import sys
 from pathlib import Path
 
 METHOD = "futures_account_configuration"
 AUTH_KIND = "ordivon.finance.binance-read-lease.v1"
-WRAPPER = "/opt/ordivon/source/domains/capital/scripts/capture-binance-usdm-private-r1"
-RELEASE = Path("/usr/lib/ordivon/finance/observer-release")
+RELEASE = Path(sys.prefix).parent / "release-identity"
 STANDINGS = frozenset(
     {
         "SIGNED_READ_CONFIRMED",
@@ -128,34 +126,17 @@ def project_observer_result(exitcode, body):
 
 
 def _fixed_observer(bound):
-    # The verity image owns PATH, source, interpreter, SDK and wrapper. No caller environment,
-    # targets or arguments pass to either the Network readiness check or the one signed read.
-    env = {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "HOME": "/nonexistent",
-        "CREDENTIALS_DIRECTORY": str(bound),
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-    }
-    try:
-        # Keep raw bytes off the journal/disk and bound acquisition, not just JSON parsing.
-        with os.fdopen(os.memfd_create("finance-status", os.MFD_CLOEXEC), "w+b") as output:
-            p = subprocess.run(
-                [WRAPPER, "--check-read-access"],
-                cwd="/",
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                stdout=output,
-                timeout=25,
-                check=False,
-                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (513, 513)),
-            )
-            output.seek(0)
-            return project_observer_result(p.returncode, output.read(513))
-    except OSError, subprocess.TimeoutExpired:
-        return receipt("OBSERVER_DISPATCH_UNCONFIRMED")
+    # This exact process, not a shell, Network Task or shared interpreter, owns signing.
+    # The dedicated native issuer must first complete the credential-free Network checks and
+    # authoritative account-read admission. No general route or older capture is called.
+    from .binance_usdm_private_capture import _read_access_standing
+
+    standing = _read_access_standing(bound)
+    return receipt(
+        standing
+        if isinstance(standing, str) and standing in STANDINGS
+        else "OBSERVER_RESPONSE_UNQUALIFIED"
+    )
 
 
 def _bounded(path, limit):

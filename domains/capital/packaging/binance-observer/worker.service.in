@@ -1,16 +1,14 @@
-# Source-only template. No [Install] or listening socket: ordinary Jobs are not authorized issuers.
+# Prepared source artifact only. No [Install] or listener; no automatic/manual activation.
+# A dedicated, qualified issuer MUST own current ingress admission and credential-free Network preflight.
 [Unit]
 Description=One already-authorized Finance observer request
-AssertPathExists=/usr/lib/ordivon/finance/observer.raw
-AssertPathExists=/etc/ordivon/finance/observer.roothash
+RefuseManualStart=yes
+AssertPathExists=@RELEASE@/release-identity
 
 [Service]
 Type=exec
 DynamicUser=yes
-RootImage=/usr/lib/ordivon/finance/observer.raw
-RootHash=/etc/ordivon/finance/observer.roothash
-RootImagePolicy=root=verity
-ExecStart=/usr/bin/python3 -IB -m ordivon_capital.trading.binance_observer_service
+ExecStart=@RELEASE@/.venv/bin/python -IB -m ordivon_capital.trading.binance_observer_service
 StandardInput=socket
 StandardOutput=null
 StandardError=null
@@ -21,7 +19,7 @@ LoadCredentialEncrypted=generation:ordivon-finance-binance-observer-generation
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-# The immutable image, not the host home, owns the canonical SDK path under /root/external.
+ProtectHome=yes
 PrivateTmp=yes
 RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX AF_INET

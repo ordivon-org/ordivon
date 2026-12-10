@@ -18,7 +18,6 @@ from Crypto.PublicKey import ECC
 from Crypto.Signature import eddsa
 
 from ordivon_capital.trading import binance_observer_service as b
-from ordivon_capital.trading.binance_usdm_private_capture import _read_access_standing
 
 
 def seal(root, name, data):
@@ -122,9 +121,6 @@ def main():
             response.headers["Content-Type"] = "application/json"
             return response
 
-        def signed(bound):
-            return b.receipt(_read_access_standing(bound))
-
         ticket, writer = os.pipe()
         os.write(writer, req.encode())
         os.close(writer)
@@ -138,7 +134,7 @@ def main():
                 incoming(uid, json.dumps(obj).encode(), ticket) as conn,
                 patch.object(requests.adapters.HTTPAdapter, "send", offline),
             ):
-                status = b.serve_one(conn, root, root / "release", signed)
+                status = b.serve_one(conn, root, root / "release", b._fixed_observer)
             assert status == b.receipt(expected), (status, expected, len(calls))
             assert len(calls) == n and not blocked
         # An expired manager-bound grant cannot spend or execute another operation.
@@ -153,7 +149,7 @@ def main():
         )
         (expired / "generation").symlink_to(root / "generation")
         with incoming(uid, json.dumps({"requestId": req}).encode(), ticket) as conn:
-            status = b.serve_one(conn, expired, root / "release", signed)
+            status = b.serve_one(conn, expired, root / "release", b._fixed_observer)
         assert status == b.receipt("PURPOSE_GRANT_NOT_CURRENT") and len(calls) == 1
         os.close(ticket)
         for fd in fds:
@@ -163,6 +159,7 @@ def main():
             {
                 "officialSignedGETsAgainstFixture": len(calls),
                 "offlineSignatureVerified": True,
+                "fixedProductionSignerUsed": True,
                 "realProviderCalls": 0,
                 "networkConnectAttempts": len(blocked),
                 "peerCredentialVerified": True,
