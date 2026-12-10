@@ -136,7 +136,8 @@ def test_research_resolve_binds_exact_current_skill_without_executing_it() -> No
 
 
 @pytest.mark.parametrize(
-    "authority", ["EXECUTION", "ALLOW", "advisory", "arbitrary prose", " ADVISORY", "", None, True, 1, {}]
+    "authority",
+    ["EXECUTION", "ALLOW", "advisory", "arbitrary prose", " ADVISORY", "", None, True, 1, {}],
 )
 def test_research_rejects_non_advisory_skill_authority(authority: Any) -> None:
     response = skill_resolution("paper-lookup")
@@ -175,9 +176,7 @@ def test_research_rejects_missing_skill_authority() -> None:
     del response["resolved"]["instructionAuthority"]
     caller = ResolverCaller({("skills", "skills.resolve"): response}, {"skills"})
     resolved = asyncio.run(
-        GatewayService(caller).capability_resolve(
-            capability="research.literature.discovery"
-        )
+        GatewayService(caller).capability_resolve(capability="research.literature.discovery")
     )
     assert resolved.selected_skill is None
     assert resolved.execution_capability is None
