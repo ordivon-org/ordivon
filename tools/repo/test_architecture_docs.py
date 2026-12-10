@@ -1638,19 +1638,21 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
     nodes = {n["id"]: n for n in plan["nodes"]}
     expected = {
         "RG1_SOURCE": {
-            "tools/repo/test_source_history_identity.py::source_history_legos.history",
-            "tools/repo/test_architecture_docs.py::test_git01_graph_projection_has_exact_repository_owner_lego_registration",
+            "source_history_legos.history",
+            "test_git01_graph_projection_has_exact_repository_owner_lego_registration",
         },
         "RG2_OWNER": {
-            "tools/repo/test_architecture_docs.py::validate_formal_issue_census",
-            "tools/repo/test_lego_graph_laws.py::test_plan_contract_only_change_rechecks_all_declared_lego",
+            "validate_formal_issue_census",
+            "test_plan_contract_only_change_rechecks_all_declared_lego",
         },
     }
     assert set(nodes) == set(expected)
     import ast
     for node_id, bindings in expected.items():
         node = nodes[node_id]
-        assert set(node["consumerBindings"]) == bindings
+        declared = [binding.split("::", 1) for binding in node["consumerBindings"]]
+        assert len(declared) == len(bindings)
+        assert {marker for _, marker in declared} == bindings
         assert declared_values(node, FIELDS["CONSUMER"]) == ["consumerBindings"]
         assert declared_values(node, FIELDS["CONTRACT"]) == ["behavioralContract"]
         # A formal obligation is now explicitly declared, but NOT proved.
@@ -1662,14 +1664,29 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
         assert node["installedCurrentness"] == "UNKNOWN"
         assert node["deletionAuthorized"] is False
         assert all(isinstance(c, str) and c.strip() for c in node["behavioralContract"])
-        for binding in node["consumerBindings"]:
-            path, marker = binding.split("::", 1)
-            test_file = ROOT / path
-            assert test_file.is_file()
+        for path, marker in declared:
+            relative = Path(path)
+            assert not relative.is_absolute() and ".." not in relative.parts
+            test_file = ROOT / relative
+            assert test_file.resolve().is_relative_to(ROOT / "tools/repo")
+            assert test_file.is_file() and test_file.name.startswith("test_")
+            assert test_file.suffix == ".py"
             parsed = ast.parse(test_file.read_text(encoding="utf-8"))
-            assert any(isinstance(n, ast.Name) and n.id == marker for n in ast.walk(parsed)) or (
-                marker in test_file.read_text(encoding="utf-8")
-            )
+            tests = [
+                n for n in ast.walk(parsed)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.name.startswith("test_")
+            ]
+            if marker.startswith("test_"):
+                assert any(test.name == marker for test in tests), (path, marker)
+            else:
+                calls = {
+                    ast.unparse(n.func) for test in tests for n in ast.walk(test)
+                    if isinstance(n, ast.Call)
+                }
+                assert marker in calls or (
+                    "." not in marker and any(call.endswith("." + marker) for call in calls)
+                ), (path, marker)
         changed = dict(node)
         changed.pop("consumerBindings")
         assert not declared_values(changed, FIELDS["CONSUMER"])
