@@ -122,3 +122,72 @@ def test_observer_has_no_wallet_permission_precondition():
     actual = {n.attr for n in ast.walk(module) if isinstance(n, ast.Attribute)
               and isinstance(n.value, ast.Name) and n.value.id == "usdm"}
     assert actual == expected
+
+
+def test_cli_readiness_uses_only_one_bound_signed_read(monkeypatch, capsys):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from ordivon_capital.trading import binance_usdm_private_capture as m
+
+    seen = []
+    bound = Path("/synthetic/systemd-bound")
+    def open_observer(path, *, usdm_proxy_host, usdm_proxy_port, retries):
+        seen.append((path, usdm_proxy_host, usdm_proxy_port, retries))
+        def account(**kwargs):
+            seen.append(kwargs)
+            return SimpleNamespace(status=200, data=lambda: {"can_trade": False, "private": "DO_NOT_PRINT"})
+        return SimpleNamespace(futures_account_configuration=account)
+
+    monkeypatch.setattr(m, "_open_observer", open_observer, raising=False)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(bound))
+    monkeypatch.setattr(sys, "argv", ["capture", "--check-read-access"])
+    assert m.main() == 0
+    assert seen == [(bound, "127.0.0.1", 19287, 0), {"recv_window": 5000}]
+    out = capsys.readouterr()
+    assert "DO_NOT_PRINT" not in out.out + out.err
+    assert json.loads(out.out) == {
+        "method": "futures_account_configuration",
+        "standing": "SIGNED_READ_CONFIRMED",
+        "externalFinancialWriteAttempted": False,
+    }
+
+
+def test_readiness_discloses_neither_sdk_exception_nor_unrecognized_payload(monkeypatch, capsys):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from ordivon_capital.trading import binance_usdm_private_capture as m
+
+    def failed(**kwargs):
+        raise RuntimeError("SYNTHETIC_ERROR_DO_NOT_PRINT")
+
+    monkeypatch.setattr(sys, "argv", ["capture", "--check-read-access"])
+    for account, standing in (
+        (failed, "SIGNED_READ_NOT_CONFIRMED"),
+        (lambda **kw: SimpleNamespace(status=200, data=lambda: {"can_trade": "SYNTHETIC_BODY"}),
+         "SIGNED_READ_RESPONSE_UNRECOGNIZED"),
+    ):
+        monkeypatch.setattr(m, "_open_observer", lambda *a, **kw: SimpleNamespace(
+            futures_account_configuration=account))
+        assert m.main() == 3
+        out = capsys.readouterr()
+        assert json.loads(out.out)["standing"] == standing
+        assert "SYNTHETIC" not in out.out + out.err
+
+
+def test_readiness_rejects_caller_selected_materials_and_file_output(monkeypatch):
+    import sys
+
+    import pytest
+
+    from ordivon_capital.trading import binance_usdm_private_capture as m
+
+    monkeypatch.setattr(m, "_open_observer", lambda *a, **kw: pytest.fail("no client before rejection"))
+    for option in ("--credential-dir", "--output"):
+        monkeypatch.setattr(sys, "argv", ["capture", "--check-read-access", option, "/synthetic"])
+        with pytest.raises(SystemExit) as exc:
+            m.main()
+        assert exc.value.code == 2
