@@ -189,7 +189,7 @@ ensure_materialized_environment() {
 run_extended() {
   ensure_materialized_environment
   cd "$repo"
-  CARGO_BIN="$cargo_bin" "$python_bin" scripts/verify_reference_model_shards.py --shards 8 --parallel 4
+  env -u RUNTIME_TEST_EXPR -u RUNTIME_TEST_EXPR_BATCH RUNTIME_TEST_PROFILE=reference-model mise run test:focused
 }
 run_lifecycle_tests() {
   ensure_materialized_environment
