@@ -248,17 +248,20 @@ def prove() -> dict:
         "live_success_is_independent_check": z3.Implies(
             verified, z3.And(sourcecut == MATCH, active, external)),
     }
+    # Native check assumptions are local to one query. Share the invariant,
+    # not a verdict; every claim still requires its own UNSAT result.
+    solver = z3.Solver()
+    solver.set(timeout=8000)
+    solver.add(valid)
     for label, claim in statements.items():
-        solver = z3.Solver()
-        solver.set(timeout=8000)
-        solver.add(valid, z3.Not(claim))
-        assert solver.check() == z3.unsat, "proof failed: " + label
+        assert solver.check(z3.Not(claim)) == z3.unsat, "proof failed: " + label
 
-    # Positive witnesses guard against a vacuous all-deny model.
+    # Preserve the original unbounded witness profile separately.
+    witness = z3.Solver()
+    witness.add(valid)
     for initial in (MATCH, DRIFT):
-        witness = z3.Solver()
-        witness.add(valid, sourcecut == initial, z3.Not(active), external, converged)
-        assert witness.check() == z3.sat, "required recovery success is unreachable"
+        assert witness.check(sourcecut == initial, z3.Not(active), external,
+                             converged) == z3.sat, "required recovery success is unreachable"
 
     # Composition of two owners is not ordinary Boolean OR:
     # UNKNOWN on either side blocks deployment even when the other drifts.
@@ -284,15 +287,13 @@ def prove() -> dict:
         "unknown_in_either_owner_never_installs": z3.Implies(
             z3.Or(local == UNKNOWN, shared == UNKNOWN), composed != DRIFT),
     }
+    check = z3.Solver()
+    check.add(admissible)
     for label, claim in composition_claims.items():
-        check = z3.Solver()
-        check.add(admissible, z3.Not(claim))
-        assert check.check() == z3.unsat, "composed sourcecut proof failed: " + label
+        assert check.check(z3.Not(claim)) == z3.unsat, "composed sourcecut proof failed: " + label
     # Negative control: a simple OR conflates a witnessed DRIFT with UNKNOWN.
     bad_composition = z3.Or(local != MATCH, shared != MATCH)
-    bad = z3.Solver()
-    bad.add(admissible, local == MATCH, shared == UNKNOWN, bad_composition)
-    assert bad.check() == z3.sat
+    assert check.check(local == MATCH, shared == UNKNOWN, bad_composition) == z3.sat
 
     # R12 two-axis source/installed versus process-generation selection.
     # The process axis binds systemd main PID, real executable inode and exact
@@ -321,26 +322,23 @@ def prove() -> dict:
             z3.Or(installed == UNKNOWN, running == UNKNOWN),
             z3.And(z3.Not(install_r12), z3.Not(restart_r12), z3.Not(start_r12))),
     }
+    solver = z3.Solver()
+    solver.add(allowed)
     for label, claim in loaded_claims.items():
-        solver = z3.Solver()
-        solver.add(allowed, z3.Not(claim))
-        assert solver.check() == z3.unsat, "process generation proof failed: " + label
-    historical = z3.Solver()
-    historical.add(allowed, installed == MATCH, running == DRIFT,
-                   z3.Not(installed == DRIFT))  # R11 lost restart after crash
-    assert historical.check() == z3.sat
+        assert solver.check(z3.Not(claim)) == z3.unsat, "process generation proof failed: " + label
+    # R11 lost restart after crash.
+    assert solver.check(installed == MATCH, running == DRIFT,
+                        z3.Not(installed == DRIFT)) == z3.sat
 
     # Actual historical bug: Boolean Task status conflated any nonzero
     # observation (including UNKNOWN) with DRIFT and admitted writes.
     legacy_install = sourcecut != MATCH
-    mutant = z3.Solver()
-    mutant.add(valid, sourcecut == UNKNOWN, legacy_install)
-    assert mutant.check() == z3.sat, "UNKNOWN-as-DRIFT regression not detected"
+    assert witness.check(sourcecut == UNKNOWN, legacy_install) == z3.sat, (
+        "UNKNOWN-as-DRIFT regression not detected")
     # Independent older regression: external failure mistaken for install.
     legacy_network = z3.Not(z3.And(sourcecut == MATCH, active, external))
-    network_mutant = z3.Solver()
-    network_mutant.add(valid, sourcecut == MATCH, active, z3.Not(external), legacy_network)
-    assert network_mutant.check() == z3.sat
+    assert witness.check(sourcecut == MATCH, active, z3.Not(external),
+                         legacy_network) == z3.sat
 
     return {
         "kind": "ordivon.network.core-sourcecut-convergence-proof",
