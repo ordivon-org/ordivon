@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import json
 import os
 import shlex
 import subprocess
@@ -17,6 +16,8 @@ import unittest
 from functools import cache
 from pathlib import Path
 from unittest.mock import patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,19 +32,12 @@ SPEC.loader.exec_module(formal)
 
 @cache
 def _formal_verification_step(workflow: str) -> tuple[str, tuple[str, ...]]:
-    # repo:ci already prepares this pinned parser; do not fetch during tests.
-    result = subprocess.run(
-        ["uv", "run", "--offline", "--with", "pyyaml==6.0.3", "python", "-c",
-         "import json, sys, yaml; "
-         "steps = yaml.safe_load(sys.stdin)['jobs']['root-preflight']['steps']; "
-         "step, = (s for s in steps if s.get('name') == 'Verify changed core Formal source'); "
-         "print(json.dumps([step['run'], sorted(step['env'].keys())]))"],
-        cwd=ROOT, input=workflow, text=True, capture_output=True, check=True,
-    )
-    run, env = json.loads(result.stdout)
+    steps = yaml.safe_load(workflow)["jobs"]["root-preflight"]["steps"]
+    step, = (s for s in steps if s.get("name") == "Verify changed core Formal source")
+    run = step["run"]
     if not isinstance(run, str):
         raise ValueError("Formal verification step must contain native shell")
-    return run, tuple(env)
+    return run, tuple(sorted(step["env"]))
 
 
 def _verify_formal_task_behavior(run: str) -> None:
@@ -95,7 +89,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         _verify_formal_task_behavior(formal_tasks["tasks"]["verify"]["run"])
         ci_script = root["tasks"]["repo:ci"]["run"]
         self.assertIn(
-            "python3 -m unittest tools/repo/test_formal_source_contract.py",
+            "uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_contract.py tools/repo/test_dependency_update_ownership.py",
             ci_script,
         )
         # Repo CI performs a bounded source admission, not the entire
@@ -543,7 +537,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             "      - name: Verify changed core Formal source\n"
             "        run: echo unrelated\n"
         )
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(ValueError):
             _formal_verification_step(duplicate)
 
     def test_timeout_source_anchor_reader_rejects_changed_explicit_syntax(self) -> None:
