@@ -246,6 +246,7 @@ async def run_qualified_case():
 
                     await invoke()
                     if arg in {"allowed", "provisioned"}:
+                        assert owner.submits, (arg, states)
                         jid = owner.submits[0][0]
                         assert jid
                         for _ in range(14):

@@ -66,6 +66,8 @@ cat > "$units/ordivon-security-gateway-authzen.service" <<EOF
 DefaultDependencies=no
 [Service]
 DynamicUser=true
+StandardError=append:/evidence/pdp
+StandardOutput=append:/evidence/pdp
 LoadCredential=trusted-issuer:/etc/ordivon/security/gateway-authzen/trusted-issuer.json
 LoadCredential=pdp-token:/etc/ordivon/security/gateway-authzen/fixture-token
 Environment=ORDIVON_SECURITY_AUTHZEN_TOKEN_FILE=%d/pdp-token
@@ -111,4 +113,4 @@ echo FIXED_ISSUER_NATIVE_PG_AUTHZEN_AND_MANAGER_QUALIFIED
 CONTROLLER
 sed -i "s|@GWPY@|$gw/.venv/bin/python|" "$q/controller"; chmod +x "$q/controller"
 
-set +e; timeout -k 3 98 systemd-nspawn --settings=no --register=no --machine=finqual-$(cut -c1-12 /proc/sys/kernel/random/uuid) --property=Delegate=yes --property=CPUQuota=100% --property=MemoryMax=1000M --property=TasksMax=192 --private-network --link-journal=no --resolv-conf=off --timezone=off --console=pipe --bind-ro=/usr:/usr --bind-ro="$t/local:/usr/local" --bind-ro="$gw:$gw" --bind-ro="$gwpy:$gwpy" --bind-ro="$readable:$readable" --bind="$t/results:/evidence" -D "$r" /usr/bin/sh -ec "mkdir -p /var/lib/systemd; $prefix/.venv/bin/python -IB /opt/qualification/generate.py; exec /usr/lib/systemd/systemd --system --unit=finance-sample.target --log-target=console --log-level=info --show-status=yes > /evidence/init 2>&1" > "$t/outer" 2>&1; rc=$?; set -e; echo "isolated-systemd-status=$rc"; for f in "$t/outer" "$t/results/init" "$t/results/service" "$t/results/worker" "$t/results/issuer" "$t/results/runtime"; do if test -f "$f"; then printf '=== %s ===\n' "${f##*/}"; tail -47 "$f"; fi; done; test "$rc" -eq 0; grep -q FIXED_ISSUER_NATIVE_PG_AUTHZEN_AND_MANAGER_QUALIFIED "$t/results/service"
+set +e; timeout -k 3 98 systemd-nspawn --settings=no --register=no --machine=finqual-$(cut -c1-12 /proc/sys/kernel/random/uuid) --property=Delegate=yes --property=CPUQuota=100% --property=MemoryMax=1000M --property=TasksMax=192 --private-network --link-journal=no --resolv-conf=off --timezone=off --console=pipe --bind-ro=/usr:/usr --bind-ro="$t/local:/usr/local" --bind-ro="$gw:$gw" --bind-ro="$gwpy:$gwpy" --bind-ro="$readable:$readable" --bind="$t/results:/evidence" -D "$r" /usr/bin/sh -ec "mkdir -p /var/lib/systemd; $prefix/.venv/bin/python -IB /opt/qualification/generate.py; exec /usr/lib/systemd/systemd --system --unit=finance-sample.target --log-target=console --log-level=info --show-status=yes > /evidence/init 2>&1" > "$t/outer" 2>&1; rc=$?; set -e; echo "isolated-systemd-status=$rc"; for f in "$t/outer" "$t/results/init" "$t/results/service" "$t/results/worker" "$t/results/pdp" "$t/results/issuer" "$t/results/runtime"; do if test -f "$f"; then printf '=== %s ===\n' "${f##*/}"; head -5 "$f"; tail -47 "$f"; fi; done; test "$rc" -eq 0; grep -q FIXED_ISSUER_NATIVE_PG_AUTHZEN_AND_MANAGER_QUALIFIED "$t/results/service"
