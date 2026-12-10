@@ -552,7 +552,16 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         drop(fd);
         let effect = rt
             .retire_incremental_cache(workspace_id, &edited_head, &edited_digest, next_operation)
-            .unwrap();
+            .unwrap_or_else(|error| {
+                let class = match error.code.as_str() {
+                    "REGISTRY_UNAVAILABLE" => "REGISTRY_UNAVAILABLE",
+                    "REGISTRY_BUSY" => "REGISTRY_BUSY",
+                    "WORKSPACE_BUSY" => "WORKSPACE_BUSY",
+                    "IO_ERROR" => "IO_ERROR",
+                    _ => "OTHER",
+                };
+                panic!("PG_CACHE_RETIRE_AFTER_DROP_FAILURE: {class}");
+            });
         assert_eq!(effect["effect"], "evicted");
         assert!(!live.exists());
         assert_eq!(fs::read(&binary).unwrap(), b"keep adjacent binary");

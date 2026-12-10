@@ -49,6 +49,21 @@ PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. ok$", re.M)
 PG18_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", re.M)
 
 
+def failure_diagnostics(stdout: str) -> list[str]:
+    """Bounded failure observation, never a successful execution receipt."""
+    result = []
+    for line in stdout.splitlines():
+        if "panicked at " in line and len(line) <= 500:
+            result.append("PG_FAILURE_LOCATION: " + line)
+        elif re.fullmatch(
+            r"PG_CACHE_RETIRE_AFTER_DROP_FAILURE: "
+            r"(REGISTRY_UNAVAILABLE|REGISTRY_BUSY|WORKSPACE_BUSY|IO_ERROR|OTHER)",
+            line,
+        ):
+            result.append(line)
+    return result
+
+
 def fixture_environment(original: dict[str, str], socket_dir: Path, port: int) -> dict[str, str]:
     """Override even an inherited production DSN; never propagate stage authority."""
     result = dict(original)
@@ -262,9 +277,8 @@ def verify_native_selection(
             if line.startswith("test ") or line.startswith("test result:"):
                 print(line[:230])
         if result.returncode:
-            for line in result.stdout.splitlines():
-                if "panicked at " in line and len(line) <= 500:
-                    print("PG_FAILURE_LOCATION:", line, file=sys.stderr)
+            for line in failure_diagnostics(result.stdout):
+                print(line, file=sys.stderr)
             raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
         return exact_test_count(result.stdout, cases)
 

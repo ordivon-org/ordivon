@@ -19,6 +19,18 @@ spec.loader.exec_module(module)
 
 
 class DisposablePg18Contract(unittest.TestCase):
+    def test_cache_retirement_failure_diagnostic_is_bounded_and_not_a_receipt(self) -> None:
+        classes = ("REGISTRY_UNAVAILABLE", "REGISTRY_BUSY", "WORKSPACE_BUSY", "IO_ERROR", "OTHER")
+        messages = [f"PG_CACHE_RETIRE_AFTER_DROP_FAILURE: {value}" for value in classes]
+        rejected = [
+            "PG_CACHE_RETIRE_AFTER_DROP_FAILURE: PRIVATE_FIXTURE",
+            messages[0] + " extra raw error",
+            "raw panic payload with private fixture bytes",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored;",
+        ]
+        self.assertEqual(module.failure_diagnostics("\n".join(messages + rejected)), messages)
+        self.assertEqual(module.failure_diagnostics(""), [])
+
     def test_quint_explicit_lane_selects_only_dynamic_native_case(self) -> None:
         from unittest.mock import call
 
