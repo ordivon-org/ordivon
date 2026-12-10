@@ -267,17 +267,20 @@ def point_in_time_prices(
     contradictory revisions are rejected; no implicit winner is invented.
     """
     instant = _utc(as_of)
+    visible_versions: dict[tuple[str, date, datetime], PriceVintage] = {}
     selected: dict[tuple[str, date], PriceVintage] = {}
     for record in records:
         when = _utc(record.published_at)
         if when > instant:
             continue
         key = (record.asset, record.session)
+        # A newer visible price cannot erase a contradiction in an older vintage.
+        prior = visible_versions.setdefault((record.asset, record.session, when), record)
+        if prior != record:
+            raise PointInTimeError("contradictory versions with identical publication time")
         previous = selected.get(key)
         if previous is None or _utc(previous.published_at) < when:
             selected[key] = record
-        elif _utc(previous.published_at) == when and record != previous:
-            raise PointInTimeError("contradictory versions with identical publication time")
     return selected
 
 
