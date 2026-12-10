@@ -67,16 +67,6 @@ def test_host_work_read_rejects_current_pointer_digest_corruption() -> None:
         read_work_in_tx(conn, "work:verification", None)
 
 
-def test_host_work_read_accepts_integrity_preserving_current_snapshot() -> None:
-    correct = canonical_digest(_PAYLOAD)
-    conn = _Rows(correct, correct)
-    result = read_work_in_tx(conn, "work:verification", None)
-    assert result["snapshotDigest"] == correct
-    assert canonical_digest(result["snapshot"]) == correct
-    assert result["revision"] == 2
-    assert result["state"] == "open"
-
-
 def test_host_historical_work_read_does_not_require_current_pointer_match() -> None:
     historical = canonical_digest(_PAYLOAD)
     conn = _Rows(historical, "sha256:" + "1" * 64)
@@ -93,5 +83,7 @@ def test_work_read_uses_one_authority_row_and_one_snapshot_row(revision, expecte
     digest = canonical_digest(_PAYLOAD)
     conn = _Rows(digest, digest)
     result = read_work_in_tx(conn, "work:verification", revision)
+    assert result["snapshotDigest"] == canonical_digest(result["snapshot"]) == digest
+    assert result["revision"] == (2 if revision is None else revision)
     assert result["state"] == expected_state
     assert len(conn.calls) == 2
