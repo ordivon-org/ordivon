@@ -66,15 +66,28 @@ def owners(repo: Path, canonical_revision: str) -> list[tuple[str, str]]:
 
 
 def current_tree(
-    repo: Path, revision: str, *, prefix: str | None = None
+    repo: Path, revision: str, *, prefix: str | None = None,
+    paths: tuple[str, ...] | None = None,
 ) -> dict[str, str]:
+    if paths is not None and prefix is not None:
+        raise ValueError("exact member paths and directory prefix are exclusive")
+    # A bounded literal pathspec is a projection, not a namespace query.
+    # Retain the complete-tree fallback for noncanonical or oversized input.
+    scoped = paths is not None and bool(paths) and all(
+        "\0" not in path and path == "/".join(Path(path).parts)
+        and not path.startswith("/") and ".." not in Path(path).parts
+        for path in paths
+    ) and sum(len(os.fsencode(path)) + 1 for path in paths) <= 32768
     command = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo),
                "ls-tree", "-z", "--full-tree"]
     raw = subprocess.check_output(
-        [*command, "-r", revision, *(["--", prefix] if prefix is not None else [])],
+        [*command, "-r", revision, *(["--", *paths] if scoped else
+                                  ["--", prefix] if prefix is not None else [])],
         env=_source_git_env(),
     )
     result = _tree_members(raw)
+    if paths is not None:
+        return {path: result[path] for path in paths if path in result}
     if prefix is not None:
         # Git can return the gitlink itself for a directory pathspec.
         # An empty result can mean absence OR a non-directory ancestor.
@@ -177,7 +190,8 @@ def source_membership_query(
 
 
 def _source_membership_at_tree(
-    repo: Path, source_cut: str, tree_oid: str, prefix: str, max_members: int
+    repo: Path, source_cut: str, tree_oid: str, prefix: str, max_members: int,
+    *, containing_members: list[dict[str, str]] | None = None,
 ) -> dict:
     import hashlib
 
@@ -194,7 +208,21 @@ def _source_membership_at_tree(
     if type(max_members) is not int or max_members < 1:
         raise ValueError("max_members must be a positive integer")
 
-    tree = current_tree(repo, source_cut, prefix=prefix)
+    if containing_members is None:
+        tree = current_tree(repo, source_cut, prefix=prefix)
+    else:
+        # A previously qualified enclosing subtree is complete at this exact
+        # cut. Preserve the native non-directory ancestor rejection, including
+        # symlinks and gitlinks, before projecting its child membership.
+        parts = prefix[:-1].split("/")
+        ancestors = {"/".join(parts[:i]) for i in range(1, len(parts) + 1)}
+        tree = {}
+        for member in containing_members:
+            path = member["path"]
+            if path in ancestors:
+                raise ValueError(f"query crosses a non-directory source boundary: {path}")
+            if path.startswith(prefix):
+                tree[path] = member["gitIdentity"]
     if any(not path.startswith(prefix) for path in tree):
         raise ValueError("Git returned a member outside the exact query prefix")
     matches = sorted(tree.items())
@@ -299,16 +327,31 @@ def source_membership_deltas(
     )
     result = []
     scope_ref = None
+    before_members: dict[str, list[dict[str, str]]] = {}
+    after_members: dict[str, list[dict[str, str]]] = {}
+
+    def observe(cut: str, tree: str, prefix: str, observed: dict) -> dict:
+        parent = None
+        if isinstance(prefix, str) and not any(c in prefix for c in "\n\r\0"):
+            parent = max((scope for scope in observed if prefix.startswith(scope)),
+                         key=len, default=None)
+        return _source_membership_at_tree(
+            repo, cut, tree, prefix, max_members,
+            containing_members=observed[parent] if parent is not None else None,
+        )
+
     for prefix in prefixes:
-        before = _source_membership_at_tree(repo, previous_cut, before_tree, prefix, max_members)
+        before = observe(previous_cut, before_tree, prefix, before_members)
         before_scope = before_scopes.get(prefix[:-1])
         after_scope = after_scopes.get(prefix[:-1])
         unchanged = before_tree == after_tree or (
             before_scope is not None and before_scope == after_scope
         )
-        after = before if unchanged else _source_membership_at_tree(
-            repo, current_cut, after_tree, prefix, max_members,
+        after = before if unchanged else observe(
+            current_cut, after_tree, prefix, after_members,
         )
+        before_members[prefix] = before["members"]
+        after_members[prefix] = after["members"]
         if scope_ref is None:
             scope_ref = _source_scope_ref(repo)
         result.append(_source_membership_delta_from_facts(

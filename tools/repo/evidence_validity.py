@@ -179,9 +179,9 @@ def _formal_member_delta(
 ) -> tuple[tuple[str, ...], tuple[str, ...], list[str]]:
     """Compare declared members, not unrelated entries in the containing trees."""
     old = _formal_declared_files(repo, prior_sha)
-    new = _formal_declared_files(repo, current_sha)
-    old_tree = current_tree(repo, prior_sha)
-    new_tree = current_tree(repo, current_sha)
+    new = old if current_sha == prior_sha else _formal_declared_files(repo, current_sha)
+    old_tree = current_tree(repo, prior_sha, paths=old)
+    new_tree = old_tree if current_sha == prior_sha else current_tree(repo, current_sha, paths=new)
     old_members = {path: old_tree.get(path) for path in old}
     new_members = {path: new_tree.get(path) for path in new}
     if any(
@@ -266,7 +266,7 @@ def inspect_historical_formal_report(
     blobs = report.get("sourceBlobs")
     if not isinstance(blobs, dict) or set(blobs) != set(files):
         raise ValueError("historical Formal report source membership mismatch")
-    tree = current_tree(repo, source_sha)
+    tree = current_tree(repo, source_sha, paths=files)
     for path in files:
         oid = blobs[path]
         if not isinstance(oid, str) or tree.get(path) not in (
