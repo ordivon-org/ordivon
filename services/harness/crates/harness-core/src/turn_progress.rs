@@ -81,9 +81,21 @@ pub enum ProgressError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedActivity {
+    None,
+    ObservationOnly,
+    Action,
+}
+
+impl ObservedActivity {
+    pub fn flags(self) -> (bool, bool) {
+        (self == Self::ObservationOnly, self == Self::Action)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProgressDecision<T = u64> {
-    pub observation_only: bool,
-    pub action_progress: bool,
+    pub activity: ObservedActivity,
     pub new_evidence: bool,
     pub counters: ProgressCounters<T>,
     pub gate: Option<Gate<T>>,
@@ -100,11 +112,8 @@ pub fn decide_progress(
     prior: ProgressCounters,
     limits: GateLimits,
 ) -> Result<ProgressDecision, ProgressError> {
-    let (observation_only, action_progress) =
-        classify_observed_names(observed_names.iter().copied(), observation_only_names);
-    decide_progress_from_flags(
-        observation_only,
-        action_progress,
+    decide_progress_from_activity(
+        classify_observed_names(observed_names.iter().copied(), observation_only_names),
         new_evidence,
         prior,
         limits,
@@ -115,32 +124,31 @@ pub fn decide_progress(
 fn classify_observed_names<'a>(
     observed_names: impl IntoIterator<Item = &'a str>,
     observation_only_names: &[&str],
-) -> (bool, bool) {
+) -> ObservedActivity {
     let allowed: HashSet<&str> = observation_only_names.iter().copied().collect();
-    let mut has_observation = false;
+    let mut activity = ObservedActivity::None;
     for name in observed_names {
         if !allowed.contains(name) {
-            return (false, true);
+            return ObservedActivity::Action;
         }
-        has_observation = true;
+        activity = ObservedActivity::ObservationOnly;
     }
-    (has_observation, false)
+    activity
 }
 
-fn decide_progress_from_flags<T: Counter>(
-    observation_only: bool,
-    action_progress: bool,
+fn decide_progress_from_activity<T: Counter>(
+    activity: ObservedActivity,
     new_evidence: bool,
     prior: ProgressCounters<T>,
     limits: GateLimits<T>,
 ) -> Result<ProgressDecision<T>, ProgressError> {
     let counters = ProgressCounters {
-        observation_only_turns: if observation_only {
+        observation_only_turns: if activity == ObservedActivity::ObservationOnly {
             prior.observation_only_turns.increment()?
         } else {
             T::default()
         },
-        no_progress_turns: if action_progress || new_evidence {
+        no_progress_turns: if activity == ObservedActivity::Action || new_evidence {
             T::default()
         } else {
             prior.no_progress_turns.increment()?
@@ -148,8 +156,7 @@ fn decide_progress_from_flags<T: Counter>(
     };
     let gate = gate_for(counters.clone(), limits);
     Ok(ProgressDecision {
-        observation_only,
-        action_progress,
+        activity,
         new_evidence,
         counters,
         gate,
@@ -197,7 +204,7 @@ mod tests {
                         .collect();
                     let observed_set: HashSet<&str> = observed.iter().copied().collect();
                     assert_eq!(
-                        classify_observed_names(observed.iter().copied(), &allowed),
+                        classify_observed_names(observed.iter().copied(), &allowed).flags(),
                         (
                             !observed_set.is_empty() && observed_set.is_subset(&allowed_set),
                             !observed_set.is_subset(&allowed_set)
@@ -268,17 +275,21 @@ mod tests {
                     .find(|(limit, count, _)| *limit != 0 && count >= limit)
                     .map(|(_, _, gate)| gate);
                     assert_eq!(
-                        actual,
-                        ProgressDecision {
-                            observation_only: matches!(action, 2 | 3),
-                            action_progress: matches!(action, 4 | 5),
-                            new_evidence: evidence,
-                            counters: ProgressCounters {
+                        (
+                            actual.activity.flags(),
+                            actual.new_evidence,
+                            actual.counters,
+                            actual.gate
+                        ),
+                        (
+                            (matches!(action, 2 | 3), matches!(action, 4 | 5)),
+                            evidence,
+                            ProgressCounters {
                                 no_progress_turns: no_progress,
-                                observation_only_turns: observation,
+                                observation_only_turns: observation
                             },
-                            gate: expected_gate,
-                        },
+                            expected_gate
+                        ),
                         "trace prefix {history:?}, limits {limits:?}"
                     );
                     prior = actual.counters;
