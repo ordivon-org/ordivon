@@ -49,6 +49,35 @@ class FocusedEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selected ignored"):
             selected_tests(data)
 
+    def test_extended_reference_model_requires_exact_eight_opt_in_identities(self):
+        binary = "ordivon-runtime-core"
+        prefix = ("runtime::tests::registry_reference_model_properties::"
+                  "request_identity_and_terminal_winner_match_reference_model_shard_")
+        cases = {
+            f"{prefix}{index}": {
+                "kind": "test", "ignored": True, "filter-match": {"status": "matches"}
+            } for index in range(8)
+        }
+        data = {"rust-suites": {binary: {"binary-id": binary, "testcases": cases}}}
+        self.assertEqual(selected_tests(data, reference_model=True),
+                         {(binary, name) for name in cases})
+        with self.assertRaisesRegex(ValueError, "selected ignored"):
+            selected_tests(data)
+        for mutation in ("missing", "wrong-name", "not-ignored", "extra"):
+            with self.subTest(mutation=mutation):
+                changed = copy.deepcopy(data)
+                tests = changed["rust-suites"][binary]["testcases"]
+                if mutation == "missing":
+                    del tests[prefix + "7"]
+                elif mutation == "wrong-name":
+                    tests[prefix + "8"] = tests.pop(prefix + "7")
+                elif mutation == "not-ignored":
+                    tests[prefix + "7"]["ignored"] = False
+                else:
+                    tests[prefix + "8"] = copy.deepcopy(tests[prefix + "7"])
+                with self.assertRaisesRegex(ValueError, "all eight exact"):
+                    selected_tests(changed, reference_model=True)
+
     def test_duplicate_json_identity(self):
         with self.assertRaisesRegex(ValueError, "duplicate JSON"):
             json.loads('{"a":1,"a":2}', object_pairs_hook=unique_object)

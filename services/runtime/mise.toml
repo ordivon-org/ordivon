@@ -82,6 +82,8 @@ mise run formal:verify
 description = "Focused cargo-nextest; one selector (RUNTIME_TEST_EXPR) or newline-separated independent selectors (RUNTIME_TEST_EXPR_BATCH)"
 run = """
 set -euo pipefail
+qualification=()
+run_options=()
 case "${RUNTIME_TEST_PROFILE:-pg}" in
   pg)
     feature=postgres-registry-admission
@@ -93,13 +95,24 @@ case "${RUNTIME_TEST_PROFILE:-pg}" in
     target=(--lib)
     default_selector='test(public_requests_reject_unknown_fields_and_path_escape)'
     ;;
+  reference-model)
+    feature=transactional-runtime
+    target=(--lib)
+    default_selector='test(/request_identity_and_terminal_winner_match_reference_model_shard_[0-7]$/)'
+    qualification=(--reference-model)
+    run_options=(--run-ignored only --test-threads 4 --no-fail-fast)
+    if [[ -n "${RUNTIME_TEST_EXPR_BATCH+x}" ]]; then
+      echo "reference-model requires one complete eight-shard selection" >&2
+      exit 2
+    fi
+    ;;
   archive)
     feature=operator-tools
     target=(--test archive_migration_properties)
     default_selector='all()'
     ;;
   *)
-    echo "Invalid RUNTIME_TEST_PROFILE: expected pg, legacy or archive" >&2
+    echo "Invalid RUNTIME_TEST_PROFILE: expected pg, legacy, archive or reference-model" >&2
     exit 2
     ;;
 esac
@@ -137,7 +150,7 @@ if [[ "$actual_nextest" != "$expected_nextest" ]]; then
 fi
 echo "qualified cargo-nextest $actual_nextest"
 # Native Nextest owns both discovery and execution. Use a fresh per-run store,
-# not the shared ci/junit.xml, and list ignored tests without executing them.
+# not the shared ci/junit.xml, and execute ignored tests only in the explicitly qualified reference-model profile.
 evidence=$(mktemp -d)
 trap 'rm -rf "$evidence"' EXIT
 configure_focused_store() {
@@ -163,9 +176,9 @@ for selector in "${selectors[@]}"; do
   configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidence:$run_dir/store.toml")
   selection=(--archive-file "$archive" "${configuration[@]}" -E "$selector")
   mise exec -- cargo nextest list "${selection[@]}" --message-format json --run-ignored all > "$run_dir/list.json"
-  python3 scripts/qualify_focused_evidence.py "$run_dir/list.json"
-  mise exec -- cargo nextest run "${selection[@]}" --no-tests fail --retries 0 --status-level pass
-  python3 scripts/qualify_focused_evidence.py "$run_dir/list.json" "$run_dir/store/ci/junit.xml" "$archive" "$archive_sha"
+  python3 scripts/qualify_focused_evidence.py "${qualification[@]}" "$run_dir/list.json"
+  mise exec -- cargo nextest run "${selection[@]}" "${run_options[@]}" --no-tests fail --retries 0 --status-level pass
+  python3 scripts/qualify_focused_evidence.py "${qualification[@]}" "$run_dir/list.json" "$run_dir/store/ci/junit.xml" "$archive" "$archive_sha"
 done
 """
 

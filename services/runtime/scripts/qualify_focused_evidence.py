@@ -21,8 +21,8 @@ def unique_object(pairs):
     return result
 
 
-def selected_tests(data):
-    """Use the native list with --run-ignored all, never run ignored tests."""
+def selected_tests(data, *, reference_model=False):
+    """Qualify native selection; only the exact extended shard set may be ignored."""
     selected = set()
     ignored = set()
     for binary, suite in data["rust-suites"].items():
@@ -38,7 +38,15 @@ def selected_tests(data):
             selected.add(identity)
             if case["ignored"]:
                 ignored.add(identity)
-    if ignored:
+    if reference_model:
+        prefix = (
+            "runtime::tests::registry_reference_model_properties::"
+            "request_identity_and_terminal_winner_match_reference_model_shard_"
+        )
+        expected = {("ordivon-runtime-core", f"{prefix}{index}") for index in range(8)}
+        if selected != expected or ignored != expected:
+            raise ValueError("extended reference-model requires all eight exact ignored shard identities")
+    elif ignored:
         raise ValueError(f"{len(ignored)} selected ignored tests; use the explicit physical-test lane")
     return selected
 
@@ -103,10 +111,13 @@ def main():
         if len(sys.argv) == 3 and sys.argv[1] == "--digest":
             print(digest(Path(sys.argv[2])))
             return
+        reference_model = len(sys.argv) > 1 and sys.argv[1] == "--reference-model"
+        if reference_model:
+            del sys.argv[1]
         if len(sys.argv) not in (2, 5):
             raise SystemExit("usage: qualify_focused_evidence.py INVENTORY [JUNIT ARCHIVE ARCHIVE_SHA256]")
         inventory = Path(sys.argv[1])
-        selected = selected_tests(json.loads(inventory.read_text(encoding="utf-8"), object_pairs_hook=unique_object))
+        selected = selected_tests(json.loads(inventory.read_text(encoding="utf-8"), object_pairs_hook=unique_object), reference_model=reference_model)
         if len(sys.argv) == 2:
             print(f"Native selected test identities: {len(selected)}")
             return
