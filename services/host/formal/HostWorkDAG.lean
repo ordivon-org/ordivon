@@ -84,6 +84,63 @@ theorem insert_acyclic_iff_no_backpath {α : Type u}
     exact insert_creates_cycle_if_backpath backPath after
   · exact insert_preserves_acyclic before
 
+def PositiveWalk {α : Type u} (E : α → α → Prop) (a b : α) : Prop :=
+  ∃ mid, E a mid ∧ Walk E mid b
+
+theorem positive_walk_iff_walk_distinct {α : Type u} {E : α → α → Prop}
+    {a b : α} (distinct : a ≠ b) : PositiveWalk E a b ↔ Walk E a b := by
+  constructor
+  · intro ⟨mid, edge, tail⟩
+    exact Walk.step edge tail
+  · intro h
+    cases h with
+    | refl _ => exact False.elim (distinct rfl)
+    | step edge tail => exact ⟨_, edge, tail⟩
+
+theorem acyclic_iff_no_positive_closed_walk {α : Type u} {E : α → α → Prop} :
+    Acyclic E ↔ ∀ a, ¬ PositiveWalk E a a := by
+  constructor
+  · intro h a ⟨mid, edge, tail⟩
+    exact h a mid edge tail
+  · intro h a b edge tail
+    exact h a ⟨b, edge, tail⟩
+
+theorem insert_acyclic_iff_no_positive_backpath {α : Type u} {E : α → α → Prop}
+    {source target : α} (before : Acyclic E) (distinct : target ≠ source) :
+    Acyclic (Insert E source target) ↔ ¬ PositiveWalk E target source := by
+  constructor
+  · intro after positive
+    exact (insert_acyclic_iff_no_backpath before).mp after
+      ((positive_walk_iff_walk_distinct distinct).mp positive)
+  · intro noPositive
+    exact (insert_acyclic_iff_no_backpath before).mpr
+      (fun walk => noPositive ((positive_walk_iff_walk_distinct distinct).mpr walk))
+
+theorem swapped_guard_counterexample :
+    ∃ (E : Bool → Bool → Prop) (source target : Bool),
+      source ≠ target ∧ Acyclic E ∧ ¬ PositiveWalk E source target ∧
+      ¬ Acyclic (Insert E source target) := by
+  let E : Bool → Bool → Prop := fun a b => a = false ∧ b = true
+  have noForward : ¬ Walk E true false := by
+    intro h
+    cases h with
+    | step edge _ => exact Bool.noConfusion edge.1
+  have before : Acyclic E := by
+    intro a b edge
+    rcases edge with ⟨ha, hb⟩
+    subst a
+    subst b
+    exact noForward
+  have back : Walk E false true :=
+    Walk.step (show E false true from ⟨rfl, rfl⟩) (Walk.refl true)
+  exact ⟨E, true, false, by decide, before,
+    fun h => noForward ((positive_walk_iff_walk_distinct (by decide)).mp h),
+    insert_creates_cycle_if_backpath back⟩
+
 #print axioms insert_acyclic_iff_no_backpath
+#print axioms positive_walk_iff_walk_distinct
+#print axioms acyclic_iff_no_positive_closed_walk
+#print axioms insert_acyclic_iff_no_positive_backpath
+#print axioms swapped_guard_counterexample
 
 end OrdivonHostDAG

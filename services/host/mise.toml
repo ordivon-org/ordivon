@@ -9,7 +9,6 @@ uv lock --check
 uv sync --locked
 uv run ruff check .
 mise run formal:reply-source
-mise run formal:work-graph
 mise run formal:dag-theorem
 mise run formal:unicode-search
 uv run python -m pytest
@@ -90,16 +89,8 @@ if [ "$confirmed" -ne 2 ]; then
 fi
 """
 
-[tasks."formal:work-graph"]
-description = "Bounded Z3 proof for DAG admission/rejection, with falsifying negative control"
-run = """
-set -euo pipefail
-uv lock --check
-uv run --locked --group formal python formal/work_graph_dag.py
-"""
-
 [tasks."formal:dag-theorem"]
-description = "General axiom-free Lean DAG insertion theorem with upstream pinned Lean 4 toolchain"
+description = "Axiom-free Lean DAG insertion theorem and swapped-direction counterexample"
 run = """
 set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
