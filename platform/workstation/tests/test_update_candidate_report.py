@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from itertools import product
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "tools/update_candidate_report.py"
@@ -116,28 +117,23 @@ def test_mise_scope_search_only_uses_git_tracked_files(tmp_path):
 
 
 def test_update_report_binds_exact_source_and_rejects_drift(monkeypatch):
-    clean = {"revision": "a" * 40, "dirty": False}
-    changed = {"revision": "b" * 40, "dirty": False}
-    dirty = {"revision": "a" * 40, "dirty": True}
-
-    def probe(command, *, cwd, timeout):
-        return {"state": "missing", "items": [], "reason": "test-only"}
-
-    sequence = iter([clean, clean])
-    monkeypatch.setattr(module, "source_snapshot", lambda _: next(sequence), raising=False)
-    result = module.collect("/tmp", probe=probe, mise_scopes=[])
-    assert result["sourceRevision"] == "a" * 40
-    assert result["sourceStanding"] == "stable"
-
-    sequence = iter([clean, changed])
-    result = module.collect("/tmp", probe=probe, mise_scopes=[])
-    assert result["sourceRevision"] is None
-    assert result["sourceStanding"] == "changed_or_dirty"
-
-    sequence = iter([clean, dirty])
-    result = module.collect("/tmp", probe=probe, mise_scopes=[])
-    assert result["sourceRevision"] is None
-    assert result["sourceStanding"] == "changed_or_dirty"
+    snapshots = [
+        {"revision": revision, "dirty": dirty}
+        for revision, dirty in product(("a" * 40, "b" * 40, None), (False, True, None))
+    ]
+    for before, after in product(snapshots, repeat=2):
+        sequence = iter((before, after))
+        monkeypatch.setattr(module, "source_snapshot", lambda _: next(sequence))
+        result = module.collect("/tmp", probe=lambda *a, **k: {"state": "missing"}, mise_scopes=[])
+        unknown = any(value is None for row in (before, after) for value in row.values())
+        stable = not unknown and before == after and before["dirty"] is False
+        assert (result["sourceRevisionBefore"], result["sourceRevisionAfter"]) == (
+            before["revision"], after["revision"],
+        )
+        assert (result["sourceStanding"], result["sourceRevision"]) == (
+            "unknown" if unknown else "stable" if stable else "changed_or_dirty",
+            before["revision"] if stable else None,
+        )
 
 
 def test_source_snapshot_checks_git_and_worktree_currentness(tmp_path):
@@ -226,28 +222,6 @@ def test_arch_accepts_only_native_completion_and_complete_row_grammar():
         assert module.normalize_arch({"returncode": code, "stdout": output})["state"] == state, (code, output)
 
 
-def test_mise_candidates_require_latest_version_evidence():
-    cases = [
-        ({}, "current", None),
-        ({"node": {"current": "26.1", "latest": "26.2"}}, "updates_available", None),
-        ({"node": {"latest": "26.2"}}, "updates_available", None),
-        ({"node": {}}, "unknown", "missing_latest"),
-        ({"node": {"latest": None}}, "unknown", "null_latest"),
-        ({"node": {"latest": False}}, "unknown", "invalid_latest_type"),
-        ({"node": {"latest": "  "}}, "unknown", "blank_latest"),
-        ({"node": {"latest": 26}}, "unknown", "invalid_latest_type"),
-        ({"node": []}, "unknown", "invalid_entry"),
-    ]
-    for payload, expected, reason in cases:
-        result = module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)})
-        assert result["state"] == expected, payload
-        if reason is not None:
-            assert result["items"] == []
-            assert result["reason"] == "mise_incomplete_version_evidence"
-            assert result["issues"][0]["tool"] == "node"
-            assert result["issues"][0]["reason"] == reason
-
-
 def test_mise_mixed_evidence_is_preserved_through_scope_aggregation(tmp_path):
     def probe(command, *, cwd, timeout):
         return {
@@ -265,25 +239,36 @@ def test_mise_mixed_evidence_is_preserved_through_scope_aggregation(tmp_path):
 
 
 def test_mise_evidence_composition_preserves_independent_rows():
-    from itertools import product
-
-    variants = [
-        ({"latest": "2.0"}, None),
-        ({}, "missing_latest"),
-        ({"latest": None}, "null_latest"),
-        ({"latest": False}, "invalid_latest_type"),
-        ({"latest": 2}, "invalid_latest_type"),
-        ({"latest": " "}, "blank_latest"),
-        ([], "invalid_entry"),
-    ]
-    for pair in product(variants, repeat=2):
-        inputs = dict(zip(("a", "b"), pair, strict=True))
-        valid = {name for name, (_, reason) in inputs.items() if reason is None}
-        invalid = {name: reason for name, (_, reason) in inputs.items() if reason is not None}
-        expected_state = "partial" if valid and invalid else "updates_available" if valid else "unknown"
-        for names in (("a", "b"), ("b", "a")):
-            payload = {name: inputs[name][0] for name in names}
-            result = module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)})
-            assert result["state"] == expected_state
-            assert {row["tool"] for row in result["items"]} == valid
-            assert {issue["tool"]: issue["reason"] for issue in result.get("issues", [])} == invalid
+    variants = (
+        ({"latest": "2.0"}, None, ""),
+        ({"current": "26.1", "latest": "26.2"}, None, ""),
+        ({"latest": "26.2"}, None, ""),
+        ({}, "missing_latest", "NoneType"),
+        ({"latest": None}, "null_latest", "NoneType"),
+        ({"latest": False}, "invalid_latest_type", "bool"),
+        ({"latest": 2}, "invalid_latest_type", "int"),
+        ({"latest": 26}, "invalid_latest_type", "int"),
+        ({"latest": " "}, "blank_latest", "str"),
+        ({"latest": "  "}, "blank_latest", "str"),
+        ([], "invalid_entry", "list"),
+    )
+    for count in range(3):
+        for entries in product(variants, repeat=count):
+            for names in (("a", "b")[:count], ("b", "a")[:count]):
+                pairs = list(zip(names, entries, strict=True))
+                payload = {name: info for name, (info, _, _) in pairs}
+                items = [
+                    {"tool": name, "current": info.get("current", ""), "latest": info["latest"],
+                     "requested": "", "bump": ""}
+                    for name, (info, reason, _) in pairs if reason is None
+                ]
+                issues = [
+                    {"tool": name, "reason": reason, "observedType": observed_type}
+                    for name, (_, reason, observed_type) in pairs if reason is not None
+                ]
+                state = (("partial" if items else "unknown") if issues
+                         else ("updates_available" if items else "current"))
+                expected = {"state": state, "items": items}
+                if issues:
+                    expected.update(reason="mise_incomplete_version_evidence", issues=issues)
+                assert module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)}) == expected
