@@ -4,13 +4,11 @@
 Use the already deployed Runtime workspace.get/workspace.close contract. Never
 delete physical Workspace files directly or infer domain acceptance from Job exit.
 
-No-Job and definitively failed/cancelled/timed-out carriers require an exact
-operator-owned retention-policy rule on workspaceId with
-"operatorConsumerReleased": true. That is an explicit owner disposition,
-not inferred from elapsed time, a clean Git worktree or a finished PG Job.
-The packaged automatic sweep additionally requires this exact disposition for
-successful Jobs, protecting historical unclaimed Harness Runs until their
-consumer lifecycle is qualified. Native Close remains the final authority.
+The packaged sweep requires an exact operator release disposition for legacy
+carriers. An explicitly selected disposable retention class may instead expire
+a clean carrier under the native durable activity-generation fence. This is an
+operator lifetime policy, not a claim that a Job or Run has delivered output.
+Native Close remains the final authority.
 """
 from __future__ import annotations
 
@@ -75,6 +73,10 @@ def _retention_policy(path: Path | None) -> dict | None:
             raise ValueError("invalid retention class hours")
         if type(value.get("forceCloseUnintegratedAfterRetention", False)) is not bool:
             raise ValueError("invalid unintegrated retention authority")
+        if type(value.get("disposableAfterIdle", False)) is not bool:
+            raise ValueError("invalid disposable retention class")
+    if classes[policy["defaultClass"]].get("disposableAfterIdle", False):
+        raise ValueError("disposable lifecycle requires an explicit class selector")
     rules = policy.get("rules", [])
     if not isinstance(rules, list):
         raise ValueError("invalid retention policy rules")
@@ -84,6 +86,10 @@ def _retention_policy(path: Path | None) -> dict | None:
             raise ValueError("invalid retention policy rule class")
         if sum(isinstance(rule.get(k), str) for k in ("workspaceId", "prefix")) != 1:
             raise ValueError("retention rule requires exactly one selector")
+        if classes[rule["class"]].get("disposableAfterIdle", False) and (
+            rule.get("prefix") == "" or rule.get("workspaceId") == ""
+        ):
+            raise ValueError("disposable lifecycle requires a nonempty selector")
         if "operatorConsumerReleased" in rule:
             # No blanket/prefix/age-only grant: a real operator is asserting
             # the exact Workspace owner no longer has a pending consumer.
@@ -96,20 +102,22 @@ def _retention_policy(path: Path | None) -> dict | None:
     return policy
 
 
+def _retention_class(policy: dict, workspace_id: str) -> dict:
+    for rule in policy.get("rules", []):
+        if rule.get("workspaceId") == workspace_id or (
+            isinstance(rule.get("prefix"), str) and workspace_id.startswith(rule["prefix"])
+        ):
+            return policy["classes"][rule["class"]]
+    return policy["classes"][policy["defaultClass"]]
+
+
 def _workspace_retention(
     policy: dict | None, workspace_id: str, cli_min_age_hours: float
 ) -> tuple[int | None, bool]:
     # Existing PG behavior stays fail-closed when no explicit policy is bound.
     if policy is None:
         return int(cli_min_age_hours * 3600 * 1000), False
-    name = policy["defaultClass"]
-    for rule in policy.get("rules", []):
-        if rule.get("workspaceId") == workspace_id or (
-            isinstance(rule.get("prefix"), str) and workspace_id.startswith(rule["prefix"])
-        ):
-            name = rule["class"]
-            break
-    value = policy["classes"][name]
+    value = _retention_class(policy, workspace_id)
     hours = value.get("retentionHours")
     if hours is None:
         return None, False  # pinned is not a deletion candidate
@@ -128,6 +136,29 @@ def _operator_attests_consumer_release(
         rule.get("workspaceId") == workspace_id
         and rule.get("operatorConsumerReleased") is True
         for rule in policy.get("rules", [])
+    )
+
+
+def _disposable_idle_policy(
+    policy: dict | None, workspace_id: str, *, native_age24: bool
+) -> bool:
+    # Only an explicitly selected operator lifetime class and the native
+    # durable Job-generation fence may permit retirement without a per-ID
+    # release receipt. Never manufacture consumerReleased=true.
+    return (
+        native_age24 and policy is not None
+        and _retention_class(policy, workspace_id).get("disposableAfterIdle") is True
+    )
+
+
+def _needs_owner_disposition(
+    policy: dict | None, workspace_id: str, resolution: str | None,
+    *, require_owner_disposition: bool, native_age24: bool,
+) -> bool:
+    return (
+        (require_owner_disposition or resolution != "succeeded")
+        and not _operator_attests_consumer_release(policy, workspace_id)
+        and not _disposable_idle_policy(policy, workspace_id, native_age24=native_age24)
     )
 
 
@@ -450,6 +481,7 @@ def run(args: argparse.Namespace) -> dict:
         # paused Run. Surface bounded, actionable release questions instead
         # of silently accumulating them or granting deletion by age.
         "needsOwnerDisposition": [],
+        "disposableIdleCandidates": 0,
     }
     def skip(why: str) -> None:
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
@@ -543,9 +575,9 @@ def run(args: argparse.Namespace) -> dict:
         )
         if ignored.returncode or ignored.stdout:
             skip("ignored_files_or_git_error");continue
-        if (
-            (require_owner_disposition or resolution != "succeeded")
-            and not _operator_attests_consumer_release(policy, path.name)
+        if _needs_owner_disposition(
+            policy, path.name, resolution, require_owner_disposition=require_owner_disposition,
+            native_age24=native_age24,
         ):
             # Even clean, fully integrated source can belong to an Agent paused
             # before its first Job or after a completed execution. Age is not
@@ -553,6 +585,8 @@ def run(args: argparse.Namespace) -> dict:
             if len(results["needsOwnerDisposition"]) < args.limit:
                 results["needsOwnerDisposition"].append(path.name)
             skip("needs_owner_disposition");continue
+        if _disposable_idle_policy(policy, path.name, native_age24=native_age24):
+            results["disposableIdleCandidates"] += 1
         candidates.append((path, head, info, retention_ms, unintegrated))
     results["unregisteredDirectoryDeletionEnabled"] = False
     if not args.apply:
@@ -602,9 +636,10 @@ def run(args: argparse.Namespace) -> dict:
             if (current_age is None or current_age > retention_ms
                     or (currently_unintegrated and not current_unintegrated_allowed)):
                 skip("retention_policy_changed");continue
-            if (
-                (require_owner_disposition or resolution != "succeeded")
-                and not _operator_attests_consumer_release(current_policy, path.name)
+            if _needs_owner_disposition(
+                current_policy, path.name, resolution,
+                require_owner_disposition=require_owner_disposition,
+                native_age24=native_age24,
             ):
                 skip("owner_disposition_revoked");continue
             current_git_status = _git(path,"status","--porcelain=v1","--untracked-files=normal")

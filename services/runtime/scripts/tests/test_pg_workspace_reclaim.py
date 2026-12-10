@@ -273,15 +273,25 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           integration_ref: str = "refs/remotes/origin/main",
                           second_success: bool = False,
                           require_owner_disposition: bool = False,
-                          native_age24: bool = False):
+                          native_age24: bool = False,
+                          disposable: bool = False):
         import argparse
         from unittest.mock import patch
         import time
 
-        future_ms = int((time.time() + (30 if native_age24 else 6) * 3600) * 1000)
+        future_ms = int((time.time() + (30 if native_age24 or disposable else 6) * 3600) * 1000)
         policy_path = self.policy_file(
             allow, pinned=pinned, released=owner_released
         )
+        if disposable:
+            import json
+            policy = json.loads(policy_path.read_text())
+            policy["classes"]["disposable"] = {
+                "retentionHours": 24, "disposableAfterIdle": True,
+                "forceCloseUnintegratedAfterRetention": allow,
+            }
+            policy["rules"].insert(0, {"prefix": self.workspace.name, "class": "disposable"})
+            policy_path.write_text(json.dumps(policy))
         second = self.workspaces / "ws-z-success"
         if second_success and not second.exists():
             self.git("worktree", "add", "--detach", str(second), self.head)
@@ -333,7 +343,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         "activeJobIds": (["job-new"] if active_at_get else []),
                         "sourceRepo": str(self.enclosing.repo.resolve()),
                         "currentHeadRevision": self.enclosing.head,
-                        "createdAtMs": future_ms - (31 if native_age24 else 7) * 3600 * 1000,
+                        "createdAtMs": future_ms - (31 if native_age24 or disposable else 7) * 3600 * 1000,
                         "sourceStateDigest": "sha256:" + "f" * 64,
                     }
                 if name == "workspace.close":
@@ -363,7 +373,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                             "lost", "orphaned", "no_job", "active"}
         job_rows = {} if job_case == "no_job" else {
             self.workspace.name: (
-                future_ms - (25 if native_age24 else 5) * 3600 * 1000,
+                future_ms - (25 if native_age24 or disposable else 5) * 3600 * 1000,
                 job_case if job_case != "active" else None,
                 1 if job_case == "active" else 0,
             )
@@ -516,6 +526,63 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["closed"], [self.workspace.name], report)
         self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
         self.assertTrue((self.workspaces / "ws-z-success").exists())
+
+    def test_disposable_lifetime_requires_native_generation_and_explicit_selection(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        for case in ("no_job", "succeeded", "failed", "timed_out", "cancelled"):
+            with self.subTest(case=case):
+                # Recreate the same immutable source after each real Git removal.
+                if not self.workspace.exists():
+                    self.git("worktree", "add", "--detach", str(self.workspace), self.head)
+                report, client = self.run_operator_plan(
+                    allow=False, apply=True, require_owner_disposition=True,
+                    native_age24=True, disposable=True, job_case=case,
+                )
+                self.assertEqual(report["disposableIdleCandidates"], 1)
+                self.assertEqual(report["closed"], [self.workspace.name])
+                self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+                self.assertFalse(self.workspace.exists())
+
+    def test_disposable_policy_never_bypasses_native_or_value_boundaries(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        (self.repo / ".git" / "info" / "exclude").write_text("ignored-cache/\n")
+        for case, overrides, expected in (
+            ("legacy", {"native_age24": False}, "needs_owner_disposition"),
+            ("revoked", {"revoke_during_get": True}, "owner_disposition_revoked"),
+            ("active", {"active_at_get": True}, "runtime_authority_not_eligible"),
+            ("unknown", {"job_case": "lost"}, "job_not_quiet_or_terminal_known"),
+            ("ignored", {"ignored_emerges_during_get": True}, "ignored_files_at_close"),
+        ):
+            with self.subTest(case=case):
+                report, _ = self.run_operator_plan(**({
+                    "allow": False, "apply": True, "require_owner_disposition": True,
+                    "native_age24": True, "disposable": True,
+                } | overrides))
+                self.assertEqual(report["closed"], [], report)
+                self.assertEqual(report["skipped"].get(expected), 1, report)
+                self.assertTrue(self.workspace.exists())
+
+    def test_disposable_default_is_rejected_and_packaged_prefix_is_explicit(self):
+        import json
+        path = self.policy_file(False)
+        policy = json.loads(path.read_text())
+        policy["classes"]["ephemeral"]["disposableAfterIdle"] = True
+        path.write_text(json.dumps(policy))
+        with self.assertRaisesRegex(ValueError, "explicit class selector"):
+            mod._retention_policy(path)
+        policy["classes"]["disposable"] = policy["classes"]["ephemeral"].copy()
+        policy["classes"]["ephemeral"]["disposableAfterIdle"] = False
+        policy["rules"] = [{"prefix": "", "class": "disposable"}]
+        path.write_text(json.dumps(policy))
+        with self.assertRaisesRegex(ValueError, "nonempty selector"):
+            mod._retention_policy(path)
+        path.write_bytes((ENTRY.parents[1] /
+                          "packaging/systemd/ordivon-workspace-retention.json").read_bytes())
+        packaged = mod._retention_policy(path)
+        for workspace, expected in (("ws-disposable-new", True), ("ws-legacy", False)):
+            self.assertEqual(mod._disposable_idle_policy(
+                packaged, workspace, native_age24=True), expected)
+            self.assertFalse(mod._operator_attests_consumer_release(packaged, workspace))
 
     def test_automatic_sweep_rechecks_successful_owner_disposition(self):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
