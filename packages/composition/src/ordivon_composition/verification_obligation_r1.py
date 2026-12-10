@@ -526,33 +526,40 @@ def _requalify_git_source_delta(repo: Path, delta: dict[str, Any]) -> dict[str, 
 
         def require_qualified_owner_tool() -> None:
             # Exact provenance covers the finite direct local producer readset.
-            for relative in (
+            relatives = (
                 "tools/repo/source_history_legos.py",
                 "tools/repo/affected_owners.py",
-            ):
+            )
+            tree_entry = subprocess.run(
+                [
+                    "git",
+                    "--no-replace-objects",
+                    "-C",
+                    str(owner_tool.parents[2]),
+                    "ls-tree",
+                    "-z",
+                    "--full-tree",
+                    "HEAD",
+                    "--",
+                    *relatives,
+                ],
+                capture_output=True,
+                check=False,
+            )
+            # Share a native tree observation within this qualification only.
+            # Before/after checks and exact committed/worktree bytes stay independent.
+            records = tree_entry.stdout.split(b"\x00")
+            for relative in relatives:
                 producer = owner_tool.parents[2] / relative
-                tree_entry = subprocess.run(
-                    [
-                        "git",
-                        "--no-replace-objects",
-                        "-C",
-                        str(owner_tool.parents[2]),
-                        "ls-tree",
-                        "-z",
-                        "--full-tree",
-                        "HEAD",
-                        "--",
-                        relative,
-                    ],
-                    capture_output=True,
-                    check=False,
+                expected = rb"(100644|100755) blob [0-9a-f]{40,64}\t" + re.escape(
+                    relative.encode("utf-8")
                 )
-                expected = (
-                    rb"(100644|100755) blob [0-9a-f]{40,64}\t"
-                    + re.escape(relative.encode("utf-8"))
-                    + rb"\x00"
-                )
-                if tree_entry.returncode != 0 or re.fullmatch(expected, tree_entry.stdout) is None:
+                if (
+                    tree_entry.returncode != 0
+                    or records[-1] != b""
+                    or len(records) != len(relatives) + 1
+                    or sum(re.fullmatch(expected, record) is not None for record in records) != 1
+                ):
                     raise CircuitContractError(
                         "native Git query producer Git tree mode is not regular: " + relative
                     )
