@@ -368,8 +368,12 @@ def test_inquiry_reuses_specific_local_configuration_error_without_owner_rpc() -
 
 def test_unconfigured_host_inquiry_requests_configuration_not_status_retry() -> None:
     owners = Owners({})
-    result = asyncio.run(GatewayService(owners).capability_inquire(capability="continuity.external"))
+    result = asyncio.run(
+        GatewayService(owners).capability_inquire(capability="continuity.external")
+    )
     assert result.readiness_state == "not_ready"
-    assert any(check.action == "inspect_owner_configuration" for check in result.inquiry.next_checks)
+    assert any(
+        check.action == "inspect_owner_configuration" for check in result.inquiry.next_checks
+    )
     assert not any(check.action == "host.status" for check in result.inquiry.next_checks)
     assert owners.calls == []
