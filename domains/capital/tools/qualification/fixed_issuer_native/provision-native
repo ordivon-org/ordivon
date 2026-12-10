@@ -1,0 +1,41 @@
+#!/usr/bin/bash
+# Called only inside the fixture's private PID 1 / loopback-only network.
+set -euo pipefail
+test -e /run/ordinate-fixture
+test "$(ls -1 /sys/class/net)" = lo
+d=/etc/ordivon/security/gateway-authzen
+mkdir -p "$d"
+umask 077
+printf '%s\n' '{"ordivon":{"security":{"gateway_artifact_config":{"cf_issuer":"https://fixture.invalid"},"control":{"other":"untouched"}}}}' > "$d/trusted-issuer.json"
+head -c 32 /dev/urandom | base64 > "$d/fixture-token"
+install -o ordivon-gateway -g ordivon-gateway -m 0400 "$d/fixture-token" /run/gw-fixture-pdp-token
+principal=principal:cf-access:$(printf 'ordivon-gateway-cf-access-principal-v1\0https://fixture.invalid\0fixed-fixture'|sha256sum|cut -d' ' -f1)
+/usr/bin/systemctl start ordivon-security-gateway-authzen.service
+cli=/usr/local/sbin/ordivon-finance-binance-provision
+check_missing() {
+ out=$("$cli" check --principal "$principal") && return 1
+ [[ $out == *CREDENTIAL_BINDING_MISSING* ]]
+}
+check_missing
+/opt/native/snapshot-fixture deny
+# Other-domain writes to the shared source are independently preserved, byte for byte.
+printf '\n' >> "$d/trusted-issuer.json"
+before=$(sha256sum "$d/trusted-issuer.json")
+mv /root/.config/ordivon/secrets/binance/observer/api_key{,.fixture-away}
+out=$("$cli" apply --principal "$principal") && exit 1
+[[ $out == *REGISTERED_API_KEY_UNAVAILABLE* ]]
+mv /root/.config/ordivon/secrets/binance/observer/api_key{.fixture-away,}
+first=$("$cli" apply --principal "$principal")
+second=$("$cli" apply --principal "$principal")
+third=$("$cli" check --principal "$principal")
+[[ "$before" == "$(sha256sum "$d/trusted-issuer.json")" ]]
+/opt/native/snapshot-fixture allow
+[[ "$first" == "$second" && "$second" == "$third" && "$first" == *AWAITING_ORIGINAL_GATEWAY_READ* ]]
+python - <<'PY'
+import json
+from pathlib import Path
+s=json.loads(Path("/etc/ordivon/security/gateway-authzen/trusted-issuer.json").read_bytes())["ordivon"]["security"]
+assert s == {"gateway_artifact_config":{"cf_issuer":"https://fixture.invalid"},"control":{"other":"untouched"}}
+assert json.loads(Path("/run/credentials/ordivon-security-gateway-authzen.service/finance-observer-request").read_bytes())["active"] is True
+PY
+echo NATIVE_PROVISION_REPLAY_RETURNS_SAME_BINDING

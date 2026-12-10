@@ -1,0 +1,362 @@
+#!/usr/bin/python3 -I
+"""One site-operator action, not a Runtime credential API or a Binance client."""
+
+import argparse
+import ctypes
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+CONFIG = Path("/etc/ordivon/gateway/finance-observer.json")
+SOURCE = Path("/root/.config/ordivon/secrets/binance/observer")
+BUNDLE = Path("/etc/credstore.encrypted/ordivon-finance-binance-observer")
+POLICY = Path("/etc/ordivon/security/gateway-authzen/trusted-issuer.json")
+PDP = "ordivon-security-gateway-authzen.service"
+GRANT_REF = Path("/etc/credstore/ordivon-finance-observer-request")
+SNAPSHOT = Path("/run/credentials") / PDP / "finance-observer-request"
+SOCKET = "ordivon-finance-binance-read.socket"
+GRANTS = "gateway_finance_binance_observer_grants"
+ACTION = "finance.binance.read_account_configuration"
+HEX = "[0-9a-f]{32}"
+CUT = "sha256:[0-9a-f]{64}"
+IDENTITY = "principal:cf-access:[0-9a-f]{64}"
+CARRIER = ("api_key", "private.pem", "generation")
+
+
+class Blocked(Exception):
+    pass
+
+
+def require(value, code):
+    if not value:
+        raise Blocked(code)
+
+
+def regular(path, code, *, secret=False):
+    try:
+        for p in (path, *path.parents):
+            s = p.lstat()
+            require(s.st_uid == 0 and not s.st_mode & 0o022, code)
+            if p != path:
+                require(stat.S_ISDIR(s.st_mode), code)
+            else:
+                require(
+                    stat.S_ISREG(s.st_mode)
+                    and 0 < s.st_size <= 1048576
+                    and not (secret and s.st_mode & 0o077),
+                    code,
+                )
+        return path.stat()
+    except OSError:
+        raise Blocked(code) from None
+
+
+def unique(pairs):
+    value = dict(pairs)
+    require(len(value) == len(pairs), "DUPLICATE_JSON_FIELD")
+    return value
+
+
+def read(path, code):
+    regular(path, code)
+    obj = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    require(isinstance(obj, dict), code)
+    return obj
+
+
+def call(args, code, data=None, output=False):
+    try:
+        return subprocess.run(
+            args,
+            input=data or b"",
+            stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=35,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Blocked(code) from None
+
+
+def unit(name, prop):
+    return (
+        call(
+            ["/usr/bin/systemctl", "show", "-p", prop, "--value", name],
+            "SYSTEM_MANAGER_UNAVAILABLE",
+            output=True,
+        )
+        .decode()
+        .strip()
+    )
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sync_dir(p):
+    fd = os.open(p, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish_bundle(dest, populate):
+    """One Linux no-replace rename; a partial preparation is never a visible generation."""
+    stage = Path(tempfile.mkdtemp(prefix=".observer-pending-", dir=dest.parent))
+    try:
+        populate(stage)
+        for p in stage.iterdir():
+            with p.open("rb") as f:
+                os.fsync(f.fileno())
+        sync_dir(stage)
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        # AT_FDCWD=-100, RENAME_NOREPLACE=1; no unlocked existence check, no overwriting.
+        if rename(-100, os.fsencode(stage), -100, os.fsencode(dest), 1):
+            n = ctypes.get_errno()
+            if n == errno.EEXIST:
+                raise Blocked("BINDING_ALREADY_PUBLISHED")
+            raise OSError(n, os.strerror(n))
+        sync_dir(dest.parent)
+    finally:
+        # Only clean our own private new directory. Abrupt power loss may leave inert ciphertext.
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def grant_for(cfg, subject, issuer, start, end):
+    require(
+        isinstance(issuer, str)
+        and issuer.startswith("https://")
+        and re.fullmatch(IDENTITY, subject),
+        "ORIGINAL_SUBJECT_NOT_BOUND",
+    )
+    require(
+        type(start) is int and type(end) is int and 0 < end - start <= 120,
+        "GRANT_WINDOW_INVALID",
+    )
+    return {
+        **{k: cfg[k] for k in ("requestId", "carrierGeneration", "workerRelease")},
+        "principalId": subject,
+        "issuer": issuer,
+        "action": ACTION,
+        "nodeId": "linux-pg",
+        "purpose": "futures_account_configuration",
+        "role": "operator",
+        "active": True,
+        "validFrom": start,
+        "validUntil": end,
+    }
+
+
+def check_grant(actual, expected, now):
+    require(actual is not None, "GRANT_REMOVED")
+    require(actual.get("active") is True, "GRANT_REVOKED")
+    require(actual == expected, "BINDING_CONFLICT")
+    require(actual["validFrom"] <= now < actual["validUntil"], "GRANT_NOT_CURRENT")
+
+
+def site_issuer(cfg):
+    # Never rewrite, normalize or copy the shared policy document into a new authority.
+    security = read(POLICY, "TRUSTED_ISSUER_UNAVAILABLE")["ordivon"]["security"]
+    gs = security.get(GRANTS, [])
+    require(
+        isinstance(gs, list) and all(isinstance(g, dict) for g in gs),
+        "TRUSTED_POLICY_INVALID",
+    )
+    require(
+        not any(g.get("requestId") == cfg["requestId"] for g in gs),
+        "EXISTING_SECURITY_REQUEST_CONFLICT",
+    )
+    return security["gateway_artifact_config"]["cf_issuer"]
+
+
+def source_ids():
+    ids = {}
+    for k in CARRIER[:2]:
+        st = regular(
+            SOURCE / k,
+            "REGISTERED_" + k.split(".")[0].upper() + "_UNAVAILABLE",
+            secret=True,
+        )
+        require(st.st_size <= 16384, "REGISTERED_SOURCE_TOO_LARGE")
+        ids[k] = [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size]
+    return ids
+
+
+def materialize(cfg, subject, issuer, apply):
+    ids = source_ids()
+    binding = BUNDLE / "binding.json"
+    gp = BUNDLE / "grant.json"
+    if not BUNDLE.exists():
+        require(apply, "CREDENTIAL_BINDING_MISSING")
+
+        def populate(stage):
+            for k in CARRIER:
+                arg = "-" if k == "generation" else str(SOURCE / k)
+                call(
+                    [
+                        "/usr/bin/systemd-creds",
+                        "--with-key=host",
+                        "--name=" + k,
+                        "encrypt",
+                        arg,
+                        str(stage / k),
+                    ],
+                    "NATIVE_CREDENTIAL_ENCRYPTION_FAILED",
+                    cfg["carrierGeneration"].encode() if k == "generation" else None,
+                )
+                (stage / k).chmod(0o600)
+            require(ids == source_ids(), "REGISTERED_SOURCE_CHANGED")
+            start = int(time.time())
+            g = grant_for(cfg, subject, issuer, start, start + 120)
+            (stage / "binding.json").write_text(
+                json.dumps(
+                    {
+                        "config": cfg,
+                        "sources": ids,
+                        "encrypted": {k: sha(stage / k) for k in CARRIER},
+                        "grant": g,
+                    }
+                )
+            )
+            (stage / "grant.json").write_text(json.dumps(g))
+
+        publish_bundle(BUNDLE, populate)
+    record = read(binding, "BINDING_RECORD_MISSING")
+    require(record["config"] == cfg and record["sources"] == ids, "BINDING_CONFLICT")
+    expected = record["grant"]
+    require(
+        expected
+        == grant_for(
+            cfg, subject, issuer, expected["validFrom"], expected["validUntil"]
+        ),
+        "BINDING_CONFLICT",
+    )
+    require(gp.exists(), "GRANT_REMOVED")
+    check_grant(read(gp, "GRANT_INVALID"), expected, int(time.time()))
+    for k in CARRIER:
+        regular(BUNDLE / k, "CREDENTIAL_BUNDLE_INCOMPLETE", secret=True)
+        require(sha(BUNDLE / k) == record["encrypted"][k], "CREDENTIAL_BUNDLE_CHANGED")
+    return gp, expected
+
+
+def operate(principal, apply):
+    cfg = read(CONFIG, "GATEWAY_BINDING_NOT_INSTALLED")
+    patterns = {
+        "requestId": HEX,
+        "carrierGeneration": HEX,
+        "workerRelease": CUT,
+        "issuerDigest": CUT,
+        "workspaceId": "ws-[A-Za-z0-9_-]{1,100}",
+    }
+    require(
+        set(cfg) == set(patterns)
+        and all(
+            isinstance(cfg[k], str) and re.fullmatch(rx, cfg[k])
+            for k, rx in patterns.items()
+        ),
+        "GATEWAY_BINDING_INVALID",
+    )
+    launcher = Path("/usr/local/bin/ordivon-finance-observer-issuer")
+    regular(launcher, "ISSUER_NOT_INSTALLED")
+    require("sha256:" + sha(launcher) == cfg["issuerDigest"], "ISSUER_RELEASE_MISMATCH")
+    exe = unit("ordivon-finance-binance-read@check.service", "ExecStart")
+    m = re.search(
+        r"path=(/opt/ordivon/finance-observer/releases/[0-9a-f]{40})/\.venv/bin/python(?:[ ;])",
+        exe,
+    )
+    require(m, "WORKER_UNIT_NOT_INSTALLED")
+    sel = Path(m[1]) / "release-identity"
+    regular(sel, "WORKER_RELEASE_NOT_INSTALLED")
+    require(sel.read_text().strip() == cfg["workerRelease"], "WORKER_RELEASE_MISMATCH")
+    require(
+        GRANT_REF.is_symlink() and GRANT_REF.readlink() == BUNDLE / "grant.json",
+        "PDP_REFERENCE_NOT_INSTALLED",
+    )
+    if not BUNDLE.parent.exists():
+        require(apply, "CREDENTIAL_BINDING_MISSING")
+        BUNDLE.parent.mkdir(mode=0o700)
+    s = BUNDLE.parent.lstat()
+    require(
+        s.st_uid == 0 and stat.S_ISDIR(s.st_mode) and not s.st_mode & 0o022,
+        "UNTRUSTED_STORE",
+    )
+    fd = os.open(BUNDLE.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if apply else fcntl.LOCK_SH)
+        issuer = site_issuer(cfg)
+        gp, g = materialize(cfg, principal, issuer, apply)
+
+        def loaded():
+            return SNAPSHOT.is_file() and SNAPSHOT.read_bytes() == gp.read_bytes()
+
+        if not loaded():
+            require(apply, "PDP_SNAPSHOT_NOT_LOADED")
+            call(["/usr/bin/systemctl", "restart", PDP], "PDP_RELOAD_FAILED")
+        # Type=simple can be active before systemd has provided the invocation credentials.
+        deadline = min(
+            time.monotonic() + 6,
+            time.monotonic() + max(0, g["validUntil"] - time.time()),
+        )
+        while not loaded() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        require(
+            unit(PDP, "ActiveState") == "active" and loaded(), "PDP_SNAPSHOT_NOT_LOADED"
+        )
+        if unit(SOCKET, "ActiveState") != "active":
+            require(apply, "WORKER_SOCKET_NOT_ACTIVE")
+            call(["/usr/bin/systemctl", "start", SOCKET], "WORKER_SOCKET_START_FAILED")
+        require(unit(SOCKET, "ActiveState") == "active", "WORKER_SOCKET_NOT_ACTIVE")
+        require(issuer == site_issuer(cfg), "TRUSTED_ISSUER_CHANGED")
+        check_grant(read(gp, "GRANT_REMOVED"), g, int(time.time()))
+        return {
+            "state": "Installed",
+            "reason": "AWAITING_ORIGINAL_GATEWAY_READ",
+            "policySnapshotLoaded": True,
+            "workerSocketActive": True,
+            "requestId": cfg["requestId"],
+            "validUntil": g["validUntil"],
+        }
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "operation", choices=("check", "apply"), nargs="?", default="check"
+    )
+    parser.add_argument(
+        "--principal",
+        required=True,
+        help="Previously verified original Gateway subject (never a token)",
+    )
+    args = parser.parse_args()
+    try:
+        require(re.fullmatch(IDENTITY, args.principal), "ORIGINAL_SUBJECT_NOT_BOUND")
+        require(os.geteuid() == 0, "SITE_OPERATOR_REQUIRED")
+        print(json.dumps(operate(args.principal, args.operation == "apply")))
+    except (Blocked, OSError, ValueError, KeyError, TypeError) as e:
+        print(
+            json.dumps(
+                {
+                    "state": "NotReady",
+                    "reason": str(e)
+                    if isinstance(e, Blocked)
+                    else "SITE_CONFIGURATION_INVALID",
+                }
+            )
+        )
+        raise SystemExit(2)
