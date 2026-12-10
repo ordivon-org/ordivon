@@ -176,14 +176,16 @@ def check_shared_standing() -> dict:
             result = assess_required_statuses(required, observed, issues=issues)
             # Independent oracle: contradictory observations cannot count
             # as verified failures; only valid, explicit FAIL is falsification.
-            if invalid_witness:
-                expected = "UNKNOWN"
+            expected = {
+                (False, False): "PASS",
+                (True, False): "REQUIRED_EVIDENCE_MISSING",
+                (False, True): "REQUIRED_CHECKS_NOT_EVALUATED",
+                (True, True): "REQUIRED_EVIDENCE_MISSING_AND_NOT_EVALUATED",
+            }["MISSING" in pair, "NOT_EVALUATED" in pair]
+            if invalid_witness or "INVALID" in pair:
+                expected = "EVIDENCE_REJECTED"
             elif "FAIL" in pair:
                 expected = "FAIL"
-            elif pair == ("PASS", "PASS"):
-                expected = "PASS"
-            else:
-                expected = "UNKNOWN"
             if result["verificationStatus"] != expected:
                 raise AssertionError(
                     f"shared-standing status refinement failed: {pair} {issues}: {result}"
@@ -292,7 +294,7 @@ def check_multiple_witnesses() -> dict:
             actual = assess_required_statuses(
                 assessment["expectedClaims"], assessment["claimStatuses"], issues=issues,
             )
-            expected = status if vector == ("matching", "matching") else "UNKNOWN"
+            expected = status if vector == ("matching", "matching") else "EVIDENCE_REJECTED"
             assert actual["verificationStatus"] == expected, (vector, actual)
             assert assessment["complete"] == (expected == "PASS"), (vector, assessment)
             checked += 1
