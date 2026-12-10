@@ -1888,6 +1888,8 @@ mod durable_closing_intent_tests {
         assert!(!shared.join(PRIVATE_GIT_PACK_SEED).exists());
         let a = open("ws-pack-a", &rev);
         let seed = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_SEED);
+        let pair = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_PAIR);
+        let old_pair = fs::read(&pair).unwrap();
         let staging = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_STAGING);
         // Simulate interruption before publication of the cache link.
         fs::hard_link(&seed, &staging).unwrap();
@@ -1919,6 +1921,31 @@ mod durable_closing_intent_tests {
         let pc = pack(&c.workspace_id);
         assert_ne!(fs::metadata(&pc).unwrap().ino(), ma.ino());
         assert_ne!(sha256_file(&pc).unwrap(), sha);
+        let current_pair = fs::read(&pair).unwrap();
+        assert_ne!(old_pair, current_pair);
+        let probe = tmp.path().join("prefill-native-probe");
+        write_bytes_atomic(&pair, &old_pair).unwrap();
+        assert!(!try_initialize_private_git_from_seed(&cfg, &probe, &source, &next,
+            Path::new(&c.workspace_path)).unwrap());
+        assert!(!probe.exists());
+        write_bytes_atomic(&pair, &current_pair).unwrap();
+        // Simulate a process dying with a derived, unadmitted scratch.
+        let scratch = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_INIT);
+        fs::create_dir(&scratch).unwrap();
+        fs::write(scratch.join("partial"), b"derived scratch").unwrap();
+        assert!(try_initialize_private_git_from_seed(&cfg, &probe, &source, &next,
+            Path::new(&c.workspace_path)).unwrap());
+        assert!(!scratch.exists());
+        let probe_pack = fs::read_dir(probe.join("objects/pack")).unwrap()
+            .map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|s| s == "pack")).unwrap();
+        assert_eq!(fs::metadata(&probe_pack).unwrap().ino(), fs::metadata(&pc).unwrap().ino());
+        assert_ne!(fs::metadata(probe_pack.with_extension("idx")).unwrap().ino(),
+            fs::metadata(pc.with_extension("idx")).unwrap().ino());
+        let private_c = cfg.workspace_private_git_path(&c.workspace_id);
+        for name in ["shallow", "FETCH_HEAD", "index"] {
+            assert_eq!(fs::read(probe.join(name)).unwrap(), fs::read(private_c.join(name)).unwrap());
+        }
+        fs::remove_dir_all(&probe).unwrap();
         assert_eq!(fs::metadata(&pa).unwrap().nlink(), 3);
         for record in [&a, &b, &c, &d] {
             let private = cfg.workspace_private_git_path(&record.workspace_id);
@@ -1953,6 +1980,7 @@ mod durable_closing_intent_tests {
         assert!(seed.exists()); // revision c still consumes it
         close(&c);
         assert!(!seed.exists());
+        assert!(!pair.exists());
         eprintln!("native Pack duplicate allocated bytes avoided={}; three consumer inode identity and last-link retirement verified", 2 * allocated);
     }
 
