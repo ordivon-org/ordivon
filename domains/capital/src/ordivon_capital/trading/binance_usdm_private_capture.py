@@ -43,7 +43,7 @@ def _open_observer(
     if not api_key or not private_key:
         raise BinanceUsdmPrivateCaptureError("bound observer credential files are empty")
 
-    return DerivativesTradingUsdsFutures(
+    api = DerivativesTradingUsdsFutures(
         config_rest_api=ConfigurationRestAPI(
             api_key=api_key,
             api_secret=None,
@@ -53,6 +53,12 @@ def _open_observer(
             proxy={"protocol": "http", "host": usdm_proxy_host, "port": usdm_proxy_port},
         )
     ).rest_api
+    if retries == 0:  # Only the one-operation read-access observer uses the no-retry constructor.
+        # The locked upstream account client shares this requests.Session with its account API.
+        # Reject redirections before a second send; do not accept ambient HTTP proxy or CA overrides.
+        api._session.max_redirects = 0
+        api._session.trust_env = False
+    return api
 
 
 def _read_access_standing(bound: Path) -> str:
