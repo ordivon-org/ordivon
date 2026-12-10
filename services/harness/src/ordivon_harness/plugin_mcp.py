@@ -44,10 +44,10 @@ class PluginMcpObservationBridge:
 
         raw_tools = client.list_tools()
         definitions: dict[str, AgentToolDefinition] = {}
-        raw_digests: dict[str, str] = {}
+        self.client = client
+        witnesses = {}
         for raw in raw_tools:
             name = raw.get("name")
-            description = raw.get("description")
             schema = raw.get("inputSchema")
             if not isinstance(name, str) or not isinstance(schema, dict):
                 raise ToolBridgeError(
@@ -61,12 +61,8 @@ class PluginMcpObservationBridge:
                     f"MCP tools/list returned duplicate granted Tool: {name}",
                     kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
                 )
-            raw_digests[name] = canonical_digest(raw)
-            definitions[name] = AgentToolDefinition(
-                name=name,
-                description=description if isinstance(description, str) and description else name,
-                input_schema=dict(schema),
-            )
+            definitions[name] = self._model_tool(name, raw, schema)
+            witnesses[name] = self._witness(definitions[name], raw)
 
         missing = sorted(set(requested) - set(definitions))
         if missing:
@@ -76,10 +72,9 @@ class PluginMcpObservationBridge:
             )
 
         self.component = component
-        self.client = client
         self._definitions = tuple(definitions[name] for name in requested)
         self._allowed = frozenset(requested)
-        self._definition_digests = raw_digests
+        self._definition_digests = witnesses
         surface: dict[str, JsonValue] = {
             "schemaVersion": 1,
             "kind": "ordivon.plugin-mcp-observation-tool-surface",
@@ -99,11 +94,31 @@ class PluginMcpObservationBridge:
     def definitions(self) -> tuple[AgentToolDefinition, ...]:
         return self._definitions
 
+    @staticmethod
+    def _model_tool(name: str, raw: dict[str, JsonValue], schema: dict) -> AgentToolDefinition:
+        description = raw.get("description")
+        return AgentToolDefinition(
+            name=name,
+            description=description if isinstance(description, str) and description else name,
+            input_schema=dict(schema),
+        )
+
+    def _witness(
+        self, model: AgentToolDefinition, raw: dict[str, JsonValue]
+    ) -> tuple[str, str | None]:
+        # Only the official SDK consumes outputSchema. Titles, icons and arbitrary
+        # provider metadata are neither grants nor input to result validation.
+        output = (
+            canonical_digest(raw.get("outputSchema"))
+            if type(self.client) is OfficialMcpClient else None
+        )
+        return model.digest, output
+
     def validate_runtime_catalog(self) -> None:
         self._validate_catalog(self.client.list_tools())
 
     def _validate_catalog(self, tools: tuple[dict[str, JsonValue], ...]) -> None:
-        current: dict[str, str] = {}
+        current: dict[str, tuple[str, str | None]] = {}
         for raw in tools:
             name = raw.get("name")
             schema = raw.get("inputSchema")
@@ -119,7 +134,7 @@ class PluginMcpObservationBridge:
                     f"MCP tools/list returned duplicate granted Tool: {name}",
                     kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
                 )
-            current[name] = canonical_digest(raw)
+            current[name] = self._witness(self._model_tool(name, raw, schema), raw)
         if current != self._definition_digests:
             raise ToolBridgeError(
                 "Agent Plugin MCP Tool catalog drifted after Run admission",

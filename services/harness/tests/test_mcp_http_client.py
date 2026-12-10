@@ -258,6 +258,13 @@ def test_official_client_reads_two_pages_from_real_mcp_http_server():
             assert len(invoked) == before + 1
         assert enumerations == [[None], [None, "page-two"]]
 
+        # Presentation/provider metadata isn't part of model admission or SDK validation.
+        drift = {"meta": {"sample/run-label": "new"}, "title": "New display label"}
+        pages.clear()
+        before = len(invoked)
+        assert bridge.execute(call, step_id="step:metadata").structured_content == {"role": "second"}
+        assert pages == [None, "page-two"] and len(invoked) == before + 1
+
         for drift in ({"description": "changed"}, {"output_schema": {"type": "object"}}):
             pages.clear()
             before = len(invoked)
