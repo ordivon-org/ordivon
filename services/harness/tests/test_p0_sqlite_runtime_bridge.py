@@ -650,26 +650,51 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             "reconcile",
         )
 
-    def test_real_pg_native_stop_has_no_runner_result_and_stays_unknown(self) -> None:
-        """Native stop evidence can commit LOST without execution_result.
-
-        The current PG owner readback from actual cancellation had one native
-        stop artifact, resultAvailable=False, and executionDisposition=lost.
-        The fixed Runtime delivery must not become Harness Tool success.
-        """
-        observed = {
-            "executionTerminal": True,
-            "executionDisposition": "lost",
-            "deliveryDisposition": "unknown",
-            "recoveryRequired": False,
-            "resultAvailable": False,
-            "semanticCompletionEvaluated": False,
+    def test_native_delivery_facts_do_not_grant_domain_success_or_redelivery(self) -> None:
+        # Observation-only boundary: it must need neither a Store nor a Runtime call.
+        bridge = object.__new__(HarnessRuntimeBridge)
+        bridge.runtime = runtime = FakeRuntime()
+        committed: dict[str, JsonValue] = {
+            "jobId": runtime.job_id, "executionTerminal": True,
+            "deliveryDisposition": "committed", "recoveryRequired": False,
+            "resultAvailable": True, "semanticCompletionEvaluated": False,
         }
-        self.assertEqual(_runtime_delivery_state(observed), "unknown")
-        with self.assertRaisesRegex(
-            HarnessRuntimeClientError, "executionDisposition"
-        ):
-            _runtime_delivery_state({**observed, "deliveryDisposition": "committed"})
+        lost = {**committed, "executionDisposition": "lost", "status": "lost",
+                "deliveryDisposition": "unknown"}
+
+        def observe(payload):
+            return bridge._terminal_observation(
+                tool_call_id="native-delivery", tool_name="read_file", payload=payload,
+                query=None, relative_path=None, reconciled=False, control=None,
+            )
+
+        for resolution in ("succeeded", "failed"):
+            with self.subTest(resolution=resolution):
+                observation = observe({**committed, "status": resolution,
+                                       "executionDisposition": resolution})
+                self.assertEqual(observation.status, "observed")
+                self.assertEqual(observation.structured_content["executionDisposition"], resolution)
+                self.assertIs(observation.structured_content["semanticCompletionEvaluated"], False)
+
+        # Native-stop-only LOST has no runner result. A retained lost result
+        # is also not effect evidence: neither variant permits a new dispatch.
+        for available in (False, True):
+            with self.subTest(result_available=available):
+                observation = observe({**lost, "resultAvailable": available})
+                self.assertEqual(observation.status, "unknown")
+                self.assertEqual(observation.runtime_job_ref, runtime.job_id)
+                self.assertIs(observation.structured_content["safeToCorrect"], False)
+
+        for invalid in ({"deliveryDisposition": "committed"},
+                        {"semanticCompletionEvaluated": True}, {"resultAvailable": "false"}):
+            with self.subTest(invalid=invalid):
+                payload = {**lost, **invalid}
+                with self.assertRaises(HarnessRuntimeClientError):
+                    _runtime_delivery_state(payload)
+                observation = observe(payload)
+                self.assertEqual(observation.status, "unknown")
+                self.assertIs(observation.structured_content["safeToCorrect"], False)
+        self.assertEqual(runtime.calls, [])
 
     def test_runtime_delivery_product_has_no_false_terminal_projection(self) -> None:
         # Exhaust the small finite product of Runtime's six JobResolution
