@@ -1638,19 +1638,21 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
     nodes = {n["id"]: n for n in plan["nodes"]}
     expected = {
         "RG1_SOURCE": {
-            "tools/repo/test_source_history_identity.py::source_history_legos.history",
-            "tools/repo/test_architecture_docs.py::test_git01_graph_projection_has_exact_repository_owner_lego_registration",
+            "source_history_legos.history",
+            "test_git01_graph_projection_has_exact_repository_owner_lego_registration",
         },
         "RG2_OWNER": {
-            "tools/repo/test_architecture_docs.py::validate_formal_issue_census",
-            "tools/repo/test_lego_graph_laws.py::test_plan_contract_only_change_rechecks_all_declared_lego",
+            "validate_formal_issue_census",
+            "test_plan_contract_only_change_rechecks_all_declared_lego",
         },
     }
     assert set(nodes) == set(expected)
     import ast
     for node_id, bindings in expected.items():
         node = nodes[node_id]
-        assert set(node["consumerBindings"]) == bindings
+        declared = [binding.split("::", 1) for binding in node["consumerBindings"]]
+        assert len(declared) == len(bindings)
+        assert {marker for _, marker in declared} == bindings
         assert declared_values(node, FIELDS["CONSUMER"]) == ["consumerBindings"]
         assert declared_values(node, FIELDS["CONTRACT"]) == ["behavioralContract"]
         # A formal obligation is now explicitly declared, but NOT proved.
@@ -1662,14 +1664,29 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
         assert node["installedCurrentness"] == "UNKNOWN"
         assert node["deletionAuthorized"] is False
         assert all(isinstance(c, str) and c.strip() for c in node["behavioralContract"])
-        for binding in node["consumerBindings"]:
-            path, marker = binding.split("::", 1)
-            test_file = ROOT / path
-            assert test_file.is_file()
+        for path, marker in declared:
+            relative = Path(path)
+            assert not relative.is_absolute() and ".." not in relative.parts
+            test_file = ROOT / relative
+            assert test_file.resolve().is_relative_to(ROOT / "tools/repo")
+            assert test_file.is_file() and test_file.name.startswith("test_")
+            assert test_file.suffix == ".py"
             parsed = ast.parse(test_file.read_text(encoding="utf-8"))
-            assert any(isinstance(n, ast.Name) and n.id == marker for n in ast.walk(parsed)) or (
-                marker in test_file.read_text(encoding="utf-8")
-            )
+            tests = [
+                n for n in ast.walk(parsed)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.name.startswith("test_")
+            ]
+            if marker.startswith("test_"):
+                assert any(test.name == marker for test in tests), (path, marker)
+            else:
+                calls = {
+                    ast.unparse(n.func) for test in tests for n in ast.walk(test)
+                    if isinstance(n, ast.Call)
+                }
+                assert marker in calls or (
+                    "." not in marker and any(call.endswith("." + marker) for call in calls)
+                ), (path, marker)
         changed = dict(node)
         changed.pop("consumerBindings")
         assert not declared_values(changed, FIELDS["CONSUMER"])
@@ -2490,106 +2507,78 @@ def test_formal_r21_empty_harness_graph_must_not_pass_registered_census() -> Non
         module.validate_formal_issue_census(census, plans)
 
 
-@pytest.mark.parametrize("source_mutation", ["empty", "symlink"])
-@pytest.mark.parametrize(
-    "removed_witness",
-    [
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ],
-)
-def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
-    tmp_path: Path, removed_witness: str, source_mutation: str,
-) -> None:
-    """A pathname, empty file or symlink is not source-bound consumer evidence."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    for relative in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
+# Independent test inputs; the verifier does not supply its own test oracle.
+_RUNTIME_WITNESS = "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py"
+_HOST_WITNESS = "services/host/tests/test_social_work_fabric_postgres.py"
+_HARNESS_WITNESS = "services/harness/tests/test_agent_automation_browserless.py"
+_NETWORK_WITNESS = "platform/network/tests/test_claude_egress_readiness_consumer.py"
+_WITNESS_PATHS = (_RUNTIME_WITNESS, _HOST_WITNESS, _HARNESS_WITNESS, _NETWORK_WITNESS)
+
+
+@pytest.fixture
+def architecture_witness_tree(tmp_path: Path) -> str:
+    """One native fixture producer; each test changes only its fault target."""
+    for relative in _WITNESS_PATHS:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        if relative == removed_witness and source_mutation == "symlink":
-            target.symlink_to(ROOT / relative)
-        else:
-            target.write_text(
-                "# existing test identity intentionally erased\n"
-                if relative == removed_witness
-                else (ROOT / relative).read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+        target.write_bytes((ROOT / relative).read_bytes())
+    return (
+        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
+    ).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("source_mutation", ["empty", "symlink"])
+@pytest.mark.parametrize("removed_witness", _WITNESS_PATHS)
+def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
+    tmp_path: Path, architecture_witness_tree: str, removed_witness: str, source_mutation: str,
+) -> None:
+    """A pathname, empty file or symlink is not source-bound consumer evidence."""
+    target = tmp_path / removed_witness
+    if source_mutation == "symlink":
+        target.unlink()
+        target.symlink_to(ROOT / removed_witness)
+    else:
+        target.write_text("# existing test identity intentionally erased\n", encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
 
 
 @pytest.mark.parametrize(
     "placeholder", ("pass", "...", "'placeholder docstring only'")
 )
 def test_r21_noop_python_witness_cannot_claim_native_acceptance(
-    tmp_path: Path, placeholder: str,
+    tmp_path: Path, architecture_witness_tree: str, placeholder: str,
 ) -> None:
     """Only a real test body can source-witness Owner acceptance."""
     import ast
 
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    target = "services/host/tests/test_social_work_fabric_postgres.py"
-    for relative in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        target,
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        output = tmp_path / relative
-        output.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative == target:
-            tree = ast.parse(source)
-            witness = next(
-                n for n in tree.body if isinstance(n, ast.FunctionDef)
-                and n.name == "test_work_snapshot_cas_race_has_one_winner"
-            )
-            lines = source.splitlines(keepends=True)
-            lines[witness.body[0].lineno - 1:witness.end_lineno] = [
-                f"    {placeholder}\n"
-            ]
-            source = "".join(lines)
-        output.write_text(source, encoding="utf-8")
+    target = tmp_path / _HOST_WITNESS
+    source = target.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    witness = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef)
+        and n.name == "test_work_snapshot_cas_race_has_one_winner"
+    )
+    lines = source.splitlines(keepends=True)
+    lines[witness.body[0].lineno - 1:witness.end_lineno] = [f"    {placeholder}\n"]
+    target.write_text("".join(lines), encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
 
 
 def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
-    tmp_path: Path,
+    tmp_path: Path, architecture_witness_tree: str,
 ) -> None:
     """The second Python def wins at runtime; two AST names are not one test."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    for relative in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative == "services/host/tests/test_social_work_fabric_postgres.py":
-            source += (
-                "\n\ndef test_work_snapshot_cas_race_has_one_winner():\n"
-                "    pass  # accidental late Python definition shadows the real oracle\n"
-            )
-        path.write_text(source, encoding="utf-8")
+    target = tmp_path / _HOST_WITNESS
+    source = target.read_text(encoding="utf-8")
+    target.write_text(
+        source + "\n\ndef test_work_snapshot_cas_race_has_one_winner():\n"
+        "    pass  # accidental late Python definition shadows the real oracle\n",
+        encoding="utf-8",
+    )
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
 
 
 def test_architecture_witnesses_do_not_require_a_fixed_definition() -> None:
@@ -2648,72 +2637,49 @@ def test_r21_repository_always_checks_core_owner_prerequisites(
 @pytest.mark.parametrize(
     ("relative", "symbol", "disabled"),
     [
-        ("services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
+        (_RUNTIME_WITNESS,
          "test_reconciliation_fails_closed_if_attempt_identity_changes",
          '@unittest.skip("not executed in normal CI")'),
-        ("services/host/tests/test_social_work_fabric_postgres.py",
+        (_HOST_WITNESS,
          "test_work_snapshot_cas_race_has_one_winner",
          '@pytest.mark.skip(reason="requires manual database")'),
-        ("services/harness/tests/test_agent_automation_browserless.py",
+        (_HARNESS_WITNESS,
          "test_birth_replay_does_not_materialize_again",
          '@pytest.mark.skipif(True, reason="permanently skipped")'),
-        ("platform/network/tests/test_claude_egress_readiness_consumer.py",
+        (_NETWORK_WITNESS,
          "test_real_consumer_readiness_fails_closed_for_upstream_faults",
          '@pytest.mark.xfail(run=False, reason="cannot execute")'),
     ],
 )
 def test_r21_source_witness_cannot_be_explicitly_disabled(
-    tmp_path: Path, relative: str, symbol: str, disabled: str,
+    tmp_path: Path, architecture_witness_tree: str, relative: str, symbol: str, disabled: str,
 ) -> None:
     """An AST-visible skipped witness cannot justify an always-on native claim."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    for path in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        candidate = tmp_path / path
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        contents = (ROOT / path).read_text(encoding="utf-8")
-        if path == relative:
-            marker = re.compile(r"(?m)^([ 	]*)def " + re.escape(symbol) + r"\(")
-            contents, changed = marker.subn(
-                lambda match: f"{match.group(1)}{disabled}\n{match.group(0)}", contents, count=1
-            )
-            assert changed == 1
-        candidate.write_text(contents, encoding="utf-8")
+    candidate = tmp_path / relative
+    contents = candidate.read_text(encoding="utf-8")
+    marker = re.compile(r"(?m)^([ \t]*)def " + re.escape(symbol) + r"\(")
+    contents, changed = marker.subn(
+        lambda match: f"{match.group(1)}{disabled}\n{match.group(0)}", contents, count=1
+    )
+    assert changed == 1
+    candidate.write_text(contents, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
-
+        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
 
 
 def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
-    tmp_path: Path,
+    tmp_path: Path, architecture_witness_tree: str,
 ) -> None:
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    target = "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py"
-    for relative in (
-        target,
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative == target:
-            marker = "class ReconciliationContractTests("
-            assert source.count(marker) == 1
-            source = source.replace(marker, '@unittest.skip("disabled class")\n' + marker)
-        path.write_text(source, encoding="utf-8")
+    target = tmp_path / _RUNTIME_WITNESS
+    source = target.read_text(encoding="utf-8")
+    marker = "class ReconciliationContractTests("
+    assert source.count(marker) == 1
+    target.write_text(
+        source.replace(marker, '@unittest.skip("disabled class")\n' + marker),
+        encoding="utf-8",
+    )
     with pytest.raises(module.ArchitectureDocsError, match="disabled consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
-
+        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -2728,33 +2694,22 @@ def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
     ],
 )
 def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
-    tmp_path: Path, module_marker: str, disabled: bool,
+    tmp_path: Path, architecture_witness_tree: str, module_marker: str, disabled: bool,
 ) -> None:
     """A module-level pytest skip/xfail hides a test even when its def exists."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    paths = (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
+    candidate = tmp_path / _NETWORK_WITNESS
+    source = candidate.read_text(encoding="utf-8")
+    assert source.count("import pytest\n") == 1
+    candidate.write_text(
+        source.replace("import pytest\n", "import pytest\n" + module_marker + "\n", 1),
+        encoding="utf-8",
     )
-    for relative in paths:
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative.startswith("platform/network/"):
-            assert source.count("import pytest\n") == 1
-            source = source.replace(
-                "import pytest\n", "import pytest\n" + module_marker + "\n", 1
-            )
-        candidate.write_text(source, encoding="utf-8")
     if disabled:
         with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-            module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+            module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
     else:
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+
 
 def test_runtime_storage_retention_problem_is_registered_without_deletion_authority() -> None:
     """Disk pressure is a typed owner problem, not evidence to delete recovery."""
