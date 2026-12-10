@@ -52,3 +52,106 @@ def test_unobservable_or_changed_generation_is_not_current(observer, monkeypatch
             "version": "0.10.2", "digest": "different", "toolCount": 1, "schema": 17,
         }))
     assert asyncio.run(observer.observe(tmp_path, "b" * 40))["status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize(("pointer", "writer", "reader", "denied", "expected"), [
+    ("b", "b", "b", True, "PREPARE_OR_ACTIVATE"),
+    ("a", "b", "b", True, "RESTART_READER"),
+    ("a", "b", "a", False, "OBSERVE_ONLY"),
+    ("a", "b", "a", True, "RESTART_WRITER"),
+    ("a", "a", "a", True, "NOOP"),
+    ("a", "a", "b", True, "OBSERVE_ONLY"),
+    ("b", "a", "b", True, "OBSERVE_ONLY"),
+    ("a", "c", "a", True, "OBSERVE_ONLY"),
+])
+def test_partial_release_next_effect(observer, monkeypatch, tmp_path, pointer, writer, reader, denied, expected):
+    physical = {
+        "release": pointer * 40,
+        "generations": [{"release": writer * 40}, {"release": reader * 40}],
+    }
+    monkeypatch.setattr(observer, "physical_snapshot", lambda: physical)
+    monkeypatch.setattr(observer, "protected_denial", lambda: denied)
+    monkeypatch.setattr(observer, "observe", AsyncMock(return_value={"status": "SOURCE_CURRENT"}))
+    result = asyncio.run(observer.next_effect(tmp_path, "a" * 40, "b" * 40))
+    assert result["nextEffect"] == expected
+    assert result.get("authorization", "NOT_EVALUATED") == "NOT_EVALUATED"
+
+
+def test_partial_release_generation_change_prevents_effect(observer, monkeypatch, tmp_path):
+    first = {"release": "a" * 40, "generations": [{"release": "b" * 40}, {"release": "a" * 40}]}
+    second = {**first, "bootId": "new"}
+    states = iter((first, second))
+    monkeypatch.setattr(observer, "physical_snapshot", lambda: next(states))
+    result = asyncio.run(observer.next_effect(tmp_path, "a" * 40, "b" * 40))
+    assert result["status"] == "UNKNOWN"
+    assert result["nextEffect"] == "OBSERVE_ONLY"
+
+
+def test_resume_refuses_wrong_artifact_and_noop_is_effect_free(observer, monkeypatch, tmp_path):
+    (tmp_path / ".release-install.lock").touch()
+    monkeypatch.setattr(observer, "next_effect", AsyncMock(return_value={
+        "status": "OBSERVED", "nextEffect": "NOOP", "physical": {},
+    }))
+    artifact = {"release": "a" * 40, "recordedFileDigest": "record"}
+    monkeypatch.setattr(observer, "installed_record_observation", lambda uv: artifact)
+    monkeypatch.setattr(observer, "verify_source", lambda *args: None)
+    def no_command(*args):
+        raise AssertionError("unexpected native effect")
+    monkeypatch.setattr(observer, "command", no_command)
+    args = (tmp_path, "a" * 40, "b" * 40, "tree")
+    wrong = asyncio.run(observer.resume_activated(*args, "wrong", tmp_path))
+    assert wrong["status"] == "UNKNOWN"
+    correct = asyncio.run(observer.resume_activated(
+        *args, observer.artifact_observation_digest(artifact), tmp_path,
+    ))
+    assert correct["execution"] == "NOOP"
+
+
+
+def test_unrecorded_environment_digest_detects_extra_bytes_and_links(observer, tmp_path):
+    root = tmp_path / "environment"
+    root.mkdir()
+    (root / "recorded").write_bytes(b"covered elsewhere")
+    before = observer.unrecorded_environment(root, {"recorded"})
+    extra = root / "extra"
+    extra.write_bytes(b"first")
+    added = observer.unrecorded_environment(root, {"recorded"})
+    assert added["entryCount"] == before["entryCount"] + 1
+    assert added["digest"] != before["digest"]
+    extra.write_bytes(b"second")
+    changed = observer.unrecorded_environment(root, {"recorded"})
+    assert changed["digest"] != added["digest"]
+    extra.unlink()
+    assert observer.unrecorded_environment(root, {"recorded"}) == before
+    (root / "link").symlink_to("recorded")
+    linked = observer.unrecorded_environment(root, {"recorded"})
+    assert linked["digest"] != before["digest"]
+    (root / "link").unlink()
+    (root / "link").symlink_to("missing")
+    assert observer.unrecorded_environment(root, {"recorded"})["digest"] != linked["digest"]
+
+
+def test_bound_request_cannot_advance_to_another_effect(observer, monkeypatch, tmp_path):
+    (tmp_path / ".release-install.lock").touch()
+    desired, previous, tree = "a" * 40, "b" * 40, "c" * 40
+    artifact = {"release": desired, "recordedFileDigest": "record"}
+    digest = observer.artifact_observation_digest(artifact)
+    monkeypatch.setattr(observer, "host_tree", lambda *args: tree)
+    monkeypatch.setattr(observer, "next_effect", AsyncMock(return_value={
+        "status": "OBSERVED", "nextEffect": "RESTART_WRITER", "physical": {},
+    }))
+    monkeypatch.setattr(observer, "installed_record_observation", lambda uv: artifact)
+    monkeypatch.setattr(observer, "verify_source", lambda *args: None)
+    def no_command(*args):
+        pytest.fail("unadmitted effect attempted")
+    monkeypatch.setattr(observer, "command", no_command)
+    reader_key = observer.effect_request_id(desired, previous, tree, digest, "RESTART_READER")
+    writer_key = observer.effect_request_id(desired, previous, tree, digest, "RESTART_WRITER")
+    assert reader_key != writer_key
+    for effect, key in (("RESTART_READER", reader_key), ("RESTART_WRITER", reader_key),
+                        ("NOOP", None)):
+        result = asyncio.run(observer.resume_activated(
+            tmp_path, desired, previous, tree, digest, tmp_path,
+            expected_effect=effect, request_id=key,
+        ))
+        assert result["execution"] == "EFFECT_NOT_ADMITTED"
