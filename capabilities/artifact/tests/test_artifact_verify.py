@@ -476,7 +476,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             self.assertTrue((root / "evidence" / "verification.json").is_file())
             self.assertNotEqual(rebound["requestDigest"], stale["requestDigest"])
 
-    def assert_historical_artifact_authorities(self, receipt):
+    def assert_historical_artifact_authorities(self, receipt, *, subject_contracts=False):
         # Retained monorepo witness for the immutable historical receipt,
         # not the original external run or an acceptance of current code.
         revision = "e2757345aae3e4d38330d0f07c8eef45bbdf998f"
@@ -485,8 +485,8 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
                 historical_source_digest(ROOT, value["relativePath"], revision),
                 value["sha256"], value["relativePath"],
             )
-        for subject in receipt.get("subjects", []):
-            if "contract" in subject:
+        if subject_contracts:
+            for subject in receipt["subjects"]:
                 contract = subject["contract"]
                 self.assertEqual(
                     historical_source_digest(ROOT, contract["relativePath"], revision),
@@ -529,7 +529,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertTrue(all(x['serviceCandidateStatus']=='PASS' for x in receipt['subjects']))
         self.assertTrue(all(x['browserStanding']=='TARGET_SAMPLE_BOUNDARY_DIVERGENCE_OBSERVED' for x in receipt['subjects']))
         self.assertTrue(all(x['firefoxSamples']-x['chromiumSamples']==128 for x in receipt['subjects']))
-        self.assert_historical_artifact_authorities(receipt)
+        self.assert_historical_artifact_authorities(receipt, subject_contracts=True)
 
     def test_frozen_svg_game_consumer_smoke_preserves_renderer_pixel_divergence(self):
         receipt=json.loads((ROOT/'artifact-delivery/consumer-acceptance/game-station-zero-svg-static-r1.json').read_text())
@@ -563,7 +563,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertTrue(all(x['nativeDeterministicExport']=='PASS' for x in receipt['subjects']))
         self.assertTrue(all(x['derivedPngProfileStatus']=='PASS' for x in receipt['subjects']))
         self.assertTrue(all(x['runtimeDerivative']['sha256']==x['derivativeIdentity']['generatedPngSha256'] for x in receipt['subjects']))
-        self.assert_historical_artifact_authorities(receipt)
+        self.assert_historical_artifact_authorities(receipt, subject_contracts=True)
 
     def test_frozen_glb_game_consumer_smokes_keep_profile_boundaries_exact(self):
         for name, profile_id in [
