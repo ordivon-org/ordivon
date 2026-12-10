@@ -23,4 +23,3 @@ Rules:
    `mechanicalSuccessorClosure`.
 5. Meta-improvement measurement remains study/domain evidence unless a narrower reusable
    mechanism earns promotion through repeated evidence.
-6. Run \`mise run verify\` before integration.
