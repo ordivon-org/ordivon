@@ -856,7 +856,12 @@ def assess_candidate_source_redundancy(
 
     def tree_values(revision: str) -> dict[str, tuple[str, str, str]]:
         index: dict[str, tuple[str, str, str]] = {}
-        for entry in native("ls-tree", "-r", "-z", revision).split(b"\0"):
+        if not paths:
+            return index
+        for entry in native(
+            "--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree",
+            revision, "--", *paths,
+        ).split(b"\0"):
             if not entry:
                 continue
             metadata, path = entry.split(b"\t", 1)
