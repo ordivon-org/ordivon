@@ -1049,7 +1049,7 @@ For a release/cutover acceptance, preserve evidence for all of the following:
 
 `ORDIVON_WINDOWS_WSL_DISTRIBUTION`, `WSL_INTEROP`, `\\wsl.localhost` path projection, the WSL systemd Windows carrier, and the old WSL restart watchdog/supervisor are retired. Historical destructive-WSL evidence remains useful as migration evidence, but it is not part of the current operational procedure.
 
-See `RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md` for the historical R6 migration ledger and `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
+See `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
 
 ## Contained-local acceptance
 
