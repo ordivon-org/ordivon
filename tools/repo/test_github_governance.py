@@ -1184,8 +1184,6 @@ exit 0
             self.assertIn("root task source differs from exact Git HEAD", script)
             self.assertIn("git --no-replace-objects show HEAD:mise.toml", script)
         self.assertIn("Formal executable source differs from exact Git HEAD", formal_script)
-        for required in ("mise.toml", "tools/formal/mise.toml", "tools/formal/verify.py"):
-            self.assertIn(required, formal_script)
         self.assertIn("Formal execution lacks a valid scoped PASS receipt", formal_script)
 
         with tempfile.TemporaryDirectory(prefix="ordivon-root-mise-runner-") as temp:
@@ -1426,7 +1424,8 @@ exit 0
             finally:
                 untracked.unlink(missing_ok=True)
 
-            for relative in ("tools/formal/mise.toml", "tools/formal/verify.py"):
+            for relative in ("tools/formal/mise.toml", "tools/formal/verify.py",
+                             "tools/repo/ci_mise_source_witness.py"):
                 target = repo / relative
                 exact_target = target.read_bytes()
                 try:

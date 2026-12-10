@@ -41,7 +41,7 @@ def load_git_blobs(git, ids: list[bytes], blobs: dict[bytes, bytes]) -> None:
         raise ValueError("unexpected trailing Git batch data")
 
 
-def qualify(repo: Path) -> None:
+def qualify(repo: Path, *, formal: bool = False) -> None:
     repo = repo.resolve()
 
     def git(*args: str, input: bytes | None = None) -> bytes:
@@ -86,25 +86,30 @@ def qualify(repo: Path) -> None:
         if path.read_bytes() != blobs[identity]:
             raise ValueError("native Mise config differs from Git HEAD: " + relative)
 
-    roots = sorted(
-        name for name in entries if name == "mise.toml" or name.endswith("/mise.toml")
+    roots = (
+        ["mise.toml", "tools/formal/mise.toml"] if formal else sorted(
+            name for name in entries if name == "mise.toml" or name.endswith("/mise.toml")
+        )
     )
+    required_files = roots + (["tools/formal/verify.py"] if formal else [])
+    discovery_roots = roots[-1:] if formal else roots
     if not roots:
         raise ValueError("no native Mise task manifests in Git HEAD")
-    load([oid(name) for name in roots])
-    for name in roots:
+    load([oid(name) for name in required_files])
+    for name in required_files:
         check(name)
-    for name in roots:
+    for name in discovery_roots:
         directory = (repo / name).parent
         native = subprocess.run(
             ["mise", "--cd", str(directory), "config", "ls", "--json"],
-            cwd=repo, capture_output=True, text=True, check=False, timeout=15,
+            cwd=repo, capture_output=True, text=True, check=False, timeout=20 if formal else 15,
         )
         if native.returncode:
             raise ValueError("native Mise config resolver failed for " + name)
         loaded = json.loads(native.stdout)
         if not isinstance(loaded, list):
             raise ValueError("invalid native Mise config result")
+        in_repo = set()
         for item in loaded:
             if not isinstance(item, dict) or not isinstance(item.get("path"), str):
                 raise ValueError("invalid native Mise config entry")
@@ -118,18 +123,27 @@ def qualify(repo: Path) -> None:
             if path.is_symlink() or not path.resolve().is_relative_to(repo):
                 raise ValueError("unqualified native Mise config link")
             check(relative.as_posix())
+            in_repo.add(relative.as_posix())
+        if formal and not set(roots) <= in_repo:
+            raise ValueError("required Formal Mise configs not actually loaded")
     # A later discovery must not leave previously checked files changed.
-    for name in roots:
+    for name in required_files:
         check(name)
     if git("rev-parse", "--verify", "HEAD").strip().decode("ascii") != head:
         raise ValueError("Git HEAD changed during qualification")
 
 
 def main() -> int:
+    if sys.argv[1:] not in ([], ["--formal"]):
+        print("usage: ci_mise_source_witness.py [--formal]", file=sys.stderr)
+        return 43
+    formal = sys.argv[1:] == ["--formal"]
     try:
-        qualify(Path.cwd())
+        qualify(Path.cwd(), formal=formal)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print("ERROR: nested Mise task source differs from exact Git HEAD: "
+        scope = ("effective Formal Mise config differs from Git HEAD" if formal
+                 else "nested Mise task source differs from exact Git HEAD")
+        print("ERROR: " + scope + ": "
               + str(exc), file=sys.stderr)
         return 43
     return 0
