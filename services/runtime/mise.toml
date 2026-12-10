@@ -44,17 +44,19 @@ fi
   cargo kani setup
 ) 9>"$KANI_HOME/.setup.lock"
 cargo kani --version
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_pg_terminal_transition_matches_contract --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness allocation_never_exceeds_observed_supply --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness native_stop_releases_only_with_qualified_os_evidence --default-unwind 32
+cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --default-unwind 32 --exact \
+  --harness pg_admission::terminal_contract::kani_transition_proofs::proof_pg_terminal_transition_matches_contract \
+  --harness resource_fit::proof::allocation_never_exceeds_observed_supply \
+  --harness runtime::pg_runtime::native_stop::proof::native_stop_releases_only_with_qualified_os_evidence
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_win32_owner_identity_is_exact --default-unwind 8
 # Lifecycle and reservation properties use the storage-neutral source, without SQLite.
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_attempt_terminal_absorbing_and_resolution_equivalence --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_attempt_cancel_is_transition_or_stopping_replay --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_terminal_evidence_is_exact_conjunction --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_preserves_held_orphan_fence --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_fails_closed_on_incomplete_evidence --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_rejects_mismatched_job_resolution --default-unwind 32
+cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --default-unwind 32 --exact \
+  --harness runtime::job_attempt_state::kani_lifecycle_contract_proofs::proof_actual_attempt_terminal_absorbing_and_resolution_equivalence \
+  --harness runtime::job_attempt_state::kani_lifecycle_contract_proofs::proof_actual_attempt_cancel_is_transition_or_stopping_replay \
+  --harness runtime::job_attempt_state::kani_lifecycle_contract_proofs::proof_terminal_evidence_is_exact_conjunction \
+  --harness runtime::reservation_state::kani_reservation_contract_proofs::proof_actual_terminal_reservation_target_preserves_held_orphan_fence \
+  --harness runtime::reservation_state::kani_reservation_contract_proofs::proof_actual_terminal_reservation_target_fails_closed_on_incomplete_evidence \
+  --harness runtime::reservation_state::kani_reservation_contract_proofs::proof_actual_terminal_reservation_target_rejects_mismatched_job_resolution
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_release_dispatch_safety_envelope --default-unwind 8
 """
 
