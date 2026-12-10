@@ -75,7 +75,6 @@ SQLITE_LEGACY_SOURCE_CALLS: dict[str, int] = {
     'services/harness/scripts/sqlite_conversation_binding.py': 3,
     'services/harness/scripts/sqlite_conversation_materializer.py': 1,
     'services/harness/scripts/sqlite_wake_turn_map.py': 3,
-    'services/harness/src/ordivon_harness/sqlite_store.py': 2,
     'services/runtime/crates/ordivon-runtime-core/src/runtime/doctor.rs': 1,
     # Runtime refactor: SQLite-only error conversion moved from common error.rs
     # to backend-specific error/sqlite.rs; call count and backend authority unchanged.

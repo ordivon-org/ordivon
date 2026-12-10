@@ -28,6 +28,8 @@ related:
 ---
 # P0 independent persistence foundation
 
+> Historical SQLite Run Store design and evidence. The current Run Store is PostgreSQL; see the owner README.
+
 ## Result before phase detail
 
 Ordivon Harness has a Host-independent persistence kernel for caller-neutral Run contracts, an append-only Run Journal, immutable CAS objects, revision and lease fencing, full-history Doctor checks, and verified backup and restore. H1 promotes that authority into the default CLI for canonical no-Tool DeepSeek `run`, `resume`, `status`, `inspect`, `recover` and `doctor` operations.

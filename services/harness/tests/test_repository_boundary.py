@@ -104,8 +104,6 @@ class RepositoryBoundaryTests(unittest.TestCase):
         source_root = ROOT / "src" / "ordivon_harness"
         violations: list[str] = []
         for path in source_root.rglob("*.py"):
-            if path.name == "sqlite_store.py":
-                continue
             tree = ast.parse(path.read_text(), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom):
