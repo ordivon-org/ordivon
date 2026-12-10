@@ -104,8 +104,12 @@ if args and args[0] == "venv":
                            REAL_PYTHON=sys.executable, MODE=mode, BUILD_LOG=str(log))
                 subprocess.run(["bash", "-ec", shell], env=env, cwd=self.root, check=True)
                 calls = [line.split() for line in log.read_text().splitlines()]
-                expected = names if mode == "full" and sys.platform.startswith("linux") else names[:1]
-                self.assertEqual([args[args.index("--bin")+1] for args in calls], list(expected))
+                # Historical registry inspection is a full-suite consumer;
+                # the focused lifecycle lane consumes only native PG on Linux.
+                expected = ([names[0]] if mode == "full" else []) + (
+                    [names[1]] if sys.platform.startswith("linux") else []
+                )
+                self.assertEqual([args[args.index("--bin")+1] for args in calls], expected)
                 for args, name in zip(calls, expected):
                     self.assertIn("--no-default-features", args)
                     self.assertEqual((self.root / "env/runtime-bin" / name).read_text(), name)
