@@ -144,6 +144,108 @@ fn initialize_private_git_snapshot(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn lock_private_git_pack_cache(shared: &Path) -> Result<Option<File>, UniversalExecError> {
+    let lock = open_directory_nofollow(shared)
+        .map_err(|e| io_error(shared, "open Pack seed cache", e))?;
+    let root = lock.metadata().map_err(|e| io_error(shared, "inspect Pack seed cache", e))?;
+    if root.uid() != 0 || root.mode() & 0o022 != 0 {
+        return Ok(None);
+    }
+    lock.lock().map_err(|e| io_error(shared, "lock Pack seed cache", e))?;
+    Ok(Some(lock))
+}
+
+#[cfg(target_os = "linux")]
+const PRIVATE_GIT_PACK_SEED: &str = "private-git-pack-seed-v1";
+#[cfg(target_os = "linux")]
+const PRIVATE_GIT_PACK_STAGING: &str = ".private-git-pack-link-v1";
+
+/// Existing cache retirement owns the seed's name, never a consumer inode.
+/// The filesystem's native link count is sufficient; no separate ref ledger.
+#[cfg(target_os = "linux")]
+fn retire_unreferenced_private_git_pack(config: &UniversalExecutorConfig) -> Result<(), UniversalExecError> {
+    let shared = config.shared_caches_root();
+    let Some(_lock) = lock_private_git_pack_cache(&shared)? else {
+        return Ok(());
+    };
+    for name in [PRIVATE_GIT_PACK_STAGING, PRIVATE_GIT_PACK_SEED] {
+        let path = shared.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if immutable_root_pack(&meta)
+                && (name == PRIVATE_GIT_PACK_STAGING || meta.nlink() == 1) => {
+                fs::remove_file(&path).map_err(|e| io_error(&path, "retire Pack cache link", e))?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&path, "inspect Pack cache link", e)),
+        }
+    }
+    Ok(())
+}
+
+/// A bounded, optional native inode cache. The exact shallow fetch remains
+/// the object-scope authority: only a byte-identical freshly fetched Pack is
+/// eligible. A single seed link has no consumer-reference registry or GC
+/// dependency; replacing the seed cannot invalidate any private Git object.
+#[cfg(target_os = "linux")]
+fn reuse_private_git_pack(
+    config: &UniversalExecutorConfig,
+    private: &Path,
+) -> Result<(), UniversalExecError> {
+    let shared = config.shared_caches_root();
+    let Some(_lock) = lock_private_git_pack_cache(&shared)? else {
+        return Ok(());
+    };
+    let pack_dir = private.join("objects/pack");
+    let mut packs = fs::read_dir(&pack_dir).map_err(|e| io_error(&pack_dir, "read private Packs", e))?
+        .filter_map(|entry| match entry {
+            Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "pack") => Some(Ok(entry.path())),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        });
+    let Some(pack) = packs.next().transpose().map_err(|e| io_error(&pack_dir, "read Pack entry", e))? else {
+        return Ok(());
+    };
+    // Do not introduce a new multi-pack representation or a variable-size pool.
+    if packs.next().is_some() {
+        return Ok(());
+    }
+    let fresh = fs::symlink_metadata(&pack).map_err(|e| io_error(&pack, "inspect fresh Pack", e))?;
+    if !immutable_root_pack(&fresh) {
+        return Ok(());
+    }
+    let seed = shared.join(PRIVATE_GIT_PACK_SEED);
+    let staging = shared.join(PRIVATE_GIT_PACK_STAGING);
+    let seed_meta = match fs::symlink_metadata(&seed) {
+        Ok(meta) if immutable_root_pack(&meta) => Some(meta),
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_error(&seed, "inspect Pack seed", e)),
+    };
+    match fs::symlink_metadata(&staging) {
+        Ok(meta) if immutable_root_pack(&meta) => {
+            fs::remove_file(&staging).map_err(|e| io_error(&staging, "retire interrupted Pack link", e))?;
+        }
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(&staging, "inspect staged Pack link", e)),
+    }
+    if seed_meta.as_ref().is_some_and(|m| m.dev() == fresh.dev() && m.ino() == fresh.ino()) {
+        return Ok(());
+    }
+    let identical = seed_meta.as_ref().is_some_and(|m| m.len() == fresh.len())
+        && sha256_file(&seed)? == sha256_file(&pack)?;
+    let (from, to) = if identical { (&seed, &pack) } else { (&pack, &seed) };
+    fs::hard_link(from, &staging).map_err(|e| io_error(&staging, "link immutable Pack", e))?;
+    if let Err(e) = fs::rename(&staging, to) {
+        // No partial replacement of an admitted private object is possible.
+        let _ = fs::remove_file(&staging);
+        return Err(io_error(to, "publish immutable Pack link", e));
+    }
+    Ok(())
+}
+
 /// Each unprivileged Workspace uses its own exact-SourceRevision shallow Git
 /// objects/index/refs; the original root-owned linked Worktree stays the
 /// physical Runtime source-digest/CAS owner. No alternates or new service.
@@ -188,6 +290,11 @@ fn create_workspace_private_git_snapshot(
             if workspace_private_git_has_outputs(&private, revision)? {
                 return Err(unfinished_open_error("fresh private Git differs from exact source revision"));
             }
+            #[cfg(target_os = "linux")]
+            if let Err(error) = reuse_private_git_pack(config, &private) {
+                // Sharing is an optimization, never a new opening authority.
+                tracing::warn!(?error, "private Git Pack reuse unavailable");
+            }
         }
         Ok(meta) if meta.is_dir() && !private_git_reparse(&meta) => {
             // Only a partially completed OPENING can retry. Never fetch
@@ -201,7 +308,7 @@ fn create_workspace_private_git_snapshot(
     // Only this new cache tree, not the shared source repository, is writable
     // by the ordinary Agent. Existing native ownership traversal is reused.
     #[cfg(unix)]
-    transfer_workspace_ownership(&private, uid, gid)?;
+    transfer_workspace_ownership(&private, uid, gid, true)?;
     Ok(())
 }
 
@@ -313,7 +420,7 @@ pub(crate) fn create_git_workspace_record(
         created
     };
     if let (Some(uid), Some(gid)) = (config.workspace_uid, config.workspace_gid) {
-        transfer_workspace_ownership(&canonical_target, uid, gid)?;
+        transfer_workspace_ownership(&canonical_target, uid, gid, false)?;
     }
     create_workspace_private_git_snapshot(
         config, &request.workspace_id, &source_repo, &revision, &canonical_target,

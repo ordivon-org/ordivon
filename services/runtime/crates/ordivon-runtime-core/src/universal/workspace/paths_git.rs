@@ -350,7 +350,12 @@ fn tool_failed(operation: &str, stderr: &[u8]) -> UniversalExecError {
 }
 
 #[cfg(unix)]
-fn transfer_workspace_ownership(root: &Path, uid: u32, gid: u32) -> Result<(), UniversalExecError> {
+fn immutable_root_pack(meta: &fs::Metadata) -> bool {
+    meta.is_file() && meta.uid() == 0 && meta.mode() & 0o222 == 0 && meta.mode() & 0o004 != 0
+}
+
+#[cfg(unix)]
+fn transfer_workspace_ownership(root: &Path, uid: u32, gid: u32, private_git: bool) -> Result<(), UniversalExecError> {
     fn chown_nofollow(path: &Path, uid: u32, gid: u32) -> Result<(), UniversalExecError> {
         let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| {
             UniversalExecError::new(
@@ -371,7 +376,7 @@ fn transfer_workspace_ownership(root: &Path, uid: u32, gid: u32) -> Result<(), U
         Ok(())
     }
 
-    fn visit(path: &Path, uid: u32, gid: u32) -> Result<(), UniversalExecError> {
+    fn visit(path: &Path, uid: u32, gid: u32, pack_dir: Option<&Path>) -> Result<(), UniversalExecError> {
         let metadata = fs::symlink_metadata(path)
             .map_err(|error| io_error(path, "inspect ownership target", error))?;
         if metadata.is_dir() {
@@ -380,13 +385,13 @@ fn transfer_workspace_ownership(root: &Path, uid: u32, gid: u32) -> Result<(), U
             // payload to unlink/replace the root-owned .git pointer despite
             // that file's read-only mode. Sticky protects root-owned entries
             // while the payload can create/remove its own source files.
-            fs::set_permissions(path, fs::Permissions::from_mode(if uid == 0 { 0o770 } else { 0o1770 }))
+            fs::set_permissions(path, fs::Permissions::from_mode(if uid == 0 || pack_dir == Some(path) { 0o770 } else { 0o1770 }))
                 .map_err(|error| io_error(path, "set workspace directory mode", error))?;
             for entry in fs::read_dir(path)
                 .map_err(|error| io_error(path, "read ownership directory", error))?
             {
                 let entry = entry.map_err(|error| io_error(path, "read ownership entry", error))?;
-                visit(&entry.path(), uid, gid)?;
+                visit(&entry.path(), uid, gid, pack_dir)?;
             }
         } else if path.file_name().is_some_and(|name| name == ".git") {
             // A contained payload may READ the original worktree Git
@@ -398,13 +403,22 @@ fn transfer_workspace_ownership(root: &Path, uid: u32, gid: u32) -> Result<(), U
                 fs::set_permissions(path, fs::Permissions::from_mode(if uid == 0 { 0o400 } else { 0o440 }))
                     .map_err(|error| io_error(path, "protect Git worktree identity", error))?;
             }
+        } else if pack_dir.is_some() && path.parent() == pack_dir
+            && path.extension().is_some_and(|ext| ext == "pack")
+            && immutable_root_pack(&metadata)
+        {
+            // Native hard links share inode ownership and bytes, not names.
+            // Never transfer an immutable Pack inode; its private directory
+            // entry is independently replaceable by native Git maintenance.
         } else {
             chown_nofollow(path, uid, gid)?;
         }
         Ok(())
     }
 
-    visit(root, uid, gid)?;
+    let pack_dir = (cfg!(target_os = "linux") && private_git)
+        .then(|| root.join("objects/pack"));
+    visit(root, uid, gid, pack_dir.as_deref())?;
     let metadata =
         fs::metadata(root).map_err(|error| io_error(root, "verify workspace ownership", error))?;
     if metadata.uid() != 0
@@ -426,6 +440,7 @@ fn transfer_workspace_ownership(
     _root: &Path,
     _uid: u32,
     _gid: u32,
+    _private_git: bool,
 ) -> Result<(), UniversalExecError> {
     Err(UniversalExecError::new(
         UniversalExecErrorCode::ToolUnavailable,
