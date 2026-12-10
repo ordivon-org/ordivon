@@ -1,17 +1,7 @@
 //! Narrow source compatibility for Python's existing _text guard.
 //! Not a new global string or identity policy.
 
-/// CPython str.strip includes C0 0x1c..0x1f in addition to Unicode
-/// White_Space; Rust's default trim does not include those four bytes.
-fn python_strip_whitespace(ch: char) -> bool {
-    ch.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&ch)
-}
-
-pub(crate) fn valid_trimmed(value: &str, max_bytes: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_bytes
-        && value.trim_matches(python_strip_whitespace) == value
-}
+pub(crate) use ordivon_harness_core::source_text::valid_trimmed;
 
 #[cfg(test)]
 mod tests {
