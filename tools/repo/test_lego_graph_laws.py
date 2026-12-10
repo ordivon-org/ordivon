@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tools.repo import check_architecture_docs as module
 
@@ -762,3 +764,56 @@ def test_source_only_authority_claims_reject_truthy_type_smuggling(
     target["effectAuthorized"] = unqualified
     with pytest.raises(module.ArchitectureDocsError, match="source-only LEGO.*authority"):
         module.validate_owner_lego_graph(plan)
+
+def test_artifact_r2_shared_graph_structure_exhaustive_reference_faults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    relative = "capabilities/artifact/planning/lego-plan-r2.json"
+    path = ROOT / relative
+    actual = json.loads(path.read_text(encoding="utf-8"))
+    native_load = module._load_json
+    candidate = actual
+
+    def load(source: Path):
+        return candidate if source == path else native_load(source)
+
+    monkeypatch.setattr(module, "_load_json", load)
+    module.validate_owner_plan_projection_carriers(ROOT)
+    # Every edge endpoint and every slice member is a separate finite obligation.
+    for i, edge in enumerate(actual["edges"]):
+        for field in ("from", "to"):
+            candidate = copy.deepcopy(actual)
+            candidate["edges"][i][field] = "UNKNOWN_VERTEX"
+            with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO edge endpoint"):
+                module.validate_owner_plan_projection_carriers(ROOT)
+    for i, slice_ in enumerate(actual["slices"]):
+        for j in range(len(slice_["nodeIds"])):
+            candidate = copy.deepcopy(actual)
+            candidate["slices"][i]["nodeIds"][j] = "UNKNOWN_VERTEX"
+            with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO slice node"):
+                module.validate_owner_plan_projection_carriers(ROOT)
+
+    candidate = copy.deepcopy(actual)
+    for field in ("nodes", "edges", "slices"):
+        candidate[field].reverse()
+    module.validate_owner_plan_projection_carriers(ROOT)
+
+@settings(max_examples=64, deadline=None, derandomize=True)
+@given(st.data())
+def test_artifact_r2_native_reference_and_permutation_property(data) -> None:
+    plan = json.loads((ROOT / "capabilities/artifact/planning/lego-plan-r2.json").read_text())
+    for key in ("nodes", "edges", "slices"):
+        plan[key] = list(data.draw(st.permutations(plan[key])))
+    validate = module.validate_lego_graph_structure
+    kinds = module.ARTIFACT_R2_RELATION_KINDS
+    validate(plan, relation_kinds=kinds)
+    vertices = {node["id"] for node in plan["nodes"]}
+    missing = data.draw(st.text(min_size=1).filter(lambda x: x not in vertices))
+    boundary = data.draw(st.sampled_from(("edges", "slices")))
+    index = data.draw(st.integers(min_value=0, max_value=len(plan[boundary]) - 1))
+    if boundary == "edges":
+        plan[boundary][index][data.draw(st.sampled_from(("from", "to")))] = missing
+    else:
+        plan[boundary][index]["nodeIds"].append(missing)
+    with pytest.raises(module.ArchitectureDocsError):
+        validate(plan, relation_kinds=kinds)
