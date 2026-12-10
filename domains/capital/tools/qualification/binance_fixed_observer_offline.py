@@ -124,17 +124,20 @@ def main():
         ticket, writer = os.pipe()
         os.write(writer, req.encode())
         os.close(writer)
-        for obj, expected, n in [
-            ({"requestId": req, "url": "invalid"}, "REQUEST_OUT_OF_SCOPE", 0),
-            ({"requestId": "0" * 32}, "PURPOSE_GRANT_MISMATCH", 0),
-            ({"requestId": req}, "SIGNED_READ_CONFIRMED", 1),
-            ({"requestId": req}, "ISSUER_TICKET_NOT_FRESH", 1),
+        for obj, instance_id, expected, n in [
+            ({"requestId": req, "url": "invalid"}, req, "REQUEST_OUT_OF_SCOPE", 0),
+            ({"requestId": "0" * 32}, req, "PURPOSE_GRANT_MISMATCH", 0),
+            ({"requestId": req}, "0" * 32, "SERVICE_REQUEST_MISMATCH", 0),
+            ({"requestId": req}, req, "SIGNED_READ_CONFIRMED", 1),
+            ({"requestId": req}, req, "ISSUER_TICKET_NOT_FRESH", 1),
         ]:
             with (
                 incoming(uid, json.dumps(obj).encode(), ticket) as conn,
                 patch.object(requests.adapters.HTTPAdapter, "send", offline),
             ):
-                status = b.serve_one(conn, root, root / "release", b._fixed_observer)
+                status = b.serve_one(
+                    conn, root, root / "release", b._fixed_observer, instance_request_id=instance_id
+                )
             assert status == b.receipt(expected), (status, expected, len(calls))
             assert len(calls) == n and not blocked
         # An expired manager-bound grant cannot spend or execute another operation.
@@ -149,7 +152,9 @@ def main():
         )
         (expired / "generation").symlink_to(root / "generation")
         with incoming(uid, json.dumps({"requestId": req}).encode(), ticket) as conn:
-            status = b.serve_one(conn, expired, root / "release", b._fixed_observer)
+            status = b.serve_one(
+                conn, expired, root / "release", b._fixed_observer, instance_request_id=req
+            )
         assert status == b.receipt("PURPOSE_GRANT_NOT_CURRENT") and len(calls) == 1
         os.close(ticket)
         for fd in fds:
@@ -160,6 +165,7 @@ def main():
                 "officialSignedGETsAgainstFixture": len(calls),
                 "offlineSignatureVerified": True,
                 "fixedProductionSignerUsed": True,
+                "wrongServiceInstanceDenied": True,
                 "realProviderCalls": 0,
                 "networkConnectAttempts": len(blocked),
                 "peerCredentialVerified": True,

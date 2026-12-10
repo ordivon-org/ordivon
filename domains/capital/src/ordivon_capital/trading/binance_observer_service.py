@@ -15,8 +15,8 @@ import select
 import socket
 import stat
 import struct
-import time
 import sys
+import time
 from pathlib import Path
 
 METHOD = "futures_account_configuration"
@@ -163,7 +163,7 @@ def _take_ticket(fd, request_id):
     return os.read(fd, 129) == request_id.encode("ascii") and not os.read(fd, 1)
 
 
-def serve_one(conn, bound, release_path, observe):
+def serve_one(conn, bound, release_path, observe, *, instance_request_id):
     """One authenticated connected request and one consumable issuer ticket; never listen or retry."""
     fds = []
     try:
@@ -196,6 +196,8 @@ def serve_one(conn, bound, release_path, observe):
         )
         if reason:
             return receipt(reason)
+        if instance_request_id != grant["requestId"]:
+            return receipt("SERVICE_REQUEST_MISMATCH")
         if not _take_ticket(fds[0], grant["requestId"]):
             return receipt("ISSUER_TICKET_NOT_FRESH")
         return observe(bound)
@@ -210,26 +212,29 @@ def _unit_bound():
     # The production entry never trusts a caller's credential-directory override.
     parts = Path("/proc/self/cgroup").read_text().strip().splitlines()
     units = {
-        p
+        p: m.group(1)
         for row in parts
         if row.startswith("0::")
         for p in row[3:].split("/")
-        if re.fullmatch(r"ordivon-finance-binance-read@[A-Za-z0-9_.:\\\\-]{1,128}\.service", p)
+        if (m := re.fullmatch(r"ordivon-finance-binance-read@([0-9a-f]{32})\.service", p))
     }
     if len(units) != 1:
         raise ValueError
-    bound = Path("/run/credentials") / units.pop()
+    name, instance_request_id = units.popitem()
+    bound = Path("/run/credentials") / name
     if str(bound) != os.environ.get("CREDENTIALS_DIRECTORY"):
         raise ValueError
-    return bound
+    return bound, instance_request_id
 
 
 def main():
     # fd 0 is an already-connected approved native caller, NOT caller-selected argv.
     try:
-        bound = _unit_bound()
+        bound, instance_request_id = _unit_bound()
         with socket.socket(fileno=os.dup(0)) as conn:
-            result = serve_one(conn, bound, RELEASE, _fixed_observer)
+            result = serve_one(
+                conn, bound, RELEASE, _fixed_observer, instance_request_id=instance_request_id
+            )
             conn.sendall(json.dumps(result, sort_keys=True).encode())
     except OSError, KeyError, ValueError, TypeError:
         return 3
