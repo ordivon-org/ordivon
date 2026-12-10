@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -9,7 +10,9 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+from mcp.server.context import ServerRequestContext
 
+from .ingress_identity import IngressIdentity, identity_from_state, request_state
 from .pdp_wire import decode_object, read_response
 
 
@@ -87,6 +90,62 @@ class AuthZenPrincipalAuthorizer:
             dict(requested_resource),
             tool_name,
         )
+
+    async def require_finance_binance_read(
+        self,
+        ctx: ServerRequestContext[Any, Any],
+        *,
+        request_id: str,
+        carrier_generation: str,
+        worker_release: str,
+    ) -> IngressIdentity:
+        """Check this server-resolved operation; neither a public tool nor a dispatch permit.
+
+        The issuer supplies its native request and operator-resolved generation/release.
+        Neither the principal nor those fields are taken from MCP arguments or metadata.
+        The returned subject must match the native attempt; re-evaluation is not consumption.
+        """
+        state = request_state(ctx)
+        identity = identity_from_state(state)
+        if (
+            identity is None
+            or state.get("ordivon_access_verified_by_gateway") != "cloudflare_access_jwt"
+            or not re.fullmatch(r"principal:cf-access:[0-9a-f]{64}", identity.principal)
+        ):
+            raise AuthZenAuthorizerError("FINANCE_OBSERVER_VERIFIED_IDENTITY_REQUIRED")
+        if not all(
+            isinstance(value, str) and re.fullmatch(pattern, value)
+            for value, pattern in (
+                (request_id, r"[0-9a-f]{32}"),
+                (carrier_generation, r"[0-9a-f]{32}"),
+                (worker_release, r"sha256:[0-9a-f]{64}"),
+            )
+        ):
+            raise AuthZenAuthorizerError("FINANCE_OBSERVER_OPERATION_INVALID")
+        action = "finance.binance.read_account_configuration"
+        resource = {
+            "type": "ordivon.finance.binance-observer-read",
+            "id": "finance:binance:usdm:read:v1:" + request_id,
+            "properties": {
+                "requestId": request_id,
+                "purpose": "futures_account_configuration",
+                "nodeId": "linux-pg",
+                "carrierGeneration": carrier_generation,
+                "workerRelease": worker_release,
+            },
+        }
+        decision = await self.authorize(
+            principal_id=identity.principal,
+            issuer=identity.issuer,
+            requested_capability=action,
+            tool_name=action,
+            requested_resource=resource,
+            arguments={},
+            request_state=state,
+        )
+        if decision["outcome"] != "ALLOW":
+            raise AuthZenAuthorizerError("FINANCE_OBSERVER_READ_DENIED")
+        return identity
 
     def _authorize_sync(
         self,

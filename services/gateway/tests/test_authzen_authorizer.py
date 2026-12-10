@@ -379,3 +379,49 @@ def test_authzen_valid_raw_wire_preserves_decision(decision: bool) -> None:
     authorizer, session = _authorizer(RawPdpResponse(body))
     assert _authorize(authorizer)["outcome"] == ("ALLOW" if decision else "DENY")
     assert len(session.calls) == 1
+
+
+def test_finance_observer_always_binds_ingress_and_server_cut_to_pdp() -> None:
+    principal = "principal:cf-access:" + "c" * 64
+    ctx = _ctx()
+    ctx.request.scope["state"].update(
+        {
+            "ordivon_access_principal": principal,
+            "ordivon_access_verified_by_gateway": "cloudflare_access_jwt",
+        }
+    )
+    cut = {
+        "request_id": "a" * 32,
+        "carrier_generation": "b" * 32,
+        "worker_release": "sha256:" + "d" * 64,
+    }
+    auth, transport = _authorizer(FakeResponse(decision=True))
+    identity = asyncio.run(auth.require_finance_binance_read(ctx, **cut))
+    assert identity.principal == principal and len(transport.calls) == 1
+    wire = transport.calls[0]["json"]
+    assert wire["subject"]["id"] == principal
+    assert wire["action"] == {
+        "name": "finance.binance.read_account_configuration",
+        "properties": {"gatewayTool": "finance.binance.read_account_configuration"},
+    }
+    assert wire["resource"] == {
+        "type": "ordivon.finance.binance-observer-read",
+        "id": "finance:binance:usdm:read:v1:" + cut["request_id"],
+        "properties": {
+            "requestId": cut["request_id"],
+            "purpose": "futures_account_configuration",
+            "nodeId": "linux-pg",
+            "carrierGeneration": cut["carrier_generation"],
+            "workerRelease": cut["worker_release"],
+        },
+    }
+    auth, denied = _authorizer(FakeResponse(decision=False))
+    with pytest.raises(AuthZenAuthorizerError, match="DENIED"):
+        asyncio.run(auth.require_finance_binance_read(ctx, **cut))
+    assert len(denied.calls) == 1
+    with pytest.raises(AuthZenAuthorizerError, match="INVALID"):
+        asyncio.run(auth.require_finance_binance_read(ctx, **{**cut, "worker_release": "unbound"}))
+    del ctx.request.scope["state"]["ordivon_access_verified_by_gateway"]
+    with pytest.raises(AuthZenAuthorizerError, match="IDENTITY"):
+        asyncio.run(auth.require_finance_binance_read(ctx, **cut))
+    assert len(denied.calls) == 1
