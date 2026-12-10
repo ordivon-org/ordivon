@@ -112,40 +112,35 @@ if actual_psycopg != operator_locks[0]:
 print(f"owner environment doctor: valid profile=test rust=1.99.1 python={sys.argv[1]} ruff={expected_ruff} psycopg={actual_psycopg}")
 PY
 }
-materialize_runtime_inspect() {
+# One Cargo materialization contract; callers retain independent feature and
+# platform selection. Historical inspection is not a PG lifecycle prerequisite.
+materialize_runtime_binary() {
+  local package=$1 features=$2 binary=$3 binding=$4 label=$5
+  local target_dir source destination
   cd "$repo"
-  "$cargo_bin" build --locked -p ordivon-runtime-core --no-default-features --features operator-tools --bin ordivon-runtime-inspect
+  "$cargo_bin" build --locked -p "$package" --no-default-features --features "$features" --bin "$binary"
   target_dir=$("$cargo_bin" metadata --locked --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-  source_inspect="$target_dir/debug/ordivon-runtime-inspect"
-  [[ -x "$source_inspect" ]] || { echo "Runtime inspector build is unavailable: $source_inspect" >&2; exit 1; }
-  inspect_dir="$env_dir/runtime-bin"
-  mkdir -p "$inspect_dir"
-  install -m 0755 "$source_inspect" "$inspect_dir/ordivon-runtime-inspect"
-  cmp -s "$source_inspect" "$inspect_dir/ordivon-runtime-inspect" || {
-    echo 'materialized Runtime inspector differs from Cargo build bytes' >&2
+  source="$target_dir/debug/$binary"
+  [[ -x "$source" ]] || { echo "$label build is unavailable: $source" >&2; exit 1; }
+  destination="$env_dir/runtime-bin/$binary"
+  mkdir -p "$(dirname "$destination")"
+  install -m 0755 "$source" "$destination"
+  cmp -s "$source" "$destination" || {
+    echo "materialized $label differs from Cargo build bytes" >&2
     exit 1
   }
-  export ORDIVON_RUNTIME_INSPECT="$inspect_dir/ordivon-runtime-inspect"
+  export "$binding=$destination"
 }
 
-# Materialize the PG consumer independently of historical SQLite inspection.
+materialize_runtime_inspect() {
+  materialize_runtime_binary ordivon-runtime-core operator-tools ordivon-runtime-inspect ORDIVON_RUNTIME_INSPECT "Runtime inspector"
+}
+
 materialize_runtime_pg() {
-  cd "$repo"
   if [[ "$(uname -s)" != Linux ]]; then
     return
   fi
-  "$cargo_bin" build --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
-  target_dir=$("$cargo_bin" metadata --locked --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
-  source_pg="$target_dir/debug/ordivon-runtime-pg"
-  [[ -x "$source_pg" ]] || { echo "PG Runtime build is unavailable: $source_pg" >&2; exit 1; }
-  inspect_dir="$env_dir/runtime-bin"
-  mkdir -p "$inspect_dir"
-  install -m 0755 "$source_pg" "$inspect_dir/ordivon-runtime-pg"
-  cmp -s "$source_pg" "$inspect_dir/ordivon-runtime-pg" || {
-    echo 'materialized PG Runtime differs from Cargo build bytes' >&2
-    exit 1
-  }
-  export ORDIVON_RUNTIME_PG="$inspect_dir/ordivon-runtime-pg"
+  materialize_runtime_binary ordivon-runtime-mcp postgres-runtime ordivon-runtime-pg ORDIVON_RUNTIME_PG "PG Runtime"
 }
 lint_python_sources() {
   # Ruff does not find extensionless Python executables during directory scans.
