@@ -52,3 +52,56 @@ def test_unobservable_or_changed_generation_is_not_current(observer, monkeypatch
             "version": "0.10.2", "digest": "different", "toolCount": 1, "schema": 17,
         }))
     assert asyncio.run(observer.observe(tmp_path, "b" * 40))["status"] == "UNKNOWN"
+
+
+@pytest.mark.parametrize(("pointer", "writer", "reader", "denied", "expected"), [
+    ("b", "b", "b", True, "PREPARE_OR_ACTIVATE"),
+    ("a", "b", "b", True, "RESTART_READER"),
+    ("a", "b", "a", False, "OBSERVE_ONLY"),
+    ("a", "b", "a", True, "RESTART_WRITER"),
+    ("a", "a", "a", True, "NOOP"),
+    ("a", "a", "b", True, "OBSERVE_ONLY"),
+    ("b", "a", "b", True, "OBSERVE_ONLY"),
+    ("a", "c", "a", True, "OBSERVE_ONLY"),
+])
+def test_partial_release_next_effect(observer, monkeypatch, tmp_path, pointer, writer, reader, denied, expected):
+    physical = {
+        "release": pointer * 40,
+        "generations": [{"release": writer * 40}, {"release": reader * 40}],
+    }
+    monkeypatch.setattr(observer, "physical_snapshot", lambda: physical)
+    monkeypatch.setattr(observer, "protected_denial", lambda: denied)
+    monkeypatch.setattr(observer, "observe", AsyncMock(return_value={"status": "SOURCE_CURRENT"}))
+    result = asyncio.run(observer.next_effect(tmp_path, "a" * 40, "b" * 40))
+    assert result["nextEffect"] == expected
+    assert result.get("authorization", "NOT_EVALUATED") == "NOT_EVALUATED"
+
+
+def test_partial_release_generation_change_prevents_effect(observer, monkeypatch, tmp_path):
+    first = {"release": "a" * 40, "generations": [{"release": "b" * 40}, {"release": "a" * 40}]}
+    second = {**first, "bootId": "new"}
+    states = iter((first, second))
+    monkeypatch.setattr(observer, "physical_snapshot", lambda: next(states))
+    result = asyncio.run(observer.next_effect(tmp_path, "a" * 40, "b" * 40))
+    assert result["status"] == "UNKNOWN"
+    assert result["nextEffect"] == "OBSERVE_ONLY"
+
+
+def test_resume_refuses_wrong_artifact_and_noop_is_effect_free(observer, monkeypatch, tmp_path):
+    (tmp_path / ".release-install.lock").touch()
+    monkeypatch.setattr(observer, "next_effect", AsyncMock(return_value={
+        "status": "OBSERVED", "nextEffect": "NOOP", "physical": {},
+    }))
+    artifact = {"release": "a" * 40, "recordedFileDigest": "record"}
+    monkeypatch.setattr(observer, "installed_record_observation", lambda uv: artifact)
+    monkeypatch.setattr(observer, "verify_source", lambda *args: None)
+    def no_command(*args):
+        raise AssertionError("unexpected native effect")
+    monkeypatch.setattr(observer, "command", no_command)
+    args = (tmp_path, "a" * 40, "b" * 40, "tree")
+    wrong = asyncio.run(observer.resume_activated(*args, "wrong", tmp_path))
+    assert wrong["status"] == "UNKNOWN"
+    correct = asyncio.run(observer.resume_activated(
+        *args, observer.artifact_observation_digest(artifact), tmp_path,
+    ))
+    assert correct["execution"] == "NOOP"
