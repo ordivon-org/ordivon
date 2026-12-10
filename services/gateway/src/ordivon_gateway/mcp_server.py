@@ -29,6 +29,7 @@ from .security import (
     CapabilityAuthorizer,
     GatewayAuditMiddleware,
     TrustedCloudflareOperator,
+    install_finance_observer_tool,
     install_tool_security,
     require_release_access,
 )
@@ -311,33 +312,12 @@ def build_server(
             gateway.artifact_read(operationRef, artifactId, offset=offset, max_bytes=maxBytes)
         )
 
-    if os.environ.get("ORDIVON_GATEWAY_FINANCE_OBSERVER") == "1":
-        from .security.authzen_authorizer import (
-            AuthZenAuthorizerError,
-            AuthZenPrincipalAuthorizer,
-            finance_authority_standing,
-        )
-        from .security.finance_observer_issuer import ACTION, observe_once, result
-
-        if not require_http_execution_identity or not isinstance(
-            capability_authorizer, AuthZenPrincipalAuthorizer
-        ):
-            raise RuntimeError(
-                "Finance observer requires verified HTTP and the purpose-specific AuthZEN adapter"
-            )
-
-        @server.tool(name=ACTION)
-        async def finance_observer_read(ctx: Context) -> dict[str, Any]:
-            """One operator-configured signed readiness read. No caller-selected operation or credentials."""
-            try:
-                return await observe_once(
-                    gateway._caller, capability_authorizer, ctx.request_context
-                )
-            except AuthZenAuthorizerError as exc:
-                return result(finance_authority_standing(exc))
-            except OSError, ValueError, KeyError, TypeError, OwnerCallError, TimeoutError:
-                return result("READ_NOT_CONFIRMED")
-
+    install_finance_observer_tool(
+        server,
+        owner_caller=getattr(gateway, "_caller", None),
+        capability_authorizer=capability_authorizer,
+        require_http_execution_identity=require_http_execution_identity,
+    )
     register_host_tools(server, gateway, _owner_boundary, _owner_error_result)
 
     return server
