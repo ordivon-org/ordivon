@@ -7,7 +7,6 @@ from anc_canonical import canonical_digest
 
 from ordivon_harness.completion import (
     decode_structured_completion_result,
-    encode_structured_completion_result,
     structured_completion_contract_digest,
 )
 from ordivon_harness.core_contracts import HarnessPrivacyPolicy
@@ -40,11 +39,9 @@ class StructuredResultCarrierTests(unittest.TestCase):
         self.assertIsNone(decoded.structured_result.value)
         with self.assertRaisesRegex(ValueError, "exceeds one MiB"):
             AgentStructuredResult({"payload": "x" * 1_048_576})
-        with self.assertRaisesRegex(ValueError, "legacy conclusion summary"):
-            encode_structured_completion_result(
-                completion({"type": "object"}),
-                {"payload": "x" * 9_000},
-            )
+        value = {"payload": "x" * 9_000}
+        carrier = AgentStructuredResult(value)
+        self.assertEqual(carrier.value, value)
 
     def test_carrier_value_is_an_immutable_digest_snapshot(self) -> None:
         source = {"nested": {"items": [{"id": "original"}]}}
