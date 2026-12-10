@@ -1872,6 +1872,20 @@ mod durable_closing_intent_tests {
             expected_source_state_digest: Some(digest), force: false, consumer_released: true,
         }).unwrap().removed);
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+        // Explicitly reproduce the production Git UMask=0077 Pack mode
+        // even when this native test is launched under a different mask.
+        let fixture = tmp.path().join("private-mode-fixture");
+        initialize_private_git_snapshot(&fixture, &source, &rev, &source).unwrap();
+        let fixture_pack = fs::read_dir(fixture.join("objects/pack")).unwrap()
+            .map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|ext| ext == "pack")).unwrap();
+        fs::set_permissions(&fixture_pack, fs::Permissions::from_mode(0o400)).unwrap();
+        reuse_private_git_pack(&cfg, &fixture).unwrap();
+        let qualified = fs::metadata(&fixture_pack).unwrap();
+        assert!(immutable_root_pack(&qualified));
+        assert_eq!(qualified.nlink(), 2);
+        fs::remove_dir_all(&fixture).unwrap();
+        retire_unreferenced_private_git_pack(&cfg).unwrap();
+        assert!(!shared.join(PRIVATE_GIT_PACK_SEED).exists());
         let a = open("ws-pack-a", &rev);
         let seed = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_SEED);
         let staging = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_STAGING);
