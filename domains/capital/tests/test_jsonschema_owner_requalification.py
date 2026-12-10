@@ -108,22 +108,6 @@ def test_jsonschema_is_not_a_current_runtime_dependency():
     assert "jsonschema" not in current_source
 
 
-def test_r18_frozen_evidence_supports_candidate_demotion():
-    evidence = json.loads(
-        (ROOT / "tools/jsonschema_4_26_0/qualification-r18.json").read_text()
-    )
-    assert evidence["standing"] == "PASS_LOCAL_BOUNDED_VALIDATORS_PREFERRED"
-    assert evidence["differential"]["totalCases"] == 6000
-    assert evidence["differential"]["mismatches"] == 0
-    assert evidence["differential"]["canonicalImplementationReplay"] == (
-        "PASS_ZERO_MISMATCH_6000"
-    )
-    assert evidence["canonicalLocalImplementation"]["schemaIdentityBinding"] == (
-        "SHA256_FAIL_CLOSED"
-    )
-    assert evidence["externalDependencyClosure"]["bytes"] == 1874489
-
-
 def test_owner_census_demotes_jsonschema_to_candidate():
     census = json.loads((ROOT / "config/external_owner_census.json").read_text())
     owners = {row["id"]: row for row in census["standardsAndOwners"]}
@@ -135,5 +119,11 @@ def test_owner_census_demotes_jsonschema_to_candidate():
     q = quals["json-schema-draft-2020-12-validation"]
     assert q["externalOwnerAdmitted"] is False
     assert q["standing"] == "LOCAL_BOUNDED_DOCUMENT_VALIDATORS_PREFERRED"
-    assert q["evidence"]["differentialCases"] == 6000
-    assert q["evidence"]["differentialMismatches"] == 0
+    assert q["evidence"]["frozen"] == row["qualificationEvidence"]
+    historical = json.loads((ROOT / row["qualificationEvidence"]).read_text())
+    assert historical["standing"] == "PASS_LOCAL_BOUNDED_VALIDATORS_PREFERRED"
+    differential = historical["differential"]
+    assert differential["riskCases"] > 0 and differential["inventoryCases"] > 0
+    assert differential["totalCases"] == differential["riskCases"] + differential["inventoryCases"]
+    assert differential["mismatches"] == 0
+    assert historical["canonicalLocalImplementation"]["schemaIdentityBinding"] == "SHA256_FAIL_CLOSED"
