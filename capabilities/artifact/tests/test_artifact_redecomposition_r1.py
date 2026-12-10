@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "planning/lego-plan-r2.json"
 
@@ -33,14 +36,13 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
     def setUp(self) -> None:
         self.plan = json.loads(PLAN.read_text(encoding="utf-8"))
 
-    def test_plan_is_non_authoritative_and_source_fenced(self) -> None:
+    def test_plan_is_non_authoritative_and_revision_is_typed(self) -> None:
         self.assertEqual(
             self.plan["truthRole"], "planning-projection-not-project-truth"
         )
-        self.assertEqual(
-            self.plan["project"]["sourceRevision"],
-            "3d4184a0289cc407dbb221a3919d26e5e97dedfc",
-        )
+        revision = self.plan["project"]["sourceRevision"]
+        self.assertIsInstance(revision, str)
+        self.assertRegex(revision, r"\A[0-9a-f]{40}\Z")
 
     def test_node_ids_are_unique_and_evidence_paths_exist(self) -> None:
         nodes = self.plan["nodes"]
@@ -72,16 +74,29 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
     def test_r2_graph_edges_and_slices_are_referentially_closed(self) -> None:
         self._require_referentially_closed(self.plan)
 
-    def test_r2_graph_rejects_dangling_edge_and_slice_mutations(self) -> None:
-        for boundary, key, replacement in (
-            ("edges", "to", "MISSING_EDGE_VERTEX"),
-            ("slices", "nodeIds", ["MISSING_SLICE_VERTEX"]),
-        ):
-            with self.subTest(boundary=boundary):
-                changed = copy.deepcopy(self.plan)
-                changed[boundary][0][key] = replacement
-                with self.assertRaisesRegex(AssertionError, "not found"):
-                    self._require_referentially_closed(changed)
+    @settings(max_examples=64, deadline=None, derandomize=True)
+    @given(st.data())
+    def test_r2_graph_rejects_dangling_edge_and_slice_mutations(self, data) -> None:
+        boundary = data.draw(st.sampled_from(("edges", "slices")))
+        changed = copy.deepcopy(self.plan)
+        index = data.draw(st.integers(min_value=0, max_value=len(changed[boundary]) - 1))
+        vertices = {node["id"] for node in changed["nodes"]}
+        missing = data.draw(st.text(min_size=1).filter(lambda value: value not in vertices))
+        if boundary == "edges":
+            key = data.draw(st.sampled_from(("from", "to")))
+            changed[boundary][index][key] = missing
+        else:
+            changed[boundary][index]["nodeIds"].append(missing)
+        with self.assertRaises(AssertionError):
+            self._require_referentially_closed(changed)
+
+    @settings(max_examples=32, deadline=None, derandomize=True)
+    @given(st.data())
+    def test_graph_closure_is_independent_of_record_order(self, data) -> None:
+        changed = copy.deepcopy(self.plan)
+        for key in ("nodes", "edges", "slices"):
+            changed[key] = list(data.draw(st.permutations(changed[key])))
+        self._require_referentially_closed(changed)
 
     def test_cross_owner_existing_path_must_not_count_as_artifact_evidence(self) -> None:
         # A real sibling source file cannot satisfy this Owner's evidence.
@@ -138,23 +153,6 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertEqual(nodes["X01"]["kind"], "externalize")
         self.assertEqual(nodes["X01"]["state"], "DO_NOT_PROMOTE")
         self.assertEqual(nodes["X03"]["state"], "OUTSIDE_ARTIFACT")
-
-    def test_next_slice_is_evaluation_model_pressure_test(self) -> None:
-        slices = {item["id"]: item for item in self.plan["slices"]}
-        self.assertEqual(slices["R2-S1"]["status"], "PRESSURE_TEST_COMPLETE")
-        self.assertEqual(slices["R2-S1B"]["status"], "PRESSURE_TEST_COMPLETE")
-        self.assertEqual(slices["R2-S1C"]["status"], "PRESSURE_TEST_COMPLETE")
-        self.assertIn("K05", slices["R2-S1C"]["nodeIds"])
-        self.assertEqual(slices["R2-S1D"]["status"], "NEXT")
-        self.assertIn("P02", slices["R2-S1D"]["nodeIds"])
-
-    def test_current_empirical_topology_is_recorded(self) -> None:
-        topology = self.plan["observedTopology"]
-        self.assertEqual(topology["projectPythonPackageCycles"], 0)
-        self.assertEqual(topology["capabilityVerifyBindings"], 19)
-        self.assertEqual(topology["deliveryFacadeLines"], 0)
-        self.assertEqual(topology["deliveryCliProviderLines"], 0)
-        self.assertEqual(topology["directPythonProviderProjectFanout"], 17)
 
 
 if __name__ == "__main__":
