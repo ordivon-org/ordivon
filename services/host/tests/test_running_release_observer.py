@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -24,7 +25,7 @@ def observer(monkeypatch, tmp_path):
     (release / "mcp-surface.json").write_text(
         '{"packageVersion":"0.10.2","contractDigest":"digest","tools":["host.status"]}'
     )
-    monkeypatch.setattr(module, "host_tree", lambda repo, commit: "tree")
+    monkeypatch.setattr(module, "host_trees", lambda repo, *commits: dict.fromkeys(commits, "tree"))
     monkeypatch.setattr(module, "snapshot", lambda: {"release": "a" * 40, "generation": 1})
     monkeypatch.setattr(module, "local_contract", AsyncMock(return_value={
         "version": "0.10.2", "digest": "digest", "toolCount": 1, "schema": 17,
@@ -35,7 +36,7 @@ def observer(monkeypatch, tmp_path):
 
 def test_current_and_drift_are_distinct(observer, monkeypatch, tmp_path):
     assert asyncio.run(observer.observe(tmp_path, "b" * 40))["status"] == "SOURCE_CURRENT"
-    monkeypatch.setattr(observer, "host_tree", lambda repo, commit: commit)
+    monkeypatch.setattr(observer, "host_trees", lambda repo, *commits: {c: c for c in commits})
     assert asyncio.run(observer.observe(tmp_path, "b" * 40))["status"] == "SOURCE_DRIFT"
 
 
@@ -190,3 +191,55 @@ def test_bound_effect_rejects_nonexecutable_service_launcher(observer, monkeypat
     assert result["status"] == "UNKNOWN"
     assert result["nextEffect"] == "OBSERVE_ONLY"
     assert result["submittedEffect"] is None
+
+
+def test_native_batch_host_tree_matches_git_and_rejects_invalid_objects(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(PACKAGING))
+    module = importlib.import_module("observe_running_release")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init", "-q", "--object-format=sha1")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    host = repo / "services/host"
+    host.mkdir(parents=True)
+    (host / "input").write_text("original")
+    git("add", ".")
+    git("commit", "-qm", "source")
+    a = git("rev-parse", "HEAD")
+    (repo / "unrelated").write_text("other")
+    git("add", ".")
+    git("commit", "-qm", "unrelated")
+    b = git("rev-parse", "HEAD")
+    (host / "input").write_text("changed")
+    git("add", ".")
+    git("commit", "-qm", "host change")
+    c = git("rev-parse", "HEAD")
+    git("tag", "-a", "annotated", "-m", "tag", a)
+    tag = git("rev-parse", "annotated")
+    blob = git("rev-parse", f"{a}:services/host/input")
+    expected = {x: git("rev-parse", f"{x}:services/host") for x in (a, b, c)}
+    assert expected[a] == expected[b] != expected[c]
+
+    original = subprocess.run
+    calls = []
+
+    def count(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module.subprocess, "run", count)
+    assert module.host_trees(repo, a, b, a, c) == expected
+    assert len(calls) == 1
+    for bad in ("HEAD", "0" * 40, tag, blob):
+        with pytest.raises((ValueError, subprocess.SubprocessError)):
+            module.host_trees(repo, a, bad)
+    git("rm", "-qr", "services")
+    git("commit", "-qm", "remove host")
+    missing = git("rev-parse", "HEAD")
+    with pytest.raises(ValueError):
+        module.host_trees(repo, a, missing)
