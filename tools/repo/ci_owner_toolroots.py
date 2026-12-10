@@ -104,10 +104,24 @@ def main() -> int:
         ).strip()
         if os.environ.get("GITHUB_SHA", head) != head:
             raise ValueError("checkout differs from provider GITHUB_SHA")
+        from affected_owners import OWNERS
+        tasks = json.loads(os.environ["OWNER_TASKS_JSON"])
+        by_task = {owner.queue_task: owner.root.rstrip("/") for owner in OWNERS}
+        validate_tasks(tasks, by_task)
+
+        # project() reads only selected manifests and these two explicit
+        # dependency roots. Native literal pathspecs avoid enumerating the
+        # unrelated repository tree; live checkout verification stays intact.
+        manifest_paths = {by_task[task] + "/mise.toml" for task in tasks}
+        if tasks:
+            manifest_paths.add("tools/formal/mise.toml")
+        if "gateway:verify" in tasks:
+            manifest_paths.add("platform/security/mise.toml")
         tree = subprocess.check_output(
-            ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", head],
+            ["git", "--no-replace-objects", "--literal-pathspecs", "ls-tree",
+             "-r", "-z", "--full-tree", head, "--", *sorted(manifest_paths)],
             cwd=repo, timeout=15,
-        )
+        ) if manifest_paths else b""
         tracked = {}
         identities = {}
         for entry in tree.split(b"\0"):
@@ -118,13 +132,6 @@ def main() -> int:
                 tracked[relative] = mode
                 if kind == b"blob" and mode in (b"100644", b"100755"):
                     identities[relative] = oid
-        from affected_owners import OWNERS
-        tasks = json.loads(os.environ["OWNER_TASKS_JSON"])
-        by_task = {owner.queue_task: owner.root.rstrip("/") for owner in OWNERS}
-        # Validate the selection before any content request. The original
-        # projection still decides which actual roots and dependencies qualify.
-        validate_tasks(tasks, by_task)
-
         from ci_mise_source_witness import load_git_blobs
 
         def git(*args, input=None):

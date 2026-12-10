@@ -1806,8 +1806,10 @@ class ConvergencePlanTests(unittest.TestCase):
         self.assertIn("ordivon-convergence-plan.json", workflow)
         self.assertIn('mise run "$task"', workflow)
 
+    @_reuse_fixed_native_mise_validation
     def test_real_github_queue_inline_validator_rejects_forged_formal_tasks(self) -> None:
         """Execute the exact inline Python consumer, not a duplicate example."""
+        from contextlib import chdir
         root = MODULE_PATH.parents[2]
         workflow = (root / ".github/workflows/ci.yml").read_text()
         marker = (
@@ -1868,27 +1870,43 @@ class ConvergencePlanTests(unittest.TestCase):
                 ([], [], changed, False),
             )
         self.assertEqual(len(examples) - original_cases, 2 * len(cohorts))
+        compiled = compile(code, "<github-queue-inline>", "exec")
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             owners_path = folder / "owners.txt"
             tasks_path = folder / "tasks.txt"
             plan_path = folder / "plan.json"
-            for owners, tasks, changed, accepted in examples:
+            for index, (owners, tasks, changed, accepted) in enumerate(examples):
                 with self.subTest(owners=owners, tasks=tasks, changed=changed):
                     owners_path.write_text("\n".join(owners) + "\n")
                     tasks_path.write_text("\n".join(tasks) + "\n")
                     plan_path.write_text(__import__("json").dumps({
                         "changedPaths": changed,
                     }))
-                    result = subprocess.run(
-                        [sys.executable, "-c", code,
-                         str(owners_path), str(tasks_path), str(plan_path)],
-                        cwd=root, capture_output=True, text=True, timeout=20,
-                    )
-                    self.assertEqual(
-                        result.returncode == 0, accepted,
-                        result.stdout + result.stderr,
-                    )
+                    arguments = [str(owners_path), str(tasks_path), str(plan_path)]
+                    if index < original_cases:
+                        # Preserve the original fresh-process CLI integration cases.
+                        result = subprocess.run(
+                            [sys.executable, "-c", code, *arguments],
+                            cwd=root, capture_output=True, text=True, timeout=20,
+                        )
+                        self.assertEqual(
+                            result.returncode == 0, accepted,
+                            result.stdout + result.stderr,
+                        )
+                    else:
+                        # All finite cohorts still execute the exact compiled CI
+                        # source with fresh globals and newly written input files.
+                        # The fixed-manifest native validator is bracketed by
+                        # the existing before/after native validation witness.
+                        with chdir(root), mock.patch.object(
+                            sys, "argv", ["-c", *arguments]
+                        ), mock.patch.object(sys, "path", list(sys.path)):
+                            if accepted:
+                                exec(compiled, {"__name__": "__main__"})
+                            else:
+                                with self.assertRaisesRegex(SystemExit, "queue source impact"):
+                                    exec(compiled, {"__name__": "__main__"})
 
     def test_explicit_owner_universe_is_used_for_direct_selection(self) -> None:
         # Scoped owner sets must not leak global owner identities into plans.
