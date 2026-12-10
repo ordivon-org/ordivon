@@ -1557,6 +1557,7 @@ fn job_observation_serializes_discoverable_artifacts() {
         stdout_truncated: false,
         stderr_truncated: false,
         artifacts_available: true,
+        artifact_inventory_count: None,
         artifacts: vec![ArtifactDescriptor {
             artifact_id: "attempt-test.stdout".to_string(),
             attempt_id: "attempt-test".to_string(),
@@ -1579,7 +1580,19 @@ fn job_observation_serializes_discoverable_artifacts() {
         failed_step_index: None,
         error_summary: None,
     };
+    let qualified = JobObservation {
+        artifact_inventory_count: Some(1),
+        ..observation.clone()
+    };
+    let qualified_value = serde_json::to_value(qualified).unwrap();
+    assert_eq!(
+        qualified_value
+            .pointer("/artifactInventoryCount")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
     let value = serde_json::to_value(observation).unwrap();
+    assert!(value.get("artifactInventoryCount").is_none());
     assert_eq!(
         value.pointer("/operationDigest").and_then(Value::as_str),
         Some("sha256:operation-test")
