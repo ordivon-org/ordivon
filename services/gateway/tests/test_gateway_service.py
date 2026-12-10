@@ -1050,51 +1050,50 @@ def test_artifact_read_empty_chunk_requires_owner_eof(eof: bool) -> None:
 
 
 @pytest.mark.parametrize("owner_id", ["runtime.linux", "runtime.windows"])
-@pytest.mark.parametrize(
-    ("content", "advance", "eof", "accepted"),
-    [
-        ("abc", 3, True, True),
-        ("中🙂", 7, False, True),
-        ("", 0, True, True),
-        ("中", 1, True, False),
-        ("abc", 7, False, False),
-        ("abc", 0, True, False),
-        ("", 3, True, False),
-    ],
-)
-def test_agent_artifact_cursor_matches_actual_utf8_bytes(
-    owner_id: str, content: str, advance: int, eof: bool, accepted: bool
-) -> None:
-    """Real SDK consumer cannot skip or overlap Artifact bytes on a malformed Owner response."""
+def test_agent_artifact_cursor_matches_actual_utf8_bytes(owner_id: str) -> None:
+    """Check the byte/progress law at the real SDK boundary in one consumer session."""
+    cases = [
+        ("abc", 3, True),
+        ("中🙂", 7, False),
+        ("", 0, True),
+        ("中", 1, True),
+        ("abc", 7, False),
+        ("abc", 0, True),
+        ("", 3, True),
+        ("", 0, False),
+    ]
     caller = FakeOwnerCaller()
-    caller.responses[(owner_id, "artifact.read")] = {
-        "jobId": "job-utf8-cursor",
-        "artifactId": "artifact-utf8-cursor",
-        "offset": 7,
-        "nextOffset": 7 + advance,
-        "eof": eof,
-        "digest": "sha256:abc",
-        "content": content,
-    }
 
     async def scenario() -> None:
         async with Client(build_server(GatewayService(caller)), raise_exceptions=False) as client:
-            result = await client.call_tool(
-                "artifact.read",
-                {
-                    "operationRef": f"ordivon-exec:v1:{owner_id}:job-utf8-cursor",
+            for content, advance, eof in cases:
+                caller.responses[(owner_id, "artifact.read")] = {
+                    "jobId": "job-utf8-cursor",
                     "artifactId": "artifact-utf8-cursor",
                     "offset": 7,
-                    "maxBytes": 32,
-                },
-            )
-            assert result.is_error is (not accepted)
-            if accepted:
-                assert result.structured_content["content"] == content
-                assert result.structured_content["next_offset"] == 7 + advance
+                    "nextOffset": 7 + advance,
+                    "eof": eof,
+                    "digest": "sha256:abc",
+                    "content": content,
+                }
+                accepted = advance == len(content.encode("utf-8")) and (eof or advance > 0)
+                previous_calls = len(caller.calls)
+                result = await client.call_tool(
+                    "artifact.read",
+                    {
+                        "operationRef": f"ordivon-exec:v1:{owner_id}:job-utf8-cursor",
+                        "artifactId": "artifact-utf8-cursor",
+                        "offset": 7,
+                        "maxBytes": 32,
+                    },
+                )
+                assert result.is_error is (not accepted), (content, advance, eof)
+                if accepted:
+                    assert result.structured_content["content"] == content
+                    assert result.structured_content["next_offset"] == 7 + advance
+                assert [call[1] for call in caller.calls[previous_calls:]] == ["artifact.read"]
 
     asyncio.run(scenario())
-    assert [call[1] for call in caller.calls] == ["artifact.read"]
 
 
 def test_artifact_read_rejects_unpaired_unicode_surrogate() -> None:
