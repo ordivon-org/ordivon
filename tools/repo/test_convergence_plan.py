@@ -609,6 +609,26 @@ def _reuse_fixed_native_mise_validation(test):
 
 
 class ConvergencePlanTests(unittest.TestCase):
+    def test_verification_component_quotient_visits_each_selected_component_once(self) -> None:
+        owners = MODULE.affected_owners.OWNERS
+        tracked = subprocess.check_output(
+            ["git", "ls-files", "-z"], cwd=MODULE_PATH.parents[2],
+        ).split(b"\0")
+        paths = [next(os.fsdecode(p) for p in tracked
+                      if os.fsdecode(p).startswith(owner.root)) for owner in owners]
+        graph = MODULE.load_dependency_graph()
+        self.assertTrue(all(a in graph[b] for a, neighbors in graph.items()
+                            for b in neighbors))
+        expected = {MODULE.connected_closure((owner.name,), graph) for owner in owners}
+        with mock.patch.object(
+            MODULE, "connected_closure", wraps=MODULE.connected_closure,
+        ) as closure:
+            plan = MODULE.build_plan(changed_files=paths)
+        self.assertEqual(set(plan["directOwners"]), {owner.name for owner in owners})
+        self.assertEqual(set(plan["verificationOwners"]), {owner.name for owner in owners})
+        self.assertEqual(plan["scopeIds"], sorted(MODULE.component_id(c) for c in expected))
+        self.assertEqual(closure.call_count, len(expected))
+
     def test_original_issuer_locator_runs_once_per_graph_evaluation(self) -> None:
         original = MODULE._original_harness_issuer_behavior_source
         with mock.patch.object(
