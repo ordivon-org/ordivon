@@ -198,6 +198,26 @@ async def next_effect(repo: Path, desired: str, previous: str) -> dict[str, Any]
         return {"status": "UNKNOWN", "nextEffect": "OBSERVE_ONLY", "reason": type(exc).__name__}
 
 
+def unrecorded_environment(root: Path, recorded: set[str]) -> dict[str, Any]:
+    """Include non-RECORD file bytes and link topology; never follow directory links."""
+    rows = []
+    for path in root.rglob("*"):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            rows.append((relative, "symlink", os.readlink(path)))
+        elif path.is_file():
+            if relative not in recorded:
+                rows.append((relative, "file", hashlib.sha256(path.read_bytes()).hexdigest()))
+        elif not path.is_dir():
+            raise ValueError("unobservable environment entry")
+    return {
+        "entryCount": len(rows),
+        "digest": hashlib.sha256(
+            json.dumps(sorted(rows), separators=(",", ":")).encode()
+        ).hexdigest(),
+    }
+
+
 def installed_record_observation(uv: Path) -> dict[str, Any]:
     """Read current environment bytes; not retrospective build provenance."""
     root = Path(sys.prefix).resolve(strict=True)
@@ -248,7 +268,7 @@ def installed_record_observation(uv: Path) -> dict[str, Any]:
         "hostWheelMetadata": host.read_text("WHEEL"),
         "qualification": "NOT_EVALUATED",
         "buildTimeProvenance": "NOT_EVALUATED",
-        "unrecordedFiles": "NOT_EVALUATED",
+        "unrecordedFiles": unrecorded_environment(root, {row[2] for row in rows}),
     }
 
 

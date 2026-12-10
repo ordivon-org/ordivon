@@ -105,3 +105,27 @@ def test_resume_refuses_wrong_artifact_and_noop_is_effect_free(observer, monkeyp
         *args, observer.artifact_observation_digest(artifact), tmp_path,
     ))
     assert correct["execution"] == "NOOP"
+
+
+
+def test_unrecorded_environment_digest_detects_extra_bytes_and_links(observer, tmp_path):
+    root = tmp_path / "environment"
+    root.mkdir()
+    (root / "recorded").write_bytes(b"covered elsewhere")
+    before = observer.unrecorded_environment(root, {"recorded"})
+    extra = root / "extra"
+    extra.write_bytes(b"first")
+    added = observer.unrecorded_environment(root, {"recorded"})
+    assert added["entryCount"] == before["entryCount"] + 1
+    assert added["digest"] != before["digest"]
+    extra.write_bytes(b"second")
+    changed = observer.unrecorded_environment(root, {"recorded"})
+    assert changed["digest"] != added["digest"]
+    extra.unlink()
+    assert observer.unrecorded_environment(root, {"recorded"}) == before
+    (root / "link").symlink_to("recorded")
+    linked = observer.unrecorded_environment(root, {"recorded"})
+    assert linked["digest"] != before["digest"]
+    (root / "link").unlink()
+    (root / "link").symlink_to("missing")
+    assert observer.unrecorded_environment(root, {"recorded"})["digest"] != linked["digest"]
