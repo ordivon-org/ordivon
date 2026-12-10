@@ -33,7 +33,7 @@ class Grammar(Enum):
         return (
             token.startswith(prefix)
             and len(token) == len(prefix) + 64
-            and all(c in HEX for c in token[len(prefix):])
+            and all(c in HEX for c in token[len(prefix) :])
         )
 
 
@@ -93,6 +93,12 @@ def test_schema_token_language_matches_independent_grammar(kind: Grammar, data) 
     assert kind.accepts(valid)
     samples = [arbitrary, valid, valid[:-1], valid + "a", " " + valid, "", None]
     samples.extend(seed + suffix for seed in (SEEDS[kind], valid) for suffix in BREAKS)
+    positions = {0, len(valid) - 1, data.draw(st.integers(0, len(valid) - 1))}
+    samples.extend(
+        valid[:position] + replacement + valid[position + 1 :]
+        for position in positions
+        for replacement in ("A", "a", "0", "_", " ", "é")
+    )
     assert CONTRACTS[kind]
     for label, validator in CONTRACTS[kind]:
         for sample in samples:
