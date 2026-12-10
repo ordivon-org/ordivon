@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,8 @@ from hypothesis import strategies as st
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "planning/lego-plan-r2.json"
+# Source-only verification dependency, not an Artifact runtime import.
+GRAPH = runpy.run_path(str(ROOT.parents[1] / "tools/repo/owner_lego_graph_contract.py"))
 
 
 def _require_owner_evidence_file(root: Path, relative: str) -> None:
@@ -44,11 +47,8 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         self.assertIsInstance(revision, str)
         self.assertRegex(revision, r"\A[0-9a-f]{40}\Z")
 
-    def test_node_ids_are_unique_and_evidence_paths_exist(self) -> None:
-        nodes = self.plan["nodes"]
-        ids = [node["id"] for node in nodes]
-        self.assertEqual(len(ids), len(set(ids)))
-        for node in nodes:
+    def test_owner_evidence_paths_exist(self) -> None:
+        for node in self.plan["nodes"]:
             references = node.get("currentEvidence", [])
             self.assertEqual(len(references), len(set(references)), node["id"])
             for relative in references:
@@ -57,46 +57,18 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         for relative in self.plan["project"]["evidence"]:
             _require_owner_evidence_file(ROOT, relative)
 
-    def _require_referentially_closed(self, plan: dict) -> None:
-        """R2 graph references must denote its own declared, unique vertices."""
-        vertices = {node["id"] for node in plan["nodes"]}
-        slices = [part["id"] for part in plan["slices"]]
-        self.assertEqual(len(slices), len(set(slices)), "duplicate R2 slice identity")
-        for edge in plan["edges"]:
-            self.assertIn(edge["from"], vertices, "R2 edge has no producer vertex")
-            self.assertIn(edge["to"], vertices, "R2 edge has no consumer vertex")
-        for part in plan["slices"]:
-            members = part["nodeIds"]
-            self.assertEqual(len(members), len(set(members)), "duplicate R2 slice member")
-            for member in members:
-                self.assertIn(member, vertices, "R2 slice has no member vertex")
-
-    def test_r2_graph_edges_and_slices_are_referentially_closed(self) -> None:
-        self._require_referentially_closed(self.plan)
-
-    @settings(max_examples=64, deadline=None, derandomize=True)
-    @given(st.data())
-    def test_r2_graph_rejects_dangling_edge_and_slice_mutations(self, data) -> None:
-        boundary = data.draw(st.sampled_from(("edges", "slices")))
-        changed = copy.deepcopy(self.plan)
-        index = data.draw(st.integers(min_value=0, max_value=len(changed[boundary]) - 1))
-        vertices = {node["id"] for node in changed["nodes"]}
-        missing = data.draw(st.text(min_size=1).filter(lambda value: value not in vertices))
-        if boundary == "edges":
-            key = data.draw(st.sampled_from(("from", "to")))
-            changed[boundary][index][key] = missing
-        else:
-            changed[boundary][index]["nodeIds"].append(missing)
-        with self.assertRaises(AssertionError):
-            self._require_referentially_closed(changed)
-
     @settings(max_examples=32, deadline=None, derandomize=True)
     @given(st.data())
     def test_graph_closure_is_independent_of_record_order(self, data) -> None:
         changed = copy.deepcopy(self.plan)
         for key in ("nodes", "edges", "slices"):
             changed[key] = list(data.draw(st.permutations(changed[key])))
-        self._require_referentially_closed(changed)
+        GRAPH["validate_lego_graph_structure"](
+            self.plan, relation_kinds=GRAPH["ARTIFACT_R2_RELATION_KINDS"]
+        )
+        GRAPH["validate_lego_graph_structure"](
+            changed, relation_kinds=GRAPH["ARTIFACT_R2_RELATION_KINDS"]
+        )
 
     def test_cross_owner_existing_path_must_not_count_as_artifact_evidence(self) -> None:
         # A real sibling source file cannot satisfy this Owner's evidence.
