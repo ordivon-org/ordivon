@@ -13,8 +13,11 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +28,16 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC is not None and SPEC.loader is not None
 formal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(formal)
+
+
+@cache
+def _formal_verification_step(workflow: str) -> tuple[str, tuple[str, ...]]:
+    steps = yaml.safe_load(workflow)["jobs"]["root-preflight"]["steps"]
+    step, = (s for s in steps if s.get("name") == "Verify changed core Formal source")
+    run = step["run"]
+    if not isinstance(run, str):
+        raise ValueError("Formal verification step must contain native shell")
+    return run, tuple(sorted(step["env"]))
 
 
 def _verify_formal_task_behavior(run: str) -> None:
@@ -76,7 +89,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         _verify_formal_task_behavior(formal_tasks["tasks"]["verify"]["run"])
         ci_script = root["tasks"]["repo:ci"]["run"]
         self.assertIn(
-            "python3 -m unittest tools/repo/test_formal_source_contract.py",
+            "uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_contract.py tools/repo/test_dependency_update_ownership.py",
             ci_script,
         )
         # Repo CI performs a bounded source admission, not the entire
@@ -474,11 +487,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
     def test_selected_formal_verus_rustup_toolchain_is_provisioned(self) -> None:
         """Cold Linux CI must establish Verus's pinned rustup toolchain."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        step = workflow.split(
-            "      - name: Verify changed core Formal source\n", 1
-        )[1].split(
-            "      - name: Runtime supply-chain policy\n", 1
-        )[0]
+        step, env = _formal_verification_step(workflow)
         runtime = tomllib.loads(
             (ROOT / "services/runtime/mise.toml").read_text(encoding="utf-8")
         )
@@ -486,14 +495,12 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         admission = f"rustup toolchain install {version} --profile minimal"
         self.assertIn(admission, step)
         self.assertLess(step.index(admission), step.index("mise run formal:verify"))
-        self.assertIn("KANI_HOME:", step)
+        self.assertIn("KANI_HOME", env)
 
     def test_formal_kani_proxy_prepared_before_time_bounded_proofs(self) -> None:
         """Kani 0.68.0 cold-start setup cannot consume a proof's 90s budget."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        step = workflow.split(
-            "      - name: Verify changed core Formal source\n", 1
-        )[1].split("      - name: Runtime supply-chain policy\n", 1)[0]
+        step, env = _formal_verification_step(workflow)
         pinned_prewarm = "mise -C tools/formal exec -- kani --version"
         self.assertEqual(step.count(pinned_prewarm), 1)
         self.assertLess(step.index("mise install"), step.index(pinned_prewarm))
@@ -506,11 +513,32 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             step.index(pinned_prewarm),
         )
         self.assertLess(step.index(pinned_prewarm), step.index("mise run formal:verify"))
-        self.assertIn("KANI_HOME:", step)
+        self.assertIn("KANI_HOME", env)
         # The pinned Kani mathematical proof and negative falsifier MUST remain.
         formal_source = (ROOT / "tools/formal/verify.py").read_text(encoding="utf-8")
         self.assertIn('must_contain="VERIFICATION:- SUCCESSFUL", timeout=90', formal_source)
         self.assertIn('str(bad_kani)', formal_source)
+
+    def test_formal_step_projection_ignores_adjacent_step_representation(self) -> None:
+        workflow = """jobs:
+  root-preflight:
+    steps:
+      - name: Verify changed core Formal source
+        env: {KANI_HOME: /kani, GITHUB_TOKEN: fixture}
+        run: |
+          mise -C tools/formal exec -- kani --version
+"""
+        changed = workflow.replace(
+            "{KANI_HOME: /kani, GITHUB_TOKEN: fixture}",
+            "{GITHUB_TOKEN: fixture, KANI_HOME: /kani}",
+        ) + "      - run: mise -C tools/formal exec -- kani --version\n"
+        self.assertEqual(_formal_verification_step(workflow), _formal_verification_step(changed))
+        duplicate = workflow + (
+            "      - name: Verify changed core Formal source\n"
+            "        run: echo unrelated\n"
+        )
+        with self.assertRaises(ValueError):
+            _formal_verification_step(duplicate)
 
     def test_timeout_source_anchor_reader_rejects_changed_explicit_syntax(self) -> None:
         """Anchor observation rejects changed syntax without proving code semantics."""
