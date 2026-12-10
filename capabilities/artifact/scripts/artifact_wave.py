@@ -24,8 +24,10 @@ FFPROBE=Path(os.environ.get('ARTIFACT_FFPROBE','/usr/bin/ffprobe'))
 
 def run(a:list[str],timeout=120): return subprocess.run(a,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=False,timeout=timeout)
 def sha_file(p:Path):
- with p.open("rb") as stream:
-     return hashlib.file_digest(stream, "sha256").hexdigest()
+ h=hashlib.sha256()
+ with p.open('rb') as f:
+  for c in iter(lambda:f.read(1024*1024),b''): h.update(c)
+ return h.hexdigest()
 def sha_bytes(b:bytes): return hashlib.sha256(b).hexdigest()
 def canonical(v:Any): return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
 def text(p): return p.stdout.decode('utf-8','replace'),p.stderr.decode('utf-8','replace')
