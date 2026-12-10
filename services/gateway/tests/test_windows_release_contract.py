@@ -45,7 +45,10 @@ def test_windows_release_verifier_uses_canonical_mcp_surface() -> None:
     manifest = json.loads((ROOT / "mcp-surface.json").read_text(encoding="utf-8"))
     observed = subprocess.run(
         [sys.executable, str(VERIFY_RELEASE)],
-        cwd=ROOT, capture_output=True, text=True, timeout=30,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
     assert observed.returncode == 0, observed.stdout + observed.stderr
     assert json.loads(observed.stdout) == {

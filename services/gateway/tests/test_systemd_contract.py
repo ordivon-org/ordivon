@@ -31,12 +31,17 @@ def test_gateway_unit_is_loopback_dynamic_user_and_credential_scoped() -> None:
     assert "ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE=%d/linux-runtime-bearer" in text
     assert "ORDIVON_GATEWAY_HOST=127.0.0.1" in text
     assert "ORDIVON_GATEWAY_PORT=8899" in text
-    commands = [shlex.split(line.partition("=")[2]) for line in text.splitlines()
-                if line.startswith("ExecStart=")]
-    assert commands == [[
-        "/opt/ordivon/gateway/current/.venv/bin/opentelemetry-instrument",
-        "/opt/ordivon/gateway/current/.venv/bin/ordivon-gateway",
-    ]]
+    commands = [
+        shlex.split(line.partition("=")[2])
+        for line in text.splitlines()
+        if line.startswith("ExecStart=")
+    ]
+    assert commands == [
+        [
+            "/opt/ordivon/gateway/current/.venv/bin/opentelemetry-instrument",
+            "/opt/ordivon/gateway/current/.venv/bin/ordivon-gateway",
+        ]
+    ]
     assert "current-env" not in text
     assert "NoNewPrivileges=true" in text
     assert "ProtectSystem=strict" in text
@@ -179,12 +184,16 @@ def test_gateway_external_opentelemetry_runtime_exports_native_otlp() -> None:
 
     base = _otel_environment(UNIT)
     assert base["OTEL_SERVICE_NAME"] == "ordivon-gateway"
-    assert all(base[f"OTEL_{signal}_EXPORTER"] == "none"
-               for signal in ("TRACES", "METRICS", "LOGS"))
+    assert all(
+        base[f"OTEL_{signal}_EXPORTER"] == "none" for signal in ("TRACES", "METRICS", "LOGS")
+    )
     profile = _otel_environment(TRACE_PROFILE)
     endpoint = urlsplit(profile["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"])
     assert (endpoint.scheme, endpoint.hostname, endpoint.port, endpoint.path) == (
-        "http", "127.0.0.1", 4318, "/v1/traces",
+        "http",
+        "127.0.0.1",
+        4318,
+        "/v1/traces",
     )
     assert profile["OTEL_TRACES_EXPORTER"] == "otlp_proto_http"
     assert profile["OTEL_EXPORTER_OTLP_PROTOCOL"] == "http/protobuf"
