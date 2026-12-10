@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only Host source convergence witness; never grants deployment authority."""
+"""Host release observation and explicitly bound native effect consumption."""
 
 from __future__ import annotations
 
@@ -276,9 +276,24 @@ def artifact_observation_digest(artifact: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(artifact, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def effect_request_id(
+    desired: str, previous: str, tree: str, artifact: str, effect: str,
+) -> str:
+    """Canonical Runtime admission key for one effect, not a new authorization."""
+    if not all(SHA.fullmatch(value) for value in (desired, previous, tree)):
+        raise ValueError("exact Git identities required")
+    if not re.fullmatch(r"[0-9a-f]{64}", artifact):
+        raise ValueError("exact artifact digest required")
+    if effect not in ("RESTART_READER", "RESTART_WRITER", "NOOP"):
+        raise ValueError("unsupported effect")
+    body = json.dumps([desired, previous, tree, artifact, effect], separators=(",", ":"))
+    return "host-release-effect-v1:" + hashlib.sha256(body.encode()).hexdigest()
+
+
 async def resume_activated(
     repo: Path, desired: str, previous: str, expected_tree: str,
-    expected_artifact: str, uv: Path,
+    expected_artifact: str, uv: Path, *, expected_effect: str = "NOOP",
+    request_id: str | None = None,
 ) -> dict[str, Any]:
     """Consume one already-authorized activated release step using native privileges.
 
@@ -307,10 +322,18 @@ async def resume_activated(
                 raise ValueError("state changed before effect")
             if plan["nextEffect"] == "NOOP":
                 return {**plan, "execution": "NOOP", "observedArtifactDigest": expected_artifact}
-            unit = {"RESTART_READER": UNITS[1], "RESTART_WRITER": UNITS[0]}[plan["nextEffect"]]
-            # Record intent in durable caller stdout before the native effect.
+            if plan["nextEffect"] != expected_effect:
+                return {**plan, "execution": "EFFECT_NOT_ADMITTED"}
+            # The authenticated caller must admit exactly this key through Runtime,
+            # and reconcile that Job before any further submission. This local
+            # check is not evidence of admission or a grant of authority.
+            key = effect_request_id(desired, previous, expected_tree, expected_artifact, expected_effect)
+            if request_id != key:
+                return {**plan, "execution": "EFFECT_NOT_ADMITTED"}
+            unit = {"RESTART_READER": UNITS[1], "RESTART_WRITER": UNITS[0]}[expected_effect]
+            # Record intent in durable caller stderr before the native effect.
             submitted = plan["nextEffect"]
-            print(json.dumps({"effectIntent": submitted, "physical": plan["physical"]}), flush=True, file=sys.stderr)
+            print(json.dumps({"effectIntent": submitted, "requestId": key, "physical": plan["physical"]}), flush=True, file=sys.stderr)
             try:
                 command("/usr/bin/systemctl", "restart", "--no-block", unit)
             except (OSError, subprocess.SubprocessError):
@@ -339,6 +362,8 @@ def main() -> int:
     parser.add_argument("--resume-activated", action="store_true")
     parser.add_argument("--expected-host-tree")
     parser.add_argument("--expected-artifact-observation")
+    parser.add_argument("--expected-effect", choices=("NOOP", "RESTART_READER", "RESTART_WRITER"), default="NOOP")
+    parser.add_argument("--effect-request-id")
     args = parser.parse_args()
     if args.resume_activated:
         if not all((args.previous_release, args.expected_host_tree,
@@ -347,6 +372,7 @@ def main() -> int:
         result = asyncio.run(resume_activated(
             args.repo, args.desired_commit, args.previous_release, args.expected_host_tree,
             args.expected_artifact_observation, args.artifact_uv,
+            expected_effect=args.expected_effect, request_id=args.effect_request_id,
         ))
     elif args.previous_release:
         result = asyncio.run(next_effect(args.repo, args.desired_commit, args.previous_release))

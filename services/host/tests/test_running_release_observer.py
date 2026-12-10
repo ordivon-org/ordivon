@@ -129,3 +129,29 @@ def test_unrecorded_environment_digest_detects_extra_bytes_and_links(observer, t
     (root / "link").unlink()
     (root / "link").symlink_to("missing")
     assert observer.unrecorded_environment(root, {"recorded"})["digest"] != linked["digest"]
+
+
+def test_bound_request_cannot_advance_to_another_effect(observer, monkeypatch, tmp_path):
+    (tmp_path / ".release-install.lock").touch()
+    desired, previous, tree = "a" * 40, "b" * 40, "c" * 40
+    artifact = {"release": desired, "recordedFileDigest": "record"}
+    digest = observer.artifact_observation_digest(artifact)
+    monkeypatch.setattr(observer, "host_tree", lambda *args: tree)
+    monkeypatch.setattr(observer, "next_effect", AsyncMock(return_value={
+        "status": "OBSERVED", "nextEffect": "RESTART_WRITER", "physical": {},
+    }))
+    monkeypatch.setattr(observer, "installed_record_observation", lambda uv: artifact)
+    monkeypatch.setattr(observer, "verify_source", lambda *args: None)
+    def no_command(*args):
+        pytest.fail("unadmitted effect attempted")
+    monkeypatch.setattr(observer, "command", no_command)
+    reader_key = observer.effect_request_id(desired, previous, tree, digest, "RESTART_READER")
+    writer_key = observer.effect_request_id(desired, previous, tree, digest, "RESTART_WRITER")
+    assert reader_key != writer_key
+    for effect, key in (("RESTART_READER", reader_key), ("RESTART_WRITER", reader_key),
+                        ("NOOP", None)):
+        result = asyncio.run(observer.resume_activated(
+            tmp_path, desired, previous, tree, digest, tmp_path,
+            expected_effect=effect, request_id=key,
+        ))
+        assert result["execution"] == "EFFECT_NOT_ADMITTED"
