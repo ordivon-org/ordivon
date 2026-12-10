@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from enum import Enum
 from itertools import product
 
 import pytest
@@ -34,14 +35,7 @@ def test_non_json_representations_are_refused(path):
             canonical_digest(value)
 
 
-def test_cycles_have_typed_refusal():
-    cycle = []
-    cycle.append(cycle)
-    with pytest.raises(CircuitContractError):
-        canonical_digest(cycle)
-
-
-def test_valid_json_digest_preserves_exact_legacy_bytes():
+def test_finite_json_digest_matches_canonical_byte_oracle():
     atoms = (None, False, True, 0, 1, -3, 0.1, -0.0, "汉字", "🚀", "1", "")
     values = [*atoms]
     for a, b in product(atoms, repeat=2):
@@ -54,8 +48,66 @@ def test_valid_json_digest_preserves_exact_legacy_bytes():
         assert canonical_digest(json.loads(encoded)) == canonical_digest(value)
 
 
-def test_shared_but_acyclic_containers_remain_valid():
-    item = {"key": [1, True, None]}
-    assert canonical_digest([item, item]) == canonical_digest(
-        [{"key": [1, True, None]}, {"key": [1, True, None]}]
-    )
+_JSON_TEXT = st.text(alphabet=st.characters(exclude_categories=("Cs",)))
+_JSON_TREE = st.recursive(
+    st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(min_value=-(2**63), max_value=2**63 - 1),
+        st.floats(allow_nan=False, allow_infinity=False),
+        _JSON_TEXT,
+    ),
+    lambda child: st.one_of(
+        st.lists(child, max_size=4),
+        st.dictionaries(_JSON_TEXT, child, max_size=4),
+    ),
+    max_leaves=12,
+)
+
+
+class ContainerKind(Enum):
+    ARRAY = 0
+    OBJECT = 1
+
+
+@st.composite
+def _back_edge_context(draw) -> tuple[list[ContainerKind], int]:
+    context = draw(st.lists(st.sampled_from(tuple(ContainerKind)), max_size=8))
+    return context, draw(st.integers(min_value=0, max_value=len(context)))
+
+
+def _assert_alias_and_cycle_contract(
+    item: dict | list, copies: int, context: list[ContainerKind], back_edge: int
+) -> None:
+    shared = [item] * copies
+    cycle: list = []
+    nodes = [cycle]
+    for kind in context:
+        next_node: list = []
+        nodes[-1].append({"context": next_node} if kind is ContainerKind.OBJECT else next_node)
+        nodes.append(next_node)
+    nodes[-1].append(nodes[back_edge])
+
+    wire = json.dumps(
+        shared, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    assert canonical_digest(shared) == "sha256:" + hashlib.sha256(wire).hexdigest()
+    assert canonical_digest(shared) == canonical_digest(json.loads(wire))
+    with pytest.raises(CircuitContractError):
+        canonical_digest(cycle)
+
+
+@settings(max_examples=80, deadline=None, derandomize=True, database=None)
+@given(
+    item=st.one_of(
+        st.lists(_JSON_TREE, max_size=4), st.dictionaries(_JSON_TEXT, _JSON_TREE, max_size=4)
+    ),
+    copies=st.integers(min_value=2, max_value=5),
+    path=_back_edge_context(),
+)
+@example(item={"key": [1, True, None]}, copies=2, path=([], 0))
+def test_json_graph_distinguishes_shared_projection_from_back_edges(
+    item: dict | list, copies: int, path: tuple[list[ContainerKind], int]
+) -> None:
+    context, back_edge = path
+    _assert_alias_and_cycle_contract(item, copies, context, back_edge)
