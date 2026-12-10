@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tools.repo import check_architecture_docs as module
 
@@ -795,3 +797,23 @@ def test_artifact_r2_shared_graph_structure_exhaustive_reference_faults(
     for field in ("nodes", "edges", "slices"):
         candidate[field].reverse()
     module.validate_owner_plan_projection_carriers(ROOT)
+
+@settings(max_examples=64, deadline=None, derandomize=True)
+@given(st.data())
+def test_artifact_r2_native_reference_and_permutation_property(data) -> None:
+    plan = json.loads((ROOT / "capabilities/artifact/planning/lego-plan-r2.json").read_text())
+    for key in ("nodes", "edges", "slices"):
+        plan[key] = list(data.draw(st.permutations(plan[key])))
+    validate = module.validate_lego_graph_structure
+    kinds = module.ARTIFACT_R2_RELATION_KINDS
+    validate(plan, relation_kinds=kinds)
+    vertices = {node["id"] for node in plan["nodes"]}
+    missing = data.draw(st.text(min_size=1).filter(lambda x: x not in vertices))
+    boundary = data.draw(st.sampled_from(("edges", "slices")))
+    index = data.draw(st.integers(min_value=0, max_value=len(plan[boundary]) - 1))
+    if boundary == "edges":
+        plan[boundary][index][data.draw(st.sampled_from(("from", "to")))] = missing
+    else:
+        plan[boundary][index]["nodeIds"].append(missing)
+    with pytest.raises(module.ArchitectureDocsError):
+        validate(plan, relation_kinds=kinds)

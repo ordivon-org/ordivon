@@ -33,6 +33,13 @@ LEGO_RELATION_KINDS = frozenset({
     "VERIFICATION",
 })
 
+ARTIFACT_R2_RELATION_KINDS = frozenset({
+    "INPUT", "ORCHESTRATES", "POLICY", "EVIDENCE", "ADAPTS",
+    "ROUTE", "PRODUCES", "OPTIONAL_TRUST", "DURABILITY",
+    "INTENT_PROJECTION", "SUPPLIES_OR_EXPORTS_BYTES",
+})
+
+
 def _validated_owner_lego_edges(
     edges: Any, vertices: set[str], *,
     relation_kinds: frozenset[str] = LEGO_RELATION_KINDS,

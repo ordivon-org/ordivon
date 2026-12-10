@@ -16,13 +16,13 @@ import tomllib
 
 if __package__:
     from .owner_lego_graph_contract import (
-        ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
+        ARTIFACT_R2_RELATION_KINDS, ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
         _require_exact_schema_one, _validated_owner_lego_edges,
         validate_owner_lego_dependencies, validate_owner_lego_graph, validate_lego_graph_structure,
     )
 else:
     from owner_lego_graph_contract import (
-        ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
+        ARTIFACT_R2_RELATION_KINDS, ArchitectureDocsError, LEGO_RELATION_KINDS, _canonical_owner_lego_id,
         _require_exact_schema_one, _validated_owner_lego_edges,
         validate_owner_lego_dependencies, validate_owner_lego_graph, validate_lego_graph_structure,
     )
@@ -374,11 +374,7 @@ def validate_owner_plan_projection_carriers(root: Path) -> None:
             validate_host_r3_semantic_alignment(root, projection)
         elif relative == "capabilities/artifact/planning/lego-plan-r2.json":
             # R2 relationship names are not R1 dependency or lifecycle claims.
-            validate_lego_graph_structure(projection, relation_kinds=frozenset({
-                "INPUT", "ORCHESTRATES", "POLICY", "EVIDENCE", "ADAPTS",
-                "ROUTE", "PRODUCES", "OPTIONAL_TRUST", "DURABILITY",
-                "INTENT_PROJECTION", "SUPPLIES_OR_EXPORTS_BYTES",
-            }))
+            validate_lego_graph_structure(projection, relation_kinds=ARTIFACT_R2_RELATION_KINDS)
 
 
 
