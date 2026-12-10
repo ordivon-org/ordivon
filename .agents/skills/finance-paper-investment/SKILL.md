@@ -354,8 +354,8 @@ differential/CLI tests are bounded consumer evidence, not a universal proof.
 ## Formal Accounting evidence (load only when checking cash invariants)
 
 Use `domains/capital/formal/paper_cash_settlement_r1.smt2` and the
-owner-native `mise run formal:paper` task for three SMT-Presburger
-invariants plus two deliberately satisfiable incorrect-model witnesses.
+owner-native `mise run formal:paper` task, composing existing Lean amount
+proofs with the remaining SMT invariants and wrong-model witnesses.
 The natural specification and proof-level caveats are in
 `domains/capital/formal/README.md`. Model proof != source refinement,
 PostgreSQL persistence, deployment or capital authority. Do not create
