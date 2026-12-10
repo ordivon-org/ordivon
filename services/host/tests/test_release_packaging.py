@@ -34,6 +34,10 @@ def _fake_uv(path: Path) -> None:
     path.write_text(
         """#!/bin/sh
 set -eu
+if [ "$1" = "--version" ]; then
+  printf 'uv %s\n' "${ORDIVON_TEST_UV_VERSION:-0.13.5}"
+  exit 0
+fi
 if [ -n "${ORDIVON_TEST_UV_CALL_LOG:-}" ]; then
   printf '%s\n' "$*" >> "$ORDIVON_TEST_UV_CALL_LOG"
 fi
@@ -45,13 +49,14 @@ if [ "$1" = "python" ] && [ "$2" = "find" ]; then
   exit 0
 fi
 if [ "$1" = "sync" ]; then
+  case " $* " in *" --no-editable "*) ;; *) exit 74 ;; esac
   if [ "${ORDIVON_TEST_UV_REJECT_LOCK:-}" = "1" ]; then exit 42; fi
   project=""
   for arg in "$@"; do project="$arg"; done
   test -f "$project/packaging/verify_release.py"
   if [ "$2" = "--check" ]; then
     test -x "$project/.venv/bin/python"
-    # Model the native uv editable cache's source metadata observation.
+    # Preserve the source metadata freshness regression check.
     test "$(stat -c %z "$project/pyproject.toml")" = "$(cat "$project/.venv/source-ctime")"
     exit 0
   fi
@@ -179,6 +184,7 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     assert len(calls) == 1
     assert calls[0].startswith("sync --locked ")
     assert "--link-mode copy" in calls[0]
+    assert "--no-editable" in calls[0]
     assert sdk_log.read_text(encoding="utf-8").splitlines() == ["native-sdk-contract-checked"]
     assert all(not call.startswith("python ") for call in calls)
     assert mise_log.read_text(encoding="utf-8").splitlines() == [
@@ -224,6 +230,15 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
         env={**env, "ORDIVON_TEST_UV_REJECT_LOCK": "1"},
     )
     assert stale.returncode == 42, stale.stderr
+    assert (prefix / "current").resolve() == release
+
+    before_uv = uv_call_log.read_text(encoding="utf-8")
+    wrong_uv = _run(
+        str(INSTALL), str(repo), commit, str(prefix), env={**env, "ORDIVON_TEST_UV_VERSION": "0.13.6"}
+    )
+    assert wrong_uv.returncode == 2, wrong_uv.stderr
+    assert "release uv differs from mise.toml" in wrong_uv.stderr
+    assert uv_call_log.read_text(encoding="utf-8") == before_uv
     assert (prefix / "current").resolve() == release
 
     fake_python.write_text("#!/bin/sh\nprintf '3.15.2\\n'\n", encoding="utf-8")
