@@ -44,6 +44,7 @@ class PluginMcpObservationBridge:
 
         raw_tools = client.list_tools()
         definitions: dict[str, AgentToolDefinition] = {}
+        raw_digests: dict[str, str] = {}
         for raw in raw_tools:
             name = raw.get("name")
             description = raw.get("description")
@@ -60,6 +61,7 @@ class PluginMcpObservationBridge:
                     f"MCP tools/list returned duplicate granted Tool: {name}",
                     kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
                 )
+            raw_digests[name] = canonical_digest(raw)
             definitions[name] = AgentToolDefinition(
                 name=name,
                 description=description if isinstance(description, str) and description else name,
@@ -77,7 +79,7 @@ class PluginMcpObservationBridge:
         self.client = client
         self._definitions = tuple(definitions[name] for name in requested)
         self._allowed = frozenset(requested)
-        self._definition_digests = {item.name: item.digest for item in self._definitions}
+        self._definition_digests = raw_digests
         surface: dict[str, JsonValue] = {
             "schemaVersion": 1,
             "kind": "ordivon.plugin-mcp-observation-tool-surface",
@@ -98,11 +100,13 @@ class PluginMcpObservationBridge:
         return self._definitions
 
     def validate_runtime_catalog(self) -> None:
+        self._validate_catalog(self.client.list_tools())
+
+    def _validate_catalog(self, tools: tuple[dict[str, JsonValue], ...]) -> None:
         current: dict[str, str] = {}
-        for raw in self.client.list_tools():
+        for raw in tools:
             name = raw.get("name")
             schema = raw.get("inputSchema")
-            description = raw.get("description")
             if name not in self._allowed:
                 continue
             if not isinstance(name, str) or not isinstance(schema, dict):
@@ -115,12 +119,7 @@ class PluginMcpObservationBridge:
                     f"MCP tools/list returned duplicate granted Tool: {name}",
                     kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
                 )
-            definition = AgentToolDefinition(
-                name=name,
-                description=description if isinstance(description, str) and description else name,
-                input_schema=dict(schema),
-            )
-            current[name] = definition.digest
+            current[name] = canonical_digest(raw)
         if current != self._definition_digests:
             raise ToolBridgeError(
                 "Agent Plugin MCP Tool catalog drifted after Run admission",
@@ -146,9 +145,14 @@ class PluginMcpObservationBridge:
         # Admission's model-visible ToolSpec is only a snapshot. Recheck the
         # originally granted catalog *before* any owner request, including
         # observation-only calls; the loop does not invoke this method itself.
-        self.validate_runtime_catalog()
         try:
-            is_error, content = self.client.call_tool(call.name, call.arguments)
+            if type(self.client) is OfficialMcpClient:
+                is_error, content = self.client.call_tool(
+                    call.name, call.arguments, validate_catalog=self._validate_catalog
+                )
+            else:
+                self.validate_runtime_catalog()
+                is_error, content = self.client.call_tool(call.name, call.arguments)
         except ToolBridgeError:
             raise
         except Exception as exc:  # transport/protocol is not model-correctable
