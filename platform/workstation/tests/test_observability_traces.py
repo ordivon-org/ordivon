@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_tempo_is_digest_pinned_private_and_profile_owned() -> None:
+    import yaml
+
     quadlet = (ROOT / "tempo/ordivon-tempo.container").read_text(encoding="utf-8")
-    assert (
-        "Image=docker.io/grafana/tempo@sha256:"
-        "0296560ac66f8a3600d7fb3014a52c189d4d9c3549ad6ff441bf2409855d68d5"
-        in quadlet
-    )
+    image_lines = re.findall(r"^Image=(.+)$", quadlet, re.MULTILINE)
+    assert len(image_lines) == 1
+    image, = image_lines
+    assert re.fullmatch(r"docker\.io/grafana/tempo@sha256:[0-9a-f]{64}", image)
+    play = yaml.safe_load((ROOT / "ansible/observability-traces.yml").read_text())[0]
+    assert play["vars"]["tempo_image"] == image
     assert "Network=host" in quadlet
     assert "User=10001" in quadlet
     assert "Group=10001" in quadlet
@@ -23,37 +27,78 @@ def test_tempo_is_digest_pinned_private_and_profile_owned() -> None:
     assert "TimeoutStopSec=75" in quadlet
 
 
-def test_tempo_config_is_monolithic_loopback_local_storage() -> None:
-    text = (ROOT / "observability/tempo.yaml").read_text(encoding="utf-8")
-    assert "http_listen_address: 127.0.0.1" in text
-    assert "http_listen_port: 3200" in text
-    assert 'endpoint: "127.0.0.1:14317"' in text
-    assert 'endpoint: "127.0.0.1:14318"' in text
-    assert "backend: local" in text
-    assert "path: /var/tempo/wal" in text
-    assert "path: /var/tempo/blocks" in text
-    assert "reporting_enabled: false" in text
-    assert "kafka" not in text.lower()
+def _assert_trace_configuration(tempo: dict, vector: dict, grafana: dict) -> None:
+    server = tempo["server"]
+    assert server["http_listen_address"] == "127.0.0.1"
+    assert server["http_listen_port"] == 3200
+    otlp = tempo["distributor"]["receivers"]["otlp"]["protocols"]
+    assert otlp["grpc"]["endpoint"] == "127.0.0.1:14317"
+    assert otlp["http"]["endpoint"] == "127.0.0.1:14318"
+    storage = tempo["storage"]["trace"]
+    assert storage["backend"] == "local"
+    assert storage["wal"]["path"] == "/var/tempo/wal"
+    assert storage["local"]["path"] == "/var/tempo/blocks"
+    assert tempo["usage_report"]["reporting_enabled"] is False
+
+    def scalar_values(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                yield key
+                yield from scalar_values(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from scalar_values(child)
+        else:
+            yield value
+
+    assert not any(isinstance(v, str) and "kafka" in v.lower() for v in scalar_values(tempo))
+    assert vector["sources"]["otel"]["use_otlp_decoding"]["traces"] is True
+    sinks = vector["sinks"]
+    assert "otel_traces_deferred" not in sinks
+    assert all(sink["type"] != "blackhole" for sink in sinks.values())
+    trace_sinks = {name for name, sink in sinks.items() if "otel.traces" in sink["inputs"]}
+    assert trace_sinks == {"otel_traces_tempo"}
+    trace = sinks["otel_traces_tempo"]
+    assert trace["inputs"] == ["otel.traces"]
+    assert trace["type"] == "opentelemetry"
+    protocol = trace["protocol"]
+    assert protocol["type"] == "http"
+    assert protocol["method"] == "post"
+    assert protocol["uri"] == f"http://{otlp['http']['endpoint']}/v1/traces"
+    assert protocol["encoding"]["codec"] == "otlp"
+
+    datasources = grafana["datasources"]
+    matches = [
+        row for row in datasources
+        if row["name"] == "Tempo" or row["uid"] == "operations-tempo"
+    ]
+    assert len(matches) == 1
+    datasource = matches[0]
+    assert datasource["name"] == "Tempo"
+    assert datasource["uid"] == "operations-tempo"
+    assert datasource["type"] == "tempo"
+    assert datasource["url"] == (
+        f"http://{server['http_listen_address']}:{server['http_listen_port']}"
+    )
+    assert datasource["editable"] is False
 
 
-def test_vector_forwards_otlp_traces_to_tempo_instead_of_blackhole() -> None:
-    text = (ROOT / "observability/vector.yaml").read_text(encoding="utf-8")
-    assert "traces: true" in text
-    assert "otel_traces_tempo:" in text
-    assert "inputs: [otel.traces]" in text
-    assert "uri: http://127.0.0.1:14318/v1/traces" in text
-    assert "codec: otlp" in text
-    assert "otel_traces_deferred" not in text
-    assert "type: blackhole" not in text
+def test_trace_configuration_is_semantic_and_representation_independent() -> None:
+    import json
 
+    import yaml
 
-def test_grafana_has_immutable_tempo_datasource() -> None:
-    text = (ROOT / "observability/grafana-datasources.yaml").read_text(encoding="utf-8")
-    assert "name: Tempo" in text
-    assert "uid: operations-tempo" in text
-    assert "type: tempo" in text
-    assert "url: http://127.0.0.1:3200" in text
-    assert "editable: false" in text
+    paths = ("tempo.yaml", "vector.yaml", "grafana-datasources.yaml")
+    original = tuple((ROOT / "observability" / p).read_text(encoding="utf-8") for p in paths)
+    values = tuple(yaml.safe_load(text) for text in original)
+    encodings = (
+        original,
+        tuple(yaml.safe_dump(v, sort_keys=True) for v in values),
+        tuple(yaml.safe_dump(v, sort_keys=False, default_flow_style=True) for v in values),
+        tuple(json.dumps(v) for v in values),
+    )
+    for documents in encodings:
+        _assert_trace_configuration(*(yaml.safe_load(text) for text in documents))
 
 
 def test_trace_playbook_keeps_tempo_cold_by_default_and_has_explicit_acceptance() -> None:
