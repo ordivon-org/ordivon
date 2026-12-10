@@ -168,7 +168,32 @@ configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidenc
 # Archive once using Nextest itself. Discovery and execution consume the
 # same private build carrier even if a later Cargo build replaces a binary.
 archive="$evidence/tests.tar.zst"
-mise exec -- cargo nextest archive "${build[@]}" "${configuration[@]}" --archive-file "$archive" --zstd-level -3
+# The local OCI carrier is opt-in and digest-selected by the trusted caller.
+# Never use a mutable tag as execution authority, or silently rebuild on mismatch.
+oci_repo=127.0.0.1:5080/ordivon/runtime-nextest
+oras=/opt/ordivon/external/oras/1.3.4/bin/oras
+if [[ -n "${RUNTIME_TEST_ARCHIVE_REF:-}" ]]; then
+  if [[ -n "${RUNTIME_TEST_ARCHIVE_PUBLISH:-}" || ! "$RUNTIME_TEST_ARCHIVE_REF" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected one exact OCI manifest digest and no publish request" >&2
+    exit 2
+  fi
+  "$oras" pull --plain-http --no-tty -o "$evidence" "$oci_repo@$RUNTIME_TEST_ARCHIVE_REF"
+  mise exec -- python3 scripts/qualify_focused_evidence.py --qualify-archive-receipt "$archive" "$evidence/receipt.json" "${build[@]}"
+else
+  if [[ -n "${RUNTIME_TEST_ARCHIVE_PUBLISH:-}" ]]; then
+    [[ "$RUNTIME_TEST_ARCHIVE_PUBLISH" == 1 ]] || exit 2
+    mise exec -- python3 scripts/qualify_focused_evidence.py --source-basis "${build[@]}" > "$evidence/basis.before"
+  fi
+  mise exec -- cargo nextest archive "${build[@]}" "${configuration[@]}" --archive-file "$archive" --zstd-level -3
+  if [[ -n "${RUNTIME_TEST_ARCHIVE_PUBLISH:-}" ]]; then
+    mise exec -- python3 scripts/qualify_focused_evidence.py --source-basis "${build[@]}" > "$evidence/basis.after"
+    cmp "$evidence/basis.before" "$evidence/basis.after"
+    mise exec -- python3 scripts/qualify_focused_evidence.py --archive-receipt "$archive" "$evidence/receipt.json" "${build[@]}"
+    tag="receipt-$(python3 scripts/qualify_focused_evidence.py --digest "$evidence/receipt.json")"
+    (cd "$evidence"; "$oras" push --plain-http --no-tty --artifact-type application/vnd.ordivon.runtime.nextest.archive.v1 "$oci_repo:$tag" tests.tar.zst:application/zstd receipt.json:application/json)
+    echo "OCI_ARCHIVE_REF=$("$oras" resolve --plain-http "$oci_repo:$tag")"
+  fi
+fi
 archive_sha=$(python3 scripts/qualify_focused_evidence.py --digest "$archive")
 for selector in "${selectors[@]}"; do
   run_dir=$(mktemp -d "$evidence/run.XXXXXX")

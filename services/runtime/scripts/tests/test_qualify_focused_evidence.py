@@ -9,7 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from qualify_focused_evidence import digest, qualified_report, qualify_carrier, selected_tests, unique_object  # noqa: E402
+from qualify_focused_evidence import archive_receipt, qualify_archive_receipt, digest, qualified_report, qualify_carrier, selected_tests, unique_object  # noqa: E402
 
 
 def inventory():
@@ -37,6 +37,20 @@ class FocusedEvidenceTests(unittest.TestCase):
             carrier.write_bytes(b"replaced")
             with self.assertRaisesRegex(ValueError, "carrier changed"):
                 qualify_carrier(carrier, original)
+
+    def test_oci_archive_requires_exact_current_basis_and_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            carrier = Path(directory) / "tests.tar.zst"
+            carrier.write_bytes(b"native archive")
+            basis = {"sourceTree": "current", "buildArgs": ["--lib"], "toolDigests": {"rustc": "exact"}}
+            receipt = archive_receipt(carrier, basis)
+            qualify_archive_receipt(carrier, receipt, basis)
+            for key in basis:
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "basis mismatch"):
+                    qualify_archive_receipt(carrier, receipt, {**basis, key: "other"})
+            carrier.write_bytes(b"other native archive")
+            with self.assertRaisesRegex(ValueError, "bytes or receipt mismatch"):
+                qualify_archive_receipt(carrier, receipt, basis)
 
     def test_exact_native_identity(self):
         self.assertEqual(qualified_report(selected_tests(inventory()), report()),
