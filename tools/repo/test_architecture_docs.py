@@ -6,10 +6,12 @@ import importlib.util
 import json
 import re
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from hypothesis import example, given, settings, strategies as st
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "tools" / "repo" / "check_architecture_docs.py"
@@ -2518,22 +2520,23 @@ _NETWORK_WITNESS = "platform/network/tests/test_claude_egress_readiness_consumer
 _WITNESS_PATHS = (_RUNTIME_WITNESS, _HOST_WITNESS, _HARNESS_WITNESS, _NETWORK_WITNESS)
 
 
-@pytest.fixture
-def architecture_witness_tree(tmp_path: Path) -> str:
-    """One native fixture producer; each test changes only its fault target."""
+def _copy_architecture_witnesses(tmp_path: Path) -> None:
     for relative in _WITNESS_PATHS:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / relative).read_bytes())
-    return (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def architecture_witness_tree(tmp_path: Path) -> Path:
+    _copy_architecture_witnesses(tmp_path)
+    return tmp_path
 
 
 @pytest.mark.parametrize("source_mutation", ["empty", "symlink"])
 @pytest.mark.parametrize("removed_witness", _WITNESS_PATHS)
 def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
-    tmp_path: Path, architecture_witness_tree: str, removed_witness: str, source_mutation: str,
+    tmp_path: Path, architecture_witness_tree: Path, removed_witness: str, source_mutation: str,
 ) -> None:
     """A pathname, empty file or symlink is not source-bound consumer evidence."""
     target = tmp_path / removed_witness
@@ -2543,34 +2546,38 @@ def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
     else:
         target.write_text("# existing test identity intentionally erased\n", encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
-@pytest.mark.parametrize(
-    "placeholder", ("pass", "...", "'placeholder docstring only'")
-)
-def test_r21_noop_python_witness_cannot_claim_native_acceptance(
-    tmp_path: Path, architecture_witness_tree: str, placeholder: str,
-) -> None:
-    """Only a real test body can source-witness Owner acceptance."""
+@settings(max_examples=40, deadline=None, derandomize=True)
+@given(st.lists(st.sampled_from(("pass", "...", "'placeholder docstring only'")), min_size=1, max_size=6))
+@example(["pass"])
+@example(["..."])
+@example(["'placeholder docstring only'"])
+def test_r21_noop_python_witness_cannot_claim_native_acceptance(placeholders: list[str]) -> None:
     import ast
 
-    target = tmp_path / _HOST_WITNESS
-    source = target.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    witness = next(
-        n for n in tree.body if isinstance(n, ast.FunctionDef)
-        and n.name == "test_work_snapshot_cas_race_has_one_winner"
-    )
-    lines = source.splitlines(keepends=True)
-    lines[witness.body[0].lineno - 1:witness.end_lineno] = [f"    {placeholder}\n"]
-    target.write_text("".join(lines), encoding="utf-8")
-    with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
-        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        _copy_architecture_witnesses(root)
+        target = root / _HOST_WITNESS
+        source = target.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        witness = next(
+            n for n in tree.body if isinstance(n, ast.FunctionDef)
+            and n.name == "test_work_snapshot_cas_race_has_one_winner"
+        )
+        lines = source.splitlines(keepends=True)
+        lines[witness.body[0].lineno - 1:witness.end_lineno] = [
+            f"    {placeholder}\n" for placeholder in placeholders
+        ]
+        target.write_text("".join(lines), encoding="utf-8")
+        with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
+            module.validate_architecture_consumer_witnesses(root=root)
 
 
 def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
-    tmp_path: Path, architecture_witness_tree: str,
+    tmp_path: Path, architecture_witness_tree: Path,
 ) -> None:
     """The second Python def wins at runtime; two AST names are not one test."""
     target = tmp_path / _HOST_WITNESS
@@ -2581,22 +2588,14 @@ def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
         encoding="utf-8",
     )
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
-def test_architecture_witnesses_do_not_require_a_fixed_definition() -> None:
-    vocabulary = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    module.validate_architecture_consumer_witnesses(vocabulary)
-    module.validate_architecture_consumer_witnesses(vocabulary + "\nL = (I, O, A, G, E, V)\n")
-    with pytest.raises(module.ArchitectureDocsError, match="consumer"):
-        module.validate_architecture_consumer_witnesses(
-            vocabulary.replace(
-                "services/host/tests/test_social_work_fabric_postgres.py",
-                "services/host/tests/test_unverified_nonexistent_contract.py",
-            )
-        )
+def test_architecture_witnesses_are_independent_of_historical_prose(
+    architecture_witness_tree: Path,
+) -> None:
+    assert not (architecture_witness_tree / "docs").exists()
+    module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 @pytest.mark.parametrize(
@@ -2655,7 +2654,7 @@ def test_r21_repository_always_checks_core_owner_prerequisites(
     ],
 )
 def test_r21_source_witness_cannot_be_explicitly_disabled(
-    tmp_path: Path, architecture_witness_tree: str, relative: str, symbol: str, disabled: str,
+    tmp_path: Path, architecture_witness_tree: Path, relative: str, symbol: str, disabled: str,
 ) -> None:
     """An AST-visible skipped witness cannot justify an always-on native claim."""
     candidate = tmp_path / relative
@@ -2667,11 +2666,11 @@ def test_r21_source_witness_cannot_be_explicitly_disabled(
     assert changed == 1
     candidate.write_text(contents, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
-    tmp_path: Path, architecture_witness_tree: str,
+    tmp_path: Path, architecture_witness_tree: Path,
 ) -> None:
     target = tmp_path / _RUNTIME_WITNESS
     source = target.read_text(encoding="utf-8")
@@ -2682,7 +2681,7 @@ def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
         encoding="utf-8",
     )
     with pytest.raises(module.ArchitectureDocsError, match="disabled consumer witness"):
-        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 @pytest.mark.parametrize(
@@ -2697,7 +2696,7 @@ def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
     ],
 )
 def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
-    tmp_path: Path, architecture_witness_tree: str, module_marker: str, disabled: bool,
+    tmp_path: Path, architecture_witness_tree: Path, module_marker: str, disabled: bool,
 ) -> None:
     """A module-level pytest skip/xfail hides a test even when its def exists."""
     candidate = tmp_path / _NETWORK_WITNESS
@@ -2709,9 +2708,9 @@ def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
     )
     if disabled:
         with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-            module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+            module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
     else:
-        module.validate_architecture_consumer_witnesses(architecture_witness_tree, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 def test_runtime_storage_retention_problem_is_registered_without_deletion_authority() -> None:
