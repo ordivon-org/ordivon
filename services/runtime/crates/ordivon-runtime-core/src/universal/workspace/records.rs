@@ -213,7 +213,27 @@ fn reuse_private_git_pack(
     if packs.next().is_some() {
         return Ok(());
     }
-    let fresh = fs::symlink_metadata(&pack).map_err(|e| io_error(&pack, "inspect fresh Pack", e))?;
+    let mut fresh = fs::symlink_metadata(&pack).map_err(|e| io_error(&pack, "inspect fresh Pack", e))?;
+    // Production systemd UMask=0077 masks Git's read-only 0444 Pack to
+    // 0400. Qualify only the fresh, exclusive root-owned inode inside the
+    // protected private cache, before any consumer or seed can reference it.
+    if fresh.is_file() && fresh.uid() == 0 && fresh.nlink() == 1
+        && fresh.mode() & 0o7777 == 0o400
+    {
+        let dir = open_directory_nofollow(&pack_dir)
+            .map_err(|e| io_error(&pack_dir, "open fresh Pack directory", e))?;
+        let file = open_regular_file_beneath(&dir, Path::new(pack.file_name().unwrap()), true)
+            .map_err(|e| io_error(&pack, "open fresh Pack", e))?;
+        let held = file.metadata().map_err(|e| io_error(&pack, "inspect held Pack", e))?;
+        if (held.dev(), held.ino(), held.uid(), held.nlink(), held.mode())
+            != (fresh.dev(), fresh.ino(), fresh.uid(), fresh.nlink(), fresh.mode())
+        {
+            return Ok(());
+        }
+        file.set_permissions(fs::Permissions::from_mode(0o444))
+            .map_err(|e| io_error(&pack, "qualify immutable Pack mode", e))?;
+        fresh = file.metadata().map_err(|e| io_error(&pack, "inspect qualified Pack", e))?;
+    }
     if !immutable_root_pack(&fresh) {
         return Ok(());
     }
