@@ -650,21 +650,29 @@ fn workspace_private_git_has_outputs(
     if !meta.is_dir() || private_git_reparse(&meta) {
         return Ok(true);
     }
-    let head = fs::read_to_string(private.join("HEAD"))
+    let head_path = private.join("HEAD");
+    let head_meta = fs::symlink_metadata(&head_path)
+        .map_err(|e| io_error(&head_path, "inspect private Git HEAD", e))?;
+    if !head_meta.is_file() || private_git_reparse(&head_meta) {
+        return Ok(true);
+    }
+    let head = fs::read_to_string(&head_path)
         .map_err(|_| unfinished_open_error("private Git HEAD not readable"))?;
     if head.trim() != "ref: refs/heads/agent-work" {
         return Ok(true);
     }
-    let ref_path = private.join("refs/heads/agent-work");
-    let ref_meta = fs::symlink_metadata(&ref_path)
-        .map_err(|_| unfinished_open_error("private Git original ref missing"))?;
-    if !ref_meta.is_file() || private_git_reparse(&ref_meta) {
-        return Ok(true);
-    }
-    let base = fs::read_to_string(&ref_path)
-        .map_err(|_| unfinished_open_error("private Git original ref unreadable"))?;
-    if base.trim() != original_sha || private.join("packed-refs").exists() {
-        return Ok(true);
+    // Reject replaced paths without requiring one particular Git ref representation.
+    // A packed ref need not have a loose file; Git resolves either representation.
+    for (name, directory) in [("refs", true), ("refs/heads", true),
+        ("refs/heads/agent-work", false), ("packed-refs", false)] {
+        let path = private.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !private_git_reparse(&meta)
+                && if directory { meta.is_dir() } else { meta.is_file() } => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&path, "inspect private Git ref path", error)),
+            _ => return Ok(true),
+        }
     }
     // Native Git is the authority for the complete ref namespace, not
     // a filesystem scan of only branches/tags. Stash, notes, remote and
@@ -673,13 +681,13 @@ fn workspace_private_git_has_outputs(
     let refs = workspace_git_command()
         .arg("--git-dir")
         .arg(git_cli_path(private))
-        .args(["for-each-ref", "--count=2", "--format=%(refname)%00%(objectname)"])
+        .args(["for-each-ref", "--count=2", "--format=%(refname)%00%(objectname)%00%(symref)"])
         .output()
         .map_err(|e| tool_unavailable("git for-each-ref", e))?;
     if !refs.status.success() || !refs.stderr.is_empty() {
         return Err(unfinished_open_error("cannot prove complete private Git ref inventory"));
     }
-    let expected = format!("refs/heads/agent-work\0{original_sha}\n");
+    let expected = format!("refs/heads/agent-work\0{original_sha}\0\n");
     if refs.stdout != expected.as_bytes() {
         return Ok(true);
     }
@@ -1796,6 +1804,51 @@ mod durable_closing_intent_tests {
             .expect("test Git output")
             .trim()
             .to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_git_close_is_independent_of_native_ref_packing() {
+        let (_tmp, cfg, record, digest) = source_workspace("ws-private-packed-refs");
+        let source = Path::new(&record.source_repo);
+        let workspace = Path::new(&record.workspace_path);
+        let private = cfg.workspace_private_git_path(&record.workspace_id);
+        fs::create_dir_all(private.parent().unwrap()).unwrap();
+        initialize_private_git_snapshot(&private, source, &record.source_revision, workspace).unwrap();
+        git(&private, &["pack-refs", "--all", "--prune"]);
+        assert!(private.join("packed-refs").is_file());
+        assert!(!private.join("refs/heads/agent-work").exists());
+        assert!(!workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
+        let packed = private.join("packed-refs");
+        let saved = private.join("packed-refs.fixture");
+        fs::rename(&packed, &saved).unwrap();
+        std::os::unix::fs::symlink(&saved, &packed).unwrap();
+        assert!(workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
+        fs::remove_file(&packed).unwrap();
+        fs::rename(&saved, &packed).unwrap();
+
+        let request = WorkspaceCloseRequest {
+            age24_fence: None,
+            schema_version: 1,
+            workspace_id: record.workspace_id.clone(),
+            expected_source_state_digest: Some(digest),
+            force: false,
+            consumer_released: true,
+        };
+        git(&private, &["update-ref", "refs/ordivon/retained", &record.source_revision]);
+        git(&private, &["pack-refs", "--all", "--prune"]);
+        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code, UniversalExecErrorCode::WorkspaceDirty);
+        git(&private, &["update-ref", "-d", "refs/ordivon/retained"]);
+
+        let staged = workspace_git_command().arg("--git-dir").arg(&private)
+            .arg("--work-tree").arg(workspace).args(["rm", "--cached", "--", "tracked.txt"])
+            .output().unwrap();
+        assert!(staged.status.success(), "{}", String::from_utf8_lossy(&staged.stderr));
+        assert_eq!(remove_git_workspace(&cfg, &request).unwrap_err().code, UniversalExecErrorCode::WorkspaceDirty);
+        git(&private, &["read-tree", "HEAD"]);
+        assert!(remove_git_workspace(&cfg, &request).unwrap().removed);
+        assert!(!private.exists());
+        assert_eq!(git(source, &["rev-parse", "HEAD"]), record.source_revision);
     }
 
     #[cfg(unix)]
