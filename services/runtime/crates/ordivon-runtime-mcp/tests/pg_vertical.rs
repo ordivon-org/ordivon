@@ -60,6 +60,12 @@ impl Fixture {
             "-D",
         ])
         .arg(root.join("data"));
+        // Ordinary fixtures already run with fsync=off and are discarded.
+        // Keep a fresh cluster identity, but omit initial durability work
+        // only when the test does not require durable storage.
+        if !durable {
+            init.arg("--no-sync");
+        }
         unprivileged(&mut init);
         let output = init.output().expect("native initdb installed");
         assert!(
