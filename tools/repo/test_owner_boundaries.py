@@ -133,6 +133,22 @@ class OwnerBoundaryTests(unittest.TestCase):
                     (),
                 )
 
+    def test_file_prefilter_preserves_exact_order_and_boundaries(self) -> None:
+        source = "platform/security/mise.toml"
+        text = (
+            "services/gateway-authzen\n"
+            "services/runtime/src\n"
+            "platform/security/src\n"
+            "services/gateway/src services/runtime/src\n"
+            "prefixservices/runtime-src\n"
+        )
+        actual = MODULE.findings_for_text(source, text, OWNERS)
+        expected = [(2, "runtime")] + [
+            (4, owner.name) for owner in OWNERS
+            if owner.name in {"gateway", "runtime"}
+        ]
+        self.assertEqual([(f.line, f.to_owner) for f in actual], expected)
+
     def test_real_gateway_path_still_requires_cross_owner_contract(self) -> None:
         observed = MODULE.findings_for_text(
             "platform/security/mise.toml",

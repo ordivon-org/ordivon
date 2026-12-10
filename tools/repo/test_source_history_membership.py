@@ -137,6 +137,40 @@ class SourceHistoryMembershipTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "canonical"):
                 module.source_membership_deltas(repo, old, new, ["a/", "../"])
 
+    def test_nested_scope_batch_reuses_qualified_parent_membership(self):
+        with tempfile.TemporaryDirectory(prefix="ordivon-nested-source-") as temp:
+            repo = Path(temp)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.name", "Ordivon Test")
+            git(repo, "config", "user.email", "test@example.invalid")
+            (repo / "a" / "nested" / "deep").mkdir(parents=True)
+            (repo / "a" / "nested" / "deep" / "value").write_text("old")
+            (repo / "a" / "other").write_text("stable")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "old")
+            old = git(repo, "rev-parse", "HEAD")
+            (repo / "a" / "nested" / "deep" / "value").write_text("new")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "new")
+            new = git(repo, "rev-parse", "HEAD")
+            module = source_history_legos
+            prefixes = ["a/", "a/nested/", "a/nested/deep/", "a/absent/"]
+            expected = [module.source_membership_delta(repo, old, new, p) for p in prefixes]
+            with mock.patch.object(module, "current_tree", wraps=module.current_tree) as read:
+                actual = module.source_membership_deltas(repo, old, new, prefixes)
+            self.assertEqual(actual, expected)
+            self.assertEqual(read.call_count, 2)
+            with self.assertRaisesRegex(ValueError, "non-directory"):
+                module.source_membership_deltas(repo, old, new, ["a/", "a/other/child/"])
+            with self.assertRaisesRegex(ValueError, "bound exceeded"):
+                module.source_membership_deltas(repo, old, new, ["a/", "a/nested/"], max_members=1)
+            with self.assertRaisesRegex(ValueError, "canonical"):
+                module.source_membership_deltas(repo, old, new, ["a/", "a/../"])
+            self.assertEqual(
+                module.source_membership_deltas(repo, old, new, list(reversed(prefixes))),
+                list(reversed(expected)),
+            )
+
     def test_source_membership_query_separates_membership_and_values(self):
         """Negative dependencies require querying the namespace, not only old files."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-membership-") as temp:
