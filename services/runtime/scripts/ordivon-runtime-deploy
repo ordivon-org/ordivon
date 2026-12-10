@@ -1324,20 +1324,6 @@ def atomic_update_runtime_environment(
     }
 
 
-def atomic_update_runtime_policy(
-    path: Path,
-    target: object,
-    *,
-    expected_current: object | None = None,
-) -> dict[str, object]:
-    result = atomic_update_runtime_environment(
-        path,
-        runtime_policy=target,
-        expected_current_runtime_policy=expected_current,
-    )
-    return result["runtimePolicy"]
-
-
 def release_artifact_fingerprint(records: object) -> dict[str, tuple[str, int]] | None:
     if not isinstance(records, list) or not records:
         return None

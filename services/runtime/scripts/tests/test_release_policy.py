@@ -101,16 +101,16 @@ class ReleasePolicyTests(unittest.TestCase):
             previous = module["runtime_policy_state"](env_file)
             self.assertEqual(previous["globalMaxConcurrency"], 8)
 
-            updated = module["atomic_update_runtime_policy"](
+            updated = module["atomic_update_runtime_environment"](
                 env_file,
-                {
+                runtime_policy={
                     "schemaVersion": 1,
                     "defaultRuntimeMs": 3_600_000,
                     "maxRuntimeMs": 86_400_000,
                     "globalMaxConcurrency": 16,
                 },
-                expected_current=previous,
-            )
+                expected_current_runtime_policy=previous,
+            )["runtimePolicy"]
             self.assertEqual(updated["globalMaxConcurrency"], 16)
             text = env_file.read_text(encoding="utf-8")
             self.assertIn("ORDIVON_GLOBAL_MAX_CONCURRENCY=16\n", text)
@@ -121,21 +121,21 @@ class ReleasePolicyTests(unittest.TestCase):
                 "defaultRuntimeMs": 3_600_000,
                 "maxRuntimeMs": 86_400_000,
             }
-            module["atomic_update_runtime_policy"](
+            module["atomic_update_runtime_environment"](
                 env_file,
-                legacy_candidate,
-                expected_current=legacy_candidate,
+                runtime_policy=legacy_candidate,
+                expected_current_runtime_policy=legacy_candidate,
             )
             self.assertIn(
                 "ORDIVON_GLOBAL_MAX_CONCURRENCY=16\n",
                 env_file.read_text(encoding="utf-8"),
             )
 
-            restored = module["atomic_update_runtime_policy"](
+            restored = module["atomic_update_runtime_environment"](
                 env_file,
-                previous,
-                expected_current=updated,
-            )
+                runtime_policy=previous,
+                expected_current_runtime_policy=updated,
+            )["runtimePolicy"]
             self.assertEqual(restored["globalMaxConcurrency"], 8)
             restored_text = env_file.read_text(encoding="utf-8")
             self.assertIn("ORDIVON_GLOBAL_MAX_CONCURRENCY=8\n", restored_text)
@@ -156,22 +156,22 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertIn("globalMaxConcurrency", explicit_previous)
             self.assertIsNone(explicit_previous["globalMaxConcurrency"])
 
-            absent_updated = module["atomic_update_runtime_policy"](
+            absent_updated = module["atomic_update_runtime_environment"](
                 absent_env,
-                {
+                runtime_policy={
                     "schemaVersion": 1,
                     "defaultRuntimeMs": 3_600_000,
                     "maxRuntimeMs": 86_400_000,
                     "globalMaxConcurrency": 16,
                 },
-                expected_current=explicit_previous,
-            )
+                expected_current_runtime_policy=explicit_previous,
+            )["runtimePolicy"]
             self.assertEqual(absent_updated["globalMaxConcurrency"], 16)
-            absent_restored = module["atomic_update_runtime_policy"](
+            absent_restored = module["atomic_update_runtime_environment"](
                 absent_env,
-                explicit_previous,
-                expected_current=absent_updated,
-            )
+                runtime_policy=explicit_previous,
+                expected_current_runtime_policy=absent_updated,
+            )["runtimePolicy"]
             self.assertNotIn("globalMaxConcurrency", absent_restored)
             self.assertNotIn(
                 "ORDIVON_GLOBAL_MAX_CONCURRENCY=",
@@ -206,10 +206,10 @@ class ReleasePolicyTests(unittest.TestCase):
             )
             self.assertNotIn("globalMaxConcurrency", previous)
 
-            module["atomic_update_runtime_policy"](
+            module["atomic_update_runtime_environment"](
                 env_file,
-                legacy_candidate,
-                expected_current=previous,
+                runtime_policy=legacy_candidate,
+                expected_current_runtime_policy=previous,
             )
             self.assertIn(
                 "ORDIVON_GLOBAL_MAX_CONCURRENCY=8\n",
@@ -223,11 +223,11 @@ class ReleasePolicyTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            restored = module["atomic_update_runtime_policy"](
+            restored = module["atomic_update_runtime_environment"](
                 env_file,
-                previous,
-                expected_current=legacy_candidate,
-            )
+                runtime_policy=previous,
+                expected_current_runtime_policy=legacy_candidate,
+            )["runtimePolicy"]
             self.assertEqual(restored["globalMaxConcurrency"], 12)
             self.assertIn(
                 "ORDIVON_GLOBAL_MAX_CONCURRENCY=12\n",
@@ -263,15 +263,15 @@ class ReleasePolicyTests(unittest.TestCase):
             )
             env_file.chmod(0o600)
             previous = module["runtime_policy_state"](env_file)
-            updated = module["atomic_update_runtime_policy"](
+            updated = module["atomic_update_runtime_environment"](
                 env_file,
-                {
+                runtime_policy={
                     "schemaVersion": 1,
                     "defaultRuntimeMs": 3_600_000,
                     "maxRuntimeMs": 86_400_000,
                 },
-                expected_current=previous,
-            )
+                expected_current_runtime_policy=previous,
+            )["runtimePolicy"]
             self.assertEqual(updated["defaultRuntimeMs"], 3_600_000)
             self.assertEqual(updated["maxRuntimeMs"], 86_400_000)
             text = env_file.read_text(encoding="utf-8")
@@ -279,16 +279,16 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertIn("UNRELATED=value\n", text)
             self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
             with self.assertRaisesRegex(RuntimeError, "changed before commit"):
-                module["atomic_update_runtime_policy"](
+                module["atomic_update_runtime_environment"](
                     env_file,
-                    {
+                    runtime_policy={
                         "schemaVersion": 1,
                         "defaultRuntimeMs": 3_600_000,
                         "maxRuntimeMs": 86_400_000,
                     },
-                    expected_current=previous,
+                    expected_current_runtime_policy=previous,
                 )
-            restored = module["atomic_update_runtime_policy"](env_file, previous)
+            restored = module["atomic_update_runtime_environment"](env_file, runtime_policy=previous)["runtimePolicy"]
             self.assertIsNone(restored["defaultRuntimeMs"])
             self.assertEqual(restored["maxRuntimeMs"], 3_600_000)
             restored_text = env_file.read_text(encoding="utf-8")
