@@ -2,6 +2,7 @@
 """Non-secret, fixed Runtime child. No options for external effects, identity, network or keys."""
 
 import ctypes
+import hashlib
 import json
 import os
 import pwd
@@ -17,7 +18,8 @@ BRIDGE = Path("/run/ordivon-finance-bridge")
 WORKER = "/run/ordivon-finance-observer/issuer.sock"
 READY = "/usr/local/libexec/network-v2/finance-ready"
 M = "futures_account_configuration"
-RELEASE = Path("/opt/ordivon/finance-observer/releases/@COMMIT@")
+ROUTE = Path("/etc/network-v2/finance/binance-usdm-rest-authority.json")
+ROUTE_SHA256 = "@ROUTE_SHA256@"  # known Network declaration at @COMMIT@
 
 
 def message(s):
@@ -49,26 +51,15 @@ def source_owned(path):
 
 
 def network_status():
-    # Both files and parent directories are controlled by the system administrator.
-    source_owned(READY)
-    checker = RELEASE / "network-source/domains/capital/scripts/check-network-v2-public-data"
-    source_owned(checker)
-    env = {
-        "LANG": "C",
-        "HOME": "/nonexistent",
-        "PATH": str(RELEASE / "network-tools") + ":/usr/bin:/bin",
-    }
-    proc = subprocess.run(
-        ["/usr/bin/python3", "-IB", str(checker)],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=28,
-        check=False,
-    )
-    if proc.returncode:
-        return "NETWORK_CURRENT_SOURCE_UNAVAILABLE"
+    # Use only the protected lane needed by this operation, not unrelated network processes.
+    try:
+        source_owned(READY)
+        source_owned(ROUTE)
+        with ROUTE.open("rb") as f:
+            if hashlib.sha256(f.read(8193)).hexdigest() != ROUTE_SHA256:
+                return "NETWORK_ROUTE_BINDING_UNAVAILABLE"
+    except (OSError, ValueError):
+        return "NETWORK_ROUTE_BINDING_UNAVAILABLE"
     # No signing credentials have been acquired here. Keep route readiness distinct from the grant.
     check = subprocess.run(
         [READY, "binance-usdm", "30"],

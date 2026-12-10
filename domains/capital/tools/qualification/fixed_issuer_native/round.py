@@ -239,6 +239,7 @@ expected = {
     "authority-down": ["FINANCE_AUTHORITY_UNAVAILABLE"],
     "revoked": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
     "wrong-release": ["WORKER_CUT_MISMATCH"],
+    "bad-binding": ["NETWORK_ROUTE_BINDING_UNAVAILABLE"],
     "bad-route": ["NETWORK_ROUTE_NOT_READY"],
     "allowed": ["SIGNED_READ_CONFIRMED", "PRIOR_SIGNED_READ_CONFIRMED_NO_NEW_READ"],
 }

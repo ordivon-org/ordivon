@@ -16,7 +16,7 @@ from Crypto.Signature import eddsa
 from ordivon_capital.trading import binance_observer_service as b
 
 
-def qualify(action, public_key):
+def qualify(action, public_key, *, redirect=False):
     calls = []
 
     def audit(event, args):
@@ -40,7 +40,11 @@ def qualify(action, public_key):
         calls.append(1)
         assert len(calls) == 1
         response = requests.Response()
-        response.status_code = 200
+        response.status_code = 302 if redirect else 200
+        if redirect:
+            response.headers["Location"] = "/fapi/v1/accountConfig"
+        response.request = prepared
+        response._content_consumed = True
         response.url = prepared.url
         response._content = b'{"canTrade":false,"feeTier":0,"ignored":"SYNTHETIC-STATUS-SENTINEL"}'
         response.headers["Content-Type"] = "application/json"
@@ -48,7 +52,9 @@ def qualify(action, public_key):
 
     with patch.object(requests.adapters.HTTPAdapter, "send", offline):
         rc = action()
-    if rc == 0:
+    if redirect:
+        assert rc != 0 and len(calls) == 1, "a 3xx must not trigger a second signed HTTP send"
+    elif rc == 0:
         assert len(calls) == 1
     else:
         assert not calls
@@ -76,12 +82,21 @@ def main():
             return 0
 
         assert qualify(sign, key.public_key()) == 0
+
+        def refuse_redirect():
+            result = b._fixed_observer(root)
+            assert result["standing"] != "SIGNED_READ_CONFIRMED"
+            return 3
+
+        assert qualify(refuse_redirect, key.public_key(), redirect=True) == 3
     print(
         json.dumps(
             {
                 "fixedProductionSignerUsed": True,
                 "offlineSignatureVerified": True,
                 "officialSignedGETsAgainstFixture": 1,
+                "redirectControlFirstSends": 1,
+                "redirectControlFollowups": 0,
                 "networkConnectAttempts": 0,
                 "realProviderCalls": 0,
                 "uid": os.getuid(),

@@ -34,16 +34,10 @@ printf 'sha256:%s\n' "$receipt" > "$out/release-identity"
 git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/worker.service.in" |
   sed "s|@RELEASE@|/opt/ordivon/finance-observer/releases/$commit|g" > "$out/ordivon-finance-binance-read@.service"
 git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/worker.socket" > "$out/ordivon-finance-binance-read.socket"
-# The issuer runs upstream Network source/process checks WITHOUT signing material.
-# An exact checkout is needed for the original Taskfile include closure (~1.5 MB).
-mkdir -p "$out/network-source" "$out/network-tools"
-git -C "$repo" archive "$commit" -- platform/network domains/capital/scripts/check-network-v2-public-data domains/capital/config/network_v2_public_data.json | tar -x -C "$out/network-source"
-# Native git archives may grant group write bits; this generation is operator-owned.
-find "$out/network-source" -type d -exec chmod go-w {} +
-find "$out/network-source" -type f -exec chmod go-w {} +
-ln -s /usr/bin/go-task "$out/network-tools/task"
+# A signed account GET consumes one fixed Network lane, not the whole deployment's process/source diagnosis.
+route_sha=$(git -C "$repo" cat-file blob "$commit:platform/network/consumers/finance/config/binance-usdm-rest-authority.json" | sha256sum | cut -d' ' -f1)
 git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/issuer" |
-  sed "s|@COMMIT@|$commit|g" > "$out/ordivon-finance-observer-issuer"
+  sed -e "s|@COMMIT@|$commit|g" -e "s|@ROUTE_SHA256@|$route_sha|g" > "$out/ordivon-finance-observer-issuer"
 chmod 0755 "$out/ordivon-finance-observer-issuer"
 printf 'sha256:%s\n' "$(sha256sum < "$out/ordivon-finance-observer-issuer" | cut -d' ' -f1)" > "$out/issuer-digest"
 # No current symlink, network authorization, running identity, or install receipt is asserted.

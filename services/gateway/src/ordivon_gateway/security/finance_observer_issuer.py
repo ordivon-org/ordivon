@@ -257,7 +257,7 @@ async def observe_once(caller, pep, ctx):
                         isinstance(hello, dict)
                         and set(hello) == {"routeStanding"}
                         and hello["routeStanding"]
-                        in ("NETWORK_CURRENT_SOURCE_UNAVAILABLE", "NETWORK_ROUTE_NOT_READY")
+                        in ("NETWORK_ROUTE_BINDING_UNAVAILABLE", "NETWORK_ROUTE_NOT_READY")
                     ):
                         view = await caller.call_tool(
                             "runtime.linux",

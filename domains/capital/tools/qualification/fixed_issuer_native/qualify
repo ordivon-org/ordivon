@@ -58,7 +58,9 @@ git show "$c":services/runtime/crates/ordivon-runtime-core/sql/pg_fresh_epoch.sq
 cp "$r/etc/machine-id" "$r/opt/native/machine-id"; chmod +x "$r/opt/native/boot"
 sed -i '/^Type=oneshot/a CPUQuota=100%\nMemoryMax=850M\nTasksMax=112' "$units/finance-controller.service"
 cp "$fixture/round.py" "$q/round.py"
-printf '%s\n' 'import sys;sys.exit(0)' > "$r$prefix/network-source/domains/capital/scripts/check-network-v2-public-data"; printf '%s\n' '#!/bin/sh' 'test "$1" = binance-usdm && test "$2" = 30 && test ! -e /opt/qualification/bad-route' > "$t/local/libexec/network-v2/finance-ready";chmod +x "$t/local/libexec/network-v2/finance-ready"
+mkdir -p "$r/etc/network-v2/finance"
+git -C "$PWD" cat-file blob "$c:platform/network/consumers/finance/config/binance-usdm-rest-authority.json" > "$r/etc/network-v2/finance/binance-usdm-rest-authority.json"
+printf '%s\n' '#!/bin/sh' 'test "$1" = binance-usdm && test "$2" = 30 && test ! -e /opt/qualification/bad-route' > "$t/local/libexec/network-v2/finance-ready";chmod +x "$t/local/libexec/network-v2/finance-ready"
 cat > "$q/controller" <<'CONTROLLER'
 #!/bin/bash
 set -eu; trap '/usr/bin/systemctl --no-block exit 0' EXIT
@@ -67,7 +69,8 @@ touch /run/ordinate-fixture
 /opt/native/boot
 install -o ordivon-gateway -g ordivon-gateway -m0400 /run/fixture-token /run/gw-ephemeral-local-token
 /usr/bin/python3 -IB -c 'import sys;sys.path.insert(0,"/opt/native");import driver; print("native-workspace",driver.checked("workspace.open",dict(workspaceId="ws-finance-lab",sourceRepo="/work/repo",sourceRevision="HEAD"))["workspaceId"],flush=True)'
-for scenario in denied authority-down revoked wrong-release bad-route allowed; do
+for scenario in denied authority-down revoked wrong-release bad-binding bad-route allowed; do
+ src=/etc/network-v2/finance/binance-usdm-rest-authority.json; cp "$src" /tmp/route.saved; if test "$scenario" = bad-binding; then sed -i 's/"directFallback": false/"directFallback": true/' "$src";fi
  cp /etc/ordivon/gateway/finance-observer.json /tmp/cfg.saved
  if test "$scenario" = wrong-release; then /usr/bin/sed -i -E 's/"workerRelease":"sha256:[a-f0-9]{64}"/"workerRelease":"sha256:0000000000000000000000000000000000000000000000000000000000000000"/' /etc/ordivon/gateway/finance-observer.json; fi
  /usr/bin/python3 -IB -c 'import json,uuid,pathlib;p=pathlib.Path("/etc/ordivon/gateway/finance-observer.json");c=json.loads(p.read_text());c["requestId"]=uuid.uuid4().hex;p.write_text(json.dumps(c))'
@@ -75,6 +78,7 @@ for scenario in denied authority-down revoked wrong-release bad-route allowed; d
  @GWPY@ -B /opt/qualification/round.py "$scenario"
  rm -f /opt/qualification/bad-route
  mv /tmp/cfg.saved /etc/ordivon/gateway/finance-observer.json
+ mv /tmp/route.saved "$src"
 done
 echo FIXED_ISSUER_NATIVE_PG_AUTHZEN_AND_MANAGER_QUALIFIED
 CONTROLLER
