@@ -275,10 +275,25 @@ def verify_native_selection(
         if len(roots) != 1 or not expected - roots:
             raise ValueError("missing or ambiguous native root witness")
         ordinary = expected - roots
-        count = accept(run(*sorted(ordinary), "--exact", "--ignored", "--test-threads=1"), ordinary)
+        # The two native carriers are independent verification obligations.
+        # A completed test failure must not hide the other carrier's verdict.
+        # Artifact drift or an execution exception still stops qualification.
+        failures = []
+
+        def observe(lane: str, result: subprocess.CompletedProcess[str], cases: frozenset[str]) -> int:
+            try:
+                return accept(result, cases)
+            except (RuntimeError, ValueError) as exc:
+                failures.append(f"{lane}: {exc}")
+                return 0
+
+        count = observe("ordinary", run(*sorted(ordinary), "--exact", "--ignored", "--test-threads=1"), ordinary)
         unchanged()
-        count += accept(run_root_runner_systemd(binary, next(iter(roots))), roots)
+        root_result = run_root_runner_systemd(binary, next(iter(roots)))
         unchanged()
+        count += observe("root", root_result, roots)
+        if failures:
+            raise RuntimeError("; ".join(failures))
     else:
         count = accept(run(*sorted(expected), "--exact", "--ignored", "--test-threads=1"), expected)
     print(f"PG_LIBTEST_ARTIFACT_SHA256={digest}")
