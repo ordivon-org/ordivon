@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .._input_values import unique_json_pairs
 from .paper_investment import PaperInvestmentError, replay_paper_investment
 
 
@@ -118,12 +119,7 @@ def compare_paper_vintages(
 
 
 def _strict_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    output: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in output:
-            raise PaperVintageError("duplicate JSON key")
-        output[key] = value
-    return output
+    return unique_json_pairs(pairs, PaperVintageError, 'duplicate JSON key')
 
 
 def _bad_constant(_: str) -> None:
