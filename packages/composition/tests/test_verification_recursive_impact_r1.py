@@ -173,7 +173,9 @@ def test_retired_support_and_recursive_assumptions_preserve_stronger_rank():
     ]
     after = [{**before[0], "dependsOn": ["proof:b"]}, before[1], before[2]]
     result = select_impacted_obligations(
-        authority_refs=["source:host"], obligations=after, changed_refs=[],
+        authority_refs=["source:host"],
+        obligations=after,
+        changed_refs=[],
         unknown_refs=["proof:b"],
         previous_graph={"authorityRefs": roots, "obligations": before},
     )
@@ -185,6 +187,7 @@ def test_retired_support_and_recursive_assumptions_preserve_stronger_rank():
     assert result["cyclicObligationIds"] == ["proof:a", "proof:b"]
     assert result["unindexedChangeRefs"] == []
     assert {c["kind"] for c in result["resolutionFrontier"]["causes"]} == {
-        "OBSERVATION_UNRESOLVED", "RECURSIVE_ASSUMPTION",
+        "OBSERVATION_UNRESOLVED",
+        "RECURSIVE_ASSUMPTION",
     }
     assert result["proofReuseAdmissible"] is False

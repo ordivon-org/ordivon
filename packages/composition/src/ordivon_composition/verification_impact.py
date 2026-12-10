@@ -651,9 +651,7 @@ def select_impacted_obligations(
     # Propagate stronger evidence first. Once a rank has closed, lower
     # ranks cannot raise any of its members; every node is expanded once.
     for standing in ("RECHECK_REQUIRED", "UNKNOWN"):
-        pending = deque(
-            identity for identity in statuses if statuses[identity] == standing
-        )
+        pending = deque(identity for identity in statuses if statuses[identity] == standing)
         while pending:
             dependency = pending.popleft()
             for consumer in dependents[dependency]:
