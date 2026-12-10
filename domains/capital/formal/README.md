@@ -311,14 +311,16 @@ budget \`B\`, posted consumption \`S\`, pending reservations \`P\`,
 and a reservation resolution status \`{0=absent,1=pending,2=posted,3=voided}\`.
 The safety invariant is \`B >= S + P >= 0\` with \`S,P >= 0\`.
 An admitted reservation adds \`a>0\` to pending only if \`S+P+a <= B\`;
-POST transfers \`a\` from pending to posted, and VOID removes \`a\` from pending.
+POST removes the full reserved \`a\` from pending and posts the settled
+amount; VOID removes \`a\` and posts zero.
 Resolution status cannot legally transition twice.
 
 Running \`mise run formal:accounting-reservation\` from \`domains/capital\`
-uses **upstream pinned Z3 5.3.3** via the existing owner's \`uvx\`
-verification pathway. Exactly **7** universal negated properties must be
-\`UNSAT\`; two intentionally broken models must each be \`SAT\`.
-A solver error, \`unknown\`, missing obligation or changed result is a failure.
+uses the pinned upstream Z3 in the existing native task. Its exact result
+gate distinguishes negated invariants (UNSAT) from unsafe alternatives (SAT).
+The shared balance transition admits zero posted consumption for VOID and
+positive posted consumption for POST, and checks conservation and reserve
+preservation together. A solver error, unknown, or changed result fails the task.
 The model is in mathematical unbounded integers, not an assertion about
 machine word overflow, currencies, real-world broker settlement or PG
 isolation.
