@@ -380,23 +380,27 @@ def reclaim_tests() -> int:
         clean = {key: value for key, value in os.environ.items()
                  if not key.startswith("PG")}
         env = fixture_environment(clean, root, port)
-        env["ORDIVON_PG_RECLAIM_TEST_DSN"] = (
-            f"host={root} port={port} user=postgres dbname=ordivon_reclaim_test"
-        )
-        subprocess.run([createdb, "-h", str(root), "-p", str(port), "-U", "postgres",
-                        "--maintenance-db=postgres", "ordivon_reclaim_test"],
-                       env=env, timeout=30, check=True)
-        # Use native unittest discovery of the two existing physical classes,
-        # not the other Reclaimer tests or a second runner. Reject skip evidence.
+        for variable, database in (
+            ("ORDIVON_PG_RECLAIM_TEST_DSN", "ordivon_reclaim_test"),
+            ("ORDIVON_PG_BUILDCACHE_TEST_DSN", "ordivon_buildcache_test"),
+        ):
+            env[variable] = f"host={root} port={port} user=postgres dbname={database}"
+            subprocess.run([createdb, "-h", str(root), "-p", str(port), "-U", "postgres",
+                            "--maintenance-db=postgres", database],
+                           env=env, timeout=30, check=True)
+        # The existing owner-environment materializes the exact PG executable.
+        # Keep native unittest discovery and the zero-skip qualification.
         command = [sys.executable, "-c", (
             "import sys, unittest; "
             "from pathlib import Path; "
             "sys.path.insert(0, str(Path('scripts/tests').resolve())); "
             "from test_pg_workspace_activity_generation import NativeWorkspaceActivityGenerationTests; "
             "from test_pg_workspace_reclaim import NativeReclaimerWriterTests; "
+            "from test_pg_buildcache_eviction_contract import NativePgReclamationRootTests; "
+            "from test_pg_buildcache_eviction_physical import NativeBuildCacheEvictionTests; "
             "loader=unittest.defaultTestLoader; "
             "suite=unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in "
-            "(NativeWorkspaceActivityGenerationTests, NativeReclaimerWriterTests)); "
+            "(NativeWorkspaceActivityGenerationTests, NativeReclaimerWriterTests, NativePgReclamationRootTests, NativeBuildCacheEvictionTests)); "
             "expected=suite.countTestCases(); "
             "result=unittest.TextTestRunner(verbosity=2).run(suite); "
             "sys.exit(0 if expected and result.testsRun==expected and result.wasSuccessful() "
@@ -404,7 +408,7 @@ def reclaim_tests() -> int:
         )]
         result = subprocess.run(command, cwd=ROOT, env=env, timeout=120, check=False)
         if result.returncode:
-            raise RuntimeError(f"native Reclaimer verification failed (exit={result.returncode})")
+            raise RuntimeError(f"native PG Operator verification failed (exit={result.returncode})")
     return 0
 
 
