@@ -211,7 +211,7 @@ class LiveRecursiveCellsTests(unittest.TestCase):
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
         ).strip()
         source = M.classification(ROOT, sha)
-        out = M.active_source_cells(source, repo=ROOT, max_files=24, max_depth=6)
+        out = M.active_source_cells(source, repo=ROOT)
         assert out["sourceCut"] == sha
         assert out["sourceTree"] == source["sourceTree"]
         assert out["proposalCut"] is None
@@ -227,13 +227,6 @@ class LiveRecursiveCellsTests(unittest.TestCase):
         assert all(x["formalStanding"] == "UNKNOWN" for x in out["cells"])
         assert "sourceRepo" not in out and "sourceRepo" not in source
 
-
-    def test_live_recursive_cells_preserve_node_gap_counts_and_unknown_source(self) -> None:
-        sha = subprocess.check_output(
-            ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
-        ).strip()
-        source = M.classification(ROOT, sha)
-        out = M.active_source_cells(source, repo=ROOT)
         from collections import Counter
         source_problems = Counter()
         plan_problems = Counter()
