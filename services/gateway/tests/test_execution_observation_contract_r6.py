@@ -128,12 +128,14 @@ def test_observation_accepts_distinct_job_summary_and_attempt_state(
     [
         ([{"artifactId": "a"}, {"artifactId": "b"}], 2, True, ["a", "b"], True),
         ([], 0, False, [], True),
-        (None, 0, None, [], True),  # canonical omitted empty Rust wire fields
+        (..., 0, ..., [], True),  # canonical omitted empty Rust wire fields
+        (None, 0, False, [], False),  # explicit null inventory is not omission
+        ([], 0, None, [], False),  # explicit null availability is not omission
         ([{"artifactId": "a"}], 2, True, ["a"], False),
         ([{"artifactId": "a"}, {"artifactId": "a"}], 2, True, ["a", "a"], False),
         ([{"artifactId": "a"}, None], 1, True, ["a"], False),
         ([{"artifactId": "a"}], 1, False, ["a"], False),
-        ([{"artifactId": "a"}], 1, None, ["a"], False),
+        ([{"artifactId": "a"}], 1, ..., ["a"], False),
         ([], 0, True, [], False),
         ("not-a-list", 0, False, [], False),
         ([{"artifactId": "a"}], True, True, ["a"], None),
@@ -151,9 +153,9 @@ def test_same_snapshot_artifact_inventory_requires_only_one_owner_rpc(
         "executionTerminal": True,
         "artifactInventoryCount": count,
     }
-    if inventory is not None:
+    if inventory is not ...:
         payload["artifacts"] = inventory
-    if available is not None:
+    if available is not ...:
         payload["artifactsAvailable"] = available
     caller = ObservationOwner(payload)
     result = observe(caller)
