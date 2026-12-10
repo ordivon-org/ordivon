@@ -151,7 +151,9 @@ else
   # uv includes source metadata in editable-install freshness. Normalize
   # source permissions before sync, then touch only the generated venv.
   chmod -R a+rX "$RELEASE"
-  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --no-dev --python "$PYTHON" --project "$RELEASE"
+  # A release environment must not share writable inodes with uv's cache.
+  # Explicit copy also avoids filesystem-dependent clone-to-hardlink fallback.
+  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --link-mode copy --no-dev --python "$PYTHON" --project "$RELEASE"
   chmod -R a+rX "$RELEASE/.venv"
 fi
 

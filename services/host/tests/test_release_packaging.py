@@ -178,6 +178,7 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     calls = uv_call_log.read_text(encoding="utf-8").splitlines()
     assert len(calls) == 1
     assert calls[0].startswith("sync --locked ")
+    assert "--link-mode copy" in calls[0]
     assert sdk_log.read_text(encoding="utf-8").splitlines() == ["native-sdk-contract-checked"]
     assert all(not call.startswith("python ") for call in calls)
     assert mise_log.read_text(encoding="utf-8").splitlines() == [
