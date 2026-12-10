@@ -191,7 +191,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             self.assertEqual(result["status"], "FAIL", result)
             self.assertFalse(result["requiredEvidenceAssessment"]["complete"])
             self.assertFalse(result["profileVerificationComplete"])
-            self.assertEqual(result["standingCoverage"]["verificationStatus"], "UNKNOWN")
+            self.assertEqual(result["standingCoverage"]["verificationStatus"], "EVIDENCE_REJECTED")
 
     def test_mixed_native_witnesses_cannot_promote_profile_standing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -226,7 +226,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
                 )
                 bad = M.verify_request(request_path)
                 self.assertEqual(bad["status"], "FAIL", bad)
-                self.assertEqual(bad["standingCoverage"]["verificationStatus"], "UNKNOWN")
+                self.assertEqual(bad["standingCoverage"]["verificationStatus"], "EVIDENCE_REJECTED")
                 self.assertFalse(bad["profileVerificationComplete"])
 
     def test_native_pass_with_explicit_failures_is_not_promoted(self):
@@ -257,7 +257,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             self.assertIn("native decoder contradiction", result["failures"])
             self.assertFalse(result["standingCoverage"]["complete"])
             self.assertEqual(
-                result["standingCoverage"]["verificationStatus"], "UNKNOWN"
+                result["standingCoverage"]["verificationStatus"], "EVIDENCE_REJECTED"
             )
             self.assertEqual(
                 result["verifier"]["sourceIdentityScope"],
@@ -327,7 +327,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             self.assertEqual(contradiction["status"], "FAIL")
             self.assertFalse(contradiction["profileVerificationComplete"])
             self.assertEqual(
-                contradiction["standingCoverage"]["verificationStatus"], "UNKNOWN",
+                contradiction["standingCoverage"]["verificationStatus"], "EVIDENCE_REJECTED",
             )
 
     def test_profile_snapshot_must_match_indexed_authority(self):
