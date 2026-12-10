@@ -294,8 +294,16 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     # The ordinary path can later activate the same Git-reviewed candidate.
     # Restore the old serving pointer immediately in this disposable fixture
     # so the drift and wrong-tree negative cases retain their original scope.
+    prepared_before = (staged_next / ".venv/bin/python").stat()
+    before_activation_calls = len(uv_call_log.read_text(encoding="utf-8").splitlines())
     activated = _run(str(INSTALL), str(repo), next_commit, str(prefix), expected_tree, env=env)
     assert activated.returncode == 0, activated.stderr
+    activation_calls = uv_call_log.read_text(encoding="utf-8").splitlines()[before_activation_calls:]
+    assert len(activation_calls) == 1 and activation_calls[0].startswith("sync --check --locked ")
+    prepared_after = (staged_next / ".venv/bin/python").stat()
+    assert (prepared_before.st_ino, prepared_before.st_ctime_ns) == (
+        prepared_after.st_ino, prepared_after.st_ctime_ns
+    )
     assert f"installed_release={next_commit}" in activated.stdout
     assert (prefix / "current").resolve() == staged_next
     reverted = _run(str(INSTALL), str(repo), commit, str(prefix), expected_tree, env=env)

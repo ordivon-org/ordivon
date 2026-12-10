@@ -150,7 +150,13 @@ ACTUAL_PYTHON=$("$PYTHON" -c 'import platform; print(platform.python_version())'
   exit 2
 }
 # The lock file belongs to the immutable Git release. The venv belongs to that release too.
-if [[ "$ACTIVE_REPLAY" == true ]]; then
+if [[ "$ACTIVE_REPLAY" == true || -e "$RELEASE/.venv" || -L "$RELEASE/.venv" ]]; then
+  # Prepared generations are immutable too. A failed/partial environment
+  # requires explicit repair or a separate generation, not an implicit rebuild.
+  [[ -d "$RELEASE/.venv" && ! -L "$RELEASE/.venv" && -x "$RELEASE/.venv/bin/python" ]] || {
+    echo "prepared release environment is incomplete; repair outside activation" >&2
+    exit 2
+  }
   UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --check --locked --no-editable --no-dev --python "$PYTHON" --project "$RELEASE"
 else
   # Normalize source permissions before installation. Install a non-editable
