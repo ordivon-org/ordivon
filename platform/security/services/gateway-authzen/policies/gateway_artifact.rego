@@ -393,3 +393,41 @@ runtime_release_operator_granted if {
 allow if {
   runtime_release_operator_granted
 }
+
+# One side-effect-free decision for one pre-provisioned USD-M account-config read.
+# Gateway authenticates the subject; manager-owned data supplies the exact permit.
+# This decision neither issues nor consumes an attempt and cannot authorize a write.
+allow if {
+  valid_issuer
+  startswith(input.subject.id, "principal:cf-access:")
+  action := "finance.binance.read_account_configuration"
+  input.action == {"name": action, "properties": {"gatewayTool": action}}
+  p := input.resource.properties
+  object.keys(p) == {"requestId", "purpose", "nodeId", "carrierGeneration", "workerRelease"}
+  p.nodeId == "linux-pg"
+  p.purpose == "futures_account_configuration"
+  regex.match("^[0-9a-f]{32}$", p.requestId)
+  regex.match("^[0-9a-f]{32}$", p.carrierGeneration)
+  regex.match("^sha256:[0-9a-f]{64}$", p.workerRelease)
+  input.resource == {
+    "type": "ordivon.finance.binance-observer-read",
+    "id": sprintf("finance:binance:usdm:read:v1:%s", [p.requestId]),
+    "properties": p,
+  }
+
+  some g in data.ordivon.security.gateway_finance_binance_observer_grants
+  g.active == true
+  g.role == "operator"
+  g.principalId == input.subject.id
+  g.issuer == input.subject.properties.issuer
+  g.action == action
+  object.remove(g, {"active", "role", "principalId", "issuer", "action", "validFrom", "validUntil"}) == p
+  is_number(g.validFrom)
+  is_number(g.validUntil)
+  floor(g.validFrom) == g.validFrom
+  floor(g.validUntil) == g.validUntil
+  g.validUntil - g.validFrom <= 120
+  now := time.now_ns() / 1000000000
+  g.validFrom <= now
+  now < g.validUntil
+}
