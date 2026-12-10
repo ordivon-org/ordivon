@@ -78,9 +78,13 @@ download \
  '1431a9a6394657eba3cdd3476a462a6fe9721fc3664a70f23efcf7e37816787a' \
  'https://pkg.osquery.io/deb/osquery_5.23.1-1.linux_amd64.deb'
 
-# Only extract package bytes; never invoke privileged .deb maintainer scripts.
-ar p "$scratch/pg-client18.6.deb" data.tar.xz | tar -xJf - -C "$scratch/pg"
-ar p "$scratch/osquery_5.23.1-1.linux_amd64.deb" data.tar.gz | tar -xzf - -C "$scratch/osquery"
+# Only the two executable members have consumers. Consume the complete
+# hash-qualified archive streams, without materializing unrelated package files
+# or invoking privileged .deb maintainer scripts.
+ar p "$scratch/pg-client18.6.deb" data.tar.xz |
+  tar -xJf - -C "$scratch/pg" ./usr/lib/postgresql/18/bin/psql
+ar p "$scratch/osquery_5.23.1-1.linux_amd64.deb" data.tar.gz |
+  tar -xzf - -C "$scratch/osquery" ./opt/osquery/bin/osqueryd
 pg="$scratch/pg/usr/lib/postgresql/18/bin/psql"
 osquery="$scratch/osquery/opt/osquery/bin/osqueryd"
 [[ -x "$pg" && -x "$osquery" ]] || { echo "Missing verified SQL executables" >&2; exit 8; }
