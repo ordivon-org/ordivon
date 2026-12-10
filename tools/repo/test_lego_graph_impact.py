@@ -260,12 +260,17 @@ def test_graph_delta_preserves_native_non_utf8_path_and_unknown(
     git("add", ".")
     git("commit", "-qm", "after")
     after = git("rev-parse", "HEAD")
-    ref = "example/planning/lego-plan-r1.json#A"
+    refs = [
+        "exam/planning/lego-plan-r1.json#A",
+        "example/planning/lego-plan-r1.json#A",
+        "example/planning/lego-plan-r1.json#B",
+        "example-other/planning/lego-plan-r1.json#A",
+    ]
     monkeypatch.setattr(
         module, "project_owner_lego_source_graph",
         lambda root, *, source_revision: {
             "sourcePlans": [], "relations": [],
-            "vertices": [{"ref": ref, "sourceAnchors": []}],
+            "vertices": [{"ref": ref, "sourceAnchors": []} for ref in refs],
         },
     )
     result = module.project_owner_lego_source_change(
@@ -274,7 +279,13 @@ def test_graph_delta_preserves_native_non_utf8_path_and_unknown(
     assert [os.fsencode(path) for path in result["changedGitPaths"]] == [raw_path]
     assert result["unindexedChangedPaths"] == result["changedGitPaths"]
     assert result["standingByDeclaredNode"] == [
-        {"ref": ref, "sourceImpactStanding": "UNKNOWN"},
+        {"ref": ref, "sourceImpactStanding": standing}
+        for ref, standing in (
+            (refs[0], "NO_DECLARED_HIT"),
+            (refs[3], "NO_DECLARED_HIT"),
+            (refs[1], "UNKNOWN"),
+            (refs[2], "UNKNOWN"),
+        )
     ]
     assert result["proofReuseAdmissible"] is False
     assert json.loads(json.dumps(result)) == result
