@@ -23,8 +23,7 @@ use ordivon_runtime_core::{
 };
 use ordivon_runtime_mcp::server::{
     AuthenticatedPrincipalBinding, CredentialMaterializationExecutionConfig, ExecutionContext,
-    RuntimeReleaseExecutionConfig, RuntimeReleaseExecutionPlatform,
-    RuntimeServer, ServerConfig,
+    RuntimeReleaseExecutionConfig, RuntimeReleaseExecutionPlatform, RuntimeServer, ServerConfig,
 };
 use ordivon_runtime_mcp::{append_rotating_jsonl, DEFAULT_TRACE_ROTATION_BYTES};
 use rmcp::transport::streamable_http_server::{

@@ -358,5 +358,8 @@ fn compiled_tool_catalog_identity_matches_current_wire_catalog() {
     assert_eq!(RuntimeServer::compiled_tool_catalog_identity(), first);
     assert_eq!(server.tool_catalog_digest(), first.1);
     assert!(server.get_tool("input.ingest").is_none());
-    assert!(!server.catalog_tools().iter().any(|tool| tool.name.as_ref() == "input.ingest"));
+    assert!(!server
+        .catalog_tools()
+        .iter()
+        .any(|tool| tool.name.as_ref() == "input.ingest"));
 }
