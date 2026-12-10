@@ -140,30 +140,37 @@ def test_official_client_reads_two_pages_from_real_mcp_http_server():
 
     owner = MCPServer("ordivon-mcp-paged-list-consumer")
 
-    @owner.tool()
+    @owner.tool(name="system.describe")
     def system_describe() -> dict[str, str]:
         return {"role": "first"}
 
-    @owner.tool()
+    @owner.tool(name="capability.describe")
     def capability_describe() -> dict[str, str]:
         return {"role": "second"}
 
     pages = []
     bad_output = [False]
     hide_second = [False]
+    single_page = False
+    drift = {}
 
     async def paged_tools(context, params: types.PaginatedRequestParams):
         pages.append(params.cursor)
         all_tools = await owner.list_tools()
         assert len(all_tools) == 2
         by_name = {tool.name: tool for tool in all_tools}
+        if drift:
+            target = "capability.describe"
+            by_name[target] = by_name[target].model_copy(update=drift)
+        if single_page:
+            return types.ListToolsResult(tools=list(by_name.values()))
         if params.cursor is None:
             return types.ListToolsResult(
-                tools=[by_name["system_describe"]],
+                tools=[by_name["system.describe"]],
                 next_cursor=None if hide_second[0] else "page-two",
             )
         if params.cursor == "page-two":
-            return types.ListToolsResult(tools=[by_name["capability_describe"]])
+            return types.ListToolsResult(tools=[by_name["capability.describe"]])
         raise AssertionError("unexpected tools/list cursor")
 
     # Official SDK Server's public request-handler API is exercised on a local
@@ -204,11 +211,11 @@ def test_official_client_reads_two_pages_from_real_mcp_http_server():
         assert server.started, "MCP server failed to start"
         client = OfficialMcpClient(LoopbackMcpEndpoint(f"http://127.0.0.1:{port}/mcp"))
         names = tuple(tool["name"] for tool in client.list_tools())
-        assert names == ("system_describe", "capability_describe")
+        assert names == ("system.describe", "capability.describe")
         assert pages == [None, "page-two"]
         # A new MCP ClientSession must learn second-page schema BEFORE calling.
         # Ordinary valid results still pass SDK-native output-schema validation.
-        assert client.call_tool("capability_describe", {}) == (
+        assert client.call_tool("capability.describe", {}) == (
             False, {"role": "second"}
         )
         bad_output[0] = True
@@ -217,19 +224,68 @@ def test_official_client_reads_two_pages_from_real_mcp_http_server():
         # malformed boolean output as success. On actual HTTP transports,
         # session cleanup wraps the source RuntimeError in an ExceptionGroup.
         with pytest.raises(BaseExceptionGroup) as caught:
-            client.call_tool("capability_describe", {})
+            client.call_tool("capability.describe", {})
         assert "Invalid structured content returned" in repr(
             caught.value.subgroup(RuntimeError)
         )
-        assert invoked == ["capability_describe", "capability_describe"]
+        assert invoked == ["capability.describe", "capability.describe"]
 
         # A previously visible second-page tool may disappear before a later
         # call: reject before any physical call, never trust the old listing.
         from ordivon_harness.ordivon.tool_errors import ToolBridgeError
         hide_second[0] = True
         with pytest.raises(ToolBridgeError, match="missing from tools/list"):
-            client.call_tool("capability_describe", {})
-        assert invoked == ["capability_describe", "capability_describe"]
+            client.call_tool("capability.describe", {})
+        assert invoked == ["capability.describe", "capability.describe"]
+
+        # Through the observer, authorization rechecks and native output validation
+        # must use one fresh listing in the dispatch session, not two sessions.
+        from ordivon_harness.ordivon.model import AgentToolCall
+        from ordivon_harness.plugin_mcp import PluginMcpObservationBridge
+
+        hide_second[0] = bad_output[0] = False
+        component = AgentPluginMcpComponent(
+            name="gateway", transport="streamable-http", url="https://example.invalid/mcp"
+        )
+        bridge = PluginMcpObservationBridge(component, client)
+        call = AgentToolCall(tool_call_id="tool-call:probe", name="capability.describe", arguments={})
+        enumerations = []
+        for single_page in (True, False):
+            pages.clear()
+            before = len(invoked)
+            assert bridge.execute(call, step_id="step:ok").structured_content == {"role": "second"}
+            enumerations.append(pages.copy())
+            assert len(invoked) == before + 1
+        assert enumerations == [[None], [None, "page-two"]]
+
+        # Presentation/provider metadata isn't part of model admission or SDK validation.
+        drift = {"meta": {"sample/run-label": "new"}, "title": "New display label"}
+        pages.clear()
+        before = len(invoked)
+        assert bridge.execute(call, step_id="step:metadata").structured_content == {"role": "second"}
+        assert pages == [None, "page-two"] and len(invoked) == before + 1
+
+        for drift in ({"description": "changed"}, {"output_schema": {"type": "object"}}):
+            pages.clear()
+            before = len(invoked)
+            with pytest.raises(ToolBridgeError, match="catalog drifted"):
+                bridge.execute(call, step_id="step:changed")
+            assert pages == [None, "page-two"] and len(invoked) == before
+        drift = {}
+        hide_second[0] = True
+        pages.clear()
+        with pytest.raises(ToolBridgeError, match="catalog drifted"):
+            bridge.execute(call, step_id="step:revoked")
+        assert pages == [None] and len(invoked) == before
+
+        hide_second[0], bad_output[0] = False, True
+        pages.clear()
+        with pytest.raises(ToolBridgeError) as error:
+            bridge.execute(call, step_id="step:bad-output")
+        cause = error.value.__cause__
+        assert isinstance(cause, BaseExceptionGroup)
+        assert "Invalid structured content returned" in repr(cause.subgroup(RuntimeError))
+        assert pages == [None, "page-two"] and len(invoked) == before + 1
     finally:
         server.should_exit = True
         thread.join(timeout=10)
