@@ -20,6 +20,9 @@ class CapabilityRoute:
     default_context: str | None = None
 
 
+ReadinessState = Literal["ready", "not_ready", "unknown", "advisory_only"]
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -83,7 +86,7 @@ class CapabilityDescriptor(StrictModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
 
-    readiness_state: Literal["ready", "not_ready", "unknown"] = "unknown"
+    readiness_state: ReadinessState = "unknown"
     _readiness_inquiry: ReadinessInquiry | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
@@ -94,7 +97,11 @@ class CapabilityDescriptor(StrictModel):
         Pydantic computed fields appear only in the serialization schema and
         would be rejected by MCP as extra output: derive a declared field here.
         """
-        if self.available:
+        if self.category == "research":
+            if self.available:
+                raise ValueError("Research composition metadata is advisory, not executable availability")
+            self.readiness_state = "advisory_only"
+        elif self.available:
             self.readiness_state = "ready"
         elif self.observation_error is not None:
             # Configuration is a distinct fact. A failed observation does not
@@ -128,7 +135,7 @@ class ReadinessVerification(StrictModel):
     """A second status observation, not a cryptographic Owner attestation."""
 
     method: Literal["one_explicit_bounded_reobservation"]
-    initial_readiness_state: Literal["ready", "not_ready", "unknown"]
+    initial_readiness_state: ReadinessState
     initial_projection_digest: str
     latest_projection_digest: str
     initial_inquiry: ReadinessInquiry
@@ -152,7 +159,7 @@ class CapabilityInquiryProjection(StrictModel):
     )
     capability: str
     owner_id: str
-    readiness_state: Literal["ready", "not_ready", "unknown"]
+    readiness_state: ReadinessState
     route_digest: str | None = None
     projection_digest: str
     inquiry: ReadinessInquiry

@@ -50,7 +50,7 @@ def test_research_and_no_match_discovery_never_probe_unrelated_owners() -> None:
             timeout=0.15,
         )
         assert research.total_matches > 0
-        assert all(item.capability.readiness_state == "unknown" for item in research.matches)
+        assert all(item.capability.readiness_state == "advisory_only" for item in research.matches)
         assert caller.calls == []
         missing = await asyncio.wait_for(
             svc.capability_search(query="unfindable-capability-xyz"),

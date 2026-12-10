@@ -240,7 +240,7 @@ def test_research_inquiry_does_not_perform_external_owner_effect() -> None:
             capability="research.statistical.analysis",
         )
     )
-    assert result.readiness_state == "unknown"
+    assert result.readiness_state == "advisory_only"
     assert facts(result)["research.composition", "research.provider_effect_ready"] == "unobserved"
     assert any(
         c.direction == "reverse" and c.action == "verify_domain_evidence"
@@ -283,12 +283,14 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             assert content["inquiry"]["next_checks"]
             assert owners.calls == []
 
-            # Exclude the independently versioned eleven Host numeric schemas;
-            # the frozen 0.10.20 native-SDK projection proves all other legacy
-            # schemas remain exact. The full manifest gate verifies the new ABI.
+            # Exclude independently versioned tools, including the two discovery
+            # outputs changed by typed advisory readiness. The full manifest
+            # gate verifies the new ABI; remaining tools retain exact schemas.
             import hashlib
 
             versioned = {
+                "capability.describe",
+                "capability.search",
                 "capability.inquire",
                 "skills.call",
                 "attention.ack",
@@ -308,7 +310,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
                 for t in tools
                 if t.name not in versioned
             ]
-            assert len(previous) == 30
+            assert len(previous) == 28
             records = [
                 {
                     "name": t["name"],
@@ -325,7 +327,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             )
             digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
             assert (
-                digest == "sha256:7e2a0c9b18e940094f3cd4ca544189f14d2b30611bad665aab7e51430933e48f"
+                digest == "sha256:2d812e376601a84096794315f78ed224b89a18e49308b43d8e52d22ab1a6b39e"
             )
 
     asyncio.run(scenario())

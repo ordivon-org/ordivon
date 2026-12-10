@@ -195,10 +195,6 @@ class CapabilityCatalog:
                         # does not establish live provider readiness.
                         available=False,
                         context_mode=route.context_mode,  # type: ignore[arg-type]
-                        observation_error=(
-                            "Research composition route only; live provider readiness "
-                            "UNKNOWN. Use capability.resolve for advisory selection."
-                        ),
                         truth_boundary=route.truth_boundary,
                     )
                 )

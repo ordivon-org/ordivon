@@ -30,7 +30,7 @@ def _descriptor(
 @pytest.mark.parametrize("configured", [False, True])
 @pytest.mark.parametrize("available", [False, True])
 @pytest.mark.parametrize("error", [None, "", "observation unavailable"])
-@pytest.mark.parametrize("claimed", ["ready", "not_ready", "unknown"])
+@pytest.mark.parametrize("claimed", ["ready", "not_ready", "unknown", "advisory_only"])
 def test_readiness_is_derived_and_serialized_without_duplicate_authority(
     configured: bool, available: bool, error: str | None, claimed: str
 ) -> None:
@@ -87,11 +87,12 @@ def test_research_route_is_discoverable_but_never_implicitly_ready() -> None:
     item = asyncio.run(svc.capability_describe("research.statistical.analysis")).capabilities[0]
     assert item.configured is True
     assert item.available is False
-    assert item.readiness_state == "unknown"
+    assert item.readiness_state == "advisory_only"
+    assert item.observation_error is None
     matching = asyncio.run(
         svc.capability_search(query="research.statistical.analysis", include_unavailable=False)
     )
-    assert matching.matches[0].capability.readiness_state == "unknown"
+    assert matching.matches[0].capability.readiness_state == "advisory_only"
 
 
 def test_actual_mcp_tool_output_contract_accepts_readiness_discriminator() -> None:
@@ -109,7 +110,7 @@ def test_actual_mcp_tool_output_contract_accepts_readiness_discriminator() -> No
             assert result.structured_content is not None
             descriptor = result.structured_content["capabilities"][0]
             assert descriptor["available"] is False
-            assert descriptor["readiness_state"] == "unknown"
+            assert descriptor["readiness_state"] == "advisory_only"
 
     asyncio.run(invoke())
 
@@ -137,3 +138,16 @@ def test_runtime_status_whitespace_node_identity_is_invalid_envelope() -> None:
     assert item.owner_node_id is None
     assert item.readiness_state == "unknown"
     assert item.observation_error == "invalid versioned Runtime status envelope"
+
+
+def test_advisory_metadata_cannot_claim_executable_availability() -> None:
+    with pytest.raises(ValueError, match="advisory, not executable availability"):
+        CapabilityDescriptor(
+            capability="research.statistical.analysis",
+            owner_id="research.composition",
+            category="research",
+            configured=True,
+            available=True,
+            context_mode="none",
+            truth_boundary="Advisory metadata only",
+        )

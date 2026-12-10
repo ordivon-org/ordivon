@@ -63,20 +63,22 @@ def test_research_projection_is_discoverable_without_becoming_an_execution_owner
     assert item.category == "research"
     assert item.configured is True
     assert item.available is False  # no real provider readiness observation
-    assert "UNKNOWN" in (item.observation_error or "")
+    assert item.readiness_state == "advisory_only"
+    assert item.observation_error is None
     assert "scientific truth" in item.truth_boundary
     assert caller.calls == []
 
     result = asyncio.run(service.capability_search(query="statistical analysis"))
     assert result.total_matches == 1
     assert result.matches[0].capability.capability == "research.statistical.analysis"
-    # UNKNOWN entries remain discoverable even with an availability filter;
+    # Advisory entries remain discoverable even with an availability filter;
     only_ready = asyncio.run(
         service.capability_search(query="statistical analysis", include_unavailable=False)
     )
     assert only_ready.total_matches == 1
     assert only_ready.matches[0].capability.available is False
-    assert "UNKNOWN" in (only_ready.matches[0].capability.observation_error or "")
+    assert only_ready.matches[0].capability.readiness_state == "advisory_only"
+    assert only_ready.matches[0].capability.observation_error is None
     assert caller.calls == []
 
 
@@ -90,7 +92,8 @@ def test_research_metadata_catalog_never_claims_live_provider_readiness() -> Non
     for item in research:
         assert item.configured is True  # native metadata resolver exists
         assert item.available is False  # no provider readiness observation
-        assert "UNKNOWN" in (item.observation_error or "")
+        assert item.readiness_state == "advisory_only"
+        assert item.observation_error is None
         assert "scientific truth" in item.truth_boundary
     assert caller.calls == []
 

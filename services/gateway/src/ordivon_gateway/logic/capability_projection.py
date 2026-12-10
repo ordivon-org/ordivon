@@ -352,8 +352,8 @@ def project_capability_search(
             continue
         if owner_id is not None and item.owner_id != owner_id:
             continue
-        # An observation error is UNKNOWN owner observation, not proof of owner unavailability.
-        if not include_unavailable and not item.available and item.observation_error is None:
+        # Only proven unavailability is excluded; advisory metadata remains discoverable.
+        if not include_unavailable and item.readiness_state == "not_ready":
             continue
 
         match_kind = _metadata_match_kind(
