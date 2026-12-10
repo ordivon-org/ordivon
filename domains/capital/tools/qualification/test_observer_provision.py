@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 import sys
+import os
 import unittest
 from pathlib import Path
 
@@ -51,8 +52,19 @@ class AtomicBundleTest(unittest.TestCase):
                         if i == count:
                             raise InterruptedError()
 
-                with self.assertRaises(InterruptedError):
-                    subject.publish_bundle(target, lambda stage: emit(stage, fail_after))
+                pid = os.fork()
+                if pid == 0:
+
+                    def interrupt(stage):
+                        try:
+                            emit(stage, fail_after)
+                        except InterruptedError:
+                            os._exit(73)
+
+                    subject.publish_bundle(target, interrupt)
+                    os._exit(74)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 73)
                 self.assertFalse(target.exists())
                 subject.publish_bundle(target, lambda stage: emit(stage, 9))
                 self.assertEqual(set(p.name for p in target.iterdir()), set(names))

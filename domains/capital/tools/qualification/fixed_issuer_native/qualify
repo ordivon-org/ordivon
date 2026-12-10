@@ -57,7 +57,7 @@ cp "$t/staged/usr/local/bin/ordivon-finance-observer-issuer" "$t/local/bin/"
 mkdir -p "$r/opt/native"
 fixture="$PWD/domains/capital/tools/qualification/fixed_issuer_native"
 cp "$fixture/boot" "$fixture/driver.py" "$r/opt/native/"
-cp "$fixture/provision-native" "$r/opt/native/"
+cp "$fixture/provision-native" "$fixture/snapshot-fixture" "$r/opt/native/"
 cp -a "$t/staged/etc/credstore" "$r/etc/"
 cp -a "$t/staged/etc/systemd/system/ordivon-security-gateway-authzen.service.d" "$units/"
 mkdir -p "$t/local/sbin"
@@ -114,6 +114,11 @@ for scenario in provisioned denied authority-down revoked wrong-release bad-bind
  mv /tmp/cfg.saved /etc/ordivon/gateway/finance-observer.json
  mv /tmp/route.saved "$src"
 done
+/opt/native/snapshot-fixture allow
+rm /etc/credstore.encrypted/ordivon-finance-binance-observer/grant.json
+/opt/native/snapshot-fixture allow  # existing credential snapshot, NOT instant revocation
+/usr/bin/systemctl restart ordivon-security-gateway-authzen.service
+/opt/native/snapshot-fixture deny
 echo FIXED_ISSUER_NATIVE_PG_AUTHZEN_AND_MANAGER_QUALIFIED
 CONTROLLER
 sed -i "s|@GWPY@|$gw/.venv/bin/python|" "$q/controller"; chmod +x "$q/controller"
