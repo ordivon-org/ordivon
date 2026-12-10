@@ -51,6 +51,7 @@ class FocusedVerificationContractTests(unittest.TestCase):
     def run_focused(selector: str | None, profile: str | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env.pop("RUNTIME_TEST_EXPR", None)
+        env.pop("RUNTIME_TEST_EXPR_BATCH", None)
         env.pop("RUNTIME_TEST_PROFILE", None)
         if selector is not None:
             env["RUNTIME_TEST_EXPR"] = f"test({selector})"
@@ -84,6 +85,29 @@ class FocusedVerificationContractTests(unittest.TestCase):
         self.assertIn("1 test run", combined)
         self.assertIn(POSITIVE_TEST, combined)
         self.assertIn("Runtime focused feature: postgres-registry-admission", combined)
+
+    def test_batch_reuses_one_archive_but_runs_distinct_consumers(self) -> None:
+        env = dict(os.environ)
+        env.pop("RUNTIME_TEST_EXPR", None)
+        env["RUNTIME_TEST_PROFILE"] = "pg"
+        env["RUNTIME_TEST_EXPR_BATCH"] = (
+            f"test({POSITIVE_TEST})\ntest(source_identity_must_be_present)"
+        )
+        result = subprocess.run(
+            ["mise", "run", "test:focused"], cwd=RUNTIME_ROOT, env=env,
+            text=True, capture_output=True, timeout=180, close_fds=False,
+        )
+        combined = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, combined)
+        receipts = [json.loads(line) for line in result.stdout.splitlines()
+                    if line.startswith("{") and '"QUALIFIED_FOCUSED_PASS"' in line]
+        self.assertEqual(len(receipts), 2, combined)
+        self.assertEqual({r["tests"] for r in receipts}, {1})
+        self.assertEqual(len({r["archiveSha256"] for r in receipts}), 1)
+        self.assertEqual(len({r["runId"] for r in receipts}), 2)
+        self.assertEqual(len({r["inventorySha256"] for r in receipts}), 2)
+        self.assertIn(POSITIVE_TEST, combined)
+        self.assertIn("source_identity_must_be_present", combined)
 
     def test_legacy_is_explicit_and_does_not_select_pg_only_test(self) -> None:
         result = self.run_focused(POSITIVE_TEST, "legacy")

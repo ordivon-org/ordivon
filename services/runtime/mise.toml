@@ -79,7 +79,7 @@ mise run formal:verify
 """
 
 [tasks."test:focused"]
-description = "Focused cargo-nextest, PG by default; explicit legacy and archive profiles (RUNTIME_TEST_EXPR)"
+description = "Focused cargo-nextest; one selector (RUNTIME_TEST_EXPR) or newline-separated independent selectors (RUNTIME_TEST_EXPR_BATCH)"
 run = """
 set -euo pipefail
 case "${RUNTIME_TEST_PROFILE:-pg}" in
@@ -103,6 +103,22 @@ case "${RUNTIME_TEST_PROFILE:-pg}" in
     exit 2
     ;;
 esac
+# Multiple selectors share only the Archive created by this invocation.
+if [[ -n "${RUNTIME_TEST_EXPR_BATCH+x}" ]]; then
+  if [[ -n "${RUNTIME_TEST_EXPR+x}" ]]; then
+    echo "RUNTIME_TEST_EXPR and RUNTIME_TEST_EXPR_BATCH are mutually exclusive" >&2
+    exit 2
+  fi
+  mapfile -t selectors <<< "$RUNTIME_TEST_EXPR_BATCH"
+  for selector in "${selectors[@]}"; do
+    if [[ -z "${selector//[[:space:]]/}" ]]; then
+      echo "Empty focused batch selector" >&2
+      exit 2
+    fi
+  done
+else
+  selectors=("${RUNTIME_TEST_EXPR:-$default_selector}")
+fi
 echo "Runtime focused feature: $feature"
 # A declared pin alone is not execution evidence: missing mise once
 # resolved an older PATH cargo-nextest while a focused test still passed.
@@ -124,13 +140,16 @@ echo "qualified cargo-nextest $actual_nextest"
 # not the shared ci/junit.xml, and list ignored tests without executing them.
 evidence=$(mktemp -d)
 trap 'rm -rf "$evidence"' EXIT
-python3 - "$evidence" <<'PY_NEXTTEST_STORE'
+configure_focused_store() {
+python3 - "$1" <<'PY_NEXTTEST_STORE'
 import json
 from pathlib import Path
 import sys
 root = Path(sys.argv[1]).resolve()
 (root / "store.toml").write_text("[store]\\ndir = " + json.dumps((root / "store").as_posix()) + "\\n", encoding="utf-8")
 PY_NEXTTEST_STORE
+}
+configure_focused_store "$evidence"
 build=(--locked "${target[@]}" -p ordivon-runtime-core --no-default-features --features "$feature")
 configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidence:$evidence/store.toml")
 # Archive once using Nextest itself. Discovery and execution consume the
@@ -138,11 +157,16 @@ configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidenc
 archive="$evidence/tests.tar.zst"
 mise exec -- cargo nextest archive "${build[@]}" "${configuration[@]}" --archive-file "$archive" --zstd-level -3
 archive_sha=$(python3 scripts/qualify_focused_evidence.py --digest "$archive")
-selection=(--archive-file "$archive" "${configuration[@]}" -E "${RUNTIME_TEST_EXPR:-$default_selector}")
-mise exec -- cargo nextest list "${selection[@]}" --message-format json --run-ignored all > "$evidence/list.json"
-python3 scripts/qualify_focused_evidence.py "$evidence/list.json"
-mise exec -- cargo nextest run "${selection[@]}" --no-tests fail --retries 0 --status-level pass
-python3 scripts/qualify_focused_evidence.py "$evidence/list.json" "$evidence/store/ci/junit.xml" "$archive" "$archive_sha"
+for selector in "${selectors[@]}"; do
+  run_dir=$(mktemp -d "$evidence/run.XXXXXX")
+  configure_focused_store "$run_dir"
+  configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidence:$run_dir/store.toml")
+  selection=(--archive-file "$archive" "${configuration[@]}" -E "$selector")
+  mise exec -- cargo nextest list "${selection[@]}" --message-format json --run-ignored all > "$run_dir/list.json"
+  python3 scripts/qualify_focused_evidence.py "$run_dir/list.json"
+  mise exec -- cargo nextest run "${selection[@]}" --no-tests fail --retries 0 --status-level pass
+  python3 scripts/qualify_focused_evidence.py "$run_dir/list.json" "$run_dir/store/ci/junit.xml" "$archive" "$archive_sha"
+done
 """
 
 
