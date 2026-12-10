@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import unittest
 from fractions import Fraction
+from itertools import product
 
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from ordivon_studio.timed_text import export_srt, export_webvtt, validate_timed_text_delivery
+from ordivon_studio.timed_text import (
+    CueIntervalCollapsed,
+    DeliveryIssueCode,
+    export_srt,
+    export_webvtt,
+    validate_timed_text_delivery,
+)
 
 DOCUMENT = {
     "language": "en",
@@ -128,10 +135,11 @@ class TimedTextTests(unittest.TestCase):
             )
             self.assertEqual(result["ok"], renderable)
             if not renderable:
-                self.assertTrue(any("collapses at millisecond" in err for err in result["errors"]))
+                self.assertEqual([issue["code"] for issue in result["issues"]],
+                                 [DeliveryIssueCode.COLLAPSED_INTERVAL])
             for encoder in (export_srt, export_webvtt):
                 if not renderable:
-                    with self.assertRaisesRegex(ValueError, "cue interval collapses"):
+                    with self.assertRaises(CueIntervalCollapsed):
                         encoder(document)
                     continue
                 output = encoder(document)
@@ -153,24 +161,44 @@ class TimedTextTests(unittest.TestCase):
         self.assertEqual(result["mediaDurationTicks"], "3000")
         self.assertEqual(result["semanticCaptionCoverage"], "not-evaluated")
 
-    def test_delivery_validation_rejects_overrun_and_provisional_cue(self) -> None:
-        document = {
-            **DOCUMENT,
-            "cues": [
-                DOCUMENT["cues"][0],
-                {**DOCUMENT["cues"][1], "endTick": 3200, "status": "provisional"},
-            ],
-        }
-        result = validate_timed_text_delivery(document, media_duration_seconds="3.000")
-        self.assertFalse(result["ok"])
-        self.assertTrue(any("after media duration" in error for error in result["errors"]))
-        self.assertTrue(any("not locked" in error for error in result["errors"]))
-
-    def test_delivery_validation_rejects_non_delivery_kind(self) -> None:
-        document = {**DOCUMENT, "cues": [{**DOCUMENT["cues"][0], "kind": "chapter"}]}
-        result = validate_timed_text_delivery(document, media_duration_seconds="3")
-        self.assertFalse(result["ok"])
-        self.assertTrue(any("allowed delivery kinds" in error for error in result["errors"]))
+    def test_delivery_issue_product_matches_independent_predicates(self) -> None:
+        for collapsed, overrun, empty, unlocked, wrong_kind, lock, text, kind in product(
+            (False, True), repeat=8
+        ):
+            document = {
+                "language": "en",
+                "timeBase": {"ticksPerSecond": 10000},
+                "cues": [
+                    {"id": "good", "startTick": 0, "endTick": 10,
+                     "text": "A", "status": "locked", "kind": "caption"},
+                    {"id": "subject", "startTick": 20, "endTick": 21 if collapsed else 30,
+                     "text": " " if empty else "B",
+                     "status": "provisional" if unlocked else "locked",
+                     "kind": "chapter" if wrong_kind else "caption"},
+                ],
+            }
+            expected = [
+                code for condition, code in (
+                    (collapsed, DeliveryIssueCode.COLLAPSED_INTERVAL),
+                    (overrun, DeliveryIssueCode.AFTER_MEDIA_DURATION),
+                    (empty and text, DeliveryIssueCode.EMPTY_TEXT),
+                    (unlocked and lock, DeliveryIssueCode.NOT_LOCKED),
+                    (wrong_kind and kind, DeliveryIssueCode.DISALLOWED_KIND),
+                ) if condition
+            ]
+            result = validate_timed_text_delivery(
+                document, media_duration_seconds="0.0015" if overrun else "1",
+                require_locked=lock, require_nonempty_text=text,
+                allowed_kinds=("caption", "dialogue") if kind else (),
+            )
+            with self.subTest(expected=expected):
+                self.assertEqual(result["ok"], not expected)
+                self.assertEqual(
+                    [(issue["cueId"], issue["code"]) for issue in result["issues"]],
+                    [("subject", code) for code in expected],
+                )
+                self.assertEqual(result["errors"],
+                                 [issue["message"] for issue in result["issues"]])
 
 
 if __name__ == "__main__":
