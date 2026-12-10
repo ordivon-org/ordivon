@@ -100,6 +100,7 @@ if args and args[0] == "venv":
         for mode in ("lifecycle", "full"):
             with self.subTest(mode=mode):
                 log = self.root / mode
+                log.write_text("")
                 env = dict(os.environ, FIXTURE=str(self.root), OWNER_SOURCE=str(SOURCE),
                            REAL_PYTHON=sys.executable, MODE=mode, BUILD_LOG=str(log))
                 subprocess.run(["bash", "-ec", shell], env=env, cwd=self.root, check=True)
