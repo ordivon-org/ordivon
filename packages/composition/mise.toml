@@ -16,7 +16,7 @@ uv run ruff format --check src tests scripts
 # Required owner tests must not inherit a caller's selection or plugin policy.
 unset PYTEST_ADDOPTS PYTEST_PLUGINS
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-uv run --locked python -m pytest -p hypothesis.extra.pytestplugin -o addopts='' -q tests
+uv run --locked python -m pytest -p hypothesis.extra.pytestplugin -o addopts='' -q --strict-markers --strict-config tests
 uv run python scripts/check_standard_native_enterprise_r2.py
 mise run formal:verify
 mise run formal:effect:verify
