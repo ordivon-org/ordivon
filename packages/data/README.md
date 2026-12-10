@@ -106,6 +106,8 @@ For a reproducible discovery view, run:
 
 ```sh
 python3 packages/data/scripts/project_owned_products.py --at-commit HEAD
+# From an existing tool checkout, read another authorized source checkout without materializing a new worktree:
+python3 packages/data/scripts/project_owned_products.py --source-repo /approved/source-checkout --at-commit FULL_COMMIT_OID
 ```
 
 The reader resolves the revision once and consumes regular ODPS blobs from

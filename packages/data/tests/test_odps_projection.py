@@ -496,6 +496,29 @@ class OwnerProductProjectionTests(unittest.TestCase):
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("mutually exclusive", invalid.stderr)
 
+    def test_explicit_source_repo_is_immutable_and_exact(self) -> None:
+        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        def invoke(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, str(script), *args],
+                capture_output=True, text=True, timeout=20,
+            )
+        baseline = invoke("--at-commit", "HEAD")
+        explicit = invoke("--at-commit", "HEAD", "--source-repo", str(ROOT))
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(explicit.stdout, baseline.stdout)
+        self.assertEqual(explicit.stderr, baseline.stderr)
+        for args in (
+            ("--source-repo", str(ROOT)),
+            ("--at-commit", "HEAD", "--source-repo", str(ROOT / "packages")),
+            ("--at-commit", "0" * 40, "--source-repo", str(ROOT)),
+            ("--at-commit", "HEAD", "--source-repo", str(ROOT),
+             "--product", str(self.sources[0])),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(invoke(*args).returncode, 2)
+
     def test_producer_parent_swap_does_not_admit_attacker_digest(self) -> None:
         """A substituted pathname cannot redirect the hash out of its owner root."""
         product = json.loads(self.sources[0].read_text(encoding="utf-8"))
