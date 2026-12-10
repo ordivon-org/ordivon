@@ -3,7 +3,7 @@
 //! byte parity of the independent canonical codec or PG/Provider correctness.
 
 use ordivon_harness_loop_b_probe::evidence::{
-    evaluate_turn, EvidenceState, Observation, SearchUnit,
+    evaluate_turn_exact, EvidenceState, Observation, SearchUnit,
 };
 use ordivon_harness_loop_b_probe::{Gate, GateLimits, ProgressCounters};
 use std::collections::HashMap;
@@ -71,7 +71,7 @@ fn python_source_evidence_640_stateful_transitions() {
             search_units,
         };
         let prior = state_by_scenario.entry(scenario).or_default();
-        let result = evaluate_turn(
+        let result = evaluate_turn_exact(
             prior,
             &[input],
             &["search_workspace", "read_workspace", "read_artifact"],
@@ -85,30 +85,26 @@ fn python_source_evidence_640_stateful_transitions() {
             },
         )
         .expect("Python corpus counters are bounded");
-        let transition = &result.evidence;
+        let (observation_only, action_progress) = result.progress.activity.flags();
+        assert_eq!(observation_only, *expected_only == "1", "only: {line}");
+        assert_eq!(action_progress, *expected_action == "1", "action: {line}");
         assert_eq!(
-            transition.observation_only,
-            *expected_only == "1",
-            "only: {line}"
+            result.progress.new_evidence,
+            *expected_new == "1",
+            "new: {line}"
         );
         assert_eq!(
-            transition.action_progress,
-            *expected_action == "1",
-            "action: {line}"
-        );
-        assert_eq!(transition.new_evidence, *expected_new == "1", "new: {line}");
-        assert_eq!(
-            transition.state.signatures.len(),
+            result.state.signatures.len(),
             expected_signatures.parse::<usize>().unwrap(),
             "signatures: {line}"
         );
         assert_eq!(
-            transition.state.search.len(),
+            result.state.search.len(),
             expected_keys.parse::<usize>().unwrap(),
             "keys: {line}"
         );
         assert_eq!(
-            transition
+            result
                 .state
                 .search
                 .values()
@@ -118,13 +114,13 @@ fn python_source_evidence_640_stateful_transitions() {
             "members: {line}"
         );
         assert_eq!(
-            result.progress.counters.no_progress_turns,
-            next_n.parse::<u64>().unwrap(),
+            result.progress.counters.no_progress_turns.to_string(),
+            *next_n,
             "no-progress counter: {line}"
         );
         assert_eq!(
-            result.progress.counters.observation_only_turns,
-            next_o.parse::<u64>().unwrap(),
+            result.progress.counters.observation_only_turns.to_string(),
+            *next_o,
             "observation-only counter: {line}"
         );
         assert_eq!(
@@ -136,7 +132,7 @@ fn python_source_evidence_640_stateful_transitions() {
             *expected_gate,
             "gate: {line}"
         );
-        *prior = result.evidence.state;
+        *prior = result.state;
         checked += 1;
     }
     assert_eq!(checked, 640);
