@@ -12,6 +12,14 @@ from tools.repo.source_history_test_support import CANONICAL_OWNER_HEADER, git
 
 
 class SourceHistoryOwnerTests(unittest.TestCase):
+    def test_owner_membership_rejects_unhashable_malformed_value(self):
+        projection = {
+            "commits": [{"side": "remote", "owners": [["runtime"]]}],
+            "ownerUniverse": ["runtime"],
+        }
+        with self.assertRaisesRegex(ValueError, "unbound historical Owner membership"):
+            source_history_legos.owner_slice(projection, "runtime")
+
     def test_declared_owner_with_no_commits_has_valid_zero_delta_view(self):
         with tempfile.TemporaryDirectory(prefix="ordivon-empty-owner-cut-") as temp:
             root = Path(temp)
