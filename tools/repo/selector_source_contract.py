@@ -7,6 +7,7 @@ reuse is established. The CI consumer executes the committed script.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 import json
 import os
 import stat
@@ -98,6 +99,15 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
             mode, kind, oid = metadata.decode("ascii").split()
             tree[os.fsdecode(name)] = (mode, kind, oid)
 
+    tree_names = sorted(tree)
+
+    def has_descendant(relative: str) -> bool:
+        # All names with the exact directory prefix are contiguous in this
+        # order; the lower bound is sufficient to witness their existence.
+        prefix = relative + "/"
+        index = bisect_left(tree_names, prefix)
+        return index < len(tree_names) and tree_names[index].startswith(prefix)
+
     verified: set[str] = set()
 
     def verify_files(relatives) -> None:
@@ -143,7 +153,7 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
         path = repo / rel
         if rel in tree:
             verify_file(rel)
-        elif any(key.startswith(rel + "/") for key in tree):
+        elif has_descendant(rel):
             if not path.is_dir() or path.is_symlink() or path.resolve() != path:
                 raise ValueError(f"selector source directory differs from exact Git SourceCut: {rel}")
         elif path.exists() or path.is_symlink():
@@ -190,7 +200,7 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
             verify_file(rel)
         if kind == "TEST_ONLY_SOURCE_CONTRACT":
             provider = _canonical(seam.get("allowed_fragment"))
-            if provider not in tree and not any(key.startswith(provider + "/") for key in tree):
+            if provider not in tree and not has_descendant(provider):
                 raise ValueError("selector provider path absent from SourceCut: " + provider)
             presence(provider)
 
