@@ -420,3 +420,61 @@ allowed_fragment = "services/host/src/ordivon_host_v2/postgres_bounds.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/postgres_bounds.py"
+
+# This isolated acceptance fixture starts a real Gateway with a real Security PDP; no production authority.
+
+[[seams]]
+from_owner = "capital"
+to_owner = "gateway"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "services/gateway/src"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"
+
+[[seams]]
+from_owner = "capital"
+to_owner = "gateway"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "ordivon_gateway.security.access_auth"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"
+
+[[seams]]
+from_owner = "capital"
+to_owner = "gateway"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "ordivon_gateway.security.authzen_authorizer"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"
+
+[[seams]]
+from_owner = "capital"
+to_owner = "gateway"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "ordivon_gateway.transport.upstream"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"
+
+[[seams]]
+from_owner = "capital"
+to_owner = "gateway"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "ordivon_gateway.mcp_server"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"
+
+[[seams]]
+from_owner = "capital"
+to_owner = "gateway"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "ordivon_gateway.service"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"
+
+[[seams]]
+from_owner = "capital"
+to_owner = "security"
+source_glob = "domains/capital/tools/qualification/fixed_issuer_native/round.py"
+allowed_fragment = "platform/security/services/gateway-authzen/"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+contract_ref = "domains/capital/packaging/binance-observer/OPERATIONS.md"

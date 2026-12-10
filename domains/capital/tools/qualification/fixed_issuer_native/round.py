@@ -50,9 +50,12 @@ verifier = CloudflareAccessVerifier(
 )
 principal = verifier.verify_identity(tok).principal
 secret = secrets.token_hex(24)
-tokenfile = T / "pdp"
-tokenfile.write_text(secret)
-tokenfile.chmod(0o600)
+# The in-process test PDP requires a file handle. Its private synthetic bearer stays in RAM;
+# do not materialize it in a working directory even briefly or reuse the native Runtime bearer.
+pdp_fd = os.memfd_create("synthetic-pdp", os.MFD_CLOEXEC)
+os.fchmod(pdp_fd, 0o400)
+os.write(pdp_fd, secret.encode("ascii"))
+tokenfile = Path(f"/proc/self/fd/{pdp_fd}")
 policyfile = T / "data"
 
 
