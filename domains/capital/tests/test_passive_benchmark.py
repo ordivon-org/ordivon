@@ -5,6 +5,7 @@ import subprocess
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from itertools import product
 from pathlib import Path
 from random import Random
 
@@ -39,62 +40,6 @@ def evaluate(rows=None, opening="100", currency="USD"):
 
 def d(out, name):
     return Decimal(out[name])
-
-
-def test_two_period_equal_deposits_are_matched_but_not_counted_as_alpha():
-    first = sample_row()
-    second = sample_row()
-    second["periodEndAt"] = "2026-11-03T00:00:00+00:00"
-    result = evaluate([first, second])
-    assert result == evaluate([first, second])
-    assert result["capitalAuthority"] == "NONE"
-    assert result["standing"] == "DESCRIPTIVE_REPLAY_NO_MARKET_VALIDATION"
-    assert result["periodCount"] == 2
-    assert d(result, "contributedCapital") == 200
-    assert d(result, "strategyTerminalWealth") == Decimal("236.5")
-    assert d(result, "benchmarkTerminalWealth") == Decimal("200")
-    assert d(result, "terminalWealthDifference") == Decimal("36.5")
-    assert d(result, "strategyNetGainVsContributions") == Decimal("36.5")
-
-
-def test_identical_paths_have_zero_relative_terminal_wealth():
-    first = sample_row()
-    first.update({
-        "strategyGrossReturn": "0.08",
-        "benchmarkGrossReturn": "0.08",
-        "strategyExpenseFractionAtStart": "0.005",
-        "benchmarkExpenseFractionAtStart": "0.005",
-        "strategyFixedFeeAtStart": "1",
-        "benchmarkFixedFeeAtStart": "1",
-    })
-    result = evaluate([first])
-    assert d(result, "terminalWealthDifference") == 0
-
-
-def test_costs_are_charged_before_return_not_after():
-    row = sample_row()
-    row.update({
-        "depositAtStart": "0",
-        "strategyExpenseFractionAtStart": "0.01",
-        "strategyFixedFeeAtStart": "1",
-        "benchmarkGrossReturn": "0.10",
-    })
-    out = evaluate([row])
-    assert d(out, "strategyTerminalWealth") == Decimal("107.8")
-    assert d(out, "benchmarkTerminalWealth") == Decimal("110")
-    assert d(out, "terminalWealthDifference") == Decimal("-2.2")
-
-
-def test_100_percent_loss_and_subsequent_contribution():
-    first = sample_row()
-    first.update({"strategyGrossReturn": "-1", "benchmarkGrossReturn": "-1"})
-    second = sample_row()
-    second["periodEndAt"] = "2026-11-03T00:00:00+00:00"
-    second["strategyGrossReturn"] = "0"
-    out = evaluate([first, second])
-    assert d(out, "strategyTerminalWealth") == 50
-    assert d(out, "benchmarkTerminalWealth") == 50
-    assert d(out, "contributedCapital") == 200
 
 
 @pytest.mark.parametrize(
@@ -238,6 +183,48 @@ def _independent_context_oracle(opening: str, rows: list[dict[str, str]]) -> dic
         "benchmarkNetGainVsContributions": context.subtract(balances[1], contributed),
         "terminalWealthDifference": context.subtract(balances[0], balances[1]),
     }
+
+
+def test_finite_driver_paths_refine_existing_benchmark_laws():
+    # Finite exact witnesses for cash_conservation, equal_paths and
+    # matched_gain_difference in PortfolioPassiveBenchmarkGeneral.lean.
+    drivers = (
+        ("-1", "0", "0"),
+        ("0", "0", "0"),
+        ("0.10", "0", "0"),
+        ("0.08", "0.005", "1"),
+        ("0.10", "0.01", "1"),
+    )
+    for count in (1, 2):
+        deposits = ("0", "50") if count == 1 else ("50",)
+        for deposit, choices in product(deposits, product(drivers, repeat=2 * count)):
+            rows = []
+            for i in range(count):
+                row = sample_row()
+                row["periodEndAt"] = (datetime(2026, 11, 2, tzinfo=UTC) + timedelta(days=i)).isoformat()
+                row["depositAtStart"] = deposit
+                for prefix, driver in zip(("strategy", "benchmark"), choices[2*i:2*i+2], strict=True):
+                    for suffix, value in zip(
+                        ("GrossReturn", "ExpenseFractionAtStart", "FixedFeeAtStart"),
+                        driver,
+                        strict=True,
+                    ):
+                        row[prefix + suffix] = value
+                rows.append(row)
+            observed = evaluate(rows)
+            assert observed == evaluate(rows)
+            reference = _independent_context_oracle("100", rows)
+            assert {key: Decimal(observed[key]) for key in reference} == reference
+            assert observed["periodCount"] == count
+            assert observed["capitalAuthority"] == "NONE"
+            assert observed["standing"] == "DESCRIPTIVE_REPLAY_NO_MARKET_VALIDATION"
+            assert d(observed, "contributedCapital") == 100 + count * Decimal(deposit)
+            assert d(observed, "terminalWealthDifference") == (
+                d(observed, "strategyNetGainVsContributions")
+                - d(observed, "benchmarkNetGainVsContributions")
+            )
+            if all(choices[i] == choices[i+1] for i in range(0, 2 * count, 2)):
+                assert d(observed, "terminalWealthDifference") == 0
 
 
 def test_arbitrary_finite_period_lengths_match_independent_decimal_context_oracle():
