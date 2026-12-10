@@ -239,11 +239,11 @@ def test_phase1_content_scan_exact_source_complete_and_non_authoritative():
     # Counts such as 18/60/26/12 are historical sample sizes, not
     # business laws. Real source removal or a new capability module must not
     # fail CI solely because a snapshot bucket changed size.
-    dense = result["summary"]["dense60"]
+    dense = result["summary"]["denseAliases"]
     assert all(
         item["sourceCutDrift"] == item["newCount"] - item["oldCount"] for item in dense
     )
-    specific = result["summary"]["specific26"]
+    specific = result["summary"]["specificAliases"]
     assert all(
         item["sourceCutCountDelta"]
         == item["observedCurrentCount"] - item["priorSourceCutCount"]
@@ -256,7 +256,7 @@ def test_phase1_content_scan_exact_source_complete_and_non_authoritative():
         for item in specific
         if item["consumerStanding"] == "UNKNOWN"
     )
-    counterexamples = result["summary"]["contentObservedCounterexamples12"]
+    counterexamples = result["summary"]["contentObservedCounterexamples"]
     assert all(
         not item["physicalRenameAllowed"]
         for item in counterexamples
