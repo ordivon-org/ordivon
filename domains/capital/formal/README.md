@@ -187,11 +187,13 @@ mise run formal:paper
 ```
 
 `mise run verify` also invokes this task after Capital's normal native
-tests. It uses upstream **Z3 5.3.3** via the exact `z3-solver==5.3.3.0`
-PyPI wheel, run through the owner's existing pinned `uvx` toolchain.
-The verification task calls Z3's upstream `Z3_eval_smtlib2_string` API
-directly on the same SMT-LIB source. No custom solver, application runtime
-dependency, parallel registry or extra release pipeline is introduced.
+tests. It composes the existing Lean amount proofs with the remaining
+SMT-LIB obligations via the pinned upstream Z3 in the native task.
+Pure settlement neutrality and intraday guard equivalence use
+`settlement_preserves_valuation` and
+`available_cash_excludes_same_day_sale_settlement` in
+`PaperCloseAmounts.lean`, respectively. No second proof model or
+parallel verification entrypoint is needed.
 
 ### Why these equations, rather than hundreds of tiny mutation cases?
 
@@ -235,8 +237,9 @@ to economic NAV but never to unencumbered cash.
 | --- | --- | --- |
 | **Specification** | `paper_cash_settlement_r1.smt2`, signed integer minor units and finite admitted inputs, no timestamp/identifier model | Declared |
 | **Model** | Exact Presburger arithmetic (`QF_LIA`) under nonnegative/open-liability/due/reserve preconditions | Defined |
-| **SMT proof** | 3 negated universal obligations UNSAT: NAV conservation, pure settlement neutrality, accepted reserve fence | MODEL_PROVED (unbounded mathematical integers) |
-| **Falsification** | 2 SAT witnesses: wrong model omits sale receivables; wrong model reuses matured proceeds as intraday buying power | WITNESS_FOUND for wrong models |
+| **SMT proof** | Remaining negated obligations UNSAT: general NAV conservation and accepted reserve fence | MODEL_PROVED (unbounded mathematical integers) |
+| **Lean proof** | Pure settlement neutrality and intraday guard equivalence (existing amount theorems) | MODEL_PROVED (mathematical integers) |
+| **Falsification** | SAT witnesses: omitted sale receivables, reuse of matured proceeds, retained matured receivables | WITNESS_FOUND for wrong models |
 | **Implementation refinement** | `paper_close.value_session` and `postgres_paper_close` source formulas match declared terms; existing real cash/settlement/fill tests exercise observed paths | PARTIAL, not machine-checked Python/model equivalence |
 | **Real consumer** | `tests/test_paper_close.py`, `tests/test_paper_close_risk.py`, and native physical PostgreSQL integration when disposable DSNs supplied | Native evidence only; external-market truth UNKNOWN |
 
@@ -249,7 +252,7 @@ the abstract integer domain for admitted ranges, but the complete source
 type/admission and serialization bridge is still unproved. Keep its
 owner-native execution/consumer tests.
 
-The two **SAT** checks deliberately confirm that important incorrect
+The **SAT** checks deliberately confirm that important incorrect
 approximations are satisfiable. Neither result can be promoted into
 `MODEL_PROVED`. A verifier returning `unknown`, a changed query count or
 unexpected result **fails the task**; it never silently passes.
@@ -364,10 +367,9 @@ make the declared basis and external-cost scope explicit.
 
 ### Paper settlement guard refinement
 
-The canonical `paper_cash_settlement_r1.smt2` additionally checks exact
-equivalence of the intraday guard to prior free cash plus contribution
-minus new purchases (UNSAT for inequality), and a retained matured
-receivable counterexample (SAT). These preserve unique abstract
+The existing Lean amount theorem checks exact equivalence of the intraday
+cash guard to prior free cash plus contribution minus new purchases;
+the SMT model retains the matured-receivable counterexample (SAT). These preserve unique abstract
 obligations from historical PR #1690 without resurrecting its separate
 model or verifier. The native PostgreSQL transaction witnesses in
 `tests/test_paper_head_readback.py` exercise visibility, competing
