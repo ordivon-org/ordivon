@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp import Client
-from verify_release import native_tool_contract_digest
+from verify_release import native_tool_contract_digest, verify_service_entrypoint
 from verify_release_source import verify as verify_source
 
 PREFIX = Path("/opt/ordivon/host-v2")
@@ -317,6 +317,7 @@ async def resume_activated(
             if artifact["release"] != desired or artifact_observation_digest(artifact) != expected_artifact:
                 raise ValueError("target installed observation differs from qualification input")
             verify_source(repo, desired, PREFIX / "releases" / desired)
+            verify_service_entrypoint(PREFIX / "releases" / desired / ".venv")
             plan = await next_effect(repo, desired, previous)
             if first != plan:
                 raise ValueError("state changed before effect")

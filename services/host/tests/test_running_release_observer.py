@@ -17,6 +17,10 @@ def observer(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "PREFIX", tmp_path)
     release = tmp_path / "releases" / ("a" * 40)
     release.mkdir(parents=True)
+    launcher = release / ".venv/bin/ordivon-host-v2-mcp"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
     (release / "mcp-surface.json").write_text(
         '{"packageVersion":"0.10.2","contractDigest":"digest","tools":["host.status"]}'
     )
@@ -155,3 +159,34 @@ def test_bound_request_cannot_advance_to_another_effect(observer, monkeypatch, t
             expected_effect=effect, request_id=key,
         ))
         assert result["execution"] == "EFFECT_NOT_ADMITTED"
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o700])
+def test_bound_effect_rejects_nonexecutable_service_launcher(observer, monkeypatch, tmp_path, mode):
+    (tmp_path / ".release-install.lock").touch()
+    desired, previous, tree = "a" * 40, "b" * 40, "c" * 40
+    launcher = tmp_path / "releases" / desired / ".venv/bin/ordivon-host-v2-mcp"
+    before = launcher.read_bytes()
+    launcher.chmod(mode)
+    assert launcher.read_bytes() == before
+    artifact = {"release": desired, "recordedFileDigest": "record"}
+    digest = observer.artifact_observation_digest(artifact)
+    monkeypatch.setattr(observer, "host_tree", lambda *args: tree)
+    monkeypatch.setattr(observer, "next_effect", AsyncMock(return_value={
+        "status": "OBSERVED", "nextEffect": "RESTART_READER", "physical": {},
+    }))
+    monkeypatch.setattr(observer, "installed_record_observation", lambda uv: artifact)
+    monkeypatch.setattr(observer, "verify_source", lambda *args: None)
+
+    def no_command(*args):
+        pytest.fail("native dispatch attempted despite unusable launcher")
+
+    monkeypatch.setattr(observer, "command", no_command)
+    key = observer.effect_request_id(desired, previous, tree, digest, "RESTART_READER")
+    result = asyncio.run(observer.resume_activated(
+        tmp_path, desired, previous, tree, digest, tmp_path,
+        expected_effect="RESTART_READER", request_id=key,
+    ))
+    assert result["status"] == "UNKNOWN"
+    assert result["nextEffect"] == "OBSERVE_ONLY"
+    assert result["submittedEffect"] is None
