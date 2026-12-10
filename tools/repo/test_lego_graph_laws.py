@@ -347,65 +347,70 @@ def test_security_owner_direct_dependency_entry_checks_all_non_dependency_edges(
         module.validate_owner_lego_dependencies(plan, "platform/security")
 
 
-@pytest.mark.parametrize(
-    ("blockers", "status"),
-    [
-        (["RW1", "RW2"], "BLOCKED_ON_RW1_RW2"),
-        (["MISSING_SLICE"], "BLOCKED_ON_MISSING_SLICE"),
-        ([], "BLOCKED_ON_RW1"),
-    ],
-)
-def test_blocked_slice_requires_unresolved_registered_prerequisite(
-    blockers: list[str], status: str,
-) -> None:
-    """A supposedly blocked LEGO must have a real, unfinished dependency."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    target = next(row for row in plan["slices"] if row["id"] == "RW4")
-    target["blockers"] = blockers
-    target["status"] = status
-    with pytest.raises(module.ArchitectureDocsError, match="invalid LEGO blocking prerequisites"):
-        module.validate_owner_lego_graph(plan)
+def _slice_plan(rows: list[dict]) -> dict:
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.project-lego-plan",
+        "truthRole": "planning-projection-not-project-truth",
+        "nodes": [{"id": "N", "kind": "source"}],
+        "slices": [{"nodeIds": ["N"], **row} for row in rows],
+    }
 
 
+def test_slice_prerequisite_relation_matches_finite_oracle() -> None:
+    from itertools import permutations, product
 
-@pytest.mark.parametrize("cycle", ("self", "mutual"))
-def test_blocked_slice_dependency_cycle_is_rejected(cycle: str) -> None:
-    """A valid-looking incomplete blocker cannot justify circular deadlock."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    by_id = {item["id"]: item for item in plan["slices"]}
-    if cycle == "self":
-        by_id["RW4"]["status"] = "BLOCKED_ON_RW4"
-        by_id["RW4"]["blockers"] = ["RW4"]
-    else:
-        by_id["RW5"]["status"] = "BLOCKED_ON_RW6"
-        by_id["RW5"]["blockers"] = ["RW6"]
-        by_id["RW6"]["status"] = "BLOCKED_ON_RW5"
-        by_id["RW6"]["blockers"] = ["RW5"]
-    with pytest.raises(module.ArchitectureDocsError, match="cyclic LEGO slice blockers"):
-        module.validate_owner_lego_graph(plan)
+    names = ("A", "B", "C")
+    options = [
+        (state, ()) for state in ("PROPOSED", "COMPLETE", "RETIRED")
+    ] + [
+        ("BLOCKED", tuple(name for i, name in enumerate(names) if mask & (1 << i)))
+        for mask in range(1, 1 << len(names))
+    ]
+    orders = tuple(permutations(names))
+    checked = 0
+    for combination in product(options, repeat=len(names)):
+        states = dict(zip(names, (state for state, _ in combination), strict=True))
+        relation = {(name, ref) for name, (_, refs) in zip(names, combination, strict=True)
+                    for ref in refs}
+        expected = (
+            all(states[ref] not in {"COMPLETE", "RETIRED"} for _, ref in relation)
+            and any(all(order.index(ref) < order.index(name) for name, ref in relation)
+                    for order in orders)
+        )
+        rows = [
+            {"id": name, "status": state, **({"prerequisites": list(refs)} if refs else {})}
+            for name, (state, refs) in zip(names, combination, strict=True)
+        ]
+        for variant in (rows, [
+            {**row, **({"prerequisites": list(reversed(row["prerequisites"]))}
+                       if "prerequisites" in row else {})} for row in reversed(rows)
+        ]):
+            if expected:
+                module.validate_owner_lego_graph(_slice_plan(variant))
+            else:
+                with pytest.raises(module.ArchitectureDocsError):
+                    module.validate_owner_lego_graph(_slice_plan(variant))
+            checked += 1
+    assert checked == 2 * len(options) ** len(names)
 
 
-def test_blocked_slice_rejects_partially_completed_prerequisite() -> None:
-    """Every asserted BLOCKED_ON prerequisite must still be unresolved."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    slices = {item["id"]: item for item in plan["slices"]}
-    assert slices["RW2"]["status"] == "COMPLETE"
-    assert slices["RW4"]["status"] != "COMPLETE"
-    slices["RW5"]["blockers"] = ["RW2", "RW4"]
-    slices["RW5"]["status"] = "BLOCKED_ON_RW2_RW4"
-    with pytest.raises(module.ArchitectureDocsError, match="invalid LEGO blocking prerequisites"):
-        module.validate_owner_lego_graph(plan)
-
-
-def test_registered_runtime_blockers_contain_only_unresolved_prerequisites() -> None:
-    """Do not keep a completed milestone masquerading as a present blocker."""
-    plan = json.loads((ROOT / OWNER_GRAPH_PLANS[0]).read_text(encoding="utf-8"))
-    status = {item["id"]: item["status"] for item in plan["slices"]}
-    for item in plan["slices"]:
-        if item["status"].startswith("BLOCKED_ON_"):
-            assert item["blockers"]
-            assert all(status[dep] != "COMPLETE" for dep in item["blockers"])
-    module.validate_owner_lego_graph(plan)
+@pytest.mark.parametrize("invalid", (
+    {"status": "BLOCKED"},
+    {"status": "BLOCKED", "prerequisites": []},
+    {"status": "BLOCKED", "prerequisites": ["X"]},
+    {"status": "BLOCKED", "prerequisites": ["B", "B"]},
+    {"status": "BLOCKED", "prerequisites": "B"},
+    {"status": "BLOCKED", "prerequisites": [1]},
+    {"status": "BLOCKED", "prerequisites": ["B"], "blockers": ["B"]},
+    {"status": "PROPOSED", "prerequisites": ["B"]},
+    {"status": "BLOCKED_ON_B", "blockers": ["B"]},
+))
+def test_slice_prerequisite_invalid_representation_is_rejected(invalid: dict) -> None:
+    with pytest.raises(module.ArchitectureDocsError):
+        module.validate_owner_lego_graph(_slice_plan([
+            {"id": "A", **invalid}, {"id": "B", "status": "PROPOSED"},
+        ]))
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, "1", 2, None])
@@ -436,7 +441,7 @@ def test_direct_owner_dependency_gate_requires_exact_schema_integer(
     (OWNER_GRAPH_PLANS[0], OWNER_GRAPH_PLANS[2], OWNER_GRAPH_PLANS[3],
      "platform/security/planning/lego-plan-r1.json"),
 )
-@pytest.mark.parametrize("illegal_status", ["VERFIED", "BLOCKED", "COMPLTE", "", None, 123])
+@pytest.mark.parametrize("illegal_status", ["VERFIED", "COMPLTE", "", None, 123])
 def test_all_owner_slices_reject_untyped_or_misspelled_state(
     relative: str, illegal_status: object
 ) -> None:
@@ -634,29 +639,6 @@ def test_non_r1_owner_carriers_have_typed_source_envelopes(
 
 def test_actual_repository_owner_plan_inventory_is_source_closed() -> None:
     module.validate_owner_plan_inventory(ROOT)
-
-
-@pytest.mark.parametrize(
-    "relative",
-    (
-        "services/runtime/planning/lego-plan-r1.json",
-        "platform/security/planning/lego-plan-r1.json",
-        "domains/game/planning/lego-plan-r1.json",
-        "capabilities/media/planning/lego-plan-r1.json",
-        "tools/repo/planning/lego-plan-r1.json",
-    ),
-)
-def test_retired_slice_cannot_qualify_an_active_blocking_prerequisite(
-    relative: str,
-) -> None:
-    """A retired producer is not a live unmet prerequisite for an active slice."""
-    plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
-    producer, consumer = plan["slices"][:2]
-    producer["status"] = "RETIRED"
-    consumer["blockers"] = [producer["id"]]
-    consumer["status"] = f"BLOCKED_ON_{producer['id']}"
-    with pytest.raises(module.ArchitectureDocsError, match="invalid LEGO blocking prerequisites"):
-        module.validate_owner_lego_graph(plan)
 
 
 def test_plan_contract_only_change_rechecks_all_declared_lego(
