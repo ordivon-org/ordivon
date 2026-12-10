@@ -19,8 +19,8 @@ class PythonStaticConsumerFrontierTests(unittest.TestCase):
         cls.source = subprocess.check_output(
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
         ).strip()
-        cls.frontier = M.static_python_import_frontier(
-            ROOT, cls.source, focus_prefix="services/harness/")
+        cls.frontier, cls.empty_frontier = M._static_python_import_frontiers(
+            ROOT, cls.source, ("services/harness/", "unused/static/no-such-source/"))
 
     def test_named_harness_plugin_test_has_actual_source_import_candidate(self) -> None:
         matching = [x for x in self.frontier["staticCandidateEdges"]
@@ -96,8 +96,7 @@ class PythonStaticConsumerFrontierTests(unittest.TestCase):
                 M.static_python_import_frontier(ROOT, self.source, focus_prefix=path)
 
     def test_import_frontier_remains_bounded_when_no_prefix_witness(self) -> None:
-        output = M.static_python_import_frontier(
-            ROOT, self.source, focus_prefix="unused/static/no-such-source/")
+        output = self.empty_frontier
         self.assertEqual(output["summary"]["selectedEdges"], 0)
         self.assertFalse(output["summary"]["zeroStaticEdgesProvesNoConsumers"])
         self.assertEqual(output["sourceCut"], self.source)
