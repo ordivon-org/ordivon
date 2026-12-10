@@ -15,6 +15,7 @@ import os
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import TypeGuard
 
 if __package__:
     from .affected_owners import Owner, parse_owners
@@ -189,21 +190,23 @@ def source_membership_query(
     return _source_membership_at_tree(repo, source_cut, tree_oid, prefix, max_members)
 
 
+def _canonical_source_prefix(prefix: object) -> TypeGuard[str]:
+    return (
+        isinstance(prefix, str)
+        and prefix.endswith("/")
+        and not prefix.startswith("/")
+        and chr(92) not in prefix
+        and all(part not in {"", ".", ".."} for part in prefix[:-1].split("/"))
+    )
+
+
 def _source_membership_at_tree(
     repo: Path, source_cut: str, tree_oid: str, prefix: str, max_members: int,
     *, containing_members: list[dict[str, str]] | None = None,
 ) -> dict:
     import hashlib
 
-    if (
-        not isinstance(prefix, str)
-        or not prefix.endswith("/")
-        or (
-            prefix.startswith("/")
-            or chr(92) in prefix
-            or any(part in {"", ".", ".."} for part in prefix[:-1].split("/"))
-        )
-    ):
+    if not _canonical_source_prefix(prefix):
         raise ValueError("query prefix must be a canonical non-root directory")
     if type(max_members) is not int or max_members < 1:
         raise ValueError("max_members must be a positive integer")
@@ -318,9 +321,7 @@ def source_membership_deltas(
         raise ValueError("source membership batch requires at least one prefix")
     scopes = tuple(
         prefix[:-1] for prefix in prefixes
-        if isinstance(prefix, str) and prefix.endswith("/")
-        and not prefix.startswith("/") and chr(92) not in prefix
-        and all(part not in {"", ".", ".."} for part in prefix[:-1].split("/"))
+        if _canonical_source_prefix(prefix)
     )
     (before_tree, before_scopes), (after_tree, after_scopes) = _require_ancestral_source_trees(
         repo, previous_cut, current_cut, scopes=scopes,
@@ -400,42 +401,17 @@ def _source_membership_delta_from_facts(
 
     old = {item["path"]: item["gitIdentity"] for item in before["members"]}
     new = {item["path"]: item["gitIdentity"] for item in after["members"]}
-    added = []
-    removed = []
-    changed = []
+    added = sorted(new.keys() - old.keys())
+    removed = sorted(old.keys() - new.keys())
+    changed = sorted(path for path in old.keys() & new.keys() if old[path] != new[path])
     membership_ref = ref("members", prefix)
-    authority_refs = [membership_ref]
-    changed_refs = []
-
-    for path, identity in old.items():
-        if path not in new:
-            removed.append(path)
-            path_changed = True
-        else:
-            path_changed = identity != new[path]
-            if path_changed:
-                changed.append(path)
-        path_ref = ref("path", path)
-        authority_refs.append(path_ref)
-        if path_changed:
-            changed_refs.append(path_ref)
-
-    for path in new:
-        if path not in old:
-            added.append(path)
-            path_ref = ref("path", path)
-            authority_refs.append(path_ref)
-            changed_refs.append(path_ref)
-
-    added.sort()
-    removed.sort()
-    changed.sort()
+    authority_refs = sorted([membership_ref, *(ref("path", path) for path in old.keys() | new.keys())])
     member_set_changed = bool(added or removed)
     values_changed = bool(member_set_changed or changed)
-    if member_set_changed:
-        changed_refs.append(membership_ref)
-    changed_refs.sort()
-    authority_refs.sort()
+    changed_refs = sorted([
+        *(ref("path", path) for path in added + removed + changed),
+        *([membership_ref] if member_set_changed else []),
+    ])
 
     if member_set_changed != (before["memberSetDigest"] != after["memberSetDigest"]):
         raise ValueError("Git membership digest contradicts exact native paths")
