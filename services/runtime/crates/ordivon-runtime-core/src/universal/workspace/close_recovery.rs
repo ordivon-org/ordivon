@@ -1142,6 +1142,10 @@ fn cleanup_workspace_caches(
             Err(error) => return Err(io_error(&path, "remove Workspace cache", error)),
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Err(error) = retire_unreferenced_private_git_pack(config) {
+        tracing::warn!(?error, "optional Pack cache retirement unavailable");
+    }
     Ok(())
 }
 
@@ -1804,6 +1808,138 @@ mod durable_closing_intent_tests {
             .expect("test Git output")
             .trim()
             .to_string()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_git_open_reuses_only_identical_immutable_pack_and_closes_independently() {
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("native root ownership fixture requires root");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q"]);
+        git(&source, &["config", "user.name", "Native Pack Test"]);
+        git(&source, &["config", "user.email", "fixture@example.invalid"]);
+        let mut state = 3418u32;
+        for i in 0..160 {
+            let payload: Vec<u8> = (0..8192).map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            }).collect();
+            fs::write(source.join(format!("blob-{i}")), payload).unwrap();
+        }
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-qm", "initial"]);
+        let rev = git(&source, &["rev-parse", "HEAD"]);
+        let cfg = UniversalExecutorConfig {
+            store_root: tmp.path().join("store"),
+            workspace_root: None,
+            workspace_uid: Some(65534),
+            workspace_gid: Some(65534),
+            runner_path: Some(PathBuf::from("/usr/bin/true")),
+            allowed_executable_roots: vec![PathBuf::from("/usr/bin")],
+            max_runtime_ms: 10000,
+            max_output_bytes: 1048576,
+        };
+        let open = |id: &str, revision: &str| {
+            create_git_workspace_record(&cfg, &GitWorkspaceCreateRequest {
+                schema_version: 1, workspace_id: id.to_owned(),
+                source_repo: source.to_string_lossy().into_owned(),
+                source_revision: revision.to_owned(),
+            }).unwrap()
+        };
+        let pack = |id: &str| {
+            let path = cfg.workspace_private_git_path(id).join("objects/pack");
+            let files: Vec<_> = fs::read_dir(&path).unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "pack")).collect();
+            assert_eq!(files.len(), 1, "{path:?}");
+            files[0].clone()
+        };
+        cfg.ensure_store().unwrap();
+        let shared = cfg.shared_caches_root();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let isolated = open("ws-pack-no-public-seed", &rev);
+        assert!(!shared.join(PRIVATE_GIT_PACK_SEED).exists());
+        let digest = workspace_source_state_digest_at(Path::new(&isolated.workspace_path)).unwrap();
+        assert!(remove_git_workspace(&cfg, &WorkspaceCloseRequest {
+            age24_fence: None, schema_version: 1, workspace_id: isolated.workspace_id.clone(),
+            expected_source_state_digest: Some(digest), force: false, consumer_released: true,
+        }).unwrap().removed);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+        let a = open("ws-pack-a", &rev);
+        let seed = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_SEED);
+        let staging = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_STAGING);
+        // Simulate interruption before publication of the cache link.
+        fs::hard_link(&seed, &staging).unwrap();
+        let (b, d) = std::thread::scope(|scope| {
+            let b = scope.spawn(|| open("ws-pack-b", &rev));
+            let d = scope.spawn(|| open("ws-pack-d", &rev));
+            (b.join().unwrap(), d.join().unwrap())
+        });
+        assert!(!staging.exists());
+        let pa = pack(&a.workspace_id);
+        let pb = pack(&b.workspace_id);
+        let ma = fs::metadata(&pa).unwrap();
+        let mb = fs::metadata(&pb).unwrap();
+        assert_eq!((ma.dev(), ma.ino()), (mb.dev(), mb.ino()));
+        assert_eq!(ma.nlink(), 4);
+        assert_eq!(fs::metadata(pack(&d.workspace_id)).unwrap().ino(), ma.ino());
+        assert!(immutable_root_pack(&ma));
+        assert_eq!(ma.uid(), 0);
+        assert_eq!(fs::metadata(pa.parent().unwrap()).unwrap().mode() & 0o7777, 0o770);
+        assert_eq!(fs::metadata(&a.workspace_path).unwrap().mode() & 0o7777, 0o1770);
+        let sha = sha256_file(&pa).unwrap();
+        let allocated = ma.blocks() * 512;
+        // A different exact source revision must not acquire the old Pack.
+        fs::write(source.join("blob-new"), b"different source").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-qm", "second"]);
+        let next = git(&source, &["rev-parse", "HEAD"]);
+        let c = open("ws-pack-c", &next);
+        let pc = pack(&c.workspace_id);
+        assert_ne!(fs::metadata(&pc).unwrap().ino(), ma.ino());
+        assert_ne!(sha256_file(&pc).unwrap(), sha);
+        assert_eq!(fs::metadata(&pa).unwrap().nlink(), 3);
+        for record in [&a, &b, &c, &d] {
+            let private = cfg.workspace_private_git_path(&record.workspace_id);
+            assert_eq!(git(&private, &["rev-parse", "HEAD"]), record.source_revision);
+            git(&private, &["fsck", "--connectivity-only", "--no-reflogs"]);
+        }
+        let close = |record: &WorkspaceRecord| {
+            let digest = workspace_source_state_digest_at(Path::new(&record.workspace_path)).unwrap();
+            assert!(remove_git_workspace(&cfg, &WorkspaceCloseRequest {
+                age24_fence: None, schema_version: 1, workspace_id: record.workspace_id.clone(),
+                expected_source_state_digest: Some(digest), force: false, consumer_released: true,
+            }).unwrap().removed);
+        };
+        let old_commit = workspace_git_command().arg("--git-dir")
+            .arg(cfg.workspace_private_git_path(&c.workspace_id))
+            .args(["cat-file", "-e", &rev]).output().unwrap();
+        assert!(!old_commit.status.success(), "new shallow snapshot unexpectedly contains old commit");
+        // Exercise the exact resumed private-snapshot ownership subroutine.
+        create_workspace_private_git_snapshot(&cfg, &b.workspace_id, &source, &rev,
+            Path::new(&b.workspace_path)).unwrap();
+        assert!(immutable_root_pack(&fs::metadata(&pb).unwrap()));
+        assert_eq!(fs::metadata(&pb).unwrap().ino(), ma.ino());
+        close(&a);
+        assert!(!pa.exists());
+        assert_eq!(sha256_file(&pb).unwrap(), sha);
+        assert_eq!(fs::metadata(&pb).unwrap().nlink(), 2);
+        close(&d);
+        assert_eq!(fs::metadata(&pb).unwrap().nlink(), 1);
+        git(&cfg.workspace_private_git_path(&b.workspace_id), &["fsck", "--connectivity-only", "--no-reflogs"]);
+        close(&b);
+        assert!(!pb.exists());
+        assert!(seed.exists()); // revision c still consumes it
+        close(&c);
+        assert!(!seed.exists());
+        eprintln!("native Pack duplicate allocated bytes avoided={}; three consumer inode identity and last-link retirement verified", 2 * allocated);
     }
 
     #[cfg(unix)]
