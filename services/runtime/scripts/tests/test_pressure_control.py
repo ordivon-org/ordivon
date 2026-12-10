@@ -119,6 +119,20 @@ class PressureControlTests(unittest.TestCase):
         self.assertEqual(state["zeroYieldStreak"], 0)
         self.assertEqual(state["lastCooldownSeconds"], self.policy["baseCooldownSeconds"])
 
+    def test_unknown_yield_is_not_zero_yield_evidence(self):
+        update = self.module["update_backoff"]
+        for prior in (0, 1, 7, 20):
+            with self.subTest(prior=prior):
+                state = {"zeroYieldStreak": prior}
+                for now in (1000, 2000, 3000):
+                    update(state, now_ms=now, yield_bytes=None, policy=self.policy)
+                    self.assertEqual(state["zeroYieldStreak"], prior)
+                    self.assertIsNone(state["lastYieldBytes"])
+                    self.assertEqual(state["nextExpensiveProbeAfterMs"],
+                                     now + 1000 * self.policy["baseCooldownSeconds"])
+                update(state, now_ms=4000, yield_bytes=0, policy=self.policy)
+                self.assertEqual(state["zeroYieldStreak"], min(prior + 1, 20))
+
     def test_corrupted_backoff_streak_cannot_escape_bounded_integer_state(self):
         """A corrupt historical counter must not become a negative/float cooldown."""
         update = self.module["update_backoff"]
@@ -354,7 +368,11 @@ class PressureControlTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertEqual(result["status"], "partial")
             self.assertEqual(result["action"]["reclaim"][0]["closed"], ["fixture"])
-            self.assertEqual(json.loads(args.state_file.read_text())["lastYieldBytes"], 0)
+            saved = json.loads(args.state_file.read_text())
+            self.assertIsNone(saved["lastYieldBytes"])
+            self.assertEqual(saved["zeroYieldStreak"], 0)
+            self.assertEqual(saved["lastCooldownSeconds"], policy["baseCooldownSeconds"])
+            self.assertEqual(result["action"]["observedFreeDeltaBytes"], 1)
             self.assertEqual(json.loads((Path(result["receipt"]) / "result.json").read_text()), result)
 
     def test_pg_cycle_no_action_and_epoch_drift_never_reclaim(self):
