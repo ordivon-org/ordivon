@@ -548,9 +548,22 @@ class ShardQueueTests(unittest.TestCase):
         self.assertEqual(empty["candidates"][0]["matrix"], {"include": [{"shard": 0, "tasks": []}]})
 
     def test_cost_frontier_independent_finite_oracle(self) -> None:
-        from itertools import product
+        from itertools import combinations_with_replacement, product
         from ci_owner_cost_frontier import cost_frontier
         tasks = ["runtime:verify", "game:verify", "capital:verify", "host:queue"]
+        # The independent optimum depends only on the cost multiset and lane
+        # count: relabeling tasks bijects assignments, and fixed overhead adds
+        # the same constant to every assignment. Keep every actual producer
+        # input, but solve each immutable oracle equivalence class only once.
+        optima = {
+            (values, m): min(
+                max(sum(v for v, k in zip(values, assignment) if k == j)
+                    for j in range(m))
+                for assignment in product(range(m), repeat=len(values))
+            )
+            for values in combinations_with_replacement((1, 2, 7), 4)
+            for m in range(1, 5)
+        }
         for values in product((1, 2, 7), repeat=4):
             weights = dict(zip(tasks, values))
             for fixed in (0, 1, 9):
@@ -571,9 +584,7 @@ class ShardQueueTests(unittest.TestCase):
                     # Independent exhaustive assignment oracle: LPT is an
                     # approximation; check its classical makespan bound.
                     m = row["cap"]
-                    optimum = min(max(sum(v for v, k in zip(values, assignment) if k == j)
-                                      for j in range(m))
-                                  for assignment in product(range(m), repeat=len(values)))
+                    optimum = optima[tuple(sorted(values)), m]
                     self.assertGreaterEqual(max(loads), optimum)
                     self.assertLessEqual(3*m*max(loads), (4*m-1)*optimum)
                     points.append((row["modeledLatencyMs"], row["modeledTotalMs"], m))
