@@ -169,6 +169,15 @@ description = "Run ignored native PG18 challengers; require explicit test DSN an
 run = "python3 scripts/pg_disposable_physical.py --physical"
 
 
+[tasks."test:postgres-registry:hosted"]
+description = "Run complete native PG inventory with an authorized isolated systemd witness"
+run = "python3 scripts/pg_disposable_physical.py --physical-hosted"
+
+[tasks."test:postgres-registry:operator-physical"]
+description = "Run existing native Operator tests using explicit socket-only test databases"
+run = "scripts/owner-environment test-reclaim-physical"
+
+
 [tasks."test:postgres-registry:disposable"]
 description = "Run native PG18 challenger tests in an isolated PostgreSQL instance; never inherit production DSN"
 run = "python scripts/pg_disposable_physical.py"

@@ -5060,12 +5060,12 @@ fn pg_native_runner_cancel_wins_after_step_preparation_before_spawn() {
     .unwrap();
     drop(fence);
     runner.join().unwrap();
-    assert!(
-        prepared,
-        "runner never entered the original step preparation boundary"
-    );
     let result: RunnerResult =
         serde_json::from_slice(&fs::read(task_dir.join("result.json")).unwrap()).unwrap();
+    assert!(
+        prepared,
+        "runner never entered the original step preparation boundary: {result:?}"
+    );
     assert_eq!(result.status, RunnerTerminalStatus::Cancelled);
     assert!(
         result.steps.is_empty(),

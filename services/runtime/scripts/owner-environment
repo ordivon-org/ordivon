@@ -29,7 +29,7 @@ operator_lock="$repo/requirements-runtime-pg-operator.lock.txt"
 
 usage() {
   cat <<'TXT'
-usage: scripts/owner-environment bootstrap|doctor|test|lint|test-lifecycle|cold-start|extended|test-reclaim
+usage: scripts/owner-environment bootstrap|doctor|test|lint|test-lifecycle|cold-start|extended|test-reclaim|test-reclaim-physical
 
 bootstrap   materialize pinned Python tooling and fetch Cargo.lock dependencies
 doctor      verify Rust toolchain, Cargo.lock, Python and exact Ruff tooling
@@ -213,11 +213,11 @@ case "$mode" in
   bootstrap) bootstrap ;;
   doctor) doctor ;;
   test) run_tests ;;
-  test-reclaim)
+  test-reclaim|test-reclaim-physical)
     ensure_materialized_environment
     cd "$repo"
     materialize_runtime_pg
-    "$python_bin" scripts/pg_disposable_physical.py --reclaim
+    "$python_bin" scripts/pg_disposable_physical.py "--${mode#test-}"
     ;;
   lint) ensure_materialized_environment; cd "$repo"; lint_python_sources ;;
   test-lifecycle) run_lifecycle_tests ;;
