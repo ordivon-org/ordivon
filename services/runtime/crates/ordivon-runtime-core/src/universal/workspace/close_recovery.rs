@@ -1828,13 +1828,7 @@ mod durable_closing_intent_tests {
                     assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
                     String::from_utf8(output.stdout).unwrap().trim().to_owned()
                 };
-                let output = workspace_git_command().args(["init", "--quiet", "--bare"])
-                    .arg(&private).output().unwrap();
-                assert!(output.status.success());
-                run(&["fetch", "--no-tags", "--depth=1", source.to_str().unwrap(), &record.source_revision]);
-                run(&["update-ref", "refs/heads/agent-work", &record.source_revision]);
-                run(&["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
-                run(&["read-tree", "HEAD"]);
+                initialize_private_git_snapshot(&private, source, &record.source_revision, workspace).unwrap();
                 assert!(!workspace_private_git_has_outputs(&private, &record.source_revision).unwrap());
                 run(&["-c", "user.name=Private Witness", "-c", "user.email=witness@example.invalid",
                     "commit", "--allow-empty", "-qm", "private witness"]);
@@ -1891,12 +1885,7 @@ mod durable_closing_intent_tests {
             assert!(result.status.success(), "{args:?}: {}", String::from_utf8_lossy(&result.stderr));
             String::from_utf8(result.stdout).unwrap().trim().to_owned()
         };
-        assert!(workspace_git_command().args(["init", "--quiet", "--bare"])
-            .arg(&private).status().unwrap().success());
-        run(&["fetch", "--no-tags", "--depth=1", source.to_str().unwrap(), &record.source_revision]);
-        run(&["update-ref", "refs/heads/agent-work", &record.source_revision]);
-        run(&["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
-        run(&["read-tree", "HEAD"]);
+        initialize_private_git_snapshot(&private, source, &record.source_revision, workspace).unwrap();
         let payload = b"independent recipient proof\nunique committed bytes\n";
         fs::write(workspace.join("tracked.txt"), payload).unwrap();
         run(&["add", "tracked.txt"]);

@@ -111,6 +111,39 @@ fn private_git_reparse(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+#[cfg(any(unix, windows))]
+fn initialize_private_git_snapshot(
+    private: &Path,
+    source: &Path,
+    revision: &str,
+    workspace: &Path,
+) -> Result<(), UniversalExecError> {
+    let run = |label: &str, mut command: Command| -> Result<(), UniversalExecError> {
+        let output = command.output().map_err(|e| tool_unavailable("git", e))?;
+        if !output.status.success() {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::ToolFailed,
+                format!("prepare independent Workspace Git {label}: {}", String::from_utf8_lossy(&output.stderr).trim()),
+                Some("workspaceId"),
+                false,
+            ));
+        }
+        Ok(())
+    };
+    let mut init = workspace_git_command();
+    init.args(["init", "--quiet", "--bare", "--initial-branch=agent-work"]).arg(git_cli_path(private));
+    run("init", init)?;
+    let mut fetch = workspace_git_command();
+    fetch.arg("--git-dir").arg(git_cli_path(private)).args(["fetch", "--no-tags", "--depth=1"])
+        .arg(git_cli_path(source)).arg(format!("{revision}:refs/heads/agent-work"));
+    run("shallow exact revision", fetch)?;
+    let mut index = workspace_git_command();
+    index.arg("--git-dir").arg(git_cli_path(private)).arg("--work-tree").arg(git_cli_path(workspace))
+        .args(["read-tree", "HEAD"]);
+    run("private index", index)?;
+    Ok(())
+}
+
 /// Each unprivileged Workspace uses its own exact-SourceRevision shallow Git
 /// objects/index/refs; the original root-owned linked Worktree stays the
 /// physical Runtime source-digest/CAS owner. No alternates or new service.
@@ -149,39 +182,9 @@ fn create_workspace_private_git_snapshot(
         }
         _ => return Err(unfinished_open_error("Workspace Git cache is not a real directory")),
     }
-    let run = |label: &str, mut command: Command| -> Result<(), UniversalExecError> {
-        let output = command.output().map_err(|e| tool_unavailable("git", e))?;
-        if !output.status.success() {
-            return Err(UniversalExecError::new(
-                UniversalExecErrorCode::ToolFailed,
-                format!("prepare independent Workspace Git {label}: {}", String::from_utf8_lossy(&output.stderr).trim()),
-                Some("workspaceId"),
-                false,
-            ));
-        }
-        Ok(())
-    };
     match fs::symlink_metadata(&private) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut init = workspace_git_command();
-            init.args(["init", "--quiet", "--bare"]).arg(git_cli_path(&private));
-            run("init", init)?;
-            let mut fetch = workspace_git_command();
-            fetch.arg("--git-dir").arg(git_cli_path(&private)).args(["fetch", "--no-tags", "--depth=1"])
-                .arg(git_cli_path(source)).arg(revision);
-            run("shallow exact revision", fetch)?;
-            let mut ref_update = workspace_git_command();
-            ref_update.arg("--git-dir").arg(git_cli_path(&private))
-                .args(["update-ref", "refs/heads/agent-work", revision]);
-            run("private ref", ref_update)?;
-            let mut head = workspace_git_command();
-            head.arg("--git-dir").arg(git_cli_path(&private))
-                .args(["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
-            run("private HEAD", head)?;
-            let mut index = workspace_git_command();
-            index.arg("--git-dir").arg(git_cli_path(&private)).arg("--work-tree").arg(git_cli_path(workspace))
-                .args(["read-tree", "HEAD"]);
-            run("private index", index)?;
+            initialize_private_git_snapshot(&private, source, revision, workspace)?;
             if workspace_private_git_has_outputs(&private, revision)? {
                 return Err(unfinished_open_error("fresh private Git differs from exact source revision"));
             }
