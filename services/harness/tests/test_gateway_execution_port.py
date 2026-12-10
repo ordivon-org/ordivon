@@ -348,3 +348,54 @@ def test_terminal_recovery_unknown_is_not_consumer_terminal(omit):
     with pytest.raises(GatewayExecutionError, match='recoveryRequired'):
         GatewayExecutionPort(client).execute(request())
     assert [name for name, _ in client.calls] == ['execution.submit', 'execution.get']
+
+
+@pytest.mark.parametrize(
+    "inventory, count",
+    (
+        (None, 0),
+        (False, 0),
+        (0, 0),
+        ("", 0),
+        ({}, 0),
+        ([" "], 1),
+        ([""], 1),
+        (["a", "a"], 2),
+        (["a", "a"], None),
+    ),
+)
+def test_complete_projection_requires_explicit_unique_artifact_ids(inventory, count):
+    class InvalidInventory(FakeGateway):
+        def call_tool(self, name, arguments):
+            error, value = super().call_tool(name, arguments)
+            if name == "execution.get":
+                value["artifact_ids"] = inventory
+                value["artifact_count"] = count
+            return error, value
+
+    client = InvalidInventory()
+    with pytest.raises(GatewayExecutionError, match="artifact ids"):
+        GatewayExecutionPort(client).execute(request())
+    assert [name for name, _ in client.calls] == ["execution.submit", "execution.get"]
+
+
+@pytest.mark.parametrize("omit", (False, True))
+def test_complete_empty_projection_requires_list_not_missing(omit):
+    class EmptyInventory(FakeGateway):
+        def call_tool(self, name, arguments):
+            error, value = super().call_tool(name, arguments)
+            if name == "execution.get":
+                value["artifact_count"] = 0
+                value["artifact_ids"] = []
+                if omit:
+                    value.pop("artifact_ids")
+            return error, value
+
+    client = EmptyInventory()
+    port = GatewayExecutionPort(client)
+    if omit:
+        with pytest.raises(GatewayExecutionError, match="artifact ids"):
+            port.execute(request())
+    else:
+        assert port.execute(request()).artifact_ids == ()
+    assert [name for name, _ in client.calls] == ["execution.submit", "execution.get"]
