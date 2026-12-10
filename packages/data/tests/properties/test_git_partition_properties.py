@@ -46,9 +46,14 @@ def minimum_contiguous_batches(weights, budget):
 @example(case=(10, []), increase=1)
 @example(case=(10, [(b"abc", 5)]), increase=1)
 @example(case=(10, [(b"a", 2), (b"b", 2), (b"c", 1)]), increase=1)
+@example(case=(10, [(b"a", 1)]), increase=1)
 def test_partition_preserves_order_bound_and_minimal_number_of_batches(case, increase):
     budget, headers = case
     chunks = partition(budget, headers)
+    # Retain the prior Owner's paired one-step invalid extensions for each prefix.
+    for invalid in ((b"abc", -1), (b"abc", max(0, budget - 4))):
+        with pytest.raises(ValueError, match="bounded batch bytes"):
+            partition(budget, [*headers, invalid])
     weights = [len(header) + size + 2 for header, size in headers]
     # Flatten is the identity on admitted sequences, not just on distinct IDs.
     assert [item for chunk in chunks for item in chunk] == headers

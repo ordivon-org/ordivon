@@ -10,9 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION_ID = "019a9af0-7b00-7000-8000-000000000001"
 
 
-def config(root: Path) -> dict:
-    token = root / "browserless.token"
-    token.write_text("secret-token-value-long-enough-for-test")
+def config(root: Path, *, token_name: str = "browserless.token",
+           token_text: str = "secret-token-value-long-enough-for-test") -> dict:
+    token = root / token_name
+    token.write_text(token_text)
     return {
         "schemaVersion": 1,
         "stateRoot": str(root / "state"),
@@ -39,6 +40,30 @@ def config(root: Path) -> dict:
             ],
         },
     }
+
+
+def config_plain_token(root: Path) -> dict:
+    return config(root, token_name="token")
+
+
+def config_temporal(root: Path) -> dict:
+    raw = config(root, token_name="token", token_text="secret")
+    substrate = raw.pop("browserSubstrate")
+    raw.update(
+        temporalAddress="127.0.0.1:7233",
+        temporalNamespace="default",
+        temporalTaskQueue="ordivon-agent-automation",
+        browserlessHumanHandoffMs=300000,
+        waitStableSeconds=150,
+        browserlessSessionTimeoutMs=480000,
+    )
+    endpoint = substrate["endpoints"][0]
+    # Preserve the original serialized key order as well as values.
+    token_file = endpoint.pop("tokenFile")
+    endpoint.update(operatorHttpEndpoint="http://127.0.0.1:13111",
+                    tokenFile=token_file, networkNamespace="surfpath-test")
+    raw["browserSubstrate"] = substrate
+    return raw
 
 
 def spec_path(root: Path) -> Path:
