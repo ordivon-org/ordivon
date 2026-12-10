@@ -30,8 +30,8 @@ def closure(edges: list[list]) -> list[list]:
     return result
 
 
-def verified(label: str, solver: Solver, expected) -> None:
-    result = solver.check()
+def verified(label: str, solver: Solver, expected, *assumptions) -> None:
+    result = solver.check(*assumptions)
     if result != expected:
         witness = str(solver.model()) if result == sat else str(result)
         raise AssertionError(f"{label}: expected {expected}, got {result}; {witness}")
@@ -41,6 +41,8 @@ def check_graph(size: int) -> int:
     edges = [[Bool(f"e{size}_{i}_{j}") for j in range(size)] for i in range(size)]
     old_reach = closure(edges)
     acyclic_before = And(*(Not(old_reach[i][i]) for i in range(size)))
+    solver = Solver()
+    solver.add(acyclic_before)
     checked = 0
     for source in range(size):
         for target in range(size):
@@ -57,16 +59,14 @@ def check_graph(size: int) -> int:
             cycle_after = Or(*(new_reach[i][i] for i in range(size)))
 
             # Soundness: a DAG plus an admitted edge stays a DAG.
-            admitted = Solver()
-            admitted.add(acyclic_before, Not(old_reach[target][source]), cycle_after)
-            verified(f"soundness(n={size},src={source},dst={target})", admitted, unsat)
+            verified(f"soundness(n={size},src={source},dst={target})", solver, unsat,
+                     Not(old_reach[target][source]), cycle_after)
             checked += 1
 
             # Completeness relative to the invariant: if it closes a path,
             # a cycle follows, so the existing guard must reject.
-            rejected = Solver()
-            rejected.add(acyclic_before, old_reach[target][source], Not(cycle_after))
-            verified(f"rejection(n={size},src={source},dst={target})", rejected, unsat)
+            verified(f"rejection(n={size},src={source},dst={target})", solver, unsat,
+                     old_reach[target][source], Not(cycle_after))
             checked += 1
     return checked
 
