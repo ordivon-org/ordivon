@@ -41,6 +41,7 @@ QUINT_CASE = "pg18_quint_connect_native_refinement"
 # Every other ignored test in the compiled PG-only Core is part of the
 # disposable PG portfolio, even when its module or business name changes.
 SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence"
+ROOT_RUNNER_CASE = "pg_native_runner_cancel_wins_after_step_preparation_before_spawn"
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
 PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
@@ -167,9 +168,57 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = Fal
     return binary, sha256(binary)
 
 
+def run_root_runner_systemd(binary: Path, case: str) -> subprocess.CompletedProcess[str]:
+    """Use the existing authorized native system manager; never synthesize invocation identity."""
+    if case.rsplit("::", 1)[-1] != ROOT_RUNNER_CASE:
+        raise ValueError("native systemd witness must be the exact existing Runner case")
+    systemd = shutil.which("systemd-run")
+    if not systemd:
+        raise RuntimeError("native systemd carrier unavailable")
+    if __package__:
+        from .verify_formal_trace import sha256
+    else:
+        from verify_formal_trace import sha256
+    with tempfile.TemporaryDirectory(prefix="ordivon-native-runner-", dir="/var/tmp") as raw:
+        root = Path(raw)
+        # The ordinary hosted user owns the immutable presentation, while
+        # the native manager owns a distinct private UID-0 scratch directory.
+        root.chmod(0o755)
+        staged = root / "libtest"
+        runtime_name = root.name
+        scratch = Path("/run") / runtime_name
+        shutil.copyfile(binary, staged)
+        staged.chmod(0o555)
+        if sha256(staged) != sha256(binary):
+            raise ValueError("native systemd witness artifact differs from Cargo bytes")
+        # Authorization is provided by the existing system manager, not by
+        # this adapter. Failure is not a skipped witness or an alternate path.
+        manager = [systemd]
+        if os.geteuid() != 0 and os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+            native_admin = shutil.which("sudo")
+            if not native_admin:
+                raise RuntimeError("hosted native system manager authorization unavailable")
+            manager = [native_admin, "-n", "--", systemd]
+        result = subprocess.run(
+            [*manager, "--wait", "--pipe", "--collect", "--quiet",
+             "--property=Type=exec", "--property=PrivateNetwork=yes",
+             "--property=ProtectSystem=strict", "--property=ProtectHome=yes",
+             "--property=NoNewPrivileges=yes", "--property=CapabilityBoundingSet=",
+             f"--property=RuntimeDirectory={runtime_name}", "--property=RuntimeDirectoryMode=0700",
+             f"--setenv=TMPDIR={scratch}", "--property=WorkingDirectory=/tmp", "--",
+             str(staged), case, "--exact", "--ignored", "--test-threads=1"],
+            capture_output=True, text=True, timeout=90,
+        )
+        if sha256(staged) != sha256(binary):
+            raise ValueError("native systemd witness artifact changed")
+        if result.returncode:
+            print("PG_ROOT_CARRIER_FAILURE:", result.stderr[-1200:], file=sys.stderr)
+        return result
+
+
 def verify_native_selection(
     compiled: tuple[Path, str], env: dict[str, str],
-    *, identity: str | None = None,
+    *, identity: str | None = None, systemd_root: bool = False,
 ) -> int:
     """List and execute one Cargo-selected libtest artifact without rebuilding."""
     if __package__:
@@ -207,19 +256,31 @@ def verify_native_selection(
         else listed_single_case(listed.stdout, identity)
     )
     required = required_pg_physical_witnesses(expected) if identity is None else frozenset()
-    result = run(*sorted(expected), "--exact", "--ignored", "--test-threads=1")
-    # libtest execution evidence comes from stdout, never compiler stderr.
-    for line in result.stdout.splitlines():
-        if line.startswith("test ") or line.startswith("test result:"):
-            print(line[:230])
-    if result.returncode:
-        # Diagnostics are not receipts. Retain libtest's bounded failure
-        # locations separately so missing fixture capabilities can be diagnosed.
+    def accept(result: subprocess.CompletedProcess[str], cases: frozenset[str]) -> int:
+        # Diagnostics are not receipts: count native libtest stdout only.
         for line in result.stdout.splitlines():
-            if "panicked at " in line and len(line) <= 500:
-                print("PG_FAILURE_LOCATION:", line, file=sys.stderr)
-        raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
-    count = exact_test_count(result.stdout, expected)
+            if line.startswith("test ") or line.startswith("test result:"):
+                print(line[:230])
+        if result.returncode:
+            for line in result.stdout.splitlines():
+                if "panicked at " in line and len(line) <= 500:
+                    print("PG_FAILURE_LOCATION:", line, file=sys.stderr)
+            raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
+        return exact_test_count(result.stdout, cases)
+
+    if systemd_root:
+        if identity is not None:
+            raise ValueError("native systemd partition belongs to the full inventory")
+        roots = frozenset(case for case in expected if case.rsplit("::", 1)[-1] == ROOT_RUNNER_CASE)
+        if len(roots) != 1 or not expected - roots:
+            raise ValueError("missing or ambiguous native root witness")
+        ordinary = expected - roots
+        count = accept(run(*sorted(ordinary), "--exact", "--ignored", "--test-threads=1"), ordinary)
+        unchanged()
+        count += accept(run_root_runner_systemd(binary, next(iter(roots))), roots)
+        unchanged()
+    else:
+        count = accept(run(*sorted(expected), "--exact", "--ignored", "--test-threads=1"), expected)
     print(f"PG_LIBTEST_ARTIFACT_SHA256={digest}")
     if required:
         print(f"PG_FORMAL_CONDITIONAL_WITNESSES_PASS={len(required)}/{len(required)}")
@@ -251,6 +312,7 @@ def explicit_lane(lane: str) -> int:
             compile_pg_test_binary(cargo, env, quint=quint),
             env,
             identity=QUINT_CASE if quint else STAGE_CASE if stage else None,
+            **({"systemd_root": True} if lane == "--physical-hosted" else {}),
         )
     label = "QUINT_PHYSICAL" if quint else "STAGE" if stage else "PHYSICAL"
     print(f"{label}_PG18_PASS={count}/{count}")
@@ -388,27 +450,47 @@ def reclaim_tests() -> int:
             subprocess.run([createdb, "-h", str(root), "-p", str(port), "-U", "postgres",
                             "--maintenance-db=postgres", database],
                            env=env, timeout=30, check=True)
-        # The existing owner-environment materializes the exact PG executable.
-        # Keep native unittest discovery and the zero-skip qualification.
-        command = [sys.executable, "-c", (
-            "import sys, unittest; "
-            "from pathlib import Path; "
-            "sys.path.insert(0, str(Path('scripts/tests').resolve())); "
-            "from test_pg_workspace_activity_generation import NativeWorkspaceActivityGenerationTests; "
-            "from test_pg_workspace_reclaim import NativeReclaimerWriterTests; "
-            "from test_pg_buildcache_eviction_contract import NativePgReclamationRootTests; "
-            "from test_pg_buildcache_eviction_physical import NativeBuildCacheEvictionTests; "
-            "loader=unittest.defaultTestLoader; "
-            "suite=unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in "
-            "(NativeWorkspaceActivityGenerationTests, NativeReclaimerWriterTests, NativePgReclamationRootTests, NativeBuildCacheEvictionTests)); "
-            "expected=suite.countTestCases(); "
-            "result=unittest.TextTestRunner(verbosity=2).run(suite); "
-            "sys.exit(0 if expected and result.testsRun==expected and result.wasSuccessful() "
-            "and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses else 1)"
-        )]
-        result = subprocess.run(command, cwd=ROOT, env=env, timeout=120, check=False)
-        if result.returncode:
-            raise RuntimeError(f"native PG Operator verification failed (exit={result.returncode})")
+        return verify_operator_tests(env)
+
+
+def verify_operator_tests(env: dict[str, str]) -> int:
+    # Validate both existing named test databases before invoking native tests.
+    import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+    for variable, database in (
+        ("ORDIVON_PG_RECLAIM_TEST_DSN", "ordivon_reclaim_test"),
+        ("ORDIVON_PG_BUILDCACHE_TEST_DSN", "ordivon_buildcache_test"),
+    ):
+        dsn = env.get(variable, "")
+        if not dsn or not Path(conninfo_to_dict(dsn).get("host", "")).is_absolute():
+            raise ValueError("native Operator requires an explicit socket-only test database")
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            observed = conn.execute(
+                "SELECT current_database(), inet_server_addr() IS NULL, current_setting('listen_addresses')=''"
+            ).fetchone()
+            if observed != (database, True, True):
+                raise ValueError("native Operator test database identity differs")
+    # The existing owner-environment materializes the exact PG executable.
+    # Keep native unittest discovery and the zero-skip qualification.
+    command = [sys.executable, "-c", (
+        "import sys, unittest; "
+        "from pathlib import Path; "
+        "sys.path.insert(0, str(Path('scripts/tests').resolve())); "
+        "from test_pg_workspace_activity_generation import NativeWorkspaceActivityGenerationTests; "
+        "from test_pg_workspace_reclaim import NativeReclaimerWriterTests; "
+        "from test_pg_buildcache_eviction_contract import NativePgReclamationRootTests; "
+        "from test_pg_buildcache_eviction_physical import NativeBuildCacheEvictionTests; "
+        "loader=unittest.defaultTestLoader; "
+        "suite=unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in "
+        "(NativeWorkspaceActivityGenerationTests, NativeReclaimerWriterTests, NativePgReclamationRootTests, NativeBuildCacheEvictionTests)); "
+        "expected=suite.countTestCases(); "
+        "result=unittest.TextTestRunner(verbosity=2).run(suite); "
+        "sys.exit(0 if expected and result.testsRun==expected and result.wasSuccessful() "
+        "and not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses else 1)"
+    )]
+    result = subprocess.run(command, cwd=ROOT, env=env, timeout=120, check=False)
+    if result.returncode:
+        raise RuntimeError(f"native PG Operator verification failed (exit={result.returncode})")
     return 0
 
 
@@ -446,11 +528,13 @@ if __name__ == "__main__":
             raise SystemExit(main())
         if args == ["--reclaim"]:
             raise SystemExit(reclaim_tests())
+        if args == ["--reclaim-physical"]:
+            raise SystemExit(verify_operator_tests(dict(os.environ)))
         if args == ["--quint"]:
             raise SystemExit(main(quint=True))
-        if args in (["--physical"], ["--stage"], ["--quint-physical"]):
+        if args in (["--physical"], ["--physical-hosted"], ["--stage"], ["--quint-physical"]):
             raise SystemExit(explicit_lane(args[0]))
-        print("usage: pg_disposable_physical.py [--physical | --stage | --quint | --quint-physical | --reclaim]", file=sys.stderr)
+        print("usage: pg_disposable_physical.py [--physical | --physical-hosted | --stage | --quint | --quint-physical | --reclaim | --reclaim-physical]", file=sys.stderr)
         raise SystemExit(2)
     except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"PG18_VERIFICATION_UNQUALIFIED: {exc}", file=sys.stderr)

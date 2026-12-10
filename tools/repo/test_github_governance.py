@@ -860,6 +860,10 @@ exit 0
             ).strip()
             event_path = folder / "original-event.json"
             event_path.write_text("{}", encoding="utf-8")
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(folder / ".s.PGSQL.5432"))
+            env["RUNTIME_PG_SOCKET"] = str(folder)
             env.update({
                 "GITHUB_SHA": source_cut, "GITHUB_WORKFLOW_SHA": source_cut,
                 "GITHUB_REPOSITORY": "ordivon-org/ordivon",
@@ -895,8 +899,9 @@ exit 0
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(
                 log.read_text().splitlines(), ["run runtime:verify",
-                 "--cd services/runtime run test:postgres-registry:physical",
+                 "--cd services/runtime run test:postgres-registry:hosted",
                  "--cd services/runtime run test:postgres-registry:quint-physical",
+                  "--cd services/runtime run test:postgres-registry:operator-physical",
                  "run host:queue"]
             )
             dedicated = subprocess.run(
@@ -915,8 +920,9 @@ exit 0
             self.assertEqual(
                 log.read_text().splitlines(),
                 ["run runtime:verify",
-                 "--cd services/runtime run test:postgres-registry:physical",
+                 "--cd services/runtime run test:postgres-registry:hosted",
                  "--cd services/runtime run test:postgres-registry:quint-physical",
+                  "--cd services/runtime run test:postgres-registry:operator-physical",
                  "run host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
@@ -1155,9 +1161,9 @@ exit 0
             )
             self.assertEqual(failure.returncode, 37)
             self.assertEqual(log.read_text().splitlines(), ["run runtime:verify"])
-            # The port belongs to the disposable CI service, not an implicit
+            # The socket belongs to the disposable CI service, not an implicit
             # production/default libpq connection.
-            env.pop("PAPER_PG_PORT")
+            env.pop("RUNTIME_PG_SOCKET")
             missing_port = actual_queue(["runtime:verify"], formal="false")
             self.assertEqual(missing_port.returncode, 44, missing_port.stderr)
             self.assertEqual(log.read_text(), "")
@@ -1292,6 +1298,10 @@ exit 0
             env = os.environ.copy()
             env["RUNNER_TEMP"] = str(work)
             env["PAPER_PG_PORT"] = "15432"  # fixture metadata; no actual connection
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(work / ".s.PGSQL.5432"))
+            env["RUNTIME_PG_SOCKET"] = str(work)
             env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
             env["MISE_RECORD"] = str(record)
             env["FORMAL_MOCK_RECEIPT"] = str(report)
@@ -1321,8 +1331,9 @@ exit 0
 
             for script, calls in (
                 (queue_script, ["run runtime:verify",
-                                "--cd services/runtime run test:postgres-registry:physical",
-                                "--cd services/runtime run test:postgres-registry:quint-physical"]),
+                                "--cd services/runtime run test:postgres-registry:hosted",
+                                "--cd services/runtime run test:postgres-registry:quint-physical",
+                                "--cd services/runtime run test:postgres-registry:operator-physical"]),
                 (formal_script, ["install", "-C tools/formal exec -- kani --version", "run formal:verify"]),
             ):
                 accepted = invoke(script)
@@ -3027,11 +3038,16 @@ class ParallelRootVerificationTests(unittest.TestCase):
                       runner["run"])
         self.assertIn("paper_postgres", owners["services"])
         image = owners["services"]["paper_postgres"]["image"]
-        # The three explicit service consumers are exercised by the routing test.
+        # TCP is only used by the existing Paper and Harness consumers.
         condition, image_value = image.split(" && ", 1)
         self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'capital:verify') || "
-                         "contains(matrix.tasks, 'harness:queue') || "
-                         "contains(matrix.tasks, 'runtime:verify'))")
+                         "contains(matrix.tasks, 'harness:queue'))")
+        runtime_service = owners["services"]["runtime_postgres"]
+        self.assertIn("contains(matrix.tasks, 'runtime:verify')", runtime_service["image"])
+        self.assertEqual(runtime_service["env"]["POSTGRES_INITDB_ARGS"], "-c listen_addresses=")
+        self.assertNotIn("ports", runtime_service)
+        self.assertEqual(runtime_service["volumes"],
+                         [runner["env"]["RUNTIME_PG_SOCKET"] + ":/var/run/postgresql"])
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
@@ -3089,9 +3105,12 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 'elif [[ "$*" == "run runtime:verify" ]]; then\n'
                 '  [[ -z "${ORDIVON_PG_TEST_DSN:-}" ]]\n'
-                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:physical" || '
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:hosted" || '
                 '"$*" == "--cd services/runtime run test:postgres-registry:quint-physical" ]]; then\n'
-                '  [[ "$ORDIVON_PG_TEST_DSN" == *" port=45432 "* ]]\n'
+                '  [[ "$ORDIVON_PG_TEST_DSN" == *" host=$RUNTIME_PG_SOCKET port=5432 "* ]]\n'
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:operator-physical" ]]; then\n'
+                '  [[ "$ORDIVON_PG_RECLAIM_TEST_DSN" == dbname=ordivon_reclaim_test* ]]\n'
+                '  [[ "$ORDIVON_PG_BUILDCACHE_TEST_DSN" == dbname=ordivon_buildcache_test* ]]\n'
                 'fi\n'
                 'printf "%s\n" "$*" >> "$TRACE"\n')
             mock.chmod(0o755)
@@ -3101,18 +3120,22 @@ class ParallelRootVerificationTests(unittest.TestCase):
                        MISE_TRUSTED_CONFIG_PATHS=str(repo))
             env.pop("GITHUB_SHA", None)
 
-            def run(task, port):
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(folder / ".s.PGSQL.5432"))
+
+            def run(task, port, pg_socket=""):
                 trace.write_text("")
                 result = subprocess.run(
                     ["/usr/bin/bash", "-c", script], cwd=repo,
-                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port),
+                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port, RUNTIME_PG_SOCKET=pg_socket),
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
             env.pop("ORDIVON_PG_TEST_DSN", None)
             env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
             env["GATEWAY_OBSERVATION_FORMAL"] = "false"
-            for task in ("capital:verify", "harness:queue", "runtime:verify"):
+            for task in ("capital:verify", "harness:queue"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -3123,12 +3146,19 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 expected = ["run " + task]
                 if task == "capital:verify":
                     expected.append("--cd domains/capital run verify:nonlive:nautilus")
-                if task == "runtime:verify":
-                    expected.extend([
-                        "--cd services/runtime run test:postgres-registry:physical",
-                        "--cd services/runtime run test:postgres-registry:quint-physical",
-                    ])
                 self.assertEqual(calls, expected)
+            for invalid_socket in ("", "relative", str(folder / "missing")):
+                result, calls = run("runtime:verify", "", invalid_socket)
+                self.assertEqual(result.returncode, 44, result.stderr)
+                self.assertEqual(calls, [])
+            result, calls = run("runtime:verify", "", str(folder))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, [
+                "run runtime:verify",
+                "--cd services/runtime run test:postgres-registry:hosted",
+                "--cd services/runtime run test:postgres-registry:quint-physical",
+                "--cd services/runtime run test:postgres-registry:operator-physical",
+            ])
             result, calls = run("gateway:verify", "")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["run gateway:verify"])
