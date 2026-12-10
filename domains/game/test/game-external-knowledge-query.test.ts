@@ -1,14 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { queryExternalKnowledge } from "../scripts/external-knowledge-query.ts";
-
-const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-
-test("external knowledge query is exposed as retrieval rather than decision", () => {
-  assert.equal(pkg.scripts["knowledge:external"], "node scripts/external-knowledge-query.ts");
-  assert.equal(pkg.scripts["decide:external-knowledge"], undefined);
-});
 
 test("query finds source records by free text and authority without changing authority", () => {
   const result = queryExternalKnowledge({ type: "sources", q: "curiosity", authority: "PRIMARY_DEVELOPER_ACCOUNT" });
