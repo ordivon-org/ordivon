@@ -2128,3 +2128,66 @@ theorem empty_relation_fails_real_initial_coverage :
 #print axioms empty_relation_fails_real_initial_coverage
 
 end OrdivonR21
+
+-- Scope: extensional set membership, with a separate presence bit for empty keys.
+-- Does not model allocator failure, Rust implementation or physical effects.
+namespace EvidenceUnion
+def Cell (α : Type) := Option (α → Prop)
+def member {α : Type} (c : Cell α) (x : α) : Prop :=
+  match c with
+  | none => False
+  | some s => s x
+def present {α : Type} (c : Cell α) : Bool := c.isSome
+def old {α : Type} (c : Cell α) (m : α → Prop) : Cell α :=
+  some (fun x => member c x ∨ m x)
+def new {α : Type} (c : Cell α) (m : α → Prop) : Cell α :=
+  match c with
+  | none => some m
+  | some s => some (fun x => s x ∨ m x)
+def equiv {α : Type} (a b : Cell α) : Prop :=
+  present a = present b ∧ ∀ x, member a x ↔ member b x
+theorem step_equiv {α : Type} (c : Cell α) (m : α → Prop) :
+    equiv (old c m) (new c m) := by
+  cases c with
+  | none =>
+    constructor
+    · rfl
+    · intro x
+      change (False ∨ m x) ↔ m x
+      exact ⟨fun h => h.elim False.elim id, Or.inr⟩
+  | some s =>
+    exact ⟨rfl, fun _ => Iff.rfl⟩
+theorem new_congr {α : Type} (a b : Cell α) (m : α → Prop)
+    (h : equiv a b) : equiv (new a m) (new b m) := by
+  cases a with
+  | none =>
+    cases b with
+    | none => exact ⟨rfl, fun _ => Iff.rfl⟩
+    | some b => have h' := h.1; contradiction
+  | some a =>
+    cases b with
+    | none => have h' := h.1; contradiction
+    | some b =>
+      refine ⟨rfl, ?_⟩
+      intro x
+      change (a x ∨ m x) ↔ (b x ∨ m x)
+      exact or_congr (h.2 x) Iff.rfl
+theorem equiv_trans {α : Type} {a b c : Cell α}
+    (h : equiv a b) (k : equiv b c) : equiv a c :=
+  ⟨h.1.trans k.1, fun x => (h.2 x).trans (k.2 x)⟩
+theorem trace_refinement {α : Type} (ms : List (α → Prop))
+    (a b : Cell α) (h : equiv a b) :
+    equiv (ms.foldl old a) (ms.foldl new b) := by
+  induction ms generalizing a b with
+  | nil => exact h
+  | cons m rest ih =>
+    exact ih (old a m) (new b m) (equiv_trans (step_equiv a m) (new_congr a b m h))
+theorem empty_key_observable {α : Type} :
+    ¬ equiv (none : Cell α) (some (fun _ => False)) := by
+  intro h
+  have h' := h.1
+  contradiction
+#print axioms step_equiv
+#print axioms trace_refinement
+#print axioms empty_key_observable
+end EvidenceUnion
