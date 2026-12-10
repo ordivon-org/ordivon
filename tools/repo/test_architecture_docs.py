@@ -2211,8 +2211,9 @@ def test_repo_test_function_names_are_unique() -> None:
         assert not duplicates, (source, duplicates)
 
 
-def test_mise_managed_uv_requests_follow_latest() -> None:
-    """Declared tool selection is independent of application dependency locks."""
+def test_mise_managed_uv_requests_match_execution_context() -> None:
+    """Development tracks latest; the Host immutable installer requires an exact uv."""
+    import re
     import subprocess
     import tomllib
 
@@ -2229,6 +2230,8 @@ def test_mise_managed_uv_requests_follow_latest() -> None:
         if request is not None:
             declared[relative] = request
     assert declared.get("mise.toml") == "latest"
+    host_release = declared.pop("services/host/mise.toml")
+    assert isinstance(host_release, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", host_release)
     assert all(request == "latest" for request in declared.values()), declared
     for owner in ("catalogs/authorities", "studies/experimental-episodes/episode-store"):
         config = tomllib.loads((ROOT / owner / "pyproject.toml").read_text(encoding="utf-8"))

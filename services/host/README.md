@@ -199,12 +199,21 @@ OID. Preparation verifies immutable Git source, MCP tool surface, exact
 Python/uv versions and the locked release-local package, but leaves current
 and the systemd process intact and prints activation=NOT_PERFORMED. A later
 ordinary activation independently revalidates the same immutable candidate.
-This mode does not authorize a deployment, reload secrets, provision Actor
-Grants or prove migration of the main/peer Gateway and Cloudflare clients.
-The separate Gateway Host/Security release check and live positive/negative
-Agent consumers must still pass before cutting over the single Host Writer.
+Preparation does not authorize activation. A software-only upgrade keeps
+the existing service units, identity, ingress and authorization unchanged.
+Use the existing authorized installer and systemd lifecycle; independently
+verify both running release identities and actual authenticated consumers
+after restart, including the affected contracts and existing denial boundary.
+For changes to identity, routing or policy, separately qualify affected
+Gateway, direct Host and Cloudflare consumers and native Security grants.
+See the current Gateway Linux deployment contract. The retired Gateway
+publisher is not a prerequisite for an ordinary software upgrade.
+Once keyed Topic intents are admitted, recovery must preserve their request
+identity semantics; do not blindly restore an older incompatible writer.
 
-Production releases are immutable Git-SHA directories with a release-local `.venv`; systemd executes only `/opt/ordivon/host-v2/current/.venv/...`. This prevents a shared Python environment from retaining stale code when the package version is unchanged.
+Production releases are immutable Git-SHA directories with a release-local
+non-editable package environment and exactly pinned Python and uv; systemd
+executes only `/opt/ordivon/host-v2/current/.venv/...`. This prevents a shared Python environment from retaining stale code when the package version is unchanged.
 
 Host v2 intentionally does not restore v1's SQLite Journal/WAL/file-lock machinery, filesystem CAS for normal JSON payloads, separate SQLite Board FTS sidecar, Runtime/Harness/provider proxying, historical cognition execution stack, or a separate ContinuityLens subsystem.
 
