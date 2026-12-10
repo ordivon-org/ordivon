@@ -347,3 +347,29 @@ def test_inquiry_is_not_anonymous_http_metadata() -> None:
     result = asyncio.run(guard(ctx, next_handler))
     assert result.is_error is True
     assert result.structured_content["error"]["code"] == "HTTP_INGRESS_IDENTITY_MISSING"
+
+
+def test_inquiry_reuses_specific_local_configuration_error_without_owner_rpc() -> None:
+    class Incomplete(Owners):
+        def configuration_error(self, owner_id: str) -> str | None:
+            return "owner endpoint is not configured: set EXAMPLE_RUNTIME_URL"
+
+    owners = Incomplete({})
+    result = asyncio.run(GatewayService(owners).capability_inquire(capability="execution.linux"))
+    assert result.readiness_state == "unknown"
+    assert any("EXAMPLE_RUNTIME_URL" in item for item in result.inquiry.unresolved_questions)
+    assert any(
+        check.action == "inspect_owner_configuration"
+        and "EXAMPLE_RUNTIME_URL" in check.expected_evidence
+        for check in result.inquiry.next_checks
+    )
+    assert owners.calls == []
+
+
+def test_unconfigured_host_inquiry_requests_configuration_not_status_retry() -> None:
+    owners = Owners({})
+    result = asyncio.run(GatewayService(owners).capability_inquire(capability="continuity.external"))
+    assert result.readiness_state == "not_ready"
+    assert any(check.action == "inspect_owner_configuration" for check in result.inquiry.next_checks)
+    assert not any(check.action == "host.status" for check in result.inquiry.next_checks)
+    assert owners.calls == []
