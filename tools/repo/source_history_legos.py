@@ -394,33 +394,49 @@ def _source_membership_delta_from_facts(
     from urllib.parse import quote_from_bytes
 
     def ref(kind: str, name: str) -> str:
-        # Git paths are bytes, and may contain newlines or invalid UTF-8.
-        # Quoting the exact surrogateescape bytes gives unambiguous typed IDs.
+        # Git path identities preserve arbitrary native bytes via surrogateescape.
         encoded = quote_from_bytes(name.encode("utf-8", "surrogateescape"), safe="/")
         return f"{source_scope_ref}:{kind}:{encoded}"
 
     old = {item["path"]: item["gitIdentity"] for item in before["members"]}
     new = {item["path"]: item["gitIdentity"] for item in after["members"]}
-    added = sorted(new.keys() - old.keys())
-    removed = sorted(old.keys() - new.keys())
-    changed = sorted(
-        path for path in old.keys() & new.keys() if old[path] != new[path]
-    )
+    added = []
+    removed = []
+    changed = []
+    membership_ref = ref("members", prefix)
+    authority_refs = [membership_ref]
+    changed_refs = []
+
+    for path, identity in old.items():
+        if path not in new:
+            removed.append(path)
+            path_changed = True
+        else:
+            path_changed = identity != new[path]
+            if path_changed:
+                changed.append(path)
+        path_ref = ref("path", path)
+        authority_refs.append(path_ref)
+        if path_changed:
+            changed_refs.append(path_ref)
+
+    for path in new:
+        if path not in old:
+            added.append(path)
+            path_ref = ref("path", path)
+            authority_refs.append(path_ref)
+            changed_refs.append(path_ref)
+
+    added.sort()
+    removed.sort()
+    changed.sort()
     member_set_changed = bool(added or removed)
     values_changed = bool(member_set_changed or changed)
+    if member_set_changed:
+        changed_refs.append(membership_ref)
+    changed_refs.sort()
+    authority_refs.sort()
 
-    # Root refs are query identities: consumers can declare one file,
-    # the entire namespace, or both in the existing Composition DAG.
-    membership_ref = ref("members", prefix)
-    file_refs = [
-        ref("path", path) for path in sorted(set(added + removed + changed))
-    ]
-    changed_refs = sorted(
-        file_refs + ([membership_ref] if member_set_changed else [])
-    )
-    authority_refs = sorted(
-        [membership_ref] + [ref("path", path) for path in old.keys() | new.keys()]
-    )
     if member_set_changed != (before["memberSetDigest"] != after["memberSetDigest"]):
         raise ValueError("Git membership digest contradicts exact native paths")
     if values_changed != (before["memberValuesDigest"] != after["memberValuesDigest"]):
