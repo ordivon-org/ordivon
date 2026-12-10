@@ -24,22 +24,22 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def historical_game_source_digest(relative_path: str, source_revision: str) -> str:
+def historical_source_digest(owner_root: Path, relative_path: str, source_revision: str) -> str:
     """Read exact imported Git bytes without scanning or reviving retired source."""
     relative = Path(relative_path)
     if relative.is_absolute() or ".." in relative.parts or not relative.parts:
-        raise ValueError("invalid historical Game source path")
+        raise ValueError("invalid historical source path")
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
-        raise ValueError("historical Game source must use a full Git commit identity")
-    source_path = (GAME_ROOT.relative_to(MONOREPO_ROOT) / relative).as_posix()
+        raise ValueError("historical source must use a full Git commit identity")
+    source_path = (owner_root.relative_to(MONOREPO_ROOT) / relative).as_posix()
     try:
         source = subprocess.check_output(
-            ["git", "-C", str(MONOREPO_ROOT), "show", f"{source_revision}:{source_path}"],
+            ["git", "--no-replace-objects", "-C", str(MONOREPO_ROOT), "show", f"{source_revision}:{source_path}"],
             timeout=25,
         )
     except subprocess.CalledProcessError as error:
         raise AssertionError(
-            f"UNKNOWN historical Game source: {source_revision}:{source_path}; "
+            f"UNKNOWN historical source: {source_revision}:{source_path}; "
             "retrieve the exact Git object before qualification"
         ) from error
     return hashlib.sha256(source).hexdigest()
@@ -476,14 +476,29 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             self.assertTrue((root / "evidence" / "verification.json").is_file())
             self.assertNotEqual(rebound["requestDigest"], stale["requestDigest"])
 
+    def assert_historical_artifact_authorities(self, receipt, *, subject_contracts=False):
+        # Retained monorepo witness for the immutable historical receipt,
+        # not the original external run or an acceptance of current code.
+        revision = "e2757345aae3e4d38330d0f07c8eef45bbdf998f"
+        for value in receipt["artifactOwnedAuthorities"].values():
+            self.assertEqual(
+                historical_source_digest(ROOT, value["relativePath"], revision),
+                value["sha256"], value["relativePath"],
+            )
+        if subject_contracts:
+            for subject in receipt["subjects"]:
+                contract = subject["contract"]
+                self.assertEqual(
+                    historical_source_digest(ROOT, contract["relativePath"], revision),
+                    contract["sha256"], contract["relativePath"],
+                )
+
     def test_frozen_game_consumer_smoke_keeps_artifact_owned_authorities_exact(self):
         receipt = json.loads((ROOT / "artifact-delivery/consumer-acceptance/game-station-zero-still-image-r1.json").read_text())
         self.assertEqual(receipt["standing"], "CONSUMER_SMOKE_PASS_SHADOW_PROFILE")
         self.assertEqual(receipt["verification"]["serviceStatus"], "PASS")
         self.assertTrue(receipt["verification"]["decoderExactMatch"])
-        for value in receipt["artifactOwnedAuthorities"].values():
-            path = ROOT / value["relativePath"]
-            self.assertEqual(sha(path), value["sha256"], value["relativePath"])
+        self.assert_historical_artifact_authorities(receipt)
         self.assertEqual(receipt["externalSubject"]["identityStanding"], "EXACT_BYTES_OBSERVED_AT_CONSUMER_REVISION_NOT_ARTIFACT_OWNED")
 
     def test_frozen_wave_game_consumer_smoke_keeps_artifact_owned_authorities_exact(self):
@@ -491,9 +506,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertEqual(receipt["standing"], "CONSUMER_SMOKE_PASS_SHADOW_PROFILE")
         self.assertEqual(receipt["verification"]["serviceStatus"], "PASS")
         self.assertTrue(receipt["verification"]["decoderExactMatch"])
-        for value in receipt["artifactOwnedAuthorities"].values():
-            path = ROOT / value["relativePath"]
-            self.assertEqual(sha(path), value["sha256"], value["relativePath"])
+        self.assert_historical_artifact_authorities(receipt)
 
     def test_frozen_ogg_game_evidence_preserves_target_divergence_instead_of_claiming_acceptance(self):
         receipt=json.loads((ROOT/'artifact-delivery/consumer-acceptance/game-station-zero-ogg-vorbis-r1.json').read_text())
@@ -507,7 +520,8 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         # authority; the monorepo import commit preserves its exact bytes.
         self.assertEqual(
             game_evidence['sha256'],
-            historical_game_source_digest(
+            historical_source_digest(
+                GAME_ROOT,
                 game_evidence['relativePath'], '6847ebff6e0ed92b63dda3c2b67f94fb97ee3d70',
             ),
         )
@@ -515,10 +529,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertTrue(all(x['serviceCandidateStatus']=='PASS' for x in receipt['subjects']))
         self.assertTrue(all(x['browserStanding']=='TARGET_SAMPLE_BOUNDARY_DIVERGENCE_OBSERVED' for x in receipt['subjects']))
         self.assertTrue(all(x['firefoxSamples']-x['chromiumSamples']==128 for x in receipt['subjects']))
-        for value in receipt['artifactOwnedAuthorities'].values():
-            path=ROOT/value['relativePath'];self.assertEqual(sha(path),value['sha256'],value['relativePath'])
-        for subject in receipt['subjects']:
-            c=subject['contract'];self.assertEqual(sha(ROOT/c['relativePath']),c['sha256'],c['relativePath'])
+        self.assert_historical_artifact_authorities(receipt, subject_contracts=True)
 
     def test_frozen_svg_game_consumer_smoke_preserves_renderer_pixel_divergence(self):
         receipt=json.loads((ROOT/'artifact-delivery/consumer-acceptance/game-station-zero-svg-static-r1.json').read_text())
@@ -527,8 +538,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertTrue(all(x['intrinsicDimensionAgreement'] for x in receipt['subjects']))
         self.assertTrue(all(x['nonTransparentPixelCountAgreement'] for x in receipt['subjects']))
         self.assertTrue(all(not x['pixelChecksumAgreement'] for x in receipt['subjects']))
-        for value in receipt['artifactOwnedAuthorities'].values():
-            path=ROOT/value['relativePath'];self.assertEqual(sha(path),value['sha256'],value['relativePath'])
+        self.assert_historical_artifact_authorities(receipt)
 
     def test_frozen_tiled_game_consumer_smoke_keeps_native_authority_and_game_semantics_separate(self):
         receipt=json.loads((ROOT/'artifact-delivery/consumer-acceptance/game-station-zero-tiled-tmj-r1.json').read_text())
@@ -540,17 +550,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertEqual(receipt['nativeCrossFormatRoundTrip']['status'],'PASS')
         self.assertEqual(receipt['nativeRasterReadback']['status'],'PASS')
         self.assertEqual(receipt['gameMigrationEvidence']['layoutDigest'],'21efdf5b69858953aaef55abd0bb143f5eb24f5be8f3a3c3bcfe6cb86cc5b527')
-        # Imported monorepo source cut independently matched all four frozen
-        # Artifact authority digests. It is a retained witness, not the
-        # original external repository revision or a current-source constraint.
-        revision = "e2757345aae3e4d38330d0f07c8eef45bbdf998f"
-        for value in receipt["artifactOwnedAuthorities"].values():
-            path = (ROOT / value["relativePath"]).relative_to(MONOREPO_ROOT).as_posix()
-            source = subprocess.check_output(
-                ["git", "-C", str(MONOREPO_ROOT), "show", f"{revision}:{path}"],
-                timeout=25,
-            )
-            self.assertEqual(hashlib.sha256(source).hexdigest(), value["sha256"], path)
+        self.assert_historical_artifact_authorities(receipt)
 
     def test_frozen_aseprite_game_consumer_smoke_separates_native_and_game_owned_metadata(self):
         receipt=json.loads((ROOT/'artifact-delivery/consumer-acceptance/game-station-zero-aseprite-horizontal-sheet-r1.json').read_text())
@@ -563,10 +563,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         self.assertTrue(all(x['nativeDeterministicExport']=='PASS' for x in receipt['subjects']))
         self.assertTrue(all(x['derivedPngProfileStatus']=='PASS' for x in receipt['subjects']))
         self.assertTrue(all(x['runtimeDerivative']['sha256']==x['derivativeIdentity']['generatedPngSha256'] for x in receipt['subjects']))
-        for value in receipt['artifactOwnedAuthorities'].values():
-            path=ROOT/value['relativePath'];self.assertEqual(sha(path),value['sha256'],value['relativePath'])
-        for x in receipt['subjects']:
-            c=x['contract'];self.assertEqual(sha(ROOT/c['relativePath']),c['sha256'],c['relativePath'])
+        self.assert_historical_artifact_authorities(receipt, subject_contracts=True)
 
     def test_frozen_glb_game_consumer_smokes_keep_profile_boundaries_exact(self):
         for name, profile_id in [
@@ -582,15 +579,7 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             self.assertEqual(receipt["verification"]["assimpStatus"],"PASS")
             self.assertEqual(receipt["verification"]["blenderStatus"],"PASS")
             self.assertEqual(receipt["verification"]["godotStatus"],"PASS")
-            # Historical source identity, not a permanent pin on the current verifier.
-            revision = "e2757345aae3e4d38330d0f07c8eef45bbdf998f"
-            for value in receipt["artifactOwnedAuthorities"].values():
-                path = (ROOT / value["relativePath"]).relative_to(MONOREPO_ROOT).as_posix()
-                source = subprocess.check_output(
-                    ["git", "-C", str(MONOREPO_ROOT), "show", f"{revision}:{path}"],
-                    timeout=25,
-                )
-                self.assertEqual(hashlib.sha256(source).hexdigest(), value["sha256"], path)
+            self.assert_historical_artifact_authorities(receipt)
             self.assertEqual(receipt["externalSubject"]["identityStanding"],"EXACT_BYTES_OBSERVED_AT_CONSUMER_REVISION_NOT_ARTIFACT_OWNED")
 
     def test_frozen_game_godot_linux_elf_release_preserves_producer_and_artifact_authorities(self):
@@ -607,13 +596,10 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
         for kind,value in receipt['artifactOwnedAuthorities'].items():
             path=ROOT/value['relativePath']
             if kind == 'verifier':
-                historical_path='capabilities/artifact/'+value['relativePath']
-                historical_bytes=subprocess.check_output(
-                    ['git','--no-replace-objects','-C',str(MONOREPO_ROOT),
-                     'show',f'{original_source_cut}:{historical_path}'],
-                    timeout=20)
-                self.assertEqual(hashlib.sha256(historical_bytes).hexdigest(),
-                                 value['sha256'], historical_path)
+                self.assertEqual(
+                    historical_source_digest(ROOT, value["relativePath"], original_source_cut),
+                    value["sha256"], value["relativePath"],
+                )
             else:
                 self.assertEqual(sha(path),value['sha256'],value['relativePath'])
         # Archived Game source is not part of the current Artifact source
@@ -629,7 +615,8 @@ class ArtifactVerifyServiceTests(unittest.TestCase):
             receipt['producerEvidence']['harness'],
             receipt['producerEvidence']['acceptedReproducibilityBoundary'],
         ):
-            observed = historical_game_source_digest(
+            observed = historical_source_digest(
+                GAME_ROOT,
                 evidence['relativePath'], 'a6b1a0a7c6a6c3ce6fdb5a6ae42259159f1d3c30',
             )
             self.assertEqual(observed, evidence['sha256'], evidence['relativePath'])
