@@ -1,0 +1,435 @@
+#!/usr/bin/python3 -I
+"""Site operator only; one preinstalled Binance observer, never a general credential or PDP API."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+CONFIG = Path("/etc/ordivon/gateway/finance-observer.json")
+SOURCE = Path("/root/.config/ordivon/secrets/binance/observer")
+STORE = Path("/etc/credstore.encrypted")
+POLICY = Path("/etc/ordivon/security/gateway-authzen/trusted-issuer.json")
+PDP = "ordivon-security-gateway-authzen.service"
+SOCKET = "ordivon-finance-binance-read.socket"
+GRANTS = "gateway_finance_binance_observer_grants"
+ACTION = "finance.binance.read_account_configuration"
+CARRIER = {
+    "api_key": "api-key",
+    "private.pem": "private-pem",
+    "generation": "generation",
+}
+HEX = "[0-9a-f]{32}"
+CUT = "sha256:[0-9a-f]{64}"
+IDENTITY = "principal:cf-access:[0-9a-f]{64}"
+
+
+class Blocked(Exception):
+    pass
+
+
+def require(value, code):
+    if not value:
+        raise Blocked(code)
+
+
+def regular(path, code, *, secret=False, limit=1048576):
+    # All names are fixed and the path traverses only root-controlled directories.
+    try:
+        for p in reversed(path.parents):
+            s = p.lstat()
+            require(
+                stat.S_ISDIR(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022,
+                code,
+            )
+        s = path.lstat()
+        require(
+            stat.S_ISREG(s.st_mode)
+            and s.st_uid == 0
+            and 0 < s.st_size <= limit
+            and not s.st_mode & (0o077 if secret else 0o022),
+            code,
+        )
+        return s
+    except OSError:
+        raise Blocked(code) from None
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "DUPLICATE_JSON_FIELD")
+    return obj
+
+
+def read_json(p, code):
+    regular(p, code)
+    try:
+        value = json.loads(p.read_bytes(), object_pairs_hook=unique)
+        require(isinstance(value, dict), code)
+        return value
+    except (ValueError, UnicodeError, RecursionError):
+        raise Blocked(code) from None
+
+
+def configure_grant(data, cfg, intent, now, issued):
+    security = data["ordivon"]["security"]
+    require(
+        set(intent)
+        == {
+            "issuer",
+            "principalId",
+            "requestId",
+            "carrierGeneration",
+            "workerRelease",
+            "validFrom",
+            "validUntil",
+        },
+        "BINDING_CONFLICT",
+    )
+    require(
+        intent["issuer"] == security["gateway_artifact_config"]["cf_issuer"]
+        and isinstance(intent["issuer"], str)
+        and intent["issuer"].startswith("https://")
+        and isinstance(intent["principalId"], str)
+        and re.fullmatch(IDENTITY, intent["principalId"]),
+        "ORIGINAL_SUBJECT_NOT_BOUND",
+    )
+    for k, rx in (
+        ("requestId", HEX),
+        ("carrierGeneration", HEX),
+        ("workerRelease", CUT),
+    ):
+        require(
+            isinstance(cfg[k], str)
+            and re.fullmatch(rx, cfg[k])
+            and intent[k] == cfg[k],
+            "BINDING_CONFLICT",
+        )
+    start, end = intent["validFrom"], intent["validUntil"]
+    require(
+        type(start) is int
+        and type(end) is int
+        and 0 < end - start <= 120
+        and start <= now < end,
+        "GRANT_NOT_CURRENT",
+    )
+    target = dict(
+        intent,
+        active=True,
+        role="operator",
+        action=ACTION,
+        purpose="futures_account_configuration",
+        nodeId="linux-pg",
+    )
+    all_grants = security.get(GRANTS, [])
+    require(
+        isinstance(all_grants, list) and all(isinstance(g, dict) for g in all_grants),
+        "POLICY_DATA_INVALID",
+    )
+    records = [g for g in all_grants if g.get("requestId") == cfg["requestId"]]
+    if records:
+        require(len(records) == 1, "BINDING_CONFLICT")
+        require(records[0].get("active") is True, "GRANT_REVOKED")
+        require(records[0] == target, "BINDING_CONFLICT")
+        return False
+    require(not issued, "GRANT_REMOVED_OR_NOT_COMMITTED")
+    security[GRANTS] = [*all_grants, target]
+    return True
+
+
+def call(argv, code, *, data=None, output=False):
+    try:
+        return subprocess.run(
+            argv,
+            input=data or b"",
+            stdout=subprocess.PIPE if output else subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=35,
+            check=True,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Blocked(code) from None
+
+
+def unit(name, prop):
+    return (
+        call(
+            ["/usr/bin/systemctl", "show", "-p", prop, "--value", name],
+            "SYSTEM_MANAGER_UNAVAILABLE",
+            output=True,
+        )
+        .decode()
+        .strip()
+    )
+
+
+def hashfile(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def sync_dir(p):
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish_json(path, obj, *, replace=False):
+    # The cooperative operator transaction locks the existing Security config directory.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".finance-observer-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(
+                json.dumps(obj, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+            )
+            f.flush()
+            os.fsync(f.fileno())
+        if replace:
+            os.replace(tmp, path)
+        else:
+            os.link(tmp, path)
+        sync_dir(path.parent)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def slots():
+    return {
+        k: STORE / ("ordivon-finance-binance-observer-" + v) for k, v in CARRIER.items()
+    }
+
+
+def bind_material(cfg, marker, apply):
+    sources = {}
+    for k in ("api_key", "private.pem"):
+        st = regular(
+            SOURCE / k,
+            "REGISTERED_" + CARRIER[k].upper().replace("-", "_") + "_UNAVAILABLE",
+            secret=True,
+            limit=16384,
+        )
+        sources[k] = [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size]
+    outputs = slots()
+    if marker is not None:
+        require(
+            marker.get("sources") == sources and marker.get("binding") == cfg,
+            "BINDING_CONFLICT",
+        )
+        for k, p in outputs.items():
+            regular(p, "ENCRYPTED_CARRIER_INCOMPLETE", secret=True)
+            require(hashfile(p) == marker["encrypted"][k], "ENCRYPTED_CARRIER_CHANGED")
+        return
+    require(
+        not any(p.exists() or p.is_symlink() for p in outputs.values()),
+        "UNOWNED_CARRIER_CONFLICT",
+    )
+    require(apply, "CREDENTIAL_BINDING_MISSING")
+    # Prepare all ciphertexts before publishing. Native systemd owns encryption. Never read/print plaintext.
+    with tempfile.TemporaryDirectory(dir=STORE, prefix=".observer-") as td:
+        prepared = {}
+        for short in outputs:
+            p = Path(td) / short
+            arg = "-" if short == "generation" else str(SOURCE / short)
+            call(
+                [
+                    "/usr/bin/systemd-creds",
+                    "--with-key=host",
+                    "--name=" + short,
+                    "encrypt",
+                    arg,
+                    str(p),
+                ],
+                "NATIVE_CREDENTIAL_ENCRYPTION_FAILED",
+                data=cfg["carrierGeneration"].encode() if arg == "-" else None,
+            )
+            os.chmod(p, 0o600)
+            with p.open("rb") as stream:
+                os.fsync(stream.fileno())
+            prepared[short] = hashfile(p)
+        for k in sources:
+            st = regular(
+                SOURCE / k, "REGISTERED_SOURCE_CHANGED", secret=True, limit=16384
+            )
+            require(
+                sources[k] == [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size],
+                "REGISTERED_SOURCE_CHANGED",
+            )
+        for k, dest in outputs.items():
+            os.link(Path(td) / k, dest)
+        sync_dir(STORE)
+        publish_json(
+            STORE / ".ordivon-finance-observer-binding.json",
+            {"binding": cfg, "sources": sources, "encrypted": prepared},
+        )
+
+
+def operate(principal, apply):
+    cfg = read_json(CONFIG, "GATEWAY_BINDING_NOT_INSTALLED")
+    require(
+        set(cfg)
+        == {
+            "requestId",
+            "carrierGeneration",
+            "workerRelease",
+            "workspaceId",
+            "issuerDigest",
+        }
+        and all(
+            isinstance(cfg[k], str) and re.fullmatch(rx, cfg[k])
+            for k, rx in (
+                ("requestId", HEX),
+                ("carrierGeneration", HEX),
+                ("workerRelease", CUT),
+                ("workspaceId", r"ws-[A-Za-z0-9_-]{1,100}"),
+                ("issuerDigest", CUT),
+            )
+        ),
+        "GATEWAY_BINDING_INVALID",
+    )
+    launcher = Path("/usr/local/bin/ordivon-finance-observer-issuer")
+    regular(launcher, "ISSUER_NOT_INSTALLED")
+    require(
+        "sha256:" + hashfile(launcher) == cfg["issuerDigest"], "ISSUER_RELEASE_MISMATCH"
+    )
+    exe = unit("ordivon-finance-binance-read@check.service", "ExecStart")
+    m = re.search(
+        r"path=(/opt/ordivon/finance-observer/releases/[0-9a-f]{40})/\.venv/bin/python(?:[ ;])",
+        exe,
+    )
+    require(m, "WORKER_UNIT_NOT_INSTALLED")
+    selector = Path(m[1]) / "release-identity"
+    regular(selector, "WORKER_RELEASE_NOT_INSTALLED")
+    require(
+        selector.read_text().strip() == cfg["workerRelease"], "WORKER_RELEASE_MISMATCH"
+    )
+    require(
+        unit("ordivon-gateway.service", "ActiveState") == "active", "GATEWAY_NOT_ACTIVE"
+    )
+    security = POLICY.parent
+    regular(POLICY, "SECURITY_POLICY_NOT_INSTALLED", secret=True)
+    fd = os.open(security, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if apply else fcntl.LOCK_SH)
+        data = read_json(POLICY, "SECURITY_POLICY_NOT_INSTALLED")
+        before = hashfile(POLICY)
+        st = POLICY.stat()
+        require(
+            st.st_gid == 0
+            and stat.S_IMODE(st.st_mode) == 0o600
+            and not os.listxattr(POLICY),
+            "POLICY_METADATA_NEEDS_SITE_OPERATOR",
+        )
+        if not STORE.exists():
+            require(apply, "CREDENTIAL_BINDING_MISSING")
+            STORE.mkdir(mode=0o700)
+        s = STORE.lstat()
+        require(
+            stat.S_ISDIR(s.st_mode) and not s.st_mode & 0o022 and s.st_uid == 0,
+            "UNTRUSTED_CREDENTIAL_STORE",
+        )
+        record = STORE / ".ordivon-finance-observer-binding.json"
+        receipt = STORE / (".ordivon-finance-read-" + cfg["requestId"] + ".json")
+        issued = receipt.exists()
+        now = int(time.time())
+        grant_intent = read_json(receipt, "GRANT_RECEIPT_INVALID") if issued else None
+        if not issued:
+            existing = data["ordivon"]["security"].get(GRANTS, [])
+            require(isinstance(existing, list), "POLICY_DATA_INVALID")
+            same = [
+                g
+                for g in existing
+                if isinstance(g, dict) and g.get("requestId") == cfg["requestId"]
+            ]
+            # An out-of-band grant is not adopted, renewed or overwritten.
+            require(not same, "UNOWNED_GRANT_CONFLICT")
+            grant_intent = {
+                k: cfg[k] for k in ("requestId", "carrierGeneration", "workerRelease")
+            }
+            grant_intent.update(
+                principalId=principal,
+                issuer=data["ordivon"]["security"]["gateway_artifact_config"][
+                    "cf_issuer"
+                ],
+                validFrom=now,
+                validUntil=now + 120,
+            )
+        require(grant_intent["principalId"] == principal, "BINDING_CONFLICT")
+        change = configure_grant(data, cfg, grant_intent, now, issued)
+        bind_material(
+            cfg,
+            read_json(record, "CREDENTIAL_BINDING_INVALID")
+            if record.exists()
+            else None,
+            apply,
+        )
+        if change:
+            require(apply, "GRANT_NOT_CONFIGURED")
+            require(time.time() < grant_intent["validUntil"], "GRANT_NOT_CURRENT")
+            require(hashfile(POLICY) == before, "POLICY_CHANGED_DURING_PROVISION")
+            # Publish the spent identity first. A crash may require settlement, never implicit re-grant.
+            publish_json(receipt, grant_intent)
+            publish_json(POLICY, data, replace=True)
+        # LoadCredential is a service-start snapshot. Writing /etc alone is not readiness.
+        snapshot = Path("/run/credentials") / PDP / "trusted-issuer"
+
+        def loaded():
+            try:
+                return (
+                    snapshot.is_file() and snapshot.read_bytes() == POLICY.read_bytes()
+                )
+            except OSError:
+                return False
+
+        if not loaded():
+            require(apply, "PDP_SNAPSHOT_NOT_LOADED")
+            call(["/usr/bin/systemctl", "restart", PDP], "PDP_RELOAD_FAILED")
+        require(
+            unit(PDP, "ActiveState") == "active" and loaded(), "PDP_SNAPSHOT_NOT_LOADED"
+        )
+        if unit(SOCKET, "ActiveState") != "active":
+            require(apply, "WORKER_SOCKET_NOT_ACTIVE")
+            call(["/usr/bin/systemctl", "start", SOCKET], "WORKER_SOCKET_START_FAILED")
+        require(unit(SOCKET, "ActiveState") == "active", "WORKER_SOCKET_NOT_ACTIVE")
+        require(time.time() < grant_intent["validUntil"], "GRANT_NOT_CURRENT")
+        # A local operator is NOT the original authenticated Gateway subject; don't sign or forge its proof.
+        return {
+            "state": "Installed",
+            "reason": "AWAITING_ORIGINAL_GATEWAY_READ",
+            "policySnapshotLoaded": True,
+            "workerSocketActive": True,
+            "validUntil": grant_intent["validUntil"],
+            "requestId": cfg["requestId"],
+        }
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "operation", choices=("check", "apply"), nargs="?", default="check"
+    )
+    parser.add_argument(
+        "--principal",
+        required=True,
+        help="Original, previously verified Cloudflare Gateway principal (not a JWT).",
+    )
+    args = parser.parse_args()
+    try:
+        require(re.fullmatch(IDENTITY, args.principal), "ORIGINAL_SUBJECT_NOT_BOUND")
+        require(os.geteuid() == 0, "SITE_OPERATOR_REQUIRED")
+        print(json.dumps(operate(args.principal, args.operation == "apply")))
+    except (OSError, ValueError, KeyError, TypeError, Blocked) as exc:
+        # Errors, input bytes, identity and policy contents must not enter operator Job output.
+        code = str(exc) if isinstance(exc, Blocked) else "SITE_CONFIGURATION_INCOMPLETE"
+        print(json.dumps({"state": "NotReady", "reason": code}))
+        raise SystemExit(2)

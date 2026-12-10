@@ -40,5 +40,7 @@ git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer
   sed -e "s|@COMMIT@|$commit|g" -e "s|@ROUTE_SHA256@|$route_sha|g" > "$out/ordivon-finance-observer-issuer"
 chmod 0755 "$out/ordivon-finance-observer-issuer"
 printf 'sha256:%s\n' "$(sha256sum < "$out/ordivon-finance-observer-issuer" | cut -d' ' -f1)" > "$out/issuer-digest"
+git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/provision" > "$out/ordivon-finance-binance-provision"
+chmod 0700 "$out/ordivon-finance-binance-provision"
 # No current symlink, network authorization, running identity, or install receipt is asserted.
 printf 'activation=NOT_PERFORMED\n'

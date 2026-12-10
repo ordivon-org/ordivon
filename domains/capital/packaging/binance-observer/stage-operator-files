@@ -10,6 +10,7 @@ sha=$(cat "$release/source-commit"); selector=$(cat "$release/release-identity")
 [[ $launcher == "sha256:$(sha256sum < "$release/ordivon-finance-observer-issuer" | cut -d' ' -f1)" ]]
 mkdir "$dst"; mkdir -p "$dst"/{usr/local/bin,usr/lib/{systemd/system,sysusers.d,tmpfiles.d},etc/{ordivon/gateway,systemd/system/ordivon-gateway.service.d}}
 install -m0755 "$release/ordivon-finance-observer-issuer" "$dst/usr/local/bin/ordivon-finance-observer-issuer"
+install -Dm0700 "$release/ordivon-finance-binance-provision" "$dst/usr/local/sbin/ordivon-finance-binance-provision"
 install -m0644 "$release/ordivon-finance-binance-read.socket" "$release/ordivon-finance-binance-read@.service" "$dst/usr/lib/systemd/system/"
 cat > "$dst/usr/lib/sysusers.d/ordivon-finance-observer.conf" <<'SYS'
 g ordivon-finance-link -
