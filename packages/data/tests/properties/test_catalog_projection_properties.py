@@ -7,7 +7,9 @@ import json
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import UUID
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -107,3 +109,69 @@ def test_owner_projection_composes_and_is_invariant_under_source_permutation(ide
     reformatted, reformatted_digest = project_odps(rendered)
     assert original == reformatted
     assert digest != reformatted_digest
+
+
+def _product(identity: str, version: str, ports: list[dict[str, str]]) -> bytes:
+    return json.dumps({
+        "apiVersion": "v1.1.0", "kind": "DataProduct", "status": "active",
+        "id": identity, "version": version, "name": "product",
+        "outputPorts": ports,
+    }).encode()
+
+
+def _uuid_spellings(value: UUID) -> tuple[str, ...]:
+    return (str(value), str(value).upper(), value.hex, "{" + str(value) + "}", value.urn)
+
+
+@given(st.uuids(), st.uuids(), st.booleans(), st.booleans())
+@settings(max_examples=100, derandomize=True, database=None, deadline=None)
+def test_product_version_identity_quotient(
+    first: UUID, other: UUID, same_identity: bool, same_version: bool
+) -> None:
+    second = first if same_identity else other
+    revision = "v1" if same_version else "v2"
+    ports = [{"name": "output"}]
+    left = _product(str(first), "v1", ports)
+    assert project_catalog([left])["dcat:dataset"][0]["@id"] == first.urn
+    for spelling in _uuid_spellings(second):
+        right = _product(spelling, revision, ports)
+        assert project_catalog([right])["dcat:dataset"][0]["@id"] == second.urn
+        for sources in ([left, right], [right, left]):
+            if first == second and revision == "v1":
+                with pytest.raises(ValueError):
+                    project_catalog(sources)
+            else:
+                datasets = project_catalog(sources)["dcat:dataset"]
+                assert sorted((d["dct:identifier"], d["dcat:version"]) for d in datasets) == sorted(
+                    [(str(first), "v1"), (spelling, revision)]
+                )
+
+
+@given(st.uuids(), st.uuids(), st.booleans(), st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=1, max_size=16))
+@settings(max_examples=100, derandomize=True, database=None, deadline=None)
+def test_port_identity_quotient_and_opaque_spelling(
+    first: UUID, other: UUID, same_identity: bool, opaque_suffix: str
+) -> None:
+    second = first if same_identity else other
+
+    def ports_for(a: str, b: str) -> list[dict[str, str]]:
+        return [{"name": "first", "id": a}, {"name": "second", "id": b}]
+
+    for spelling in _uuid_spellings(second):
+        pair = ports_for(str(first), spelling)
+        for ports in (pair, pair[::-1]):
+            for port, identity in zip(ports, (first, second) if ports is pair else (second, first), strict=True):
+                only, _ = project_odps(_product("product", "v1", [port]))
+                assert only["dcat:distribution"][0]["@id"] == identity.urn
+            if first == second:
+                with pytest.raises(ValueError):
+                    project_odps(_product("product", "v1", ports))
+            else:
+                dataset, _ = project_odps(_product("product", "v1", ports))
+                assert {p["@id"] for p in dataset["dcat:distribution"]} == {first.urn, second.urn}
+
+    opaque = "port-" + opaque_suffix
+    pair = ports_for(opaque, opaque.upper())
+    for ports in (pair, pair[::-1]):
+        dataset, _ = project_odps(_product("product", "v1", ports))
+        assert {p["dct:identifier"] for p in dataset["dcat:distribution"]} == {opaque, opaque.upper()}
