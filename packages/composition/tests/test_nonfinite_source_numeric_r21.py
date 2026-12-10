@@ -8,11 +8,15 @@ representation boundary, not actual installed effects or mathematical proof.
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
-from ordivon_composition.cognitive_circuit_r1 import CircuitContractError
+from ordivon_composition.cognitive_circuit_r1 import CircuitContractError, canonical_digest
 from ordivon_composition.cognitive_circuit_r1 import _load_json as circuit_load
 from ordivon_composition.interface_contract_r2 import _load_json as interface_load
 from ordivon_composition.successor_contract_r1 import _load_json as successor_load
@@ -23,96 +27,106 @@ from ordivon_composition.verification_obligation_r1 import (
     _load_task_local_json_list,
 )
 
+READERS = [
+    *[
+        (
+            read,
+            '{"contract":{"evidence":{"weight":%s}}}',
+            lambda value: value["contract"]["evidence"]["weight"],
+        )
+        for read in (circuit_load, interface_load, successor_load, obligation_load)
+    ],
+    (
+        _load_task_local_json_list,
+        '[{"claim":{"weight":%s}}]',
+        lambda value: value[0]["claim"]["weight"],
+    ),
+]
 
-@pytest.mark.parametrize("load", (circuit_load, interface_load, successor_load, obligation_load))
-@pytest.mark.parametrize("overflow", ("1e309", "-1e309"))
-def test_nested_object_source_rejects_nonfinite_json_number(
-    tmp_path: Path, load, overflow: str
+
+@pytest.mark.parametrize("read,wrapper,project", READERS)
+@pytest.mark.parametrize(
+    "lexeme,diagnostic",
+    [
+        ("1e309", "non-finite JSON number"),
+        ("-1e309", "non-finite JSON number"),
+        ("1e-324", "lossy JSON numeric evidence"),
+        ("-1e-400", "lossy JSON numeric evidence"),
+        ("0.10000000000000001", "lossy JSON numeric evidence"),
+        ("9007199254740993.0", "lossy JSON numeric evidence"),
+        ("1.0000000000000001", "lossy JSON numeric evidence"),
+        ("9" * 4301, "JSON integer exceeds evidence digit bound"),
+        ("-" + "9" * 4301, "JSON integer exceeds evidence digit bound"),
+        (r'"\ud800"', "invalid Unicode scalar"),
+        (r'"\udfff"', "invalid Unicode scalar"),
+    ],
+)
+def test_all_evidence_consumers_refuse_nonrepresentable_values(
+    tmp_path: Path, read, wrapper, project, lexeme, diagnostic
 ) -> None:
-    source = tmp_path / "contract.json"
-    source.write_text('{"contract":{"evidence":{"weight":' + overflow + "}}}", encoding="utf-8")
-    with pytest.raises(CircuitContractError, match="non-finite JSON number"):
-        load(source)
+    source = tmp_path / "evidence.json"
+    source.write_text(wrapper % lexeme, encoding="utf-8")
+    with pytest.raises(CircuitContractError, match=diagnostic):
+        read(source)
 
 
-@pytest.mark.parametrize("overflow", ("1e309", "-1e309"))
-def test_task_local_proof_array_rejects_nonfinite_json_number(
-    tmp_path: Path, overflow: str
+@pytest.mark.parametrize("read,wrapper,project", READERS)
+def test_all_shared_evidence_inputs_reject_non_utf8_bytes(
+    tmp_path: Path, read, wrapper, project
 ) -> None:
-    source = tmp_path / "obligations.json"
-    source.write_text('[{"claim":{"weight":' + overflow + "}}]", encoding="utf-8")
-    with pytest.raises(CircuitContractError, match="non-finite JSON number"):
-        _load_task_local_json_list(source)
+    source = tmp_path / "bytes.json"
+    source.write_bytes(wrapper.encode("utf-8") % b'"\xff"')
+    with pytest.raises(CircuitContractError, match="invalid UTF-8"):
+        read(source)
+
+
+@pytest.mark.parametrize("read,wrapper,project", READERS)
+@pytest.mark.parametrize(
+    "lexeme",
+    ("0.0", "-0.0", "0.1", "9007199254740992.0", "1.0", "1e0", "1.000", "0.10", "1e308"),
+)
+def test_equivalent_numeric_lexemes_preserve_float_and_digest(
+    tmp_path: Path, read, wrapper, project, lexeme
+) -> None:
+    source = tmp_path / "numeric.json"
+    source.write_text(wrapper % lexeme, encoding="utf-8")
+    actual = read(source)
+    value = project(actual)
+    assert isinstance(value, float) and math.isfinite(value)
+    assert Decimal(str(value)) == Decimal(lexeme)
+    source.write_text(wrapper % repr(float(lexeme)), encoding="utf-8")
+    assert canonical_digest(read(source)) == canonical_digest(actual)
 
 
 def test_finite_numeric_input_remains_accepted(tmp_path: Path) -> None:
+    # Preserve the independent original multi-field witness, not just each scalar.
     source = tmp_path / "contract.json"
     source.write_text('{"value":1e308,"zero":-0.0}', encoding="utf-8")
     actual = circuit_load(source)
     assert math.isfinite(actual["value"]) and actual["value"] > 0
     assert actual["zero"] == 0
-
     source.write_text('[{"value":1e308,"zero":-0.0}]', encoding="utf-8")
     array = _load_task_local_json_list(source)
     assert math.isfinite(array[0]["value"])
 
 
-# These lexical pairs are mathematically DISTINCT decimal values, but the
-# platform float parser merges each pair into one identical digest. Refuse
-# only the lossy input; equivalent decimal spellings remain legal.
-@pytest.mark.parametrize(
-    "lossy,canonical",
-    [
-        ("1e-324", "0.0"),
-        ("-1e-400", "-0.0"),
-        ("0.10000000000000001", "0.1"),
-        ("9007199254740993.0", "9007199254740992.0"),
-        ("1.0000000000000001", "1.0"),
-    ],
+@pytest.mark.parametrize("read,wrapper,project", READERS)
+@settings(max_examples=48, deadline=None, derandomize=True, database=None)
+@given(
+    coefficient=st.integers(min_value=-999999, max_value=999999),
+    exponent=st.integers(min_value=-10, max_value=10),
 )
-@pytest.mark.parametrize("load", (circuit_load, interface_load, successor_load, obligation_load))
-def test_shared_object_evidence_parser_refuses_float_precision_alias(
-    tmp_path: Path, load, lossy: str, canonical: str
-) -> None:
-    source = tmp_path / "evidence.json"
-    source.write_text('{"gate":{"weight":' + lossy + "}}", encoding="utf-8")
-    with pytest.raises(CircuitContractError, match="lossy JSON numeric evidence"):
-        load(source)
-    source.write_text('{"gate":{"weight":' + canonical + "}}", encoding="utf-8")
-    assert isinstance(load(source)["gate"]["weight"], float)
-
-
-@pytest.mark.parametrize(
-    "lossy,canonical",
-    [
-        ("1e-324", "0.0"),
-        ("0.10000000000000001", "0.1"),
-        ("9007199254740993.0", "9007199254740992.0"),
-    ],
-)
-def test_shared_obligation_array_parser_refuses_float_precision_alias(
-    tmp_path: Path, lossy: str, canonical: str
-) -> None:
-    from ordivon_composition.cognitive_circuit_r1 import canonical_digest
-
-    source = tmp_path / "obligations.json"
-    source.write_text('[{"weight":' + lossy + "}]", encoding="utf-8")
-    with pytest.raises(CircuitContractError, match="lossy JSON numeric evidence"):
-        _load_task_local_json_list(source)
-    source.write_text('[{"weight":' + canonical + "}]", encoding="utf-8")
-    decoded = _load_task_local_json_list(source)
-    assert canonical_digest(decoded) == canonical_digest([{"weight": float(canonical)}])
-
-
-@pytest.mark.parametrize("equivalent", ("1.0", "1e0", "1.000", "0.10", "1e308", "-0.0"))
-def test_numeric_equivalent_lexemes_keep_original_float_consumer(
-    tmp_path: Path, equivalent: str
-) -> None:
-    source = tmp_path / "numeric.json"
-    source.write_text('{"weight":' + equivalent + "}", encoding="utf-8")
-    parsed = circuit_load(source)
-    assert isinstance(parsed["weight"], float)
-    assert math.isfinite(parsed["weight"])
+@example(coefficient=-15, exponent=-1)
+def test_numeric_representation_law(read, wrapper, project, coefficient, exponent):
+    # Independent exact decimal oracle over a finite, representable domain.
+    expected = Decimal(coefficient).scaleb(exponent)
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / "number.json"
+        source.write_text(wrapper % f"{coefficient}e{exponent}", encoding="utf-8")
+        observed = read(source)
+        assert Decimal(str(project(observed))) == expected
+        source.write_text(wrapper % f"{expected:.11f}", encoding="utf-8")
+        assert canonical_digest(read(source)) == canonical_digest(observed)
 
 
 @pytest.mark.parametrize(
@@ -142,66 +156,6 @@ def test_native_consumers_refuse_lossy_evidence_before_hash_or_proof(
     assert "lossy JSON numeric evidence" in result.stderr
     assert "Traceback" not in result.stderr
     assert result.stdout == ""
-
-
-@pytest.mark.parametrize("load", (circuit_load, interface_load, successor_load, obligation_load))
-@pytest.mark.parametrize("integer", ("9" * 4301, "-" + "9" * 4301))
-def test_shared_object_reader_rejects_unbounded_integer_evidence(
-    tmp_path: Path, load, integer: str
-) -> None:
-    source = tmp_path / "identity.json"
-    source.write_text('{"proof":{"value":' + integer + "}}", encoding="utf-8")
-    with pytest.raises(CircuitContractError, match="JSON integer exceeds evidence digit bound"):
-        load(source)
-
-
-@pytest.mark.parametrize("integer", ("9" * 4301, "-" + "9" * 4301))
-def test_shared_proof_array_rejects_unbounded_integer_evidence(
-    tmp_path: Path, integer: str
-) -> None:
-    source = tmp_path / "identity.json"
-    source.write_text('[{"proof":' + integer + "}]")
-    with pytest.raises(CircuitContractError, match="JSON integer exceeds evidence digit bound"):
-        _load_task_local_json_list(source)
-
-
-@pytest.mark.parametrize(
-    "read,wrapper",
-    [
-        (circuit_load, '{"k":%s}'),
-        (interface_load, '{"k":%s}'),
-        (successor_load, '{"k":%s}'),
-        (obligation_load, '{"k":%s}'),
-        (_load_task_local_json_list, '[{"k":%s}]'),
-    ],
-)
-@pytest.mark.parametrize("surrogate", (r'"\ud800"', r'"\udfff"'))
-def test_all_shared_evidence_inputs_reject_unpaired_unicode_scalars(
-    tmp_path: Path, read, wrapper: str, surrogate: str
-) -> None:
-    source = tmp_path / "unicode.json"
-    source.write_text(wrapper % surrogate, encoding="utf-8")
-    with pytest.raises(CircuitContractError, match="invalid Unicode scalar"):
-        read(source)
-
-
-@pytest.mark.parametrize(
-    "read,wrapper",
-    [
-        (circuit_load, b'{"k":"\xff"}'),
-        (interface_load, b'{"k":"\xff"}'),
-        (successor_load, b'{"k":"\xff"}'),
-        (obligation_load, b'{"k":"\xff"}'),
-        (_load_task_local_json_list, b'[{"k":"\xff"}]'),
-    ],
-)
-def test_all_shared_evidence_inputs_reject_non_utf8_bytes(
-    tmp_path: Path, read, wrapper: bytes
-) -> None:
-    source = tmp_path / "bytes.json"
-    source.write_bytes(wrapper)
-    with pytest.raises(CircuitContractError, match="invalid UTF-8"):
-        read(source)
 
 
 @pytest.mark.parametrize("load", (circuit_load, interface_load, successor_load, obligation_load))

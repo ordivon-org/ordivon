@@ -7,6 +7,7 @@ import sys
 import unittest
 
 from tools.repo import exhaustive_coverage as M
+from tools.repo.source_history_test_support import git
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -215,12 +216,9 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), *args], text=True).strip()
-            git("init", "-q")
-            git("config", "user.name", "Inverse witness fixture")
-            git("config", "user.email", "inverse@example.invalid")
+            git(repo, "init", "-q")
+            git(repo, "config", "user.name", "Inverse witness fixture")
+            git(repo, "config", "user.email", "inverse@example.invalid")
             for name, content in {
                 "target-resource.md": "target-resource.md self reference\n",
                 "unreferenced-resource.md": "historical design intent\n",
@@ -230,9 +228,9 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
                 "dynamic.py": 'name = "unreferenced" + "-resource.md"\n',
             }.items():
                 (repo / name).write_text(content)
-            git("add", "-A")
-            git("commit", "-qm", "fixture")
-            cut = git("rev-parse", "HEAD")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "fixture")
+            cut = git(repo, "rev-parse", "HEAD")
             queries = M.exact_git_reference_hints(
                 repo, cut, ["target-resource.md", "unreferenced-resource.md",
                             "only-document.md", "missing-resource.md"],
@@ -262,19 +260,16 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), *args], text=True).strip()
-            git("init", "-q")
-            git("config", "user.name", "Inverse witness fixture")
-            git("config", "user.email", "inverse@example.invalid")
+            git(repo, "init", "-q")
+            git(repo, "config", "user.name", "Inverse witness fixture")
+            git(repo, "config", "user.email", "inverse@example.invalid")
             (repo / "target-resource.md").write_text("target content\n")
             name = "native\nconsumer.py"
             (repo / name).write_text("# target-resource.md\n# target-resource.md\n")
-            git("add", "-A")
-            git("commit", "-qm", "fixture")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "fixture")
             query = M.exact_git_reference_hints(
-                repo, git("rev-parse", "HEAD"), ["target-resource.md"])["queries"][0]
+                repo, git(repo, "rev-parse", "HEAD"), ["target-resource.md"])["queries"][0]
             self.assertEqual(query["distinctExternalTextualCarriers"], 1)
             self.assertEqual([x["candidateConsumerPath"] for x in query["textualHits"]],
                              [name, name])
@@ -285,22 +280,19 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), *args], text=True).strip()
-            git("init", "-q")
-            git("config", "user.name", "Missing witness fixture")
-            git("config", "user.email", "inverse@example.invalid")
+            git(repo, "init", "-q")
+            git(repo, "config", "user.name", "Missing witness fixture")
+            git(repo, "config", "user.email", "inverse@example.invalid")
             (repo / "target-resource.md").write_text("design purpose\n")
             (repo / "missing-consumer.py").write_text("# target-resource.md\n")
-            git("add", "-A")
-            git("commit", "-qm", "fixture")
-            cut = git("rev-parse", "HEAD")
-            missing = git("rev-parse", "HEAD:missing-consumer.py")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "fixture")
+            cut = git(repo, "rev-parse", "HEAD")
+            missing = git(repo, "rev-parse", "HEAD:missing-consumer.py")
             (repo / ".git" / "objects" / missing[:2] / missing[2:]).unlink()
-            git("config", "remote.origin.promisor", "true")
-            git("config", "remote.origin.partialclonefilter", "blob:none")
-            git("config", "remote.origin.url", str(repo / "unavailable-remote"))
+            git(repo, "config", "remote.origin.promisor", "true")
+            git(repo, "config", "remote.origin.partialclonefilter", "blob:none")
+            git(repo, "config", "remote.origin.url", str(repo / "unavailable-remote"))
             with self.assertRaisesRegex(ValueError, "incomplete references"):
                 M.exact_git_reference_hints(repo, cut, ["target-resource.md"])
 
@@ -308,18 +300,15 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), *args], text=True).strip()
-            git("init", "-q")
-            git("config", "user.name", "Multiline locator fixture")
-            git("config", "user.email", "inverse@example.invalid")
+            git(repo, "init", "-q")
+            git(repo, "config", "user.name", "Multiline locator fixture")
+            git(repo, "config", "user.email", "inverse@example.invalid")
             name = "target\nresource.md"
             (repo / name).write_text("design purpose\n")
             (repo / "other.md").write_text("target\nresource.md\n")
-            git("add", "-A")
-            git("commit", "-qm", "fixture")
-            q = M.exact_git_reference_hints(repo, git("rev-parse", "HEAD"), [name])["queries"][0]
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "fixture")
+            q = M.exact_git_reference_hints(repo, git(repo, "rev-parse", "HEAD"), [name])["queries"][0]
             self.assertEqual(q["inverseWitnessStanding"], "NOT_EVALUATED_MULTILINE_LOCATOR")
             self.assertIsNone(q["distinctExternalTextualCarriers"])
             self.assertFalse(q["retirementAdmissible"])
@@ -328,21 +317,18 @@ class ExactGitCrossFormatReferenceTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             repo = pathlib.Path(tmp)
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), *args], text=True).strip()
-            git("init", "-q")
-            git("config", "user.name", "Inverse frontier fixture")
-            git("config", "user.email", "inverse@example.invalid")
+            git(repo, "init", "-q")
+            git(repo, "config", "user.name", "Inverse frontier fixture")
+            git(repo, "config", "user.email", "inverse@example.invalid")
             (repo / "docs").mkdir()
             (repo / "docs" / "a-design.md").write_text("independent design\n")
             (repo / "docs" / "b-live.md").write_text("b-live source\n")
             (repo / "docs" / "c-history.md").write_text("historical evidence\n")
             (repo / "docs" / "data.json").write_text("{}")
             (repo / "consumer.py").write_text("# docs/b-live.md\n")
-            git("add", "-A")
-            git("commit", "-qm", "fixture")
-            cut = git("rev-parse", "HEAD")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "fixture")
+            cut = git(repo, "rev-parse", "HEAD")
             # Change the checkout after fixing SourceCut; do not count it.
             (repo / "docs" / "later.md").write_text("not part of cut\n")
             command = [sys.executable, str(ROOT / "tools/repo/exhaustive_coverage.py"),
