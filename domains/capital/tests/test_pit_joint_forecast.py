@@ -4,6 +4,7 @@ import hashlib
 import sys
 import unittest
 from datetime import UTC, date, datetime
+from itertools import permutations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "src"
@@ -60,6 +61,24 @@ class PITResearchContract(unittest.TestCase):
         self.assertEqual(after[("A", s[1])].adjusted_close, 999)
         with self.assertRaisesRegex(PointInTimeError, "offset"):
             point_in_time_prices(rows, as_of=datetime(2026, 11, 4, 22))
+
+    def test_visible_vintage_conflict_is_independent_of_row_order(self):
+        a = rec("A", "2026-08-31", "2026-09-01T12:00:00Z", 100)
+        b = rec("A", "2026-08-31", "2026-09-01T12:00:00Z", 101)
+        newer = rec("A", "2026-08-31", "2026-09-02T12:00:00Z", 102)
+        for order in permutations((a, b, newer)):
+            with self.subTest(prices=[r.adjusted_close for r in order]):
+                with self.assertRaisesRegex(PointInTimeError, "contradictory versions"):
+                    point_in_time_prices(order, as_of=newer.published_at)
+
+    def test_future_conflict_and_repeated_evidence_do_not_invalidate_cut(self):
+        visible = rec("A", "2026-08-31", "2026-09-01T12:00:00Z", 100)
+        future = rec("A", "2026-08-31", "2026-09-02T12:00:00Z", 101)
+        conflict = rec("A", "2026-08-31", "2026-09-02T12:00:00Z", 102)
+        self.assertEqual(
+            point_in_time_prices((future, visible, conflict, visible), as_of=visible.published_at),
+            {("A", visible.session): visible},
+        )
 
     def test_future_observation_cannot_change_existing_forecast(self):
         sessions, rows = self.fixture()
