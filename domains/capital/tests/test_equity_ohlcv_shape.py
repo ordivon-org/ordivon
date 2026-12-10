@@ -1,13 +1,16 @@
-"""Source-level falsification: no impossible OHLC bars reach Qlib HILO."""
-from __future__ import annotations
+from itertools import product
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from ordivon_capital.markets.equity_ohlcv_shape import (
+    EquityOhlcvIssue,
     EquityOhlcvShapeError,
     require_ohlcv_shape_for_hilo,
 )
+
+FIELDS = ("open", "high", "low", "close", "volume")
 
 
 def valid():
@@ -20,55 +23,78 @@ def valid():
     }, index=["2026-05-20", "2023-06-05"])
 
 
-def test_coherent_source_qualifies_shape_but_not_pit_or_total_return():
-    report = require_ohlcv_shape_for_hilo(valid(), symbol="QQQ")
-    assert report["rows"] == 2
+def reject(frame, code, *, symbol="QQQ"):
+    with pytest.raises(EquityOhlcvShapeError) as observed:
+        require_ohlcv_shape_for_hilo(frame, symbol=symbol)
+    assert observed.value.code is code
+
+
+def assert_admitted(frame):
+    before = frame.copy(deep=True)
+    report = require_ohlcv_shape_for_hilo(frame, symbol="QQQ")
+    assert report["rows"] == len(frame)
     assert report["standing"] == "STRUCTURALLY_COHERENT_OHLCV_SOURCE_UNATTESTED"
-    assert report["priceIssuerAdjustmentVerified"] is False
-    assert report["issuerHistoricalPITVerified"] is False
-    assert report["capitalAuthority"] is False
+    assert not any(report[key] for key in (
+        "priceIssuerAdjustmentVerified", "issuerHistoricalPITVerified",
+        "externalDataRightsVerified", "capitalAuthority",
+    ))
+    pd.testing.assert_frame_equal(before, frame)
+    return report
 
 
-@pytest.mark.parametrize(
-    ("column", "row", "value", "message"),
-    [
-        ("high", 0, 713.13, "OHLC_BOUNDS_INVALID_FOR_HILO"),
-        ("high", 1, 180.82, "OHLC_BOUNDS_INVALID_FOR_HILO"),
-        ("low", 0, 705.30, "OHLC_BOUNDS_INVALID_FOR_HILO"),
-        ("volume", 0, -1, "OHLC_BOUNDS_INVALID_FOR_HILO"),
-        ("open", 0, 0, "OHLC_BOUNDS_INVALID_FOR_HILO"),
-        ("close", 0, float("nan"), "nonfinite"),
-        ("high", 0, "not-a-number", "nonnumeric"),
-    ],
-)
-def test_raw_vendor_anomalies_cannot_be_silently_normalized(column, row, value, message):
-    frame = valid()
-    if isinstance(value, str):
-        frame[column] = frame[column].astype(object)
-    frame.at[frame.index[row], column] = value
-    with pytest.raises(EquityOhlcvShapeError, match=message):
-        require_ohlcv_shape_for_hilo(frame, symbol="QQQ")
+def test_finite_market_interval_model_and_scale_invariance():
+    # Independent interval oracle, not a transcription of the vector predicate.
+    # Domain includes negative, zero, equal and differently ordered prices.
+    for o, h, lo, c, v in product((-1, 0, 1, 2), repeat=5):
+        frame = pd.DataFrame([(o, h, lo, c, v)], columns=FIELDS)
+        valid_interval = (
+            min(o, h, lo, c) > 0
+            and (lo, h) == (min(o, h, lo, c), max(o, h, lo, c))
+            and v >= 0
+        )
+        scaled = frame * 3
+        if valid_interval:
+            assert assert_admitted(frame) == assert_admitted(scaled)
+        else:
+            reject(frame, EquityOhlcvIssue.BOUNDS)
+            reject(scaled, EquityOhlcvIssue.BOUNDS)
 
 
-def test_missing_duplicate_primitive_does_not_admit_vendor_bar():
-    frame = valid()
-    frame["high2"] = frame["high"]
-    frame.columns = ["open", "high", "low", "close", "volume", "high"]
-    with pytest.raises(EquityOhlcvShapeError, match="exactly one"):
-        require_ohlcv_shape_for_hilo(frame, symbol="IWM")
-
-
-def test_only_bounded_usable_dataframes_admitted():
+def test_typed_primitive_and_frame_constraints():
+    for field, value in product(
+        FIELDS, (True, np.bool_(False), float("nan"), float("inf"), "not-a-number"),
+    ):
+        # The error identity is independent of message wording.
+        frame = valid()
+        frame[field] = frame[field].astype(object)
+        frame.at[frame.index[0], field] = value
+        expected = (
+            EquityOhlcvIssue.BOOLEAN if isinstance(value, (bool, np.bool_))
+            else EquityOhlcvIssue.NONNUMERIC if isinstance(value, str)
+            else EquityOhlcvIssue.NONFINITE
+        )
+        reject(frame, expected)
+    for field in FIELDS:
+        reject(valid().drop(columns=field), EquityOhlcvIssue.COLUMNS)
+        reject(pd.concat([valid(), valid()[[field]]], axis=1), EquityOhlcvIssue.COLUMNS)
     for source in ({}, pd.DataFrame()):
-        with pytest.raises(EquityOhlcvShapeError, match="nonempty"):
-            require_ohlcv_shape_for_hilo(source, symbol="SPY")
+        reject(source, EquityOhlcvIssue.FRAME)
+    for symbol in ("", "a" * 33, None):
+        reject(valid(), EquityOhlcvIssue.INSTRUMENT, symbol=symbol)
 
 
-@pytest.mark.parametrize("field", ["low", "volume"])
-def test_boolean_vendor_primitive_is_not_a_numerical_market_measurement(field):
-    """A boolean can otherwise become float 1.0 and pass OHLCV bounds."""
-    frame = valid()
-    frame[field] = frame[field].astype(object)
-    frame.at[frame.index[0], field] = True
-    with pytest.raises(EquityOhlcvShapeError, match="boolean"):
-        require_ohlcv_shape_for_hilo(frame, symbol="QQQ")
+def test_historical_vendor_counterexamples_are_current_semantic_witnesses():
+    assert_admitted(valid())
+    for column, row, value, code in (
+        ("high", 0, 713.13, EquityOhlcvIssue.BOUNDS),
+        ("high", 1, 180.82, EquityOhlcvIssue.BOUNDS),
+        ("low", 0, 705.30, EquityOhlcvIssue.BOUNDS),
+        ("volume", 0, -1, EquityOhlcvIssue.BOUNDS),
+        ("open", 0, 0, EquityOhlcvIssue.BOUNDS),
+        ("close", 0, float("nan"), EquityOhlcvIssue.NONFINITE),
+        ("high", 0, "not-a-number", EquityOhlcvIssue.NONNUMERIC),
+    ):
+        frame = valid()
+        frame[column] = frame[column].astype(object)
+        frame.at[frame.index[row], column] = value
+        reject(frame, code)
