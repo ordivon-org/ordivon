@@ -630,3 +630,29 @@ end OrdivonR21.SemanticQueryKey
 #print axioms OrdivonR21.SemanticQueryKey.refinement_preserves_adequacy
 #print axioms OrdivonR21.SemanticQueryKey.facet_only_key_not_adequate
 #print axioms OrdivonR21.SemanticQueryKey.full_model_key_adequate
+
+namespace OrdivonR21.SourceMembershipDelta
+
+theorem delta_partition {α : Type} (a b : Option α) :
+    a ≠ b ↔
+      (a = none ∧ b ≠ none) ∨
+      (a ≠ none ∧ b = none) ∨
+      (a ≠ none ∧ b ≠ none ∧ a ≠ b) := by
+  cases a <;> cases b <;> simp
+
+theorem membership_partition {α : Type} (a b : Option α) :
+    a.isSome ≠ b.isSome ↔
+      (a = none ∧ b ≠ none) ∨ (a ≠ none ∧ b = none) := by
+  cases a <;> cases b <;> simp
+
+theorem delta_disjoint {α : Type} (a b : Option α) :
+    ¬ ((a = none ∧ b ≠ none) ∧ (a ≠ none ∧ b = none)) ∧
+    ¬ ((a = none ∧ b ≠ none) ∧ (a ≠ none ∧ b ≠ none ∧ a ≠ b)) ∧
+    ¬ ((a ≠ none ∧ b = none) ∧ (a ≠ none ∧ b ≠ none ∧ a ≠ b)) := by
+  cases a <;> cases b <;> simp
+
+#print axioms delta_partition
+#print axioms membership_partition
+#print axioms delta_disjoint
+
+end OrdivonR21.SourceMembershipDelta

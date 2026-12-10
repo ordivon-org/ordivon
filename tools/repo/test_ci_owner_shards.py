@@ -117,7 +117,7 @@ class ShardQueueTests(unittest.TestCase):
         def stamp(micros, zone):
             return (base + timedelta(microseconds=micros)).astimezone(zone).isoformat()
         for offset, first, second, gap, zone_offset in product(
-            (0, 1, 999), (1, 1000, 1001), (1, 1000, 1999), (0, 1, 1001), (0, 8)
+            (0, 1, 999), (1, 1000, 1001, 1_250_001), (1, 1000, 1999, 2_750_000), (0, 1, 1001), (0, 8)
         ):
             run, job, plan, _ = task_group_fixture()
             zone = timezone(timedelta(hours=zone_offset))
@@ -165,13 +165,6 @@ class ShardQueueTests(unittest.TestCase):
             context.write_text(original)
             log_path.write_bytes(b"")
             self.assertNotEqual(invoke().returncode, 0)
-
-    def test_native_task_group_fractional_positive_oracle(self) -> None:
-        from ci_owner_task_observation import observe_task_groups
-        run, job, plan, log = task_group_fixture()
-        log = log.replace(b"03.2500000Z", b"03.2500010Z")
-        report = observe_task_groups(run, job, plan, log)
-        self.assertEqual(report["taskMilliseconds"], {"data:verify":1251,"web:verify":2750})
 
     def test_native_cohort_conserves_tasks_and_produces_explicit_scenario(self) -> None:
         from ci_owner_task_observation import observe_task_cohort
