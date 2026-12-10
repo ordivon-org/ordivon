@@ -400,7 +400,7 @@ class ShardQueueTests(unittest.TestCase):
         workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         section = workflow.split("      - name: Preinstall selected Owner tools with native mise\n", 1)[1]
         script = textwrap.dedent(section.split("        run: |\n", 1)[1].split(
-            "\n      - name: Verify affected owners", 1
+            "\n      - name:", 1
         )[0])
         with tempfile.TemporaryDirectory() as td:
             temp = Path(td)
