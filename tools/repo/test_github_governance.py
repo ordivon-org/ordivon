@@ -2613,6 +2613,131 @@ exit 0
         self.assertNotIn("restore-keys", restore["with"])
         self.assertNotIn("if", install)
 
+    def test_bash_same_run_artifact_is_source_and_producer_bound(self) -> None:
+        import hashlib
+        import os
+        import shutil
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/actions/setup-root-verification/action.yml")
+                               .read_text())["runs"]["steps"]
+        qualify = next(s for s in steps if s.get("id") == "bash-identity")
+        download = next(s for s in steps if s.get("name") == "Download verified GNU Bash from this run")
+        install = next(s for s in steps if s.get("id") == "install-bash")
+        cache = next(s for s in steps if s.get("name") == "Cache verified GNU Bash source bytes")
+        self.assertRegex(download["uses"], r"^actions/download-artifact@[a-f0-9]{40}$")
+        self.assertEqual(download["if"], "steps.bash-identity.outputs.reuse == 'true'")
+        self.assertEqual(cache["if"], "steps.bash-identity.outputs.reuse != 'true'")
+        self.assertEqual(download["with"]["artifact-ids"], "$" + "{{ inputs.bash-artifact-id }}")
+        self.assertEqual(download["with"]["digest-mismatch"], "error")
+        self.assertTrue(download["with"]["merge-multiple"])
+        self.assertTrue({"github-token", "run-id", "repository"}.isdisjoint(download["with"]))
+        self.assertNotIn("continue-on-error", download)
+        self.assertNotIn("continue-on-error", install)
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+        producer = jobs["root-preflight"]
+        publisher = next(s for s in producer["steps"] if s.get("id") == "bash-artifact")
+        self.assertRegex(publisher["uses"], r"^actions/upload-artifact@[a-f0-9]{40}$")
+        self.assertIn("steps.affected.outputs.has_owner_tasks == 'true'", publisher["if"])
+        self.assertEqual(publisher["with"]["if-no-files-found"], "error")
+        self.assertNotIn("overwrite", publisher["with"])
+        self.assertEqual(producer["outputs"]["bash_artifact_id"],
+                         "$" + "{{ steps.bash-artifact.outputs.artifact-id }}")
+        caller = next(s for s in jobs["owner-verification"]["steps"]
+                      if s.get("uses") == "./.github/actions/setup-root-verification")
+        for field in ("id", "identity", "sha256"):
+            self.assertEqual(caller["with"]["bash-artifact-" + field],
+                             "$" + "{{ needs.root-preflight.outputs.bash_artifact_" + field + " }}")
+        self.assertNotIn("needs", jobs["repo-mechanics"])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / "output"
+            github_path = root / "path"
+            marker = root / "executed"
+            received = root / "ordivon-bash-received"
+            target = root / "ordivon-bash-5.3.20"
+            # Fixture execution observes the exact composite shell bodies, not
+            # a second implementation of artifact admission.
+            env = dict(os.environ, GITHUB_SHA=subprocess.check_output(
+                ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip(),
+                GITHUB_REPOSITORY="example/fixture", GITHUB_RUN_ID="123",
+                GITHUB_RUN_ATTEMPT="1", RUNNER_ENVIRONMENT="github-hosted",
+                RUNNER_OS="Linux", RUNNER_ARCH="X64", ImageOS="ubuntu24",
+                ImageVersion="fixture-image", RUNNER_TEMP=folder,
+                GITHUB_OUTPUT=str(output), GITHUB_PATH=str(github_path),
+                BASH_ARTIFACT_ID="", BASH_ARTIFACT_IDENTITY="",
+                BASH_ARTIFACT_SHA256="", BASH_REUSE="true", MARKER=str(marker))
+
+            def invoke(step, **changes):
+                output.unlink(missing_ok=True)
+                return subprocess.run(
+                    ["/usr/bin/bash", "-c", step["run"]], cwd=ROOT,
+                    env=dict(env, **changes), text=True, capture_output=True, timeout=10)
+
+            def emitted():
+                return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+            baseline = invoke(qualify)
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+            identity = emitted()["identity"]
+            self.assertRegex(identity, r"^[0-9a-f]{64}$")
+            self.assertEqual(emitted()["reuse"], "false")
+            fixture = b'#!/bin/sh\n[ "$1" = -c ] || exit 9\ncase "$2" in *5.3.20*) touch "$MARKER";; *) exit 9;; esac\n'
+            digest = hashlib.sha256(fixture).hexdigest()
+            env.update(BASH_ARTIFACT_ID="17", BASH_ARTIFACT_IDENTITY=identity,
+                       BASH_ARTIFACT_SHA256=digest)
+            good = invoke(qualify)
+            self.assertEqual(good.returncode, 0, good.stderr)
+            self.assertEqual(emitted()["reuse"], "true")
+            for changes in (
+                {"ImageVersion": "changed"}, {"GITHUB_RUN_ATTEMPT": "2"},
+                {"GITHUB_RUN_ID": "124"}, {"RUNNER_ARCH": "ARM64"},
+                {"ImageOS": ""}, {"RUNNER_ENVIRONMENT": "self-hosted"},
+                {"BASH_ARTIFACT_ID": ""}, {"BASH_ARTIFACT_IDENTITY": "wrong"},
+            ):
+                with self.subTest(changes=changes):
+                    result = invoke(qualify, **changes)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(emitted()["reuse"], "false")
+            for changes in (
+                {"GITHUB_SHA": "0" * 40}, {"BASH_ARTIFACT_ID": "17,18"},
+                {"BASH_ARTIFACT_SHA256": "not-a-digest"},
+            ):
+                with self.subTest(changes=changes):
+                    self.assertNotEqual(invoke(qualify, **changes).returncode, 0)
+            received.mkdir()
+            binary = received / "bash"
+            binary.write_bytes(fixture + b"\n# transport drift\n")
+            self.assertNotEqual(invoke(install).returncode, 0)
+            self.assertFalse(marker.exists())
+            self.assertFalse(target.exists())
+            binary.unlink()
+            other = root / "other"
+            other.write_bytes(fixture)
+            binary.symlink_to(other)
+            self.assertNotEqual(invoke(install).returncode, 0)
+            self.assertFalse(marker.exists())
+            binary.unlink()
+            binary.write_bytes(fixture)
+            success = invoke(install)
+            self.assertEqual(success.returncode, 0, success.stderr)
+            self.assertEqual((target / "bin/bash").read_bytes(), fixture)
+            self.assertTrue(marker.exists())
+            self.assertEqual(emitted()["sha256"], digest)
+            self.assertEqual(github_path.read_text().strip(), str(target / "bin"))
+            shutil.rmtree(target)
+            marker.unlink()
+            # Even a digest-matching producer must satisfy the native version
+            # check; failure must not publish an executable on PATH.
+            wrong = b"#!/bin/sh\nexit 9\n"
+            binary.write_bytes(wrong)
+            github_path.unlink()
+            self.assertNotEqual(invoke(
+                install, BASH_ARTIFACT_SHA256=hashlib.sha256(wrong).hexdigest()
+            ).returncode, 0)
+            self.assertFalse(github_path.exists())
+            self.assertFalse(output.exists())
+
     def test_optimized_mode_refuses_assert_based_governance_verification(self) -> None:
         result = self.run_contract(invalid=False, optimized=True)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

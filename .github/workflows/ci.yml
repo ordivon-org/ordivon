@@ -27,6 +27,9 @@ jobs:
       gateway_observation_formal: ${{ steps.affected.outputs.gateway_observation_formal }}
       formal: ${{ steps.affected.outputs.formal }}
       has_owner_tasks: ${{ steps.affected.outputs.has_owner_tasks }}
+      bash_artifact_id: ${{ steps.bash-artifact.outputs.artifact-id }}
+      bash_artifact_identity: ${{ steps.root-setup.outputs.bash-identity }}
+      bash_artifact_sha256: ${{ steps.root-setup.outputs.bash-sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     # GitHub-native isolated PostgreSQL consumer; no local test harness or
@@ -55,6 +58,7 @@ jobs:
           bash tools/repo/verify_authority_history.sh
 
       - name: Setup root verification
+        id: root-setup
         uses: ./.github/actions/setup-root-verification
         with:
           # Preflight selects and checks source/formal/supply-chain obligations.
@@ -241,6 +245,18 @@ jobs:
               echo '~~~'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Owner shards already depend on this job. Share its exact verified
+      # executable, not an executable cache or another run's evidence.
+      - name: Publish same-run verified GNU Bash
+        if: steps.affected.outputs.has_owner_tasks == 'true' && steps.root-setup.outputs.bash-identity != ''
+        id: bash-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-bash-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ordivon-bash-5.3.20/bin/bash
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Verify changed core Formal source
         if: steps.affected.outputs.formal == 'true'
@@ -757,6 +773,10 @@ jobs:
 
       - name: Setup root verification
         uses: ./.github/actions/setup-root-verification
+        with:
+          bash-artifact-id: ${{ needs.root-preflight.outputs.bash_artifact_id }}
+          bash-artifact-identity: ${{ needs.root-preflight.outputs.bash_artifact_identity }}
+          bash-artifact-sha256: ${{ needs.root-preflight.outputs.bash_artifact_sha256 }}
 
       - name: Preinstall selected Owner tools with native mise
         shell: bash
