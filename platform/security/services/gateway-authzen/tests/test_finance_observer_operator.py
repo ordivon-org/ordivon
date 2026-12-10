@@ -4,6 +4,8 @@ import copy
 import json
 import shutil
 import time
+
+from ordivon_security_gateway_authzen.policy_evaluation import EvaluationUnavailable
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,9 @@ POLICY = Path(__file__).resolve().parents[1] / "policies" / "gateway_artifact.re
 ACTION = "finance.binance.read_account_configuration"
 
 
-def test_account_read_requires_current_operator_and_exact_subject_and_resource(tmp_path):
+def test_account_read_requires_current_operator_and_exact_subject_and_resource(
+    tmp_path, monkeypatch
+):
     opa = shutil.which("opa")
     if not opa:
         pytest.skip("requires native OPA")
@@ -108,3 +112,21 @@ def test_account_read_requires_current_operator_and_exact_subject_and_resource(t
         dest = req["resource"]["properties"] if section == "properties" else req[section]
         dest[field] = value
         assert not decide([grant], req), (section, field)
+
+    # If two records claim the same original request, arbitrary ordering must not re-enable it.
+    assert not decide([grant, {**grant, "active": False}])
+    assert not decide([{**grant, "carrierGeneration": "f" * 32}, grant])
+    extra = tmp_path / "finance-observer-request"
+    monkeypatch.setenv("ORDIVON_SECURITY_AUTHZEN_FINANCE_GRANT_FILE", str(extra))
+    assert not decide([])
+    extra.write_text(json.dumps(grant))
+    assert decide([])
+    for legacy in (grant, {**grant, "active": False}, {**grant, "carrierGeneration": "f" * 32}):
+        assert not decide([legacy])
+    assert decide([{**grant, "requestId": "d" * 32}])
+    extra.write_text('{"active":true,"active":false}')
+    with pytest.raises(EvaluationUnavailable):
+        decide([])
+    unrelated = copy.deepcopy(request)
+    unrelated["action"]["name"] = "not-a-finance-action"
+    assert not decide([], unrelated)  # no 503 outside the Finance boundary

@@ -394,6 +394,14 @@ allow if {
   runtime_release_operator_granted
 }
 
+# This fixed name is populated by Security only for the exact Finance evaluation.
+# No policy, arbitrary field or second writer is accepted from the Finance credential.
+default legacy_finance_grants := []
+legacy_finance_grants := data.ordivon.security.gateway_finance_binance_observer_grants
+
+default packaged_finance_grant := {}
+packaged_finance_grant := data.ordivon_finance_observer_packaged_grant
+
 # One side-effect-free decision for one pre-provisioned USD-M account-config read.
 # Gateway authenticates the subject; manager-owned data supplies the exact permit.
 # This decision neither issues nor consumes an attempt and cannot authorize a write.
@@ -415,7 +423,15 @@ allow if {
     "properties": p,
   }
 
-  some g in data.ordivon.security.gateway_finance_binance_observer_grants
+  gs := [candidate |
+    some candidate in legacy_finance_grants
+    candidate.requestId == p.requestId
+  ]
+  extra := packaged_finance_grant
+  named := [extra | extra.requestId == p.requestId]
+  matches := array.concat(gs, named)
+  count(matches) == 1
+  g := matches[0]
   g.active == true
   g.role == "operator"
   g.principalId == input.subject.id

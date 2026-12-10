@@ -25,6 +25,7 @@ python - <<'PY'
 import json
 from pathlib import Path
 s=json.loads(Path("/etc/ordivon/security/gateway-authzen/trusted-issuer.json").read_bytes())["ordivon"]["security"]
-assert s["control"] == {"other":"untouched"} and len(s["gateway_finance_binance_observer_grants"]) == 1
+assert s == {"gateway_artifact_config":{"cf_issuer":"https://fixture.invalid"},"control":{"other":"untouched"}}
+assert json.loads(Path("/run/credentials/ordivon-security-gateway-authzen.service/finance-observer-request").read_bytes())["active"] is True
 PY
 echo NATIVE_PROVISION_REPLAY_RETURNS_SAME_BINDING
