@@ -4,13 +4,14 @@ import copy
 import json
 import shutil
 import time
-
-from ordivon_security_gateway_authzen.policy_evaluation import EvaluationUnavailable
 from pathlib import Path
 
 import pytest
 
-from ordivon_security_gateway_authzen.policy_evaluation import evaluate_policy
+from ordivon_security_gateway_authzen.policy_evaluation import (
+    EvaluationUnavailable,
+    evaluate_policy,
+)
 
 POLICY = Path(__file__).resolve().parents[1] / "policies" / "gateway_artifact.rego"
 ACTION = "finance.binance.read_account_configuration"

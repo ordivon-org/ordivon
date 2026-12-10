@@ -2,8 +2,8 @@
 
 import importlib.machinery
 import importlib.util
-import sys
 import os
+import sys
 import unittest
 from pathlib import Path
 
