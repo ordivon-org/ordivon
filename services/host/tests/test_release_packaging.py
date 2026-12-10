@@ -51,9 +51,12 @@ if [ "$1" = "sync" ]; then
   test -f "$project/packaging/verify_release.py"
   if [ "$2" = "--check" ]; then
     test -x "$project/.venv/bin/python"
+    # Model the native uv editable cache's source metadata observation.
+    test "$(stat -c %z "$project/pyproject.toml")" = "$(cat "$project/.venv/source-ctime")"
     exit 0
   fi
   mkdir -p "$project/.venv/bin"
+  stat -c %z "$project/pyproject.toml" > "$project/.venv/source-ctime"
   cat > "$project/.venv/bin/python" <<'NATIVE_SDK_FAKE'
 #!/bin/sh
 set -eu
@@ -175,6 +178,7 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     calls = uv_call_log.read_text(encoding="utf-8").splitlines()
     assert len(calls) == 1
     assert calls[0].startswith("sync --locked ")
+    assert "--link-mode copy" in calls[0]
     assert sdk_log.read_text(encoding="utf-8").splitlines() == ["native-sdk-contract-checked"]
     assert all(not call.startswith("python ") for call in calls)
     assert mise_log.read_text(encoding="utf-8").splitlines() == [
