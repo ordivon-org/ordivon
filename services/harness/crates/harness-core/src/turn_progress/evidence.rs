@@ -93,11 +93,17 @@ pub fn advance_evidence(
                     }) {
                         new_evidence = true;
                     }
-                    state
+                    match state
                         .search
                         .entry((unit.query.to_owned(), unit.relative_path.to_owned()))
-                        .or_default()
-                        .extend(next_matches);
+                    {
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(next_matches);
+                        }
+                        std::collections::hash_map::Entry::Occupied(mut entry) => {
+                            entry.get_mut().extend(next_matches);
+                        }
+                    }
                 }
                 continue;
             }
