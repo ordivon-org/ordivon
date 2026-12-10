@@ -65,6 +65,28 @@ def _exception_summary(exc: BaseException, *, limit: int = 4) -> str:
     return "; ".join(rendered) or f"{type(exc).__name__}: {str(exc)[:180]}"
 
 
+async def _collect_owner_tools(client: Client) -> list[dict[str, Any]]:
+    """Return only an exhausted catalog, preserving order and the owner's complete schemas."""
+    catalog: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    for _ in range(256):  # Same finite discovery budget as the Harness MCP client.
+        page = await client.list_tools(cursor=cursor)
+        if page.result_type != "complete":
+            raise ValueError("incomplete tools/list page")
+        for tool in page.tools:
+            if tool.name in catalog:
+                raise ValueError("duplicate tool name in tools/list")
+            catalog[tool.name] = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+        cursor = page.next_cursor
+        if cursor is None:
+            return list(catalog.values())
+        if cursor in seen_cursors:
+            raise ValueError("repeated tools/list cursor")
+        seen_cursors.add(cursor)
+    raise ValueError("tools/list page budget exhausted")
+
+
 class OwnerEndpointAuth(httpx2.Auth):
     """Resolve Owner credentials for each HTTP request, not at pool creation.
 
@@ -178,11 +200,7 @@ class McpOwnerCaller:
                 endpoint.url, http_client=self._http_client(owner_id, endpoint)
             )
             async with Client(transport, mode=endpoint.mcp_mode, raise_exceptions=False) as client:
-                listed = await client.list_tools()
-                return [
-                    tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-                    for tool in listed.tools
-                ]
+                return await _collect_owner_tools(client)
         except OwnerCallError:
             raise
         except Exception as exc:
