@@ -172,7 +172,12 @@ impl PgRuntime {
         let mut db = self.store()?;
         let mut tx = self.begin_workspace_effect_tx(&mut db)?;
         self.require_no_workspace_consumers(&mut tx, &request.workspace_id)?;
-        if !request.consumer_released {
+        // A direct, exact-source close is itself an explicit retirement request.
+        // The native PG consumer and dependency fences remain authoritative;
+        // an automated age-qualified scan still needs its original witness.
+        let explicit_source_close =
+            age24.is_none() && request.expected_source_state_digest.is_some();
+        if !request.consumer_released && !explicit_source_close {
             // The external lifecycle script's initial PG snapshot is
             // advisory only: a Job can start and complete during the scan.
             // This guard shares the native admission lock with workspace.close
@@ -241,11 +246,14 @@ impl PgRuntime {
             }
             Ok(())
         };
-        let result = if age24.is_some() {
-            universal::remove_git_workspace_checked(&self.config.executor, request, Some(&check))
-        } else {
-            universal::remove_git_workspace(&self.config.executor, request)
-        }
+        let result = universal::remove_git_workspace_checked(
+            &self.config.executor,
+            request,
+            age24
+                .is_some()
+                .then_some(&check as &dyn Fn(u128) -> Result<(), universal::UniversalExecError>),
+            explicit_source_close,
+        )
         .map_err(super::super::error::map_universal_error)?;
         workspace_effect_commit(tx.commit(), "workspace.close")?;
         Ok(result)
