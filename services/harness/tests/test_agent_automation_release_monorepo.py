@@ -26,8 +26,13 @@ def init(repo: Path) -> None:
     git(repo, "config", "user.name", "x")
 
 
-def test_default_release_source_is_current_modular_monorepo() -> None:
-    assert release.SOURCE_REPO == Path("/root/projects/ordivon")
+def test_release_cli_requires_explicit_source() -> None:
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/agent_automation_release.py"), "--plan"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 2
+    assert "--repo" in result.stderr
     assert release.SOURCE_SUBTREE == Path("services/harness")
 
 

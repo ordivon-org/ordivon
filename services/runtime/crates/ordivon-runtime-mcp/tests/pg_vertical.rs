@@ -2637,6 +2637,7 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
 
     let denied = runtime
         .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: workspace_id.clone(),
             force: false,
@@ -2820,6 +2821,7 @@ fn pg_workspace_close_observes_admission_committed_while_waiting_for_global_lock
     let closer = thread::spawn(move || {
         close_started.send(()).unwrap();
         runtime_for_close.close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
             schema_version: 1,
             workspace_id: id_for_close,
             force: false,
@@ -5880,6 +5882,22 @@ fn b_r3_native_poisoned_candidates_cannot_block_healthy_job() {
     assert_eq!(
         provider_read["structuredContent"]["scheduling"]["pendingReason"],
         Value::Null
+    );
+    let observed = &provider_read["structuredContent"]["scheduling"]["schedulerIssueObservation"];
+    let event = f.db.query_one(
+        "SELECT attempt_id,event_id,event_sequence,reason_code,observed_at_ms FROM job_events WHERE job_id=$1 AND event_type='SCHEDULER_ISSUE' ORDER BY event_sequence DESC LIMIT 1",
+        &[&provider_id],
+    ).unwrap();
+    assert_eq!(
+        observed,
+        &json!({
+            "attemptId": event.get::<_, String>(0),
+            "eventId": event.get::<_, String>(1),
+            "eventSequence": event.get::<_, i64>(2),
+            "reasonCode": event.get::<_, String>(3),
+            "observedAtMs": event.get::<_, i64>(4),
+        }),
+        "scheduler evidence must retain exact native event identity"
     );
     assert!(
         provider_read

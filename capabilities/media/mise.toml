@@ -13,7 +13,7 @@ pnpm install --frozen-lockfile
 pnpm bootstrap:python
 .venv/bin/ruff check .
 pnpm check
-python -m unittest discover -s processing/tests -p 'test_processing_tool_resolution.py'
+.venv/bin/python scripts/run-unittest.py processing/tests --pattern 'test_processing_tool_resolution.py' --strict
 git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 """
 

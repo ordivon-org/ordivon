@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -165,12 +166,40 @@ def materialize(revision: str)->Path:
             verify_source(stage/SUBTREE,revision)
             os.rename(stage,destination)
             destination.chmod(0o555)
-    if destination.is_symlink() or root.parent.is_symlink():
-        raise ValueError('release ancestor is a symlink')
+    verify_materialized_source(root,revision)
+    return root
+
+
+def verify_materialized_source(root: Path,revision: str)->None:
+    destination=RELEASES/revision
+    if root!=destination/SUBTREE or RELEASES.is_symlink() or destination.is_symlink() or root.parent.is_symlink():
+        raise ValueError('release source location differs or is a symlink')
     if destination.stat().st_mode&0o222 or root.parent.stat().st_mode&0o222:
         raise ValueError('writable release ancestor')
     verify_source(root,revision)
-    return root
+
+
+def environment_source_authority(root: Path)->bool:
+    # No service or installed runtime is needed to qualify the source.
+    # Only the existing protected Git source and sealed release carrier qualify.
+    revision=root.parent.parent.name
+    if not re.fullmatch(r'[0-9a-f]{40}',revision) or root!=RELEASES/revision/SUBTREE:
+        return False
+    try:
+        if not protected_revision(revision):
+            return False
+        verify_materialized_source(root,revision)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return False
+    return True
+
+
+def prepare_source(revision: str|None)->dict:
+    if revision is None or not protected_revision(revision):
+        raise RuntimeError('Artifact release source is not the protected source cut')
+    root=materialize(revision)
+    return {'schemaVersion':1,'kind':'artifact-immutable-source-preparation','sourceRevision':revision,'sourceRoot':str(root)}
+
 
 
 def unit_bytes(root: Path)->bytes:
@@ -197,15 +226,31 @@ def atomic_unit(content: bytes)->None:
         if os.path.exists(name):os.unlink(name)
 
 
+def worker_source_pid(root: Path, *, timeout: float=10.0)->int:
+    # Type=simple reports started before the launcher has necessarily entered
+    # the qualified source directory and exec'd the actual Worker. Require the
+    # same exact source predicates, but observe them within a bounded window.
+    deadline=time.monotonic()+timeout
+    while True:
+        if active(UNIT):
+            pid=int(subprocess.check_output(['/usr/bin/systemctl','show',UNIT,'-p','MainPID','--value'],text=True,timeout=10))
+            if pid>0:
+                try:
+                    cwd=Path(f'/proc/{pid}/cwd').resolve(strict=True)
+                    argv=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+                except (FileNotFoundError,ProcessLookupError):
+                    pass
+                else:
+                    if cwd==root and os.fsencode(root/'scripts/artifact_temporal_worker.py') in argv:
+                        return pid
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise RuntimeError('Artifact worker source process did not qualify before deadline')
+        time.sleep(min(0.2,remaining))
+
+
 def worker_source_health(root: Path)->None:
-    if not active(UNIT):
-        raise RuntimeError('Artifact worker inactive')
-    pid=int(subprocess.check_output(['/usr/bin/systemctl','show',UNIT,'-p','MainPID','--value'],text=True,timeout=10))
-    if pid<=0 or Path(f'/proc/{pid}/cwd').resolve()!=root:
-        raise RuntimeError('Artifact worker source process differs')
-    argv=Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
-    if os.fsencode(root/'scripts/artifact_temporal_worker.py') not in argv:
-        raise RuntimeError('Artifact worker executable source differs')
+    pid=worker_source_pid(root)
 
     code = """
 import asyncio, socket, sys
@@ -302,9 +347,11 @@ def activate(revision: str,root: Path,current: dict)->dict:
 def main()->int:
     p=argparse.ArgumentParser()
     p.add_argument('--revision')
-    p.add_argument('--apply',action='store_true')
+    action=p.add_mutually_exclusive_group()
+    action.add_argument('--apply',action='store_true')
+    action.add_argument('--prepare',action='store_true',help='Materialize protected source without starting or requiring services')
     a=p.parse_args()
-    r=apply(a.revision) if a.apply else plan(a.revision)
+    r=prepare_source(a.revision) if a.prepare else apply(a.revision) if a.apply else plan(a.revision)
     print(json.dumps(r,sort_keys=True))
     return 0
 

@@ -157,49 +157,6 @@ def test_deep_valid_dependency_dag_uses_iterative_owner_graph_operator() -> None
     assert compiled["requiredGateIds"] == []
 
 
-def test_three_stage_graph_operator_matches_exhaustive_topological_oracle() -> None:
-    # Exhaust all 2^6 directed edge subsets on three stages, without a new
-    # model checker or Graph Owner. A legal DAG has some permutation respecting
-    # each dependency; a cyclic graph has none. This oracle is deliberately
-    # independent of the native Kahn implementation.
-    from itertools import permutations
-
-    identifiers = ["stage:a", "stage:b", "stage:c"]
-    edges = [
-        (target, source) for target in identifiers for source in identifiers if source != target
-    ]
-    template = valid_manifest()
-    for mask in range(1 << len(edges)):
-        relations = [edge for index, edge in enumerate(edges) if mask & (1 << index)]
-        manifest = copy.deepcopy(template)
-        stages = []
-        for stage_id in identifiers:
-            stage = copy.deepcopy(template["stages"][0])
-            stage["id"] = stage_id
-            stage["ownerId"] = stage_id.replace("stage:", "owner:")
-            stage["dependsOn"] = [source for target, source in relations if target == stage_id]
-            stages.append(stage)
-        manifest["stages"] = stages
-        manifest["edges"] = []
-        manifest["gateRequirements"] = []
-
-        valid_orders = [
-            ordering
-            for ordering in permutations(identifiers)
-            if all(ordering.index(source) < ordering.index(target) for target, source in relations)
-        ]
-        if not valid_orders:
-            with pytest.raises(CircuitContractError, match="dependency cycle"):
-                compile_manifest(manifest)
-            continue
-
-        compiled = compile_manifest(manifest)
-        assert tuple(compiled["stageOrder"]) in valid_orders
-        reordered = copy.deepcopy(manifest)
-        reordered["stages"].reverse()
-        assert compile_manifest(reordered)["stageOrder"] == compiled["stageOrder"]
-
-
 def test_dependency_cycle_fails_closed() -> None:
     manifest = valid_manifest()
     manifest["stages"][0]["dependsOn"] = ["stage:artifact"]

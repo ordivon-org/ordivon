@@ -99,6 +99,9 @@ NoAmbiguousOrInvalidInventoryReady ==
     /\ projectedAvailable = FALSE
     /\ observationError = TRUE
 
+\* The readiness witness must use current canonical contexts, not a legacy fallback.
+CanonicalWitnessDomain == phase = "start" \/ contextShape = "canonical-nonempty"
+
 NeverAvailable ==
   ~(phase = "projected" /\ projectedAvailable)
 

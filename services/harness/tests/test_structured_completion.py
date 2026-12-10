@@ -43,9 +43,7 @@ def provider_response(
         "result": result,
         "artifact_refs": [],
         "evidence_refs": [],
-        "unresolved_unknowns": (
-            [] if unresolved_unknowns is None else unresolved_unknowns
-        ),
+        "unresolved_unknowns": ([] if unresolved_unknowns is None else unresolved_unknowns),
     }
     return canonical_bytes(
         {
@@ -98,65 +96,8 @@ class StructuredCompletionTests(unittest.TestCase):
             completion_contract=completion,
         )
 
-    def test_deepseek_binds_caller_schema_and_returns_canonical_structured_result(self) -> None:
-        run_contract = self.structured_contract()
-        expected = {"choice": "observe", "rationale": "inspect first"}
-        transport = RecordingTransport(provider_response(expected))
-        adapter = DeepSeekTurnAdapter(
-            DeepSeekSettings(api_key="k" * 40, max_output_tokens=512),
-            transport=transport,
-            completion_contract=run_contract.completion_contract,
-        )
-        request = AgentTurnRequest(
-            harness_run_id=run_contract.harness_run_id,
-            turn_id="turn:structured-1",
-            sequence=1,
-            assignment_id="assignment:external:structured-1",
-            context_digest=run_contract.context_refs[0].digest,
-            tool_catalog_digest=DIGEST_C,
-            messages=({"role": "user", "content": "choose"},),
-            tools=(),
-            remaining_budget={"modelCalls": 1, "toolCalls": 0, "totalTokens": 4096},
-        )
-
-        result = adapter.invoke(request)
-        self.assertIsNotNone(result.conclusion)
-        assert result.conclusion is not None
-        self.assertIsInstance(result.conclusion.structured_result, AgentStructuredResult)
-        self.assertTrue(result.conclusion.summary.startswith("Structured result sha256:"))
-        self.assertLess(len(result.conclusion.summary.encode("utf-8")), 8_000)
-        self.assertEqual(
-            decode_structured_completion_result(run_contract, result.conclusion),
-            expected,
-        )
-        self.assertEqual(
-            adapter.structured_completion_contract_digest,
-            structured_completion_contract_digest(run_contract.completion_contract),
-        )
-        assert transport.body is not None
-        body = loads_strict(transport.body)
-        assert isinstance(body, dict)
-        tools = body["tools"]
-        assert isinstance(tools, list)
-        conclusion_tool = tools[-1]
-        assert isinstance(conclusion_tool, dict)
-        function = conclusion_tool["function"]
-        assert isinstance(function, dict)
-        parameters = function["parameters"]
-        assert isinstance(parameters, dict)
-        properties = parameters["properties"]
-        assert isinstance(properties, dict)
-        self.assertIn("result", properties)
-        self.assertNotIn("summary", properties)
-        self.assertEqual(
-            properties["result"],
-            run_contract.to_dict()["completionContract"]["resultSchema"],
-        )
-
-
-
-    def test_deepseek_result_larger_than_summary_limit_uses_separate_carrier(self) -> None:
-        completion_contract = {
+    def test_structured_completion_preserves_schema_carrier_and_unknowns(self) -> None:
+        large_completion = {
             "mode": STRUCTURED_COMPLETION_MODE,
             "resultKind": "large-test-result",
             "resultSchema": {
@@ -168,42 +109,74 @@ class StructuredCompletionTests(unittest.TestCase):
                 "required": ["payload"],
             },
         }
-        run_contract = replace(
-            self.structured_contract(),
-            completion_contract=completion_contract,
+        choice = {"choice": "observe", "rationale": "inspect first"}
+        unknowns = ["Current workspace content remains unknown until the next Run observes it."]
+        cases = (
+            ("1", "choose", choice, None, 512, 4096),
+            ("large", "return the large result", {"payload": "x" * 9_500}, None, 4096, 16384),
+            ("unknowns", "choose a plan", choice, unknowns, 512, 4096),
         )
-        expected = {"payload": "x" * 9_500}
-        transport = RecordingTransport(provider_response(expected))
-        adapter = DeepSeekTurnAdapter(
-            DeepSeekSettings(api_key="k" * 40, max_output_tokens=4_096),
-            transport=transport,
-            completion_contract=run_contract.completion_contract,
-        )
-        request = AgentTurnRequest(
-            harness_run_id=run_contract.harness_run_id,
-            turn_id="turn:structured-large",
-            sequence=1,
-            assignment_id="assignment:external:structured-large",
-            context_digest=run_contract.context_refs[0].digest,
-            tool_catalog_digest=DIGEST_C,
-            messages=({"role": "user", "content": "return the large result"},),
-            tools=(),
-            remaining_budget={"modelCalls": 1, "toolCalls": 0, "totalTokens": 16_384},
-        )
-
-        result = adapter.invoke(request)
-
-        assert result.conclusion is not None
-        assert result.conclusion.structured_result is not None
-        self.assertLess(len(result.conclusion.summary.encode("utf-8")), 8_000)
-        self.assertGreater(
-            len(canonical_bytes(result.conclusion.structured_result.value)),
-            8_000,
-        )
-        self.assertEqual(
-            decode_structured_completion_result(run_contract, result.conclusion),
-            expected,
-        )
+        for suffix, prompt, expected, unresolved, output_tokens, total_tokens in cases:
+            with self.subTest(case=suffix):
+                run_contract = self.structured_contract()
+                if suffix == "large":
+                    run_contract = replace(run_contract, completion_contract=large_completion)
+                transport = RecordingTransport(
+                    provider_response(expected, unresolved_unknowns=unresolved)
+                )
+                adapter = DeepSeekTurnAdapter(
+                    DeepSeekSettings(api_key="k" * 40, max_output_tokens=output_tokens),
+                    transport=transport,
+                    completion_contract=run_contract.completion_contract,
+                )
+                request = AgentTurnRequest(
+                    harness_run_id=run_contract.harness_run_id,
+                    turn_id=f"turn:structured-{suffix}",
+                    sequence=1,
+                    assignment_id=f"assignment:external:structured-{suffix}",
+                    context_digest=run_contract.context_refs[0].digest,
+                    tool_catalog_digest=DIGEST_C,
+                    messages=({"role": "user", "content": prompt},),
+                    tools=(),
+                    remaining_budget={"modelCalls": 1, "toolCalls": 0, "totalTokens": total_tokens},
+                )
+                result = adapter.invoke(request)
+                assert result.conclusion is not None
+                carrier = result.conclusion.structured_result
+                self.assertIsInstance(carrier, AgentStructuredResult)
+                assert carrier is not None
+                self.assertEqual(result.conclusion.status, "candidate_completed")
+                self.assertEqual(result.conclusion.unresolved_unknowns, tuple(unresolved or ()))
+                self.assertTrue(result.conclusion.summary.startswith("Structured result sha256:"))
+                self.assertLess(len(result.conclusion.summary.encode("utf-8")), 8_000)
+                if suffix == "large":
+                    self.assertGreater(len(canonical_bytes(carrier.value)), 8_000)
+                self.assertEqual(
+                    decode_structured_completion_result(run_contract, result.conclusion), expected
+                )
+                self.assertEqual(
+                    adapter.structured_completion_contract_digest,
+                    structured_completion_contract_digest(run_contract.completion_contract),
+                )
+                assert transport.body is not None
+                body = loads_strict(transport.body)
+                assert isinstance(body, dict)
+                tools = body["tools"]
+                assert isinstance(tools, list)
+                conclusion_tool = tools[-1]
+                assert isinstance(conclusion_tool, dict)
+                function = conclusion_tool["function"]
+                assert isinstance(function, dict)
+                parameters = function["parameters"]
+                assert isinstance(parameters, dict)
+                properties = parameters["properties"]
+                assert isinstance(properties, dict)
+                self.assertIn("result", properties)
+                self.assertNotIn("summary", properties)
+                self.assertEqual(
+                    properties["result"],
+                    run_contract.to_dict()["completionContract"]["resultSchema"],
+                )
 
     def test_structured_schema_rejects_non_string_object_keys(self) -> None:
         with self.assertRaisesRegex(ValueError, "completion schema object keys must be strings"):
@@ -213,39 +186,6 @@ class StructuredCompletionTests(unittest.TestCase):
                     "resultSchema": {1: {"type": "string"}},  # type: ignore[dict-item]
                 }
             )
-
-    def test_candidate_completed_may_retain_honest_unresolved_unknowns(self) -> None:
-        run_contract = self.structured_contract()
-        expected = {"choice": "observe", "rationale": "inspect first"}
-        unknowns = ["Current workspace content remains unknown until the next Run observes it."]
-        transport = RecordingTransport(
-            provider_response(expected, unresolved_unknowns=unknowns)
-        )
-        adapter = DeepSeekTurnAdapter(
-            DeepSeekSettings(api_key="k" * 40, max_output_tokens=512),
-            transport=transport,
-            completion_contract=run_contract.completion_contract,
-        )
-        request = AgentTurnRequest(
-            harness_run_id=run_contract.harness_run_id,
-            turn_id="turn:structured-unknowns",
-            sequence=1,
-            assignment_id="assignment:external:structured-unknowns",
-            context_digest=run_contract.context_refs[0].digest,
-            tool_catalog_digest=DIGEST_C,
-            messages=({"role": "user", "content": "choose a plan"},),
-            tools=(),
-            remaining_budget={"modelCalls": 1, "toolCalls": 0, "totalTokens": 4096},
-        )
-        result = adapter.invoke(request)
-        self.assertIsNotNone(result.conclusion)
-        assert result.conclusion is not None
-        self.assertEqual(result.conclusion.status, "candidate_completed")
-        self.assertEqual(result.conclusion.unresolved_unknowns, tuple(unknowns))
-        self.assertEqual(
-            decode_structured_completion_result(run_contract, result.conclusion),
-            expected,
-        )
 
     def test_plain_completion_keeps_summary_contract_and_caller_neutral_description(self) -> None:
         response = canonical_bytes(
@@ -309,7 +249,7 @@ class StructuredCompletionTests(unittest.TestCase):
         assert isinstance(tools, list)
         function = tools[-1]["function"]
         assert isinstance(function, dict)
-        self.assertIn("caller or domain verification", function["description"] )
+        self.assertIn("caller or domain verification", function["description"])
         properties = function["parameters"]["properties"]
         self.assertIn("summary", properties)
         self.assertNotIn("result", properties)

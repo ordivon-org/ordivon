@@ -50,6 +50,57 @@ class RestoreSmokeScratchSafetyTests(unittest.TestCase):
         self.assertFalse(self.socket.exists())
         self.assertFalse(self.log.exists())
 
+    def test_concurrent_default_scratch_uses_distinct_native_directories(self) -> None:
+        # Exercise two actual restore script processes through native scratch
+        # creation. Stop at the existing sudo boundary; no backup is restored.
+        with tempfile.TemporaryDirectory(prefix="restore-scratch-concurrency-") as directory:
+            root = Path(directory)
+            sudo = root / "sudo"
+            sudo.write_text(
+                '#!/bin/sh\n'
+                'for arg in "$@"; do\n'
+                ' case "$arg" in --pg1-path=*|--tablespace-map-all=*) printf "%s\\n" "$arg" >> "$MARKER";; esac\n'
+                'done\n'
+                'sleep 0.3\nexit 71\n'
+            )
+            sudo.chmod(0o755)
+            chown = root / "chown"
+            chown.write_text("#!/bin/sh\nexit 0\n")
+            chown.chmod(0o755)
+            env = {**os.environ, "PATH": f"{root}:/usr/bin:/bin"}
+            for key in ("RESTORE_ROOT", "SOCKET_ROOT", "LOG"):
+                env.pop(key, None)
+            markers = [root / "one", root / "two"]
+            children = []
+            try:
+                for marker in markers:
+                    children.append(subprocess.Popen(
+                        ["/bin/bash", str(SCRIPT), "fixture-backup", "fixture-workflow", "55439"],
+                        env={**env, "MARKER": str(marker)}, text=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    ))
+                for child in children:
+                    _, stderr = child.communicate(timeout=10)
+                    self.assertEqual(child.returncode, 71, stderr)
+                paths = [
+                    {line.split("=", 1)[1] for line in marker.read_text().splitlines()}
+                    for marker in markers
+                ]
+                self.assertEqual([len(row) for row in paths], [2, 2])
+                self.assertFalse(paths[0] & paths[1])
+                for target in paths[0] | paths[1]:
+                    path = Path(target)
+                    if path.name == "tablespaces":
+                        path = path.parent
+                    self.assertFalse(path.exists())
+                    base = path.name.removesuffix("-data").removesuffix("-socket")
+                    self.assertFalse(path.with_name(base + ".log").exists())
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate()
+
     def test_preexisting_restore_path_is_not_removed(self) -> None:
         self.assert_preflight_refused(self.run_smoke(), "already exists")
 

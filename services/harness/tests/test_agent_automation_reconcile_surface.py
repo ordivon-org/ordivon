@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.conversation_binding_fixtures import config_temporal as config
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -19,45 +21,6 @@ def spec() -> dict:
         "campaignId": "campaign:reconcile-surface",
         "sharedPrompt": "Do bounded work.",
         "roster": [{"agentId": "A01", "roleCard": "Reviewer."}],
-    }
-
-
-def config(root: Path) -> dict:
-    token = root / "token"
-    token.write_text("secret")
-    return {
-        "schemaVersion": 1,
-        "stateRoot": str(root / "state"),
-        "playwrightPython": "/venv/bin/python",
-        "browserlessSubmitScript": str(ROOT / "scripts/playwright_browserless_chatgpt_submit.py"),
-        "browserlessReconcileScript": str(
-            ROOT / "scripts/playwright_browserless_binding_reconcile.py"
-        ),
-        "browserlessTurnScript": str(ROOT / "scripts/playwright_browserless_turn_once.py"),
-        "browserlessPreflightScript": str(
-            ROOT / "scripts/playwright_browserless_provider_preflight.py"
-        ),
-        "temporalPython": "/temporal/bin/python",
-        "temporalLaunchScript": str(ROOT / "scripts/temporal_agent_automation_launch.py"),
-        "temporalAddress": "127.0.0.1:7233",
-        "temporalNamespace": "default",
-        "temporalTaskQueue": "ordivon-agent-automation",
-        "browserlessHumanHandoffMs": 300000,
-        "waitStableSeconds": 150,
-        "browserlessSessionTimeoutMs": 480000,
-        "browserSubstrate": {
-            "kind": "browserless",
-            "endpoints": [
-                {
-                    "id": "carrier-a",
-                    "websocketEndpoint": "ws://127.0.0.1:3011/chromium",
-                    "httpEndpoint": "http://127.0.0.1:3011",
-                    "operatorHttpEndpoint": "http://127.0.0.1:13111",
-                    "tokenFile": str(token),
-                    "networkNamespace": "surfpath-test",
-                }
-            ],
-        },
     }
 
 

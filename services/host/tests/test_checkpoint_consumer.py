@@ -31,7 +31,7 @@ def wire(ref, body):
     }
 
 
-def fixture(refs, *, full=True, note="汉𠀀"):
+def fixture(refs, *, full=True, note="汉𠀀", cuts=None):
     snapshot = WorkSnapshotInput(
         objective="objective", frontier=note, reference_refs=refs
     ).canonical_payload()
@@ -40,8 +40,9 @@ def fixture(refs, *, full=True, note="汉𠀀"):
     parts = []
     if full:
         payload = json.dumps(snapshot, ensure_ascii=False)
-        cut = len(payload) // 2
-        for n, text in enumerate((payload[:cut], payload[cut:]), 1):
+        boundaries = [0, *(cuts if cuts is not None else [len(payload) // 2]), len(payload)]
+        chunks = [payload[a:b] for a, b in zip(boundaries, boundaries[1:], strict=False)]
+        for n, text in enumerate(chunks, 1):
             parts.append(
                 wire(
                     f"message:part:{n}",
@@ -49,7 +50,7 @@ def fixture(refs, *, full=True, note="汉𠀀"):
                         **coord,
                         "kind": "work-snapshot-checkpoint-part-v1",
                         "part": n,
-                        "total": 2,
+                        "total": len(chunks),
                         "payload": text,
                     },
                 )
@@ -58,7 +59,7 @@ def fixture(refs, *, full=True, note="汉𠀀"):
             **coord,
             "kind": "work-snapshot-checkpoint-manifest-v1",
             "encoding": "ordered concatenation of part.payload, JSON.parse",
-            "chars": len(payload.encode("utf-16-le")) // 2,
+            "chars": sum(1 + (ord(char) > 0xFFFF) for char in payload),
             "parts": [{k: p[k] for k in ("messageRef", "messageDigest")} for p in parts],
         }
     else:
@@ -82,15 +83,35 @@ def fixture(refs, *, full=True, note="汉𠀀"):
 @given(
     st.lists(st.sampled_from(["a", "b", "汉𠀀", "ref:1", "ref:2"]), max_size=256),
     st.text(alphabet="abc汉𠀀🙂", min_size=1, max_size=40),
+    st.data(),
 )
 @settings(max_examples=100)
-def test_both_existing_formats_preserve_order_and_multiplicity(refs, note):
-    for full in (True, False):
-        result = verify_checkpoint(*fixture(refs, full=full, note=note))
-        assert result["referenceCount"] == len(refs)
-        assert result["snapshotVerified"] is full
-        assert result["retentionPinVerified"] is False
-        assert result["currentnessVerified"] is False
+def test_both_existing_formats_preserve_order_and_multiplicity(refs, note, data):
+    original = fixture(refs, note=note)
+    payload = json.dumps(original[1]["snapshot"], ensure_ascii=False)
+    cuts = sorted(data.draw(st.sets(st.integers(1, len(payload) - 1), max_size=12)))
+    # Composition of adjacent payload fragments preserves the observation,
+    # but not the archive identity. Keep the historical two-part witness.
+    for split in [None, [], [1, len(payload) - 1], cuts]:
+        pin, work, manifest, parts = fixture(refs, note=note, cuts=split)
+        result = verify_checkpoint(pin, work, manifest, parts)
+        assert result == {
+            "kind": "work-snapshot-checkpoint-manifest-v1",
+            "workRef": work["workRef"],
+            "revision": work["revision"],
+            "snapshotDigest": work["snapshotDigest"],
+            "manifestRef": manifest["messageRef"],
+            "manifestDigest": manifest["messageDigest"],
+            "referenceCount": len(refs),
+            "snapshotVerified": True,
+            "partCount": len(parts),
+        }
+    pin, work, manifest, parts = fixture(refs, full=False, note=note)
+    result = verify_checkpoint(pin, work, manifest, parts)
+    assert result["referenceCount"] == len(refs)
+    assert result["snapshotVerified"] is False
+    assert result["orderedReferencesVerified"] is True
+    assert result["previousCheckpointVerified"] is False
 
 
 @pytest.mark.parametrize(
@@ -311,4 +332,5 @@ def test_native_checkpoint_consumer_reads_real_historical_work_and_messages():
         )
         assert json.loads(actual.stdout) == expected
         assert expected["referenceCount"] == 3
+        assert json.loads(actual.stdout)["revision"] == 1
     assert w.get_work(work_ref)["revision"] == 2

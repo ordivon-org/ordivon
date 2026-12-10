@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import ast
 import json
 import subprocess
 import sys
 from itertools import product
-from pathlib import Path
 
 import pytest
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 
 from ordivon_composition.cognitive_circuit_r1 import CircuitContractError
 from ordivon_composition.effect_reconciliation_r1 import (
+    main,
     qualify_execution_effect_frontier,
 )
 
@@ -76,48 +77,6 @@ def standings(value):
     return {r["id"]: r["standing"] for r in value["selection"]["standingByObligation"]}
 
 
-def test_c04_to_c06_plan_consumer_binding_matches_real_import_and_call():
-    """Close one actual first-party SOURCE consumer seam, not deployed behavior.
-
-    A planning claim alone is not a runtime consumer. Require the exact C06
-    Python source to import AND call the C04 selector, and to preserve the
-    explicit unknown-effects safety contract and native test evidence.
-    """
-    root = Path(__file__).resolve().parents[1]
-    plan = json.loads((root / "planning/lego-plan-r1.json").read_text())
-    c04 = next(node for node in plan["nodes"] if node["id"] == "C04")
-    c06 = next(node for node in plan["nodes"] if node["id"] == "C06")
-    assert "C04" in c06["dependencies"]
-    path = "packages/composition/src/ordivon_composition/effect_reconciliation_r1.py"
-    bindings = [row for row in c04["consumerBindings"] if row["path"] == path]
-    assert len(bindings) == 1
-    assert "SOURCE_AST_DIRECT_IMPORT_AND_CALL" in bindings[0]["standing"]
-    assert "INSTALLED_AND_DOMAIN_EFFECT_UNKNOWN" in bindings[0]["standing"]
-    tree = ast.parse((root / "src/ordivon_composition/effect_reconciliation_r1.py").read_text())
-    imports = [node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)]
-    assert any(
-        node.level == 1
-        and node.module == "verification_obligation_r1"
-        and any(alias.name == "select_impacted_obligations" for alias in node.names)
-        for node in imports
-    )
-    target = next(
-        node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == "qualify_execution_effect_frontier"
-    )
-    assert any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "select_impacted_obligations"
-        for node in ast.walk(target)
-    )
-    assert "formal/EffectReplayFence.tla" in c06["evidence"]
-    assert "tests/test_effect_reconciliation_r1.py" in c06["evidence"]
-    assert "MODEL" in c06["qualification"] and "INSTALLED_EFFECT_UNKNOWN" in c06["qualification"]
-
-
 @pytest.mark.parametrize(
     "owner", ["runtime.linux", "runtime.windows", "runtime.harness", "external.pull"]
 )
@@ -163,28 +122,6 @@ def test_native_owner_retirement_contract(owner, tmp_path):
             "proof:consumer": "UNKNOWN",
             "proof:media": "REUSE_CANDIDATE",
         }
-
-
-def test_expired_started_attempt_reconciles_exact_operation_and_fences_replay():
-    result = qualify()
-    assert result["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
-    assert result["automaticRetryAdmissible"] is False
-    assert result["providerEffectEstablished"] is False
-    assert result["proofReuseAdmissible"] is False
-    assert standings(result) == {
-        "proof:write": "UNKNOWN",
-        "proof:consumer": "UNKNOWN",
-        "proof:media": "REUSE_CANDIDATE",
-    }
-
-
-def test_terminal_success_and_committed_delivery_do_not_prove_domain_effect():
-    result = qualify(
-        gateway_observation(state="completed", terminal=True, delivery="committed", recovery=False)
-    )
-    assert result["recommendedNextRead"] == "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
-    assert result["automaticRetryAdmissible"] is False
-    assert standings(result)["proof:write"] == "UNKNOWN"
 
 
 @pytest.mark.parametrize("owner_id", ["runtime.linux", "runtime.windows", "runtime.harness"])
@@ -280,197 +217,196 @@ def test_actual_pg_native_stop_lost_is_not_a_verified_terminal_effect(delivery):
     }
 
 
-@pytest.mark.parametrize("delivery", [None, "in_progress"])
-def test_terminal_without_committed_delivery_reconciles_original_operation(delivery):
-    result = qualify(
-        gateway_observation(state="completed", terminal=True, delivery=delivery, recovery=False)
-    )
-    assert result["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
-    assert result["automaticRetryAdmissible"] is False
-    assert result["providerEffectEstablished"] is False
-
-
-def test_active_operation_is_observed_not_retried():
-    result = qualify(
-        gateway_observation(state="started", terminal=False, delivery="in_progress", recovery=False)
-    )
-    assert result["recommendedNextRead"] == "OBSERVE_ORIGINAL_OPERATION"
-    assert result["automaticRetryAdmissible"] is False
-
-
-def test_undeclared_dynamic_effect_does_not_get_false_zero_impact():
-    result = qualify(indexed=False)
-    assert result["selection"]["unindexedChangeRefs"] == [EFFECT]
-    assert set(standings(result).values()) == {"UNKNOWN"}
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"terminal": "false"},
-        {"terminal": 0},
-        {"recovery_required": "false"},
-        {"delivery_disposition": "maybe_committed"},
-        {"exit_code": True},
-        {"native_id": "other-attempt"},
-        {"operation_ref": "other"},
-        {"schema_version": True},
-        {"kind": "ordivon.fake-observation"},
-    ],
-)
-def test_forged_identity_and_boolean_fields_refused(change):
-    bad = gateway_observation()
-    bad.update(change)
-    with pytest.raises(CircuitContractError):
-        qualify(bad)
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("owner_id", ["external.pull"]),
-        ("owner_id", {"id": "external.pull"}),
-        ("owner_id", True),
-        ("owner_id", 1),
-        ("delivery_disposition", ["unknown"]),
-        ("delivery_disposition", {"state": "unknown"}),
-        ("delivery_disposition", False),
-        ("delivery_disposition", 0),
-    ],
-)
-def test_untrusted_gateway_json_types_fail_closed_under_r21_contract(field, value):
-    """A gateway-shaped untrusted JSON input must never trigger a host TypeError."""
-    obs = gateway_observation()
-    obs[field] = value
-    with pytest.raises(
-        CircuitContractError,
-        match=(
-            "Gateway observation identity mismatch"
-            if field == "owner_id"
-            else "Gateway delivery disposition is unqualified"
-        ),
+@pytest.mark.parametrize("owner", ["runtime.linux", "runtime.windows", "runtime.harness"])
+def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstraction(owner):
+    """Exhaust model inputs plus concrete disposition and nullable recovery."""
+    op = f"ordivon-exec:v1:{owner}:operation-one"
+    effect = f"effect:{op}"
+    ordinary = {"started", "completed", "succeeded", "failed", "timed_out", "cancelled"}
+    # Specify admissible non-reconciliation relations, not the production branch order.
+    actions = {False: "OBSERVE_ORIGINAL_OPERATION", True: "VERIFY_DOMAIN_EFFECT_WITH_OWNER"}
+    admissible = {False: {"in_progress", "committed"}, True: {"committed"}}
+    for state, terminal, recovery, delivery, indexed, disposition in product(
+        sorted(ordinary | {"reconcile_required", "lost", "orphaned"}),
+        (False, True),
+        (None, False, True),
+        (None, "unknown", "in_progress", "committed", "reconciliation_required"),
+        (False, True),
+        (None, "succeeded", "lost", "orphaned"),
     ):
+        obs = gateway_observation(
+            state=state, terminal=terminal, recovery=recovery, delivery=delivery
+        )
+        obs.update(owner_id=owner, operation_ref=op, execution_disposition=disposition)
+        g = graph(indexed=indexed)
+        if indexed:
+            g["authorityRefs"][0] = effect
+            g["obligations"][0]["dependsOn"] = [effect]
+        eligible = recovery is not True and state in ordinary and disposition in (None, "succeeded")
+        expected = (
+            actions[terminal]
+            if eligible and delivery in admissible[terminal]
+            else "RECONCILE_ORIGINAL_OPERATION"
+        )
+        result = qualify_execution_effect_frontier(
+            observation=obs, expected_operation_ref=op, proof_graph=g
+        )
+        assert isinstance(result["nonClaims"], list) and result["nonClaims"]
+        assert all(isinstance(item, str) and item.strip() for item in result["nonClaims"])
+        assert result["kind"] == "ordivon.task-local-external-effect-reconciliation-frontier"
+        assert result["truthRole"] == "caller-supplied-gateway-shape-not-owner-authenticated"
+        assert result["recommendedNextRead"] == expected
+        assert result["operationRef"] == op
+        assert result["effectRef"] == effect
+        assert all(
+            result[key] is False
+            for key in (
+                "automaticRetryAdmissible",
+                "providerEffectEstablished",
+                "proofReuseAdmissible",
+            )
+        )
+        assert standings(result) == {
+            "proof:write": "UNKNOWN",
+            "proof:consumer": "UNKNOWN",
+            "proof:media": "REUSE_CANDIDATE" if indexed else "UNKNOWN",
+        }
+        assert result["selection"]["unindexedChangeRefs"] == ([] if indexed else [effect])
+
+
+@settings(max_examples=80, derandomize=True, database=None, deadline=None)
+@given(
+    observation=st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.text(),
+        st.lists(st.integers()),
+        st.dictionaries(st.text(), st.integers(), max_size=4),
+    )
+)
+@example(observation=None)
+@example(observation=[])
+@example(observation={"kind": "ordivon.gateway-execution-observation"})
+def test_invalid_observation_envelope_is_typed_refusal(observation):
+    with pytest.raises(CircuitContractError):
+        qualify_execution_effect_frontier(
+            observation=observation, expected_operation_ref=OP, proof_graph=graph()
+        )
+
+
+# Each representative belongs to a rejected equivalence class of the public
+# envelope contract; correlate identity changes rather than relying on stale refs.
+INVALID_FIELDS = {
+    "kind": ("ordivon.fake-observation", None),
+    "schema_version": (True, 0, 2, "1", None),
+    "owner_id": (["external.pull"], {"id": "external.pull"}, True, 1, "external.pull"),
+    "native_id": (None, 1, [], "", " padded", "x\n", "a:b"),
+    "operation_ref": ("other", None),
+    "terminal": ("false", 0, None),
+    "recovery_required": ("false", 0, []),
+    "delivery_disposition": ("maybe_committed", ["unknown"], {"state": "unknown"}, False, 0),
+    "state": (None, 1, [], "", " started"),
+    "capability": (None, 1, [], "", " echo"),
+    "execution_disposition": (False, [], "", " "),
+    "exit_code": (True, "0", 1.5, []),
+}
+
+
+@pytest.mark.parametrize("field,values", INVALID_FIELDS.items())
+def test_invalid_field_equivalence_classes_are_typed_refusals(field, values):
+    for value in values:
+        obs = gateway_observation()
+        obs[field] = value
+        expected = OP
+        if field in ("owner_id", "native_id") and isinstance(value, str):
+            expected = f"ordivon-exec:v1:{obs['owner_id']}:{obs['native_id']}"
+            obs["operation_ref"] = expected
+        # Preserve the existing diagnostic contract for the two historical domains.
+        match = {
+            "owner_id": "Gateway observation identity mismatch",
+            "delivery_disposition": "Gateway delivery disposition is unqualified",
+        }.get(field)
+        with pytest.raises(CircuitContractError, match=match):
+            qualify_execution_effect_frontier(
+                observation=obs, expected_operation_ref=expected, proof_graph=graph()
+            )
+
+
+@pytest.mark.parametrize(
+    "proof_graph",
+    [None, [], {}, {"authorityRefs": []}, {"authorityRefs": [], "obligations": [], "extra": True}],
+)
+def test_graph_requires_exact_shape(proof_graph):
+    with pytest.raises(CircuitContractError):
+        qualify_execution_effect_frontier(
+            observation=gateway_observation(), expected_operation_ref=OP, proof_graph=proof_graph
+        )
+
+
+def test_operation_identity_must_match_the_expected_operation():
+    obs = gateway_observation()
+    obs["native_id"] = "other-attempt"
+    with pytest.raises(CircuitContractError):
         qualify(obs)
 
 
-def test_native_cli_rejects_unhashable_gateway_fields_without_traceback(tmp_path):
-    """Real subprocess consumer: invalid JSON is a bounded typed refusal."""
-    observation_path = tmp_path / "gateway.json"
-    proof_graph_path = tmp_path / "graph.json"
-    proof_graph_path.write_text(json.dumps(graph()), encoding="utf8")
-    for field, value in (
-        ("owner_id", ["external.pull"]),
-        ("owner_id", {"id": "external.pull"}),
-        ("delivery_disposition", ["unknown"]),
-        ("delivery_disposition", {"value": "unknown"}),
-    ):
-        obs = gateway_observation()
-        obs[field] = value
-        observation_path.write_text(json.dumps(obs), encoding="utf8")
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "ordivon_composition.effect_reconciliation_r1",
-                str(observation_path),
-                str(proof_graph_path),
-                "--expected-operation-ref",
-                OP,
-            ],
+@pytest.mark.parametrize(
+    "case,change",
+    [
+        ("ok", {}),
+        ("wrong_ref", {}),
+        ("invalid", {"owner_id": ["external.pull"]}),
+        ("invalid", {"owner_id": {"id": "external.pull"}}),
+        ("invalid", {"delivery_disposition": ["unknown"]}),
+        ("invalid", {"delivery_disposition": {"value": "unknown"}}),
+        ("missing", {}),
+        ("bad_json", {}),
+        ("missing_graph", {}),
+        ("missing_option", {}),
+    ],
+)
+@pytest.mark.parametrize("entry", ["direct", "process"])
+def test_cli_consumer_contract(case, change, entry, tmp_path, monkeypatch, capsys):
+    """The same consumer relation applies to the callable and native CLI."""
+    ob, gr = tmp_path / "gateway.json", tmp_path / "graph.json"
+    ob.write_text(json.dumps({**gateway_observation(), **change}))
+    gr.write_text(json.dumps(graph()))
+    args = [str(ob), str(gr), "--expected-operation-ref", OP]
+    if case == "wrong_ref":
+        args[-1] += "-forged"
+    elif case == "missing":
+        ob.unlink()
+    elif case == "bad_json":
+        ob.write_text("{")
+    elif case == "missing_graph":
+        gr.unlink()
+    elif case == "missing_option":
+        args = args[:-2]
+    if entry == "process":
+        proc = subprocess.run(
+            [sys.executable, "-m", "ordivon_composition.effect_reconciliation_r1", *args],
             capture_output=True,
             text=True,
-            check=False,
         )
-        assert result.returncode != 0
-        assert "effect reconciliation refused" in result.stderr
-        assert "Traceback" not in result.stderr
-        assert result.stdout == ""
-
-
-def test_existing_cli_rejects_wrong_operation_and_emits_bounded_impact(tmp_path):
-    observation_path = tmp_path / "gateway.json"
-    proof_graph_path = tmp_path / "graph.json"
-    observation_path.write_text(json.dumps(gateway_observation()))
-    proof_graph_path.write_text(json.dumps(graph()))
-    cmd = [
-        sys.executable,
-        "-m",
-        "ordivon_composition.effect_reconciliation_r1",
-        str(observation_path),
-        str(proof_graph_path),
-        "--expected-operation-ref",
-        OP,
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-    value = json.loads(result.stdout)
-    assert value["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
-    assert value["selection"]["proofReuseAdmissible"] is False
-    altered = subprocess.run([*cmd[:-1], OP + "-forged"], capture_output=True, text=True)
-    assert altered.returncode != 0
-    assert "identity mismatch" in altered.stderr
-
-
-def test_c06_concrete_decision_matches_formal_policy_over_complete_finite_abstraction():
-    """360 classified abstract inputs; test relation, NOT proof of Python refinement.
-
-    The native pinned-TLC EffectReplayFence model exhausts this same input
-    partition. Checking these concrete representative JSON inputs provides a
-    finite correspondence witness, not proof of runtime/provider behavior.
-    """
-    tested = 0
-    for state, terminal, recovery, delivery, indexed in product(
-        (
-            "started",
-            "reconcile_required",
-            "completed",
-            "succeeded",
-            "failed",
-            "timed_out",
-            "cancelled",
-            "lost",
-            "orphaned",
-        ),
-        (False, True),
-        (False, True),
-        (None, "unknown", "in_progress", "committed", "reconciliation_required"),
-        (False, True),
-    ):
-        record = gateway_observation(
-            state=state,
-            terminal=terminal,
-            recovery=recovery,
-            delivery=delivery,
-        )
-        result = qualify_execution_effect_frontier(
-            observation=record,
-            expected_operation_ref=OP,
-            proof_graph=graph(indexed=indexed),
-        )
-        if (
-            recovery
-            or delivery in {None, "unknown", "reconciliation_required"}
-            or (terminal and delivery == "in_progress")
-            or state in {"reconcile_required", "lost", "orphaned"}
-        ):
-            expected = "RECONCILE_ORIGINAL_OPERATION"
-        elif not terminal:
-            expected = "OBSERVE_ORIGINAL_OPERATION"
+        status, out, err = proc.returncode, proc.stdout, proc.stderr
+    else:
+        monkeypatch.setattr(sys, "argv", ["effect-reconciliation", *args])
+        try:
+            status = main()
+        except SystemExit as exc:
+            status = exc.code if isinstance(exc.code, int) else 1
+            if isinstance(exc.code, str):
+                print(exc.code, file=sys.stderr)
+        out, err = capsys.readouterr()
+    if case == "ok":
+        assert status == 0 and not err
+        assert json.loads(out) == qualify()
+    else:
+        assert status != 0 and not out and "Traceback" not in err
+        if case == "missing_option":
+            assert status == 2
         else:
-            expected = "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
-        assert result["recommendedNextRead"] == expected
-        assert result["automaticRetryAdmissible"] is False
-        assert result["providerEffectEstablished"] is False
-        assert result["proofReuseAdmissible"] is False
-        expected_standing = (
-            {
-                "proof:write": "UNKNOWN",
-                "proof:consumer": "UNKNOWN",
-                "proof:media": "REUSE_CANDIDATE",
-            }
-            if indexed
-            else {"proof:write": "UNKNOWN", "proof:consumer": "UNKNOWN", "proof:media": "UNKNOWN"}
-        )
-        assert standings(result) == expected_standing
-        assert result["selection"]["unindexedChangeRefs"] == ([] if indexed else [EFFECT])
-        tested += 1
-    assert tested == 360
+            assert "effect reconciliation refused:" in err
+        if case == "wrong_ref":
+            assert "identity mismatch" in err

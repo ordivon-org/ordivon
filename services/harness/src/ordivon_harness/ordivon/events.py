@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from anc_canonical import JsonValue, canonical_bytes, canonical_digest, loads_strict, validate_json_value
+
+_LOGGER = logging.getLogger(__name__)
 
 _EVENT_KINDS = {
     "run_started",
@@ -193,8 +196,13 @@ class TraceRecorder:
         if self.event_sink is not None:
             try:
                 self.event_sink(event)
-            except Exception:  # noqa: BLE001 - live projection cannot invalidate evidence.
-                pass
+            except Exception as error:  # noqa: BLE001 - live projection cannot invalidate evidence.
+                # Keep diagnostics outside canonical evidence. Never log the
+                # exception message or event payload: either may contain private data.
+                _LOGGER.warning(
+                    "Harness live projection failed: event=%s sequence=%d error_type=%s",
+                    event.kind, event.sequence, type(error).__name__,
+                )
         return event
 
     def freeze(self) -> HarnessTrace:

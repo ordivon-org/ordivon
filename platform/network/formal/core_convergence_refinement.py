@@ -221,13 +221,23 @@ def prove() -> dict:
     sourcecut = z3.Int("sourcecut_state")
     active, external = z3.Bools("active external")
     install = sourcecut == DRIFT
-    start = z3.Not(active)
+    # These are selected effects under successful-action assumptions, not
+    # invocations of systemctl start (which is a no-op for an active unit).
+    restart = install
+    start = z3.And(sourcecut != UNKNOWN, z3.Not(active), z3.Not(restart))
+    verification_reached = sourcecut != UNKNOWN
+    converged = z3.And(verification_reached, z3.Or(active, start, restart), external)
     verified = z3.And(sourcecut == MATCH, active, external)
     valid = z3.Or(sourcecut == MATCH, sourcecut == DRIFT, sourcecut == UNKNOWN)
     statements = {
         "source_match_implies_no_install": z3.Implies(sourcecut == MATCH, z3.Not(install)),
         "source_unknown_cannot_trigger_install": z3.Implies(sourcecut == UNKNOWN, z3.Not(install)),
-        "source_unknown_cannot_trigger_restart": z3.Implies(sourcecut == UNKNOWN, z3.Not(install)),
+        "source_unknown_cannot_trigger_restart": z3.Implies(sourcecut == UNKNOWN, z3.Not(restart)),
+        "source_unknown_cannot_start_or_verify": z3.Implies(
+            sourcecut == UNKNOWN, z3.And(z3.Not(start), z3.Not(verification_reached))),
+        "legal_repair_with_successful_effects_reaches_consumer": z3.Implies(
+            z3.And(sourcecut != UNKNOWN, external), converged),
+        "consumer_failure_cannot_be_success": z3.Implies(z3.Not(external), z3.Not(converged)),
         "external_failure_cannot_trigger_install": z3.Implies(
             z3.And(sourcecut == MATCH, z3.Not(external)), z3.Not(install)),
         "source_drift_requires_install": z3.Implies(sourcecut == DRIFT, install),
@@ -243,6 +253,12 @@ def prove() -> dict:
         solver.set(timeout=8000)
         solver.add(valid, z3.Not(claim))
         assert solver.check() == z3.unsat, "proof failed: " + label
+
+    # Positive witnesses guard against a vacuous all-deny model.
+    for initial in (MATCH, DRIFT):
+        witness = z3.Solver()
+        witness.add(valid, sourcecut == initial, z3.Not(active), external, converged)
+        assert witness.check() == z3.sat, "required recovery success is unreachable"
 
     # Composition of two owners is not ordinary Boolean OR:
     # UNKNOWN on either side blocks deployment even when the other drifts.

@@ -33,7 +33,7 @@ def main() -> int:
     if not python.is_file():
         raise SystemExit("uv sync returned success without .venv/bin/python")
     probe = environment_probe()
-    subprocess.run([str(python), "-c", probe], cwd=ROOT, check=True, timeout=30)
+    subprocess.run([str(python), "-I", "-c", probe], cwd=ROOT, check=True, timeout=30)
     receipt = {
         "schemaVersion": 1,
         "kind": "ordivon.studio-python-materialization-receipt",

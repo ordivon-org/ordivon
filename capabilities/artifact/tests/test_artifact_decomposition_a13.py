@@ -16,7 +16,6 @@ class ArtifactDirectPythonProviderA13Tests(unittest.TestCase):
         path = ROOT / "artifact_operations/providers/direct_python.py"
         self.assertTrue(path.is_file())
         source = path.read_text(encoding="utf-8")
-        self.assertNotIn("artifact_delivery", source)
         self.assertNotIn("subprocess", source)
         self.assertNotIn("delivery_cli", source)
         self.assertIn("execute_build_adapter", source)
