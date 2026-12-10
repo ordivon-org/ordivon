@@ -312,7 +312,11 @@ def build_server(
         )
 
     if os.environ.get("ORDIVON_GATEWAY_FINANCE_OBSERVER") == "1":
-        from .security.authzen_authorizer import AuthZenAuthorizerError, AuthZenPrincipalAuthorizer
+        from .security.authzen_authorizer import (
+            AuthZenAuthorizerError,
+            AuthZenPrincipalAuthorizer,
+            finance_authority_standing,
+        )
         from .security.finance_observer_issuer import ACTION, observe_once, result
 
         if not require_http_execution_identity or not isinstance(
@@ -329,8 +333,8 @@ def build_server(
                 return await observe_once(
                     gateway._caller, capability_authorizer, ctx.request_context
                 )
-            except AuthZenAuthorizerError:
-                return result("FINANCE_PURPOSE_NOT_AUTHORIZED")
+            except AuthZenAuthorizerError as exc:
+                return result(finance_authority_standing(exc))
             except OSError, ValueError, KeyError, TypeError, OwnerCallError, TimeoutError:
                 return result("READ_NOT_CONFIRMED")
 

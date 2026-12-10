@@ -425,3 +425,38 @@ def test_finance_observer_always_binds_ingress_and_server_cut_to_pdp() -> None:
     with pytest.raises(AuthZenAuthorizerError, match="IDENTITY"):
         asyncio.run(auth.require_finance_binance_read(ctx, **cut))
     assert len(denied.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("wire", "expected"),
+    [
+        (False, "FINANCE_PURPOSE_NOT_AUTHORIZED"),
+        ("not-a-boolean", "FINANCE_AUTHORITY_UNAVAILABLE"),
+        (None, "FINANCE_AUTHORITY_UNAVAILABLE"),
+    ],
+)
+def test_finance_status_distinguishes_denial_from_unavailable_or_invalid(wire, expected):
+    from ordivon_gateway.security.authzen_authorizer import finance_authority_standing
+
+    ctx = _ctx()
+    ctx.request.scope["state"].update(
+        ordivon_access_principal="principal:cf-access:" + "f" * 64,
+        ordivon_access_verified_by_gateway="cloudflare_access_jwt",
+    )
+    auth, session = _authorizer(FakeResponse(decision=wire))
+    if wire is None:
+
+        def unavailable(*args, **kwargs):
+            raise requests.Timeout("private transport detail must not leave the gateway")
+
+        session.post = unavailable
+    with pytest.raises(AuthZenAuthorizerError) as fault:
+        asyncio.run(
+            auth.require_finance_binance_read(
+                ctx,
+                request_id="a" * 32,
+                carrier_generation="b" * 32,
+                worker_release="sha256:" + "d" * 64,
+            )
+        )
+    assert finance_authority_standing(fault.value) == expected

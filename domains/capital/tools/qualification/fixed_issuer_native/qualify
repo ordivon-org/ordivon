@@ -67,7 +67,7 @@ touch /run/ordinate-fixture
 /opt/native/boot
 install -o ordivon-gateway -g ordivon-gateway -m0400 /run/fixture-token /run/gw-ephemeral-local-token
 /usr/bin/python3 -IB -c 'import sys;sys.path.insert(0,"/opt/native");import driver; print("native-workspace",driver.checked("workspace.open",dict(workspaceId="ws-finance-lab",sourceRepo="/work/repo",sourceRevision="HEAD"))["workspaceId"],flush=True)'
-for scenario in denied revoked wrong-release bad-route allowed; do
+for scenario in denied authority-down revoked wrong-release bad-route allowed; do
  cp /etc/ordivon/gateway/finance-observer.json /tmp/cfg.saved
  if test "$scenario" = wrong-release; then /usr/bin/sed -i -E 's/"workerRelease":"sha256:[a-f0-9]{64}"/"workerRelease":"sha256:0000000000000000000000000000000000000000000000000000000000000000"/' /etc/ordivon/gateway/finance-observer.json; fi
  /usr/bin/python3 -IB -c 'import json,uuid,pathlib;p=pathlib.Path("/etc/ordivon/gateway/finance-observer.json");c=json.loads(p.read_text());c["requestId"]=uuid.uuid4().hex;p.write_text(json.dumps(c))'

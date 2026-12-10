@@ -16,21 +16,17 @@ import io
 import secrets
 import time
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
 import jwt
 import requests
 from cryptography.hazmat.primitives.asymmetric import rsa
 from ordivon_gateway.security.access_auth import (
     CloudflareAccessConfig,
-    CloudflareAccessMiddleware,
     CloudflareAccessVerifier,
 )
 from ordivon_gateway.security.authzen_authorizer import (
-    AuthZenAuthorizerError,
     AuthZenPrincipalAuthorizer,
 )
-from ordivon_gateway.security.finance_observer_issuer import observe_once
 from ordivon_security_gateway_authzen.server import make_app
 from starlette.testclient import TestClient
 from urllib3.response import HTTPResponse
@@ -105,6 +101,8 @@ class Sess:
     n = 0
 
     def post(self, url, **k):
+        if arg == "authority-down":
+            raise requests.Timeout("isolated authority transport failure")
         x = cl.post("/access/v1/evaluation", json=k["json"], headers=k["headers"])
         self.n += 1
         if arg == "revoked" and self.n == 1:
@@ -155,53 +153,90 @@ owner = Traced()
 states = []
 
 
-async def entry(scope, receive, send):
-    try:
-        s = await observe_once(owner, pep, SimpleNamespace(request=SimpleNamespace(scope=scope)))
-    except AuthZenAuthorizerError:
-        s = dict(standing="FINANCE_PURPOSE_NOT_AUTHORIZED")
-    states.append(s["standing"])
-
-
-mw = CloudflareAccessMiddleware(entry, verifier)
-
-
-async def invoke():
-    async def nop(*a):
-        pass
-
-    await mw(
-        dict(
-            type="http",
-            path="/mcp",
-            method="POST",
-            state={},
-            headers=[(b"cf-access-jwt-assertion", tok.encode())],
-        ),
-        nop,
-        nop,
-    )
-
-
 async def run_qualified_case():
-    await invoke()
-    if arg == "allowed":
-        jid = owner.submits[0][0]
-        assert jid
-        for unused in range(14):
-            observed = await real.call_tool(
-                "runtime.linux", "job.observe", dict(jobId=jid, waitMs=500, stdoutTailBytes=256)
-            )
-            if observed.get("executionTerminal") is True:
-                break
-        assert observed.get("executionTerminal") is True
-        await invoke()
-    await real.aclose()
+    import socket
+
+    import httpx2
+    import uvicorn
+    from mcp import Client
+    from mcp.client.streamable_http import streamable_http_client
+    from ordivon_gateway.mcp_server import build_http_app, build_server
+    from ordivon_gateway.service import GatewayService
+
+    action = "finance.binance.read_account_configuration"
+    os.environ["ORDIVON_GATEWAY_FINANCE_OBSERVER"] = "1"
+    app = build_http_app(
+        build_server(
+            service=GatewayService(owner),
+            capability_authorizer=pep,
+            require_http_execution_identity=True,
+            protect_artifact_reads=True,
+        ),
+        host="127.0.0.1",
+        path="/mcp",
+        public_origin=None,
+        access_verifier=verifier,
+    )
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", access_log=False)
+        )
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            for _ in range(200):
+                if server.started:
+                    break
+                await asyncio.sleep(0.01)
+            assert server.started
+            async with httpx2.AsyncClient(
+                headers={"Cf-Access-Jwt-Assertion": tok},
+                timeout=httpx2.Timeout(15, read=80),
+                trust_env=False,
+            ) as http:
+                async with Client(
+                    streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=http),
+                    mode="2026-07-28",
+                    raise_exceptions=False,
+                ) as client:
+
+                    async def invoke():
+                        response = await client.call_tool(action, {})
+                        assert not response.is_error, str(response.structured_content)[:200]
+                        out = response.structured_content
+                        assert set(out) == {"method", "standing", "externalFinancialWriteAttempted"}
+                        assert (
+                            out["method"] == "futures_account_configuration"
+                            and out["externalFinancialWriteAttempted"] is False
+                        )
+                        states.append(out["standing"])
+
+                    await invoke()
+                    if arg == "allowed":
+                        jid = owner.submits[0][0]
+                        assert jid
+                        for _ in range(14):
+                            observed = await real.call_tool(
+                                "runtime.linux",
+                                "job.observe",
+                                dict(jobId=jid, waitMs=500, stdoutTailBytes=256),
+                            )
+                            if observed.get("executionTerminal") is True:
+                                break
+                        assert observed.get("executionTerminal") is True
+                        await invoke()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, timeout=12)
+            await real.aclose()
 
 
 asyncio.run(run_qualified_case())
 expected = {
     "denied": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
+    "authority-down": ["FINANCE_AUTHORITY_UNAVAILABLE"],
     "revoked": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
     "wrong-release": ["WORKER_CUT_MISMATCH"],
     "bad-route": ["NETWORK_ROUTE_NOT_READY"],
@@ -209,7 +244,7 @@ expected = {
 }
 print("case", arg, "states", states, "submissions", owner.submits, "views", owner.views, flush=True)
 assert states == expected[arg]
-if arg == "denied":
+if arg in {"denied", "authority-down"}:
     assert not owner.submits
 if arg == "allowed":
     assert (

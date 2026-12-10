@@ -20,6 +20,22 @@ class AuthZenAuthorizerError(RuntimeError):
     pass
 
 
+class FinanceReadDenied(AuthZenAuthorizerError):
+    """A verified, well-formed PDP response explicitly denied this purpose."""
+
+
+class FinanceReadIneligible(AuthZenAuthorizerError):
+    """The original identity or operator-provided request could not be bound."""
+
+
+def finance_authority_standing(fault: AuthZenAuthorizerError) -> str:
+    if isinstance(fault, FinanceReadDenied):
+        return "FINANCE_PURPOSE_NOT_AUTHORIZED"
+    if isinstance(fault, FinanceReadIneligible):
+        return "FINANCE_REQUEST_NOT_ELIGIBLE"
+    return "FINANCE_AUTHORITY_UNAVAILABLE"
+
+
 def _decode_response(content: bytes) -> dict[str, Any]:
     try:
         return decode_object(content)
@@ -112,7 +128,7 @@ class AuthZenPrincipalAuthorizer:
             or state.get("ordivon_access_verified_by_gateway") != "cloudflare_access_jwt"
             or not re.fullmatch(r"principal:cf-access:[0-9a-f]{64}", identity.principal)
         ):
-            raise AuthZenAuthorizerError("FINANCE_OBSERVER_VERIFIED_IDENTITY_REQUIRED")
+            raise FinanceReadIneligible("FINANCE_OBSERVER_VERIFIED_IDENTITY_REQUIRED")
         if not all(
             isinstance(value, str) and re.fullmatch(pattern, value)
             for value, pattern in (
@@ -121,7 +137,7 @@ class AuthZenPrincipalAuthorizer:
                 (worker_release, r"sha256:[0-9a-f]{64}"),
             )
         ):
-            raise AuthZenAuthorizerError("FINANCE_OBSERVER_OPERATION_INVALID")
+            raise FinanceReadIneligible("FINANCE_OBSERVER_OPERATION_INVALID")
         action = "finance.binance.read_account_configuration"
         resource = {
             "type": "ordivon.finance.binance-observer-read",
@@ -143,8 +159,10 @@ class AuthZenPrincipalAuthorizer:
             arguments={},
             request_state=state,
         )
-        if decision["outcome"] != "ALLOW":
-            raise AuthZenAuthorizerError("FINANCE_OBSERVER_READ_DENIED")
+        if decision.get("outcome") == "DENY":
+            raise FinanceReadDenied("FINANCE_OBSERVER_READ_DENIED")
+        if decision.get("outcome") != "ALLOW":
+            raise AuthZenAuthorizerError("Finance purpose decision was unavailable")
         return identity
 
     def _authorize_sync(

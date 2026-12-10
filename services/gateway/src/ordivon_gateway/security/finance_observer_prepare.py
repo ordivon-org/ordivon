@@ -14,7 +14,7 @@ from typing import Any
 
 from mcp.server.context import ServerRequestContext
 
-from .authzen_authorizer import AuthZenAuthorizerError, AuthZenPrincipalAuthorizer
+from .authzen_authorizer import AuthZenPrincipalAuthorizer, FinanceReadIneligible
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -69,7 +69,7 @@ class FinanceReadBinding:
             worker_release=self.worker_release,
         )
         if current != self:
-            raise AuthZenAuthorizerError("FINANCE_OBSERVER_ORIGINAL_SUBJECT_MISMATCH")
+            raise FinanceReadIneligible("FINANCE_OBSERVER_ORIGINAL_SUBJECT_MISMATCH")
 
 
 async def authorize_finance_read_binding(
