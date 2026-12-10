@@ -66,6 +66,9 @@ cat > "$units/ordivon-security-gateway-authzen.service" <<EOF
 DefaultDependencies=no
 [Service]
 DynamicUser=true
+PrivateTmp=true
+RuntimeDirectory=finance-fixture-pdp
+Environment=TMPDIR=/run/finance-fixture-pdp
 StandardError=append:/evidence/pdp
 StandardOutput=append:/evidence/pdp
 LoadCredential=trusted-issuer:/etc/ordivon/security/gateway-authzen/trusted-issuer.json

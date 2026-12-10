@@ -138,10 +138,6 @@ if arg == "provisioned":
     # Independent PDP: no TestClient, hand-injected grant or remote network in this case.
     session = requests.Session()
     session.trust_env = False
-    session.hooks["response"].append(
-        lambda r, *a, **kw: print("fixture-pdp-status", r.status_code, str(r.json())[:110], flush=True)
-        and None
-    )
     for _ in range(100):
         try:
             if session.get("http://127.0.0.1:18787/health", timeout=0.2).status_code == 200:
