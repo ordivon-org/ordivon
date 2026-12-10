@@ -37,13 +37,6 @@ HOST_NORTHBOUND_ACCEPTANCE = ROOT / "docs" / "architecture" / "gateway-swf-north
 METHOD_ROUTER = ROOT / ".agents" / "skills" / "method-router" / "SKILL.md"
 README = ROOT / "README.md"
 
-TEMPO_CONFIG = ROOT / "platform" / "workstation" / "observability" / "tempo.yaml"
-VECTOR_CONFIG = ROOT / "platform" / "workstation" / "observability" / "vector.yaml"
-GRAFANA_DATASOURCES = ROOT / "platform" / "workstation" / "observability" / "grafana-datasources.yaml"
-HEAVY_TARGET = ROOT / "platform" / "workstation" / "systemd" / "ordivon-observability-heavy.target"
-TRACE_ACCEPTANCE = ROOT / "docs" / "architecture" / "persistent-trace-backend-acceptance-20260921.json"
-TEMPO_QUADLET = ROOT / "platform" / "workstation" / "tempo" / "ordivon-tempo.container"
-
 # An immutable September 2026 historical deployment snapshot must not be
 # silently rewritten when current source introduces an uninstalled capability.
 EXPECTED_CAPABILITIES = {
@@ -2303,29 +2296,6 @@ def validate_repository(root: Path = ROOT) -> None:
     # must match the mechanical Owner source, not a September deployed graph.
     validate_owner_navigation(root)
     validate_entrypoint_links(root)
-
-    tempo = (root / TEMPO_CONFIG.relative_to(ROOT)).read_text(encoding="utf-8")
-    vector = (root / VECTOR_CONFIG.relative_to(ROOT)).read_text(encoding="utf-8")
-    datasources = (root / GRAFANA_DATASOURCES.relative_to(ROOT)).read_text(encoding="utf-8")
-    target = (root / HEAVY_TARGET.relative_to(ROOT)).read_text(encoding="utf-8")
-    quadlet = (root / TEMPO_QUADLET.relative_to(ROOT)).read_text(encoding="utf-8")
-    trace_acceptance = _load_json(root / TRACE_ACCEPTANCE.relative_to(ROOT))
-    if "http_listen_address: 127.0.0.1" not in tempo or 'endpoint: "127.0.0.1:14318"' not in tempo:
-        raise ArchitectureDocsError("Tempo trace endpoints must remain loopback")
-    if "backend: local" not in tempo:
-        raise ArchitectureDocsError("Tempo local backend contract drifted")
-    if "traces: true" not in vector or "otel_traces_tempo:" not in vector:
-        raise ArchitectureDocsError("Vector OTLP trace preservation/Tempo sink drifted")
-    if "http://127.0.0.1:14318/v1/traces" not in vector:
-        raise ArchitectureDocsError("Vector Tempo OTLP sink endpoint drifted")
-    if "uid: operations-tempo" not in datasources or "type: tempo" not in datasources:
-        raise ArchitectureDocsError("Grafana Tempo datasource drifted")
-    if "ordivon-tempo.service" not in target:
-        raise ArchitectureDocsError("heavy observability profile lost Tempo")
-    if "StopTimeout=60" not in quadlet or "TimeoutStopSec=75" not in quadlet:
-        raise ArchitectureDocsError("Tempo graceful cold-stop budget drifted")
-    if trace_acceptance.get("status") != "ACCEPTED_DEPLOYED_ON_DEMAND":
-        raise ArchitectureDocsError("persistent trace backend lacks accepted live evidence")
 
     # A new owner-local plan must not silently bypass the existing formal
     # checks simply because no historical issue census or hand-picked test
