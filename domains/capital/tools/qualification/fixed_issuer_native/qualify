@@ -75,7 +75,10 @@ for scenario in denied authority-down revoked wrong-release bad-binding bad-rout
  if test "$scenario" = wrong-release; then /usr/bin/sed -i -E 's/"workerRelease":"sha256:[a-f0-9]{64}"/"workerRelease":"sha256:0000000000000000000000000000000000000000000000000000000000000000"/' /etc/ordivon/gateway/finance-observer.json; fi
  /usr/bin/python3 -IB -c 'import json,uuid,pathlib;p=pathlib.Path("/etc/ordivon/gateway/finance-observer.json");c=json.loads(p.read_text());c["requestId"]=uuid.uuid4().hex;p.write_text(json.dumps(c))'
  test "$scenario" != bad-route || touch /opt/qualification/bad-route
- @GWPY@ -B /opt/qualification/round.py "$scenario"
+ # Drop to the fixture Gateway identity before Python imports any candidate package.
+ PYTHONPATH=/opt/repo/services/gateway/src:/opt/repo/platform/security/services/gateway-authzen/src \
+  /usr/bin/setpriv --reuid=ordivon-gateway --regid=ordivon-gateway --init-groups \
+  @GWPY@ -B /opt/qualification/round.py "$scenario"
  rm -f /opt/qualification/bad-route
  mv /tmp/cfg.saved /etc/ordivon/gateway/finance-observer.json
  mv /tmp/route.saved "$src"

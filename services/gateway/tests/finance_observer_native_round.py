@@ -1,25 +1,20 @@
-import json
-import os
-import sys
-from pathlib import Path
-
-sys.path[:0] = [
-    "/opt/repo/services/gateway/src",
-    "/opt/repo/platform/security/services/gateway-authzen/src",
-]
-arg = sys.argv[1]
-os.initgroups("ordivon-gateway", 62003)
-os.setgid(62003)
-os.setuid(62003)
 import asyncio
 import io
+import json
+import os
 import secrets
+import sys
 import time
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import jwt
 import requests
 from cryptography.hazmat.primitives.asymmetric import rsa
+from ordivon_security_gateway_authzen.server import make_app
+from starlette.testclient import TestClient
+from urllib3.response import HTTPResponse
+
 from ordivon_gateway.security.access_auth import (
     CloudflareAccessConfig,
     CloudflareAccessVerifier,
@@ -27,10 +22,10 @@ from ordivon_gateway.security.access_auth import (
 from ordivon_gateway.security.authzen_authorizer import (
     AuthZenPrincipalAuthorizer,
 )
-from ordivon_security_gateway_authzen.server import make_app
-from starlette.testclient import TestClient
-from urllib3.response import HTTPResponse
+from ordivon_gateway.transport.upstream import McpOwnerCaller
 
+arg = sys.argv[1]
+assert os.getuid() == os.geteuid() == 62003 and os.getgid() == 62003
 td = TemporaryDirectory(dir="/tmp")
 T = Path(td.name)
 cfg = json.loads(Path("/etc/ordivon/gateway/finance-observer.json").read_text())
@@ -123,7 +118,6 @@ pep = AuthZenPrincipalAuthorizer(
     session=Sess(),
     allow_insecure_loopback=True,
 )
-from ordivon_gateway.transport.upstream import McpOwnerCaller
 
 os.environ["ORDIVON_GATEWAY_LINUX_RUNTIME_URL"] = "http://127.0.0.1:17863/mcp"
 os.environ["ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE"] = "/run/gw-ephemeral-local-token"
@@ -163,6 +157,7 @@ async def run_qualified_case():
     import uvicorn
     from mcp import Client
     from mcp.client.streamable_http import streamable_http_client
+
     from ordivon_gateway.mcp_server import build_http_app, build_server
     from ordivon_gateway.service import GatewayService
 
