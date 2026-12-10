@@ -108,12 +108,16 @@ def test_cli_prefers_systemd_bound_credentials(monkeypatch, capsys):
     assert observed[-1] == Path("/run/ordivon/inputs/binance-observer")
     assert "calls" not in capsys.readouterr().out
 
-def test_observer_has_no_wallet_permission_precondition():
+def test_capture_delegates_capability_attestation_to_one_module():
     import ast
     source = (ROOT / "src/ordivon_capital/trading/binance_usdm_private_capture.py").read_text()
     module = ast.parse(source)
+    # The capture never calls the wallet permission endpoint itself: one module
+    # owns capability attestation, the capture only embeds its result.
     assert "get_api_key_permission" not in source
+    assert "probe_or_unavailable" in source
     assert "permission_gate" not in {n.name for n in module.body if isinstance(n, ast.FunctionDef)}
+
     expected = {"account_information_v3", "futures_account_balance_v3",
                 "futures_account_configuration", "get_current_multi_assets_mode",
                 "get_current_position_mode", "notional_and_leverage_brackets",
@@ -191,3 +195,38 @@ def test_readiness_rejects_caller_selected_materials_and_file_output(monkeypatch
         with pytest.raises(SystemExit) as exc:
             m.main()
         assert exc.value.code == 2
+
+
+def _fake_usdm():
+    from types import SimpleNamespace
+
+    class Api:
+        def __getattr__(self, name):
+            def call(**kwargs):
+                if name == "futures_account_configuration":
+                    return SimpleNamespace(status=200, data=lambda: {"can_trade": True})
+                return SimpleNamespace(status=200, data=lambda: [])
+
+            return call
+
+    return Api()
+
+
+def test_capability_attestation_is_an_adjunct_not_a_read_precondition(monkeypatch, tmp_path):
+    from ordivon_capital.trading import binance_usdm_private_capture as m
+
+    (tmp_path / "api_key").write_text("synthetic")
+    (tmp_path / "private.pem").write_text("synthetic")
+    monkeypatch.setattr(m, "_open_observer", lambda *a, **k: _fake_usdm())
+    monkeypatch.setattr(
+        m,
+        "probe_or_unavailable",
+        lambda *a, **k: {"standing": "ATTESTATION_UNAVAILABLE", "observed": {},
+                         "class": "UNATTESTED", "readAttested": False, "fundSafe": False},
+    )
+    result = m.capture(symbol="BTCUSDT", credential_dir=tmp_path)
+    assert result["standing"] == "READ_ONLY_PRIVATE_REALITY_CAPTURED"
+    assert result["credentialRestrictions"]["standing"] == "ATTESTATION_UNAVAILABLE"
+    assert result["externalFinancialWriteAttempted"] is False
+    assert result["privateAccountDataUsed"] is True
+

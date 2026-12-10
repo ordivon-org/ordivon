@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
+from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
 
 
 class BinanceUsdmPrivateCaptureError(RuntimeError):
@@ -170,6 +171,13 @@ def capture(
         ),
     }
     envelope["calls"].update(calls)
+    # Ask the venue what this key may do. A successful GET is not a grant set.
+    # The wallet egress route is chosen inside the attestation module.
+    envelope["credentialRestrictions"] = probe_or_unavailable(
+        credential_dir,
+        proxy_host=usdm_proxy_host,
+    )
+
     required = (
         "account_information_v3",
         "futures_account_balance_v3",
@@ -188,7 +196,6 @@ def capture(
         if envelope["privateAccountDataUsed"] else "USER_DATA_GET_FAILED"
     )
     return envelope
-
 
 
 def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:

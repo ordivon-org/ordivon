@@ -1,5 +1,19 @@
 {
   "accountQualificationStanding": "PENDING_FRESH_PRIVATE_ACCOUNT_VERIFICATION",
+  "credentialRoleContract": {
+    "authority": "provider key-permission attestation (GET /sapi/v1/account/apiRestrictions)",
+    "executor": {
+      "forbiddenGrants": ["enableWithdrawals", "permitsUniversalTransfer", "enableInternalTransfer"],
+      "requiredGrants": ["enableReading"],
+      "tradingGrantRequired": true
+    },
+    "observer": {
+      "forbiddenGrants": ["enableWithdrawals", "permitsUniversalTransfer", "enableInternalTransfer"],
+      "requiredGrants": ["enableReading"],
+      "tradingGrantRequired": false
+    },
+    "separationOfDuties": "observer and executor must be distinct keys"
+  },
   "canaryModes": {
     "nonMatchingValidation": {
       "authorized": true,
@@ -37,12 +51,16 @@
   "productionTradingAuthorized": false,
   "requiredCurrentQualificationFacts": [
     "clock qualification PASS",
-    "authoritative account balance read succeeds",
+    "authoritative account balance read succeeds with provider-attested read authority",
     "observed account value is within test-account threshold",
-    "withdraw permission absent",
-    "transfer permission absent where venue exposes it",
-    "trade permission present",
+    "observer withdraw permission absent (attested)",
+    "observer transfer permission absent (attested)",
+    "executor order capability present (attested)",
+    "executor withdraw permission absent (attested)",
+    "executor transfer permission absent (attested)",
+    "observer and executor keys are distinct",
     "exact instrument filters/minimums loaded",
+    "test capital envelope covers the venue minimum notional",
     "reconciliation read path healthy",
     "one-shot client order id reserved"
   ],
