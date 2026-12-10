@@ -180,8 +180,6 @@ Attestation subjects are derived from that manifest and re-verified before stagi
 
 These standardized attestations complement rather than replace Runtime deployment receipts. A deployment receipt proves the exact artifact set installed on one Runtime node and supports rollback/reconciliation. A GitHub attestation proves what the tagged workflow produced under its workflow identity. Repository configuration alone is not evidence that a particular tag has been attested: the tag's attestation must exist and verify through GitHub's attestation verification surface before a provenance claim is made. No SLSA level is inferred merely from the presence of this workflow.
 
-The owner-local `services/runtime/.github/workflows/release-acceptance.yml` remains portable source for a future extracted Runtime repository; GitHub does not treat nested owner workflow directories as the monorepo's live Actions entry point.
-
 ## Publication
 
 The Rust crates are currently repository-internal and set `publish = false`. Public distribution is through source, tagged releases, and receipted installed binaries until a separate crates.io publication contract is deliberately adopted.
