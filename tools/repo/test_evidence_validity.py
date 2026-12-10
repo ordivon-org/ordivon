@@ -796,6 +796,10 @@ contract_ref = "fixture/harness.py"
     write("docs/architecture/structure-r2-transition-r1.json",
           '{"mappings":[{"mode":"move","standing":"DEPLOYED",'
           '"sourcePaths":["old/root/"],"targetPaths":["fixture/runtime/"]}]}')
+    # Lexicographically adjacent paths are not descendants of the old root.
+    write("old/root-other/neighbor.txt", "not a descendant")
+    write("old/root0/neighbor.txt", "not a descendant")
+    write("fixture/runtime-other/outside.rs", "// outside scanner root")
     rust = write("fixture/runtime/issuer.rs", "// original test\n")
     # Exercise more than one bounded native hash batch, with a late
     # member that cannot be accepted based on the earlier batch.
@@ -839,7 +843,6 @@ contract_ref = "fixture/harness.py"
     old.mkdir(parents=True)
     all_reject("source presence differs")
     old.rmdir()
-    old.parent.rmdir()
     all_clean()
 
 
