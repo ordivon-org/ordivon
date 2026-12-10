@@ -177,9 +177,18 @@ class OwnerBoundaryTests(unittest.TestCase):
             with patch.object(MODULE, "ROOT", root):
                 known = observed(first)
                 self.assertEqual(len(known), 3)
-                self.assertEqual(
-                    len(MODULE.validate_consumed_seams(seams, known)), 3
-                )
+                # The mandatory production CLI scans all active files and
+                # rejects stale, ambiguous and unregistered seams. Exercise
+                # the independent lookup-amortization obligation here instead
+                # of scanning that same mutable checkout a second time.
+                with patch.object(
+                    MODULE.pg_issuer_consumer, "locate_original_harness_issuer_source",
+                    wraps=MODULE.pg_issuer_consumer.locate_original_harness_issuer_source,
+                ) as locate:
+                    witnessed = MODULE.validate_consumed_seams(seams, known)
+                self.assertEqual(locate.call_count, 1)
+                self.assertEqual(set(witnessed), set(seams))
+                self.assertTrue(all(witnessed.values()))
                 # No blanket permission for unrelated Runtime files, even
                 # when those files textually import this Harness provider.
                 foreign = pg / "unrelated_production.rs"
@@ -232,38 +241,6 @@ class OwnerBoundaryTests(unittest.TestCase):
                             moved.relative_to(root).as_posix(), code, OWNERS,
                         ),
                     )
-
-    def test_current_declared_source_consumers_are_exact_source_matched(self) -> None:
-        """Reuse the production scanner's literal AND Python import consumer graph."""
-        findings = []
-        active = MODULE.tracked_active_files()
-        python_packages = MODULE.python_package_owners(active, OWNERS)
-        npm_packages, cargo_packages = MODULE.package_manifest_owners(active, OWNERS)
-        for path in active:
-            if MODULE.owner_for_path(path, OWNERS) is None:
-                continue
-            source = (MODULE.ROOT / path).read_text(encoding="utf-8", errors="ignore")
-            findings.extend(MODULE.findings_for_text(path, source, OWNERS))
-            findings.extend(
-                MODULE.python_import_findings_for_text(
-                    path, source, OWNERS, python_packages
-                )
-            )
-            findings.extend(
-                MODULE.package_dependency_findings_for_text(
-                    path, source, OWNERS, npm_packages, cargo_packages
-                )
-            )
-        from unittest.mock import patch
-
-        with patch.object(
-            MODULE.pg_issuer_consumer, "locate_original_harness_issuer_source",
-            wraps=MODULE.pg_issuer_consumer.locate_original_harness_issuer_source,
-        ) as locate:
-            witnessed = MODULE.validate_consumed_seams(SEAMS, tuple(findings))
-        self.assertEqual(locate.call_count, 1)
-        self.assertEqual(set(witnessed), set(SEAMS))
-        self.assertTrue(all(witnessed.values()))
 
     def test_public_security_contract_is_allowed(self) -> None:
         finding = self.finding(
