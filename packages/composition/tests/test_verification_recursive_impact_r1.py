@@ -100,7 +100,11 @@ def test_cyclic_proof_selector_matches_independent_finite_reachability_oracle():
                 queue.extend(graph.get(candidate, ()))
             return seen
 
-        cyclic = sorted(identity for identity in proof_ids if identity in ancestors(identity))
+        # Reachability depends only on the graph, not the four evidence cuts.
+        closure = {identity: ancestors(identity) for identity in proof_ids}
+        cyclic = sorted(identity for identity in proof_ids if identity in closure[identity])
+        visited_by_proof = {identity: nodes | {identity} for identity, nodes in closure.items()}
+        cyclic_set = set(cyclic)
         for changed, unknown in (
             ({root}, set()),
             ({"proof:b"}, set()),
@@ -123,10 +127,10 @@ def test_cyclic_proof_selector_matches_independent_finite_reachability_oracle():
             result = {item["id"]: item["standing"] for item in observed["standingByObligation"]}
             expected = {}
             for identity in proof_ids:
-                visited = ancestors(identity) | {identity}
+                visited = visited_by_proof[identity]
                 if visited & changed:
                     expected[identity] = "RECHECK_REQUIRED"
-                elif visited & (unknown | set(cyclic)):
+                elif visited & (unknown | cyclic_set):
                     expected[identity] = "UNKNOWN"
                 else:
                     expected[identity] = "REUSE_CANDIDATE"
