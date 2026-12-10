@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools.repo import source_history_legos
 
@@ -89,6 +90,53 @@ class AgentCompactSourceImpactTests(unittest.TestCase):
 
 
 class SourceHistoryMembershipTests(unittest.TestCase):
+    def test_batch_keeps_prefix_semantics_and_qualifies_cut_pair_once(self):
+        with tempfile.TemporaryDirectory(prefix="ordivon-source-batch-") as temp:
+            repo = Path(temp)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.name", "Ordivon Test")
+            git(repo, "config", "user.email", "test@example.invalid")
+            (repo / "a" / "nested").mkdir(parents=True)
+            (repo / "b").mkdir()
+            (repo / "a" / "nested" / "old").write_text("old")
+            (repo / "b" / "stable").write_text("stable")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "initial")
+            old = git(repo, "rev-parse", "HEAD")
+            (repo / "a" / "nested" / "old").unlink()
+            (repo / "a" / "nested" / "new").write_text("new")
+            (repo / "boundary").write_text("not a directory")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-qm", "changed")
+            new = git(repo, "rev-parse", "HEAD")
+            module = source_history_legos
+            prefixes = ["a/", "a/nested/", "b/", "absent/"]
+            expected = [module.source_membership_delta(repo, old, new, p)
+                        for p in prefixes]
+            with (
+                mock.patch.object(module, "_require_ancestral_source_trees",
+                                  wraps=module._require_ancestral_source_trees) as ancestry,
+                mock.patch.object(module, "_source_scope_ref",
+                                  wraps=module._source_scope_ref) as scope,
+            ):
+                actual = module.source_membership_deltas(repo, old, new, prefixes)
+            self.assertEqual(actual, expected)
+            self.assertEqual(ancestry.call_count, 1)
+            self.assertEqual(scope.call_count, 1)
+            self.assertEqual(actual[0]["removedPaths"], ["a/nested/old"])
+            self.assertEqual(actual[0]["addedPaths"], ["a/nested/new"])
+            self.assertTrue(all(not row["proofReuseAdmissible"] for row in actual))
+            self.assertEqual(
+                module.source_membership_deltas(repo, new, new, prefixes),
+                [module.source_membership_delta(repo, new, new, p) for p in prefixes],
+            )
+            with self.assertRaisesRegex(ValueError, "ancestry"):
+                module.source_membership_deltas(repo, new, old, prefixes)
+            with self.assertRaisesRegex(ValueError, "non-directory"):
+                module.source_membership_deltas(repo, old, new, ["a/", "boundary/"])
+            with self.assertRaisesRegex(ValueError, "canonical"):
+                module.source_membership_deltas(repo, old, new, ["a/", "../"])
+
     def test_source_membership_query_separates_membership_and_values(self):
         """Negative dependencies require querying the namespace, not only old files."""
         with tempfile.TemporaryDirectory(prefix="ordivon-git-membership-") as temp:

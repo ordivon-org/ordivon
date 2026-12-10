@@ -704,7 +704,7 @@ def build_qualified_temporal_impact(
     or permission to reuse stale proofs.
     """
     import exhaustive_coverage as source
-    from source_history_legos import compact_source_impact, source_membership_delta
+    from source_history_legos import compact_source_impact, source_membership_deltas
 
     if not prefixes or len(prefixes) > 8 or len(set(prefixes)) != len(prefixes):
         raise ValueError("temporal impact requires 1..8 distinct scoped Git prefixes")
@@ -719,8 +719,7 @@ def build_qualified_temporal_impact(
     # path overrides these immutable Git membership observations.
     slices = []
     changed: set[str] = set()
-    for prefix in prefixes:
-        delta = source_membership_delta(repo, base, head, prefix)
+    for delta in source_membership_deltas(repo, base, head, prefixes):
         slices.append(compact_source_impact(delta))
         changed.update(delta["addedPaths"])
         changed.update(delta["removedPaths"])
