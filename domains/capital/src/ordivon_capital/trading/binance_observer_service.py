@@ -6,21 +6,18 @@ Production activation requires an independently admitted native issuer and its p
 
 from __future__ import annotations
 
-import array
-import fcntl
 import json
 import os
+import pwd
 import re
-import select
 import socket
-import stat
 import struct
 import sys
 import time
 from pathlib import Path
 
 METHOD = "futures_account_configuration"
-AUTH_KIND = "ordivon.finance.binance-read-lease.v1"
+AUTH_KIND = "ordivon.finance.binance-read-manager-permit.v2"
 RELEASE = Path(sys.prefix).parent / "release-identity"
 STANDINGS = frozenset(
     {
@@ -57,39 +54,31 @@ def _hex(value, pattern):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
 
 
-def admit_observer_request(packet, grant, *, peer_uid, now, credential_generation, worker_release):
-    """Grant and generation come only from service-manager material, never from the request."""
-    if not 0 < len(packet) <= 128:
-        return "REQUEST_OUT_OF_SCOPE"
-    try:
-        req = json.loads(packet, object_pairs_hook=unique)
-    except UnicodeError, ValueError:
-        return "REQUEST_OUT_OF_SCOPE"
-    if (
-        not isinstance(req, dict)
-        or set(req) != {"requestId"}
-        or not _hex(req["requestId"], "[0-9a-f]{32}")
-    ):
-        return "REQUEST_OUT_OF_SCOPE"
+def admit_observer_request(
+    grant, *, peer_uid, issuer_uid, now, invocation_id, credential_generation, worker_release
+):
+    """The packet comes exclusively from the qualified service UID, not Gateway input."""
+    if type(issuer_uid) is not int or issuer_uid <= 0 or peer_uid != issuer_uid:
+        return "PEER_NOT_AUTHORIZED"
     if not isinstance(grant, dict) or set(grant) != {
         "kind",
         "requestId",
-        "peerUid",
         "purpose",
         "validFrom",
         "validUntil",
         "carrierGeneration",
         "workerRelease",
+        "invocationId",
     }:
         return "PURPOSE_GRANT_UNAVAILABLE"
     if (
         grant["kind"] != AUTH_KIND
         or grant["purpose"] != METHOD
-        or req["requestId"] != grant["requestId"]
+        or not _hex(grant["requestId"], "[0-9a-f]{32}")
     ):
         return "PURPOSE_GRANT_MISMATCH"
-    if type(grant["peerUid"]) is not int or peer_uid <= 0 or grant["peerUid"] != peer_uid:
-        return "PEER_NOT_AUTHORIZED"
+    if not _hex(invocation_id, "[0-9a-f]{32}") or grant["invocationId"] != invocation_id:
+        return "MANAGER_INVOCATION_MISMATCH"
     start, end = grant["validFrom"], grant["validUntil"]
     if (
         type(start) is not int
@@ -147,25 +136,8 @@ def _bounded(path, limit):
     return data
 
 
-def _take_ticket(fd, request_id):
-    # A dedicated PG issuer sends one already-filled anonymous pipe and closes its writer.
-    # Duplicating the read descriptor cannot duplicate the token. No caller path is opened.
-    if not stat.S_ISFIFO(os.fstat(fd).st_mode) or not os.readlink(f"/proc/self/fd/{fd}").startswith(
-        "pipe:["
-    ):
-        return False
-    if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY:
-        return False
-    poll = select.poll()
-    poll.register(fd, select.POLLIN | select.POLLHUP)
-    if not any(flags & select.POLLHUP for _, flags in poll.poll(0)):
-        return False
-    return os.read(fd, 129) == request_id.encode("ascii") and not os.read(fd, 1)
-
-
-def serve_one(conn, bound, release_path, observe, *, instance_request_id):
-    """One authenticated connected request and one consumable issuer ticket; never listen or retry."""
-    fds = []
+def serve_one(conn, bound, release_path, *, issuer_uid, invocation_id):
+    """One real manager connection, one authenticated issuer, one grant, no fallbacks or retry."""
     try:
         if (
             conn.family != socket.AF_UNIX
@@ -173,67 +145,75 @@ def serve_one(conn, bound, release_path, observe, *, instance_request_id):
         ):
             raise ValueError
         uid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
-        conn.settimeout(2)
-        packet, anc, flags, _ = conn.recvmsg(129, socket.CMSG_SPACE(8), socket.MSG_CMSG_CLOEXEC)
-        malformed = False
-        for level, kind, data in anc:
-            if level != socket.SOL_SOCKET or kind != socket.SCM_RIGHTS:
-                malformed = True
-                continue
-            cells = array.array("i")
-            cells.frombytes(data)
-            fds.extend(cells)
-        if malformed or flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC) or len(fds) != 1:
-            return receipt("ISSUER_TICKET_UNAVAILABLE")
-        grant = json.loads(_bounded(bound / "grant.json", 1024), object_pairs_hook=unique)
+        if type(issuer_uid) is not int or issuer_uid <= 0 or uid != issuer_uid:
+            return receipt("PEER_NOT_AUTHORIZED")
+        generation = _bounded(bound / "generation", 33).decode().strip()
+        release = _bounded(release_path, 72).decode().strip()
+        if (
+            not _hex(generation, "[0-9a-f]{32}")
+            or not _hex(invocation_id, "[0-9a-f]{32}")
+            or not _hex(release, "sha256:[0-9a-f]{64}")
+        ):
+            raise ValueError
+        conn.settimeout(12)
+        conn.sendall(
+            json.dumps(
+                {
+                    "invocationId": invocation_id,
+                    "carrierGeneration": generation,
+                    "workerRelease": release,
+                },
+                sort_keys=True,
+            ).encode("ascii")
+        )
+        # No file descriptors or caller-supplied routes, executables, arguments or credential paths.
+        data, _, flags, _ = conn.recvmsg(1025, 0)
+        if flags & (socket.MSG_CTRUNC | socket.MSG_TRUNC) or not (0 < len(data) <= 1024):
+            return receipt("PURPOSE_GRANT_UNAVAILABLE")
+        grant = json.loads(data, object_pairs_hook=unique)
         reason = admit_observer_request(
-            packet,
             grant,
             peer_uid=uid,
+            issuer_uid=issuer_uid,
             now=int(time.time()),
-            credential_generation=_bounded(bound / "generation", 33).decode().strip(),
-            worker_release=_bounded(release_path, 72).decode().strip(),
+            invocation_id=invocation_id,
+            credential_generation=generation,
+            worker_release=release,
         )
-        if reason:
-            return receipt(reason)
-        if instance_request_id != grant["requestId"]:
-            return receipt("SERVICE_REQUEST_MISMATCH")
-        if not _take_ticket(fds[0], grant["requestId"]):
-            return receipt("ISSUER_TICKET_NOT_FRESH")
-        return observe(bound)
+        return receipt(reason) if reason else _fixed_observer(bound)
     except OSError, KeyError, ValueError, TypeError:
         return receipt("OBSERVER_AUTHORITY_UNAVAILABLE")
-    finally:
-        for fd in fds:
-            os.close(fd)
 
 
 def _unit_bound():
-    # The production entry never trusts a caller's credential-directory override.
+    # Accept=yes chooses the instance name; it is not the business request ID or INVOCATION_ID.
     parts = Path("/proc/self/cgroup").read_text().strip().splitlines()
     units = {
-        p: m.group(1)
+        p
         for row in parts
         if row.startswith("0::")
         for p in row[3:].split("/")
-        if (m := re.fullmatch(r"ordivon-finance-binance-read@([0-9a-f]{32})\.service", p))
+        if re.fullmatch(r"ordivon-finance-binance-read@[A-Za-z0-9_:.\\-]{1,200}\.service", p)
     }
     if len(units) != 1:
         raise ValueError
-    name, instance_request_id = units.popitem()
-    bound = Path("/run/credentials") / name
-    if str(bound) != os.environ.get("CREDENTIALS_DIRECTORY"):
+    bound = Path("/run/credentials") / units.pop()
+    invocation_id = os.environ.get("INVOCATION_ID")
+    if str(bound) != os.environ.get("CREDENTIALS_DIRECTORY") or not _hex(
+        invocation_id, "[0-9a-f]{32}"
+    ):
         raise ValueError
-    return bound, instance_request_id
+    return bound, invocation_id
 
 
 def main():
     # fd 0 is an already-connected approved native caller, NOT caller-selected argv.
     try:
-        bound, instance_request_id = _unit_bound()
+        bound, invocation_id = _unit_bound()
+        issuer_uid = pwd.getpwnam("ordivon-finance-issuer").pw_uid
         with socket.socket(fileno=os.dup(0)) as conn:
             result = serve_one(
-                conn, bound, RELEASE, _fixed_observer, instance_request_id=instance_request_id
+                conn, bound, RELEASE, issuer_uid=issuer_uid, invocation_id=invocation_id
             )
             conn.sendall(json.dumps(result, sort_keys=True).encode())
     except OSError, KeyError, ValueError, TypeError:

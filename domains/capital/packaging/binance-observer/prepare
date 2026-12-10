@@ -33,5 +33,6 @@ printf 'sha256:%s\n' "$receipt" > "$out/release-identity"
 # Only the exact commit is substituted, never caller-controlled unit syntax or an active symlink.
 git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/worker.service.in" |
   sed "s|@RELEASE@|/opt/ordivon/finance-observer/releases/$commit|g" > "$out/ordivon-finance-binance-read@.service"
+git -C "$repo" cat-file blob "$commit:domains/capital/packaging/binance-observer/worker.socket" > "$out/ordivon-finance-binance-read.socket"
 # No current symlink, network authorization, running identity, or install receipt is asserted.
 printf 'activation=NOT_PERFORMED\n'

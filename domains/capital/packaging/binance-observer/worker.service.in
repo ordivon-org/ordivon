@@ -1,4 +1,4 @@
-# Prepared source artifact only. No [Install] or listener; no automatic/manual activation.
+# Prepared source artifact only. Default-off; activate only from the independently provisioned dedicated issuer socket.
 # A dedicated, qualified issuer MUST own current ingress admission and credential-free Network preflight.
 [Unit]
 Description=One already-authorized Finance observer request
@@ -7,14 +7,13 @@ AssertPathExists=@RELEASE@/release-identity
 
 [Service]
 Type=exec
-DynamicUser=yes
+User=ordivon-finance-observer
 ExecStart=@RELEASE@/.venv/bin/python -IB -m ordivon_capital.trading.binance_observer_service
 StandardInput=socket
 StandardOutput=null
 StandardError=null
 LoadCredentialEncrypted=api_key:ordivon-finance-binance-observer-api-key
 LoadCredentialEncrypted=private.pem:ordivon-finance-binance-observer-private-pem
-LoadCredentialEncrypted=grant.json:ordivon-finance-binance-read-grant-%i
 LoadCredentialEncrypted=generation:ordivon-finance-binance-observer-generation
 NoNewPrivileges=yes
 CapabilityBoundingSet=

@@ -14,7 +14,7 @@ def _grant():
     return {
         "kind": AUTH_KIND,
         "requestId": "a" * 32,
-        "peerUid": 50001,
+        "invocationId": "1" * 32,
         "purpose": METHOD,
         "validFrom": 100,
         "validUntil": 190,
@@ -25,40 +25,35 @@ def _grant():
 
 def test_bound_operation_and_finite_independent_denials():
     g = _grant()
-    req = json.dumps({"requestId": g["requestId"]}).encode()
     good = dict(
-        peer_uid=g["peerUid"],
+        peer_uid=50001,
+        issuer_uid=50001,
         now=110,
+        invocation_id=g["invocationId"],
         credential_generation=g["carrierGeneration"],
         worker_release=g["workerRelease"],
     )
-    assert admit_observer_request(req, g, **good) is None
+    assert admit_observer_request(g, **good) is None
     for different in (
         dict(peer_uid=0),
+        dict(issuer_uid=0),
         dict(peer_uid=50002),
         dict(now=99),
         dict(now=190),
+        dict(invocation_id="0" * 32),
         dict(credential_generation="d" * 32),
         dict(worker_release="sha256:" + "0" * 64),
     ):
-        assert admit_observer_request(req, g, **(good | different)) is not None
-    for body in (
-        b"{}",
-        req[:-1] + b',"method":"other"}',
-        req[:-1] + b',"url":"unused"}',
-        b'{"requestId":"a","requestId":"b"}',
-        b"[]",
-        b"x" * 129,
-    ):
-        assert admit_observer_request(body, g, **good) is not None
+        assert admit_observer_request(g, **(good | different)) is not None
     for changed in (
         g | {"purpose": "other"},
+        g | {"url": "invalid"},
         g | {"validUntil": 1000},
         None,
-        g | {"requestId": "e" * 32},
+        g | {"requestId": "no"},
         g | {"validUntil": True},
     ):
-        assert admit_observer_request(req, changed, **good) is not None
+        assert admit_observer_request(changed, **good) is not None
 
 
 def test_project_only_qualified_minimal_output():
