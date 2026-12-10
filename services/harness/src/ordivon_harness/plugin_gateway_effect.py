@@ -711,10 +711,11 @@ class GatewayMcpRuntimeAdapter:
         if terminal and not binding_confirmed:
             recovery = True
         artifact_ids = _gateway_field(observed, "artifact_ids", "artifactIds")
+        inventory_present = artifact_ids is not None
         if artifact_ids is None:
             artifact_ids = []
         if not isinstance(artifact_ids, list) or any(
-            not isinstance(item, str) or not item for item in artifact_ids
+            not isinstance(item, str) or not item.strip() for item in artifact_ids
         ):
             raise HarnessRuntimeClientError("Gateway artifactIds are invalid")
         if len(artifact_ids) != len(set(artifact_ids)):
@@ -744,7 +745,11 @@ class GatewayMcpRuntimeAdapter:
                 # until the exact consumer-visible artifact set is projected.
                 delivery = "reconciliation_required"
                 recovery = True
-            elif artifact_count is not None and artifact_count != len(artifact_ids):
+            elif not inventory_present:
+                raise HarnessRuntimeClientError(
+                    "Gateway complete artifactIds must be an explicit list"
+                )
+            elif artifact_count != len(artifact_ids):
                 raise HarnessRuntimeClientError(
                     "Gateway artifact count differs from exact artifact identities"
                 )
