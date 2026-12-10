@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from fractions import Fraction
+from itertools import product
 
 import pytest
 
@@ -54,21 +55,6 @@ def test_crra_merton_interior_and_lending_borrowing_kink() -> None:
             expected_return=.1, cash_rate=.06, borrowing_rate=.01,
             variance=.04, gamma=2,
         )
-
-
-def test_unit_r_contribution_changes_units_not_time_weighted_nav() -> None:
-    u, outstanding = unitize_external_contribution(
-        unit_nav_before=5, outstanding_units=2, contribution_r=3
-    )
-    assert u == 5
-    assert outstanding == pytest.approx(2.6)
-    assert u * outstanding == pytest.approx(2 * 5 + 3)
-    # Positive homogeneity: both existing assets and new flow scale.
-    u2, outstanding2 = unitize_external_contribution(
-        unit_nav_before=5, outstanding_units=2 * 9, contribution_r=3 * 9
-    )
-    assert u2 == u
-    assert outstanding2 == pytest.approx(9 * outstanding)
 
 
 def test_dominated_risky_asset_optimal_hold_cash_no_magic_leverage() -> None:
@@ -464,43 +450,40 @@ def test_merton_finite_inputs_do_not_silently_overflow_intermediate_product() ->
     ) == pytest.approx(1e100)
 
 
-def test_unitization_rejects_unrepresentable_output() -> None:
-    with pytest.raises(AlgebraicPolicyError):
-        unitize_external_contribution(
-            unit_nav_before=1e-308, outstanding_units=1, contribution_r=1e308,
-        )
+def test_unitization_refines_exact_rational_identity() -> None:
+    navs = (1e-308, 1e-100, 0.1, 1.0, 3.0, 5, 7.0, 1e308)
+    units = (0.0, 0.1, 1.0, 2.0, 3.25, 18, 2**53 + 1, 2**60 + 3, 1e20, 1e308)
+    flows = (0, 1e-308, 1e-200, 0.2, 1.0, 3, 27, 1e308)
+    accepted = rejected = 0
+    for nav, old, flow in product(navs, units, flows):
+        args = dict(unit_nav_before=nav, outstanding_units=old, contribution_r=flow)
+        if flow == 0:
+            actual_nav, actual_units = unitize_external_contribution(**args)
+            assert actual_nav == nav
+            assert Fraction(actual_units) == Fraction(old)
+            accepted += 1
+            continue
+        n, d = nav.as_integer_ratio()
+        a, b = old.as_integer_ratio()
+        c, e = flow.as_integer_ratio()
+        # Integer cross multiplication of the accounting conservation law.
+        exact = Fraction(a * e * n + b * c * d, b * e * n)
+        try:
+            rounded = float(exact)
+        except OverflowError:
+            rounded = math.inf
+        if not math.isfinite(rounded) or Fraction(rounded) <= Fraction(old):
+            with pytest.raises(AlgebraicPolicyError):
+                unitize_external_contribution(**args)
+            rejected += 1
+        else:
+            actual_nav, actual_units = unitize_external_contribution(**args)
+            assert actual_nav == nav
+            assert actual_units == rounded
+            accepted += 1
+    assert accepted > 0 and rejected > 0
+    assert accepted + rejected == len(navs) * len(units) * len(flows)
 
-@pytest.mark.parametrize(
-    "nav,units,flow",
-    ((1e308, 0.0, 1e-308), (1.0, 1e20, 1.0)),
-    ids=("increment-underflows", "increment-rounded-away"),
-)
-def test_positive_capital_flow_cannot_disappear_in_unitization(nav, units, flow):
-    # Independent exact-rational accounting identity. A nonzero contribution
-    # must increase represented units, or the operation is not representable.
-    exact = Fraction(units) + Fraction(flow) / Fraction(nav)
-    assert exact > Fraction(units)
-    assert float(exact) == units
-    with pytest.raises(AlgebraicPolicyError):
-        unitize_external_contribution(
-            unit_nav_before=nav, outstanding_units=units, contribution_r=flow,
-        )
-
-
-@pytest.mark.parametrize(
-    "nav,units,flow",
-    ((3.0, 0.1, 0.2), (1.0, 2.0, 3.0), (1e-100, 0.0, 1e-200), (7.0, 2.0, 0.0)),
-)
-def test_unitization_single_rounding_of_exact_economic_identity(nav, units, flow):
-    expected = Fraction(units) + Fraction(flow) / Fraction(nav)
-    actual_nav, actual_units = unitize_external_contribution(
-        unit_nav_before=nav, outstanding_units=units, contribution_r=flow,
-    )
-    assert actual_nav == nav
-    assert actual_units == float(expected)
-    assert math.isfinite(actual_units)
-    if flow > 0:
-        assert Fraction(actual_units) > Fraction(units)
 
 def _assert_exact_canonical_primal(
     problem: OnePeriodProblem, point: tuple[Fraction, ...]
@@ -592,17 +575,6 @@ def test_primal_witness_without_qualified_cash_anchor_remains_unknown() -> None:
     _assert_exact_canonical_primal(problem, (Fraction(2), Fraction(0), Fraction(1)))
     result = solve_one_period(problem)
     assert _exact_primal_near_cash_liquidation_anchor(problem, result) is None
-
-@pytest.mark.parametrize("units", (2**53 + 1, 2**60 + 3, 0.0, 3.25))
-def test_zero_external_flow_is_exact_identity_on_admitted_units(units: int | float) -> None:
-    # No cash flow is the identity transition even for a representable
-    # integer that cannot itself be converted to binary64 without change.
-    nav, observed = unitize_external_contribution(
-        unit_nav_before=3.0, outstanding_units=units, contribution_r=0,
-    )
-    assert nav == 3.0
-    assert Fraction(observed) == Fraction(units)
-
 
 def test_one_period_individual_probability_bound_is_not_mass_tolerance() -> None:
     """A tolerance for total mass cannot admit an impossible event weight."""
