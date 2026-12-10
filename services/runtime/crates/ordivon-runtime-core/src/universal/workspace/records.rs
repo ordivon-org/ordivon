@@ -149,7 +149,9 @@ fn lock_private_git_pack_cache(shared: &Path) -> Result<Option<File>, UniversalE
     let lock = open_directory_nofollow(shared)
         .map_err(|e| io_error(shared, "open Pack seed cache", e))?;
     let root = lock.metadata().map_err(|e| io_error(shared, "inspect Pack seed cache", e))?;
-    if root.uid() != 0 || root.mode() & 0o022 != 0 {
+    // Packs are readable by each admitted Agent through its private link;
+    // the seed itself must never widen that source's read authority.
+    if root.uid() != 0 || root.mode() & 0o077 != 0 {
         return Ok(None);
     }
     lock.lock().map_err(|e| io_error(shared, "lock Pack seed cache", e))?;

@@ -1861,6 +1861,17 @@ mod durable_closing_intent_tests {
             assert_eq!(files.len(), 1, "{path:?}");
             files[0].clone()
         };
+        cfg.ensure_store().unwrap();
+        let shared = cfg.shared_caches_root();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).unwrap();
+        let isolated = open("ws-pack-no-public-seed", &rev);
+        assert!(!shared.join(PRIVATE_GIT_PACK_SEED).exists());
+        let digest = workspace_source_state_digest_at(Path::new(&isolated.workspace_path)).unwrap();
+        assert!(remove_git_workspace(&cfg, &WorkspaceCloseRequest {
+            age24_fence: None, schema_version: 1, workspace_id: isolated.workspace_id.clone(),
+            expected_source_state_digest: Some(digest), force: false, consumer_released: true,
+        }).unwrap().removed);
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
         let a = open("ws-pack-a", &rev);
         let seed = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_SEED);
         let staging = cfg.shared_caches_root().join(PRIVATE_GIT_PACK_STAGING);
