@@ -5039,9 +5039,13 @@ fn pg_native_runner_cancel_wins_after_step_preparation_before_spawn() {
     let fence = lock_attempt_spawn_fence(&task_dir).unwrap();
     let runner_dir = task_dir.clone();
     let runner = thread::spawn(move || run_job_runner(&runner_dir).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    // The witness is the actual preparation boundary, not an arbitrary
+    // three-second performance claim. Bound the fixture by the request's
+    // own declared budget and stop early if the native runner terminates.
+    let waiting_since = std::time::Instant::now();
+    let deadline = waiting_since + Duration::from_millis(request.timeout_ms);
     let mut prepared = false;
-    while std::time::Instant::now() < deadline {
+    while std::time::Instant::now() < deadline && !runner.is_finished() {
         if let Ok(bytes) = fs::read(task_dir.join("progress.json")) {
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
                 if value.get("currentStepId").and_then(|v| v.as_str()) == Some("command") {
@@ -5052,6 +5056,8 @@ fn pg_native_runner_cancel_wins_after_step_preparation_before_spawn() {
         }
         thread::sleep(Duration::from_millis(5));
     }
+    let preparation_wait_ms = waiting_since.elapsed().as_millis();
+    println!("native preparation observed={prepared} wait_ms={preparation_wait_ms}");
     // Always release the lock before joining or asserting, even on failure.
     write_json_atomic(
         &task_dir.join("cancel-requested.json"),
