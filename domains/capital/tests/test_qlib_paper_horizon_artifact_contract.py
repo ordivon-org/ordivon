@@ -15,7 +15,11 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from ordivon_capital.markets.equity_ohlcv_shape import require_ohlcv_shape_for_hilo
+from ordivon_capital.markets.equity_ohlcv_shape import (
+    EquityOhlcvIssue,
+    EquityOhlcvShapeError,
+    require_ohlcv_shape_for_hilo,
+)
 from ordivon_capital.markets.equity_session_calendar import require_xnys_session_grid
 
 SCRIPT = (
@@ -277,7 +281,7 @@ def test_h1_hypothetical_preflight_matches_producer_without_replaying_future(
 @pytest.mark.parametrize(
     ("poison", "message"),
     (
-        ("impossible_high", "OHLC_BOUNDS_INVALID_FOR_HILO"),
+        ("impossible_high", EquityOhlcvIssue.BOUNDS),
         ("invented_weekend", "XNYS_SESSION_GRID_MISMATCH"),
         ("missing_shape_receipt", "source OHLCV qualification"),
         ("missing_calendar_receipt", "source session qualification"),
@@ -303,8 +307,13 @@ def test_native_portfolio_refuses_digest_bound_unqualified_market_bars(
             frame.loc[2, "session_date"] = "2025-10-04"
         frame.to_csv(path, index=False)
         receipt["normalized_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(ValueError, match=message):
-        module._native_pinned_bars("SPY", report)
+    if isinstance(message, EquityOhlcvIssue):
+        with pytest.raises(EquityOhlcvShapeError) as observed:
+            module._native_pinned_bars("SPY", report)
+        assert observed.value.code is message
+    else:
+        with pytest.raises(ValueError, match=message):
+            module._native_pinned_bars("SPY", report)
     assert not (tmp_path / "qlib_disjoint_holding_economic_result.json").exists()
 
 
