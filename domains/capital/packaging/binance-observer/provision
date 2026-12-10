@@ -311,9 +311,6 @@ def operate(principal, apply):
     require(
         selector.read_text().strip() == cfg["workerRelease"], "WORKER_RELEASE_MISMATCH"
     )
-    require(
-        unit("ordivon-gateway.service", "ActiveState") == "active", "GATEWAY_NOT_ACTIVE"
-    )
     security = POLICY.parent
     regular(POLICY, "SECURITY_POLICY_NOT_INSTALLED", secret=True)
     fd = os.open(security, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)

@@ -38,8 +38,12 @@ from Crypto.PublicKey import ECC
 import subprocess
 key=ECC.generate(curve="Ed25519")
 Path("/opt/qualification/synthetic.pub").write_text(key.public_key().export_key(format="PEM"))
-for short,long,val in (("api_key","api-key",b"SYNTHETIC-NOT-A-BINANCE-KEY"),("private.pem","private-pem",key.export_key(format='PEM').encode()),("generation","generation",b'b'*32)):
- subprocess.run(["/usr/bin/systemd-creds","--with-key=host","--name="+short,"encrypt","-","/etc/credstore.encrypted/ordivon-finance-binance-observer-"+long],input=val,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+import os
+d=Path("/root/.config/ordivon/secrets/binance/observer");d.mkdir(parents=True,mode=0o700)
+os.umask(0o077)
+(d/"api_key").write_bytes(b"SYNTHETIC-NOT-A-BINANCE-KEY")
+(d/"private.pem").write_text(key.export_key(format="PEM"))
+
 PY
 gw=$(readlink -f /opt/ordivon/gateway/current); gwpy=$( "$gw/.venv/bin/python" -BI -c 'import sys;print(sys.base_prefix)' )
 mkdir -p "$r$gw" "$r$gwpy" "$r/opt/repo" "$r/usr/local" "$r/etc/ordivon/gateway"
@@ -53,6 +57,25 @@ cp "$t/staged/usr/local/bin/ordivon-finance-observer-issuer" "$t/local/bin/"
 mkdir -p "$r/opt/native"
 fixture="$PWD/domains/capital/tools/qualification/fixed_issuer_native"
 cp "$fixture/boot" "$fixture/driver.py" "$r/opt/native/"
+cp "$fixture/provision-native" "$r/opt/native/"
+mkdir -p "$t/local/sbin"
+cp "$t/staged/usr/local/sbin/ordivon-finance-binance-provision" "$t/local/sbin/"
+# Separate PID1-managed PDP with real LoadCredential, real OPA on private loopback.
+cat > "$units/ordivon-security-gateway-authzen.service" <<EOF
+[Unit]
+DefaultDependencies=no
+[Service]
+DynamicUser=true
+LoadCredential=trusted-issuer:/etc/ordivon/security/gateway-authzen/trusted-issuer.json
+LoadCredential=pdp-token:/etc/ordivon/security/gateway-authzen/fixture-token
+Environment=ORDIVON_SECURITY_AUTHZEN_TOKEN_FILE=%d/pdp-token
+Environment=ORDIVON_SECURITY_AUTHZEN_POLICY_DATA_FILE=%d/trusted-issuer
+Environment=ORDIVON_SECURITY_AUTHZEN_POLICY_FILE=/opt/repo/platform/security/services/gateway-authzen/policies/gateway_artifact.rego
+Environment=ORDIVON_SECURITY_AUTHZEN_OPA=/usr/bin/opa
+Environment=PYTHONPATH=/opt/repo/platform/security/services/gateway-authzen/src
+ExecStart=$gw/.venv/bin/python -B -m uvicorn ordivon_security_gateway_authzen.server:app --host 127.0.0.1 --port 18787 --no-access-log
+EOF
+
 cp /usr/local/libexec/ordivon/ordivon-runtime-{pg,runner} "$r/opt/native/"
 git show "$c":services/runtime/crates/ordivon-runtime-core/sql/pg_fresh_epoch.sql > "$r/opt/native/schema.sql"
 cp "$r/etc/machine-id" "$r/opt/native/machine-id"; chmod +x "$r/opt/native/boot"
@@ -69,11 +92,12 @@ touch /run/ordinate-fixture
 /opt/native/boot
 install -o ordivon-gateway -g ordivon-gateway -m0400 /run/fixture-token /run/gw-ephemeral-local-token
 /usr/bin/python3 -IB -c 'import sys;sys.path.insert(0,"/opt/native");import driver; print("native-workspace",driver.checked("workspace.open",dict(workspaceId="ws-finance-lab",sourceRepo="/work/repo",sourceRevision="HEAD"))["workspaceId"],flush=True)'
-for scenario in denied authority-down revoked wrong-release bad-binding bad-route expired-boundary allowed; do
+/opt/native/provision-native
+for scenario in provisioned denied authority-down revoked wrong-release bad-binding bad-route expired-boundary allowed; do
  src=/etc/network-v2/finance/binance-usdm-rest-authority.json; cp "$src" /tmp/route.saved; if test "$scenario" = bad-binding; then sed -i 's/"directFallback": false/"directFallback": true/' "$src";fi
  cp /etc/ordivon/gateway/finance-observer.json /tmp/cfg.saved
  if test "$scenario" = wrong-release; then /usr/bin/sed -i -E 's/"workerRelease":"sha256:[a-f0-9]{64}"/"workerRelease":"sha256:0000000000000000000000000000000000000000000000000000000000000000"/' /etc/ordivon/gateway/finance-observer.json; fi
- /usr/bin/python3 -IB -c 'import json,uuid,pathlib;p=pathlib.Path("/etc/ordivon/gateway/finance-observer.json");c=json.loads(p.read_text());c["requestId"]=uuid.uuid4().hex;p.write_text(json.dumps(c))'
+ test "$scenario" = provisioned || /usr/bin/python3 -IB -c 'import json,uuid,pathlib;p=pathlib.Path("/etc/ordivon/gateway/finance-observer.json");c=json.loads(p.read_text());c["requestId"]=uuid.uuid4().hex;p.write_text(json.dumps(c))'
  test "$scenario" != bad-route || touch /opt/qualification/bad-route
  # Drop to the fixture Gateway identity before Python imports any candidate package.
  PYTHONPATH=/opt/repo/services/gateway/src:/opt/repo/platform/security/services/gateway-authzen/src \
