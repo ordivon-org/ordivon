@@ -758,7 +758,7 @@ pub(crate) fn remove_git_workspace(
     config: &UniversalExecutorConfig,
     request: &WorkspaceCloseRequest,
 ) -> Result<WorkspaceCloseResult, UniversalExecError> {
-    remove_git_workspace_checked(config, request, None)
+    remove_git_workspace_checked(config, request, None, false)
 }
 
 /// The optional precondition is evaluated for a new OPEN close before any
@@ -768,6 +768,7 @@ pub(crate) fn remove_git_workspace_checked(
     config: &UniversalExecutorConfig,
     request: &WorkspaceCloseRequest,
     check_open: Option<&dyn Fn(u128) -> Result<(), UniversalExecError>>,
+    pg_exact_source_close: bool,
 ) -> Result<WorkspaceCloseResult, UniversalExecError> {
     request.validate_shape()?;
     if request.age24_fence.is_some() != check_open.is_some() {
@@ -1030,7 +1031,12 @@ pub(crate) fn remove_git_workspace_checked(
         }
     }
 
-    require_recent_workspace_consumer_release(record.created_unix_ms, request.consumer_released)?;
+    // Only the native PG caller that has checked actual consumers and a
+    // matching source CAS may retire immediately. Unqualified or damaged
+    // recovery paths retain their original explicit-release requirement.
+    if !pg_exact_source_close {
+        require_recent_workspace_consumer_release(record.created_unix_ms, request.consumer_released)?;
+    }
 
     let final_head = git_output(&recorded, ["rev-parse", "HEAD"])?
         .trim()
@@ -2553,7 +2559,7 @@ mod durable_closing_intent_tests {
             assert_eq!(created, fence.created_ms);
             Ok(())
         };
-        let closed = remove_git_workspace_checked(&config, &request, Some(&check)).unwrap();
+        let closed = remove_git_workspace_checked(&config, &request, Some(&check), false).unwrap();
         assert!(closed.removed);
         let stored = decode_closed_workspace_record(&read_workspace_record_bytes(&path).unwrap())
             .unwrap().unwrap();
@@ -2563,12 +2569,12 @@ mod durable_closing_intent_tests {
         let never_check = |_| -> Result<(), UniversalExecError> {
             panic!("closed replay must not evaluate an OPEN precondition")
         };
-        let replay = remove_git_workspace_checked(&config, &request, Some(&never_check)).unwrap();
+        let replay = remove_git_workspace_checked(&config, &request, Some(&never_check), false).unwrap();
         assert_eq!(replay.closure_disposition, WorkspaceClosureDisposition::AlreadyClosed);
         let mut wrong = request.clone();
         wrong.age24_fence.as_mut().unwrap().activity_generation = 1;
         wrong.age24_fence.as_mut().unwrap().last_created_ms = Some(1);
-        assert!(remove_git_workspace_checked(&config, &wrong, Some(&never_check)).is_err());
+        assert!(remove_git_workspace_checked(&config, &wrong, Some(&never_check), false).is_err());
     }
 
     #[test]
