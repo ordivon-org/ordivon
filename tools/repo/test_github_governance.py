@@ -2426,15 +2426,17 @@ exit 0
 
         jobs = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())["jobs"]
         steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
+        subjects = steps["Materialize exact attestation subjects and checksums"]
         sbom = steps["Generate SPDX SBOM for canonical Runtime release set"]
         verified = "Verify signed canonical Runtime release attestations"
         qualified = "Retain canonical Runtime release evidence"
         unqualified = "Retain unqualified Runtime build evidence after failure"
+        self.assertEqual(subjects["id"], "canonical-subjects")
         self.assertEqual(sbom["id"], "canonical-sbom")
         self.assertLess(list(steps).index(verified), list(steps).index(qualified))
         self.assertLess(list(steps).index(qualified), list(steps).index(unqualified))
         failed = steps[unqualified]
-        self.assertEqual(failed["if"], "$" + "{{ failure() && steps.canonical-sbom.outcome == 'success' }}")
+        self.assertEqual(failed["if"], "$" + "{{ failure() && steps.canonical-subjects.outcome == 'success' }}")
         self.assertNotIn("continue-on-error", failed)
         self.assertNotIn("if", steps[qualified])
         self.assertEqual(failed["uses"], steps[qualified]["uses"])
@@ -2446,9 +2448,28 @@ exit 0
         self.assertEqual(failed["with"]["if-no-files-found"], "error")
         # The failure artifact is evidence only, not an input to any release job.
         self.assertEqual(jobs["windows-postgresql-runtime-release"]["needs"], "release-source")
+        windows = {step["name"]: step for step in jobs["windows-postgresql-runtime-release"]["steps"]}
+        built = "Build exact Windows PostgreSQL Runtime package"
+        verified_windows = "Verify signed Windows PostgreSQL provenance"
+        qualified_windows = "Retain the Windows PostgreSQL release and checksum"
+        unqualified_windows = "Retain unqualified Windows build evidence after failure"
+        self.assertEqual(windows[built]["id"], "windows-package")
+        self.assertLess(list(windows).index(built), list(windows).index(verified_windows))
+        self.assertLess(list(windows).index(verified_windows), list(windows).index(qualified_windows))
+        self.assertLess(list(windows).index(qualified_windows), list(windows).index(unqualified_windows))
+        failed_windows = windows[unqualified_windows]
+        self.assertEqual(failed_windows["if"], "$" + "{{ failure() && steps.windows-package.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", failed_windows)
+        self.assertNotIn("if", windows[qualified_windows])
+        self.assertEqual(failed_windows["uses"], windows[qualified_windows]["uses"])
+        self.assertNotEqual(failed_windows["with"]["name"], windows[qualified_windows]["with"]["name"])
+        self.assertTrue(failed_windows["with"]["name"].startswith("ordivon-runtime-windows-unqualified-build-"))
+        self.assertEqual(failed_windows["with"]["path"], windows[qualified_windows]["with"]["path"])
+        self.assertEqual(failed_windows["with"]["if-no-files-found"], "error")
         for job in jobs.values():
             for step in job.get("steps", []):
                 self.assertNotIn("ordivon-runtime-unqualified-build-", str(step.get("run", "")))
+                self.assertNotIn("ordivon-runtime-windows-unqualified-build-", str(step.get("run", "")))
                 if "download-artifact" in step.get("uses", ""):
                     self.assertNotIn("unqualified", str(step.get("with", {})))
 
