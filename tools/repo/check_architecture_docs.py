@@ -870,6 +870,15 @@ def _project_native_module_source(
         "dynamicFields": dynamic_fields,
         "dependencyScope": "PRIMARY_DECLARATIONS_ONLY_NOT_RESOLVED_CLOSURE",
         "declaredEntrypoints": sorted(scripts) if isinstance(scripts, dict) else [],
+        **(
+            {"nativeConsoleScriptTargets": (
+                scripts if "scripts" not in dynamic_fields
+                and isinstance(scripts, dict)
+                and all(isinstance(value, str) for value in scripts.values())
+                else None
+            )}
+            if ecosystem == "python" else {}
+        ),
     }
 
 
