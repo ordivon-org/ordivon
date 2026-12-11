@@ -84,6 +84,13 @@ def structured_completion_conclusion_validator(
         return None
 
     def validate(conclusion: AgentRunConclusion) -> None:
+        # A blocked Run is not a candidate success. Preserve the old schema
+        # validation for every submitted result; only an explicit evidence-
+        # blocked pause may have no result carrier.
+        if conclusion.status == "needs_input" and conclusion.structured_result is None:
+            if not conclusion.unresolved_unknowns:
+                raise ValueError("Structured pause without a result requires unresolved evidence")
+            return
         value = _structured_result_value(conclusion)
         validate_structured_result_instance(completion_contract, value)
 
