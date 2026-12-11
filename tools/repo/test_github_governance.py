@@ -2051,6 +2051,8 @@ exit 0
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
         steps = release["jobs"]["release-source"]["steps"]
+        self.assertEqual(release["jobs"]["runtime-release"]["needs"], "release-source")
+        self.assertEqual(release["jobs"]["arch-lifecycle-source"]["needs"], "release-source")
         name = "Require Runtime tag source to be reachable from protected main"
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1)
@@ -2192,6 +2194,80 @@ exit 0
             corrupt = [{**artifacts[0], "digest": "sha256:" + "0"*64}, *artifacts[1:]]
             self.assertNotEqual(run_stage({**manifest, "artifacts": corrupt}).returncode, 0)
 
+    def test_runtime_lifecycle_source_is_independent_and_configuration_bound(self) -> None:
+        import hashlib
+        import io
+        import os
+        import tarfile
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())["jobs"]
+        job = jobs["arch-lifecycle-source"]
+        self.assertEqual(job["needs"], "release-source")
+        steps = {step["name"]: step for step in job["steps"]}
+        title = "Materialize independent native lifecycle package sources"
+        self.assertLess(list(steps).index("Verify independent native lifecycle source provenance"),
+                        list(steps).index("Retain independent native lifecycle source evidence"))
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(ROOT), *args])
+        commit = git("rev-parse", "HEAD").decode().strip()
+        tree = git("rev-parse", commit + ":services/runtime").decode().strip()
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        entries = {
+            "reclaimer": {
+                "scripts/ordivon-runtime-pg-reclaim": 0o750,
+                "LICENSE": 0o644,
+            },
+            "lifecycle": {
+                "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
+                "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
+                "packaging/systemd/ordivon-workspace-retention.json": 0o644,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            def produce(owner_tree=tree, version="0.2.0"):
+                return subprocess.run(
+                    ["bash", "-c", steps[title]["run"]], cwd=ROOT,
+                    env=dict(os.environ, RUNNER_TEMP=temporary, RELEASE_COMMIT=commit,
+                             OWNER_COMMIT=commit, OWNER_TREE=owner_tree,
+                             RELEASE_VERSION=version, GITHUB_REF_NAME="runtime-v"+version),
+                    capture_output=True, text=True, timeout=15)
+            result = produce()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            root = Path(temporary) / "ordivon-runtime-lifecycle-source"
+            path = root / "arch-lifecycle-source.tar.gz"
+            first = path.read_bytes()
+            self.assertFalse((root / "candidate-manifest.json").exists())
+            self.assertFalse((root / "attest-subjects").exists())
+            self.assertEqual(produce().returncode, 0)
+            self.assertEqual(first, path.read_bytes())
+            with tarfile.open(fileobj=io.BytesIO(first)) as bundle:
+                self.assertEqual(set(bundle.getnames()), {"release-identity.json",
+                    *(p for name in entries for p in (name, name+"/PKGBUILD", name+"/source.tar.gz"))})
+                identity = json.loads(bundle.extractfile("release-identity.json").read())
+                self.assertEqual(identity["ownerTree"], tree)
+                self.assertEqual(identity["ownerCommit"], commit)
+                self.assertEqual(identity["repositoryCommit"], commit)
+                for name, files in entries.items():
+                    recipe = bundle.extractfile(name+"/PKGBUILD").read()
+                    source = bundle.extractfile(name+"/source.tar.gz").read()
+                    self.assertIn(b"pkgver=0.2.0\n", recipe)
+                    self.assertNotIn(b"epoch=", recipe)
+                    self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), recipe)
+                    if name == "lifecycle":
+                        self.assertIn(b"backup=('etc/ordivon/workspace-retention.json')", recipe)
+                        self.assertIn(b"$pkgdir/etc/ordivon/workspace-retention.json", recipe)
+                    with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                        self.assertEqual({x.name for x in archive if x.isfile()},
+                                         {"source/services/runtime/"+f for f in files})
+                        for relative, mode in files.items():
+                            entry = archive.getmember("source/services/runtime/"+relative)
+                            self.assertEqual(entry.mode, mode)
+                            self.assertEqual(archive.extractfile(entry).read(),
+                                             git("show", commit+":services/runtime/"+relative))
+            self.assertNotEqual(produce(owner_tree="0"*40).returncode, 0)
+            self.assertNotEqual(produce(version="0.2.0-rc.1").returncode, 0)
+
     def test_runtime_arch_source_consumes_verified_pair_and_exact_owner_tree(self) -> None:
         import hashlib
         import io
@@ -2219,10 +2295,6 @@ exit 0
         tree = git("rev-parse", commit + ":services/runtime").decode().strip()
         sha = lambda data: hashlib.sha256(data).hexdigest()
         partitions = {
-            "reclaimer": {
-                "scripts/ordivon-runtime-pg-reclaim": 0o750,
-                "LICENSE": 0o644,
-            },
             "operator": {
                 "scripts/ordivon-runtime-deploy": 0o755,
                 "scripts/ordivon-runtime-pg-operator": 0o755,
@@ -2232,10 +2304,6 @@ exit 0
                 "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
                 "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
                 "LICENSE": 0o644,
-            },
-            "lifecycle": {
-                "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
-                "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
             },
         }
         with tempfile.TemporaryDirectory() as temporary:
@@ -2283,10 +2351,6 @@ exit 0
                     self.assertIn(("sha256sums=('"+sha(payload)+"')").encode(), recipe)
                     self.assertIn(b"pkgver=0.1.2\n", recipe)
                     self.assertIn(b"pkgrel=1\n", recipe)
-                    if name == "reclaimer":
-                        self.assertIn(b"depends=('ordivon-runtime-pg-payload'", recipe)
-                    if name == "lifecycle":
-                        self.assertIn(b"depends=('ordivon-runtime-pg-reclaimer'", recipe)
                     with tarfile.open(fileobj=io.BytesIO(payload)) as source_archive:
                         files = {entry.name for entry in source_archive if entry.isfile()}
                         self.assertEqual(files, {"source/services/runtime/" + p for p in entries})

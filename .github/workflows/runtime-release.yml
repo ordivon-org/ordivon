@@ -431,6 +431,80 @@ jobs:
           retention-days: 30
 
 
+  arch-lifecycle-source:
+    name: arch-lifecycle-source
+    needs: release-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Checkout exact protected Runtime tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Materialize independent native lifecycle package sources
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.release-source.outputs.repository_commit }}
+          OWNER_COMMIT: ${{ needs.release-source.outputs.owner_commit }}
+          OWNER_TREE: ${{ needs.release-source.outputs.owner_tree }}
+          RELEASE_VERSION: ${{ needs.release-source.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          root="$RUNNER_TEMP/ordivon-runtime-lifecycle-source"
+          mkdir -p "$root"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "ordivon-runtime-lifecycle-source"
+          identity = {
+              "schemaVersion": 1,
+              "tag": os.environ["GITHUB_REF_NAME"],
+              "repositoryCommit": os.environ["RELEASE_COMMIT"],
+              "owner": "services/runtime",
+              "ownerCommit": os.environ["OWNER_COMMIT"],
+              "ownerTree": os.environ["OWNER_TREE"],
+              "version": os.environ["RELEASE_VERSION"],
+          }
+          (root / "release-identity.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
+          PY
+          python3 services/runtime/scripts/materialize_arch_package_source.py lifecycle "$root"
+
+      - name: Attest independent native lifecycle source bundle
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/ordivon-runtime-lifecycle-source/arch-lifecycle-source.tar.gz
+
+      - name: Verify independent native lifecycle source provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "$RUNNER_TEMP/ordivon-runtime-lifecycle-source/arch-lifecycle-source.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type "https://slsa.dev/provenance/v1" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
+            --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
+            --source-ref "$GITHUB_REF"
+
+      - name: Retain independent native lifecycle source evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-runtime-lifecycle-source-${{ github.ref_name }}
+          path: ${{ runner.temp }}/ordivon-runtime-lifecycle-source/arch-lifecycle-source.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+
   windows-postgresql-runtime-release:
     name: windows-postgresql-runtime-release
     needs: release-source

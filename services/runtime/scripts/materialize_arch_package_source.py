@@ -11,8 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-if len(sys.argv) != 3 or sys.argv[1] not in {"payload", "sources"}:
-    raise SystemExit("usage: materialize_arch_package_source.py payload|sources ROOT")
+if len(sys.argv) != 3 or sys.argv[1] not in {"payload", "sources", "lifecycle"}:
+    raise SystemExit("usage: materialize_arch_package_source.py payload|sources|lifecycle ROOT")
 mode = sys.argv[1]
 root = Path(sys.argv[2])
 identity = json.loads((root / "release-identity.json").read_text())
@@ -103,26 +103,31 @@ with tempfile.TemporaryDirectory(prefix="arch-source-", dir=root) as temporary:
     else:
         # Every existing installed package partition has a same-cut
         # native source input. Preserve the separate package owners.
-        source_packages = {
-            "reclaimer": ("pg-reclaimer", {
-                "scripts/ordivon-runtime-pg-reclaim": 0o750,
-                "LICENSE": 0o644,
-            }),
-            "operator": ("pg-operator", {
-                "scripts/ordivon-runtime-deploy": 0o755,
-                "scripts/ordivon-runtime-pg-operator": 0o755,
-                "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
-                "scripts/ordivon_runtime_pg_operator.py": 0o644,
-                "scripts/mcp_probe.py": 0o644,
-                "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
-                "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
-                "LICENSE": 0o644,
-            }),
-            "lifecycle": ("lifecycle-units", {
-                "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
-                "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
-            }),
-        }
+        if mode == "sources":
+            source_packages = {
+                "operator": ("pg-operator", {
+                    "scripts/ordivon-runtime-deploy": 0o755,
+                    "scripts/ordivon-runtime-pg-operator": 0o755,
+                    "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
+                    "scripts/ordivon_runtime_pg_operator.py": 0o644,
+                    "scripts/mcp_probe.py": 0o644,
+                    "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
+                    "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
+                    "LICENSE": 0o644,
+                }),
+            }
+        else:
+            source_packages = {
+                "reclaimer": ("pg-reclaimer", {
+                    "scripts/ordivon-runtime-pg-reclaim": 0o750,
+                    "LICENSE": 0o644,
+                }),
+                "lifecycle": ("lifecycle-units", {
+                    "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
+                    "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
+                    "packaging/systemd/ordivon-workspace-retention.json": 0o644,
+                }),
+            }
         for partition, (package, entries) in source_packages.items():
             package_source = work / (partition + "-source")
             for relative, mode in entries.items():
@@ -138,7 +143,7 @@ with tempfile.TemporaryDirectory(prefix="arch-source-", dir=root) as temporary:
         # This source-only bundle deliberately makes no binary qualification claim.
         (bundle / "release-identity.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
         entries = ["release-identity.json", *source_packages]
-        output = "arch-operator-source.tar.gz"
+        output = "arch-operator-source.tar.gz" if mode == "sources" else "arch-lifecycle-source.tar.gz"
     for path in bundle.rglob("*"):
         if path.is_file():
             path.chmod(0o644)
