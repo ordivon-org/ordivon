@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+nautilus_py=/root/external/nautilus-rc9/.venv/bin/python
+sdk_py=/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python
+bound="${CREDENTIALS_DIRECTORY:-/root/.config/ordivon/secrets/binance/observer}"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+/usr/local/libexec/network-v2/finance-ready binance-usdm 30 >/dev/null
+
+export PYTHONPATH="$repo/src"
+"$nautilus_py" "$repo/tools/nautilus_rc9/binance_smoke.py" \
+  --credential-dir "$bound" --output "$tmp/receipt.json" "$@"
+"$sdk_py" -m ordivon_capital.trading.binance_usdm_execution \
+  --verify-receipt "$tmp/receipt.json" --credential-dir "$bound"

@@ -11,6 +11,7 @@ from ordivon_capital.trading.binance_usdm_execution import (
     fetch_rules,
     smoke,
     submit,
+    verify_receipt,
 )
 
 FILTERS = [
@@ -187,3 +188,68 @@ def test_smoke_uses_a_fresh_client_order_id_each_time():
     first = smoke(Fake(), symbol="DOGEUSDT", max_notional="6", settle_seconds=0)
     second = smoke(Fake(), symbol="DOGEUSDT", max_notional="6", settle_seconds=0)
     assert first["intent"]["clientOrderId"] != second["intent"]["clientOrderId"]
+
+
+class VerifyFake:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def query_order(self, **kwargs):
+        for row in self.rows.values():
+            if kwargs.get("order_id") is not None and row["order_id"] == kwargs["order_id"]:
+                return SimpleNamespace(status=200, data=lambda row=row: row)
+            if (
+                kwargs.get("orig_client_order_id") is not None
+                and row["client_order_id"] == kwargs["orig_client_order_id"]
+            ):
+                return SimpleNamespace(status=200, data=lambda row=row: row)
+        raise VenueError(-2013, "Order does not exist.")
+
+    def cancel_order(self, **kwargs):
+        for row in self.rows.values():
+            if kwargs.get("order_id") == row["order_id"] or (
+                kwargs.get("orig_client_order_id") == row["client_order_id"]
+            ):
+                row["status"] = "CANCELED"
+                return SimpleNamespace(status=200, data=lambda: row)
+        raise VenueError(-2011, "Unknown order sent.")
+
+    def current_all_open_orders(self, **kwargs):
+        open_rows = [r for r in self.rows.values() if r["status"] in {"NEW", "PARTIALLY_FILLED"}]
+        return SimpleNamespace(status=200, data=lambda: open_rows)
+
+
+def _row(status="NEW", order_id=42):
+    return {
+        "order_id": order_id,
+        "client_order_id": f"x-{order_id}",
+        "status": status,
+        "executed_qty": "0",
+        "orig_qty": "110",
+    }
+
+
+def test_verifier_cancels_a_live_order():
+    receipt = {"symbol": "DOGEUSDT", "venueOrderId": "42"}
+    fake = VerifyFake({42: _row("NEW")})
+    result = verify_receipt(fake, receipt)
+    assert result["standing"] == "VERIFIED_CANCELED"
+    assert result["canceledByVerifier"] is True
+    assert result["openOrderCountAfter"] == 0
+
+
+def test_verifier_reports_a_fill_instead_of_canceling():
+    receipt = {"symbol": "DOGEUSDT", "venueOrderId": "42"}
+    fake = VerifyFake({42: _row("FILLED")})
+    result = verify_receipt(fake, receipt)
+    assert result["standing"] == "VERIFIED_FILLED"
+    assert result["canceledByVerifier"] is False
+
+
+def test_verifier_reports_foreign_open_orders_without_canceling_them():
+    receipt = {"symbol": "DOGEUSDT", "venueOrderId": "42"}
+    fake = VerifyFake({42: _row("CANCELED"), 99: _row("NEW", order_id=99)})
+    result = verify_receipt(fake, receipt)
+    assert result["standing"] == "LEFTOVER_FOREIGN_ORDER"
+    assert result["foreignOpenOrders"] == [{"orderId": "99", "clientOrderId": "x-99"}]
+

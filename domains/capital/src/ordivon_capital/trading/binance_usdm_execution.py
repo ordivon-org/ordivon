@@ -223,6 +223,70 @@ def query(client: Any, *, symbol: str, client_id: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def query_by_order_id(client: Any, *, symbol: str, order_id: Any) -> dict[str, Any] | None:
+    try:
+        response = client.query_order(symbol=symbol, order_id=int(order_id), recv_window=5000)
+    except Exception as exc:
+        if _error_code(exc) == -2013 or "Order does not exist" in str(exc):
+            return None
+        raise ExecutionError(f"order query failed: {type(exc).__name__}") from exc
+    if _status(response) != 200:
+        raise ExecutionError(f"order query failed: HTTP_{_status(response)}")
+    data = unwrap_sdk_oneof(response.data())
+    return data if isinstance(data, dict) else None
+
+
+def verify_receipt(client: Any, receipt: dict[str, Any]) -> dict[str, Any]:
+    """Independent after-run check: cancel a live order, report foreign leftovers.
+
+    Runs in the provider-SDK environment, outside the trading engine, so a crashed
+    node cannot leave an unverified order behind.
+    """
+    symbol = receipt.get("symbol") or "DOGEUSDT"
+    venue_order_id = receipt.get("venueOrderId")
+    result: dict[str, Any] = {
+        "kind": "ordivon.capital.trading.binance-order-verification",
+        "symbol": symbol,
+        "venueOrderId": venue_order_id,
+        "standing": "VERIFIED_ABSENT",
+        "canceledByVerifier": False,
+    }
+    if venue_order_id is not None:
+        row = query_by_order_id(client, symbol=symbol, order_id=venue_order_id)
+        if row is not None:
+            status = row.get("status")
+            result["finalStatus"] = status
+            result["executedQty"] = row.get("executed_qty")
+            if status in {"NEW", "PARTIALLY_FILLED"}:
+                cancel(client, symbol=symbol, client_id=str(row.get("client_order_id")))
+                result["canceledByVerifier"] = True
+                row = query_by_order_id(client, symbol=symbol, order_id=venue_order_id)
+                status = None if row is None else row.get("status")
+                result["finalStatus"] = status
+            if status == "FILLED":
+                result["standing"] = "VERIFIED_FILLED"
+            elif status in {"CANCELED", "EXPIRED", "REJECTED"}:
+                result["standing"] = "VERIFIED_CANCELED"
+            elif status is None:
+                result["standing"] = "VERIFIED_ABSENT"
+            else:
+                result["standing"] = "VERIFIED_STILL_OPEN"
+    open_rows = unwrap_sdk_oneof(
+        client.current_all_open_orders(symbol=symbol, recv_window=5000).data()
+    ) or []
+    foreign = [
+        {"orderId": str(r.get("order_id")), "clientOrderId": r.get("client_order_id")}
+        for r in open_rows
+        if str(r.get("order_id")) != str(venue_order_id)
+    ]
+    result["openOrderCountAfter"] = len(open_rows)
+    if foreign:
+        result["standing"] = "LEFTOVER_FOREIGN_ORDER"
+        result["foreignOpenOrders"] = foreign
+    return result
+
+
+
 def cancel(client: Any, *, symbol: str, client_id: str) -> dict[str, Any]:
     try:
         response = client.cancel_order(
@@ -385,7 +449,19 @@ def main(argv: list[str] | None = None) -> int:
                         help="acknowledge that this sends a real order to the live venue")
     parser.add_argument("--accept-mixed-credential-risk", action="store_true",
                         help="proceed although the key can also move funds")
+    parser.add_argument("--verify-receipt", type=Path,
+                        help="independent after-run verification of a smoke receipt")
     args = parser.parse_args(argv)
+
+    root = Path(__file__).resolve().parents[3]
+    bound = args.credential_dir or Path(
+        os.environ.get("CREDENTIALS_DIRECTORY", "/run/ordivon/inputs/binance-observer")
+    )
+    if args.verify_receipt is not None:
+        receipt = json.loads(args.verify_receipt.read_text())
+        result = verify_receipt(open_client(bound), receipt)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["standing"].startswith("VERIFIED") else 3
 
     policy_path = root / "config/live_test_account_policy.json"
     canary = load_canary_policy(policy_path)
@@ -393,10 +469,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("refusing to write without --confirm-live")
     if args.symbol not in set(canary.get("allowedSymbols") or []):
         raise SystemExit(f"symbol not authorized for the smoke test: {args.symbol}")
-    bound = args.credential_dir or Path(
-        os.environ.get("CREDENTIALS_DIRECTORY", "/run/ordivon/inputs/binance-observer")
-    )
     permission = probe_key_permission(bound, proxy_port=19290)
+
     if permission.get("fundSafe") is not True and not args.accept_mixed_credential_risk:
         raise SystemExit(
             "credential can move funds (permitsUniversalTransfer/withdrawals); "
