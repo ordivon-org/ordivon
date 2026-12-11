@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from importlib.resources import files
+from typing import Any, NamedTuple, Never
 
 from jsonschema import Draft202012Validator
 
@@ -14,13 +15,22 @@ RECEIPT = files("ordivon_composition").joinpath(
 )
 
 
-def fail(message: str) -> None:
-    raise SystemExit(message)
+class ProfileValidationError(ValueError):
+    """Invalid historical profile evidence; callers retain control of their process."""
 
 
-def main() -> int:
+def fail(message: str) -> Never:
+    raise ProfileValidationError(message)
+
+
+def _validated_dogfood() -> tuple[dict[str, Any], dict[str, Any]]:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
-    receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
+    try:
+        receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise ProfileValidationError("invalid profile receipt JSON") from exc
+    if not isinstance(receipt, dict):
+        fail("profile receipt must be an object")
 
     Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(schema)
@@ -29,23 +39,28 @@ def main() -> int:
         fail("wrong dogfood receipt kind")
 
     cases = receipt.get("cases", [])
-    by_id = {case.get("caseId"): case for case in cases}
-    if set(by_id) != {"research", "runtime", "game"} or len(cases) != 3:
+    if not isinstance(cases, list) or len(cases) != 3:
         fail("dogfood must contain exactly research, runtime, and game")
-
-    for case_id, case in by_id.items():
-        errors = sorted(validator.iter_errors(case), key=lambda error: list(error.path))
+    by_id = {}
+    for index, case in enumerate(cases):
+        errors = sorted(validator.iter_errors(case), key=lambda error: tuple(map(str, error.path)))
         if errors:
             detail = "; ".join(
-                f"{case_id}:{'.'.join(map(str, error.path)) or '$'}: {error.message}"
+                f"cases[{index}]:{'.'.join(map(str, error.path)) or '$'}: {error.message}"
                 for error in errors
             )
             fail(detail)
+        case_id = case["caseId"]
+        by_id[case_id] = case
         req = case["requirementIdentity"]
         if req["count"] != len(req["uids"]):
             fail(f"{case_id}: requirement count does not match stable UID set")
 
+    if set(by_id) != {"research", "runtime", "game"}:
+        fail("dogfood must contain exactly research, runtime, and game")
     obs = receipt.get("observations", {})
+    if not isinstance(obs, dict):
+        fail("profile observations must be an object")
     for key in (
         "allHaveExternalAuthorityDecisions",
         "allHaveStableRequirementIdentity",
@@ -59,7 +74,10 @@ def main() -> int:
     if obs.get("sharedVerdictStatuses") != ["PASS"]:
         fail(f"unexpected cross-domain verdict intersection: {obs.get('sharedVerdictStatuses')}")
 
-    union = set(obs.get("unionVerdictStatuses", []))
+    statuses = obs.get("unionVerdictStatuses", [])
+    if not isinstance(statuses, list) or not all(isinstance(v, str) for v in statuses):
+        fail("unionVerdictStatuses must be a list of strings")
+    union = set(statuses)
     expected_distinctive = {
         "EXTERNAL_ASSERTION_REQUIRED",
         "NOT_CLAIMED",
@@ -69,6 +87,31 @@ def main() -> int:
     if not expected_distinctive.issubset(union):
         fail("dogfood lost distinctive domain verdict semantics")
 
+    return by_id, obs
+
+
+class AuthorityDecisionIds(NamedTuple):
+    required: frozenset[str]
+    deferred: frozenset[str]
+
+
+def authority_decision_ids() -> AuthorityDecisionIds:
+    """Read the validated historical profile's external-standard references."""
+    by_id, _ = _validated_dogfood()
+    required: set[str] = set()
+    deferred: set[str] = set()
+    for case in by_id.values():
+        for row in case["authorityDecisions"]:
+            target = deferred if row["disposition"] == "DEFERRED" else required
+            target.add(row["id"])
+    return AuthorityDecisionIds(frozenset(required), frozenset(deferred))
+
+
+def main() -> int:
+    try:
+        by_id, obs = _validated_dogfood()
+    except ProfileValidationError as exc:
+        raise SystemExit(str(exc)) from exc
     result = {
         "schemaVersion": 1,
         "kind": "ordivon.standard-native.enterprise-r2-acceptance",
