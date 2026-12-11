@@ -96,3 +96,25 @@ USD-M snapshot keeps no order history.
 - The snapshot carries `exactLookup`; `reconcile_fix_intent` consumes it unless the
   caller supplies a different lookup.
 
+## Live smoke test (one bounded write)
+
+`scripts/run-binance-usdm-live-smoke` places exactly one post-only (GTX) limit order
+on an allowlisted symbol at least 2% away from mark, then cancels it and verifies the
+result through an exact order lookup. It is not order admission:
+
+- authorized by `canaryModes.liveSmokeTest` only (one intent, cap 6 USDT, DOGEUSDT),
+  while the standing automated cap stays 1 quote unit and `orderSubmissionAdmission`
+  stays `NOT_ADMITTED`;
+- filters (min notional, step, tick, percent-price band) are read from `exchangeInfo`
+  at order time; recorded minima are evidence only. On 2026-12-11 the venue reports
+  BTCUSDT=50, ETHUSDT=20, DOGEUSDT=5 USDT;
+- a lost reply is `UNKNOWN` and is resolved by `query_order`, never resubmitted;
+- a fill that happens before the cancel is reported as `FILLED_DURING_SMOKE`, not
+  silently closed;
+- if the credential can move funds, the run requires `--accept-mixed-credential-risk`
+  and the receipt records `mixedCredentialRiskAccepted: true`.
+
+First live run (2026-12-11): DOGEUSDT BUY 111 @ 0.04607 (5.11 USDT), venue order
+`107467826099`, acknowledged `NEW`, canceled, `executed_qty=0`, no open orders.
+
+

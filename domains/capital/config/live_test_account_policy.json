@@ -26,22 +26,39 @@
     },
     "realMatchingEngineOrder": {
       "authorized": false,
-      "reason": "current hard test cap is 1 quote unit; fresh local Binance qualification records minNotional=5 USDT for BTCUSDT and ETHUSDT",
+      "reason": "standing automated cap is 1 quote unit; observed venue minima on 2026-12-11 are BTCUSDT=50 and ETHUSDT=20 USDT, so an automated matching-engine order remains out of reach",
       "requiresOwnerCapitalEnvelopeChange": true
+    },
+    "liveSmokeTest": {
+      "authorized": true,
+      "scope": "ONE_POST_ONLY_LIMIT_THEN_CANCEL",
+      "maxNotionalQuote": "6",
+      "allowedSymbols": [
+        "DOGEUSDT"
+      ],
+      "priceDistanceFraction": "0.02",
+      "settleSeconds": 1,
+      "financialEffectExpected": "POSSIBLE_IF_FILLED_BEFORE_CANCEL",
+      "ownerDecision": "2026-12-11 single-key live path smoke; standing automated cap unchanged",
+      "notGeneralOrderAdmission": true
     }
   },
   "economicIntent": "NON_PRODUCTION_QUALIFICATION_ONLY",
+
   "kind": "ordivon.capital.governance.live-test-account-policy",
   "knownPublicConstraints": {
     "BINANCE": {
       "BTCUSDT": {
-        "minNotional": "5.00000000"
+        "minNotional": "50.00000000"
       },
       "ETHUSDT": {
+        "minNotional": "20.00000000"
+      },
+      "DOGEUSDT": {
         "minNotional": "5.00000000"
       }
     },
-    "evidence": "evidence/crypto-vpn-public-data-qualification-20260913.json"
+    "evidence": "exchangeInfo observation 2026-12-11; evidence/crypto-vpn-public-data-qualification-20260913.json is superseded for venue minima"
   },
   "liveEndpointUseAllowed": true,
   "maxTestNotionalQuote": "1",
@@ -73,7 +90,9 @@
     "withdrawal and transfer operations remain forbidden",
     "any ambiguous dispatch maps to NO_MUTATION and must reconcile before retry",
     "non-matching validation canaries do not imply authorization for a real matching-engine order",
-    "an executor credential may be bound for capability/currentness qualification while orderSubmissionAdmission is NOT_ADMITTED, but it must not be passed to an order-submitting runner until effect admission is separately granted"
+    "an executor credential may be bound for capability/currentness qualification while orderSubmissionAdmission is NOT_ADMITTED, but it must not be passed to an order-submitting runner until effect admission is separately granted",
+    "canaryModes.liveSmokeTest is one bounded owner-authorized path test (post-only limit, then cancel); it is not order submission admission and does not raise the standing automated cap",
+    "venue minima are read from the venue at order time; recorded minima are evidence, never authority"
   ],
   "schemaVersion": 2,
   "transferAuthorized": false,
