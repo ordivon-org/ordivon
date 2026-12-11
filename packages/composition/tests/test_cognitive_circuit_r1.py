@@ -442,3 +442,32 @@ def test_caller_supplied_gate_report_does_not_prove_owner_verification() -> None
     assert projected["evidenceVerificationStanding"] == "UNKNOWN"
     assert projected["mechanicalClosure"] is False
     assert projected["standing"] == "COMPOSITION_GATES_REPORTED_SATISFIED"
+
+
+def test_gate_batch_uses_one_manifest_digest(monkeypatch) -> None:
+    import ordivon_composition.cognitive_circuit_r1 as owner
+
+    manifest = valid_manifest()
+    original_gate = manifest["gateRequirements"][0]
+    manifest["gateRequirements"] = [
+        dict(original_gate, id=f"gate:batch-{i}", supportScope=f"scope:{i}") for i in range(8)
+    ]
+    template = gate_result(manifest)
+    results = [
+        dict(template, gateId=gate["id"], supportScope=gate["supportScope"])
+        for gate in manifest["gateRequirements"]
+    ]
+    original = owner.canonical_digest
+    observations = []
+
+    def observe(value):
+        if value is manifest:
+            observations.append(1)
+        return original(value)
+
+    monkeypatch.setattr(owner, "canonical_digest", observe)
+    outcome = owner.evaluate_gate_results(manifest, results)
+    assert outcome["reportedGateClosure"] is True
+    assert outcome["mechanicalClosure"] is False
+    assert outcome["domainAcceptanceEstablished"] is False
+    assert observations == [1]
