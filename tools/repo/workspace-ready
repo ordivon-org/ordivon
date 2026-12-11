@@ -161,15 +161,22 @@ sync_cached_or_download() {
   prepare "$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path" "$tool" "$@"
 }
 cd -- "$owner"
-# Native mise dry-run-code is a read-only preflight: 0 = present, 1 = missing,
-# other errors mean misconfiguration. Do not mask a broken preflight as a
-# download request. MISE_OFFLINE protects against resolution egress.
+# Native mise dry-run-code is a read-only preflight: 0 = present; exit 1
+# can mean either missing tools or invalid configuration. Never treat an
+# invalid configuration as a download request. MISE_OFFLINE limits resolution egress.
 if MISE_OFFLINE=1 "$mise_bin" install --dry-run-code --include-task-tools; then
   :
 else
   status=$?
   if (( status != 1 )); then
     echo "workspace-ready: mise preflight failed (exit=$status); refuse downloads" >&2
+    exit 69
+  fi
+  # mise also returns 1 for conflicting install options. Its plain dry-run
+  # succeeds when tools are missing, but fails on an invalid configuration.
+  # Qualify the ambiguous exit before entering the network provider.
+  if ! MISE_OFFLINE=1 "$mise_bin" install --dry-run --include-task-tools; then
+    echo "workspace-ready: mise configuration preflight failed; refuse downloads" >&2
     exit 69
   fi
   prepare "$mise_bin" install --include-task-tools
@@ -249,7 +256,15 @@ if [[ -n "$declared_manager" ]]; then
 fi
 if [[ -f scripts/owner-environment ]]; then
   # Owner scripts already own materialization; do not duplicate their logic.
-  prepare "$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path" /usr/bin/bash scripts/owner-environment bootstrap
+  # Harness bootstrap is a locked uv sync; its explicit offline operation
+  # does not require the network provider. Other owners have not yet
+  # qualified this contract and retain the existing egress boundary.
+  if [[ "$consumer" == "$root/services/harness" ]] &&
+      "$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path" /usr/bin/bash scripts/owner-environment bootstrap-offline; then
+    :
+  else
+    prepare "$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path" /usr/bin/bash scripts/owner-environment bootstrap
+  fi
   "$mise_bin" exec -- /usr/bin/env "PATH=$owner_tool_path" /usr/bin/bash scripts/owner-environment doctor
 else
   if [[ -f pyproject.toml ]]; then
