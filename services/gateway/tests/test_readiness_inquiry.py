@@ -282,8 +282,8 @@ def test_native_mcp_inquiry_validates_without_owner_dispatch() -> None:
             assert content["inquiry"]["next_checks"]
             assert owners.calls == []
 
-            # Other tools are covered by the native release-manifest contract.
-            # Inquiry tests own inquiry behavior, not an unrelated frozen ABI.
+            # Other tools have their own native release-manifest contract.
+            # Inquiry validates inquiry and absence of Owner dispatch.
 
     asyncio.run(scenario())
 

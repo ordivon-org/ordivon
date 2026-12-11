@@ -111,3 +111,61 @@ fn stage_trace_join_failure_keeps_unreturned_measurements_unknown() {
         );
     }
 }
+
+#[tokio::test]
+async fn missing_worker_result_preserves_the_tool_effect_boundary() {
+    use std::sync::atomic::AtomicUsize;
+
+    let sandbox = Sandbox::new("worker-result-boundary");
+    let server = sandbox.server();
+    let marker = Arc::new(AtomicUsize::new(0));
+    for (name, changed, read_only) in [
+        ("workspace.mutate", false, false),
+        ("workspace.mutate", true, false),
+        ("job.observe", true, false),
+        ("test.unclassified", false, false),
+        ("job.get", false, true),
+    ] {
+        let marker = marker.clone();
+        let ToolOutcome::Error(error) = server
+            .run_core::<(), _>(name, move || {
+                if changed {
+                    marker.fetch_add(1, Ordering::SeqCst);
+                }
+                panic!("bounded missing reply fixture");
+            })
+            .await
+        else {
+            panic!("missing worker result reported success");
+        };
+        let (class, state) = if read_only {
+            (
+                ToolRetryClass::SafeSameRequest,
+                ToolCommitState::NotCommitted,
+            )
+        } else {
+            (ToolRetryClass::ReconcileFirst, ToolCommitState::Unknown)
+        };
+        assert_eq!(
+            (error.retry_class, error.commit_state),
+            (class, state),
+            "{name}"
+        );
+        assert_eq!(error.retryable, read_only);
+        assert!(error.trace_id.is_some());
+        assert!(error.operation_id.is_none());
+    }
+    assert_eq!(marker.load(Ordering::SeqCst), 2);
+
+    let ToolOutcome::Error(fence) = server
+        .run_core::<(), _>("workspace.mutate", || {
+            Err(RuntimeError::deployment_in_progress().into())
+        })
+        .await
+    else {
+        panic!("admission fence was lost");
+    };
+    assert_eq!(fence.retry_class, ToolRetryClass::SafeSameRequest);
+    assert_eq!(fence.commit_state, ToolCommitState::NotStarted);
+    assert_eq!(fence.retry_after_ms, Some(1000));
+}

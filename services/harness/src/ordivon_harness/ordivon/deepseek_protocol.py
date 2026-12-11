@@ -52,6 +52,11 @@ def _conclusion_tool(
                 "required fact remains unresolved after the useful available observations, "
                 "including when further observation-only searches would only repeat or "
                 "rephrase evidence already seen. This does not complete caller-owned work."
+                + (
+                    " For needs_input, omit result if evidence does not support any valid "
+                    "structured result; supply the unresolved evidence instead."
+                    if structured_result_schema is not None else ""
+                )
             ),
             "parameters": {
                 "type": "object",
@@ -72,11 +77,27 @@ def _conclusion_tool(
                 },
                 "required": [
                     "status",
-                    result_name,
+                    *([result_name] if structured_result_schema is None else []),
                     "artifact_refs",
                     "evidence_refs",
                     "unresolved_unknowns",
                 ],
+                **(
+                    {}
+                    if structured_result_schema is None
+                    else {
+                        "allOf": [
+                            {
+                                "if": {"properties": {"status": {"const": "candidate_completed"}}},
+                                "then": {"required": ["result"]},
+                            },
+                            {
+                                "if": {"not": {"required": ["result"]}},
+                                "then": {"properties": {"unresolved_unknowns": {"minItems": 1}}},
+                            },
+                        ]
+                    }
+                ),
             },
         },
     }
@@ -492,7 +513,12 @@ def _parse_conclusion(
         "evidence_refs",
         "unresolved_unknowns",
     }
-    if set(arguments) != expected:
+    result_absent_pause = (
+        structured is not None
+        and arguments.get("status") == "needs_input"
+        and set(arguments) == expected - {"result"}
+    )
+    if set(arguments) != expected and not result_absent_pause:
         raise ValueError("DeepSeek conclusion fields differ")
     status = arguments["status"]
     if not isinstance(status, str):
@@ -502,6 +528,10 @@ def _parse_conclusion(
         summary = arguments["summary"]
         if not isinstance(summary, str):
             raise TypeError("DeepSeek conclusion summary must be a string")
+    elif result_absent_pause:
+        if not _string_tuple(arguments["unresolved_unknowns"], "unresolved unknowns"):
+            raise ValueError("Structured pause without a result requires unresolved evidence")
+        summary = "Structured result unavailable; unresolved evidence required."
     else:
         structured_result = AgentStructuredResult(arguments["result"])
         summary = f"Structured result {structured_result.digest}"
