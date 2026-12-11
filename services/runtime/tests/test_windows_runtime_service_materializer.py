@@ -296,3 +296,48 @@ def test_windows_pg_source_export_is_independent_of_git_checkout_eol(tmp_path):
                 member = source.extractfile(f"services/runtime/{name}")
                 assert member is not None and member.read() == content
     assert exports[0] == exports[1] == exports[2]
+
+
+
+def test_windows_release_toolchain_probe_reuses_native_rustup_install_if_needed():
+    builder = runpy.run_path(str(ROOT / "scripts" / "prepare_windows_pg_release.py"))
+    probe = builder["toolchain_probe"]
+    for version in ("1.99.1", "stable", "nightly"):
+        assert probe(version, offline=True) == ("rustup", "run", version, "rustc", "--version")
+        assert probe(version, offline=False) == (
+            "rustup", "run", "--install", version, "rustc", "--version"
+        )
+
+
+def test_windows_release_archive_failure_leaves_retryable_destination(tmp_path):
+    import hashlib
+    from zipfile import ZipFile
+    import pytest
+
+    builder = runpy.run_path(str(ROOT / "scripts" / "prepare_windows_pg_release.py"))
+    publish = builder["publish_release_archive"]
+    source = tmp_path / "input.exe"
+    original = b"original binary bytes"
+    source.write_bytes(original)
+    files = {"input.exe": source}
+    commitments = [{"path": "input.exe", "size": len(original),
+                    "sha256": hashlib.sha256(original).hexdigest()}]
+    destination = tmp_path / "output"
+    manifest = b'{"fixture":true}'
+    for bad in (b"", b"changed binary bytes!", b"X" * len(original)):
+        source.write_bytes(bad)
+        with pytest.raises(SystemExit, match="commitment mismatch"):
+            publish(destination, "a" * 40, files, commitments, manifest)
+        assert not destination.exists()
+        assert not list(tmp_path.glob(".winpg-stage-*"))
+    source.write_bytes(original)
+    archive, checksum = publish(destination, "a" * 40, files, commitments, manifest)
+    assert checksum == hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert (destination / "subjects.sha256").read_text().strip() == f"{checksum}  {archive.name}"
+    with ZipFile(archive) as package:
+        assert package.read("input.exe") == original
+        assert package.read("manifest.json") == manifest
+    with pytest.raises(FileExistsError):
+        publish(destination, "a" * 40, files, commitments, manifest)
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == checksum
+    assert not list(tmp_path.glob(".winpg-stage-*"))
