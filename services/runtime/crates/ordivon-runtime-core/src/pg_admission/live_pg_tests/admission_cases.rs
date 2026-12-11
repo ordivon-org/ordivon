@@ -265,10 +265,39 @@ fn pg18_native_atomic_admission_replay_fence_and_rollback() {
         store.admit(&a).unwrap(),
         PgAdmissionOutcome::Created("job-A".into())
     );
+    // Migrate after a real committed admission, not a synthetic Jobs INSERT.
+    scratch
+        .admin
+        .query_one(
+            "SELECT set_config('ordivon.activity_writer_role', current_user, false)",
+            &[],
+        )
+        .unwrap();
+    scratch
+        .admin
+        .batch_execute(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/sql/pg_workspace_activity_generation_r1.sql"
+        )))
+        .unwrap();
+    let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+    let activity = |observer: &mut PgAdmissionStore, workspace: &str| -> (i64, i64) {
+        let row = observer.client.query_one(
+            "SELECT generation,last_created_at_ms FROM workspace_job_activity WHERE workspace_id=$1",
+            &[&workspace],
+        ).unwrap();
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(activity(&mut observer, "workspace-A"), (1, a.created_at_ms));
     assert_eq!(
         store.admit(&a).unwrap(),
         PgAdmissionOutcome::Existing("job-A".into())
     );
+    assert_eq!(
+        observer.observe_admission(&a).unwrap(),
+        PgAdmissionObservation::Confirmed(a.job_id.clone())
+    );
+    assert_eq!(activity(&mut observer, "workspace-A"), (1, a.created_at_ms));
     assert_eq!(scratch.count("jobs"), 1);
     assert_eq!(scratch.count("attempts"), 1);
     assert_eq!(scratch.count("concurrency_reservations"), 1);
@@ -352,12 +381,25 @@ fn pg18_native_atomic_admission_replay_fence_and_rollback() {
     assert_eq!(scratch.count("attempts"), 4);
     assert_eq!(scratch.count("idempotency_keys"), 4);
     assert_eq!(scratch.count("job_events"), 12);
+    // The losing Attempt uniqueness transaction also rolled back the trigger.
+    assert_eq!(activity(&mut observer, "workspace-A"), (2, a.created_at_ms));
+    assert_eq!(activity(&mut observer, "other-ws"), (1, a.created_at_ms));
+    assert_eq!(activity(&mut observer, "workspace-B"), (1, a.created_at_ms));
     assert_eq!(
-        store
-            .admit(&payload("request-D", "job-D", "workspace-B", 2))
-            .unwrap(),
+        observer.observe_admission(&duplicate_attempt).unwrap(),
+        PgAdmissionObservation::Inconclusive
+    );
+    let mut d = payload("request-D", "job-D", "workspace-B", 2);
+    d.created_at_ms = a.created_at_ms + 1;
+    assert_eq!(
+        store.admit(&d).unwrap(),
         PgAdmissionOutcome::Created("job-D".into())
     );
+    assert_eq!(
+        observer.observe_admission(&d).unwrap(),
+        PgAdmissionObservation::Confirmed(d.job_id.clone())
+    );
+    assert_eq!(activity(&mut observer, "workspace-B"), (2, d.created_at_ms));
     assert_eq!(scratch.count("jobs"), 5);
     assert_eq!(scratch.count("job_events"), 15);
 }
@@ -537,6 +579,276 @@ fn pg18_release_effect_fences_ordinary_admission_only_after_operator_dispatch() 
     ));
     assert_eq!(scratch.count("jobs"), 2);
     assert_eq!(scratch.count("job_events"), 7);
+
+    // Compose the real namespace journal with the real PG fence. The
+    // disposable directory stands in for a quiesced dispatcher, never the
+    // installed service. The journal identity survives a new DB connection.
+    #[cfg(target_os = "linux")]
+    let (_root, live, journal, intent) = {
+        use crate::root_bundle::{RootBundleIntent, RootBundlePhase};
+        use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let live = root.path().join("live");
+        let staged = root.path().join("staged");
+        let journal = root.path().join("intent.json");
+        let mut old = BTreeMap::new();
+        let mut new = BTreeMap::new();
+        let files = [
+            ("ordivon-runtime-deploy", 0o755),
+            ("ordivon-runtime-pg-operator", 0o755),
+            ("ordivon-runtime-pg-release-dispatch", 0o755),
+            ("ordivon_runtime_pg_operator.py", 0o644),
+            ("mcp_probe.py", 0o644),
+        ];
+        for (dir, map, bytes) in [
+            (&live, &mut old, b"old".as_slice()),
+            (&staged, &mut new, b"new".as_slice()),
+        ] {
+            fs::create_dir(dir).unwrap();
+            for (name, mode) in files {
+                fs::write(dir.join(name), bytes).unwrap();
+                fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+                map.insert(name.to_owned(), crate::universal::sha256_bytes(bytes));
+            }
+        }
+        RootBundleIntent::prepare(&live, &staged, &journal, old, new).unwrap();
+        let intent = RootBundleIntent::journal_digest(&journal).unwrap();
+        assert!(matches!(
+            RootBundleIntent::apply_fenced(&mut owner, &release.expected_source_sha256, &journal),
+            Err(PgAdmissionError::Unqualified)
+        ));
+        assert_eq!(
+            RootBundleIntent::observe(&journal).unwrap(),
+            RootBundlePhase::Prepared
+        );
+        assert!(matches!(
+            RootBundleIntent::observe_fenced(&mut owner, &release.expected_source_sha256, &journal),
+            Err(PgAdmissionError::Unqualified)
+        ));
+
+        (root, live, journal, intent)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let intent = format!("sha256:{}", "a".repeat(64));
+
+    // A root-bundle upgrade must not revoke the very release authority
+    // that the existing operator needs to settle an outstanding effect.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent),
+        Err(PgAdmissionError::PendingEffect)
+    ));
+    let release_enabled = |db: &mut Client| -> bool {
+        db.query_one(
+            "SELECT promotion_allowed FROM _stage_control WHERE id='release'",
+            &[],
+        )
+        .unwrap()
+        .get(0)
+    };
+    assert!(release_enabled(&mut scratch.admin));
+
+    // Simulate the already-verified operator settlement using the same
+    // terminal Job/Attempt/reservation columns. No physical release here.
+    scratch
+        .admin
+        .execute(
+            "UPDATE jobs SET resolution='succeeded',current_attempt_id=NULL WHERE job_id=$1",
+            &[&release.job_id],
+        )
+        .unwrap();
+    scratch.admin.execute(
+        "UPDATE attempts SET state='succeeded',result_digest=$2,finished_at_ms=$3 WHERE attempt_id=$1",
+        &[&release.attempt_id, &format!("sha256:{}", "d".repeat(64)), &release.created_at_ms],
+    ).unwrap();
+    // The Job row alone cannot establish release settlement.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent),
+        Err(PgAdmissionError::PendingEffect)
+    ));
+    scratch.admin.execute(
+        "UPDATE concurrency_reservations SET state='released',released_at_ms=$2 WHERE attempt_id=$1",
+        &[&release.attempt_id, &release.created_at_ms],
+    ).unwrap();
+    // A different source/epoch may not revoke the current authority.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&"f".repeat(64), &intent),
+        Err(PgAdmissionError::Unqualified)
+    ));
+    assert!(release_enabled(&mut scratch.admin));
+    // The application role has row-lock permission, but cannot mutate
+    // promotion_allowed. The operation must use existing operator authority.
+    let role = format!("test_release_fence_{}", Uuid::now_v7().simple());
+    scratch.admin.batch_execute(&format!(
+        "CREATE ROLE \"{role}\" NOLOGIN; GRANT USAGE ON SCHEMA \"{}\" TO \"{role}\"; GRANT SELECT ON ALL TABLES IN SCHEMA \"{}\" TO \"{role}\"; GRANT UPDATE(id) ON \"{}\"._stage_control TO \"{role}\"",
+        scratch.name, scratch.name, scratch.name
+    )).unwrap();
+    owner
+        .client
+        .batch_execute(&format!("SET ROLE \"{role}\""))
+        .unwrap();
+    let denied = owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent);
+    owner.client.batch_execute("RESET ROLE").unwrap();
+    scratch
+        .admin
+        .batch_execute(&format!("DROP OWNED BY \"{role}\"; DROP ROLE \"{role}\""))
+        .unwrap();
+    assert!(matches!(
+        denied,
+        Err(PgAdmissionError::Database(ref error))
+            if error.code() == Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    ));
+    assert!(release_enabled(&mut scratch.admin));
+
+    owner
+        .fence_release_operator_upgrade(&release.expected_source_sha256, &intent)
+        .unwrap();
+    assert!(!release_enabled(&mut scratch.admin));
+    #[cfg(target_os = "linux")]
+    {
+        use crate::root_bundle::{RootBundleIntent, RootBundlePhase};
+        use std::fs;
+        // A replacement connection may resume the *same* immutable journal.
+        let mut restarted = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        // A persisted PG fence is necessary but not a proof that systemd
+        // has drained. False/unknown independent readback must not exchange.
+        assert!(RootBundleIntent::fixture_fenced_exchange(
+            &mut restarted,
+            &release.expected_source_sha256,
+            &journal,
+            false,
+            false
+        )
+        .unwrap()
+        .is_err());
+        assert_eq!(
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Prepared
+        );
+        assert!(matches!(
+            RootBundleIntent::observe_fenced(&mut restarted, &"f".repeat(64), &journal),
+            Err(PgAdmissionError::Unqualified)
+        ));
+        assert_eq!(
+            RootBundleIntent::fixture_fenced_exchange(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal,
+                false,
+                true
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
+            RootBundleIntent::fixture_fenced_exchange(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal,
+                false,
+                true
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
+            fs::read(live.join("ordivon-runtime-deploy")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::Exchanged
+        );
+        assert_eq!(
+            RootBundleIntent::fixture_fenced_exchange(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal,
+                true,
+                true
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::RolledBack
+        );
+        assert_eq!(
+            fs::read(live.join("ordivon-runtime-deploy")).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            RootBundleIntent::observe_fenced(
+                &mut restarted,
+                &release.expected_source_sha256,
+                &journal
+            )
+            .unwrap()
+            .unwrap(),
+            RootBundlePhase::RolledBack
+        );
+        assert!(RootBundleIntent::fixture_fenced_exchange(
+            &mut restarted,
+            &release.expected_source_sha256,
+            &journal,
+            false,
+            true
+        )
+        .unwrap()
+        .is_err());
+        assert!(!release_enabled(&mut scratch.admin));
+        assert!(matches!(
+            restarted.with_release_operator_upgrade_fence(
+                &release.expected_source_sha256,
+                &format!("sha256:{}", "b".repeat(64)),
+                || -> std::io::Result<()> { panic!("wrong intent must not execute") }
+            ),
+            Err(PgAdmissionError::Unqualified)
+        ));
+    }
+    // Already disabled is not a new upgrade fence or evidence of ownership.
+    assert!(matches!(
+        owner.fence_release_operator_upgrade(&release.expected_source_sha256, &intent),
+        Err(PgAdmissionError::Unqualified)
+    ));
+    assert!(matches!(
+        owner.admit_release_effect(
+            &second,
+            &second_request,
+            Path::new(&second_receipt_path),
+            &|| { panic!("revoked admission must not evaluate Workspace") }
+        ),
+        Err(PgAdmissionError::Unqualified)
+    ));
+    // Historical replay survives revocation; ordinary work is unaffected.
+    assert_eq!(
+        owner
+            .admit_release_effect(&release, &request, Path::new(&receipt_path), &|| {
+                panic!("historical replay after fencing must not re-evaluate Workspace")
+            })
+            .unwrap(),
+        PgAdmissionOutcome::Existing(release.job_id.clone())
+    );
+    assert!(matches!(
+        owner.admit(&payload(
+            "ordinary-during-root-upgrade",
+            "job-during-root-upgrade",
+            "workspace-root-upgrade",
+            1
+        )),
+        Ok(PgAdmissionOutcome::Created(_))
+    ));
 }
 
 #[test]
@@ -887,36 +1199,103 @@ fn pg18_sixteen_distinct_concurrent_admissions_conserve_queued_identity() {
 #[test]
 #[ignore = "requires explicit ORDIVON_PG_TEST_DSN physical PostgreSQL qualification"]
 fn pg18_concurrent_duplicate_never_creates_second_job() {
+    use std::time::Instant;
+
     let dsn = physical_pg_test_dsn();
-    let mut scratch = Scratch::new(&dsn);
-    scratch.qualify();
-    let gate = Arc::new(Barrier::new(5));
-    let mut workers = Vec::new();
-    for n in 0..4 {
-        let dsn = dsn.clone();
-        let schema = scratch.name.clone();
-        let gate = gate.clone();
-        workers.push(thread::spawn(move || {
-            let mut store = PgAdmissionStore::connect(&dsn, &schema).unwrap();
-            let request = payload("same-key", &format!("job-{n}"), "workspace-one", 2);
-            gate.wait();
-            store.admit(&request)
-        }));
-    }
-    gate.wait();
-    let mut created = 0usize;
-    for worker in workers {
-        match worker.join().unwrap() {
-            Ok(PgAdmissionOutcome::Created(_)) => created += 1,
-            Ok(PgAdmissionOutcome::Existing(_)) => (),
-            Err(PgAdmissionError::Database(error))
-                if error.code() == Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) => {}
-            unexpected => panic!("unsafe concurrent admission result: {unexpected:?}"),
+    for (round, width) in [2, 4, 8, 4, 8, 2, 4, 8].into_iter().enumerate() {
+        let mut scratch = Scratch::new(&dsn);
+        scratch.qualify();
+        let gate = Arc::new(Barrier::new(width + 1));
+        let clock = Instant::now();
+        let workers: Vec<_> = (0..width)
+            .map(|n| {
+                let mut store = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+                let request = payload("same-key", &format!("job-{n}"), "workspace-one", 2);
+                let gate = gate.clone();
+                thread::spawn(move || {
+                    gate.wait();
+                    let call = clock.elapsed().as_nanos() as u64;
+                    let result = store.admit(&request);
+                    let returned = clock.elapsed().as_nanos() as u64;
+                    (n, request, call, returned, result)
+                })
+            })
+            .collect();
+        gate.wait();
+        let mut history = Vec::new();
+        let mut winner = None;
+        let mut returned_ids = Vec::new();
+        let mut requests = Vec::new();
+        for worker in workers {
+            let (client, request, call, returned, result) = worker.join().unwrap();
+            let (kind, id) = match result {
+                Ok(PgAdmissionOutcome::Created(id)) => {
+                    assert_eq!(id, request.job_id);
+                    assert!(winner.replace(request.clone()).is_none());
+                    ("created", Some(id))
+                }
+                Ok(PgAdmissionOutcome::Existing(id)) => ("existing", Some(id)),
+                Err(PgAdmissionError::Database(error))
+                    if error.code()
+                        == Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) =>
+                {
+                    ("aborted", None)
+                }
+                unexpected => panic!("unsafe concurrent admission result: {unexpected:?}"),
+            };
+            if let Some(id) = &id {
+                returned_ids.push(id.clone());
+            }
+            history.push(serde_json::json!({
+                "client": client, "call": call, "returned": returned,
+                "input": request.job_id, "kind": kind, "id": id
+            }));
+            requests.push(request);
         }
+        let winner = winner.expect("one committed admission");
+        assert!(returned_ids.iter().all(|id| id == &winner.job_id));
+        for table in [
+            "jobs",
+            "idempotency_keys",
+            "attempts",
+            "concurrency_reservations",
+        ] {
+            assert_eq!(scratch.count(table), 1, "round {round}: {table}");
+        }
+        assert_eq!(scratch.count("job_events"), 3);
+        // Independent fresh connection qualifies the exact immutable identity.
+        let mut reader = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+        let call = clock.elapsed().as_nanos() as u64;
+        assert_eq!(
+            reader.observe_admission(&winner).unwrap(),
+            PgAdmissionObservation::Confirmed(winner.job_id.clone())
+        );
+        let returned = clock.elapsed().as_nanos() as u64;
+        history.push(serde_json::json!({
+            "client": width, "call": call, "returned": returned,
+            "input": "", "kind": "read", "id": winner.job_id
+        }));
+        // All callers can replay the same semantic request only after the
+        // durable winner is known; do not retry an UNKNOWN commit.
+        for (client, request) in requests.iter().enumerate() {
+            let call = clock.elapsed().as_nanos() as u64;
+            let result = reader.admit(request).unwrap();
+            let returned = clock.elapsed().as_nanos() as u64;
+            let PgAdmissionOutcome::Existing(id) = result else {
+                panic!("replay created a second identity");
+            };
+            assert_eq!(id, winner.job_id);
+            history.push(serde_json::json!({
+                "client": client, "call": call, "returned": returned,
+                "input": request.job_id, "kind": "existing", "id": id
+            }));
+        }
+        assert_eq!(scratch.count("job_events"), 3);
+        eprintln!(
+            "PG_ADMISSION_HISTORY {}",
+            serde_json::json!({
+                "round": round, "width": width, "operations": history
+            })
+        );
     }
-    assert_eq!(created, 1);
-    assert_eq!(scratch.count("jobs"), 1);
-    assert_eq!(scratch.count("idempotency_keys"), 1);
-    assert_eq!(scratch.count("attempts"), 1);
-    assert_eq!(scratch.count("concurrency_reservations"), 1);
 }

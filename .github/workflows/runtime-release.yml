@@ -169,6 +169,8 @@ jobs:
               --candidate-dir "$root/target/release" \
               --candidate-manifest "$root/candidate-manifest.json" \
               --cargo "$(command -v cargo)" \
+              --binary ordivon-runtime-pg \
+              --binary ordivon-runtime-runner \
               --pretty > "$root/prepare.json"
           )
           python3 - <<'PY'
@@ -191,11 +193,11 @@ jobs:
           PY
 
       - name: Materialize exact attestation subjects and checksums
+        id: canonical-subjects
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import ast
           import hashlib
           import json
           import os
@@ -206,22 +208,10 @@ jobs:
           root = Path(os.environ["RUNNER_TEMP"]) / "ordivon-runtime-tagged-release"
           manifest = json.loads((root / "candidate-manifest.json").read_text(encoding="utf-8"))
           artifacts = manifest.get("artifacts")
-          native = ast.parse(Path("services/runtime/scripts/ordivon-runtime-deploy").read_text(
-              encoding="utf-8"
-          ))
-          canonical = {}
-          for node in native.body:
-              if isinstance(node, ast.Assign):
-                  for target in node.targets:
-                      if isinstance(target, ast.Name) and target.id in (
-                          "DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"
-                      ):
-                          canonical[target.id] = ast.literal_eval(node.value)
-          if set(canonical) != {"DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"}:
-              raise SystemExit("native Runtime release artifact declarations unavailable")
-          expected_names = set(canonical["DEFAULT_BINARIES"]) | {
-              entry[0] for entry in canonical["DEFAULT_OPERATOR_ARTIFACTS"]
-          }
+          # This is the same PG pair consumed by the installed native Runtime.
+          expected_names = {"ordivon-runtime-pg", "ordivon-runtime-runner"}
+          if "runtimePolicy" in manifest:
+              raise SystemExit("native PG pair must not carry legacy Runtime policy")
           if not isinstance(artifacts, list) or len(artifacts) != len(expected_names):
               raise SystemExit("canonical Runtime release artifact cardinality differs from native deployer")
           if manifest.get("sourceOwnerPrefix") != "services/runtime":
@@ -233,6 +223,8 @@ jobs:
           names = set()
           for artifact in artifacts:
               name = artifact.get("name")
+              if artifact.get("kind") != "binary" or artifact.get("mode") != 0o755:
+                  raise SystemExit("native PG release requires executable binary artifacts")
               if not isinstance(name, str) or not name or Path(name).name != name or name in names:
                   raise SystemExit(f"invalid or duplicate canonical artifact name: {name!r}")
               names.add(name)
@@ -265,6 +257,7 @@ jobs:
           )
 
       - name: Generate SPDX SBOM for canonical Runtime release set
+        id: canonical-sbom
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         env:
           SYFT_SOURCE_NAME: ordivon-runtime
@@ -326,6 +319,30 @@ jobs:
             done
           done
 
+      - name: Materialize native Arch package source from verified Runtime artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 services/runtime/scripts/materialize_arch_package_source.py payload "$RUNNER_TEMP/ordivon-runtime-tagged-release"
+
+      - name: Attest native Arch package source bundle
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/ordivon-runtime-tagged-release/arch-pg-payload-source.tar.gz
+
+      - name: Verify native Arch source bundle provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "$RUNNER_TEMP/ordivon-runtime-tagged-release/arch-pg-payload-source.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type "https://slsa.dev/provenance/v1" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
+            --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
+            --source-ref "$GITHUB_REF"
+
       - name: Retain canonical Runtime release evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -337,6 +354,97 @@ jobs:
             ${{ runner.temp }}/ordivon-runtime-tagged-release/release-identity.json
             ${{ runner.temp }}/ordivon-runtime-tagged-release/subjects.sha256
             ${{ runner.temp }}/ordivon-runtime-tagged-release/sbom.spdx.json
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/arch-pg-payload-source.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+
+      - name: Retain unqualified Runtime build evidence after failure
+        if: ${{ failure() && steps.canonical-subjects.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-runtime-unqualified-build-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/attest-subjects/*
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/candidate-manifest.json
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/prepare.json
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/release-identity.json
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/subjects.sha256
+            ${{ runner.temp }}/ordivon-runtime-tagged-release/sbom.spdx.json
+          if-no-files-found: error
+          retention-days: 30
+
+
+  arch-operator-source:
+    name: arch-operator-source
+    needs: release-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Checkout exact protected Runtime tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Materialize independent native operator package sources
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.release-source.outputs.repository_commit }}
+          OWNER_COMMIT: ${{ needs.release-source.outputs.owner_commit }}
+          OWNER_TREE: ${{ needs.release-source.outputs.owner_tree }}
+          RELEASE_VERSION: ${{ needs.release-source.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          root="$RUNNER_TEMP/ordivon-runtime-operator-source"
+          mkdir -p "$root"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "ordivon-runtime-operator-source"
+          identity = {
+              "schemaVersion": 1,
+              "tag": os.environ["GITHUB_REF_NAME"],
+              "repositoryCommit": os.environ["RELEASE_COMMIT"],
+              "owner": "services/runtime",
+              "ownerCommit": os.environ["OWNER_COMMIT"],
+              "ownerTree": os.environ["OWNER_TREE"],
+              "version": os.environ["RELEASE_VERSION"],
+          }
+          (root / "release-identity.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
+          PY
+          python3 services/runtime/scripts/materialize_arch_package_source.py sources "$root"
+
+      - name: Attest independent native operator source bundle
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/ordivon-runtime-operator-source/arch-operator-source.tar.gz
+
+      - name: Verify independent native operator source provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "$RUNNER_TEMP/ordivon-runtime-operator-source/arch-operator-source.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type "https://slsa.dev/provenance/v1" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/runtime-release.yml" \
+            --source-digest "${{ needs.release-source.outputs.repository_commit }}" \
+            --source-ref "$GITHUB_REF"
+
+      - name: Retain independent native operator source evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-runtime-operator-source-${{ github.ref_name }}
+          path: ${{ runner.temp }}/ordivon-runtime-operator-source/arch-operator-source.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -386,7 +494,7 @@ jobs:
           }
           (root / "release-identity.json").write_text(json.dumps(identity, sort_keys=True) + "\n")
           PY
-          python3 services/runtime/scripts/materialize_arch_lifecycle_source.py "$root"
+          python3 services/runtime/scripts/materialize_arch_package_source.py lifecycle "$root"
 
       - name: Attest independent native lifecycle source bundle
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -417,7 +525,7 @@ jobs:
 
   windows-postgresql-runtime-release:
     name: windows-postgresql-runtime-release
-    needs: runtime-release
+    needs: release-source
     runs-on: windows-2025
     timeout-minutes: 90
     permissions:
@@ -431,7 +539,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Bind checkout to validated release source
+        shell: pwsh
+        env:
+          RELEASE_COMMIT: ${{ needs.release-source.outputs.repository_commit }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:RELEASE_COMMIT) { exit 42 }
+
       - name: Build exact Windows PostgreSQL Runtime package
+        id: windows-package
         shell: pwsh
         run: |
           python services/runtime/scripts/prepare_windows_pg_release.py --commit $env:GITHUB_SHA --output (Join-Path $env:RUNNER_TEMP "ordivon-windows-runtime-release")
@@ -457,6 +574,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ordivon-windows-runtime-pg-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/ordivon-windows-runtime-release/*.zip
+            ${{ runner.temp }}/ordivon-windows-runtime-release/subjects.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain unqualified Windows build evidence after failure
+        if: ${{ failure() && steps.windows-package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-runtime-windows-unqualified-build-${{ github.ref_name }}
           path: |
             ${{ runner.temp }}/ordivon-windows-runtime-release/*.zip
             ${{ runner.temp }}/ordivon-windows-runtime-release/subjects.sha256

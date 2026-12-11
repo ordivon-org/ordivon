@@ -181,6 +181,41 @@ class PgReleaseDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "manual"):
             deploy["prepare_from_operator_config"](args, config)
 
+    def test_package_preparation_has_distinct_fixed_output_and_canonical_consumer(self) -> None:
+        import argparse
+        deploy = dispatcher.operator.DEPLOY
+        config = self.owner_config()
+        row = {"principal": "pg-consumer", "client_request_id": "package-1",
+               "effect_id": "b" * 64, "commit_revision": "c" * 40,
+               "candidate_manifest_digest": "sha256:" + "d" * 64,
+               "expected_tool_count": 21}
+        directory = deploy["pg_release_candidate_path"](config["sourceRepo"], row["commit_revision"])
+        staged = directory / "prepared-manifest.json"
+        def proposal(**overrides):
+            return argparse.Namespace(**{**dict(commit=row["commit_revision"],
+                source_repo=None, candidate_dir=None, candidate_manifest=None,
+                binaries=None), **overrides})
+        args = proposal(candidate_manifest=staged)
+        deploy["prepare_from_operator_config"](args, config)
+        self.assertEqual(args.candidate_manifest, staged)
+        binding = proposal(prepared_manifest=staged, prepared_manifest_digest="sha256:" + "d"*64,
+                           native_package=[("ordivon-runtime-pg-payload", "/old", "/new")])
+        deploy["prepare_from_operator_config"](binding, config)
+        with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+            effect = dispatcher.release_effect_to_args(config, row)
+        self.assertEqual(binding.candidate_manifest, effect.candidate_manifest)
+        self.assertEqual(binding.candidate_dir, args.candidate_dir)
+        self.assertEqual(deploy["release_artifact_specs"](binding),
+                         deploy["release_artifact_specs"](args))
+        self.assertNotEqual(staged, effect.candidate_manifest)
+        for invalid in (self.root / "foreign.json", directory / "manifest.json",
+                        effect.candidate_manifest):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, "manual manifest"):
+                deploy["prepare_from_operator_config"](proposal(candidate_manifest=invalid), config)
+        with self.assertRaisesRegex(RuntimeError, "manual manifest"):
+            deploy["prepare_from_operator_config"](
+                proposal(candidate_manifest=staged, prepared_manifest=staged), config)
+
     def test_optional_pg_reclaimer_contract_from_owner_config(self) -> None:
         # No implicit sidecar promotion: only the existing root-owned config
         # may opt in, and the PG operator must see this same value.
@@ -293,6 +328,31 @@ class PgReleaseDispatchTests(unittest.TestCase):
         row["commit_revision"]="../not-a-commit"
         with self.assertRaisesRegex(RuntimeError,"invalid release commit"):
             dispatcher.release_effect_to_args(config,row)
+
+    def test_dispatch_preserves_duration_types_for_native_operator_validation(self) -> None:
+        config = self.owner_config()
+        row = {
+            "principal": "pg-consumer", "client_request_id": "duration-contract",
+            "effect_id": "b" * 64, "commit_revision": "c" * 40,
+            "candidate_manifest_digest": "sha256:" + "d" * 64,
+            "expected_tool_count": 21,
+        }
+        for name, field in (("drainSeconds", "drain_seconds"), ("waitSeconds", "wait_seconds")):
+            for value in (True, "60", None, 0, -1, float("nan"), float("inf")):
+                with self.subTest(name=name, value=value), patch.dict(
+                    os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}
+                ), patch.object(dispatcher.operator, "pg_connection") as connect:
+                    args = dispatcher.release_effect_to_args({**config, name: value}, row)
+                    self.assertIs(getattr(args, field), value)
+                    with self.assertRaisesRegex(RuntimeError, field + " must be a finite positive number"):
+                        dispatcher.operator.apply_release(args)
+                    connect.assert_not_called()
+        with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+            args = dispatcher.release_effect_to_args(
+                {**config, "drainSeconds": 1860, "waitSeconds": 60.0}, row
+            )
+        self.assertEqual(args.drain_seconds, 1860)
+        self.assertEqual(args.wait_seconds, 60.0)
 
     def test_sweep_empty_does_not_touch_systemd(self) -> None:
         config=self.owner_config()

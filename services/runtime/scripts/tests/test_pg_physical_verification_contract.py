@@ -231,6 +231,77 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             )
             self.assertEqual(env["RUST_TEST_NOCAPTURE"], "1")
 
+    def test_independent_hosted_lanes_preserve_both_native_outcomes(self):
+        import hashlib
+        import io
+        import sys
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from scripts import pg_disposable_physical as driver
+
+        with tempfile.TemporaryDirectory() as raw:
+            source = Path(raw) / "independent.rs"
+            binary = Path(raw) / "independent"
+            source.write_text(
+                '#[test] #[ignore] fn ordinary() {'
+                'assert!(std::env::var("ORDIVON_TEST_ORDINARY").unwrap() == "pass");}'
+                '#[test] #[ignore] fn '
+                + driver.ROOT_RUNNER_CASE
+                + '() {assert!(std::env::var("ORDIVON_TEST_ROOT").unwrap() == "pass");}',
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [os.environ.get("RUSTC_BIN") or "rustc", "--test", str(source), "-o", str(binary)],
+                check=True, capture_output=True, text=True, timeout=45,
+            )
+            artifact = (binary, hashlib.sha256(binary.read_bytes()).hexdigest())
+            for ordinary, root in (("pass", "pass"), ("fail", "pass"),
+                                   ("pass", "fail"), ("fail", "fail")):
+                with self.subTest(ordinary=ordinary, root=root):
+                    env = {**os.environ, "ORDIVON_TEST_ORDINARY": ordinary,
+                           "ORDIVON_TEST_ROOT": root}
+
+                    def fixture_root(executable, case):
+                        return subprocess.run(
+                            [str(executable), case, "--exact", "--ignored", "--test-threads=1"],
+                            env=env, capture_output=True, text=True, timeout=15,
+                        )
+
+                    # This is real libtest output from both independent cases,
+                    # not a claim to have used the production system manager.
+                    with (
+                        patch.object(driver, "required_pg_physical_witnesses", return_value=frozenset()),
+                        patch.object(driver, "run_root_runner_systemd", side_effect=fixture_root) as carrier,
+                    ):
+                        output = io.StringIO()
+                        with redirect_stdout(output):
+                            if ordinary == root == "pass":
+                                self.assertEqual(driver.verify_native_selection(
+                                    artifact, env, systemd_root=True), 2)
+                            else:
+                                with self.assertRaises(RuntimeError) as failed:
+                                    driver.verify_native_selection(artifact, env, systemd_root=True)
+                                self.assertEqual("ordinary:" in str(failed.exception), ordinary == "fail")
+                                self.assertEqual("root:" in str(failed.exception), root == "fail")
+                        self.assertEqual("PG_LIBTEST_ARTIFACT_SHA256=" in output.getvalue(),
+                                         ordinary == root == "pass")
+                        carrier.assert_called_once_with(binary, driver.ROOT_RUNNER_CASE)
+
+            def drift_after_root(executable, case):
+                result = fixture_root(executable, case)
+                with executable.open("ab") as stream:
+                    stream.write(b"drift")
+                return result
+
+            with (
+                patch.object(driver, "required_pg_physical_witnesses", return_value=frozenset()),
+                patch.object(driver, "run_root_runner_systemd", side_effect=drift_after_root),
+                self.assertRaisesRegex(ValueError, "artifact changed"),
+            ):
+                driver.verify_native_selection(artifact, env, systemd_root=True)
+
     def test_fresh_physical_lane_cannot_run_without_test_dsn(self) -> None:
         self._assert_dsn_required(
             task="test:postgres-registry:physical",

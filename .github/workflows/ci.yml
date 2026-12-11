@@ -258,76 +258,13 @@ jobs:
           # The actual Formal executable prefix is ROOT Mise → nested Mise →
           # verify.py. A successful root task name alone proves none of it.
           qualify_formal_prefix() {
-            local rel entry
-            if [[ -n "${GITHUB_SHA:-}" ]] &&
-               [[ "$(git --no-replace-objects rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-              return 1
-            fi
-            for rel in mise.toml tools/formal/mise.toml tools/formal/verify.py; do
-              [[ -f "$rel" && ! -L "$rel" ]] || return 1
-              entry="$(git --no-replace-objects ls-tree HEAD -- "$rel")" || return 1
-              [[ "$entry" =~ ^100(644|755)\ blob\ [[:xdigit:]]{40,64}[[:space:]] ]] || return 1
-              [[ "${entry##*$'\t'}" == "$rel" ]] || return 1
-              git --no-replace-objects show "HEAD:$rel" | cmp -s - "$rel" || return 1
-            done
-            # Native Mise may load a higher-priority untracked local override.
-            # Qualify the EFFECTIVE in-repo readset as well as the three known
-            # executable files; external global config remains an assumption.
-            python3 - <<'PYMISE'
-          import json
-          import re
-          import subprocess
-          import sys
-          from pathlib import Path
-
-          repo = Path.cwd().resolve()
-          try:
-              observed = subprocess.run(
-                  ["mise", "--cd", str(repo / "tools/formal"),
-                   "config", "ls", "--json"],
-                  check=True, capture_output=True, text=True, timeout=20,
-              )
-              configs = json.loads(observed.stdout)
-              if not isinstance(configs, list) or not configs:
-                  raise ValueError("no native Formal Mise configs")
-              in_repo = set()
-              for item in configs:
-                  if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-                      raise ValueError("invalid native Formal Mise config entry")
-                  path = Path(item["path"])
-                  if not path.is_absolute():
-                      raise ValueError("nonabsolute native Formal Mise config path")
-                  try:
-                      rel = path.relative_to(repo).as_posix()
-                  except ValueError:
-                      # Global/home configuration is not qualified by this source cut.
-                      continue
-                  if (path.is_symlink() or not path.resolve().is_relative_to(repo)
-                          or not path.is_file()):
-                      raise ValueError("nonregular native Formal Mise config: " + rel)
-                  entry = subprocess.check_output(
-                      ["git", "--no-replace-objects", "ls-tree", "HEAD", "--", rel],
-                      text=True, stderr=subprocess.PIPE,
-                  ).strip()
-                  if re.fullmatch(
-                      r"(100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t"
-                      + re.escape(rel), entry,
-                  ) is None:
-                      raise ValueError("untracked native Formal Mise config: " + rel)
-                  committed = subprocess.check_output(
-                      ["git", "--no-replace-objects", "show", "HEAD:" + rel],
-                      stderr=subprocess.PIPE,
-                  )
-                  if path.read_bytes() != committed:
-                      raise ValueError("dirty native Formal Mise config: " + rel)
-                  in_repo.add(rel)
-              if not {"mise.toml", "tools/formal/mise.toml"} <= in_repo:
-                  raise ValueError("required Formal Mise configs not actually loaded")
-          except (OSError, ValueError, subprocess.SubprocessError) as exc:
-              print("ERROR: effective Formal Mise config differs from Git HEAD: "
-                    + str(exc), file=sys.stderr)
-              raise SystemExit(43) from exc
-          PYMISE
+            # Use the same source witness as the Owner runner, restricted to
+            # the Formal executable prefix and its effective native configs.
+            local witness=tools/repo/ci_mise_source_witness.py
+            [[ -f "$witness" && ! -L "$witness" ]] || return 1
+            git --no-replace-objects ls-tree HEAD -- "$witness" | grep -E '^100(644|755) blob [[:xdigit:]]{40,64}[[:space:]]tools/repo/ci_mise_source_witness\.py$' >/dev/null || return 1
+            git --no-replace-objects show "HEAD:$witness" | cmp -s - "$witness" || return 1
+            python3 "$witness" --formal
           }
           qualify_formal_prefix || {
             echo "ERROR: Formal executable source differs from exact Git HEAD" >&2
@@ -748,6 +685,21 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 12
+      runtime_postgres:
+        # Reuse the qualified upstream OCI service; no TCP port is exposed.
+        image: ${{ contains(matrix.tasks, 'runtime:verify') && 'postgres@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328' || '' }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          POSTGRES_PASSWORD: ${{ github.run_id }}
+          POSTGRES_INITDB_ARGS: "-c listen_addresses="
+        volumes:
+          - /var/tmp/ordivon-runtime-ci-pg:/var/run/postgresql
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
     steps:
       - name: Checkout exact revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -797,12 +749,24 @@ jobs:
             done
           done < "$selected_roots"
 
+      - name: Prepare native Runtime test databases
+        if: contains(matrix.tasks, 'runtime:verify')
+        shell: bash
+        run: |
+          set -euo pipefail
+          socket=/var/tmp/ordivon-runtime-ci-pg
+          test -S "$socket/.s.PGSQL.5432"
+          [[ "$(psql -X -h "$socket" -p 5432 -U postgres -d postgres -Atc "SELECT current_setting('server_version_num'),inet_server_addr() IS NULL,current_setting('listen_addresses')=''")" == '180007|t|t' ]]
+          psql -X -v ON_ERROR_STOP=1 -h "$socket" -p 5432 -U postgres -d postgres \
+            -c 'CREATE DATABASE ordivon_reclaim_test' -c 'CREATE DATABASE ordivon_buildcache_test'
+
       - name: Verify affected owners
         shell: bash
         env:
           OWNER_TASKS_JSON: ${{ toJSON(matrix.tasks) }}
           GATEWAY_OBSERVATION_FORMAL: ${{ needs.root-preflight.outputs.gateway_observation_formal }}
           PAPER_PG_PORT: ${{ job.services.paper_postgres.ports['5432'] }}
+          RUNTIME_PG_SOCKET: /var/tmp/ordivon-runtime-ci-pg
         run: |
           set -euo pipefail
           # GitHub's matrix data is a JSON array from the verified preflight.
@@ -882,6 +846,13 @@ jobs:
                   exit 44
                 fi
                 ;;
+              runtime:verify)
+                if [[ "${RUNTIME_PG_SOCKET:-}" != /* ]] ||
+                   [[ ! -S "$RUNTIME_PG_SOCKET/.s.PGSQL.5432" ]]; then
+                  echo "ERROR: selected Runtime Owner requires its native CI PostgreSQL socket" >&2
+                  exit 44
+                fi
+                ;;
             esac
             # The selected task must not consume the following queue entries.
             if [[ "$task" == "capital:verify" ]]; then
@@ -906,6 +877,16 @@ jobs:
               # The DSN makes the PG consumers actual tests, not skipped tests.
               HARNESS_PG_TEST_DSN="dbname=ordivon_paper user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
               mise run "$task" </dev/null
+            elif [[ "$task" == "runtime:verify" ]]; then
+              # Preserve ordinary verification and the complete native inventory.
+              mise run "$task" </dev/null
+              ORDIVON_PG_TEST_DSN="dbname=postgres user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              mise --cd services/runtime run test:postgres-registry:hosted </dev/null
+              ORDIVON_PG_TEST_DSN="dbname=postgres user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              mise --cd services/runtime run test:postgres-registry:quint-physical </dev/null
+              ORDIVON_PG_RECLAIM_TEST_DSN="dbname=ordivon_reclaim_test user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              ORDIVON_PG_BUILDCACHE_TEST_DSN="dbname=ordivon_buildcache_test user=postgres host=$RUNTIME_PG_SOCKET port=5432 connect_timeout=10" \
+              mise --cd services/runtime run test:postgres-registry:operator-physical </dev/null
             else
               mise run "$task" </dev/null
             fi

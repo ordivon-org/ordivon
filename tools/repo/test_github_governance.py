@@ -798,7 +798,9 @@ exit 0
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = {step["name"]: step for step in required_ci_steps(workflow)}
-        selected = steps["Verify affected owners"]["run"]
+        selected = steps["Verify affected owners"]["run"].replace(
+            "$" + "{{ github.run_id }}", "123456789"
+        )
         formal_step = steps["Verify changed core Formal source"]
         self.assertEqual(formal_step["if"], "steps.affected.outputs.formal == 'true'")
         self.assertIn("KANI_HOME", formal_step["env"])
@@ -858,6 +860,10 @@ exit 0
             ).strip()
             event_path = folder / "original-event.json"
             event_path.write_text("{}", encoding="utf-8")
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(folder / ".s.PGSQL.5432"))
+            env["RUNTIME_PG_SOCKET"] = str(folder)
             env.update({
                 "GITHUB_SHA": source_cut, "GITHUB_WORKFLOW_SHA": source_cut,
                 "GITHUB_REPOSITORY": "ordivon-org/ordivon",
@@ -866,6 +872,7 @@ exit 0
                 "GITHUB_RUN_ID": "731", "GITHUB_RUN_ATTEMPT": "2",
                 "GITHUB_JOB": "root-preflight", "GITHUB_REF": "refs/heads/main",
                 "RUNNER_TEMP": str(folder),
+                "PAPER_PG_PORT": "15432",  # fixture metadata; fake mise performs no DB I/O
                 "MISE_RECORD": str(log),
                 "FORMAL_MOCK_RECEIPT": str(report_path),
                 "FORMAL_FAKE_BINARY_DIR": str(folder / "fake-formal-tool-binaries"),
@@ -891,7 +898,11 @@ exit 0
             )
             self.assertEqual(ok.returncode, 0, ok.stderr)
             self.assertEqual(
-                log.read_text().splitlines(), ["run runtime:verify", "run host:queue"]
+                log.read_text().splitlines(), ["run runtime:verify",
+                 "--cd services/runtime run test:postgres-registry:hosted",
+                 "--cd services/runtime run test:postgres-registry:quint-physical",
+                  "--cd services/runtime run test:postgres-registry:operator-physical",
+                 "run host:queue"]
             )
             dedicated = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
@@ -908,7 +919,11 @@ exit 0
             self.assertIs(published["proofReuseAdmissible"], False)
             self.assertEqual(
                 log.read_text().splitlines(),
-                ["run runtime:verify", "run host:queue",
+                ["run runtime:verify",
+                 "--cd services/runtime run test:postgres-registry:hosted",
+                 "--cd services/runtime run test:postgres-registry:quint-physical",
+                  "--cd services/runtime run test:postgres-registry:operator-physical",
+                 "run host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
 
@@ -1146,6 +1161,12 @@ exit 0
             )
             self.assertEqual(failure.returncode, 37)
             self.assertEqual(log.read_text().splitlines(), ["run runtime:verify"])
+            # The socket belongs to the disposable CI service, not an implicit
+            # production/default libpq connection.
+            env.pop("RUNTIME_PG_SOCKET")
+            missing_port = actual_queue(["runtime:verify"], formal="false")
+            self.assertEqual(missing_port.returncode, 44, missing_port.stderr)
+            self.assertEqual(log.read_text(), "")
             no_formal = actual_queue(["host:queue"], formal="false")
             self.assertEqual(no_formal.returncode, 0)
             self.assertEqual(log.read_text().splitlines(), ["run host:queue"])
@@ -1162,15 +1183,13 @@ exit 0
         }
         queue_script = steps["Verify affected owners"]["run"].replace(
             "$" + "{{ steps.affected.outputs.formal }}", "true"
-        )
+        ).replace("$" + "{{ github.run_id }}", "123456789")
         formal_script = steps["Verify changed core Formal source"]["run"]
         mechanics = steps["Repository mechanics"]["run"]
         for script in (queue_script, mechanics):
             self.assertIn("root task source differs from exact Git HEAD", script)
             self.assertIn("git --no-replace-objects show HEAD:mise.toml", script)
         self.assertIn("Formal executable source differs from exact Git HEAD", formal_script)
-        for required in ("mise.toml", "tools/formal/mise.toml", "tools/formal/verify.py"):
-            self.assertIn(required, formal_script)
         self.assertIn("Formal execution lacks a valid scoped PASS receipt", formal_script)
 
         with tempfile.TemporaryDirectory(prefix="ordivon-root-mise-runner-") as temp:
@@ -1278,6 +1297,11 @@ exit 0
             record = work / "mise-record.txt"
             env = os.environ.copy()
             env["RUNNER_TEMP"] = str(work)
+            env["PAPER_PG_PORT"] = "15432"  # fixture metadata; no actual connection
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(work / ".s.PGSQL.5432"))
+            env["RUNTIME_PG_SOCKET"] = str(work)
             env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
             env["MISE_RECORD"] = str(record)
             env["FORMAL_MOCK_RECEIPT"] = str(report)
@@ -1306,7 +1330,10 @@ exit 0
                 )
 
             for script, calls in (
-                (queue_script, ["run runtime:verify"]),
+                (queue_script, ["run runtime:verify",
+                                "--cd services/runtime run test:postgres-registry:hosted",
+                                "--cd services/runtime run test:postgres-registry:quint-physical",
+                                "--cd services/runtime run test:postgres-registry:operator-physical"]),
                 (formal_script, ["install", "-C tools/formal exec -- kani --version", "run formal:verify"]),
             ):
                 accepted = invoke(script)
@@ -1408,7 +1435,8 @@ exit 0
             finally:
                 untracked.unlink(missing_ok=True)
 
-            for relative in ("tools/formal/mise.toml", "tools/formal/verify.py"):
+            for relative in ("tools/formal/mise.toml", "tools/formal/verify.py",
+                             "tools/repo/ci_mise_source_witness.py"):
                 target = repo / relative
                 exact_target = target.read_bytes()
                 try:
@@ -2093,30 +2121,30 @@ exit 0
         This is a real workflow execution test, not an assertion that a magic
         numeric literal appears in its YAML text.
         """
-        import ast
         import hashlib
         import os
+        import re
+        import runpy
         import yaml
 
-        source = ast.parse(
-            (ROOT / "services/runtime/scripts/ordivon-runtime-deploy").read_text()
+        names = ["ordivon-runtime-pg", "ordivon-runtime-runner"]
+        import sys
+        from unittest.mock import patch
+
+        with patch.object(sys, "path", [str(ROOT / "services/runtime/scripts"), *sys.path]):
+            native = runpy.run_path(str(ROOT / "services/runtime/scripts/ordivon-runtime-deploy"))
+        from argparse import Namespace
+        self.assertEqual(
+            [item["name"] for item in native["release_artifact_specs"](Namespace(binaries=names))],
+            names,
         )
-        values = {}
-        for node in source.body:
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, ast.Name) and target.id in (
-                        "DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"
-                    ):
-                        values[target.id] = ast.literal_eval(node.value)
-        self.assertEqual(set(values), {"DEFAULT_BINARIES", "DEFAULT_OPERATOR_ARTIFACTS"})
-        names = [*values["DEFAULT_BINARIES"], *(x[0] for x in values["DEFAULT_OPERATOR_ARTIFACTS"])]
-        self.assertEqual(len(names), len(set(names)))
 
         release = yaml.safe_load(
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
         steps = {step["name"]: step for step in release["jobs"]["runtime-release"]["steps"]}
+        build = steps["Build exact canonical Runtime release artifact set"]["run"]
+        self.assertEqual(re.findall(r"--binary ([^\s]+)", build), names)
         stage = steps["Materialize exact attestation subjects and checksums"]["run"]
         verify = steps["Verify signed canonical Runtime release attestations"]["run"]
         self.assertNotIn("len(artifacts) != 13", stage)
@@ -2132,10 +2160,10 @@ exit 0
             for index, name in enumerate(names):
                 path = payloads / name
                 path.write_bytes(f"native-{name}-{index}".encode())
-                mode = 0o644 if name.endswith(".py") else 0o755
+                mode = 0o755
                 path.chmod(mode)
                 artifacts.append({
-                    "name": name, "kind": "support" if name.endswith(".py") else "operator",
+                    "name": name, "kind": "binary",
                     "mode": mode, "path": str(path), "bytes": path.stat().st_size,
                     "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
                 })
@@ -2144,6 +2172,8 @@ exit 0
             env = dict(os.environ, RUNNER_TEMP=str(root))
 
             def run_stage(data):
+                import shutil
+                shutil.rmtree(package / "attest-subjects", ignore_errors=True)
                 manifest_path.write_text(json.dumps(data), encoding="utf-8")
                 return subprocess.run(
                     ["bash", "-c", stage], cwd=ROOT, env=env, capture_output=True,
@@ -2155,6 +2185,9 @@ exit 0
             actual = {p.name for p in (package / "attest-subjects").iterdir()}
             self.assertEqual(actual, set(names))
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts[:-1]}).returncode, 0)
+            self.assertNotEqual(run_stage({**manifest, "runtimePolicy": {}}).returncode, 0)
+            legacy = [{**artifacts[0], "name": "ordivon-runtime"}, artifacts[1]]
+            self.assertNotEqual(run_stage({**manifest, "artifacts": legacy}).returncode, 0)
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts + [artifacts[0]]}).returncode, 0)
             malicious = {**artifacts[0], "name": "unapproved-extra"}
             self.assertNotEqual(run_stage({**manifest, "artifacts": artifacts + [malicious]}).returncode, 0)
@@ -2257,6 +2290,211 @@ exit 0
                             ":services/runtime/packaging/systemd/ordivon-workspace-retention.json"))
             self.assertNotEqual(produce(owner_tree="0"*40).returncode, 0)
             self.assertNotEqual(produce(version="0.2.0-rc.1").returncode, 0)
+
+    def test_runtime_arch_source_consumes_verified_pair_and_exact_owner_tree(self) -> None:
+        import hashlib
+        import io
+        import os
+        import tarfile
+        import yaml
+
+        doc = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())
+        jobs = doc["jobs"]
+        steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
+        title = "Materialize native Arch package source from verified Runtime artifacts"
+        self.assertLess(list(steps).index("Verify signed canonical Runtime release attestations"),
+                        list(steps).index(title))
+        self.assertLess(list(steps).index("Verify native Arch source bundle provenance"),
+                        list(steps).index("Retain canonical Runtime release evidence"))
+        source_job = jobs["arch-operator-source"]
+        self.assertEqual(source_job["needs"], "release-source")
+        source_steps = {step["name"]: step for step in source_job["steps"]}
+        source_title = "Materialize independent native operator package sources"
+        self.assertLess(list(source_steps).index("Verify independent native operator source provenance"),
+                        list(source_steps).index("Retain independent native operator source evidence"))
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(ROOT), *args])
+        commit = git("rev-parse", "HEAD").decode().strip()
+        tree = git("rev-parse", commit + ":services/runtime").decode().strip()
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        partitions = {
+            "operator": {
+                "scripts/ordivon-runtime-deploy": 0o755,
+                "scripts/ordivon-runtime-pg-operator": 0o755,
+                "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
+                "scripts/ordivon_runtime_pg_operator.py": 0o644,
+                "scripts/mcp_probe.py": 0o644,
+                "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
+                "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
+                "LICENSE": 0o644,
+            },
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "ordivon-runtime-tagged-release"
+            root.mkdir()
+            operator_root = Path(temporary) / "ordivon-runtime-operator-source"
+            identity = {"ownerCommit": commit, "ownerTree": tree, "version": "0.1.2"}
+            identity_path = root / "release-identity.json"
+            identity_path.write_text(json.dumps(identity))
+            env = dict(os.environ, RUNNER_TEMP=temporary)
+            def produce():
+                return subprocess.run(["bash", "-c", steps[title]["run"]], cwd=ROOT,
+                                      env=env, capture_output=True, text=True, timeout=15)
+            def produce_sources(version="0.1.2", owner_tree=tree):
+                return subprocess.run(["bash", "-c", source_steps[source_title]["run"]], cwd=ROOT,
+                                      env=dict(env, RELEASE_COMMIT=commit, OWNER_COMMIT=commit,
+                                               OWNER_TREE=owner_tree, RELEASE_VERSION=version,
+                                               GITHUB_REF_NAME="runtime-v"+version),
+                                      capture_output=True, text=True, timeout=15)
+
+            # Execute the actual independent job step with no binary or manifest.
+            self.assertFalse((root / "candidate-manifest.json").exists())
+            self.assertFalse((root / "attest-subjects").exists())
+            result = produce_sources()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sources_path = operator_root / "arch-operator-source.tar.gz"
+            source_bundle = sources_path.read_bytes()
+            self.assertEqual(produce_sources().returncode, 0)
+            self.assertEqual(sources_path.read_bytes(), source_bundle)
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertFalse((root / "arch-pg-payload-source.tar.gz").exists())
+            with tarfile.open(fileobj=io.BytesIO(source_bundle)) as archive:
+                self.assertEqual(set(archive.getnames()), {
+                    "release-identity.json",
+                    *(path for name in partitions for path in
+                      (name, name + "/PKGBUILD", name + "/source.tar.gz")),
+                })
+                record = json.loads(archive.extractfile("release-identity.json").read())
+                self.assertEqual(record["ownerCommit"], commit)
+                self.assertEqual(record["ownerTree"], tree)
+                self.assertEqual(record["repositoryCommit"], commit)
+                for name, entries in partitions.items():
+                    payload = archive.extractfile(name + "/source.tar.gz").read()
+                    recipe = archive.extractfile(name + "/PKGBUILD").read()
+                    self.assertIn(("sha256sums=('"+sha(payload)+"')").encode(), recipe)
+                    self.assertIn(b"pkgver=0.1.2\n", recipe)
+                    self.assertIn(b"pkgrel=1\n", recipe)
+                    with tarfile.open(fileobj=io.BytesIO(payload)) as source_archive:
+                        files = {entry.name for entry in source_archive if entry.isfile()}
+                        self.assertEqual(files, {"source/services/runtime/" + p for p in entries})
+                        for relative, mode in entries.items():
+                            entry = source_archive.getmember("source/services/runtime/" + relative)
+                            self.assertEqual(entry.mode, mode)
+                            self.assertEqual(source_archive.extractfile(entry).read(),
+                                             git("show", commit + ":services/runtime/" + relative))
+            stage = root / "attest-subjects"
+            stage.mkdir()
+            artifacts = []
+            for name in ("ordivon-runtime-pg", "ordivon-runtime-runner"):
+                data = name.encode()
+                path = stage / name
+                path.write_bytes(data)
+                path.chmod(0o755)
+                artifacts.append({"name": name, "kind": "binary", "mode": 0o755,
+                                  "digest": "sha256:" + sha(data)})
+            manifest = {"commit": commit, "sourceOwnerPrefix": "services/runtime",
+                        "artifacts": artifacts}
+            (root / "candidate-manifest.json").write_text(json.dumps(manifest))
+            result = produce()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_path = root / "arch-pg-payload-source.tar.gz"
+            bundle = payload_path.read_bytes()
+            self.assertEqual(produce().returncode, 0)
+            self.assertEqual(payload_path.read_bytes(), bundle)
+            with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
+                self.assertEqual(set(archive.getnames()), {"PKGBUILD", "source.tar.gz"})
+                source = archive.extractfile("source.tar.gz").read()
+                payload_recipe = archive.extractfile("PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), payload_recipe)
+                self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
+                self.assertIn(b"pkgrel=1\n", payload_recipe)
+                self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
+            with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                for item in artifacts:
+                    entry = archive.getmember("source/" + item["name"])
+                    self.assertEqual(entry.mode, 0o755)
+                    self.assertEqual("sha256:" + sha(archive.extractfile(entry).read()),
+                                     item["digest"])
+                self.assertEqual(archive.extractfile("source/mcp_probe.py").read(),
+                                 git("show", commit + ":services/runtime/scripts/mcp_probe.py"))
+                self.assertEqual(archive.extractfile("source/LICENSE").read(),
+                                 git("show", commit + ":services/runtime/LICENSE"))
+                record = json.loads(archive.extractfile("source/input-identity.json").read())
+                self.assertEqual(record["releaseIdentity"], identity)
+            for version in ("0.1.3", "0.1.10", "1.0.0"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                self.assertEqual(produce().returncode, 0)
+                self.assertEqual(produce_sources(version).returncode, 0)
+                with tarfile.open(payload_path) as archive:
+                    self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile("PKGBUILD").read())
+                with tarfile.open(sources_path) as archive:
+                    for name in partitions:
+                        self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name + "/PKGBUILD").read())
+            for version in ("0.1.3-rc.1", "0.1.3+build", "00.1.3"):
+                identity_path.write_text(json.dumps({**identity, "version": version}))
+                self.assertNotEqual(produce().returncode, 0)
+                self.assertNotEqual(produce_sources(version).returncode, 0)
+            identity_path.write_text(json.dumps(identity))
+            (stage / artifacts[0]["name"]).write_bytes(b"changed")
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertEqual(produce_sources().returncode, 0)
+            self.assertEqual(sources_path.read_bytes(), source_bundle)
+            (stage / artifacts[0]["name"]).write_bytes(artifacts[0]["name"].encode())
+            identity_path.write_text(json.dumps({**identity, "ownerTree": "0" * 40}))
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertNotEqual(produce_sources(owner_tree="0"*40).returncode, 0)
+
+    def test_runtime_failed_attestation_retains_only_unqualified_build_evidence(self) -> None:
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())["jobs"]
+        steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
+        subjects = steps["Materialize exact attestation subjects and checksums"]
+        sbom = steps["Generate SPDX SBOM for canonical Runtime release set"]
+        verified = "Verify signed canonical Runtime release attestations"
+        qualified = "Retain canonical Runtime release evidence"
+        unqualified = "Retain unqualified Runtime build evidence after failure"
+        self.assertEqual(subjects["id"], "canonical-subjects")
+        self.assertEqual(sbom["id"], "canonical-sbom")
+        self.assertLess(list(steps).index(verified), list(steps).index(qualified))
+        self.assertLess(list(steps).index(qualified), list(steps).index(unqualified))
+        failed = steps[unqualified]
+        self.assertEqual(failed["if"], "$" + "{{ failure() && steps.canonical-subjects.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", failed)
+        self.assertNotIn("if", steps[qualified])
+        self.assertEqual(failed["uses"], steps[qualified]["uses"])
+        self.assertNotEqual(failed["with"]["name"], steps[qualified]["with"]["name"])
+        self.assertTrue(failed["with"]["name"].startswith("ordivon-runtime-unqualified-build-"))
+        expected = set(steps[qualified]["with"]["path"].splitlines())
+        expected = {line for line in expected if not line.endswith("/arch-pg-payload-source.tar.gz")}
+        self.assertEqual(set(failed["with"]["path"].splitlines()), expected)
+        self.assertEqual(failed["with"]["if-no-files-found"], "error")
+        # The failure artifact is evidence only, not an input to any release job.
+        self.assertEqual(jobs["windows-postgresql-runtime-release"]["needs"], "release-source")
+        windows = {step["name"]: step for step in jobs["windows-postgresql-runtime-release"]["steps"]}
+        built = "Build exact Windows PostgreSQL Runtime package"
+        verified_windows = "Verify signed Windows PostgreSQL provenance"
+        qualified_windows = "Retain the Windows PostgreSQL release and checksum"
+        unqualified_windows = "Retain unqualified Windows build evidence after failure"
+        self.assertEqual(windows[built]["id"], "windows-package")
+        self.assertLess(list(windows).index(built), list(windows).index(verified_windows))
+        self.assertLess(list(windows).index(verified_windows), list(windows).index(qualified_windows))
+        self.assertLess(list(windows).index(qualified_windows), list(windows).index(unqualified_windows))
+        failed_windows = windows[unqualified_windows]
+        self.assertEqual(failed_windows["if"], "$" + "{{ failure() && steps.windows-package.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", failed_windows)
+        self.assertNotIn("if", windows[qualified_windows])
+        self.assertEqual(failed_windows["uses"], windows[qualified_windows]["uses"])
+        self.assertNotEqual(failed_windows["with"]["name"], windows[qualified_windows]["with"]["name"])
+        self.assertTrue(failed_windows["with"]["name"].startswith("ordivon-runtime-windows-unqualified-build-"))
+        self.assertEqual(failed_windows["with"]["path"], windows[qualified_windows]["with"]["path"])
+        self.assertEqual(failed_windows["with"]["if-no-files-found"], "error")
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                self.assertNotIn("ordivon-runtime-unqualified-build-", str(step.get("run", "")))
+                self.assertNotIn("ordivon-runtime-windows-unqualified-build-", str(step.get("run", "")))
+                if "download-artifact" in step.get("uses", ""):
+                    self.assertNotIn("unqualified", str(step.get("with", {})))
 
     def test_runtime_release_attestations_verify_every_subject_and_fail_closed(self) -> None:
         """Exercise official verifier CLI orchestration, not cryptographic trust."""
@@ -2963,16 +3201,20 @@ class ParallelRootVerificationTests(unittest.TestCase):
                       runner["run"])
         self.assertIn("paper_postgres", owners["services"])
         image = owners["services"]["paper_postgres"]["image"]
-        # Native matrix predicate is intentionally restricted to the two
-        # branches which consume the dynamically assigned service port.
+        # TCP is only used by the existing Paper and Harness consumers.
         condition, image_value = image.split(" && ", 1)
         self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'capital:verify') || "
                          "contains(matrix.tasks, 'harness:queue'))")
+        runtime_service = owners["services"]["runtime_postgres"]
+        self.assertIn("contains(matrix.tasks, 'runtime:verify')", runtime_service["image"])
+        self.assertEqual(runtime_service["env"]["POSTGRES_INITDB_ARGS"], "-c listen_addresses=")
+        self.assertNotIn("ports", runtime_service)
+        self.assertEqual(runtime_service["volumes"],
+                         [runner["env"]["RUNTIME_PG_SOCKET"] + ":/var/run/postgresql"])
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
                          "$" + "{{ job.services.paper_postgres.ports['5432'] }}")
-        self.assertEqual(runner["run"].count("port=$PAPER_PG_PORT"), 4)
         self.assertNotIn("services", preflight)
         mechanics = jobs["repo-mechanics"]
         self.assertNotIn("needs", mechanics)
@@ -3024,6 +3266,14 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 '  [[ "$ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG" == 1 ]]\n'
                 'elif [[ "$*" == "run harness:queue" ]]; then\n'
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
+                'elif [[ "$*" == "run runtime:verify" ]]; then\n'
+                '  [[ -z "${ORDIVON_PG_TEST_DSN:-}" ]]\n'
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:hosted" || '
+                '"$*" == "--cd services/runtime run test:postgres-registry:quint-physical" ]]; then\n'
+                '  [[ "$ORDIVON_PG_TEST_DSN" == *" host=$RUNTIME_PG_SOCKET port=5432 "* ]]\n'
+                'elif [[ "$*" == "--cd services/runtime run test:postgres-registry:operator-physical" ]]; then\n'
+                '  [[ "$ORDIVON_PG_RECLAIM_TEST_DSN" == dbname=ordivon_reclaim_test* ]]\n'
+                '  [[ "$ORDIVON_PG_BUILDCACHE_TEST_DSN" == dbname=ordivon_buildcache_test* ]]\n'
                 'fi\n'
                 'printf "%s\n" "$*" >> "$TRACE"\n')
             mock.chmod(0o755)
@@ -3033,14 +3283,21 @@ class ParallelRootVerificationTests(unittest.TestCase):
                        MISE_TRUSTED_CONFIG_PATHS=str(repo))
             env.pop("GITHUB_SHA", None)
 
-            def run(task, port):
+            import socket
+            with socket.socket(socket.AF_UNIX) as fixture_socket:
+                fixture_socket.bind(str(folder / ".s.PGSQL.5432"))
+
+            def run(task, port, pg_socket=""):
                 trace.write_text("")
                 result = subprocess.run(
                     ["/usr/bin/bash", "-c", script], cwd=repo,
-                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port),
+                    env=dict(env, OWNER_TASKS_JSON=json.dumps([task]), PAPER_PG_PORT=port, RUNTIME_PG_SOCKET=pg_socket),
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
+            env.pop("ORDIVON_PG_TEST_DSN", None)
+            env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
+            env["GATEWAY_OBSERVATION_FORMAL"] = "false"
             for task in ("capital:verify", "harness:queue"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
@@ -3053,9 +3310,21 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 if task == "capital:verify":
                     expected.append("--cd domains/capital run verify:nonlive:nautilus")
                 self.assertEqual(calls, expected)
-            result, calls = run("runtime:verify", "")
+            for invalid_socket in ("", "relative", str(folder / "missing")):
+                result, calls = run("runtime:verify", "", invalid_socket)
+                self.assertEqual(result.returncode, 44, result.stderr)
+                self.assertEqual(calls, [])
+            result, calls = run("runtime:verify", "", str(folder))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(calls, ["run runtime:verify"])
+            self.assertEqual(calls, [
+                "run runtime:verify",
+                "--cd services/runtime run test:postgres-registry:hosted",
+                "--cd services/runtime run test:postgres-registry:quint-physical",
+                "--cd services/runtime run test:postgres-registry:operator-physical",
+            ])
+            result, calls = run("gateway:verify", "")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls, ["run gateway:verify"])
 
     def test_required_check_fails_on_any_failed_or_skipped_required_lane(self) -> None:
         import os

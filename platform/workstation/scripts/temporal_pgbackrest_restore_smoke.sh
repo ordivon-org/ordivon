@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LABEL=${1:?backup label required}
-WORKFLOW_ID=${2:?workflow id required}
-PORT=${3:-55435}
+# Preserve the existing Temporal invocation; Runtime qualification consumes
+# the same isolated restore, promotion, endpoint checks and cleanup.
+RUNTIME_SCHEMA=
+if [ "${1:-}" = "--runtime-activity" ]; then
+  LABEL=${2:?backup label required}
+  RUNTIME_SCHEMA=${3:?Runtime schema required}
+  PORT=${4:-55435}
+  WORKFLOW_ID=
+else
+  LABEL=${1:?backup label required}
+  WORKFLOW_ID=${2:?workflow id required}
+  PORT=${3:-55435}
+fi
 # Per-invocation defaults; the existing atomic mkdir/noclobber and inode
 # ownership checks still govern creation and cleanup. Keep socket paths short.
 read -r scratch_id < /proc/sys/kernel/random/uuid
@@ -31,7 +41,13 @@ if [[ ! "$PORT" =~ ^[1-9][0-9]{3,4}$ ]] || (( PORT < 1024 || PORT > 65535 )); th
   echo "unsafe restore port" >&2
   exit 2
 fi
-if [[ ! "$WORKFLOW_ID" =~ ^[A-Za-z0-9_./:@-]{1,256}$ ]]; then
+if [ -n "$RUNTIME_SCHEMA" ]; then
+  if [[ ! "$RUNTIME_SCHEMA" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] ||
+     [[ "$RUNTIME_SCHEMA" = pg_* || "$RUNTIME_SCHEMA" = public || "$RUNTIME_SCHEMA" = information_schema ]]; then
+    echo "unsafe Runtime schema" >&2
+    exit 2
+  fi
+elif [[ ! "$WORKFLOW_ID" =~ ^[A-Za-z0-9_./:@-]{1,256}$ ]]; then
   echo "unsafe workflow id" >&2
   exit 2
 fi
@@ -230,15 +246,33 @@ fi
 
 CORE_VERSION=$(isolated_query temporal 'select curr_version from schema_version;')
 VIS_VERSION=$(isolated_query temporal_visibility 'select curr_version from schema_version;')
-ROW=$(isolated_query temporal_visibility "select workflow_id||'|'||status from executions_visibility where workflow_id='${WORKFLOW_ID}' and status=2 order by start_time desc limit 1;")
-
 [ "$CORE_VERSION" = "1.19" ]
 [ "$VIS_VERSION" = "1.14" ]
-[ "$ROW" = "$WORKFLOW_ID|2" ]
+
+if [ -n "$RUNTIME_SCHEMA" ]; then
+  # Persistent generation can exceed the retained Jobs count after pruning.
+  # Validate lower bounds, not false exact equality after a legitimate prune.
+  ACTIVITY=$(isolated_query postgres "WITH a AS (SELECT workspace_id, count(*) n, max(created_at_ms) t FROM ${RUNTIME_SCHEMA}.jobs GROUP BY workspace_id), b AS (SELECT * FROM ${RUNTIME_SCHEMA}.workspace_job_activity) SELECT json_build_object('jobs',(SELECT count(*) FROM ${RUNTIME_SCHEMA}.jobs),'jobGroups',(SELECT count(*) FROM a),'activityRows',(SELECT count(*) FROM b),'generationSum',(SELECT sum(generation) FROM b),'missingOrBehind',(SELECT count(*) FROM a LEFT JOIN b USING(workspace_id) WHERE b.workspace_id IS NULL OR b.generation<a.n OR b.last_created_at_ms<a.t),'enabledTriggers',(SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled='O' AND tgrelid IN ('${RUNTIME_SCHEMA}.jobs'::regclass,'${RUNTIME_SCHEMA}.workspace_job_activity'::regclass) AND tgname IN ('runtime_workspace_activity_monotone','runtime_workspace_activity_no_truncate','runtime_workspace_job_activity_insert','runtime_job_birth_immutable')));")
+  RESULT=$(printf '%s' "$ACTIVITY" | /usr/bin/python3 -c '
+import json, sys
+a = json.load(sys.stdin)
+if not (a["jobs"] > 0 and a["jobGroups"] > 0
+        and a["activityRows"] >= a["jobGroups"]
+        and a["generationSum"] >= a["jobs"]
+        and a["missingOrBehind"] == 0 and a["enabledTriggers"] == 4):
+    raise SystemExit("restored Runtime activity projection is not qualified")
+print(json.dumps({"backupLabel": sys.argv[1], "runtimeSchema": sys.argv[2],
+    "coreSchema": sys.argv[3], "visibilitySchema": sys.argv[4],
+    "activity": a, "standing": "PASS"}, sort_keys=True))
+' "$LABEL" "$RUNTIME_SCHEMA" "$CORE_VERSION" "$VIS_VERSION")
+else
+  ROW=$(isolated_query temporal_visibility "select workflow_id||'|'||status from executions_visibility where workflow_id='${WORKFLOW_ID}' and status=2 order by start_time desc limit 1;")
+  [ "$ROW" = "$WORKFLOW_ID|2" ]
+  RESULT=$(printf '{"backupLabel":"%s","coreSchema":"%s","visibilitySchema":"%s","workflowId":"%s","workflowStatus":2,"standing":"PASS"}' \
+    "$LABEL" "$CORE_VERSION" "$VIS_VERSION" "$WORKFLOW_ID")
+fi
 
 # Do not emit PASS if the isolated postmaster could not be stopped.
 trap - EXIT
 cleanup
-
-printf '{"backupLabel":"%s","coreSchema":"%s","visibilitySchema":"%s","workflowId":"%s","workflowStatus":2,"standing":"PASS"}\n' \
-  "$LABEL" "$CORE_VERSION" "$VIS_VERSION" "$WORKFLOW_ID"
+printf '%s\n' "$RESULT"

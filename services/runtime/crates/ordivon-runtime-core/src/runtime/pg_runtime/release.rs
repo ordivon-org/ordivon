@@ -10,3 +10,6 @@ mod admission;
 mod observation;
 mod qualification;
 mod replay;
+
+#[cfg(target_os = "linux")]
+pub mod root_bundle;

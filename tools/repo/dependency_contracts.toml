@@ -431,3 +431,11 @@ allowed_fragment = "platform/security/services/gateway-authzen/"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "platform/security/services/gateway-authzen/README.md"
+
+[[seams]]
+from_owner = "workstation"
+to_owner = "runtime"
+source_glob = "platform/workstation/ansible/postgresql-backup.yml"
+allowed_fragment = "services/runtime/crates/ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
+kind = "NATIVE_MIGRATION_CONSUMER"
+contract_ref = "services/runtime/docs/operations.md"

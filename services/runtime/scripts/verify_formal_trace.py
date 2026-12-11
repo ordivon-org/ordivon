@@ -728,7 +728,18 @@ def _native_libtest_depfile_receipt(executable: Path, source_head: str) -> dict[
         else:
             raise ValueError("compiler dependency outside accepted Runtime source")
         absolute = ROOT / relative
-        if not relative.startswith("crates/") or not absolute.is_file() or absolute.is_symlink():
+        # The native dispatcher binds these two committed unit files with
+        # include_bytes!. They are real compiler inputs, not arbitrary
+        # packaging-tree dependencies. Keep all existing alias/blob checks.
+        packaged_dispatcher_units = {
+            "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer",
+            "packaging/systemd/ordivon-runtime-pg-release-dispatch.service",
+        }
+        if (
+            not (relative.startswith("crates/") or relative in packaged_dispatcher_units)
+            or not absolute.is_file()
+            or absolute.is_symlink()
+        ):
             raise ValueError("compiler dependency absent or outside Runtime source")
         canonical_absolute = ROOT.resolve(strict=True) / relative
         # Resolve the original spelling as well as its normalized path.

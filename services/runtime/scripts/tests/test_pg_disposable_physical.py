@@ -19,6 +19,21 @@ spec.loader.exec_module(module)
 
 
 class DisposablePg18Contract(unittest.TestCase):
+    def test_cache_retirement_failure_diagnostic_is_bounded_and_not_a_receipt(self) -> None:
+        classes = (
+            "REGISTRY_UNAVAILABLE", "REGISTRY_BUSY", "WORKSPACE_BUSY", "IO_ERROR", "OTHER",
+            "CACHE_OS_OBSERVATION_PERMISSION_DENIED", "CACHE_OS_OBSERVATION_IO",
+        )
+        messages = [f"PG_CACHE_RETIRE_AFTER_DROP_FAILURE: {value}" for value in classes]
+        rejected = [
+            "PG_CACHE_RETIRE_AFTER_DROP_FAILURE: PRIVATE_FIXTURE",
+            messages[0] + " extra raw error",
+            "raw panic payload with private fixture bytes",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored;",
+        ]
+        self.assertEqual(module.failure_diagnostics("\n".join(messages + rejected)), messages)
+        self.assertEqual(module.failure_diagnostics(""), [])
+
     def test_quint_explicit_lane_selects_only_dynamic_native_case(self) -> None:
         from unittest.mock import call
 
@@ -37,6 +52,23 @@ class DisposablePg18Contract(unittest.TestCase):
         env = {"ORDIVON_PG_TEST_DSN": "fixture-only", "PATH": "/qualified"}
         self.assertEqual(compile_binary.call_args, call("/qualified/cargo", env, quint=True))
         self.assertEqual(verify.call_args, call((Path("/native"), "digest"), env, identity=module.QUINT_CASE))
+
+    def test_full_explicit_lane_prepares_existing_harness_source_consumer(self) -> None:
+        original = {"ORDIVON_PG_TEST_DSN": "test-only", "PATH": "/qualified"}
+        def prepare(env, _private):
+            return {**env, "HARNESS_PG_PYTHON": "/qualified/harness-python"}
+        with (
+            patch.dict(module.os.environ, original, clear=True),
+            patch.object(module.shutil, "which", return_value="/qualified/cargo"),
+            patch.object(module, "prepare_harness_python", side_effect=prepare) as preparation,
+            patch.object(module, "compile_pg_test_binary", return_value=(Path("/native"), "digest")),
+            patch.object(module, "verify_native_selection", return_value=6) as verify,
+        ):
+            self.assertEqual(module.explicit_lane("--physical"), 0)
+        preparation.assert_called_once()
+        self.assertEqual(verify.call_args.args[1]["HARNESS_PG_PYTHON"], "/qualified/harness-python")
+        self.assertEqual(verify.call_args.args[1]["ORDIVON_PG_TEST_DSN"], "test-only")
+        self.assertIsNone(verify.call_args.kwargs["identity"])
 
     def test_quint_explicit_lane_requires_test_dsn_before_compile(self) -> None:
         with patch.dict(module.os.environ, {}, clear=True), patch.object(module, "compile_pg_test_binary") as compile_binary:

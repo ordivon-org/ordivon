@@ -78,7 +78,8 @@ if args and args[0] == "venv":
         # The fake cargo only records arguments and presents distinct immutable images.
         shell = r"""
             source "$OWNER_SOURCE" --help >/dev/null
-            repo="$FIXTURE"; env_dir="$FIXTURE/env"; python_bin=python_stub; cargo_bin=cargo_stub
+            repo="$FIXTURE"; env_dir="$FIXTURE/env-$MODE"; python_bin=python_stub; cargo_bin=cargo_stub
+            unset ORDIVON_RUNTIME_INSPECT ORDIVON_RUNTIME_PG
             bootstrap() { :; }; doctor() { :; }; ensure_materialized_environment() { :; }
             lint_python_sources() { :; }
             python_stub() { if [[ "$1" == -c ]]; then "$REAL_PYTHON" "$@"; fi; }
@@ -86,7 +87,11 @@ if args and args[0] == "venv":
                 if [[ "$1" == metadata ]]; then printf '{"target_directory":"%s/target"}\n' "$FIXTURE"; fi
                 if [[ "$1" == build ]]; then printf '%s\n' "$*" >> "$BUILD_LOG"; fi
             }
+            if [[ "${CORRUPT_INSTALL:-0}" == 1 ]]; then
+                install() { command install "$@"; printf corrupt > "${@: -1}"; }
+            fi
             if [[ "$MODE" == full ]]; then run_tests; else run_lifecycle_tests; fi
+            printf '%s\n' "${ORDIVON_RUNTIME_INSPECT:-}" "${ORDIVON_RUNTIME_PG:-}" > "$BINDING_LOG"
         """
         import sys
         target = self.root / "target/debug"
@@ -100,15 +105,49 @@ if args and args[0] == "venv":
         for mode in ("lifecycle", "full"):
             with self.subTest(mode=mode):
                 log = self.root / mode
+                log.write_text("")
+                binding_log = self.root / (mode + "-bindings")
                 env = dict(os.environ, FIXTURE=str(self.root), OWNER_SOURCE=str(SOURCE),
-                           REAL_PYTHON=sys.executable, MODE=mode, BUILD_LOG=str(log))
+                           REAL_PYTHON=sys.executable, MODE=mode, BUILD_LOG=str(log),
+                           BINDING_LOG=str(binding_log))
                 subprocess.run(["bash", "-ec", shell], env=env, cwd=self.root, check=True)
                 calls = [line.split() for line in log.read_text().splitlines()]
-                expected = names if mode == "full" and sys.platform.startswith("linux") else names[:1]
-                self.assertEqual([args[args.index("--bin")+1] for args in calls], list(expected))
+                # Historical registry inspection is a full-suite consumer;
+                # the focused lifecycle lane consumes only native PG on Linux.
+                expected = ([names[0]] if mode == "full" else []) + (
+                    [names[1]] if sys.platform.startswith("linux") else []
+                )
+                self.assertEqual([args[args.index("--bin")+1] for args in calls], expected)
+                destination = self.root / ("env-" + mode) / "runtime-bin"
+                contracts = {
+                    names[0]: ("ordivon-runtime-core", "operator-tools"),
+                    names[1]: ("ordivon-runtime-mcp", "postgres-runtime"),
+                }
                 for args, name in zip(calls, expected):
-                    self.assertIn("--no-default-features", args)
-                    self.assertEqual((self.root / "env/runtime-bin" / name).read_text(), name)
+                    package, features = contracts[name]
+                    self.assertEqual(args, ["build", "--locked", "-p", package,
+                                           "--no-default-features", "--features", features,
+                                           "--bin", name])
+                    self.assertEqual((destination / name).read_bytes(), (target / name).read_bytes())
+                    self.assertEqual((destination / name).stat().st_mode & 0o777, 0o755)
+                self.assertEqual(binding_log.read_text().splitlines(),
+                                 [str(destination / name) if name in expected else "" for name in names])
+                if expected:
+                    for fault in ("missing", "corrupt"):
+                        with self.subTest(mode=mode, fault=fault):
+                            source = target / expected[0]
+                            if fault == "missing":
+                                source.chmod(0o644)
+                            try:
+                                failed = subprocess.run(
+                                    ["bash", "-ec", shell], env=dict(env, CORRUPT_INSTALL=str(int(fault == "corrupt"))),
+                                    cwd=self.root, text=True, capture_output=True,
+                                )
+                                self.assertNotEqual(failed.returncode, 0)
+                                self.assertIn("build is unavailable" if fault == "missing"
+                                              else "differs from Cargo build bytes", failed.stderr)
+                            finally:
+                                source.chmod(0o755)
 
     def test_default_bootstrap_consumes_owner_mise_patch_pin(self):
         result = self.run_owner("3.15.1")

@@ -741,9 +741,9 @@ def run_journey(repo: Path, keep: bool, output: Path | None) -> dict[str, Any]:
     if Path("/proc/1/comm").read_text(encoding="utf-8").strip() != "systemd":
         raise ValueError("MCP E2E requires systemd as PID 1")
     repo = repo.resolve()
-    command("cargo", "build", "-p", "ordivon-runtime-core", "--no-default-features", "--features", "universal-executor", "--bin", "ordivon-runtime-runner", cwd=repo)
-    command("cargo", "build", "-p", "ordivon-runtime-mcp", "--no-default-features", "--features", "legacy-runtime", "--bin", "ordivon-runtime", cwd=repo)
-    metadata = json.loads(command("cargo", "metadata", "--no-deps", "--format-version", "1", cwd=repo))
+    command("cargo", "build", "--locked", "-p", "ordivon-runtime-core", "--no-default-features", "--features", "universal-executor", "--bin", "ordivon-runtime-runner", cwd=repo)
+    command("cargo", "build", "--locked", "-p", "ordivon-runtime-mcp", "--no-default-features", "--features", "legacy-runtime", "--bin", "ordivon-runtime", cwd=repo)
+    metadata = json.loads(command("cargo", "metadata", "--no-deps", "--format-version", "1", "--locked", cwd=repo))
     target_dir = Path(metadata["target_directory"])
     binary_digests: dict[str, str] = {}
     build_started_ns = time.time_ns()

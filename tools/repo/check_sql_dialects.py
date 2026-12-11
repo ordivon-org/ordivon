@@ -454,12 +454,12 @@ def pg_runtime_ddl_structure_issues(name: str, parsed: object) -> list[str]:
         nodes = [statement.stmt for statement in parsed]
         kinds = tuple(type(node).__name__ for node in nodes)
         expected = (
-            "TransactionStmt", "DoStmt", "SelectStmt", "LockStmt", "CreateStmt",
+            "TransactionStmt", "DoStmt", "SelectStmt", "LockStmt", "DoStmt", "CreateStmt",
             "InsertStmt", "IndexStmt", "CreateFunctionStmt", "CreateTrigStmt",
             "CreateTrigStmt", "CreateFunctionStmt", "CreateTrigStmt",
-            "CreateFunctionStmt", "CreateTrigStmt", "TransactionStmt",
+            "CreateFunctionStmt", "CreateTrigStmt", "DoStmt", "TransactionStmt",
         )
-        if kinds[:1] != expected[:1] or kinds[-1:] != expected[-1:] or sorted(kinds) != sorted(expected):
+        if kinds != expected:
             return [f"PostgreSQL Workspace activity migration operation shape changed: {name}"]
         triggers = {(node.relation.relname, node.trigname, tuple(n.sval for n in node.funcname))
                     for node in nodes if type(node).__name__ == "CreateTrigStmt"}

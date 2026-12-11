@@ -75,6 +75,37 @@ class OperatorBinaryProfileGuards(unittest.TestCase):
                         op.main()
                     pg_connection.assert_not_called()
 
+    def test_direct_apply_rejects_invalid_release_duration_before_pg(self) -> None:
+        for name in ("drain_seconds", "wait_seconds"):
+            for value in (True, "90", 0, -1, float("nan"), float("inf"), 10**400):
+                with self.subTest(name=name, value=value):
+                    args = Namespace(
+                        binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                        drain_seconds=90., wait_seconds=60.,
+                    )
+                    setattr(args, name, value)
+                    with patch.object(op, "pg_connection") as connect:
+                        with self.assertRaisesRegex(RuntimeError, name):
+                            op.apply_release(args)
+                        connect.assert_not_called()
+
+    def test_native_cli_rejects_nonfinite_or_nonpositive_release_durations(self) -> None:
+        import contextlib
+        import io
+        import sys
+
+        for flag in ("--drain-seconds", "--wait-seconds"):
+            for value in ("nan", "inf", "-inf", "0", "-1"):
+                with self.subTest(flag=flag, value=value):
+                    stderr = io.StringIO()
+                    with patch.object(sys, "argv", ["operator", "apply", flag + "=" + value]), \
+                         contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            op.arguments()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(flag, stderr.getvalue())
+                    self.assertIn(f"argument {flag}: value must be finite and positive", stderr.getvalue())
+
     def test_direct_profile_accepts_both_required_native_consumers(self) -> None:
         args = Namespace(
             binaries=["ordivon-runtime-runner", "ordivon-runtime-pg"],
@@ -414,6 +445,24 @@ class NativePgReleaseOperator(unittest.TestCase):
                      "kind": "operator", "mode": 0o755},
                 )
             )
+        first_pressure = self._testMethodName in {
+            "test_first_cache_pressure_payload_installs_and_replays",
+            "test_first_cache_pressure_payload_rolls_back_exact_absence",
+            "test_first_cache_pressure_payload_refuses_unknown_cutover",
+            "test_first_cache_pressure_payload_pre_replace_recovery",
+        }
+        if first_pressure:
+            profile = Namespace(binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                                include_pg_cache_pressure=True, candidate_dir=self.candidate)
+            op.DEPLOY["stage_operator_artifacts"](profile, SCRIPTS.parent)
+            specs = [x for x in op.DEPLOY["release_artifact_specs"](profile) if x["kind"] != "binary"]
+            for spec in specs:
+                artifacts.append(op.DEPLOY["artifact_description"](self.candidate/spec["name"], spec))
+            # Real mixed preimage: existing support with different bytes and
+            # mode, while the rest of the fixed pressure closure is absent.
+            existing = self.install/"ordivon-runtime-pg-buildcache-evict"
+            existing.write_bytes(b"original pressure helper")
+            existing.chmod(0o700)
         tool={"version":"test","resolvedPath":"/usr/bin/true",
               "digest":"sha256:"+"b"*64}
         candidate_json={
@@ -450,6 +499,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             binaries=["ordivon-runtime-pg","ordivon-runtime-runner"],
             include_pg_reclaimer=qualified_helper,
             include_pg_buildcache_evictor=qualified_evictor,
+            include_pg_cache_pressure=first_pressure,
             require_ref="HEAD",
             drain_seconds=3.,wait_seconds=2.,
             lock_file=self.work/"operator.lock",
@@ -636,6 +686,291 @@ class NativePgReleaseOperator(unittest.TestCase):
             for thread in workers:
                 thread.join(timeout=3)
 
+    def test_release_cutover_fence_has_transaction_scoped_admission_exclusion(self) -> None:
+        # A distinct real PG session is the independent lock observer. A
+        # failed physical consumer must not strand the admission lock.
+        with op.pg_connection(self.dsn, "fresh") as other:
+            def lock_available():
+                with other.transaction():
+                    row = other.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s) AS acquired",
+                        (op.ADMISSION_LOCK,),
+                    ).fetchone()
+                    return row["acquired"]
+
+            self.assertTrue(lock_available())
+            with self.assertRaisesRegex(RuntimeError, "physical consumer failed"):
+                with op.release_cutover_fence(self.db, self.args, self.job_id) as epoch:
+                    self.assertEqual(epoch, self.epoch)
+                    self.assertFalse(lock_available())
+                    raise RuntimeError("physical consumer failed")
+            self.assertTrue(lock_available())
+            with op.release_cutover_fence(self.db, self.args, self.job_id) as epoch:
+                self.assertEqual(epoch, self.epoch)
+                self.assertFalse(lock_available())
+            self.assertTrue(lock_available())
+
+    def test_release_cutover_fence_refuses_new_consumer_after_drain(self) -> None:
+        # The unlocked empty observation alone is insufficient. Model a new
+        # consumer becoming visible at the actual locked PG observation.
+        with patch.object(op, "active_executions", side_effect=[[], ["new-job"]]):
+            with self.assertRaisesRegex(RuntimeError, "new PG Job appeared"):
+                with op.release_cutover_fence(self.db, self.args, self.job_id):
+                    self.fail("physical consumer must not run")
+        with op.pg_connection(self.dsn, "fresh") as other:
+            with other.transaction():
+                row = other.execute(
+                    "SELECT pg_try_advisory_xact_lock(%s) AS acquired",
+                    (op.ADMISSION_LOCK,),
+                ).fetchone()
+                self.assertTrue(row["acquired"])
+
+    def _windows_release_boundary_fixture(self):
+        # Only the native OS/MCP and signed-package boundary are substituted.
+        # Dispatch, lock, receipt, replay and terminal settlement use the real
+        # disposable PostgreSQL database from this existing fixture.
+        self.args.service = "OrdivonRuntimePgFixture"
+        self.args.binaries = sorted(op._WINDOWS_RELEASE_BINARIES)
+        previous_image = '"C:\\fixture\\old.exe" --windows-service --env-file "C:\\fixture\\old.env"'
+        next_image = '"C:\\fixture\\next.exe" --windows-service --env-file "C:\\fixture\\next.env"'
+        profile = {
+            "service": self.args.service, "account": "NT SERVICE\\" + self.args.service,
+            "nodeId": "fixture-windows-pg", "previousStartMode": "Manual",
+            "previousPid": 123, "previousStartTicks": 111,
+            "previousImagePath": previous_image, "previousBinarySha256": "sha256:" + "a"*64,
+            "previousLauncherSha256": "sha256:" + "b"*64,
+            "previousEnvironmentSha256": "sha256:" + "c"*64,
+            "candidateEnvironment": str(self.env_file),
+            "candidateEnvironmentSha256": "sha256:" + "d"*64,
+            "archiveSha256": "sha256:" + "e"*64,
+            "sourceRef": "refs/tags/runtime-v0.2.0",
+        }
+        members = {name: {"path": name, "size": 1, "sha256": "1"*64}
+                   for name in op._WINDOWS_PACKAGE_FILES}
+        probe = {"toolCount": self.args.expected_tool_count, "toolCatalogDigest": "sha256:" + "f"*64,
+                 "activeRuntimeImage": {"service": self.args.service, "account": profile["account"],
+                                        "image": next_image, "mode": "Manual", "pid": 456,
+                                        "startTicks": 222}}
+        row = self.db.execute("SELECT execution_plan_json FROM jobs WHERE job_id=%s",
+                              (self.job_id,)).fetchone()
+        plan = json.loads(row["execution_plan_json"])
+        plan["executionTarget"] = "windows_native"
+        encoded = op.canonical_json(plan)
+        self.db.execute("UPDATE jobs SET execution_plan_json=%s,execution_plan_digest=%s WHERE job_id=%s",
+                        (encoded, op.digest(encoded.encode()), self.job_id))
+        for name, value in (("native_windows", True), ("windows_profile", profile),
+                            ("windows_package_proof", members), ("windows_live_readback", probe)):
+            patcher = patch.object(op, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        standing = patch.object(op, "verified_release_consumer")
+        standing.start()
+        self.addCleanup(standing.stop)
+        return profile, members, probe
+
+    def _windows_fixture_dispatch_count(self, conn):
+        return conn.execute(
+            "SELECT count(*) AS n FROM job_events WHERE job_id=%s AND event_type=%s",
+            (self.job_id, op.DISPATCH_EVENT),
+        ).fetchone()["n"]
+
+    def test_windows_real_pg_dispatch_fence_and_receipt_settlement(self) -> None:
+        profile, _, probe = self._windows_release_boundary_fixture()
+        calls = []
+        receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+
+        def physical(_args, _profile, _members, root, *, apply, conn=None, release_job_id=None):
+            calls.append(apply)
+            with op.pg_connection(self.dsn, "fresh") as other:
+                self.assertEqual(self._windows_fixture_dispatch_count(other), int(apply))
+                with other.transaction():
+                    available = other.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s) AS acquired", (op.ADMISSION_LOCK,),
+                    ).fetchone()["acquired"]
+                    self.assertEqual(available, not apply)
+            if not apply:
+                return {"effect": False, "fullCutoverAccepted": False}
+            self.assertEqual(root, receipt)
+            self.assertEqual(release_job_id, self.job_id)
+            self.assertEqual(conn.info.transaction_status, op.psycopg.pq.TransactionStatus.INTRANS)
+            preimage = {
+                "schemaVersion": 1, "kind": "ordivon.windows-pg-same-service-preimage",
+                "service": self.args.service, "image": profile["previousImagePath"],
+                "account": profile["account"], "mode": "Manual", "pid": profile["previousPid"],
+                "startTimeUtcTicks": profile["previousStartTicks"],
+                "runtimeSha256": profile["previousBinarySha256"][7:],
+                "launcherSha256": profile["previousLauncherSha256"][7:],
+                "environmentSha256": profile["previousEnvironmentSha256"][7:],
+                "candidateImage": probe["activeRuntimeImage"]["image"],
+                "candidateManifestSha256": self.args.candidate_manifest_digest[7:],
+                "sourceCommitClaim": self.args.commit,
+            }
+            observed = {
+                "schemaVersion": 1, "kind": "ordivon.windows-pg-same-service-transition",
+                "service": self.args.service, "account": profile["account"],
+                "image": probe["activeRuntimeImage"]["image"], "mode": "Manual",
+                "pid": probe["activeRuntimeImage"]["pid"], "originalMode": "Manual",
+                "manifestSha256": self.args.candidate_manifest_digest[7:],
+                "scmTransitionObserved": True, "fullCutoverAccepted": False,
+                "consumerQualificationEvaluated": False, "ingressReopened": False,
+            }
+            op.DEPLOY["write_json_atomic"](root / "scm-preimage.json", preimage)
+            op.DEPLOY["write_json_atomic"](root / "scm-observed.json", observed)
+            return observed
+
+        with patch.object(op, "windows_scm_update", side_effect=physical):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            self.assertEqual(result["pgSourceEpoch"], self.epoch)
+            self.assertEqual(calls, [False, True])
+            self.assertEqual(self._windows_fixture_dispatch_count(self.db), 1)
+            self.assertEqual(self.db.execute(
+                "SELECT state FROM concurrency_reservations WHERE attempt_id=%s",
+                (self.attempt_id,),
+            ).fetchone()["state"], "released")
+            saved = (receipt / "result.json").read_bytes()
+            replay = op.apply_release(self.args)
+            self.assertTrue(replay["replayed"])
+            self.assertEqual((receipt / "result.json").read_bytes(), saved)
+            self.assertEqual(calls, [False, True])
+            # A changed physical receipt must fail even after successful
+            # terminal settlement; it does not cause physical replay.
+            native = json.loads((receipt / "scm-observed.json").read_bytes())
+            native["pid"] += 1
+            op.DEPLOY["write_json_atomic"](receipt / "scm-observed.json", native)
+            with self.assertRaisesRegex(RuntimeError, "SCM transition does not match"):
+                op.apply_release(self.args)
+            self.assertEqual(calls, [False, True])
+
+    def test_windows_package_rechecks_exact_signed_subject_manifest_and_files(self) -> None:
+        import zipfile
+
+        # Actual ZIP bytes and installed helper files, not a made-up proof.
+        # The successful attestation path is intentionally not substituted.
+        # This exercises the repeated byte checks and failed verifier path.
+        root = self.work / "windows-package"
+        root.mkdir()
+        self.args.candidate_dir = root
+        members = []
+        for name in sorted(op._WINDOWS_PACKAGE_FILES):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+            members.append({"path": name, "size": path.stat().st_size,
+                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        self.args.candidate_manifest = root / "manifest.json"
+        raw = json.dumps({"schemaVersion": 1, "kind": "ordivon.windows-pg-release",
+                          "source": {"commit": self.args.commit},
+                          "build": {"target": "x86_64-pc-windows-msvc"},
+                          "files": members}).encode()
+        self.args.candidate_manifest.write_bytes(raw)
+        self.args.candidate_manifest_digest = op.digest(raw)
+        archive = self.work / "fixture.zip"
+        with zipfile.ZipFile(archive, "x") as package:
+            for item in members:
+                package.write(root / item["path"], item["path"])
+            package.writestr("manifest.json", raw)
+        operator = self.work / "trusted-operator"
+        operator.mkdir()
+        for name in (op._WINDOWS_OPERATOR, op._WINDOWS_PROVENANCE):
+            (operator / Path(name).name).write_bytes((root / name).read_bytes())
+        gh = Path("/usr/bin/true")
+        profile = {"archive": str(archive), "archiveSha256": op.DEPLOY["sha256"](archive),
+                   "operatorScript": str(operator / Path(op._WINDOWS_OPERATOR).name),
+                   "gh": str(gh), "ghSha256": op.DEPLOY["sha256"](gh),
+                   "sourceRef": "refs/tags/runtime-v0.2.0"}
+        proof = op.windows_package_proof(self.args, profile, attest=False)
+        self.assertEqual(set(proof), op._WINDOWS_PACKAGE_FILES)
+        broker = root / "ordivon-windows-privileged-broker.exe"
+        initial = broker.read_bytes()
+        broker.write_bytes(b"wrong staged member")
+        with self.assertRaisesRegex(RuntimeError, "staged package member differs"):
+            op.windows_package_proof(self.args, profile, attest=False)
+        broker.write_bytes(initial)
+        helper = operator / Path(op._WINDOWS_PROVENANCE).name
+        old = helper.read_bytes()
+        helper.write_bytes(b"wrong trusted helper")
+        with self.assertRaisesRegex(RuntimeError, "operator differs from signed release"):
+            op.windows_package_proof(self.args, profile, attest=False)
+        helper.write_bytes(old)
+        # The real Git tag points to the exact commit; a failed verifier must
+        # never authorize the physical path, even with valid file bytes.
+        subprocess.run([str(self.args.git), "-C", str(self.repo), "tag", "runtime-v0.2.0"],
+                       check=True, capture_output=True)
+        actual_run = subprocess.run
+        commands = []
+
+        def failed_attestation(command, **kwargs):
+            if command[0] == str(gh):
+                commands.append(command)
+                return subprocess.CompletedProcess(command, 1, b"", b"fixture verifier refusal")
+            return actual_run(command, **kwargs)
+
+        with patch.object(op.subprocess, "run", side_effect=failed_attestation):
+            with self.assertRaisesRegex(RuntimeError, "attestation did not verify"):
+                op.windows_package_proof(self.args, profile, attest=True)
+        self.assertEqual(len(commands), 1)
+        self.assertIn(self.args.commit, commands[0])
+        self.assertIn("refs/tags/runtime-v0.2.0", commands[0])
+
+    def test_windows_real_pg_failed_native_response_stays_unsettled(self) -> None:
+        self._windows_release_boundary_fixture()
+        calls = []
+
+        def physical(_args, _profile, _members, _root, *, apply, **_kwargs):
+            calls.append(apply)
+            if apply:
+                raise RuntimeError("fixture physical result unknown")
+            return {"effect": False, "fullCutoverAccepted": False}
+
+        with patch.object(op, "windows_scm_update", side_effect=physical):
+            with self.assertRaisesRegex(RuntimeError, "independent reconciliation"):
+                op.apply_release(self.args)
+            receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+            result = json.loads((receipt / "result.json").read_bytes())
+            self.assertEqual(result["status"], "reconciliation_required")
+            self.assertIsNone(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                              (self.job_id,)).fetchone()["resolution"])
+            self.assertEqual(self.db.execute(
+                "SELECT state FROM concurrency_reservations WHERE attempt_id=%s",
+                (self.attempt_id,),
+            ).fetchone()["state"], "active")
+            self.assertEqual(self._windows_fixture_dispatch_count(self.db), 1)
+            with self.assertRaisesRegex(RuntimeError, "RECONCILIATION_REQUIRED"):
+                op.apply_release(self.args)
+            self.assertEqual(calls, [False, True])
+
+    def test_windows_real_pg_physical_flags_alone_never_grant_authority(self) -> None:
+        self._windows_release_boundary_fixture()
+        with patch.object(op, "windows_powershell") as command:
+            with self.assertRaisesRegex(RuntimeError, "live PG cutover transaction"):
+                op.windows_scm_update(self.args, {}, {}, self.args.receipt_root, apply=True)
+            with self.assertRaisesRegex(RuntimeError, "independently committed dispatch"):
+                with op.release_cutover_fence(self.db, self.args, self.job_id):
+                    op.windows_scm_update(self.args, {}, {}, self.args.receipt_root,
+                                          apply=True, conn=self.db, release_job_id=self.job_id)
+            command.assert_not_called()
+            self.assertEqual(self._windows_fixture_dispatch_count(self.db), 0)
+
+    def test_windows_real_pg_wrong_platform_or_tool_count_refuses_before_dispatch(self) -> None:
+        self._windows_release_boundary_fixture()
+        with patch.object(op, "windows_scm_update") as physical:
+            self.args.expected_tool_count += 1
+            with self.assertRaisesRegex(RuntimeError, "Tool count differs"):
+                op.apply_release(self.args)
+            self.args.expected_tool_count -= 1
+            row = self.db.execute("SELECT execution_plan_json FROM jobs WHERE job_id=%s",
+                                  (self.job_id,)).fetchone()
+            plan = json.loads(row["execution_plan_json"])
+            plan["executionTarget"] = "local_linux"
+            encoded = op.canonical_json(plan)
+            self.db.execute("UPDATE jobs SET execution_plan_json=%s,execution_plan_digest=%s WHERE job_id=%s",
+                            (encoded, op.digest(encoded.encode()), self.job_id))
+            with self.assertRaisesRegex(RuntimeError, "not Windows-native"):
+                op.apply_release(self.args)
+            physical.assert_not_called()
+            self.assertEqual(self._windows_fixture_dispatch_count(self.db), 0)
+
     def test_release_drain_preserves_orphaned_reservation(self) -> None:
         """A resolved orphan is not a quiescent Job while its reservation is held."""
         seeded = []
@@ -708,6 +1043,90 @@ class NativePgReleaseOperator(unittest.TestCase):
                                 (attempt,))
                 self.db.execute("DELETE FROM attempts WHERE attempt_id=%s", (attempt,))
                 self.db.execute("DELETE FROM jobs WHERE job_id=%s", (job,))
+
+    def test_native_package_binding_preserves_prepared_manifest_and_new_output(self) -> None:
+        previous = self.work / "previous.pkg.tar.zst"
+        candidate = self.work / "next.pkg.tar.zst"
+        previous.write_bytes(b"archive commitment fixture: previous")
+        candidate.write_bytes(b"archive commitment fixture: next")
+        before = self.manifest.read_bytes()
+        output = self.work / "native-candidate.json"
+        args = Namespace(**{**vars(self.args), "prepared_manifest": self.manifest,
+                           "prepared_manifest_digest": op.digest(before),
+                           "candidate_manifest": output,
+                           "native_package": [(op.NATIVE_PAYLOAD, str(previous), str(candidate))]})
+        result = op.DEPLOY["bind_native_package_manifest"](args)
+        self.assertEqual(self.manifest.read_bytes(), before)
+        bound = json.loads(output.read_bytes())
+        self.assertEqual({k: v for k, v in bound.items() if k != "nativePackages"}, json.loads(before))
+        self.assertEqual(result["nativePackages"][0]["previous"]["digest"], op.DEPLOY["sha256"](previous))
+        self.assertEqual(result["nativePackages"][0]["candidate"]["digest"], op.DEPLOY["sha256"](candidate))
+        output_bytes = output.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "new immutable output"):
+            op.DEPLOY["bind_native_package_manifest"](args)
+        self.assertEqual(output.read_bytes(), output_bytes)
+
+    def test_package_authority_routes_existing_effect_and_replay(self) -> None:
+        names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
+        plan = [{"name": op.NATIVE_PAYLOAD, "previous": {}, "candidate": {},
+                 "oldVersion": "1", "newVersion": "2"}]
+        transactions = []
+        def native_backend(value, *, previous=False):
+            self.assertEqual(value, plan)
+            transactions.append(previous)
+            for name in names:
+                self.assertFalse((self.install / (name + ".next")).exists())
+                (self.install / name).write_bytes((self.candidate / name).read_bytes())
+        calls = []
+        with patch.object(op, "native_package_plan", return_value=plan), \
+             patch.object(op, "apply_native_packages", side_effect=native_backend), \
+             patch.object(op, "pg_mcp_readiness", return_value={
+                 "toolCount": 20, "toolCatalogDigest": "sha256:" + "f"*64,
+             }), patch.dict(op.DEPLOY, {
+                 "run": lambda cmd: calls.append(tuple(cmd)),
+                 "require_unmanaged_artifacts": lambda *_a: self.fail("direct writer selected"),
+             }), patch.object(op, "verified_release_consumer"):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["status"], "deployed")
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            self.assertEqual(result["nativePackages"], plan)
+            self.assertTrue(op.apply_release(self.args)["replayed"])
+        self.assertEqual(transactions, [False])
+        self.assertEqual(len(calls), 2)
+
+    def test_package_authority_rollback_uses_same_native_backend(self) -> None:
+        names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
+        old = {name: (self.install / name).read_bytes() for name in names}
+        plan = [{"name": op.NATIVE_PAYLOAD, "previous": {}, "candidate": {},
+                 "oldVersion": "1", "newVersion": "2"}]
+        transactions = []
+        def native_backend(value, *, previous=False):
+            self.assertEqual(value, plan)
+            transactions.append(previous)
+            for name in names:
+                self.assertFalse((self.install / (name + ".next")).exists())
+                (self.install / name).write_bytes(old[name] if previous else
+                                                  (self.candidate / name).read_bytes())
+        def readiness(_args, *, previous_image=False):
+            if not previous_image:
+                raise RuntimeError("new native package failed readiness")
+            return {"toolCount": 20, "toolCatalogDigest": "sha256:" + "f"*64}
+        with patch.object(op, "native_package_plan", return_value=plan), \
+             patch.object(op, "apply_native_packages", side_effect=native_backend), \
+             patch.object(op, "pg_mcp_readiness", side_effect=readiness), \
+             patch.dict(op.DEPLOY, {
+                 "run": lambda cmd: None,
+                 "restore_previous": lambda *_a, **_kw: self.fail("direct rollback selected"),
+             }), patch.object(op, "verified_release_consumer"):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual(transactions, [False, True])
+        self.assertEqual({n: (self.install / n).read_bytes() for n in names}, old)
+        result = json.loads((self.args.receipt_root / f"effect-{self.args.effect_id}" /
+                             "result.json").read_text())
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                        (self.job_id,)).fetchone()["resolution"], "failed")
 
     def test_pg_reclaimer_helper_installs_with_native_pair_and_receipt(self) -> None:
         """The same PG ReleaseEffect must own every installed consumer byte."""
@@ -845,6 +1264,122 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
                             (self.job_id,)).fetchone()["resolution"], "failed"
         )
+
+    def test_first_cache_pressure_payload_installs_and_replays(self) -> None:
+        old = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777) for p in self.install.iterdir()}
+        specs = op.DEPLOY["release_artifact_specs"](self.args)
+        names = {x["name"] for x in specs}
+        absent = names - old.keys()
+        self.assertTrue(absent)
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ), patch.object(op, "pg_mcp_readiness", return_value={
+            "toolCount": 20, "toolCatalogDigest": "sha256:"+"f"*64,
+        }), patch.object(op, "verified_release_consumer"), patch.dict(
+            op.DEPLOY, {"run": lambda cmd: self.calls.append(tuple(cmd))}
+        ):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            receipt = self.args.receipt_root/f"effect-{self.args.effect_id}"
+            baseline = json.loads((receipt/"manifest.json").read_text())["previous"]
+            records = {r["name"]: r for r in baseline}
+            self.assertEqual(set(records), names)
+            self.assertEqual({n for n,r in records.items() if not r["present"]}, absent)
+            self.assertEqual({p.name for p in (receipt/"previous").iterdir()}, set(old))
+            for name in absent:
+                self.assertEqual(set(records[name]), {"name", "kind", "present"})
+            for name, (data,mode) in old.items():
+                self.assertEqual((receipt/"previous"/name).read_bytes(), data)
+                self.assertEqual(records[name]["mode"], mode)
+            for spec in specs:
+                self.assertEqual((self.install/spec["name"]).read_bytes(),
+                                 (self.candidate/spec["name"]).read_bytes())
+            replay = op.apply_release(self.args)
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(len(self.calls), 2)
+        print("FIRST_PRESSURE_PROFILE_MIXED_PREIMAGE_INSTALL_PASS", flush=True)
+
+    def test_first_cache_pressure_payload_rolls_back_exact_absence(self) -> None:
+        old = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777) for p in self.install.iterdir()}
+        names = {x["name"] for x in op.DEPLOY["release_artifact_specs"](self.args)}
+        absent = names - old.keys()
+        restore = op.DEPLOY["restore_previous"]
+        real_run = restore.__globals__["run"]
+        starts = 0
+
+        def physical(cmd, **kwargs):
+            nonlocal starts
+            if cmd[0] != str(self.args.systemctl):
+                return real_run(cmd, **kwargs)
+            self.calls.append(tuple(cmd))
+            if cmd[-2:] == ["start", self.args.service]:
+                starts += 1
+                if starts == 1:
+                    self.assertTrue(all((self.install/name).is_file() for name in names))
+                    raise RuntimeError("injected candidate start failure")
+
+        def native_ready(*_args, **kwargs):
+            self.assertTrue(kwargs["previous_image"])
+            self.assertEqual({p.name for p in self.install.iterdir()}, set(old))
+            for name, (data,mode) in old.items():
+                self.assertEqual((self.install/name).read_bytes(), data)
+                self.assertEqual((self.install/name).stat().st_mode & 0o777, mode)
+            return {"toolCount": 19, "toolCatalogDigest": "sha256:"+"e"*64}
+
+        def wait_ready(*_args, **kwargs):
+            return kwargs["readiness_probe"](0.25)
+
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ), patch.object(op, "pg_mcp_readiness", side_effect=native_ready), patch.dict(
+            op.DEPLOY, {"run": physical}
+        ), patch.dict(restore.__globals__, {"run": physical, "wait_for_service_mcp_ready": wait_ready}):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual(starts, 2)
+        self.assertEqual({p.name for p in self.install.iterdir()}, set(old))
+        receipt = self.args.receipt_root/f"effect-{self.args.effect_id}"
+        result = json.loads((receipt/"result.json").read_text())
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(set(result["rollback"]["removedArtifacts"]), absent)
+        self.assertEqual(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                        (self.job_id,)).fetchone()["resolution"], "failed")
+        print("FIRST_PRESSURE_PROFILE_EXACT_ABSENCE_ROLLBACK_PASS", flush=True)
+
+    def test_first_cache_pressure_payload_refuses_unknown_cutover(self) -> None:
+        name = "ordivon-runtime-pg-cache-pressure"
+        target = self.install/name
+        self.assertFalse(target.exists())
+        spec = next(x for x in op.DEPLOY["release_artifact_specs"](self.args) if x["name"] == name)
+        # Neither a dangling symlink nor a directory is an absent preimage.
+        target.symlink_to(self.work/"not-present")
+        with self.assertRaisesRegex(RuntimeError, "missing/unsafe"):
+            op.observe_artifact_preimage(self.install, spec, op.first_install_artifacts(self.args))
+        target.unlink()
+        target.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "missing/unsafe"):
+            op.observe_artifact_preimage(self.install, spec, op.first_install_artifacts(self.args))
+        target.rmdir()
+
+        def external_write(cmd):
+            self.calls.append(tuple(cmd))
+            if cmd[-2:] == ["start", self.args.service]:
+                target.write_bytes(b"external unique content")
+                raise RuntimeError("injected start failure with unexpected content")
+
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ), patch.dict(op.DEPLOY, {"run": external_write}), patch.object(
+            op, "pg_mcp_readiness"
+        ) as readiness:
+            with self.assertRaisesRegex(RuntimeError, "reconciliation_required"):
+                op.apply_release(self.args)
+            readiness.assert_not_called()
+        self.assertEqual(target.read_bytes(), b"external unique content")
+        self.assertIsNone(self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                                         (self.job_id,)).fetchone()["resolution"])
+        self.assertEqual(len(self.calls), 2)
+        print("FIRST_PRESSURE_PROFILE_UNKNOWN_CUTOVER_PRESERVED_PASS", flush=True)
 
     def test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch(self) -> None:
         """A changed helper cannot borrow an older two-binary ReleaseEffect."""
@@ -1068,6 +1603,23 @@ class NativePgReleaseOperator(unittest.TestCase):
         ).fetchone()["resolution"])
 
     def test_pre_replace_recovery_accepts_verified_old_image(self) -> None:
+        self.assert_pre_replace_recovery_accepts_verified_old_image()
+
+    def test_first_cache_pressure_payload_pre_replace_recovery(self) -> None:
+        before = {p.name: (p.read_bytes(), p.stat().st_mode & 0o777)
+                  for p in self.install.iterdir()}
+        specs = op.DEPLOY["release_artifact_specs"](self.args)
+        self.assertTrue({x["name"] for x in specs} - before.keys())
+        with patch.object(op, "qualified_cache_pressure_binding"), patch.object(
+            op, "CACHE_PRESSURE_LOCK", self.work/"cycle.lock"
+        ):
+            self.assert_pre_replace_recovery_accepts_verified_old_image()
+        self.assertEqual(
+            {p.name: (p.read_bytes(), p.stat().st_mode & 0o777)
+             for p in self.install.iterdir()}, before,
+        )
+
+    def assert_pre_replace_recovery_accepts_verified_old_image(self) -> None:
         original_active = op.active_executions
         def active(conn, job_id):
             if self.calls:

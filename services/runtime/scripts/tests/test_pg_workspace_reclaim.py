@@ -1080,6 +1080,7 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                     # A strict consumer must never silently fall back to mutable counts.
                     with self.assertRaises(psycopg.errors.UndefinedTable):
                         mod._job_projection(effective, ["ws-reclaim"], durable=True)
+                    db.execute("SELECT set_config('ordivon.activity_writer_role',current_user,false)")
                     db.execute((ddl.parent / "pg_workspace_activity_generation_r1.sql").read_text())
                     durable = mod._job_projection(effective, ["ws-reclaim"], durable=True)
                     self.assertEqual(durable, {"ws-reclaim": (8000, "failed", 1, 3, 1000)})

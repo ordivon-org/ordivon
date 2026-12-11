@@ -33,7 +33,12 @@ No public ingress, TLS termination, or multi-node membership is claimed by this 
 
 Use `scripts/temporal_pgbackrest_restore_smoke.sh BACKUP_LABEL WORKFLOW_ID`
 from an authorized local operator session. The workflow must have a completed
-historical execution in the selected backup. Defaults use new disk-backed
+historical execution in the selected backup.
+For a post-migration Runtime activity recovery check, use the same script
+with `--runtime-activity BACKUP_LABEL RUNTIME_SCHEMA [PORT]`. This mode
+checks the explicit restored schema, activity lower bounds and all four
+activity triggers, plus the existing Temporal schema versions; it does not
+claim a completed Temporal workflow witness. Defaults use new disk-backed
 `/var/tmp` scratch paths, not a potentially undersized memory-backed `/tmp`.
 The smoke requires sufficient disk space and never reuses existing paths.
 It restores with native pgBackRest, does not reuse recovered server
