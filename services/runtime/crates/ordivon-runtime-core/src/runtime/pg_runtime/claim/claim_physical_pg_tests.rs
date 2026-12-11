@@ -188,7 +188,12 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q"]);
     fs::write(repo.join("README.md"), "workspace pin physical fixture\n").unwrap();
-    git(&repo, &["add", "README.md"]);
+    fs::write(
+        repo.join(".gitignore"),
+        ".pytest_cache/\nignored_results/\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "README.md", ".gitignore"]);
     git(&repo, &["commit", "-qm", "origin"]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
     let config = UniversalExecutorConfig {
@@ -221,6 +226,45 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     })
     .expect("native OPEN record with actual Git worktree");
     let exact = universal::workspace_source_state_digest(&config, workspace_id).unwrap();
+    // A source-clean worktree may still have files that non-force close protects.
+    let state_request = crate::runtime::RuntimeWorkspaceGetRequest {
+        schema_version: 1,
+        workspace_id: workspace_id.into(),
+    };
+    let clean = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(clean["dirty"], false);
+    let checkout = config.workspace_path(workspace_id);
+    for name in [".pytest_cache", "ignored_results"] {
+        fs::create_dir(checkout.join(name)).unwrap();
+        fs::write(checkout.join(name).join("result"), "fixture data").unwrap();
+    }
+    let blocked = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(blocked["dirty"], false);
+    assert_eq!(blocked["sourceStateDigest"], clean["sourceStateDigest"]);
+    let paths = blocked["closeBlockedPaths"]
+        .as_array()
+        .expect("exact close file blockers");
+    assert!(paths.iter().any(|v| v.as_str() == Some(".pytest_cache/")));
+    assert!(paths.iter().any(|v| v.as_str() == Some("ignored_results/")));
+    let close_probe = WorkspaceCloseRequest {
+        age24_fence: None,
+        schema_version: 1,
+        workspace_id: workspace_id.into(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(exact.clone()),
+    };
+    let rejected = rt.close_workspace(&close_probe).unwrap_err();
+    assert!(rejected.message.contains(".pytest_cache/"));
+    assert!(rejected.message.contains("ignored_results/"));
+    assert!(checkout.join("ignored_results/result").is_file());
+    fs::remove_dir_all(checkout.join(".pytest_cache")).unwrap();
+    fs::remove_dir_all(checkout.join("ignored_results")).unwrap();
+    assert_eq!(
+        rt.get_workspace(&state_request).unwrap()["closeBlockedPaths"],
+        serde_json::json!([])
+    );
+
     let req = WorkspaceClaimReserveRequest {
         schema_version: 1,
         workspace_id: workspace_id.into(),

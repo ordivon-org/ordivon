@@ -205,6 +205,14 @@ impl PgRuntime {
             )
             .map_err(io)?);
         }
+        // The exact get reuses the file-side close predicate. A page
+        // inventory remains lightweight; neither projection authorizes close.
+        if inventory_record.is_none() {
+            result["closeBlockedPaths"] = json!(universal::workspace_dirty_paths(Path::new(
+                &record.workspace_path
+            ))
+            .map_err(super::super::error::map_universal_error)?);
+        }
         Ok(result)
     }
 
