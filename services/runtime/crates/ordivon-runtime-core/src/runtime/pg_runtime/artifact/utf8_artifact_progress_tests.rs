@@ -310,6 +310,20 @@ fn pg18_artifact_readers_reject_cross_job_attempt_origin() {
         runtime.calibrate_unbounded_memory(&mut db, &plan, provider),
         Some(expected)
     );
+    let mut relocated = plan.clone();
+    relocated.workspace_id = "wsB".into();
+    relocated.workspace_path = root.path().join("relocated").to_str().unwrap().into();
+    relocated.cwd = relocated.workspace_path.clone();
+    assert_eq!(
+        runtime.calibrate_unbounded_memory(&mut db, &relocated, provider),
+        Some(expected),
+        "same-principal history survives a fresh Workspace"
+    );
+    relocated.workspace_source_digest = Some("sha256:changed".into());
+    assert_eq!(
+        runtime.calibrate_unbounded_memory(&mut db, &relocated, provider),
+        Some(baseline)
+    );
     println!(
         "HISTORY_REAL_REPLAY samples={} baseline={} calibrated={}",
         inserted.len(),
