@@ -22,6 +22,7 @@ struct Unit {
 struct Observed {
     name: String,
     status: String,
+    counts_activity: bool,
     signature: String,
     search_units: Option<Vec<Unit>>,
 }
@@ -66,6 +67,7 @@ pub(super) fn run() -> Result<Value, &'static str> {
         .map(|o| Observation {
             tool_name: &o.name,
             status: &o.status,
+            counts_activity: o.counts_activity,
             evidence_signature: &o.signature,
             search_units: o.search_units.as_ref().map(|units| {
                 units

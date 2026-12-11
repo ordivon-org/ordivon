@@ -58,6 +58,7 @@ fn evidence_entry_matches_independent_presence_and_union_model() {
                         &[Observation {
                             tool_name: "search_workspace",
                             status: if seen { "observed" } else { "unknown" },
+                            counts_activity: true,
                             evidence_signature: "not-a-signature",
                             search_units: Some(vec![SearchUnit {
                                 query: "q",

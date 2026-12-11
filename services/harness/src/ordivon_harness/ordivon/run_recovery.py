@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 from anc_canonical import JsonValue, canonical_digest
 
@@ -21,14 +22,67 @@ class _RecoveredToolBatch:
     active_call: AgentToolCall
 
 def _observation_evidence_signature(observation: HarnessToolObservation) -> str:
-    return canonical_digest(
-        {
-            "toolName": observation.tool_name,
-            "status": observation.status,
-            "structuredContent": observation.structured_content,
-            "artifactRefs": [item.to_dict() for item in observation.artifact_refs],
-        }
+    value: dict[str, JsonValue] = {
+        "toolName": observation.tool_name,
+        "status": observation.status,
+        "structuredContent": observation.to_dict()["structuredContent"],
+        "artifactRefs": [item.to_dict() for item in observation.artifact_refs],
+    }
+    # Two physical Jobs can report identical content. Bind the existing
+    # native identity before using evidence equality as a progress signal.
+    if observation.runtime_job_ref is not None:
+        value["runtimeJobRef"] = observation.runtime_job_ref
+    return canonical_digest(value)
+
+
+def _progress_observations(
+    observations: tuple[HarnessToolObservation, ...],
+    retained_signatures: set[str],
+) -> tuple[HarnessToolObservation, ...]:
+    """Project progress only; the original Tool journal remains intact.
+
+    A reconciled observation of an already known native Job, with exact
+    identical evidence, is not a new action. Opaque actions and changed
+    receipts retain their original semantics. Search has its own subsumption.
+    """
+    seen = set(retained_signatures)
+    result = []
+    for observation in observations:
+        if observation.status == "observed" and observation.tool_name != "search_workspace":
+            signature = _observation_evidence_signature(observation)
+            if (
+                observation.reconciled
+                and observation.runtime_job_ref is not None
+                and signature in seen
+            ):
+                continue
+            seen.add(signature)
+        result.append(observation)
+    return tuple(result)
+
+
+def _counts_observed_activity(observation: HarnessToolObservation) -> bool:
+    """A committed command failure is evidence, not affirmative action progress.
+
+    Do not infer absence of physical effects. Only the authenticated Runtime
+    terminal contract can establish this negative progress classification.
+    """
+    if observation.status != "observed":
+        return False
+    if observation.tool_name not in {"run_check", "run_in_workspace"}:
+        return True
+    content = observation.to_dict()["structuredContent"]
+    assert isinstance(content, dict)
+    return not (
+        observation.runtime_job_ref is not None
+        and content.get("jobId") == observation.runtime_job_ref
+        and content.get("executionTerminal") is True
+        and content.get("executionDisposition") in ("failed", "timed_out")
+        and content.get("deliveryDisposition") == "committed"
+        and content.get("recoveryRequired") is False
+        and content.get("resultAvailable") is True
     )
+
 
 @dataclass(frozen=True, slots=True)
 class _TurnEvidenceTransition:
@@ -58,10 +112,11 @@ def _advance_turn_evidence(
     search_evidence = {
         key: set(values) for key, values in search_evidence.items()
     }
+    turn_observations = _progress_observations(turn_observations, evidence_signatures)
     observed_tool_names = {
         observation.tool_name
         for observation in turn_observations
-        if observation.status == "observed"
+        if _counts_observed_activity(observation)
     }
     observation_only = bool(
         observed_tool_names
@@ -185,7 +240,7 @@ def _native_turn_progress(
 
     calls_by_id = {call.tool_call_id: call for call in calls}
     projected = []
-    for observation in observations:
+    for observation in _progress_observations(observations, signatures):
         if observation.status != "observed":
             continue
         call = calls_by_id.get(observation.tool_call_id)
@@ -196,6 +251,7 @@ def _native_turn_progress(
         )
         projected.append({
             "name": observation.tool_name, "status": observation.status,
+            "countsActivity": _counts_observed_activity(observation),
             "signature": _observation_evidence_signature(observation),
             "searchUnits": search_units,
         })
@@ -368,17 +424,60 @@ def _search_outcome_evidence(exit_code: JsonValue, status: JsonValue) -> str:
     )
 
 
+def _full_search_stdout(
+    content: dict[str, JsonValue], runtime_job_ref: str | None,
+) -> bool:
+    """A verified stdout window, not proof the search or the user's task is complete."""
+    attempt = content.get("attemptId")
+    start, end, size = (
+        content.get(k) for k in ("stdoutOffset", "stdoutNextOffset", "stdoutAvailableBytes")
+    )
+    if not (
+        runtime_job_ref and content.get("jobId") == runtime_job_ref
+        and isinstance(attempt, str) and attempt and content.get("executionTerminal") is True
+        and type(start) is int and type(end) is int and type(size) is int
+        and start == 0 and end == size and size >= 0 and content.get("stdoutEof") is True
+        and (content.get("stdoutTruncated") is None or content.get("stdoutTruncated") is False)
+    ):
+        return False
+    artifacts = content.get("artifacts")
+    if not isinstance(artifacts, list):
+        return False
+    stdout = [item for item in artifacts if isinstance(item, dict)
+              and item.get("kind") == "stdout" and item.get("attemptId") == attempt]
+    if len(stdout) != 1:
+        return False
+    receipt = stdout[0]
+    dropped = receipt.get("droppedBytes")
+    if not (receipt.get("truncated") is False and type(receipt.get("retainedBytes")) is int
+            and receipt["retainedBytes"] == size
+            and (dropped is None or type(dropped) is int and dropped == 0)):
+        return False
+    value = content.get("stdoutTail", "" if size == 0 else None)
+    if not isinstance(value, str):
+        return False
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return len(data) == size and receipt.get("digest") == "sha256:" + sha256(data).hexdigest()
+
+
 def _search_evidence(
     call: AgentToolCall,
     observation: HarnessToolObservation,
 ) -> tuple[tuple[tuple[str, str], set[str]], ...]:
+    content = observation.to_dict()["structuredContent"]
+    assert isinstance(content, dict)  # The admitted observation seal is an object.
+    coverage = ({canonical_digest({"kind": "full-retained-search-stdout"})}
+                if _full_search_stdout(content, observation.runtime_job_ref) else set())
     query = call.arguments.get("query")
     raw_queries = call.arguments.get("queries")
     relative_path = call.arguments.get("relativePath", ".")
     if not isinstance(relative_path, str):
         return (((call.digest, "."), {_observation_evidence_signature(observation)}),)
     if isinstance(query, str) and raw_queries is None:
-        raw_matches = observation.structured_content.get("matches")
+        raw_matches = content.get("matches")
         matches = (
             {
                 canonical_digest(match)
@@ -393,17 +492,17 @@ def _search_evidence(
             # may emit the same partial matches as a successful search.
             matches.add(
                 _search_outcome_evidence(
-                    observation.structured_content.get("exitCode"),
-                    observation.structured_content.get("executionDisposition"),
+                    content.get("exitCode"),
+                    content.get("executionDisposition"),
                 )
             )
-        return (((query, relative_path), matches),)
+        return (((query, relative_path), matches | coverage),)
     if (
         isinstance(raw_queries, list)
         and raw_queries
         and all(isinstance(item, str) for item in raw_queries)
     ):
-        raw_results = observation.structured_content.get("queryResults")
+        raw_results = content.get("queryResults")
         if isinstance(raw_results, list) and len(raw_results) == len(raw_queries):
             units: list[tuple[tuple[str, str], set[str]]] = []
             for expected_query, result in zip(raw_queries, raw_results):
@@ -427,7 +526,7 @@ def _search_evidence(
                         result.get("status"),
                     )
                 )
-                units.append(((expected_query, relative_path), matches))
+                units.append(((expected_query, relative_path), matches | coverage))
             if len(units) == len(raw_queries):
                 return tuple(units)
     return (((call.digest, relative_path), {_observation_evidence_signature(observation)}),)
