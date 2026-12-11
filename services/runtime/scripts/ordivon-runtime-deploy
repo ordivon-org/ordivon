@@ -1497,14 +1497,14 @@ def candidate_build_commands(
         "ordivon-runtime-pg", "ordivon-runtime-runner",
     }:
         return [
-            [str(cargo), "build", "--release", "-p", "ordivon-runtime-mcp",
+            [str(cargo), "build", "--release", "--locked", "-p", "ordivon-runtime-mcp",
              "--bin", "ordivon-runtime-pg", "--no-default-features",
              "--features", "postgres-runtime", *target],
-            [str(cargo), "build", "--release", "-p", "ordivon-runtime-core",
+            [str(cargo), "build", "--release", "--locked", "-p", "ordivon-runtime-core",
              "--bin", "ordivon-runtime-runner", "--no-default-features",
              "--features", "postgres-registry-admission", *target],
         ]
-    return [[str(cargo), "build", "--release", "--workspace",
+    return [[str(cargo), "build", "--release", "--locked", "--workspace",
              "--all-features", *target]]
 
 

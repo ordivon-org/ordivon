@@ -41,6 +41,7 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
         self.assertEqual(len(cmds), 2)
         for cmd in cmds:
             self.assertEqual(cmd[:3], [str(cargo), "build", "--release"])
+            self.assertIn("--locked", cmd)
             self.assertIn("--no-default-features", cmd)
             self.assertNotIn("--all-features", cmd)
             self.assertEqual(cmd[-2:], ["--target-dir", str(dest.parent)])
@@ -52,7 +53,7 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
     def test_legacy_profiles_keep_the_previous_build_contract(self) -> None:
         cargo = Path("/opt/cargo/bin/cargo")
         dest = Path("/var/cache/ordivon/commit/release")
-        expected = [[str(cargo), "build", "--release", "--workspace",
+        expected = [[str(cargo), "build", "--release", "--locked", "--workspace",
                      "--all-features", "--target-dir", str(dest.parent)]]
         for binaries, selected in (
             (["ordivon-runtime", "ordivon-runtime-runner"], True),
