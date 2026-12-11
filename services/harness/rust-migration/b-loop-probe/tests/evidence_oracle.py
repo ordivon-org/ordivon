@@ -8,6 +8,8 @@ from ordivon_harness.ordivon.run_contract import RunBudget
 from ordivon_harness.agent_tool_observation import HarnessToolObservation
 from ordivon_harness.ordivon.run_recovery import (
     _advance_turn_evidence,
+    _counts_observed_activity,
+    _progress_observations,
     _observation_evidence_signature,
     _search_evidence,
 )
@@ -25,6 +27,7 @@ for scenario in range(16):
         max_no_progress_turns=2 + scenario % 5,
         max_observation_only_turns=3 + scenario % 7,
     )
+    repeated_job = None
     for turn in range(40):
         index = scenario * 40 + turn
         tool = rng.choice(("search_workspace", "search_workspace",
@@ -54,8 +57,32 @@ for scenario in range(16):
         else:
             args = {"relativePath": path}
             content = {"value": rng.randrange(5), "kind": rng.choice(("ok", "uncertain"))}
+        # Include authenticated committed failures and exact same-job recovery,
+        # not only ordinary opaque actions. Freeze one matched pair per block.
+        job_ref = None
+        reconciled = False
+        if turn % 10 in (5, 6):
+            tool = "run_check"
+            status = "observed"
+            args = {"relativePath": "."}
+            if turn % 10 == 5:
+                repeated_job = f"job-{index}"
+            job_ref = repeated_job
+            reconciled = turn % 10 == 6
+            content = {
+                "jobId": job_ref, "executionTerminal": True,
+                "executionDisposition": "failed" if scenario % 2 == 0 else "succeeded",
+                "deliveryDisposition": "committed", "recoveryRequired": False,
+                "resultAvailable": True,
+            }
         call = AgentToolCall(f"call-{index}", tool, args)
-        obs = HarnessToolObservation(f"call-{index}", tool, status, content)
+        obs = HarnessToolObservation(
+            f"call-{index}", tool, status, content,
+            runtime_job_ref=job_ref, reconciled=reconciled,
+        )
+        projected = _progress_observations((obs,), signatures)
+        present = bool(projected)
+        counts_activity = present and _counts_observed_activity(obs)
         has_call = turn % 17 != 0
         calls = (call,) if has_call else ()
         units = (_search_evidence(call, obs)
@@ -79,6 +106,7 @@ for scenario in range(16):
             )
         print("\t".join((
             "E", str(scenario), tool, status, signature, encoded,
+            str(int(present)), str(int(counts_activity)),
             str(int(actual.observation_only)),
             str(int(actual.action_progress)),
             str(int(actual.new_evidence)),

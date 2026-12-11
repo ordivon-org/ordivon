@@ -34,9 +34,11 @@ fn python_source_evidence_640_stateful_transitions() {
     let data = String::from_utf8(output.stdout).expect("UTF-8 oracle expected");
     let mut state_by_scenario: HashMap<usize, EvidenceState> = HashMap::new();
     let mut checked = 0;
+    let mut suppressed = 0;
+    let mut committed_failure = 0;
     for line in data.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
-        let ["E", scenario, tool, status, signature, encoded, expected_only, expected_action, expected_new, expected_signatures, expected_keys, expected_members, prior_n, prior_o, max_n, max_o, next_n, next_o, expected_gate] =
+        let ["E", scenario, tool, status, signature, encoded, present, counts_activity, expected_only, expected_action, expected_new, expected_signatures, expected_keys, expected_members, prior_n, prior_o, max_n, max_o, next_n, next_o, expected_gate] =
             fields.as_slice()
         else {
             panic!("malformed oracle vector: {line}");
@@ -67,13 +69,23 @@ fn python_source_evidence_640_stateful_transitions() {
         let input = Observation {
             tool_name: tool,
             status,
+            counts_activity: *counts_activity == "1",
             evidence_signature: signature,
             search_units,
+        };
+        let observations = if *present == "1" {
+            if *status == "observed" && *counts_activity == "0" {
+                committed_failure += 1;
+            }
+            vec![input]
+        } else {
+            suppressed += 1;
+            Vec::new()
         };
         let prior = state_by_scenario.entry(scenario).or_default();
         let result = evaluate_turn_exact(
             prior,
-            &[input],
+            &observations,
             &["search_workspace", "read_workspace", "read_artifact"],
             ProgressCounters {
                 no_progress_turns: prior_n.parse().unwrap(),
@@ -136,4 +148,6 @@ fn python_source_evidence_640_stateful_transitions() {
         checked += 1;
     }
     assert_eq!(checked, 640);
+    assert_eq!(suppressed, 64);
+    assert_eq!(committed_failure, 32);
 }
