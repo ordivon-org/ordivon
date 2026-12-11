@@ -239,7 +239,26 @@ fn observe_pending_placement_with(
                 return Ok(PlacementOutcome::SubjectChanged);
             }
             Ok(match preflight.decision(candidate, &node) {
-                Ok(()) => PlacementOutcome::FeasibleAdvisory,
+                Ok(()) => match candidate
+                    .spec
+                    .resources
+                    .exclusive_gpu_uuid
+                    .as_deref()
+                    .map(super::native_capacity::gpu_observation)
+                {
+                    Some(super::native_capacity::GpuObservation::Busy) => {
+                        PlacementOutcome::Blocked {
+                            blocker: crate::resource_scheduling::PreflightBlocker::GpuBusy,
+                        }
+                    }
+                    Some(super::native_capacity::GpuObservation::Unknown) => {
+                        PlacementOutcome::Blocked {
+                            blocker:
+                                crate::resource_scheduling::PreflightBlocker::GpuSupplyUnavailable,
+                        }
+                    }
+                    _ => PlacementOutcome::FeasibleAdvisory,
+                },
                 Err(blocker) => PlacementOutcome::Blocked { blocker },
             })
         })();
