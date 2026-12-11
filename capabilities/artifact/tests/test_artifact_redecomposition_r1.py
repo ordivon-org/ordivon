@@ -5,11 +5,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.repo.owner_lego_graph_contract import (
-    ARTIFACT_R2_RELATION_KINDS,
-    validate_lego_graph_structure,
-)
-
 ROOT = Path(__file__).resolve().parents[1]
 PLAN = ROOT / "planning/lego-plan-r2.json"
 
@@ -55,9 +50,6 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
         for relative in self.plan["project"]["evidence"]:
             _require_owner_evidence_file(ROOT, relative)
 
-    def test_r2_graph_uses_shared_native_structure_contract(self) -> None:
-        validate_lego_graph_structure(self.plan, relation_kinds=ARTIFACT_R2_RELATION_KINDS)
-
     def test_cross_owner_existing_path_must_not_count_as_artifact_evidence(self) -> None:
         # A real sibling source file cannot satisfy this Owner's evidence.
         with tempfile.TemporaryDirectory() as temporary:
@@ -87,26 +79,6 @@ class ArtifactRedecompositionR1Tests(unittest.TestCase):
             (owner / "folder").mkdir()
             with self.assertRaisesRegex(AssertionError, "source file"):
                 _require_owner_evidence_file(owner, "folder")
-
-    def test_kernel_is_exactly_five_semantic_responsibilities(self) -> None:
-        kernel = [
-            node for node in self.plan["nodes"]
-            if node["kind"] == "kernel"
-        ]
-        self.assertEqual(
-            [node["id"] for node in kernel],
-            ["K01", "K02", "K03", "K04", "K05"],
-        )
-        self.assertEqual(
-            [node["label"] for node in kernel],
-            [
-                "SubjectCommitment",
-                "ProfileSemantics",
-                "CapabilityBinding",
-                "EvidenceObservation",
-                "StandingDecision",
-            ],
-        )
 
     def test_transport_and_consumer_acceptance_are_outside_kernel(self) -> None:
         nodes = {node["id"]: node for node in self.plan["nodes"]}

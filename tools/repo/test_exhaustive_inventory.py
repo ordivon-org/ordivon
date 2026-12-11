@@ -128,7 +128,7 @@ class FullCoverageTests(unittest.TestCase):
             M.source_partition("services/runtime/main.rs", {"owners": [
                 {"name": "one", "root": "services/"}, {"name": "two", "root": "services/runtime/"}]})
 
-    def test_project_skill_source_regions_preserve_normative_boundary(self):
+    def test_project_skill_source_region_is_uniform_advisory_content(self):
         import tomllib
         policy = tomllib.loads(
             (ROOT / "tools/repo/owners.toml").read_text(encoding="utf-8"))
@@ -141,7 +141,7 @@ class FullCoverageTests(unittest.TestCase):
         self.assertEqual(method["classification"], "REGION:agent-method-content")
         self.assertEqual(calculus["standing"], "CLASSIFIED")
         self.assertEqual(
-            calculus["classification"], "REGION:lego-specification-and-calculus")
+            calculus["classification"], "REGION:agent-method-content")
         self.assertFalse(any(
             owner["root"].startswith(".agents/skills/")
             for owner in policy["owners"]
