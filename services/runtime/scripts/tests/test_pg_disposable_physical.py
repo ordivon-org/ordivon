@@ -20,7 +20,10 @@ spec.loader.exec_module(module)
 
 class DisposablePg18Contract(unittest.TestCase):
     def test_cache_retirement_failure_diagnostic_is_bounded_and_not_a_receipt(self) -> None:
-        classes = ("REGISTRY_UNAVAILABLE", "REGISTRY_BUSY", "WORKSPACE_BUSY", "IO_ERROR", "OTHER")
+        classes = (
+            "REGISTRY_UNAVAILABLE", "REGISTRY_BUSY", "WORKSPACE_BUSY", "IO_ERROR", "OTHER",
+            "CACHE_OS_OBSERVATION_PERMISSION_DENIED", "CACHE_OS_OBSERVATION_IO",
+        )
         messages = [f"PG_CACHE_RETIRE_AFTER_DROP_FAILURE: {value}" for value in classes]
         rejected = [
             "PG_CACHE_RETIRE_AFTER_DROP_FAILURE: PRIVATE_FIXTURE",

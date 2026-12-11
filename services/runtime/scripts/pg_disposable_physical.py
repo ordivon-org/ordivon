@@ -57,7 +57,8 @@ def failure_diagnostics(stdout: str) -> list[str]:
             result.append("PG_FAILURE_LOCATION: " + line)
         elif re.fullmatch(
             r"PG_CACHE_RETIRE_AFTER_DROP_FAILURE: "
-            r"(REGISTRY_UNAVAILABLE|REGISTRY_BUSY|WORKSPACE_BUSY|IO_ERROR|OTHER)",
+            r"(REGISTRY_UNAVAILABLE|REGISTRY_BUSY|WORKSPACE_BUSY|IO_ERROR|OTHER|"
+            r"CACHE_OS_OBSERVATION_PERMISSION_DENIED|CACHE_OS_OBSERVATION_IO)",
             line,
         ):
             result.append(line)

@@ -170,6 +170,18 @@ fn vanished(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH)
 }
 
+// Distinguish an incomplete OS observation from registry/transaction I/O
+// without changing its fail-closed error code or exposing process paths.
+fn observation_io(cause: std::io::Error) -> RuntimeError {
+    let mut error = io(&cause);
+    error.message = match cause.kind() {
+        std::io::ErrorKind::PermissionDenied => "CACHE_OS_OBSERVATION_PERMISSION_DENIED",
+        _ => "CACHE_OS_OBSERVATION_IO",
+    }
+    .into();
+    error
+}
+
 fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> RuntimeResult<bool> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let stable = Path::new("/run/ordivon/cargo-target");
@@ -191,7 +203,7 @@ fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> Runti
                 match fs::metadata(proc.join("root/run/ordivon/cargo-target")) {
                     Ok(m) => return Ok((m.dev(), m.ino()) == (backing.dev(), backing.ino())),
                     Err(e) if vanished(&e) => {}
-                    Err(e) => return Err(io(e)),
+                    Err(e) => return Err(observation_io(e)),
                 }
             }
         }
@@ -207,11 +219,11 @@ fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> Runti
             false
         }
     };
-    for entry in fs::read_dir(proc_root).map_err(io)? {
+    for entry in fs::read_dir(proc_root).map_err(observation_io)? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                observed(Err(io(error)));
+                observed(Err(observation_io(error)));
                 continue;
             }
         };
@@ -228,14 +240,14 @@ fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> Runti
                         Ok(e) => paths.push(e.path()),
                         Err(e) if vanished(&e) => {}
                         Err(e) => {
-                            observed(Err(io(e)));
+                            observed(Err(observation_io(e)));
                         }
                     }
                 }
             }
             Err(e) if vanished(&e) => continue,
             Err(e) => {
-                observed(Err(io(e)));
+                observed(Err(observation_io(e)));
             }
         }
         for link in paths {
@@ -247,7 +259,7 @@ fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> Runti
                 }
                 Err(e) if vanished(&e) => {}
                 Err(e) => {
-                    observed(Err(io(e)));
+                    observed(Err(observation_io(e)));
                 }
             }
         }
@@ -258,7 +270,7 @@ fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> Runti
             Ok(file) => file,
             Err(e) if vanished(&e) => continue,
             Err(e) => {
-                observed(Err(io(e)));
+                observed(Err(observation_io(e)));
                 continue;
             }
         };
@@ -267,7 +279,7 @@ fn process_consumer(proc_root: &Path, cache: &Path, presentation: bool) -> Runti
                 Ok(line) => line,
                 Err(e) if vanished(&e) => break,
                 Err(e) => {
-                    observed(Err(io(e)));
+                    observed(Err(observation_io(e)));
                     break;
                 }
             };
@@ -733,11 +745,29 @@ mod physical_process_observation_tests {
         std::os::unix::fs::symlink(&cache, entry.join("cwd")).unwrap();
         assert!(process_consumer(&proc_root, &cache, false).unwrap());
         fs::remove_file(entry.join("cwd")).unwrap();
-        assert!(process_consumer(&proc_root, &cache, false).is_err());
+        let error = process_consumer(&proc_root, &cache, false).unwrap_err();
+        assert_eq!(error.code, io("incomplete observation").code);
+        assert_eq!(error.message, "CACHE_OS_OBSERVATION_IO");
         fs::remove_file(entry.join("fd")).unwrap();
         fs::create_dir(entry.join("fd")).unwrap();
         fs::write(entry.join("maps"), b"").unwrap();
         assert!(!process_consumer(&proc_root, &cache, false).unwrap());
+    }
+    #[test]
+    fn incomplete_observation_origin_is_bounded_and_preserves_failure() {
+        for (kind, expected) in [
+            (
+                std::io::ErrorKind::PermissionDenied,
+                "CACHE_OS_OBSERVATION_PERMISSION_DENIED",
+            ),
+            (std::io::ErrorKind::Other, "CACHE_OS_OBSERVATION_IO"),
+        ] {
+            let error = observation_io(std::io::Error::new(kind, "private fixture"));
+            let original = io(std::io::Error::new(kind, "private fixture"));
+            assert_eq!(error.code, original.code);
+            assert_eq!(error.retryable, original.retryable);
+            assert_eq!(error.message, expected);
+        }
     }
     #[test]
     fn real_kernel_open_descriptor_blocks_exact_cache_but_not_neighbor() {
