@@ -17,7 +17,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from campaign_materialization import CampaignLaunchSpec, compile_campaign
 from standard_identifiers import require_uuid7
-from temporal_github_merge_wait import GITHUB_MERGE_WAIT_WORKFLOW, GitHubMergeWaitInput
+from github_merge_wait_contract import GITHUB_MERGE_WAIT_WORKFLOW, GitHubMergeWaitInput
 from temporal_agent_automation import (
     MATERIALIZE_WORKFLOW,
     CAMPAIGN_MATERIALIZE_WORKFLOW,

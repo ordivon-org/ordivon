@@ -91,6 +91,7 @@ RELEASE_PATHS = (
     "scripts/temporal_agent_automation_launch.py",
     "scripts/temporal_agent_automation_worker.py",
     "scripts/temporal_github_merge_wait.py",
+    "scripts/github_merge_wait_contract.py",
     "scripts/campaign_materialization.py",
     "scripts/chatgpt_provider_gate.py",
     "scripts/chatgpt_provider_resource.py",

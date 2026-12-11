@@ -8,9 +8,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from temporal_github_merge_wait import (
-    GITHUB_PR_OBSERVE_ACTIVITY, GitHubMergeWaitInput, GitHubMergeWaitWorkflow,
-    observe_github_pr, qualify_observation,
+from github_merge_wait_contract import (
+    GITHUB_PR_OBSERVE_ACTIVITY, GitHubMergeWaitInput, qualify_observation,
 )
 
 HEAD = "a" * 40
@@ -51,6 +50,7 @@ class NativeTemporalWaitTests(unittest.TestCase):
         import json
         import uuid
 
+        from temporal_github_merge_wait import GitHubMergeWaitWorkflow
         from temporalio import activity
         from temporalio.testing import WorkflowEnvironment
         from temporalio.worker import Worker
@@ -119,6 +119,7 @@ class NativeTemporalWaitTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_native_retry_recovers_transient_observation_without_new_workflow(self):
+        from temporal_github_merge_wait import GitHubMergeWaitWorkflow
         from temporalio import activity
         from temporalio.exceptions import ApplicationError
         from temporalio.testing import WorkflowEnvironment
@@ -178,6 +179,7 @@ class NativeTemporalWaitTests(unittest.TestCase):
         asyncio.run(scenario())
 
     def test_timer_releases_activity_and_survives_worker_restart(self):
+        from temporal_github_merge_wait import GitHubMergeWaitWorkflow, observe_github_pr
         from temporalio import activity
         from temporalio.testing import WorkflowEnvironment
         from temporalio.worker import Worker, Replayer
