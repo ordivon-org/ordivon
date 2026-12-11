@@ -5,18 +5,25 @@ use crate::universal::{
     RESOURCE_RECEIPT_SCHEMA_VERSION, RESOURCE_RECEIPT_SCOPE_ATTEMPT_CGROUP,
 };
 use serde_json::Value;
+use std::path::Path;
 
 const MAX_HISTORY_JOBS: i64 = 32;
+const MAX_RELOCATED_HISTORY_JOBS: i64 = 128;
 const MAX_HISTORY_READS: usize = 8;
 const MAX_RECEIPT_BYTES: u64 = 4096;
 
 // Limit the recent candidate window before joining terminal attempts. Query
 // timeout also bounds a scan when a registry lacks a useful workspace index.
 const HISTORY_SQL: &str = "WITH recent AS MATERIALIZED (
-    SELECT job_id, resolution, execution_plan_json, execution_plan_digest,
-           workspace_snapshot_json, current_attempt_id, created_at_ms
-      FROM jobs WHERE principal=$1 AND workspace_id=$2
-     ORDER BY created_at_ms DESC,job_id DESC LIMIT $3
+    (SELECT job_id, resolution, execution_plan_json, execution_plan_digest,
+            workspace_snapshot_json, current_attempt_id, created_at_ms
+       FROM jobs WHERE principal=$1 AND workspace_id=$2
+      ORDER BY created_at_ms DESC,job_id DESC LIMIT $3)
+    UNION ALL
+    (SELECT job_id, resolution, execution_plan_json, execution_plan_digest,
+            workspace_snapshot_json, current_attempt_id, created_at_ms
+       FROM jobs WHERE principal=$1 AND workspace_id<>$2
+      ORDER BY created_at_ms DESC,job_id DESC LIMIT $5)
 ) SELECT j.job_id,a.attempt_id,a.launch_token_digest,j.execution_plan_json,
          j.execution_plan_digest,j.workspace_snapshot_json,r.artifact_id,r.digest,a.state
     FROM recent j
@@ -32,7 +39,7 @@ const HISTORY_SQL: &str = "WITH recent AS MATERIALIZED (
      AND octet_length(j.workspace_snapshot_json)<=262144
      ORDER BY j.created_at_ms DESC,j.job_id DESC";
 
-fn same_workload(a: &Value, b: &Value) -> bool {
+fn same_workload(a: &Value, b: &Value, cache_root: &Path) -> bool {
     let mut a = a.clone();
     let mut b = b.clone();
     let memory = "/budget/scheduling/resources/memoryBytes";
@@ -45,7 +52,81 @@ fn same_workload(a: &Value, b: &Value) -> bool {
         }
         *value = 0.into();
     }
-    a == b
+    if a == b {
+        return true;
+    }
+    // Relocation is an advisory memory-estimate equivalence only, never
+    // execution identity or authorization. Keep all caller-controlled data
+    // and the complete committed source digest exact. Scoped readsets do
+    // not qualify for relocation: unseen source could differ.
+    if a["workspaceId"] == b["workspaceId"] {
+        return false;
+    }
+    normalize_relocation(&mut a, cache_root).is_some()
+        && normalize_relocation(&mut b, cache_root).is_some()
+        && a == b
+}
+
+fn normalize_relocation(plan: &mut Value, cache_root: &Path) -> Option<()> {
+    if plan["executionProfile"] != "trusted_local"
+        || plan["executionTarget"] != "local_linux"
+        || plan["workspaceSourceDigest"].as_str()?.is_empty()
+        || plan
+            .pointer("/budget/scheduling/workspaceAccess/readPaths")
+            .is_some_and(|paths| paths.as_array().is_none_or(|paths| !paths.is_empty()))
+    {
+        return None;
+    }
+    let id = plan["workspaceId"].as_str()?.to_owned();
+    let mut components = Path::new(&id).components();
+    if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+        || components.next().is_some()
+        || id.is_empty()
+    {
+        return None;
+    }
+    let root = std::path::PathBuf::from(plan["workspacePath"].as_str()?);
+    if !root.is_absolute() {
+        return None;
+    }
+    let cache = cache_root.join(id);
+    let normalize_command = |command: &mut Value| -> Option<()> {
+        let cwd = Path::new(command["cwd"].as_str()?);
+        let relative = cwd.strip_prefix(&root).ok()?;
+        if relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        command["cwd"] = relative.to_str()?.into();
+        if let Some(env) = command.get_mut("env") {
+            let env = env.as_object_mut()?;
+            // These are exactly the private generated cache locations of
+            // pg_workspace_tool_environment. Preserve arbitrary env values.
+            for (name, expected) in [
+                ("XDG_CACHE_HOME", cache.clone()),
+                ("PYTHONPYCACHEPREFIX", cache.join("python-bytecode")),
+                ("RUFF_CACHE_DIR", cache.join("ruff")),
+            ] {
+                if let Some(value) = env.get_mut(name) {
+                    if value.as_str() == expected.to_str() {
+                        *value = serde_json::json!({"relocatedWorkspaceCache":name});
+                    }
+                }
+            }
+        }
+        Some(())
+    };
+    normalize_command(plan)?;
+    if let Some(steps) = plan.get_mut("steps") {
+        for step in steps.as_array_mut()? {
+            normalize_command(step)?;
+        }
+    }
+    plan["workspaceId"] = Value::Null;
+    plan["workspacePath"] = Value::Null;
+    Some(())
 }
 
 // Observations are estimates, not capacity guarantees. Never reduce an
@@ -123,6 +204,7 @@ impl PgRuntime {
                         &plan.workspace_id,
                         &MAX_HISTORY_JOBS,
                         &RESOURCE_RECEIPT_FILE,
+                        &MAX_RELOCATED_HISTORY_JOBS,
                     ],
                 )
                 .ok()?;
@@ -131,6 +213,11 @@ impl PgRuntime {
         };
         let mut samples = Vec::new();
         let mut reads = 0;
+        let cache = self
+            .config
+            .executor
+            .workspace_cache_path(&plan.workspace_id);
+        let cache_root = cache.parent()?;
         for row in rows {
             let raw: String = row.get(3);
             let digest: String = row.get(4);
@@ -140,7 +227,7 @@ impl PgRuntime {
             let Ok(prior) = serde_json::from_str::<Value>(&raw) else {
                 continue;
             };
-            if !same_workload(&current, &prior) {
+            if !same_workload(&current, &prior, cache_root) {
                 continue;
             }
             let snapshot: String = row.get(5);
@@ -207,19 +294,60 @@ mod tests {
     }
 
     #[test]
+    fn relocation_reuses_history_without_equating_different_source_or_work() {
+        let a = serde_json::json!({
+            "workspaceId":"old","workspacePath":"/tmp/old","cwd":"/tmp/old/sub",
+            "workspaceSourceDigest":"sha256:one","sourceRevision":"same",
+            "executionProfile":"trusted_local","executionTarget":"local_linux",
+            "budget":{"scheduling":{"resources":{"memoryBytes":128,"cpuMillis":100}}},
+            "args":["train.py"],"env":{"USER_OPTION":"unchanged","XDG_CACHE_HOME":"/tmp/cache/old",
+                "PYTHONPYCACHEPREFIX":"/tmp/cache/old/python-bytecode","RUFF_CACHE_DIR":"/tmp/cache/old/ruff"}
+        });
+        let mut b = a.clone();
+        b["workspaceId"] = "new".into();
+        b["workspacePath"] = "/tmp/new".into();
+        b["cwd"] = "/tmp/new/sub".into();
+        b["env"]["XDG_CACHE_HOME"] = "/tmp/cache/new".into();
+        b["env"]["PYTHONPYCACHEPREFIX"] = "/tmp/cache/new/python-bytecode".into();
+        b["env"]["RUFF_CACHE_DIR"] = "/tmp/cache/new/ruff".into();
+        assert!(same_workload(&a, &b, Path::new("/tmp/cache")));
+        b["cwd"] = "/tmp/new/other".into();
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+        b["cwd"] = "/tmp/new/sub".into();
+        b["workspaceSourceDigest"] = "sha256:two".into();
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+        b["workspaceSourceDigest"] = "sha256:one".into();
+        b["args"] = serde_json::json!(["different.py"]);
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+        b["args"] = a["args"].clone();
+        b["env"]["USER_OPTION"] = "changed".into();
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+        b["env"]["USER_OPTION"] = "unchanged".into();
+        b["cwd"] = "/tmp/new-other/sub".into();
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+        b["cwd"] = "/tmp/new/sub".into();
+        b["env"]["XDG_CACHE_HOME"] = "/tmp/custom".into();
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+    }
+
+    #[test]
     fn history_matching_excludes_every_plan_dimension_except_memory_estimate() {
         let a = serde_json::json!({"budget":{"scheduling":{"resources":{"memoryBytes":128,"cpuMillis":100}}},"args":["a"],"workspaceSourceDigest":"sha256:one"});
         let mut b = a.clone();
         b["budget"]["scheduling"]["resources"]["memoryBytes"] = 256.into();
-        assert!(same_workload(&a, &b));
+        assert!(same_workload(&a, &b, Path::new("/tmp/cache")));
         b["args"] = serde_json::json!(["b"]);
-        assert!(!same_workload(&a, &b));
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
         b = a.clone();
         b["workspaceSourceDigest"] = "sha256:two".into();
-        assert!(!same_workload(&a, &b));
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
         b = a.clone();
         b["budget"]["scheduling"]["resources"]["cpuMillis"] = 200.into();
-        assert!(!same_workload(&a, &b));
-        assert!(!same_workload(&a, &serde_json::json!({})));
+        assert!(!same_workload(&a, &b, Path::new("/tmp/cache")));
+        assert!(!same_workload(
+            &a,
+            &serde_json::json!({}),
+            Path::new("/tmp/cache")
+        ));
     }
 }
