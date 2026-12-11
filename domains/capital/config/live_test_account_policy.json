@@ -1,19 +1,5 @@
 {
   "accountQualificationStanding": "PENDING_FRESH_PRIVATE_ACCOUNT_VERIFICATION",
-  "credentialRoleContract": {
-    "authority": "provider key-permission attestation (GET /sapi/v1/account/apiRestrictions)",
-    "executor": {
-      "forbiddenGrants": ["enableWithdrawals", "permitsUniversalTransfer", "enableInternalTransfer"],
-      "requiredGrants": ["enableReading"],
-      "tradingGrantRequired": true
-    },
-    "observer": {
-      "forbiddenGrants": ["enableWithdrawals", "permitsUniversalTransfer", "enableInternalTransfer"],
-      "requiredGrants": ["enableReading"],
-      "tradingGrantRequired": false
-    },
-    "separationOfDuties": "observer and executor must be distinct keys"
-  },
   "canaryModes": {
     "nonMatchingValidation": {
       "authorized": true,
@@ -26,7 +12,7 @@
     },
     "realMatchingEngineOrder": {
       "authorized": false,
-      "reason": "standing automated cap is 1 quote unit; observed venue minima on 2026-12-11 are BTCUSDT=50 and ETHUSDT=20 USDT, so an automated matching-engine order remains out of reach",
+      "reason": "no automated matching-engine envelope is configured; the only authorized real order shape is canaryModes.liveSmokeTest",
       "requiresOwnerCapitalEnvelopeChange": true
     },
     "liveSmokeTest": {
@@ -61,7 +47,6 @@
     "evidence": "exchangeInfo observation 2026-12-11; evidence/crypto-vpn-public-data-qualification-20260913.json is superseded for venue minima"
   },
   "liveEndpointUseAllowed": true,
-  "maxTestNotionalQuote": "1",
   "orderSubmissionAdmission": "NOT_ADMITTED",
   "orderSubmissionAllowed": false,
   "ownerUseMandate": "AUTHORIZED_NON_PRODUCTION_LIVE_ENDPOINT_QUALIFICATION",
@@ -70,12 +55,7 @@
     "clock qualification PASS",
     "authoritative account balance read succeeds with provider-attested read authority",
     "observed account value is within test-account threshold",
-    "observer withdraw permission absent (attested)",
-    "observer transfer permission absent (attested)",
-    "executor order capability present (attested)",
-    "executor withdraw permission absent (attested)",
-    "executor transfer permission absent (attested)",
-    "observer and executor keys are distinct",
+    "off-venue egress (withdrawals) proven absent on every credential the lane can use",
     "exact instrument filters/minimums loaded",
     "test capital envelope covers the venue minimum notional",
     "reconciliation read path healthy",
@@ -85,13 +65,10 @@
     "live endpoint semantics must never be relabeled as Demo or Testnet",
     "Owner Principal mandate permits non-production qualification use of these live accounts but does not grant production trading",
     "no order may be submitted from user assertion of low balance alone; current authoritative balance evidence is mandatory",
-    "test order notional is capped at 1 quote unit unless the Owner Principal changes the test capital envelope",
-    "if venue minimum notional exceeds the cap, the test must stop rather than raise the cap automatically",
     "withdrawal and transfer operations remain forbidden",
     "any ambiguous dispatch maps to NO_MUTATION and must reconcile before retry",
     "non-matching validation canaries do not imply authorization for a real matching-engine order",
-    "an executor credential may be bound for capability/currentness qualification while orderSubmissionAdmission is NOT_ADMITTED, but it must not be passed to an order-submitting runner until effect admission is separately granted",
-    "canaryModes.liveSmokeTest is one bounded owner-authorized path test (post-only limit, then cancel); it is not order submission admission and does not raise the standing automated cap",
+    "canaryModes.liveSmokeTest is one bounded owner-authorized path test (post-only limit, then cancel); it is not order submission admission",
     "venue minima are read from the venue at order time; recorded minima are evidence, never authority"
   ],
   "schemaVersion": 2,

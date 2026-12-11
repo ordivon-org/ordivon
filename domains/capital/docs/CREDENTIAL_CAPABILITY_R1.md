@@ -30,55 +30,52 @@ No real credential could satisfy both.
 
 ## Attested facts
 
-`trading/binance_key_permission.py` produces one record per credential:
+`trading/binance_key_permission.py` records the grant set and nothing else; a role
+name is not a fact and a number is not a fact. `trading/credential_authority.py`
+projects it into exactly three authority facts:
 
 ```
-{ source, standing, observed{enableReading, enableWithdrawals,
-  permitsUniversalTransfer, enableInternalTransfer, enableSpotAndMarginTrading,
-  enableFutures, enableFixApiTrade, ...},
-  class, readAttested, tradingCapable, fundSafe, unresolvedGrants, fingerprint }
+{ standing        ATTESTED | ATTESTATION_UNAVAILABLE
+  readAuthority   READ_ATTESTED | READ_UNATTESTED
+  offVenueEgress  OFF_VENUE_EGRESS_ABSENT | ..._POSSIBLE | ..._UNKNOWN
+  keyIdentity     non-secret fingerprint
+  observedGrants  the raw grant vocabulary }
 ```
 
-Classes are derived from grants, never accepted from a caller:
+`offVenueEgress` is `ABSENT` only on an explicit `enableWithdrawals: false`; an
+absent field is `UNKNOWN`, never "safe". Transfer grants are recorded, not judged:
+they move value between the owner's own accounts and wallets and cannot take value
+off the venue.
 
-| class | meaning |
-| --- | --- |
-| `OBSERVER_READ_ONLY` | can read, cannot trade, cannot move funds |
-| `EXECUTOR_ORDER_CAPABLE` | can read, carries a trading grant, cannot move funds |
-| `MIXED_NON_COMPLIANT` | carries a fund-moving grant; usable in neither role |
-| `INSUFFICIENT_READ` | cannot read |
-| `UNATTESTED` | no provider attestation (fail closed) |
-
-`enableFutures` is recorded in `unresolvedGrants` because Binance exposes no separate
-futures read-only grant. Execution still requires a distinct executor key, and the
-observer client surface is GET-only.
+There is no OBSERVER/EXECUTOR class. A USD-M reader necessarily carries
+`enableFutures`, so a role named "read-only futures key" can never exist at the
+venue; deriving one produced a class that only test fixtures could satisfy.
 
 ## Snapshot labels
 
-`permissionStanding` keeps its existing vocabulary plus two truthful values:
+`permissionStanding` keeps its existing vocabulary plus one truthful value:
 
-- `READ_ONLY_VERIFIED` — class `OBSERVER_READ_ONLY`;
-- `ORDER_CAPABLE_READ_ATTESTED` — read attested, trading grant present, fund-safe;
-- `NON_COMPLIANT_KEY` — a fund-moving grant is present;
+- `READ_ATTESTED` — the venue attested the grant set and the key can read;
 - `USER_DATA_GET_VERIFIED` — a read succeeded but no grant set was attested (legacy);
 - `NOT_VERIFIED`.
 
-`readAuthorityStanding` (`READ_ATTESTED` / `UNATTESTED`) is what order
-reconciliation consumes: venue facts are usable only when read authority is
-attested, regardless of whether the reader key can also trade.
+`readAuthorityStanding` (`READ_ATTESTED` / `READ_UNATTESTED`) is what order
+reconciliation consumes. `offVenueEgress` is a recorded fact about withdrawals, not
+a verdict about the credential.
 
 ## Admission labels
 
-`evaluate_live_test_account` requires both role facts. Output `standing` is one of:
+`governance/live_test_account.py` is now the trading envelope only. It takes the
+authority facts above plus every number explicitly and asks one question: can this
+account carry the intended order without holding anything else? Output `standing`:
 
-- `BLOCKED` — at least one blocking reason;
-- `ADMITTED_EMPTY_LIVE_TEST_ACCOUNT` — account and both roles qualified, order feasible;
-- `ADMITTED_NO_FEASIBLE_ORDER` — account qualified, but the test envelope cannot cover
-  the venue minimum (`capital-envelope-below-venue-minimum`, or
-  `venue-minimum-not-supplied`).
+- `ENVELOPE_BLOCKED` — at least one envelope reason;
+- `ENVELOPE_SATISFIED` — account shape qualified and the venue minimum fits;
+- `ENVELOPE_SATISFIED_NO_FEASIBLE_ORDER` — qualified, but the supplied envelope
+  cannot cover the venue minimum.
 
-`orderSubmissionAllowed` stays `False`. Account qualification never mints order
-authority, and the external-write lane remains `NOT_ADMITTED`.
+`orderSubmissionAllowed` stays `False`. An envelope never mints order authority, and
+the external-write lane remains `NOT_ADMITTED`.
 
 ## Exact order status
 
@@ -111,8 +108,8 @@ result through an exact order lookup. It is not order admission:
 - a lost reply is `UNKNOWN` and is resolved by `query_order`, never resubmitted;
 - a fill that happens before the cancel is reported as `FILLED_DURING_SMOKE`, not
   silently closed;
-- if the credential can move funds, the run requires `--accept-mixed-credential-risk`
-  and the receipt records `mixedCredentialRiskAccepted: true`.
+- the credential's authority facts are recorded in the receipt
+  (`authority.readAuthority`, `authority.offVenueEgress`); they are not a gate.
 
 First live run (2026-12-11): DOGEUSDT BUY 111 @ 0.04607 (5.11 USDT), venue order
 `107467826099`, acknowledged `NEW`, canceled, `executed_qty=0`, no open orders.

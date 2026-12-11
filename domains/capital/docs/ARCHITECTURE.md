@@ -287,8 +287,10 @@ consumers require the named NEXT_OPEN score and matching H5/H20 exit semantics.
 The adopted Finance module boundary is now narrower and agent-navigable:
 risk/risk_limit_evaluation.py owns numeric risk limits;
 portfolio/scenario_evidence.py owns read-only scenario evidence completeness;
-governance/live_test_account.py owns provider-attested two-role Live test-account
-qualification (observer + executor);
+trading/credential_authority.py owns provider-attested authority facts (attested,
+read authority, off-venue egress) and no policy;
+governance/live_test_account.py owns the trading envelope only, consuming those
+facts and every limit as explicit caller input;
 governance/policy_decision.py owns actual execution permission;
 governance/decision_inputs.py owns only shared input parsing and error types.
 Risk and Portfolio calculation no longer load external-write policy files.

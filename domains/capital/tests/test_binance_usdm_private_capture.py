@@ -227,7 +227,7 @@ def test_capability_attestation_is_an_adjunct_not_a_read_precondition(monkeypatc
     monkeypatch.setattr(
         "ordivon_capital.trading.binance_key_permission.probe_or_unavailable",
         lambda *a, **k: {"standing": "ATTESTATION_UNAVAILABLE", "observed": {},
-                         "class": "UNATTESTED", "readAttested": False, "fundSafe": False},
+                         "readAttested": False},
     )
     result = m.capture(symbol="BTCUSDT", credential_dir=tmp_path)
     assert result["standing"] == "READ_ONLY_PRIVATE_REALITY_CAPTURED"
@@ -238,7 +238,7 @@ def test_capability_attestation_is_an_adjunct_not_a_read_precondition(monkeypatc
 
 def _attest_ok():
     return {"standing": "ATTESTED", "observed": {"enableReading": True},
-            "class": "EXECUTOR_ORDER_CAPABLE", "readAttested": True, "fundSafe": True}
+            "readAttested": True}
 
 
 def test_exact_lookup_reports_authoritative_absence(monkeypatch, tmp_path):
