@@ -836,10 +836,18 @@ def _project_native_module_source(
         dynamic_fields = dynamic
         scripts = package.get("scripts", {})
     elif ecosystem == "node":
-        dependencies = list(dependencies) if isinstance(dependencies, dict) else []
+        if not isinstance(dependencies, dict) or not all(
+            isinstance(dep, str) for dep in dependencies.values()
+        ):
+            return None
+        dependencies = list(dependencies)
         scripts = data.get("scripts", {})
     else:
-        dependencies = list(dependencies) if isinstance(dependencies, dict) else []
+        if not isinstance(dependencies, dict) or not all(
+            isinstance(dep, (str, dict)) for dep in dependencies.values()
+        ):
+            return None
+        dependencies = list(dependencies)
         bins = data.get("bin", [])
         scripts = {
             x["name"]: x for x in bins
