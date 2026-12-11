@@ -23,10 +23,10 @@
       "netnsTopology": "PASS",
       "coldStart": "PASS",
       "processRecovery": "PASS",
-      "wslRebootRecovery": "PASS",
       "controlPlaneIndependence": "PASS"
     },
     "externalFidelity": {
+      "wslRebootRecovery": "REQUIRES_PAIRED_WSL_BOOTS_AND_PRE_CONVERGE_LIVE_VERIFICATION",
       "tcNetem": "REQUIRES_STANDARD_LINUX",
       "containerlab": "REQUIRES_STANDARD_LINUX",
       "kernelWireguardDifferential": "REQUIRES_STANDARD_LINUX"
