@@ -304,13 +304,16 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
                             "--allow-empty", "-qm", "initial"], check=True)
             commit = subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
-            target = root / "target" / "release"
+            config = {"sourceRepo": str(repo),
+                      "binaries": ["ordivon-runtime-pg", "ordivon-runtime-runner"]}
+            target = _deploy["pg_release_candidate_path"](repo, commit)
             target.mkdir(parents=True)
             args = argparse.Namespace(
-                binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
-                candidate_dir=target, candidate_manifest=target / "ordivon-deployment-manifest.json",
-                source_repo=repo, commit=commit, cargo=Path("/test/cargo"),
+                binaries=None, candidate_dir=None, source_repo=None,
+                candidate_manifest=target / "prepared-manifest.json",
+                commit=commit, cargo=Path("/test/cargo"),
             )
+            _deploy["prepare_from_operator_config"](args, config)
             for spec in _deploy["release_artifact_specs"](args):
                 artifact = target / str(spec["name"])
                 artifact.write_bytes(str(spec["name"]).encode())
@@ -353,6 +356,34 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not a regular file"):
                     prepare(args)
                 self.assertTrue(args.candidate_manifest.is_symlink())
+                args.candidate_manifest.unlink()
+                args.candidate_manifest.write_bytes(original)
+                previous, candidate = root / "old.pkg.tar.zst", root / "new.pkg.tar.zst"
+                # Commitments only: archive qualification remains the
+                # independent native operator's responsibility.
+                previous.write_bytes(b"previous archive commitment")
+                candidate.write_bytes(b"candidate archive commitment")
+                binding = argparse.Namespace(
+                    commit=commit, source_repo=None, candidate_dir=None,
+                    candidate_manifest=None, binaries=None,
+                    prepared_manifest=args.candidate_manifest,
+                    prepared_manifest_digest=_deploy["sha256"](args.candidate_manifest),
+                    native_package=[("ordivon-runtime-pg-payload", str(previous), str(candidate))],
+                )
+                _deploy["prepare_from_operator_config"](binding, config)
+                bound = _deploy["bind_native_package_manifest"](binding)
+                self.assertEqual(binding.candidate_manifest,
+                                 target / "ordivon-deployment-manifest.json")
+                self.assertEqual(args.candidate_manifest.read_bytes(), original)
+                final_bytes = binding.candidate_manifest.read_bytes()
+                final = json.loads(final_bytes)
+                self.assertEqual({k: v for k, v in final.items() if k != "nativePackages"}, manifest)
+                self.assertEqual(bound["nativePackages"][0]["candidate"]["digest"],
+                                 _deploy["sha256"](candidate))
+                with self.assertRaisesRegex(RuntimeError, "new immutable output"):
+                    _deploy["bind_native_package_manifest"](binding)
+                self.assertEqual(binding.candidate_manifest.read_bytes(), final_bytes)
+                self.assertEqual(_deploy["candidate_artifacts"](args), artifacts)
 
     def test_binary_subset_retains_old_mode_and_wrong_opt_in_pair_is_rejected(self) -> None:
         subset = argparse.Namespace(

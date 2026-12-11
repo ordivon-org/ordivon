@@ -293,15 +293,25 @@ def prepare_from_operator_config(args: argparse.Namespace, config: dict[str, obj
     """Project, never grant or modify, the independent operator's selection."""
     selection = pg_operator_release_selection(config)
     if any(getattr(args, key, None) is not None for key in (
-            "source_repo", "candidate_dir", "candidate_manifest", "binaries")) or any(
+            "source_repo", "candidate_dir", "binaries")) or any(
             getattr(args, key, False) for key in selection if key != "binaries"):
         raise RuntimeError("operator-config preparation cannot mix manual paths or artifact flags")
     source = Path(config["sourceRepo"])
     if not source.is_absolute() or ".." in source.parts:
         raise RuntimeError("invalid independently configured sourceRepo")
+    directory = pg_release_candidate_path(source, args.commit)
+    canonical = directory / "ordivon-deployment-manifest.json"
+    staged = directory / "prepared-manifest.json"
+    output = getattr(args, "candidate_manifest", None)
+    binding = any(getattr(args, key, None) for key in (
+        "prepared_manifest", "prepared_manifest_digest", "native_package"))
+    # The existing output option may select only the fixed preparation
+    # subject. The independent consumer still reads the canonical manifest.
+    if output is not None and (output != staged or binding):
+        raise RuntimeError("operator-config preparation cannot mix manual manifest paths")
     args.source_repo = source
-    args.candidate_dir = pg_release_candidate_path(source, args.commit)
-    args.candidate_manifest = args.candidate_dir / "ordivon-deployment-manifest.json"
+    args.candidate_dir = directory
+    args.candidate_manifest = output if output is not None else canonical
     for key, value in selection.items():
         setattr(args, key, value)
 
