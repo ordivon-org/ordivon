@@ -283,13 +283,14 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             assert content["inquiry"]["next_checks"]
             assert owners.calls == []
 
-            # Exclude the independently versioned eleven Host numeric schemas;
+            # Exclude independently versioned Host schemas and native execution budget;
             # the frozen 0.10.20 native-SDK projection proves all other legacy
             # schemas remain exact. The full manifest gate verifies the new ABI.
             import hashlib
 
             versioned = {
                 "capability.inquire",
+                "execution.submit",
                 "skills.call",
                 "attention.ack",
                 "attention.delta",
@@ -308,7 +309,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
                 for t in tools
                 if t.name not in versioned
             ]
-            assert len(previous) == 30
+            assert len(previous) == 29
             records = [
                 {
                     "name": t["name"],
@@ -325,7 +326,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             )
             digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
             assert (
-                digest == "sha256:7e2a0c9b18e940094f3cd4ca544189f14d2b30611bad665aab7e51430933e48f"
+                digest == "sha256:2661ad262ac842141039aabb267edad139ad264f9847182fb491448d3c67ab36"
             )
 
     asyncio.run(scenario())
