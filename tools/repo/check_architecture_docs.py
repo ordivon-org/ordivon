@@ -628,111 +628,6 @@ def project_owner_lego_source_graph(
 
 
 
-def inspect_owner_lego_contract(
-    *, source_revision: str, node_ref: str, root: Path = ROOT,
-) -> dict[str, Any]:
-    """Inspect one declared contract at an immutable Git cut."""
-    return inspect_owner_lego_contracts(
-        source_revision=source_revision, node_refs=[node_ref], root=root,
-    )[0]
-
-
-def inspect_owner_lego_contracts(
-    *, source_revision: str, node_refs: list[str], root: Path = ROOT,
-) -> list[dict[str, Any]]:
-    """Read-only batch: share one validated immutable graph and plan reads.
-
-    No cache survives the invocation; no caller-supplied graph or proof
-    admission. Results preserve requested order and the single-read shape.
-    """
-    import subprocess
-
-    if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
-        raise ArchitectureDocsError("inspect requires exact 40-hex SourceCut")
-    if not node_refs:
-        raise ArchitectureDocsError("inspect requires at least one node ref")
-    view = project_owner_lego_source_graph(root, source_revision=source_revision)
-    nodes = {row["ref"]: row for row in view["vertices"]}
-    planned = {row["path"]: row for row in view["sourcePlans"]}
-    plans: dict[str, dict[str, Any]] = {}
-    results = []
-    for node_ref in node_refs:
-        if node_ref not in nodes:
-            raise ArchitectureDocsError("node ref is not registered at this SourceCut")
-        plan_path, node_id = node_ref.rsplit("#", 1)
-        if plan_path not in planned:
-            raise ArchitectureDocsError("node plan is not registered at this SourceCut")
-        if plan_path not in plans:
-            try:
-                source_bytes = subprocess.check_output(
-                    ["git", "--no-replace-objects", "-C", str(root),
-                     "show", f"{source_revision}:{plan_path}"],
-                    stderr=subprocess.PIPE, env=_source_git_env(),
-                )
-            except subprocess.CalledProcessError as exc:
-                raise ArchitectureDocsError("node plan Git source cannot be read") from exc
-            if "sha256:" + hashlib.sha256(source_bytes).hexdigest() != planned[plan_path]["sha256"]:
-                raise ArchitectureDocsError("node plan Git identity differs from validated projection")
-            plans[plan_path] = _load_json(root / plan_path, source_bytes=source_bytes)
-        results.append(_inspect_projected_lego(
-            source_revision, node_ref, node_id, plan_path, nodes, planned, view, plans[plan_path],
-        ))
-    return results
-
-
-def _inspect_projected_lego(
-    source_revision: str, node_ref: str, node_id: str, plan_path: str,
-    nodes: dict[str, Any], planned: dict[str, Any], view: dict[str, Any],
-    plan: dict[str, Any],
-) -> dict[str, Any]:
-    candidates = [row for row in plan["nodes"] if row["id"] == node_id]
-    if len(candidates) != 1:
-        raise ArchitectureDocsError("node declaration is ambiguous")
-    node = candidates[0]
-    anchors = nodes[node_ref]["sourceAnchors"]
-    declared_relations = [
-        {"from": edge["from"], "type": edge["type"], "to": edge["to"]}
-        for edge in view["relations"]
-        if node_ref in (edge["from"], edge["to"])
-    ]
-    # Preserve absence explicitly, rather than treating an absent optional
-    # field or source anchor as a verified empty behavioral contract.
-    roles = ("id", "responsibility", "inputs", "outputs",
-             "behavioralContract", "acceptance")
-    return {
-        "kind": "ordivon.owner-lego-source-contract-inspection",
-        "truthRole": "SOURCE_PLAN_DECLARATION_ONLY_NOT_RUNTIME_OR_FORMAL_TRUTH",
-        "sourceCut": source_revision,
-        "ref": node_ref,
-        "planIdentity": planned[plan_path],
-        "declaredRoles": {key: node.get(key) for key in roles},
-        "missingRoles": [key for key in roles if not node.get(key)],
-        "declaredKind": node.get("kind"),
-        "declaredState": node.get("state"),
-        "declaredDependencies": node.get("dependencies", []),
-        "declaredConsumerEvidence": node.get("consumerEvidence", []),
-        # Owner-local R1 carriers evolved independently. Absence of a field is
-        # unknown, not positive evidence that the LEGO has zero consumers.
-        # Retain each native claim name; do not pretend an AST/static binding
-        # or declared port is an observed production consumer.
-        "declaredConsumerClaims": {
-            "consumerEvidence": node.get("consumerEvidence"),
-            "actualConsumers": node.get("actualConsumers"),
-            "consumerBindings": node.get("consumerBindings"),
-        },
-        "consumerClaimQualification": "SOURCE_PLAN_DECLARATION_ONLY_NOT_VERIFIED_CONSUMPTION",
-        "consumerClosureStanding": "UNKNOWN",
-        "declaredFormalObligations": node.get("formalObligations", []),
-        "sourceAnchors": anchors,
-        "unresolvedSourceEvidence": nodes[node_ref]["unresolvedSourceEvidence"],
-        "sourceCoverageStanding": nodes[node_ref]["sourceCoverageStanding"],
-        "incidentRelations": declared_relations,
-        "unverifiedFacets": view["excluded"]["unverifiedFacets"],
-        "proofReuseAdmissible": False,
-    }
-
-
-
 def _read_native_regular_blob(root: Path, source_identity: str | None) -> bytes | None:
     """Read a bounded regular Git blob, never a symlink or gitlink target."""
     if not source_identity:
@@ -1122,40 +1017,41 @@ def project_owner_lego_source_change(
 
 
 
-def project_node_python_import_syntax(
-    *, source_revision: str, node_ref: str, target_source: str,
+def project_python_import_syntax(
+    *, source_revision: str, source_root: str, target_source: str,
     root: Path = ROOT,
 ) -> dict[str, Any]:
-    """Trace a declared Python node source through native Git + stdlib AST.
-
-    The result describes possible syntactic importers, not proven runtime
-    consumers, dynamic dependencies, or a complete Python import analysis.
-    """
+    """Observe static Python imports at an exact Git cut and explicit src root."""
     import importlib.util
     import subprocess
 
-    graph = project_owner_lego_source_graph(root, source_revision=source_revision)
-    nodes = {row["ref"]: row for row in graph["vertices"]}
-    if node_ref not in nodes or "/planning/lego-plan-" not in node_ref:
-        raise ArchitectureDocsError("Python import inspection requires registered node ref")
-    owner = node_ref.split("/planning/", 1)[0]
-    allowed = {a["path"]: a for a in nodes[node_ref]["sourceAnchors"]}
-    if target_source not in allowed or not target_source.startswith(owner + "/src/"):
-        raise ArchitectureDocsError("Python import target is not node-anchored Owner src")
+    if __package__:
+        from .source_history_legos import current_tree
+        from .source_content_facets import exact_git_commit
+    else:
+        from source_history_legos import current_tree
+        from source_content_facets import exact_git_commit
+
+    for path in (source_root, target_source):
+        if (not path or path.startswith("/") or chr(92) in path or chr(0) in path
+                or any(part in {"", ".", ".."} for part in path.split("/"))):
+            raise ArchitectureDocsError("Python import requires canonical source paths")
+    if not source_root.endswith("/src") or not target_source.startswith(source_root + "/"):
+        raise ArchitectureDocsError("Python target must be within explicit src root")
     if not target_source.endswith(".py"):
         raise ArchitectureDocsError("Python import target must be source Python")
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
         raise ArchitectureDocsError("Python import SourceCut is not exact Git commit")
-    if __package__:
-        from .source_history_legos import current_tree
-    else:
-        from source_history_legos import current_tree
-
-    tree = current_tree(root, source_revision)
-    if tree.get(target_source) != allowed[target_source]["sourceIdentity"]:
-        raise ArchitectureDocsError("Python import target source identity mismatch")
-
-    prefix = owner + "/src/"
+    try:
+        exact_git_commit(root, source_revision)
+        tree = current_tree(root, source_revision)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ArchitectureDocsError("cannot resolve exact Git SourceCut") from exc
+    identity = tree.get(target_source, "")
+    if not identity.startswith(("100644:blob:", "100755:blob:")):
+        raise ArchitectureDocsError("Python target is not a tracked regular Git source blob")
+    prefix = source_root + "/"
+    owner = source_root.removesuffix("/src")
     rel = target_source[len(prefix):]
     target_module = rel[:-3].replace("/", ".")
     target_module = target_module.removesuffix(".__init__")
@@ -1257,7 +1153,7 @@ def project_node_python_import_syntax(
     try:
         target_ast = ast.parse(read_git_source(target_source), filename=target_source)
     except (SyntaxError, UnicodeError) as exc:
-        raise ArchitectureDocsError("Python declared target has invalid source syntax") from exc
+        raise ArchitectureDocsError("Python target has invalid source syntax") from exc
     top_level_defined: set[str] = set()
     for statement in target_ast.body:
         if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1335,10 +1231,10 @@ def project_node_python_import_syntax(
                 "qualification": "PYTHON_AST_IMPORT_SYNTAX_ONLY_NOT_EXECUTION",
             })
     return {
-        "kind": "ordivon.owner-lego-python-source-import-syntax",
+        "kind": "ordivon.python-source-import-syntax",
         "truthRole": "DERIVED_SOURCE_CANDIDATE_CONSUMERS_NOT_RUNTIME_CONSUMER_TRUTH",
         "sourceCut": source_revision,
-        "declaredNodeRef": node_ref,
+        "sourceRoot": source_root,
         "targetSourcePath": target_source,
         "targetGitBlobIdentity": tree[target_source],
         "targetPythonModule": target_module,
@@ -1366,9 +1262,9 @@ def project_node_python_import_syntax(
 
 
 
-def project_node_python_import_delta(
+def project_python_import_delta(
     *, before_revision: str, after_revision: str,
-    node_ref: str, target_source: str, root: Path = ROOT,
+    source_root: str, target_source: str, root: Path = ROOT,
 ) -> dict[str, Any]:
     """Diff one Git-qualified candidate consumer seam, not its runtime truth.
 
@@ -1378,18 +1274,18 @@ def project_node_python_import_delta(
     snapshots: dict[str, dict[str, Any]] = {}
     for label, revision in (("before", before_revision), ("after", after_revision)):
         try:
-            snapshots[label] = project_node_python_import_syntax(
-                source_revision=revision, node_ref=node_ref,
+            snapshots[label] = project_python_import_syntax(
+                source_revision=revision, source_root=source_root,
                 target_source=target_source, root=root,
             )
         except ArchitectureDocsError as exc:
-            # A deleted/retired/reassigned node or a non-parseable target
+            # A deleted or non-parseable target
             # changes the query boundary: neither "no importers" nor PASS.
             return {
-                "kind": "ordivon.owner-lego-python-import-source-delta",
+                "kind": "ordivon.python-import-source-delta",
                 "beforeSourceCut": before_revision,
                 "afterSourceCut": after_revision,
-                "declaredNodeRef": node_ref,
+                "sourceRoot": source_root,
                 "targetSourcePath": target_source,
                 "sourceRelationStanding": "UNKNOWN",
                 "unresolvedCut": label,
@@ -1460,11 +1356,11 @@ def project_node_python_import_delta(
         + after["upstreamInvalidSyntaxPaths"]
     ))
     return {
-        "kind": "ordivon.owner-lego-python-import-source-delta",
+        "kind": "ordivon.python-import-source-delta",
         "truthRole": "TWO_GIT_SOURCE_CUTS_ONLY_NO_CONSUMER_OR_PROOF_AUTHORITY",
         "beforeSourceCut": before_revision,
         "afterSourceCut": after_revision,
-        "declaredNodeRef": node_ref,
+        "sourceRoot": source_root,
         "targetSourcePath": target_source,
         "targetBlobChanged": target_changed,
         "beforeCandidateImporterCount": len(old),
@@ -2444,107 +2340,43 @@ def validate_repository(root: Path = ROOT) -> None:
             )
         validate_formal_issue_census(census, plans, root=root)
 
-def _select_agent_source_impact(change: dict[str, Any]) -> dict[str, Any]:
-    """Reduce read-only Agent context, never strengthen source or proof standing.
-
-    NO_DECLARED_HIT is omitted from the response solely for transport. It is
-    not evidence that code, dynamic consumers, installed services or proof
-    assumptions have remained valid. All UNKNOWN and future standing kinds,
-    changed/unindexed source paths and scoped proof-reuse flags are retained.
-    """
-    # This is a transport-only source projection. A forged or future input
-    # cannot upgrade UNKNOWN/readset status by injecting a proof PASS.
-    if change.get("proofReuseAdmissible") is not False:
-        raise ArchitectureDocsError(
-            "Agent source projection requires explicit proofReuseAdmissible=false"
-        )
-    rows = change["standingByDeclaredNode"]
-    no_hit = [row for row in rows if row["sourceImpactStanding"] == "NO_DECLARED_HIT"]
-    selected = [row for row in rows if row["sourceImpactStanding"] != "NO_DECLARED_HIT"]
-    return {
-        **change,
-        "sourceImpactProjection": "CHANGED_OR_UNKNOWN_ONLY",
-        "omittedStanding": "NO_DECLARED_HIT",
-        "omittedNoDeclaredHitCount": len(no_hit),
-        "standingByDeclaredNode": selected,
-    }
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--project-owner-graphs", action="store_true")
-    parser.add_argument("--agent-impact", action="store_true",
-                        help="compact changed/UNKNOWN source impact for Agent clients; not a proof reuse gate")
-    parser.add_argument("--inspect-owner-lego", action="append", help="exact registered plan path#node ID at --source-revision; repeat to inspect a batch")
-    parser.add_argument("--inspect-source-path", action="append", help="exact source path at --source-revision; repeat to inspect a batch")
-    parser.add_argument("--source-revision", help="exact Git commit for immutable graph projection")
-    parser.add_argument("--compare-source-revision",
-                        help="earlier immutable Git commit to compare against --source-revision")
-    parser.add_argument("--inspect-python-node", help="registered node ref")
-    parser.add_argument("--python-target-source", help="exact node-anchored Python src file")
+    parser.add_argument("--inspect-source-path", action="append",
+                        help="exact source path at --source-revision; repeat to inspect a batch")
+    parser.add_argument("--source-revision", help="exact Git commit")
+    parser.add_argument("--compare-source-revision", help="earlier exact Git commit for Python import comparison")
+    parser.add_argument("--python-source-root", help="explicit repository-relative Python src directory")
+    parser.add_argument("--python-target-source", help="exact Python source path")
     args = parser.parse_args(argv)
     try:
-        if args.agent_impact and not (
-            args.project_owner_graphs and args.source_revision
-            and args.compare_source_revision and not args.inspect_python_node
-            and not args.inspect_owner_lego and not args.inspect_source_path
-        ):
-            raise ArchitectureDocsError(
-                "--agent-impact requires --project-owner-graphs and exact --source-revision "
-                "plus --compare-source-revision, without node inspection"
-            )
-        if args.source_revision and not (args.project_owner_graphs or args.inspect_python_node or args.inspect_owner_lego or args.inspect_source_path):
-            raise ArchitectureDocsError("--source-revision requires graph or node inspection")
-        if sum(bool(x) for x in (args.project_owner_graphs, args.inspect_python_node, args.inspect_owner_lego, args.inspect_source_path)) > 1:
-            raise ArchitectureDocsError("inspection and projection modes are mutually exclusive")
-        if args.inspect_owner_lego and (not args.source_revision or args.compare_source_revision or args.python_target_source):
-            raise ArchitectureDocsError("Owner LEGO inspection requires one exact SourceCut and no comparison")
-        if args.compare_source_revision and not args.source_revision:
-            raise ArchitectureDocsError("--compare-source-revision requires --source-revision")
-        if bool(args.inspect_python_node) != bool(args.python_target_source):
-            raise ArchitectureDocsError("Python inspect requires node and source together")
-        if args.inspect_python_node and not args.source_revision:
-            raise ArchitectureDocsError("Python inspect requires exact source revision")
+        if bool(args.python_source_root) != bool(args.python_target_source):
+            raise ArchitectureDocsError("Python inspection requires source root and target together")
+        if args.inspect_source_path and args.python_target_source:
+            raise ArchitectureDocsError("inspection modes are mutually exclusive")
+        if args.source_revision and not (args.inspect_source_path or args.python_target_source):
+            raise ArchitectureDocsError("--source-revision requires source inspection")
+        if args.compare_source_revision and not (args.source_revision and args.python_target_source):
+            raise ArchitectureDocsError("comparison requires two exact Python SourceCuts")
         if args.inspect_source_path:
-            if not args.source_revision or args.compare_source_revision or args.python_target_source:
+            if not args.source_revision or args.compare_source_revision:
                 raise ArchitectureDocsError("Source path inspection requires one exact SourceCut and no comparison")
             results = inspect_source_paths(
                 source_revision=args.source_revision, source_paths=args.inspect_source_path,
             )
             print(json.dumps(results[0] if len(results) == 1 else results, sort_keys=True))
             return 0
-        if args.inspect_owner_lego:
-            results = inspect_owner_lego_contracts(
-                source_revision=args.source_revision, node_refs=args.inspect_owner_lego,
-            )
-            print(json.dumps(results[0] if len(results) == 1 else results, sort_keys=True))
-            return 0
-        if args.inspect_python_node:
+        if args.python_target_source:
+            if not args.source_revision:
+                raise ArchitectureDocsError("Python inspection requires exact source revision")
+            kwargs = {"source_root": args.python_source_root, "target_source": args.python_target_source}
             value = (
-                project_node_python_import_delta(
+                project_python_import_delta(
                     before_revision=args.compare_source_revision,
-                    after_revision=args.source_revision,
-                    node_ref=args.inspect_python_node,
-                    target_source=args.python_target_source,
+                    after_revision=args.source_revision, **kwargs,
                 ) if args.compare_source_revision else
-                project_node_python_import_syntax(
-                    source_revision=args.source_revision,
-                    node_ref=args.inspect_python_node,
-                    target_source=args.python_target_source,
-                )
+                project_python_import_syntax(source_revision=args.source_revision, **kwargs)
             )
-            print(json.dumps(value, sort_keys=True))
-            return 0
-        if args.project_owner_graphs:
-            value = (
-                project_owner_lego_source_change(
-                    before_revision=args.compare_source_revision,
-                    after_revision=args.source_revision,
-                ) if args.compare_source_revision else
-                project_owner_lego_source_graph(source_revision=args.source_revision)
-            )
-            if args.agent_impact:
-                value = _select_agent_source_impact(value)
             print(json.dumps(value, sort_keys=True))
             return 0
         validate_repository()
