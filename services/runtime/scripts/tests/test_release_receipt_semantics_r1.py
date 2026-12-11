@@ -57,7 +57,7 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
     def test_shared_receipt_reader_does_not_require_posix_lock_module(self) -> None:
         # Run a fresh interpreter so a cached import cannot hide the platform
         # dependency. Lock-taking calls must still fail before creating paths.
-        receipt = make_receipt(self.root)
+        make_receipt(self.root)
         before = receipt_bytes(self.root)
         code = '''
 import json
