@@ -214,13 +214,23 @@ def validate_gate_result(
         raise CircuitContractError(
             f"gate {result['gateId']} compiled manifest digest does not match current manifest"
         )
-    if result["circuitId"] != manifest["circuitId"]:
+    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
+    _validate_gate_binding(manifest["circuitId"], actual_manifest_digest, gates, result)
+
+
+def _validate_gate_binding(
+    circuit_id: str,
+    manifest_digest: str,
+    gates: dict[str, dict[str, Any]],
+    result: dict[str, Any],
+) -> None:
+    """Match one schema-validated result to the current synchronous Manifest cut."""
+    if result["circuitId"] != circuit_id:
         raise CircuitContractError(f"gate {result['gateId']} binds a different circuitId")
-    if result["manifestDigest"] != compiled["manifestDigest"]:
+    if result["manifestDigest"] != manifest_digest:
         raise CircuitContractError(
             f"gate {result['gateId']} binds a stale/different manifest digest"
         )
-    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
     gate = gates.get(result["gateId"])
     if gate is None:
         raise CircuitContractError(f"unknown composition gate result: {result['gateId']}")
@@ -235,15 +245,19 @@ def evaluate_gate_results(
     results: list[dict[str, Any]],
 ) -> dict[str, Any]:
     compiled = compile_manifest(manifest)
+    # The current synchronous call already validated and hashed the Manifest.
+    # Reuse its exact cut and index, never a caller-supplied compiled projection.
+    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
     by_gate: dict[str, dict[str, Any]] = {}
     for result in results:
-        validate_gate_result(manifest, compiled, result)
+        _validate_schema(result, GATE_SCHEMA, "composition gate result")
+        _validate_gate_binding(manifest["circuitId"], compiled["manifestDigest"], gates, result)
         gate_id = result["gateId"]
         if gate_id in by_gate:
             raise CircuitContractError(f"duplicate composition gate result: {gate_id}")
         by_gate[gate_id] = result
 
-    required = {gate["id"]: gate for gate in manifest["gateRequirements"] if gate["required"]}
+    required = {gate_id: gate for gate_id, gate in gates.items() if gate["required"]}
     missing = sorted(set(required) - set(by_gate))
     unsatisfied = sorted(
         gate_id
