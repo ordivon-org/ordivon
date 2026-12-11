@@ -24,6 +24,7 @@ reasoning = [
 ]
 
 [project.scripts]
+ordivon-standard-native-acceptance = "ordivon_composition.standard_native_enterprise_r2:main"
 ordivon-circuit = "ordivon_composition.cognitive_circuit_r1:main"
 ordivon-interface-contract = "ordivon_composition.interface_contract_r2:main"
 ordivon-verification-obligations = "ordivon_composition.verification_obligation_r1:main"
