@@ -16,6 +16,8 @@ All user-visible changes to Ordivon Runtime are recorded here. The repository fo
 
 ## Unreleased
 
+- Prepare the next additive Runtime source release (0.2.0). Keep the existing 0.1.2 tag and its historical artifacts unchanged. Source includes explicit source-CAS Workspace retirement and the native activity-generation reclamation fence. Version identity does not imply installation, Windows ReleaseEffect consumer availability, or completion of full release qualification; those require the existing protected-tag verification, native receipts and connector acceptance. No database migration or Tool schema change is introduced by this version metadata change.
+
 - Align Workspace close continuation and packaged clean-carrier retention to 4 hours, matching installed hourly PostgreSQL reclaim. Active Job, Git dependency, and dirty-source owner disposition remain independent native preconditions. A source change is not an installed release.
 
 - Added an independently privileged PostgreSQL-native Runtime release operator path on top of the mature Runtime deployer's immutable candidate, atomic file copy, systemd, MCP Catalog and rollback primitives. The PostgreSQL release-effect identity, release/epoch qualification, one operator dispatch event, durable receipt and PG terminal evidence now have a physical installation/refinement test; generic Runtime Jobs never dispatch ReleaseEffect work, and a forged result.json cannot commit a successful release. This does not expose or install PG release.apply on live Runtime nodes.
