@@ -273,15 +273,27 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           integration_ref: str = "refs/remotes/origin/main",
                           second_success: bool = False,
                           require_owner_disposition: bool = False,
-                          native_age24: bool = False):
+                          native_age24: bool = False,
+                          disposable: bool = False, release_driven: bool = False):
         import argparse
         from unittest.mock import patch
         import time
 
-        future_ms = int((time.time() + (30 if native_age24 else 6) * 3600) * 1000)
+        recent = release_driven and (not disposable or owner_released)
+        future_ms = int((time.time() + (0.001 if recent else (30 if native_age24 or disposable else 6)) * 3600) * 1000)
+        native_age24 = native_age24 or release_driven
         policy_path = self.policy_file(
             allow, pinned=pinned, released=owner_released
         )
+        if disposable:
+            import json
+            policy = json.loads(policy_path.read_text())
+            policy["classes"]["disposable"] = {
+                "retentionHours": 24, "disposableAfterIdle": True,
+                "forceCloseUnintegratedAfterRetention": allow,
+            }
+            policy["rules"].insert(0, {"prefix": self.workspace.name, "class": "disposable"})
+            policy_path.write_text(json.dumps(policy))
         second = self.workspaces / "ws-z-success"
         if second_success and not second.exists():
             self.git("worktree", "add", "--detach", str(second), self.head)
@@ -290,7 +302,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             env_overlay=[],
             source_repo=self.repo,
             workspace_root=self.workspaces,
-            min_age_hours=4,
+            min_age_hours=0 if release_driven else 4,
             limit=25,
             apply=apply,
             policy_file=policy_path,
@@ -333,22 +345,24 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         "activeJobIds": (["job-new"] if active_at_get else []),
                         "sourceRepo": str(self.enclosing.repo.resolve()),
                         "currentHeadRevision": self.enclosing.head,
-                        "createdAtMs": future_ms - (31 if native_age24 else 7) * 3600 * 1000,
+                        "createdAtMs": future_ms - (7200 if recent else (111_600_000 if native_age24 or disposable else 25_200_000)),
                         "sourceStateDigest": "sha256:" + "f" * 64,
                     }
                 if name == "workspace.close":
                     assert parameters["force"] is False
-                    assert parameters["consumerReleased"] is False
+                    assert parameters["consumerReleased"] is (release_driven and owner_released)
                     assert parameters["expectedSourceStateDigest"] == "sha256:" + "f" * 64
                     if native_age24:
                         row = job_rows.get(workspace_id)
                         assert parameters["age24Fence"] == {
-                            "createdMs": future_ms - 31 * 3600 * 1000,
+                            "createdMs": future_ms - (7200 if recent else 111_600_000),
                             "activityGeneration": 1 if row else 0,
                             "lastCreatedMs": row[0] if row else None,
                         }
                     else:
                         assert "age24Fence" not in parameters
+                    if native_age24 and job_changes_before_close:
+                        raise RuntimeError("native generation CAS rejected changed admission")
                     if close_transport_uncertain:
                         raise TimeoutError("the test transport has no effect receipt")
                     self.enclosing.git(
@@ -363,7 +377,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                             "lost", "orphaned", "no_job", "active"}
         job_rows = {} if job_case == "no_job" else {
             self.workspace.name: (
-                future_ms - (25 if native_age24 else 5) * 3600 * 1000,
+                future_ms - (1000 if recent else (90_000_000 if native_age24 or disposable else 18_000_000)),
                 job_case if job_case != "active" else None,
                 1 if job_case == "active" else 0,
             )
@@ -408,7 +422,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["skipped"].get("job_activity_changed_at_close"), 1)
         self.assertTrue(self.workspace.exists())
 
-    def test_packaged_three_sources_parse_as_strict_native_age24(self):
+    def test_packaged_three_sources_use_exact_release_without_age_delay(self):
         import argparse
         import shlex
         import sys
@@ -438,7 +452,57 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(len({a.source_repo for a in parsed}), 3)
         for a in parsed:
             self.assertTrue(a.apply and a.native_age24 and a.require_owner_disposition)
-            self.assertEqual(a.min_age_hours, 24)
+            self.assertEqual(a.min_age_hours, 0)
+
+    def test_recent_released_workspace_uses_native_immediate_close(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, owner_released=True,
+            require_owner_disposition=True, release_driven=True,
+        )
+        self.assertEqual(report["closed"], [self.workspace.name], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertFalse(self.workspace.exists())
+
+    def test_zero_age_preserves_unreleased_pinned_and_active_consumers(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        for options in ({}, {"owner_released": True, "pinned": True},
+                        {"owner_released": True, "active_at_get": True},
+                        {"owner_released": True, "revoke_during_get": True},
+                        {"owner_released": True, "process_enters_during_get": True}):
+            with self.subTest(options=options):
+                report, client = self.run_operator_plan(
+                    allow=False, apply=True, require_owner_disposition=True,
+                    release_driven=True, **options,
+                )
+                self.assertEqual(report["closed"], [], report)
+                self.assertNotIn("workspace.close", client.calls)
+                self.assertTrue(self.workspace.exists())
+
+    def test_zero_age_keeps_native_admission_generation_guard(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, owner_released=True,
+            require_owner_disposition=True, release_driven=True,
+            job_changes_before_close=True,
+        )
+        self.assertEqual(report["closed"], [], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertTrue(report["errors"][0]["recoveryRequired"])
+        self.assertTrue(self.workspace.exists())
+
+    def test_zero_age_mode_preserves_disposable_age_without_forging_release(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        report, client = self.run_operator_plan(
+            allow=False, apply=True, require_owner_disposition=True,
+            release_driven=True, disposable=True,
+        )
+        self.assertEqual(report["closed"], [self.workspace.name], report)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+
+    def test_zero_age_requires_explicit_disposition_mode(self):
+        with self.assertRaisesRegex(ValueError, "zero-age reclamation requires"):
+            self.run_operator_plan(allow=False, release_driven=True)
 
     def test_native_age24_exact_generation_reaches_close_and_uncertain_receipt(self):
         report, client = self.run_operator_plan(
@@ -516,6 +580,63 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["closed"], [self.workspace.name], report)
         self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
         self.assertTrue((self.workspaces / "ws-z-success").exists())
+
+    def test_disposable_lifetime_requires_native_generation_and_explicit_selection(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        for case in ("no_job", "succeeded", "failed", "timed_out", "cancelled"):
+            with self.subTest(case=case):
+                # Recreate the same immutable source after each real Git removal.
+                if not self.workspace.exists():
+                    self.git("worktree", "add", "--detach", str(self.workspace), self.head)
+                report, client = self.run_operator_plan(
+                    allow=False, apply=True, require_owner_disposition=True,
+                    native_age24=True, disposable=True, job_case=case,
+                )
+                self.assertEqual(report["disposableIdleCandidates"], 1)
+                self.assertEqual(report["closed"], [self.workspace.name])
+                self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+                self.assertFalse(self.workspace.exists())
+
+    def test_disposable_policy_never_bypasses_native_or_value_boundaries(self):
+        self.git("update-ref", "refs/remotes/origin/main", self.head)
+        (self.repo / ".git" / "info" / "exclude").write_text("ignored-cache/\n")
+        for case, overrides, expected in (
+            ("legacy", {"native_age24": False}, "needs_owner_disposition"),
+            ("revoked", {"revoke_during_get": True}, "owner_disposition_revoked"),
+            ("active", {"active_at_get": True}, "runtime_authority_not_eligible"),
+            ("unknown", {"job_case": "lost"}, "job_not_quiet_or_terminal_known"),
+            ("ignored", {"ignored_emerges_during_get": True}, "ignored_files_at_close"),
+        ):
+            with self.subTest(case=case):
+                report, _ = self.run_operator_plan(**({
+                    "allow": False, "apply": True, "require_owner_disposition": True,
+                    "native_age24": True, "disposable": True,
+                } | overrides))
+                self.assertEqual(report["closed"], [], report)
+                self.assertEqual(report["skipped"].get(expected), 1, report)
+                self.assertTrue(self.workspace.exists())
+
+    def test_disposable_default_is_rejected_and_packaged_prefix_is_explicit(self):
+        import json
+        path = self.policy_file(False)
+        policy = json.loads(path.read_text())
+        policy["classes"]["ephemeral"]["disposableAfterIdle"] = True
+        path.write_text(json.dumps(policy))
+        with self.assertRaisesRegex(ValueError, "explicit class selector"):
+            mod._retention_policy(path)
+        policy["classes"]["disposable"] = policy["classes"]["ephemeral"].copy()
+        policy["classes"]["ephemeral"]["disposableAfterIdle"] = False
+        policy["rules"] = [{"prefix": "", "class": "disposable"}]
+        path.write_text(json.dumps(policy))
+        with self.assertRaisesRegex(ValueError, "nonempty selector"):
+            mod._retention_policy(path)
+        path.write_bytes((ENTRY.parents[1] /
+                          "packaging/systemd/ordivon-workspace-retention.json").read_bytes())
+        packaged = mod._retention_policy(path)
+        for workspace, expected in (("ws-disposable-new", True), ("ws-legacy", False)):
+            self.assertEqual(mod._disposable_idle_policy(
+                packaged, workspace, native_age24=True), expected)
+            self.assertFalse(mod._operator_attests_consumer_release(packaged, workspace))
 
     def test_automatic_sweep_rechecks_successful_owner_disposition(self):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
@@ -676,13 +797,15 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                              "/etc/ordivon/ordivon-runtime-pg-only.env")
             self.assertEqual(value("--policy-file"),
                              "/etc/ordivon/workspace-retention.json")
-            self.assertGreaterEqual(float(value("--min-age-hours", "24")), 4)
+            self.assertEqual(float(value("--min-age-hours")), 0)
+            self.assertIn("--native-age24", argv)
         for repo, ref in required.items():
             self.assertEqual(observed.get(repo), ref)
         self.assertNotIn("registry.sqlite3", unit)
         timer = (packaging / "ordivon-runtime-lifecycle.timer").read_text()
         self.assertIn("Unit=ordivon-runtime-lifecycle.service", timer)
-        self.assertIn("Persistent=true", timer)
+        self.assertIn("OnBootSec=1min", timer)
+        self.assertIn("OnUnitInactiveSec=1min", timer)
         subprocess.run([sys.executable, str(ENTRY), "--help"],
                        check=True, capture_output=True, text=True)
 

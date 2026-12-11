@@ -25,10 +25,6 @@ impl UniversalExecutorConfig {
         self.cache_root().join("build")
     }
 
-    pub fn source_build_caches_root(&self) -> PathBuf {
-        self.build_caches_root().join("sources")
-    }
-
     pub fn workspace_tmp_root(&self) -> PathBuf {
         self.cache_root().join("tmp")
     }

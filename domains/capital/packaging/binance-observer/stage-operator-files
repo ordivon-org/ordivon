@@ -10,6 +10,7 @@ sha=$(cat "$release/source-commit"); selector=$(cat "$release/release-identity")
 [[ $launcher == "sha256:$(sha256sum < "$release/ordivon-finance-observer-issuer" | cut -d' ' -f1)" ]]
 mkdir "$dst"; mkdir -p "$dst"/{usr/local/bin,usr/lib/{systemd/system,sysusers.d,tmpfiles.d},etc/{ordivon/gateway,systemd/system/ordivon-gateway.service.d}}
 install -m0755 "$release/ordivon-finance-observer-issuer" "$dst/usr/local/bin/ordivon-finance-observer-issuer"
+install -Dm0700 "$release/ordivon-finance-binance-provision" "$dst/usr/local/sbin/ordivon-finance-binance-provision"
 install -m0644 "$release/ordivon-finance-binance-read.socket" "$release/ordivon-finance-binance-read@.service" "$dst/usr/lib/systemd/system/"
 cat > "$dst/usr/lib/sysusers.d/ordivon-finance-observer.conf" <<'SYS'
 g ordivon-finance-link -
@@ -20,4 +21,7 @@ SYS
 printf '%s\n' 'd /run/ordivon-finance-bridge 3770 root ordivon-finance-link -' > "$dst/usr/lib/tmpfiles.d/ordivon-finance-observer.conf"
 printf '%s\n' '[Service]' 'SupplementaryGroups=ordivon-finance-link' 'Environment=ORDIVON_GATEWAY_FINANCE_OBSERVER=1' > "$dst/etc/systemd/system/ordivon-gateway.service.d/85-finance-observer.conf"
 printf '{"requestId":"%s","carrierGeneration":"%s","workerRelease":"%s","issuerDigest":"%s","workspaceId":"%s"}\n' "$request" "$generation" "$selector" "$launcher" "$ws" > "$dst/etc/ordivon/gateway/finance-observer.json"
+mkdir -p "$dst/etc/credstore" "$dst/etc/systemd/system/ordivon-security-gateway-authzen.service.d"
+ln -s /etc/credstore.encrypted/ordivon-finance-binance-observer/grant.json "$dst/etc/credstore/ordivon-finance-observer-request"
+printf '%s\n' '[Service]' 'LoadCredential=finance-observer-request:ordivon-finance-observer-request' 'Environment=ORDIVON_SECURITY_AUTHZEN_FINANCE_GRANT_FILE=%d/finance-observer-request' > "$dst/etc/systemd/system/ordivon-security-gateway-authzen.service.d/85-finance-observer.conf"
 printf 'STAGED_ONLY release=%s; no keys read/written; no activation or authorization\n' "$sha"

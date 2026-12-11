@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
-from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
 
 
 class BinanceUsdmPrivateCaptureError(RuntimeError):
@@ -173,6 +172,8 @@ def capture(
     envelope["calls"].update(calls)
     # Ask the venue what this key may do. A successful GET is not a grant set.
     # The wallet egress route is chosen inside the attestation module.
+    from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
+
     envelope["credentialRestrictions"] = probe_or_unavailable(
         credential_dir,
         proxy_host=usdm_proxy_host,

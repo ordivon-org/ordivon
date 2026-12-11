@@ -17,7 +17,7 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 DEFAULT_POLICY = {
     "schemaVersion": 1,
-    "hostStoragePath": "/mnt/d",
+    "hostStoragePath": None,  # Required explicit carrier; never infer a host drive.
     "hardFloorBytes": 20 * 1024**3,
     "softTriggerBytes": 28 * 1024**3,
     "reactionHorizonSeconds": 2 * 3600,
@@ -252,18 +252,21 @@ def update_backoff(
     state: dict[str, object],
     *,
     now_ms: int,
-    yield_bytes: int,
+    yield_bytes: int | None,
     policy: dict[str, object],
 ) -> None:
-    effective = yield_bytes >= int(policy["minimumEffectiveYieldBytes"])
-    # Saturating counter, with a typed nonnegative base even when a persisted
-    # record is corrupted. Negative streaks otherwise produce FLOAT cooldowns.
+    # Only a qualified completed cycle can establish a zero-yield streak.
+    # Contention or uncertain effects are not a negative resource observation.
     saved = state.get("zeroYieldStreak", 0)
-    prior = saved if type(saved) is int and saved >= 0 else 0
-    streak = 0 if effective else min(prior + 1, 20)
+    prior = min(saved, 20) if type(saved) is int and saved >= 0 else 0
     base = int(policy["baseCooldownSeconds"])
     maximum = int(policy["maxCooldownSeconds"])
-    cooldown = base if effective else min(maximum, base * (2 ** min(streak, 10)))
+    if yield_bytes is None:
+        streak, cooldown = prior, base
+    else:
+        effective = yield_bytes >= int(policy["minimumEffectiveYieldBytes"])
+        streak = 0 if effective else min(prior + 1, 20)
+        cooldown = base if effective else min(maximum, base * (2 ** min(streak, 10)))
     state["zeroYieldStreak"] = streak
     state["lastYieldBytes"] = yield_bytes
     state["lastExpensiveProbeAtMs"] = now_ms
@@ -413,7 +416,7 @@ def cycle_pg(args: argparse.Namespace) -> dict[str, object]:
                 final_free = None
                 failures.append("post-reclaim physical observation unavailable")
             update_backoff(state, now_ms=now, yield_bytes=(
-                max(0, final_free - before) if final_free is not None and not failures else 0), policy=policy)
+                max(0, final_free - before) if final_free is not None and not failures else None), policy=policy)
         result = {
             "schemaVersion": SCHEMA_VERSION, "kind": "ordivon.runtime-storage-pressure-cycle",
             "status": "partial" if failures else "completed", "observedAtMs": now,

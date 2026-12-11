@@ -219,8 +219,7 @@ def test_capability_attestation_is_an_adjunct_not_a_read_precondition(monkeypatc
     (tmp_path / "private.pem").write_text("synthetic")
     monkeypatch.setattr(m, "_open_observer", lambda *a, **k: _fake_usdm())
     monkeypatch.setattr(
-        m,
-        "probe_or_unavailable",
+        "ordivon_capital.trading.binance_key_permission.probe_or_unavailable",
         lambda *a, **k: {"standing": "ATTESTATION_UNAVAILABLE", "observed": {},
                          "class": "UNATTESTED", "readAttested": False, "fundSafe": False},
     )

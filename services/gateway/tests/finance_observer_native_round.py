@@ -134,6 +134,24 @@ pep = AuthZenPrincipalAuthorizer(
     allow_insecure_loopback=True,
 )
 
+if arg == "provisioned":
+    # Independent PDP: no TestClient, hand-injected grant or remote network in this case.
+    session = requests.Session()
+    session.trust_env = False
+    for _ in range(100):
+        try:
+            if session.get("http://127.0.0.1:18787/health", timeout=0.2).status_code == 200:
+                break
+        except requests.ConnectionError:
+            pass
+        time.sleep(0.05)
+    pep = AuthZenPrincipalAuthorizer(
+        "http://127.0.0.1:18787/access/v1/evaluation",
+        bearer_token_provider=lambda: Path("/run/gw-fixture-pdp-token").read_text().strip(),
+        session=session,
+        allow_insecure_loopback=True,
+    )
+
 os.environ["ORDIVON_GATEWAY_LINUX_RUNTIME_URL"] = "http://127.0.0.1:17863/mcp"
 os.environ["ORDIVON_GATEWAY_LINUX_RUNTIME_BEARER_TOKEN_FILE"] = "/run/gw-ephemeral-local-token"
 real = McpOwnerCaller.from_env()
@@ -227,7 +245,8 @@ async def run_qualified_case():
                         states.append(out["standing"])
 
                     await invoke()
-                    if arg == "allowed":
+                    if arg in {"allowed", "provisioned"}:
+                        assert owner.submits, (arg, states)
                         jid = owner.submits[0][0]
                         assert jid
                         for _ in range(14):
@@ -248,6 +267,7 @@ async def run_qualified_case():
 
 asyncio.run(run_qualified_case())
 expected = {
+    "provisioned": ["SIGNED_READ_CONFIRMED", "PRIOR_SIGNED_READ_CONFIRMED_NO_NEW_READ"],
     "denied": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
     "authority-down": ["FINANCE_AUTHORITY_UNAVAILABLE"],
     "revoked": ["FINANCE_PURPOSE_NOT_AUTHORIZED"],
@@ -266,7 +286,7 @@ if arg == "allowed":
     assert pdp.n == 4  # admission, two final reads, and prior-status admission; one actual GET
 if arg in {"denied", "authority-down"}:
     assert not owner.submits
-if arg == "allowed":
+if arg in {"allowed", "provisioned"}:
     assert (
         len(owner.submits) == 2
         and owner.submits[0][0] == owner.submits[1][0]
