@@ -294,6 +294,31 @@ class PgReleaseDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"invalid release commit"):
             dispatcher.release_effect_to_args(config,row)
 
+    def test_dispatch_preserves_duration_types_for_native_operator_validation(self) -> None:
+        config = self.owner_config()
+        row = {
+            "principal": "pg-consumer", "client_request_id": "duration-contract",
+            "effect_id": "b" * 64, "commit_revision": "c" * 40,
+            "candidate_manifest_digest": "sha256:" + "d" * 64,
+            "expected_tool_count": 21,
+        }
+        for name, field in (("drainSeconds", "drain_seconds"), ("waitSeconds", "wait_seconds")):
+            for value in (True, "60", None, 0, -1, float("nan"), float("inf")):
+                with self.subTest(name=name, value=value), patch.dict(
+                    os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}
+                ), patch.object(dispatcher.operator, "pg_connection") as connect:
+                    args = dispatcher.release_effect_to_args({**config, name: value}, row)
+                    self.assertIs(getattr(args, field), value)
+                    with self.assertRaisesRegex(RuntimeError, field + " must be a finite positive number"):
+                        dispatcher.operator.apply_release(args)
+                    connect.assert_not_called()
+        with patch.dict(os.environ, {"ORDIVON_PG_RELEASE_OPERATOR_DSN": "operator-only"}):
+            args = dispatcher.release_effect_to_args(
+                {**config, "drainSeconds": 1860, "waitSeconds": 60.0}, row
+            )
+        self.assertEqual(args.drain_seconds, 1860)
+        self.assertEqual(args.wait_seconds, 60.0)
+
     def test_sweep_empty_does_not_touch_systemd(self) -> None:
         config=self.owner_config()
         conn=MagicMock()
