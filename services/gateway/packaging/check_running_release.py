@@ -10,12 +10,15 @@ External authenticated ChatGPT/Cloudflare business calls remain separate.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import http.client
 import json
 import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -179,15 +182,124 @@ def observe(expected_sha: str, prior_pid: int | None, *, timeout_seconds: float)
     }
 
 
+def _check_policy_pair(expected: list[str], wire: bytes, now_ms: int) -> str:
+    """Correlate supplied records only. No credential, HTTP call, or authority is involved."""
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("ambiguous input")
+        return result
+
+    def uuid_text(value):
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+
+    if len(wire) > 65536:
+        return "INVALID_CAPTURE"
+    policy, positive_input, negative_input, max_age = expected
+    if (
+        not all(re.fullmatch(r"sha256:[0-9a-f]{64}", x) for x in expected[:3])
+        or positive_input == negative_input
+        or not (max_age.isascii() and max_age.isdecimal())
+    ):
+        return "INVALID_EXPECTATIONS"
+    rows = json.loads(wire.decode("utf-8"), object_pairs_hook=unique)
+    if not isinstance(rows, list) or len(rows) != 2:
+        return "INVALID_CAPTURE"
+    ids, snapshots = set(), set()
+    for row, digest, wanted in zip(
+        rows, (positive_input, negative_input), (True, False), strict=True
+    ):
+        if set(row) != {
+            "requestId",
+            "requestBodyB64",
+            "responseStatus",
+            "responseRequestId",
+            "responseBody",
+        }:
+            return "INVALID_CAPTURE"
+        rid = row["requestId"]
+        if not uuid_text(rid) or rid in ids or row["responseRequestId"] != rid:
+            return "REQUEST_BINDING_MISMATCH"
+        ids.add(rid)
+        raw = base64.b64decode(row["requestBodyB64"], validate=True)
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
+            return "INPUT_MISMATCH"
+        body = row["responseBody"]
+        if (
+            type(row["responseStatus"]) is not int
+            or row["responseStatus"] != 200
+            or set(body) != {"decision", "context"}
+            or body["decision"] is not wanted
+        ):
+            return "EXPECTED_DECISION_NOT_OBSERVED"
+        if set(body["context"]) != {"ordivonPolicyStanding"}:
+            return "STANDING_NOT_OBSERVED"
+        s = body["context"]["ordivonPolicyStanding"]
+        if (
+            type(s["schemaVersion"]) is not int
+            or s["schemaVersion"] != 1
+            or s["standing"] != "OBSERVED_FOR_DECISION"
+        ):
+            return "STANDING_NOT_OBSERVED"
+        if s["requestId"] != rid or s["inputSha256"] != digest:
+            return "REQUEST_BINDING_MISMATCH"
+        if s["policySha256"] != policy:
+            return "POLICY_MISMATCH"
+        t = s["evaluatedAtEpochMs"]
+        if type(t) is not int or not 0 <= now_ms - t <= int(max_age) * 1000:
+            return "OUTSIDE_EXPECTED_WINDOW"
+        i, d = s["instanceId"], s["policyDataCommitment"]
+        if not uuid_text(i) or not re.fullmatch(r"hmac-sha256:[0-9a-f]{64}", d):
+            return "STANDING_NOT_OBSERVED"
+        snapshots.add((i, d))
+    return "MATCH" if len(snapshots) == 1 else "SNAPSHOTS_DIFFER"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--expected-sourcecut", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--expected-sourcecut")
+    mode.add_argument(
+        "--check-policy-pair",
+        nargs=4,
+        metavar=(
+            "EXPECTED_POLICY_SHA256",
+            "ALLOW_INPUT_SHA256",
+            "DENY_INPUT_SHA256",
+            "MAX_AGE_SECONDS",
+        ),
+        help="Check two supplied policy observations on stdin, offline; not a live readiness or authorization check.",
+    )
     parser.add_argument("--previous-pid", type=int)
-    parser.add_argument("--timeout-seconds", type=float, default=16.0)
+    parser.add_argument("--timeout-seconds", type=float)
     args = parser.parse_args()
+    if args.check_policy_pair is not None:
+        if args.previous_pid is not None or args.timeout_seconds is not None:
+            parser.error("--previous-pid and --timeout-seconds require --expected-sourcecut")
+        try:
+            reason = _check_policy_pair(
+                args.check_policy_pair, sys.stdin.buffer.read(65537), time.time_ns() // 1_000_000
+            )
+        except KeyError, TypeError, ValueError, RecursionError:
+            reason = "INVALID_CAPTURE"
+        ok = reason == "MATCH"
+        print(
+            json.dumps(
+                {
+                    "status": "SUPPLIED_OBSERVATIONS_CONSISTENT" if ok else "NOT_ESTABLISHED",
+                    "reason": reason,
+                    "truthBoundary": "Offline correlation only; origin, production readiness, current access and effects are not attested.",
+                },
+                sort_keys=True,
+            )
+        )
+        return 0 if ok else 3
     try:
         result = observe(
-            args.expected_sourcecut, args.previous_pid, timeout_seconds=args.timeout_seconds
+            args.expected_sourcecut,
+            args.previous_pid,
+            timeout_seconds=16.0 if args.timeout_seconds is None else args.timeout_seconds,
         )
     except ValueError:
         result = {

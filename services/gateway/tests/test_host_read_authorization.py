@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import importlib
 import json
 import secrets
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -296,6 +299,27 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
         # Only HTTP status/error codes; never log ephemeral bearer tokens.
         pdp_outcomes: list[tuple[int, str | None]] = []
 
+        captured_pair = []
+
+        def sha(raw):
+            return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+        # Expectations belong to the fixture owner, independently of the response/capture.
+        def expected_read(ref):
+            target = resolve_authorization_target("work.get", {"workRef": ref})
+            request = {
+                "subject": {
+                    "type": "user",
+                    "id": VERIFIED["ordivon_access_principal"],
+                    "properties": {"issuer": VERIFIED["ordivon_access_issuer"]},
+                },
+                "resource": target.authzen_resource(),
+                "action": {"name": target.capability, "properties": {"gatewayTool": "work.get"}},
+            }
+            return sha(json.dumps(request, separators=(",", ":")).encode())
+
+        inputs = [expected_read("work:project:one"), expected_read("work:other:outside")]
+
         class TestOwnedPdpSession:
             def post(
                 self,
@@ -309,7 +333,20 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
             ) -> Any:
                 assert url == "https://127.0.0.1:18787/access/v1/evaluation"
                 assert timeout > 0 and allow_redirects is False and stream is True
-                response = pdp.post("/access/v1/evaluation", json=json, headers=headers)
+                # Observe the first two already-planned requests; no new PDP call or credential.
+                observe = len(captured_pair) < 2
+                extra = {"X-Ordivon-Policy-Standing": "v1"} if observe else {}
+                response = pdp.post("/access/v1/evaluation", json=json, headers=headers | extra)
+                if observe:
+                    captured_pair.append(
+                        {
+                            "requestId": headers["X-Request-ID"],
+                            "requestBodyB64": base64.b64encode(response.request.content).decode(),
+                            "responseStatus": response.status_code,
+                            "responseRequestId": response.headers.get("X-Request-ID"),
+                            "responseBody": response.json(),
+                        }
+                    )
                 error_code = response.json().get("error") if response.status_code != 200 else None
                 pdp_outcomes.append((response.status_code, error_code))
                 assert response.status_code == 200, (
@@ -388,3 +425,20 @@ def test_real_opa_gateway_pep_consumer_rejects_cross_principal_and_revocation(
             await call("work:project:one", principal, issuer, permitted=False)
 
         asyncio.run(scenarios())
+        verified = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(root / "services/gateway/packaging/check_running_release.py"),
+                "--check-policy-pair",
+                sha(policy.read_bytes()),
+                *inputs,
+                "60",
+            ],
+            input=json.dumps(captured_pair),
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        assert json.loads(verified.stdout)["status"] == "SUPPLIED_OBSERVATIONS_CONSISTENT"
+        assert len(pdp_outcomes) == 5
