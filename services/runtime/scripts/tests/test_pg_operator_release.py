@@ -636,6 +636,45 @@ class NativePgReleaseOperator(unittest.TestCase):
             for thread in workers:
                 thread.join(timeout=3)
 
+    def test_release_cutover_fence_has_transaction_scoped_admission_exclusion(self) -> None:
+        # A distinct real PG session is the independent lock observer. A
+        # failed physical consumer must not strand the admission lock.
+        with op.pg_connection(self.dsn, "fresh") as other:
+            def lock_available():
+                with other.transaction():
+                    row = other.execute(
+                        "SELECT pg_try_advisory_xact_lock(%s) AS acquired",
+                        (op.ADMISSION_LOCK,),
+                    ).fetchone()
+                    return row["acquired"]
+
+            self.assertTrue(lock_available())
+            with self.assertRaisesRegex(RuntimeError, "physical consumer failed"):
+                with op.release_cutover_fence(self.db, self.args, self.job_id) as epoch:
+                    self.assertEqual(epoch, self.epoch)
+                    self.assertFalse(lock_available())
+                    raise RuntimeError("physical consumer failed")
+            self.assertTrue(lock_available())
+            with op.release_cutover_fence(self.db, self.args, self.job_id) as epoch:
+                self.assertEqual(epoch, self.epoch)
+                self.assertFalse(lock_available())
+            self.assertTrue(lock_available())
+
+    def test_release_cutover_fence_refuses_new_consumer_after_drain(self) -> None:
+        # The unlocked empty observation alone is insufficient. Model a new
+        # consumer becoming visible at the actual locked PG observation.
+        with patch.object(op, "active_executions", side_effect=[[], ["new-job"]]):
+            with self.assertRaisesRegex(RuntimeError, "new PG Job appeared"):
+                with op.release_cutover_fence(self.db, self.args, self.job_id):
+                    self.fail("physical consumer must not run")
+        with op.pg_connection(self.dsn, "fresh") as other:
+            with other.transaction():
+                row = other.execute(
+                    "SELECT pg_try_advisory_xact_lock(%s) AS acquired",
+                    (op.ADMISSION_LOCK,),
+                ).fetchone()
+                self.assertTrue(row["acquired"])
+
     def test_release_drain_preserves_orphaned_reservation(self) -> None:
         """A resolved orphan is not a quiescent Job while its reservation is held."""
         seeded = []

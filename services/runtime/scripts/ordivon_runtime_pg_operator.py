@@ -10,7 +10,7 @@ privileged host operator runs it with its own PostgreSQL role and systemd rights
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -689,6 +689,38 @@ def require_release_preimage(
         raise RuntimeError("release preimage cannot be qualified") from error
 
 
+@contextmanager
+def release_cutover_fence(
+    conn: psycopg.Connection, args: argparse.Namespace, release_job_id: str,
+):
+    """The existing PG drain and cutover transaction, independent of the OS.
+
+    The physical consumer must perform its entire cutover within this scope.
+    A yielded epoch is a live transaction observation, not a reusable grant.
+    No host action is admitted by the unlocked drain observation alone.
+    """
+    # Terminal writers need the source row to complete existing Jobs. Do not
+    # hold the admission lock or source row while waiting for them to settle.
+    conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+    deadline = time.monotonic() + args.drain_seconds
+    while True:
+        active = active_executions(conn, release_job_id)
+        if not active:
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("PG execution drain timed out: " + ", ".join(active))
+        time.sleep(0.1)
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK,))
+        qualified_operator(conn, args.source_sha256, lock=True)
+        epoch = conn.execute(
+            "SELECT source_sha256 FROM _stage_control WHERE id='epoch'"
+        ).fetchone()
+        if active_executions(conn, release_job_id):
+            raise RuntimeError("new PG Job appeared before release cutover")
+        yield epoch["source_sha256"] if epoch else None
+
+
 def operator_fenced_install(
     conn: psycopg.Connection,
     args: argparse.Namespace,
@@ -728,31 +760,7 @@ def operator_fenced_install(
     stopped = False
     source_epoch = None
     try:
-        # An Agent's terminal PG writer may need the same source row as
-        # admission. Never hold that row (or the shared admission lock)
-        # while waiting for existing Jobs to finish: that blocks the very
-        # convergence whose absence the drain loop is waiting for.
-        conn.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
-        deadline = time.monotonic() + args.drain_seconds
-        while True:
-            active = active_executions(conn, row["job_id"])
-            if not active:
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("PG execution drain timed out: " + ", ".join(active))
-            time.sleep(0.1)
-        # Recheck after acquiring the EXISTING PG admission/source fence.
-        # A new Job racing the wait is a fail-closed release, not permission
-        # to stop a Runtime that owns active work.
-        with conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK,))
-            qualified_operator(conn, args.source_sha256, lock=True)
-            epoch = conn.execute(
-                "SELECT source_sha256 FROM _stage_control WHERE id='epoch'"
-            ).fetchone()
-            source_epoch = epoch["source_sha256"] if epoch else None
-            if active_executions(conn, row["job_id"]):
-                raise RuntimeError("new PG Job appeared before release cutover")
+        with release_cutover_fence(conn, args, row["job_id"]) as source_epoch:
             require_release_preimage(args.install_dir, specs, baseline)
             # The stop can take effect before the command returns or raises.
             stop_requested = True
