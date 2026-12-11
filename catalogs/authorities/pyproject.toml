@@ -20,7 +20,7 @@ default-groups = ["test", "quality", "authority", "security"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --strict-markers --strict-config"
+addopts = "-q --strict-markers --strict-config -p no:cacheprovider"
 
 [tool.ruff]
 target-version = "py315"
