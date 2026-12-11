@@ -226,7 +226,7 @@ def test_policy_pair_offline_cli_correlates_only_supplied_observations() -> None
             }
         )
 
-    def check(observations, expected_policy=policy, expected_inputs=inputs):
+    def check(observations, expected_policy=policy, expected_inputs=inputs, extra=()):
         return subprocess.run(
             [
                 sys.executable,
@@ -236,6 +236,7 @@ def test_policy_pair_offline_cli_correlates_only_supplied_observations() -> None
                 expected_policy,
                 *(digest(b) for b in expected_inputs),
                 "60",
+                *extra,
             ],
             input=json.dumps(observations),
             capture_output=True,
@@ -247,6 +248,9 @@ def test_policy_pair_offline_cli_correlates_only_supplied_observations() -> None
     assert good.returncode == 0, good.stderr
     assert json.loads(good.stdout)["status"] == "SUPPLIED_OBSERVATIONS_CONSISTENT"
     assert "fixture" not in good.stdout and "READY" not in good.stdout
+    for extra in (("--previous-pid", "42"), ("--timeout-seconds=16",), ("--previous-p=42",)):
+        mixed = check(pairs, extra=extra)
+        assert mixed.returncode == 2 and mixed.stdout == "", extra
     for key, value in (
         ("instanceId", str(uuid.uuid4())),
         ("policyDataCommitment", "hmac-sha256:" + "a" * 64),

@@ -272,9 +272,11 @@ def main() -> int:
         help="Check two supplied policy observations on stdin, offline; not a live readiness or authorization check.",
     )
     parser.add_argument("--previous-pid", type=int)
-    parser.add_argument("--timeout-seconds", type=float, default=16.0)
+    parser.add_argument("--timeout-seconds", type=float)
     args = parser.parse_args()
     if args.check_policy_pair is not None:
+        if args.previous_pid is not None or args.timeout_seconds is not None:
+            parser.error("--previous-pid and --timeout-seconds require --expected-sourcecut")
         try:
             reason = _check_policy_pair(
                 args.check_policy_pair, sys.stdin.buffer.read(65537), time.time_ns() // 1_000_000
@@ -295,7 +297,9 @@ def main() -> int:
         return 0 if ok else 3
     try:
         result = observe(
-            args.expected_sourcecut, args.previous_pid, timeout_seconds=args.timeout_seconds
+            args.expected_sourcecut,
+            args.previous_pid,
+            timeout_seconds=16.0 if args.timeout_seconds is None else args.timeout_seconds,
         )
     except ValueError:
         result = {
