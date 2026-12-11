@@ -2421,6 +2421,37 @@ exit 0
             self.assertNotEqual(produce().returncode, 0)
             self.assertNotEqual(produce_sources(owner_tree="0"*40).returncode, 0)
 
+    def test_runtime_failed_attestation_retains_only_unqualified_build_evidence(self) -> None:
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())["jobs"]
+        steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
+        sbom = steps["Generate SPDX SBOM for canonical Runtime release set"]
+        verified = "Verify signed canonical Runtime release attestations"
+        qualified = "Retain canonical Runtime release evidence"
+        unqualified = "Retain unqualified Runtime build evidence after failure"
+        self.assertEqual(sbom["id"], "canonical-sbom")
+        self.assertLess(list(steps).index(verified), list(steps).index(qualified))
+        self.assertLess(list(steps).index(qualified), list(steps).index(unqualified))
+        failed = steps[unqualified]
+        self.assertEqual(failed["if"], "$" + "{{ failure() && steps.canonical-sbom.outcome == 'success' }}")
+        self.assertNotIn("continue-on-error", failed)
+        self.assertNotIn("if", steps[qualified])
+        self.assertEqual(failed["uses"], steps[qualified]["uses"])
+        self.assertNotEqual(failed["with"]["name"], steps[qualified]["with"]["name"])
+        self.assertTrue(failed["with"]["name"].startswith("ordivon-runtime-unqualified-build-"))
+        expected = set(steps[qualified]["with"]["path"].splitlines())
+        expected = {line for line in expected if not line.endswith("/arch-pg-payload-source.tar.gz")}
+        self.assertEqual(set(failed["with"]["path"].splitlines()), expected)
+        self.assertEqual(failed["with"]["if-no-files-found"], "error")
+        # The failure artifact is evidence only, not an input to any release job.
+        self.assertEqual(jobs["windows-postgresql-runtime-release"]["needs"], "release-source")
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                self.assertNotIn("ordivon-runtime-unqualified-build-", str(step.get("run", "")))
+                if "download-artifact" in step.get("uses", ""):
+                    self.assertNotIn("unqualified", str(step.get("with", {})))
+
     def test_runtime_release_attestations_verify_every_subject_and_fail_closed(self) -> None:
         """Exercise official verifier CLI orchestration, not cryptographic trust."""
         import os
