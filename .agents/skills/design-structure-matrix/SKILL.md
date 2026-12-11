@@ -12,7 +12,7 @@ DSM is a diagnostic view of element interactions.
 
 ## Procedure
 
-1. Start from evidenced project-native elements or project-native elements.
+1. Start from evidenced project-native elements.
 2. Choose one interaction semantics per matrix, or explicitly use a typed/multi-layer matrix.
 3. Build M[i,j] only from observed or source-supported dependencies.
 4. Distinguish directed dependency from mere similarity.
@@ -30,6 +30,24 @@ DSM is a diagnostic view of element interactions.
    - invert dependency;
    - retain current boundary with justification.
 8. Validate the hypothesis against authority, replacement and acceptance boundaries before changing architecture.
+
+## Ordivon native source projection
+
+For an Ordivon source-backed DSM, consume the existing Repo query rather than
+copying a dependency list into this Skill. Select the exact reviewed Git
+commit and registered plan/node references from the user's task. Example for
+the existing Composition obligation and impact modules (run from the repo root,
+with SOURCE_CUT set to the selected immutable commit):
+
+```sh
+python3 -B tools/repo/check_architecture_docs.py --source-revision "$SOURCE_CUT" --inspect-owner-lego packages/composition/planning/lego-plan-r1.json#C03 --inspect-owner-lego packages/composition/planning/lego-plan-r1.json#C04
+```
+
+Use the returned source anchors and declared relations as a scoped DSM input;
+keep declared dependencies distinct from observed consumer edges. Unknown or
+unverified facets remain unknown. This read-only query is not proof reuse,
+consumer acceptance, a complete dependency graph, or permission to change
+architecture. Use the existing native graph projection for larger selections.
 
 ## Optional quantitative extensions
 
