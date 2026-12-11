@@ -855,6 +855,7 @@ class DeepSeekTurnAdapter:
                 raw_arguments_preview=raw_bytes[:2_048].decode("utf-8", errors="ignore"),
             )
 
+        truncated_conclusion = False
         for raw_call in raw_calls:
             if not isinstance(raw_call, dict) or raw_call.get("type") != "function":
                 raise ValueError("DeepSeek Tool Call is not a function")
@@ -866,6 +867,24 @@ class DeepSeekTurnAdapter:
             raw_arguments = function.get("arguments")
             if not isinstance(name, str) or not isinstance(raw_arguments, str):
                 raise TypeError("DeepSeek Tool Call name or arguments are invalid")
+            # The Provider explicitly ended at its output limit. A single
+            # admitted conclusion control has no physical effect to reconcile.
+            # Preserve its real identity and usage as a rejected control, even
+            # if the partial JSON happens to parse. Never dispatch a truncated
+            # Runtime action or accept a partial conclusion.
+            if (
+                finish_reason == "length"
+                and capabilities.conclusion
+                and len(raw_calls) == 1
+                and name == _CONCLUSION_TOOL_NAME
+            ):
+                runtime_calls.append(invalid_call(
+                    call_id, name, raw_arguments,
+                    "provider_output_truncated: submit a shorter valid conclusion "
+                    "without repeating already verified operations",
+                ))
+                truncated_conclusion = True
+                continue
             cognition_call = name == _WORKING_SET_TRANSITION_TOOL_NAME
             cognition_allowed = cognition_call and capabilities.working_set_transition
             promotion_call = name == _CALLER_INGRESS_PROMOTION_TOOL_NAME
@@ -1074,7 +1093,7 @@ class DeepSeekTurnAdapter:
                 )
             runtime_calls = corrected_calls
             conclusion = None
-        if finish_reason != "tool_calls":
+        if finish_reason != "tool_calls" and not truncated_conclusion:
             raise ValueError("DeepSeek Tool Turn has an inconsistent finish reason")
 
         usage_value = value.get("usage")
