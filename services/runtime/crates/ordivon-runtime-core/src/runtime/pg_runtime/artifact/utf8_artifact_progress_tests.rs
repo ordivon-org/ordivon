@@ -395,13 +395,17 @@ fn pg18_artifact_readers_reject_cross_job_attempt_origin() {
     relocated.workspace_path = root.path().join("relocated").to_str().unwrap().into();
     relocated.cwd = relocated.workspace_path.clone();
     assert_eq!(
-        runtime.calibrate_unbounded_memory(&mut db, &relocated, provider).map(|c| c.memory_bytes),
+        runtime
+            .calibrate_unbounded_memory(&mut db, &relocated, provider)
+            .map(|c| c.memory_bytes),
         Some(expected),
         "same-principal history survives a fresh Workspace"
     );
     relocated.workspace_source_digest = Some("sha256:changed".into());
     assert_eq!(
-        runtime.calibrate_unbounded_memory(&mut db, &relocated, provider).map(|c| c.memory_bytes),
+        runtime
+            .calibrate_unbounded_memory(&mut db, &relocated, provider)
+            .map(|c| c.memory_bytes),
         Some(baseline)
     );
     let mut altered = bound_snapshot.clone();
