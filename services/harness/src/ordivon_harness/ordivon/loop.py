@@ -48,7 +48,11 @@ from .run_store_port import (
 from ..agent_tool_observation import HarnessToolObservation
 from .tool_bridge import ToolBridge
 from .tool_errors import ToolBridgeError, ToolBridgeErrorKind
-from .turn_projection import AgentTurnProjectionError, AgentTurnProjector
+from .turn_projection import (
+    AgentTurnProjectionError,
+    AgentTurnProjector,
+    malformed_conclusion_feedback,
+)
 
 _OBSERVATION_ONLY_TOOLS = frozenset(
     {
@@ -1060,6 +1064,7 @@ class OrdivonAgentLoop:
                     restored = structured_restorer(
                         tuple(messages),
                         tuple(observations),
+                        consumed_model_call_ids=frozenset(seen_model_call_ids),
                     )
                     if not isinstance(restored, dict) or set(restored) != {
                         "preCallerToolMessages",
@@ -1791,53 +1796,54 @@ class OrdivonAgentLoop:
                     detail=f"duplicate Model Call identity: {result.model_call_id}",
                 )
             seen_model_call_ids.add(result.model_call_id)
-            if len(result.tool_calls) == 1:
+            feedback = malformed_conclusion_feedback(result)
+            if feedback is not None:
                 potential_control = result.tool_calls[0]
-                if (
-                    potential_control.name == "submit_run_conclusion"
-                    and potential_control.argument_error is not None
+                if conclusion_corrections >= self.budget.max_conclusion_corrections:
+                    return stop(
+                        RunStopCode.INVALID_MODEL_OUTPUT,
+                        detail=(
+                            "Conclusion correction budget exhausted after malformed "
+                            "Harness conclusion control: "
+                            f"{potential_control.argument_error}"
+                        ),
+                    )
+                conclusion_corrections += 1
+                messages.append(feedback)
+                contract = getattr(self.tool_bridge, "contract", None)
+                privacy = getattr(contract, "privacy", None)
+                if working_view is not None and (
+                    privacy is None
+                    or (privacy.allow_model_content and privacy.allow_tool_content)
                 ):
-                    if conclusion_corrections >= self.budget.max_conclusion_corrections:
-                        return stop(
-                            RunStopCode.INVALID_MODEL_OUTPUT,
-                            detail=(
-                                "Conclusion correction budget exhausted after malformed "
-                                "Harness conclusion control: "
-                                f"{potential_control.argument_error}"
-                            ),
-                        )
-                    conclusion_corrections += 1
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                "Harness conclusion control was malformed and did not "
-                                "dispatch. Correct the candidate using the Provider/owner "
-                                "rejection reason below; use available tools or evidence "
-                                f"only when relevant: {potential_control.argument_error}"
-                            ),
-                        }
+                    if (
+                        transient_working_set_digest is not None
+                        and transient_working_set_digest != working_view.working_set_digest
+                    ):
+                        pre_caller_tool_exchange_messages.clear()
+                        post_caller_tool_exchange_messages.clear()
+                    transient_working_set_digest = working_view.working_set_digest
+                    post_caller_tool_exchange_messages.append(dict(feedback))
+                recorder.record(
+                    "conclusion_rejected",
+                    {
+                        "conclusionName": potential_control.name,
+                        "argumentError": potential_control.argument_error,
+                        "correction": conclusion_corrections,
+                        "conclusionCorrection": conclusion_corrections,
+                        "safeToCorrect": True,
+                    },
+                )
+                try:
+                    bind_run_state()
+                except ToolBridgeError as state_error:
+                    return stop(RunStopCode.RUNTIME_UNKNOWN, detail=str(state_error))
+                except Exception as state_error:  # noqa: BLE001
+                    return stop(
+                        RunStopCode.HARNESS_FAILED,
+                        detail=(f"{type(state_error).__name__}: {state_error}"),
                     )
-                    recorder.record(
-                        "conclusion_rejected",
-                        {
-                            "conclusionName": potential_control.name,
-                            "argumentError": potential_control.argument_error,
-                            "correction": conclusion_corrections,
-                            "conclusionCorrection": conclusion_corrections,
-                            "safeToCorrect": True,
-                        },
-                    )
-                    try:
-                        bind_run_state()
-                    except ToolBridgeError as state_error:
-                        return stop(RunStopCode.RUNTIME_UNKNOWN, detail=str(state_error))
-                    except Exception as state_error:  # noqa: BLE001
-                        return stop(
-                            RunStopCode.HARNESS_FAILED,
-                            detail=(f"{type(state_error).__name__}: {state_error}"),
-                        )
-                    continue
+                continue
             if external_observation_gate_reason is not None and any(
                 call.name != WORKING_SET_HISTORY_CONTROL_NAME
                 and call.argument_error != "unavailable_tool"
