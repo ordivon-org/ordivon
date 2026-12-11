@@ -102,6 +102,9 @@ if ($candidateSurface.kind -ne 'ordivon.mcp-tool-surface' -or $candidateSurface.
 if ([string]$candidateSurface.packageVersion -ne [string]$releaseReceipt.packageVersion) {
     throw "Gateway MCP surface package version mismatch"
 }
+if ([string]$candidateSurface.contractDigest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+    throw "Gateway MCP surface contract digest is invalid"
+}
 if ([int]$candidateSurface.surfaceEpoch -lt 1) {
     throw "Gateway MCP surface epoch must be positive"
 }
@@ -129,7 +132,8 @@ if ($existingCim -and $existingCim.PathName) {
             $currentTools = @($currentSurface.tools | ForEach-Object { [string]$_ })
             $candidateToolJson = ($candidateTools | ConvertTo-Json -Compress)
             $currentToolJson = ($currentTools | ConvertTo-Json -Compress)
-            $toolsChanged = $candidateToolJson -ne $currentToolJson
+            $toolsChanged = ($candidateToolJson -ne $currentToolJson) -or
+                ([string]$candidateSurface.contractDigest -cne [string]$currentSurface.contractDigest)
             $candidateEpoch = [int]$candidateSurface.surfaceEpoch
             $currentEpoch = [int]$currentSurface.surfaceEpoch
             if ($toolsChanged) {

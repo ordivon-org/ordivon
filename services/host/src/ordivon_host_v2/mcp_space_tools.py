@@ -6,6 +6,10 @@ from typing import Literal
 from mcp.server import MCPServer
 
 from .collaboration_inputs import ParticipationStanding, SpaceInput
+from .collection_pagination import (
+    DEFAULT_COLLECTION_MAX_BYTES,
+    DEFAULT_SPACE_MAX_BYTES,
+)
 from .mcp_domain_errors import _project_domain_errors
 from .social_contracts import (
     ParticipationListResponse,
@@ -15,6 +19,7 @@ from .social_contracts import (
     SpaceSubjectsResponse,
 )
 from .social_store import SocialStore
+from .wire_common import HostCollectionBytes, HostPageLimit, HostSmallPageLimit, HostSpaceBytes
 
 
 def register_space_tools(
@@ -45,9 +50,9 @@ def register_space_tools(
     @_project_domain_errors
     def space_get(
         spaceRef: str,
-        participantLimit: int = 200,
-        topicLimit: int = 200,
-        maxBytes: int = 2_097_152,
+        participantLimit: HostSmallPageLimit = 200,
+        topicLimit: HostSmallPageLimit = 200,
+        maxBytes: HostSpaceBytes = DEFAULT_SPACE_MAX_BYTES,
     ) -> SpaceResponse:
         return social.get_space(
             spaceRef,
@@ -61,10 +66,10 @@ def register_space_tools(
     def space_list(
         actorRef: str | None = None,
         subjectRef: str | None = None,
-        limit: int = 50,
+        limit: HostSmallPageLimit = 50,
         beforeCreatedAt: str | None = None,
         beforeSpaceRef: str | None = None,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> SpaceListResponse:
         return social.list_spaces(
             actor_ref=actorRef,
@@ -80,8 +85,8 @@ def register_space_tools(
     def space_subject_list(
         spaceRef: str,
         afterSubjectRef: str | None = None,
-        limit: int = 100,
-        maxBytes: int = 262_144,
+        limit: HostPageLimit = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> SpaceSubjectsResponse:
         return social.list_space_subjects(
             spaceRef, after_subject_ref=afterSubjectRef, limit=limit, max_bytes=maxBytes
@@ -92,8 +97,8 @@ def register_space_tools(
     def space_participation_list(
         spaceRef: str,
         afterActorRef: str | None = None,
-        limit: int = 100,
-        maxBytes: int = 262_144,
+        limit: HostPageLimit = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> ParticipationListResponse:
         return social.list_participations(
             spaceRef, after_actor_ref=afterActorRef, limit=limit, max_bytes=maxBytes

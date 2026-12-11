@@ -6,8 +6,10 @@ from typing import Annotated, Literal
 from mcp.server import MCPServer
 from pydantic import Field
 
+from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES
 from .mcp_domain_errors import _project_domain_errors
 from .postgres_bounds import HOST_WIRE_INT_MAX
+from .wire_common import HostCollectionBytes, HostSmallPageLimit
 from .work_contracts import WorkListResponse, WorkResponse
 from .work_inputs import WorkCreateInput, WorkSnapshotInput, WorkState
 from .work_store import WorkStore
@@ -15,7 +17,6 @@ from .work_store import WorkStore
 # Exact Host CAS identities and inventory limits use bounded strict integers.
 PositiveWorkRevision = Annotated[int, Field(strict=True, ge=1, le=HOST_WIRE_INT_MAX)]
 AdvancableWorkRevision = Annotated[int, Field(strict=True, ge=1, le=HOST_WIRE_INT_MAX - 1)]
-PositiveWorkListLimit = Annotated[int, Field(strict=True, ge=1, le=200)]
 
 
 def register_work_tools(
@@ -51,10 +52,10 @@ def register_work_tools(
     @_project_domain_errors
     def work_list(
         state: Literal["open", "completed", "abandoned"] | None = None,
-        limit: PositiveWorkListLimit = 50,
+        limit: HostSmallPageLimit = 50,
         beforeUpdatedAt: str | None = None,
         beforeWorkRef: str | None = None,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> WorkListResponse:
         return work.list_works(
             state=state,

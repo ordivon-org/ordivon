@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "kind": "ordivon.mcp-tool-surface",
   "service": "ordivon-host-v2",
-  "packageVersion": "0.10.2",
-  "surfaceEpoch": 10,
+  "packageVersion": "0.10.3",
+  "surfaceEpoch": 11,
   "tools": [
     "actor.declare",
     "attention.ack",
@@ -37,5 +37,5 @@
     "work.list",
     "work.snapshot.commit"
   ],
-  "contractDigest": "sha256:2d1ae403936a5ef2705b913a414222c5942d99c7edc902c2c6fcb67b2eabd57b"
+  "contractDigest": "sha256:1f143cad9aab3ea48c4b68f81b75897fa70859d3c39018d17ad528e3a45c6f27"
 }
