@@ -175,7 +175,7 @@ def test_agent_compact_source_impact_cli_keeps_exact_native_change(
     normal = json.loads(capsys.readouterr().out)
     assert normal == sample
 
-def test_agent_native_source_path_to_owner_to_single_contract() -> None:
+def test_agent_native_source_path_returns_exact_git_facts() -> None:
     """Path lookup is an exact-source address, not an inferred effect owner."""
     import subprocess
 
@@ -183,65 +183,22 @@ def test_agent_native_source_path_to_owner_to_single_contract() -> None:
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
     ).strip()
     path = "services/gateway/src/ordivon_gateway/logic/routing.py"
-    result = module.inspect_owner_source_path(
+    result = module.inspect_source_path(
         source_revision=revision, source_path=path, root=ROOT,
     )
     assert result["sourceCut"] == revision
     assert result["sourceIdentity"].startswith("100644:blob:")
     assert result["sourceMembershipStanding"] == "TRACKED_SOURCE"
-    assert [owner["name"] for owner in result["ownerPartitions"]] == ["gateway"]
-    assert result["ownerPartitions"][0]["verifyTask"] == "gateway:verify"
-    assert result["legoDiscoveryStanding"] == "DECLARED_ANCHOR_PARTIAL"
+    assert result["truthRole"] == "IMMUTABLE_GIT_AND_NATIVE_SOURCE_DECLARATIONS_ONLY"
     assert result["consumerProofStanding"] == "UNKNOWN"
     assert result["proofReuseAdmissible"] is False
     assert "ACTUAL_CONSUMER" in result["unverifiedFacets"]
     assert "FORMAL_PROOF" in result["unverifiedFacets"]
     assert "INSTALLED" in result["unverifiedFacets"]
-    refs = {item["ref"] for item in result["declaredLegoAnchors"]}
-    assert "services/gateway/planning/lego-plan-r1.json#G01" in refs
-    for ref in refs:
-        detailed = module.inspect_owner_lego_contract(
-            source_revision=revision, node_ref=ref, root=ROOT,
-        )
-        assert detailed["declaredRoles"]["responsibility"]
-        assert detailed["proofReuseAdmissible"] is False
-    assert len(json.dumps(result)) < len(json.dumps(
-        module.project_owner_lego_source_graph(ROOT, source_revision=revision)
-    )) // 3
-
-
-def test_agent_native_repo_navigation_fallback_is_not_registered_authority() -> None:
-    """Repo CLI lookup has a useful navigational fallback, not an Owner grant."""
-    import subprocess
-
-    revision = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
-    ).strip()
-    fallback = module.inspect_owner_source_path(
-        source_revision=revision,
-        source_path="tools/repo/source_history_legos.py",
-        root=ROOT,
-    )
-    assert fallback["ownerPartitions"] == [{
-        "name": "tools/repo",
-        "root": "tools/repo/",
-        "registrationStanding": "REPO_MECHANICS_FALLBACK_NOT_REGISTERED",
-        "verifyTask": "repo:ci",
-        "queueVerifyTask": "repo:ci",
-    }]
-    assert fallback["sourceMembershipStanding"] == "TRACKED_SOURCE"
-    assert fallback["consumerProofStanding"] == "UNKNOWN"
-    assert fallback["proofReuseAdmissible"] is False
-
-    real = module.inspect_owner_source_path(
-        source_revision=revision,
-        source_path="services/gateway/src/ordivon_gateway/logic/routing.py",
-        root=ROOT,
-    )
-    assert real["ownerPartitions"][0]["registrationStanding"] == (
-        "REGISTERED_VERIFICATION_OWNER_AT_SOURCECUT"
-    )
-    assert real["ownerPartitions"][0]["verifyTask"] == "gateway:verify"
+    assert "ownerPartitions" not in result
+    assert "declaredLegoAnchors" not in result
+    assert "legoDiscoveryStanding" not in result
+    assert "nextOperation" not in result
 
 
 def test_agent_native_unknown_path_does_not_upgrade_no_consumer() -> None:
@@ -250,53 +207,24 @@ def test_agent_native_unknown_path_does_not_upgrade_no_consumer() -> None:
     revision = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
     ).strip()
-    missing = module.inspect_owner_source_path(
+    missing = module.inspect_source_path(
         source_revision=revision,
         source_path="services/gateway/src/unseen_dynamic_consumer.py",
         root=ROOT,
     )
     assert missing["sourceIdentity"] is None
     assert missing["sourceMembershipStanding"] == "ABSENT_AT_SOURCECUT"
-    assert missing["legoDiscoveryStanding"] == "UNKNOWN_UNINDEXED"
-    assert missing["declaredLegoAnchors"] == []
     assert missing["consumerProofStanding"] == "UNKNOWN"
-    assert missing["ownerPartitions"][0]["name"] == "gateway"
 
     # The two-file portable Agent Plugin is a Repo partition, not an
     # autonomous runtime or control-plane authority.
-    plugin = module.inspect_owner_source_path(
+    plugin = module.inspect_source_path(
         source_revision=revision,
         source_path="extensions/ordivon-control-plane/plugin.json",
         root=ROOT,
     )
-    assert plugin["ownerPartitions"][0]["name"] == "control-plugin"
     assert plugin["sourceIdentity"].startswith("100644:blob:")
-    assert plugin["legoDiscoveryStanding"] == "UNKNOWN_UNINDEXED"
     assert plugin["proofReuseAdmissible"] is False
-
-
-def test_agent_native_owner_query_uses_typed_task_and_fallback() -> None:
-    import subprocess
-
-    revision = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
-    ).strip()
-    host = module.inspect_owner_source_path(
-        source_revision=revision, source_path="services/host/README.md", root=ROOT,
-    )
-    assert host["ownerPartitions"] == [{
-        "name": "host", "root": "services/host/",
-        "registrationStanding": "REGISTERED_VERIFICATION_OWNER_AT_SOURCECUT",
-        "verifyTask": "host:verify", "queueVerifyTask": "host:queue",
-    }]
-    mechanics = module.inspect_owner_source_path(
-        source_revision=revision, source_path="tools/repo/affected_owners.py", root=ROOT,
-    )
-    assert mechanics["ownerPartitions"] == [{
-        "name": "tools/repo", "root": "tools/repo/",
-        "registrationStanding": "REPO_MECHANICS_FALLBACK_NOT_REGISTERED",
-        "verifyTask": "repo:ci", "queueVerifyTask": "repo:ci",
-    }]
 
 
 def test_agent_native_path_rejects_unqualified_identity_or_mode() -> None:
@@ -309,16 +237,16 @@ def test_agent_native_path_rejects_unqualified_identity_or_mode() -> None:
                       "services/gateway/../host/test.py",
                       "services//gateway/a.py", "services\\gateway\\a.py"):
         with pytest.raises(module.ArchitectureDocsError, match="canonical"):
-            module.inspect_owner_source_path(
+            module.inspect_source_path(
                 source_revision=revision, source_path=candidate, root=ROOT,
             )
     with pytest.raises(module.ArchitectureDocsError, match="exact 40-hex"):
-        module.inspect_owner_source_path(
+        module.inspect_source_path(
             source_revision="origin/main",
             source_path="services/gateway/README.md", root=ROOT,
         )
     bad_mode = module.main([
-        "--inspect-owner-path", "services/gateway/README.md",
+        "--inspect-source-path", "services/gateway/README.md",
         "--source-revision", revision, "--compare-source-revision", revision,
     ])
     assert bad_mode == 2
@@ -331,13 +259,11 @@ def test_agent_native_portable_plugin_manifest_is_a_native_contract_carrier() ->
     cut = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
     ).strip()
-    manifest = module.inspect_owner_source_path(
+    manifest = module.inspect_source_path(
         source_revision=cut,
         source_path="extensions/ordivon-control-plane/plugin.json",
         root=ROOT,
     )
-    assert manifest["ownerPartitions"][0]["name"] == "control-plugin"
-    assert manifest["legoDiscoveryStanding"] == "UNKNOWN_UNINDEXED"
     assert manifest["nativeContractCarrier"] == {
         "standing": "NATIVE_JSON_SCHEMA_DECLARATION_ONLY",
         "schemaUri": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
@@ -346,7 +272,7 @@ def test_agent_native_portable_plugin_manifest_is_a_native_contract_carrier() ->
     }
     assert manifest["proofReuseAdmissible"] is False
     assert manifest["consumerProofStanding"] == "UNKNOWN"
-    declared = module.inspect_owner_source_path(
+    declared = module.inspect_source_path(
         source_revision=cut,
         source_path="extensions/ordivon-control-plane/mcp.json",
         root=ROOT,
@@ -357,8 +283,7 @@ def test_agent_native_portable_plugin_manifest_is_a_native_contract_carrier() ->
     assert declared["nativeContractCarrier"]["declaredMcpServerKeys"] == [
         "ordivon-gateway"
     ]
-    assert "DECLARED_ANCHOR_PARTIAL" == declared["legoDiscoveryStanding"]
-    # Native declarative fact and existing R2.1 plan anchor are independent.
+    assert "declaredLegoAnchors" not in declared
     assert declared["proofReuseAdmissible"] is False
     assert sorted(p.name for p in (ROOT / "extensions/ordivon-control-plane").iterdir()) == [
         "mcp.json", "plugin.json"
@@ -372,21 +297,20 @@ def test_agent_native_json_schema_source_query_never_infers_consumers() -> None:
     cut = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
     ).strip()
-    plain = module.inspect_owner_source_path(
+    plain = module.inspect_source_path(
         source_revision=cut,
         source_path="services/gateway/src/ordivon_gateway/logic/routing.py",
         root=ROOT,
     )
     assert plain["nativeContractCarrier"] is None
     assert plain["gitEntryStanding"] == "REGULAR_BLOB"
-    missing = module.inspect_owner_source_path(
+    missing = module.inspect_source_path(
         source_revision=cut,
         source_path="extensions/ordivon-control-plane/missing.json",
         root=ROOT,
     )
     assert missing["nativeContractCarrier"] is None
     assert missing["gitEntryStanding"] == "ABSENT_FROM_GIT_CUT"
-    assert missing["legoDiscoveryStanding"] == "UNKNOWN_UNINDEXED"
     assert missing["consumerProofStanding"] == "UNKNOWN"
     assert missing["proofReuseAdmissible"] is False
 
@@ -411,7 +335,7 @@ def test_native_schema_hint_refuses_symlink_and_gitlink_bytes() -> None:
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
     ).strip()
     with pytest.raises(module.ArchitectureDocsError, match="canonical"):
-        module.inspect_owner_source_path(
+        module.inspect_source_path(
             source_revision=cut, source_path="extensions/" + chr(0) + "/plugin.json",
             root=ROOT,
         )
@@ -534,21 +458,15 @@ def test_native_module_manifest_existing_consumer_at_disposable_source_cut(tmp_p
     git("init", "-q")
     git("config", "user.name", "Native module fixture")
     git("config", "user.email", "fixture@local.invalid")
-    plan_path = "packages/composition/planning/lego-plan-r1.json"
-    plan = json.loads((ROOT / plan_path).read_bytes())
     paths = {
-        plan_path, "tools/repo/owners.toml",
         "packages/composition/pyproject.toml", "apps/web/package.json",
         "services/runtime/crates/ordivon-runtime-core/Cargo.toml",
-        *module.validate_owner_lego_source_evidence(ROOT, plan_path, plan),
     }
     for relative in paths:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / relative).read_bytes())
-    (tmp_path / "tools/repo/check_architecture_docs.py").write_text(
-        f"OWNER_LEGO_PLANS = ({plan_path!r},)" + chr(10)
-    )
+    # Neither the central registry nor any Owner manifest is present.
     git("add", ".")
     git("commit", "-qm", "native manifest consumer fixture")
     cut = git("rev-parse", "HEAD")
@@ -558,25 +476,30 @@ def test_native_module_manifest_existing_consumer_at_disposable_source_cut(tmp_p
         ("services/runtime/crates/ordivon-runtime-core/Cargo.toml", "ordivon-runtime-core"),
     ]
     for path, name in cases:
-        result = module.inspect_owner_source_path(
+        result = module.inspect_source_path(
             source_revision=cut, source_path=path, root=tmp_path,
         )
         assert result["nativeModuleDeclaration"]["name"] == name
         assert result["sourceCut"] == cut
-        assert result["ownerPartitions"]
         assert result["consumerProofStanding"] == "UNKNOWN"
         assert result["proofReuseAdmissible"] is False
         assert result["nativeModuleDeclaration"]["sourceIdentity"] == result["sourceIdentity"]
         # Uncommitted package content is not an immutable declaration.
         (tmp_path / path).write_text("uncommitted invalid data")
-        assert module.inspect_owner_source_path(
+        assert module.inspect_source_path(
             source_revision=cut, source_path=path, root=tmp_path,
         ) == result
-    missing = module.inspect_owner_source_path(
+    missing = module.inspect_source_path(
         source_revision=cut, source_path="apps/web/missing/package.json", root=tmp_path,
     )
     assert missing["nativeModuleDeclaration"] is None
     assert missing["consumerProofStanding"] == "UNKNOWN"
+    for noncommit in (git("rev-parse", "HEAD^{tree}"),
+                      git("rev-parse", "HEAD:apps/web/package.json")):
+        with pytest.raises(module.ArchitectureDocsError, match="exact Git SourceCut"):
+            module.inspect_source_path(
+                source_revision=noncommit, source_path=cases[1][0], root=tmp_path,
+            )
 
 
 def test_native_module_projection_preserves_dynamic_python_unknown(tmp_path):
@@ -615,33 +538,25 @@ def test_native_batch_source_paths_matches_single_consumer(monkeypatch, capsys):
         "services/gateway/src/unseen_dynamic_consumer.py",
     ]
     paths.append(paths[0])
-    expected = [module.inspect_owner_source_path(source_revision=cut, source_path=p, root=ROOT) for p in paths]
-    original = module.project_owner_lego_source_graph
-    calls = []
+    expected = [module.inspect_source_path(source_revision=cut, source_path=p, root=ROOT) for p in paths]
+    def forbidden(*args, **kwargs):
+        pytest.fail("native source query must not construct a LEGO graph")
 
-    def counted(*args, **kwargs):
-        calls.append(1)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", counted)
-    actual = module.inspect_owner_source_paths(source_revision=cut, source_paths=paths, root=ROOT)
+    monkeypatch.setattr(module, "project_owner_lego_source_graph", forbidden)
+    from tools.repo import source_history_legos
+    monkeypatch.setattr(source_history_legos, "source_owners", forbidden)
+    actual = module.inspect_source_paths(source_revision=cut, source_paths=paths, root=ROOT)
     assert actual == expected
-    assert len(calls) == 1
     assert all(r["proofReuseAdmissible"] is False and r["consumerProofStanding"] == "UNKNOWN" for r in actual)
-    calls.clear()
     args = ["--source-revision", cut]
     for path in paths:
-        args.extend(["--inspect-owner-path", path])
+        args.extend(["--inspect-source-path", path])
     assert module.main(args) == 0
     assert json.loads(capsys.readouterr().out) == expected
-    assert len(calls) == 1
-    calls.clear()
     with pytest.raises(module.ArchitectureDocsError, match="canonical"):
-        module.inspect_owner_source_paths(source_revision=cut, source_paths=[paths[0], "../invalid"], root=ROOT)
-    assert not calls
+        module.inspect_source_paths(source_revision=cut, source_paths=[paths[0], "../invalid"], root=ROOT)
     with pytest.raises(module.ArchitectureDocsError, match="at least one"):
-        module.inspect_owner_source_paths(source_revision=cut, source_paths=[], root=ROOT)
-    assert not calls
+        module.inspect_source_paths(source_revision=cut, source_paths=[], root=ROOT)
 
 
 @pytest.mark.parametrize(
