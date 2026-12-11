@@ -153,7 +153,14 @@ def materialize(
 
     skill_rows = []
     for skill in skills:
-        package_manifest = tree_manifest(skill)
+        # Bind each Skill receipt to the same staged bytes as the output tree.
+        # Source directories may have changed since publication.
+        prefix = f"skills/{skill.name}/"
+        package_manifest = [
+            {**row, "path": str(row["path"]).removeprefix(prefix)}
+            for row in final_manifest
+            if str(row["path"]).startswith(prefix)
+        ]
         skill_rows.append(
             {
                 "name": skill.name,
