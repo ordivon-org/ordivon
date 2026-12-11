@@ -15,6 +15,9 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from artifact_core.contracts import FileCommitment
+from artifact_core.input_snapshot import stage_verified_input
+from artifact_verification.request_inputs import bind_request_inputs
 from scripts import artifact_verify
 
 
@@ -67,7 +70,7 @@ def build_bundle(request_path: Path, destination: Path) -> dict[str, Any]:
     if failures:
         raise ValueError(f"invalid verification request: {failures}")
     if destination.exists():
-        raise FileExistsError(f"portable Artifact destination already exists: {destination}")
+        return _reuse_existing_bundle(original, request_raw, destination)
 
     with tempfile.TemporaryDirectory(prefix="artifact-portable-build-") as temp:
         scratch = Path(temp)
@@ -149,6 +152,54 @@ def build_bundle(request_path: Path, destination: Path) -> dict[str, Any]:
     }
 
 
+
+def _reuse_existing_bundle(
+    original: dict[str, Any], request_raw: bytes, destination: Path,
+) -> dict[str, Any]:
+    """Settle the same exact request without replacing the existing archive."""
+    try:
+        commitment = FileCommitment.from_path(destination)
+        profile_id = original["profile"]["id"]
+        binding = artifact_verify.BINDING_REGISTRY.resolve(profile_id, "verify")
+        profile = artifact_verify.PROFILE_REGISTRY.resolve(profile_id)
+        with tempfile.TemporaryDirectory(prefix="artifact-portable-reuse-") as temp:
+            scratch = Path(temp)
+            # Retain the original build admission semantics: current requested
+            # source/Profile/contract must still bind. Relocated-only verification
+            # remains a separate operation and does not require source paths.
+            source_root = scratch / "source"
+            source_root.mkdir()
+            inputs = bind_request_inputs(
+                original, binding, profile, artifact_verify.PROFILE_ROOT, source_root
+            )
+            archive_root = scratch / "archive"
+            archive_root.mkdir()
+            frozen = stage_verified_input(
+                commitment.path, commitment.sha256, archive_root, role="subject"
+            )
+            checked = verify_bundle(
+                frozen.path, expected_request_sha256=_sha(request_raw)
+            )
+            if checked.get("status") != "PASS" or checked.get("profileVerificationComplete") is not True:
+                raise ValueError(f"existing archive not qualified: {checked.get('failures', [])}")
+            issues = inputs.recheck_legacy()
+            if issues:
+                raise ValueError(f"source admission drift: {issues}")
+            with zipfile.ZipFile(frozen.path) as archive:
+                file_count = len(_safe_archive_members(archive))
+            # Bind the result to the actual still-existing target bytes, not
+            # only to a previously accepted path or historical PASS report.
+            commitment.verify()
+        return {
+            "status": "PASS", "profileVerificationComplete": True,
+            "bundlePath": str(destination), "bundleSha256": commitment.sha256,
+            "fileCount": file_count, "subject": checked["subject"],
+            "boundary": "Exact existing archive freshly reverified; no archive rewrite or domain acceptance.",
+        }
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, zipfile.BadZipFile) as error:
+        raise ValueError(f"existing portable Artifact cannot be reused: {error}") from error
+
+
 def _safe_archive_members_from_paths(payloads: dict[str, bytes]) -> None:
     for name in payloads:
         parts = PurePosixPath(name).parts
@@ -159,7 +210,9 @@ def _safe_archive_members_from_paths(payloads: dict[str, bytes]) -> None:
             raise ValueError(f"unsafe Artifact bundle member: {name}")
 
 
-def verify_bundle(bundle_path: Path) -> dict[str, Any]:
+def verify_bundle(
+    bundle_path: Path, *, expected_request_sha256: str | None = None,
+) -> dict[str, Any]:
     """Independently reverify a relocated archive through current native tooling.
 
     Original request paths are historical evidence only. Extract exactly the
@@ -191,6 +244,8 @@ def verify_bundle(bundle_path: Path) -> dict[str, Any]:
             subject_raw = checked_bytes(subject_ref)
             profile_raw = checked_bytes(profile_ref)
             original_raw = checked_bytes(manifest["originalRequest"])
+            if expected_request_sha256 is not None and _sha(original_raw) != expected_request_sha256:
+                raise ValueError("existing portable bundle binds a different original request")
             old_report = _json(checked_bytes(manifest["verificationReport"]))
             if (
                 old_report.get("status") != "PASS"
