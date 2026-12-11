@@ -9,9 +9,11 @@ subject/referrer remains discoverable through ORAS after service lifecycle opera
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.request
@@ -26,8 +28,6 @@ MATERIALIZED_QUADLET = Path("/etc/containers/systemd/ordivon-artifact-v2-zot-r1.
 STORAGE = Path("/root/.local/share/ordivon-workstation/artifact-v2-zot-r1")
 SERVICE = "ordivon-artifact-v2-zot-r1.service"
 CONTAINER = "ordivon-artifact-v2-zot-r1"
-IMAGE = "ghcr.io/project-zot/zot-linux-amd64@sha256:95a837a0afacf5b7edc0c92493f04beee6891989b8d2fd50a00cf65a1e6d4fd5"
-IMAGE_DIGEST = "sha256:95a837a0afacf5b7edc0c92493f04beee6891989b8d2fd50a00cf65a1e6d4fd5"
 ORAS = Path(os.environ.get("ARTIFACT_ORAS", "/opt/ordivon/external/oras/1.3.4/bin/oras"))
 BASE_URL = "http://127.0.0.1:5080"
 
@@ -46,6 +46,21 @@ def run(args: list[str], *, timeout: int = 30) -> subprocess.CompletedProcess[st
 
 def check(checks: list[dict[str, Any]], name: str, ok: bool, **details: Any) -> None:
     checks.append({"name": name, "status": "PASS" if ok else "FAIL", **details})
+
+
+def pinned_zot_image(text: str) -> tuple[str, str]:
+    # Quadlet permits repeated options such as Volume. Image and Pull are scalar.
+    spec = configparser.ConfigParser(strict=False, interpolation=None, delimiters=("=",), default_section="")
+    spec.optionxform = str
+    spec.read_string(text)
+    container = spec["Container"]
+    image = container["Image"]
+    repo, _, digest = image.partition("@")
+    if (repo != "ghcr.io/project-zot/zot-linux-amd64"
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None
+            or container.get("Pull") != "never"):
+        raise ValueError("expected the official linux-amd64 Zot image by sha256 with Pull=never")
+    return image, digest
 
 
 def static_configuration_checks() -> list[dict[str, Any]]:
@@ -69,9 +84,8 @@ def static_configuration_checks() -> list[dict[str, Any]]:
 
     try:
         text = SOURCE_QUADLET.read_text()
+        pinned_zot_image(text)
         required = [
-            f"Image={IMAGE}",
-            "Pull=never",
             "Network=host",
             "ReadOnly=true",
             "Volume=/etc/ordivon/artifact-v2/zot/config.json:/etc/zot/config.json:ro",
@@ -95,6 +109,11 @@ def http_json(path: str) -> Any:
 
 def runtime_checks(smoke_subject_digest: str | None, smoke_referrer_digest: str | None) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
+    try:
+        image_ref, image_digest = pinned_zot_image(SOURCE_QUADLET.read_text())
+    except (OSError, ValueError, KeyError, configparser.Error) as exc:
+        check(checks, "pinned-image-present", False, error=str(exc))
+        return checks
     for source, materialized, name in [
         (SOURCE_CONFIG, MATERIALIZED_CONFIG, "config-materialization"),
         (SOURCE_QUADLET, MATERIALIZED_QUADLET, "quadlet-materialization"),
@@ -123,7 +142,7 @@ def runtime_checks(smoke_subject_digest: str | None, smoke_referrer_digest: str 
             mounts = json.loads(mounts_json)
             pairs = {(m.get("Source"), m.get("Destination"), bool(m.get("RW"))) for m in mounts}
             inspect_ok = (
-                image == IMAGE
+                image == image_ref
                 and network == "host"
                 and readonly is True
                 and (str(MATERIALIZED_CONFIG), "/etc/zot/config.json", False) in pairs
@@ -134,9 +153,9 @@ def runtime_checks(smoke_subject_digest: str | None, smoke_referrer_digest: str 
             inspect_details["parseError"] = str(exc)
     check(checks, "podman-carrier-boundary", inspect_ok, **inspect_details)
 
-    image = run(["podman", "image", "inspect", IMAGE, "--format", "{{.Digest}}"])
+    image = run(["podman", "image", "inspect", image_ref, "--format", "{{.Digest}}"])
     observed_digest = image.stdout.strip()
-    check(checks, "pinned-image-present", image.returncode == 0 and observed_digest == IMAGE_DIGEST, digest=observed_digest, stderr=image.stderr.strip())
+    check(checks, "pinned-image-present", image.returncode == 0 and observed_digest == image_digest, digest=observed_digest, stderr=image.stderr.strip())
 
     listen = run(["ss", "-ltn"])
     lines = [line for line in listen.stdout.splitlines() if ":5080" in line]
