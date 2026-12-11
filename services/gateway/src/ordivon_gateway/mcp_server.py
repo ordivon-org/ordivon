@@ -195,6 +195,7 @@ def build_server(
         stdoutLimitBytes: int | None = None,
         stderrLimitBytes: int | None = None,
         authorityReferences: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
         ctx: Context = None,
     ) -> ExecutionReceipt:
         """Submit one Owner operation. Preserve capability and requestId for reattachment.
@@ -202,7 +203,9 @@ def build_server(
         Use capability.describe to discover current provider contexts. For
         execution.linux and execution.harness, context is a provider-defined string
         (not an object); for execution.windows, context may be a provider-defined
-        string or object. A receipt is admission/observation, not business completion.
+        string or object. Optional budget is the native Runtime execution budget;
+        Runtime validates provider support and scheduling constraints. A receipt
+        is admission/observation, not business completion.
         """
         if require_http_execution_identity:
             _require_http_execution_identity(ctx)
@@ -221,6 +224,7 @@ def build_server(
                 stdout_limit_bytes=stdoutLimitBytes,
                 stderr_limit_bytes=stderrLimitBytes,
                 authority_references=authorityReferences,
+                budget=budget,
             )
         )
 

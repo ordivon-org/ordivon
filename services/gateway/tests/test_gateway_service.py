@@ -1135,3 +1135,69 @@ def test_artifact_read_invalid_local_cursor_never_calls_owner(offset, max_bytes)
             )
         )
     assert caller.calls == []
+
+
+def test_execution_submit_preserves_native_budget_via_mcp_owner_call() -> None:
+    caller = FakeOwnerCaller()
+    caller.responses[("runtime.linux", "workspace.exec")] = {
+        "jobId": "job-scope",
+        "status": "accepted",
+        "executionTerminal": False,
+        "deliveryDisposition": "in_progress",
+    }
+    budget = {
+        "scheduling": {
+            "resources": {
+                "cpuMillis": 100,
+                "memoryBytes": 134217728,
+                "pids": 16,
+                "ioIntensive": False,
+            },
+            "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
+        },
+    }
+
+    async def scenario() -> None:
+        async with Client(build_server(GatewayService(caller)), raise_exceptions=True) as client:
+            tools = await client.list_tools()
+            submit = next(t for t in tools.tools if t.name == "execution.submit")
+            assert "budget" in submit.input_schema["properties"]
+            result = await client.call_tool(
+                "execution.submit",
+                {
+                    "capability": "execution.linux",
+                    "requestId": "scoped-reader",
+                    "workspaceId": "ws-source",
+                    "executable": "/usr/bin/rg",
+                    "args": ["--fixed-strings", "needle", "services"],
+                    "budget": budget,
+                },
+            )
+            assert not result.is_error
+
+    asyncio.run(scenario())
+    assert len(caller.calls) == 1
+    owner, tool, payload = caller.calls[0]
+    assert (owner, tool) == ("runtime.linux", "workspace.exec")
+    assert payload["execution"]["budget"] == budget
+    assert payload["execution"]["budget"] is not budget
+
+
+def test_execution_submit_omitted_budget_preserves_original_wire_identity() -> None:
+    caller = FakeOwnerCaller()
+    caller.responses[("runtime.linux", "workspace.exec")] = {
+        "jobId": "job-old",
+        "status": "accepted",
+        "executionTerminal": False,
+        "deliveryDisposition": "in_progress",
+    }
+    asyncio.run(
+        GatewayService(caller).execution_submit(
+            capability="execution.linux",
+            request_id="old",
+            workspace_id="ws-old",
+            executable="/usr/bin/true",
+            args=[],
+        )
+    )
+    assert "budget" not in caller.calls[0][2]["execution"]

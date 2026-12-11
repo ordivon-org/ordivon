@@ -432,3 +432,53 @@ def test_native_deployment_fence_wire_roundtrip(structured):
     assert len(owner.calls) == 3
     assert all(call == owner.calls[0] for call in owner.calls)
     assert len(owner.committed) == 1
+
+
+
+def test_native_budget_and_lease_survive_qualified_retry_through_mcp() -> None:
+    from mcp import Client
+
+    from ordivon_gateway.mcp_server import build_server
+
+    owner = DeploymentFenceOwner(2)
+    budget = {
+        "scheduling": {
+            "resources": {"cpuMillis": 400, "memoryBytes": 268435456,
+                          "pids": 16, "ioIntensive": False},
+            "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
+        },
+    }
+
+    async def scenario():
+        async with Client(build_server(GatewayService(owner)), raise_exceptions=True) as client:
+            result = await client.call_tool("execution.submit", {
+                "capability": "execution.linux", "requestId": "bounded-reader-retry",
+                "workspaceId": "ws-original", "executable": "/usr/bin/printf",
+                "args": ["original"], "budget": budget,
+            })
+            assert not result.is_error
+    asyncio.run(scenario())
+    assert len(owner.calls) == 3
+    assert len(owner.committed) == 1
+    assert all(call == owner.calls[0] for call in owner.calls)
+    assert all(call[2]["execution"]["budget"] == budget for call in owner.calls)
+
+
+def test_caller_budget_mutation_does_not_change_frozen_retry_payload() -> None:
+    budget = {"scheduling": {"resources": {"memoryBytes": 268435456},
+              "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []}}}
+    expected = json.loads(json.dumps(budget))
+
+    class MutatingCaller(DeploymentFenceOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            if self.remaining:
+                budget["scheduling"]["resources"]["memoryBytes"] = 134217728
+                budget["scheduling"]["workspaceAccess"]["readPaths"].append("other")
+            return await super().call_tool(owner_id, tool_name, arguments)
+
+    owner = MutatingCaller(1)
+    receipt = asyncio.run(_submit(GatewayService(owner), "frozen-budget", budget=budget))
+    assert receipt.native_id == "job-original-1"
+    assert budget != expected
+    assert len(owner.calls) == 2
+    assert all(call[2]["execution"]["budget"] == expected for call in owner.calls)
