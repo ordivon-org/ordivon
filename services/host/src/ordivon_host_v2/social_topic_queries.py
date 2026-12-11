@@ -14,6 +14,7 @@ from typing import Any
 import psycopg
 
 from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
     DEFAULT_COLLECTION_MAX_BYTES,
     DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     MIN_MESSAGE_COLLECTION_MAX_BYTES,
@@ -46,7 +47,7 @@ class SocialTopicReadQueries:
         max_bytes: int = DEFAULT_COLLECTION_MAX_BYTES,
         include_archived: bool = False,
     ) -> dict[str, Any]:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
         if type(include_archived) is not bool:
@@ -103,7 +104,7 @@ class SocialTopicReadQueries:
         limit: int = 50,
         max_bytes: int = DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     ) -> dict[str, Any]:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         if type(after_sequence) is not int or not 0 <= after_sequence <= HOST_WIRE_INT_MAX:
             raise InvalidArgumentError("after_sequence must be non-negative within JSON safe integer range")

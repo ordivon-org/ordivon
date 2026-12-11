@@ -28,6 +28,8 @@ from .wire_common import (
     ExactCursorWire,
     HostCollectionBytes,
     HostMessageCollectionBytes,
+    HostPageLimit,
+    HostSmallPageLimit,
     NonnegativeHostInteger,
     PositivePostgresReadSelector,
 )
@@ -88,7 +90,7 @@ def register_message_tools(
         spaceRef: str | None = None,
         topicRef: str | None = None,
         beforeSequence: PositivePostgresReadSelector | None = None,
-        limit: int = 50,
+        limit: HostSmallPageLimit = 50,
         maxBytes: HostMessageCollectionBytes = DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     ) -> MessageSearchResponse:
         return social.search_messages(
@@ -131,7 +133,7 @@ def register_message_tools(
         ]
         | None = None,
         afterChangeSequence: ExactCursorWire = 0,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> MessageRelationsResponse:
         return social.list_message_relations(

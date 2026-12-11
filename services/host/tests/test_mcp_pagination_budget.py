@@ -106,3 +106,45 @@ def test_native_sdk_exposes_and_enforces_all_pagination_budgets():
                         assert type(calls.pop()) is int
 
     asyncio.run(scenario())
+
+
+def test_native_sdk_exposes_and_enforces_all_pagination_item_limits():
+    small = {"work.list", "space.list", "message.search"}
+
+    async def scenario():
+        async with Client(
+            build_server("postgresql://unused.invalid"), raise_exceptions=False
+        ) as client:
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            count = 0
+            for name, owner, method, args, _minimum, _default in CASES:
+                fields = (
+                    (
+                        ("participantLimit", "participant_limit", 200),
+                        ("topicLimit", "topic_limit", 200),
+                    )
+                    if name == "space.get"
+                    else (("limit", "limit", 200 if name in small else 500),)
+                )
+                for field, key, maximum in fields:
+                    count += 1
+                    spec = tools[name].input_schema["properties"][field]
+                    assert (spec["minimum"], spec["maximum"]) == (1, maximum), name
+                    calls = []
+
+                    def witness(*_args, **kwargs):
+                        calls.append(kwargs[key])
+                        raise RuntimeError("owner reached; DB deliberately not opened")
+
+                    with patch.object(owner, method, witness):
+                        for invalid in (0, maximum + 1, True, 1.0, "1"):
+                            result = await client.call_tool(name, {**args, field: invalid})
+                            assert result.is_error and not calls, (name, invalid, calls)
+                        for valid in (1, maximum, None):
+                            payload = args if valid is None else {**args, field: valid}
+                            await client.call_tool(name, payload)
+                            assert calls == [spec["default"] if valid is None else valid]
+                            assert type(calls.pop()) is int
+            assert count == 14
+
+    asyncio.run(scenario())

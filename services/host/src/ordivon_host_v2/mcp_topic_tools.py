@@ -23,6 +23,7 @@ from .wire_common import (
     ExactCursorWire,
     HostCollectionBytes,
     HostMessageCollectionBytes,
+    HostPageLimit,
     NonnegativeHostInteger,
 )
 
@@ -82,7 +83,7 @@ def register_topic_tools(
     def topic_list(
         spaceRef: str,
         afterTopicRef: str | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
         includeArchived: bool = False,
     ) -> TopicListResponse:
@@ -117,7 +118,7 @@ def register_topic_tools(
     def topic_resume(
         topicRef: str,
         afterSequence: ExactCursorWire = 0,
-        limit: int = 50,
+        limit: HostPageLimit = 50,
         maxBytes: HostMessageCollectionBytes = DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     ) -> TopicResumeResponse:
         return social.resume_topic(

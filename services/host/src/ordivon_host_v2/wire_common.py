@@ -5,10 +5,12 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
     MAX_COLLECTION_MAX_BYTES,
     MIN_COLLECTION_MAX_BYTES,
     MIN_MESSAGE_COLLECTION_MAX_BYTES,
     MIN_SPACE_MAX_BYTES,
+    SMALL_COLLECTION_MAX_ITEMS,
 )
 from .postgres_bounds import HOST_WIRE_INT_MAX, POSTGRES_BIGINT_MAX
 
@@ -34,3 +36,7 @@ HostMessageCollectionBytes = Annotated[
 HostSpaceBytes = Annotated[
     int, Field(strict=True, ge=MIN_SPACE_MAX_BYTES, le=MAX_COLLECTION_MAX_BYTES)
 ]
+
+
+HostSmallPageLimit = Annotated[int, Field(strict=True, ge=1, le=SMALL_COLLECTION_MAX_ITEMS)]
+HostPageLimit = Annotated[int, Field(strict=True, ge=1, le=COLLECTION_MAX_ITEMS)]

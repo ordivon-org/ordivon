@@ -19,7 +19,7 @@ from .social_contracts import (
     SpaceSubjectsResponse,
 )
 from .social_store import SocialStore
-from .wire_common import HostCollectionBytes, HostSpaceBytes
+from .wire_common import HostCollectionBytes, HostPageLimit, HostSmallPageLimit, HostSpaceBytes
 
 
 def register_space_tools(
@@ -50,8 +50,8 @@ def register_space_tools(
     @_project_domain_errors
     def space_get(
         spaceRef: str,
-        participantLimit: int = 200,
-        topicLimit: int = 200,
+        participantLimit: HostSmallPageLimit = 200,
+        topicLimit: HostSmallPageLimit = 200,
         maxBytes: HostSpaceBytes = DEFAULT_SPACE_MAX_BYTES,
     ) -> SpaceResponse:
         return social.get_space(
@@ -66,7 +66,7 @@ def register_space_tools(
     def space_list(
         actorRef: str | None = None,
         subjectRef: str | None = None,
-        limit: int = 50,
+        limit: HostSmallPageLimit = 50,
         beforeCreatedAt: str | None = None,
         beforeSpaceRef: str | None = None,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
@@ -85,7 +85,7 @@ def register_space_tools(
     def space_subject_list(
         spaceRef: str,
         afterSubjectRef: str | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> SpaceSubjectsResponse:
         return social.list_space_subjects(
@@ -97,7 +97,7 @@ def register_space_tools(
     def space_participation_list(
         spaceRef: str,
         afterActorRef: str | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> ParticipationListResponse:
         return social.list_participations(

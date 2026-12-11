@@ -18,6 +18,7 @@ from .mcp_domain_errors import _project_domain_errors
 from .wire_common import (
     ExactCursorWire,
     HostCollectionBytes,
+    HostPageLimit,
 )
 
 
@@ -50,7 +51,7 @@ def register_attention_tools(
         targetKind: Literal["work", "space", "topic"] | None = None,
         afterTargetKind: str | None = None,
         afterTargetRef: str | None = None,
-        limit: int = 200,
+        limit: HostPageLimit = 200,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> SubscriptionListResponse:
         return attention.list_subscriptions(
@@ -81,7 +82,7 @@ def register_attention_tools(
     @_project_domain_errors
     def attention_get(
         actorRef: str,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionDeltaResponse:
         return attention.get(actorRef, limit=limit, max_bytes=maxBytes)
@@ -91,7 +92,7 @@ def register_attention_tools(
     def attention_delta(
         actorRef: str,
         afterSequence: ExactCursorWire,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionDeltaResponse:
         return attention.delta(
@@ -103,7 +104,7 @@ def register_attention_tools(
     def attention_reentry(
         actorRef: str,
         afterSequence: ExactCursorWire | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionReentryResponse:
         return attention.reentry(
