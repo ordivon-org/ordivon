@@ -450,3 +450,38 @@ def test_one_lego_inspection_preserves_all_existing_consumer_claim_carriers() ->
         "consumerEvidence": None, "actualConsumers": None, "consumerBindings": None,
     }
     assert root["consumerClosureStanding"] == "UNKNOWN"
+
+
+def test_native_batch_lego_inspection_shares_cut_and_preserves_response(monkeypatch, capsys):
+    import subprocess
+
+    revision = subprocess.check_output(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
+    ).strip()
+    refs = [
+        "services/gateway/planning/lego-plan-r1.json#G01",
+        "services/gateway/planning/lego-plan-r1.json#G06",
+        "packages/composition/planning/lego-plan-r1.json#C01",
+    ]
+    expected = [module.inspect_owner_lego_contract(source_revision=revision, node_ref=ref, root=ROOT) for ref in refs]
+    project = module.project_owner_lego_source_graph
+    calls = []
+
+    def observe(*args, **kwargs):
+        calls.append(kwargs["source_revision"])
+        return project(*args, **kwargs)
+
+    monkeypatch.setattr(module, "project_owner_lego_source_graph", observe)
+    actual = module.inspect_owner_lego_contracts(
+        source_revision=revision, node_refs=[*refs, refs[0]], root=ROOT,
+    )
+    assert actual == [*expected, expected[0]]
+    assert calls == [revision]
+    assert all(not row["proofReuseAdmissible"] for row in actual)
+    assert all(row["consumerClosureStanding"] == "UNKNOWN" for row in actual)
+    with pytest.raises(module.ArchitectureDocsError, match="not registered"):
+        module.inspect_owner_lego_contracts(source_revision=revision, node_refs=[refs[0], "invalid#node"], root=ROOT)
+    assert module.main(["--source-revision", revision, "--inspect-owner-lego", refs[0]]) == 0
+    assert json.loads(capsys.readouterr().out) == expected[0]
+    assert module.main(["--source-revision", revision, "--inspect-owner-lego", refs[0], "--inspect-owner-lego", refs[1]]) == 0
+    assert json.loads(capsys.readouterr().out) == expected[:2]

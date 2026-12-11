@@ -631,36 +631,60 @@ def project_owner_lego_source_graph(
 def inspect_owner_lego_contract(
     *, source_revision: str, node_ref: str, root: Path = ROOT,
 ) -> dict[str, Any]:
-    """Inspect one declared R2.1 contract at an immutable Git cut.
+    """Inspect one declared contract at an immutable Git cut."""
+    return inspect_owner_lego_contracts(
+        source_revision=source_revision, node_refs=[node_ref], root=root,
+    )[0]
 
-    Existing Repo plan projection stays the only source; this compact query
-    is a read-only *source declaration*, not live consumer or Formal truth.
+
+def inspect_owner_lego_contracts(
+    *, source_revision: str, node_refs: list[str], root: Path = ROOT,
+) -> list[dict[str, Any]]:
+    """Read-only batch: share one validated immutable graph and plan reads.
+
+    No cache survives the invocation; no caller-supplied graph or proof
+    admission. Results preserve requested order and the single-read shape.
     """
     import subprocess
 
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
         raise ArchitectureDocsError("inspect requires exact 40-hex SourceCut")
-    # The native graph validates the historical registered plans, typed edges,
-    # and evidence source identities; it must not infer deployed or proof PASS.
+    if not node_refs:
+        raise ArchitectureDocsError("inspect requires at least one node ref")
     view = project_owner_lego_source_graph(root, source_revision=source_revision)
     nodes = {row["ref"]: row for row in view["vertices"]}
-    if node_ref not in nodes:
-        raise ArchitectureDocsError("node ref is not registered at this SourceCut")
-    plan_path, node_id = node_ref.rsplit("#", 1)
     planned = {row["path"]: row for row in view["sourcePlans"]}
-    if plan_path not in planned:
-        raise ArchitectureDocsError("node plan is not registered at this SourceCut")
-    try:
-        source_bytes = subprocess.check_output(
-            ["git", "--no-replace-objects", "-C", str(root),
-             "show", f"{source_revision}:{plan_path}"],
-            stderr=subprocess.PIPE, env=_source_git_env(),
-        )
-    except subprocess.CalledProcessError as exc:
-        raise ArchitectureDocsError("node plan Git source cannot be read") from exc
-    if "sha256:" + hashlib.sha256(source_bytes).hexdigest() != planned[plan_path]["sha256"]:
-        raise ArchitectureDocsError("node plan Git identity differs from validated projection")
-    plan = _load_json(root / plan_path, source_bytes=source_bytes)
+    plans: dict[str, dict[str, Any]] = {}
+    results = []
+    for node_ref in node_refs:
+        if node_ref not in nodes:
+            raise ArchitectureDocsError("node ref is not registered at this SourceCut")
+        plan_path, node_id = node_ref.rsplit("#", 1)
+        if plan_path not in planned:
+            raise ArchitectureDocsError("node plan is not registered at this SourceCut")
+        if plan_path not in plans:
+            try:
+                source_bytes = subprocess.check_output(
+                    ["git", "--no-replace-objects", "-C", str(root),
+                     "show", f"{source_revision}:{plan_path}"],
+                    stderr=subprocess.PIPE, env=_source_git_env(),
+                )
+            except subprocess.CalledProcessError as exc:
+                raise ArchitectureDocsError("node plan Git source cannot be read") from exc
+            if "sha256:" + hashlib.sha256(source_bytes).hexdigest() != planned[plan_path]["sha256"]:
+                raise ArchitectureDocsError("node plan Git identity differs from validated projection")
+            plans[plan_path] = _load_json(root / plan_path, source_bytes=source_bytes)
+        results.append(_inspect_projected_lego(
+            source_revision, node_ref, node_id, plan_path, nodes, planned, view, plans[plan_path],
+        ))
+    return results
+
+
+def _inspect_projected_lego(
+    source_revision: str, node_ref: str, node_id: str, plan_path: str,
+    nodes: dict[str, Any], planned: dict[str, Any], view: dict[str, Any],
+    plan: dict[str, Any],
+) -> dict[str, Any]:
     candidates = [row for row in plan["nodes"] if row["id"] == node_id]
     if len(candidates) != 1:
         raise ArchitectureDocsError("node declaration is ambiguous")
@@ -2364,7 +2388,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project-owner-graphs", action="store_true")
     parser.add_argument("--agent-impact", action="store_true",
                         help="compact changed/UNKNOWN source impact for Agent clients; not a proof reuse gate")
-    parser.add_argument("--inspect-owner-lego", help="exact registered plan path#node ID at --source-revision")
+    parser.add_argument("--inspect-owner-lego", action="append", help="exact registered plan path#node ID at --source-revision; repeat to inspect a batch")
     parser.add_argument("--inspect-owner-path", help="exact source path at --source-revision")
     parser.add_argument("--source-revision", help="exact Git commit for immutable graph projection")
     parser.add_argument("--compare-source-revision",
@@ -2403,9 +2427,10 @@ def main(argv: list[str] | None = None) -> int:
             ), sort_keys=True))
             return 0
         if args.inspect_owner_lego:
-            print(json.dumps(inspect_owner_lego_contract(
-                source_revision=args.source_revision, node_ref=args.inspect_owner_lego
-            ), sort_keys=True))
+            results = inspect_owner_lego_contracts(
+                source_revision=args.source_revision, node_refs=args.inspect_owner_lego,
+            )
+            print(json.dumps(results[0] if len(results) == 1 else results, sort_keys=True))
             return 0
         if args.inspect_python_node:
             value = (
