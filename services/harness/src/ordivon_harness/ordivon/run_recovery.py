@@ -21,14 +21,44 @@ class _RecoveredToolBatch:
     active_call: AgentToolCall
 
 def _observation_evidence_signature(observation: HarnessToolObservation) -> str:
-    return canonical_digest(
-        {
-            "toolName": observation.tool_name,
-            "status": observation.status,
-            "structuredContent": observation.structured_content,
-            "artifactRefs": [item.to_dict() for item in observation.artifact_refs],
-        }
-    )
+    value: dict[str, JsonValue] = {
+        "toolName": observation.tool_name,
+        "status": observation.status,
+        "structuredContent": observation.structured_content,
+        "artifactRefs": [item.to_dict() for item in observation.artifact_refs],
+    }
+    # Two physical Jobs can report identical content. Bind the existing
+    # native identity before using evidence equality as a progress signal.
+    if observation.runtime_job_ref is not None:
+        value["runtimeJobRef"] = observation.runtime_job_ref
+    return canonical_digest(value)
+
+
+def _progress_observations(
+    observations: tuple[HarnessToolObservation, ...],
+    retained_signatures: set[str],
+) -> tuple[HarnessToolObservation, ...]:
+    """Project progress only; the original Tool journal remains intact.
+
+    A reconciled observation of an already known native Job, with exact
+    identical evidence, is not a new action. Opaque actions and changed
+    receipts retain their original semantics. Search has its own subsumption.
+    """
+    seen = set(retained_signatures)
+    result = []
+    for observation in observations:
+        if observation.status == "observed" and observation.tool_name != "search_workspace":
+            signature = _observation_evidence_signature(observation)
+            if (
+                observation.reconciled
+                and observation.runtime_job_ref is not None
+                and signature in seen
+            ):
+                continue
+            seen.add(signature)
+        result.append(observation)
+    return tuple(result)
+
 
 @dataclass(frozen=True, slots=True)
 class _TurnEvidenceTransition:
@@ -58,6 +88,7 @@ def _advance_turn_evidence(
     search_evidence = {
         key: set(values) for key, values in search_evidence.items()
     }
+    turn_observations = _progress_observations(turn_observations, evidence_signatures)
     observed_tool_names = {
         observation.tool_name
         for observation in turn_observations
@@ -185,7 +216,7 @@ def _native_turn_progress(
 
     calls_by_id = {call.tool_call_id: call for call in calls}
     projected = []
-    for observation in observations:
+    for observation in _progress_observations(observations, signatures):
         if observation.status != "observed":
             continue
         call = calls_by_id.get(observation.tool_call_id)

@@ -271,3 +271,49 @@ def test_native_turn_progress_retains_python_exact_large_counters(monkeypatch) -
     assert resumed == original
     assert resumed.no_progress_turns == huge + 1
     assert str(huge + 1) in resumed.gate_reason
+
+
+def test_exact_reattachment_does_not_reset_action_progress() -> None:
+    from dataclasses import replace
+
+    budget = RunBudget(
+        max_model_calls=5, max_tool_calls=5, max_observation_bytes=1024,
+        max_wall_time_ms=10_000, max_no_progress_turns=3,
+    )
+    call = AgentToolCall(tool_call_id="call-1", name="apply_workspace", arguments={})
+    first_observation = HarnessToolObservation(
+        tool_call_id="call-1",
+        tool_name=call.name,
+        status="observed",
+        structured_content={"executionDisposition": "succeeded"},
+        runtime_job_ref="runtime:job-1",
+    )
+    first = _decide_turn_progress(
+        (call,), (first_observation,), OBSERVATION_ONLY, set(), {},
+        prior_observation_only_turns=0, prior_no_progress_turns=0, budget=budget,
+    )
+    assert first.evidence.action_progress and first.evidence.new_evidence
+
+    def next_decision(observation):
+        return _decide_turn_progress(
+            (call,), (observation,), OBSERVATION_ONLY,
+            first.evidence.evidence_signatures, first.evidence.search_evidence,
+            prior_observation_only_turns=0, prior_no_progress_turns=1, budget=budget,
+        )
+
+    repeated = next_decision(replace(first_observation, reconciled=True))
+    assert not repeated.evidence.action_progress
+    assert not repeated.evidence.new_evidence
+    assert repeated.no_progress_turns == 2
+    assert repeated.gate_reason is None
+    # Identical output from a different Job is not a known replay.
+    other = next_decision(replace(first_observation, reconciled=True, runtime_job_ref="runtime:job-2"))
+    assert other.evidence.action_progress and other.evidence.new_evidence
+    assert other.no_progress_turns == 0
+    # A changed observation of the same Job is still valuable new evidence.
+    changed = next_decision(replace(first_observation, reconciled=True, structured_content={"executionDisposition": "failed"}))
+    assert changed.evidence.new_evidence and changed.no_progress_turns == 0
+    # An opaque unreconciled action is not proved to have had no effect.
+    assert next_decision(first_observation).evidence.action_progress
+    no_job = replace(first_observation, reconciled=True, runtime_job_ref=None)
+    assert next_decision(no_job).evidence.action_progress
