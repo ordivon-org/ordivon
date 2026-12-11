@@ -242,7 +242,7 @@ fn git_output<'a>(
     })
 }
 
-fn workspace_dirty_paths(workspace: &Path) -> Result<Vec<String>, UniversalExecError> {
+pub(crate) fn workspace_dirty_paths(workspace: &Path) -> Result<Vec<String>, UniversalExecError> {
     const MAX_DIRTY_PATHS: usize = 20;
     let tracked = git_output_bytes(workspace, ["diff", "--name-only", "-z", "HEAD", "--"])?;
     let untracked = git_output_bytes(
