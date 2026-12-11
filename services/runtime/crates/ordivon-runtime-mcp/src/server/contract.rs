@@ -24,6 +24,15 @@ pub struct WorkspaceOpenRequest {
     pub workspace_id: String,
     pub source_repo: String,
     pub source_revision: String,
+    #[serde(default)]
+    pub initial_claim: Option<WorkspaceOpenInitialClaim>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceOpenInitialClaim {
+    pub client_request_id: String,
+    pub run_ref: String,
 }
 
 impl WorkspaceOpenRequest {

@@ -260,7 +260,17 @@ impl PgRuntimeServer {
                         }
                     }
                 },
-                "workspace.open" => value(runtime.open_workspace(&parse::<WorkspaceOpenRequest>(arguments)?.bind())),
+                "workspace.open" => {
+                    let request: WorkspaceOpenRequest = parse(arguments)?;
+                    let initial_claim = request.initial_claim.clone();
+                    let bound = request.bind();
+                    match initial_claim {
+                        Some(claim) => value(runtime.open_workspace_with_claim(
+                            &execution.principal, &bound, &claim.client_request_id, &claim.run_ref,
+                        )),
+                        None => value(runtime.open_workspace(&bound)),
+                    }
+                },
                 "workspace.execPlan" => {
                     let omitted=profile_omitted_from_raw_tool_arguments(&arguments);
                     let request:WorkspaceExecPlanRequest=parse(arguments)?;
