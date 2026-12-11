@@ -181,9 +181,9 @@ def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
                 fields = [("maxBytes", minimum, 4_194_304)]
                 if name == "space.get":
                     fields.extend([("participantLimit", 1, 200), ("topicLimit", 1, 200)])
-                elif name != "work.list":
+                else:
                     fields.append(
-                        ("limit", 1, 200 if name in {"space.list", "message.search"} else 500)
+                        ("limit", 1, 200 if name in {"space.list", "message.search", "work.list"} else 500)
                     )
                 for field, low, high in fields:
                     spec = tools[name].input_schema["properties"][field]
@@ -198,8 +198,5 @@ def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
                         tool, forwarded = calls.pop()
                         assert tool == name and type(forwarded[field]) is int
                         assert forwarded[field] == (spec["default"] if valid is None else valid)
-            # Existing Work-specific typed error envelope remains a tested consumer
-            # contract; its adapter uses the same 200-item bound without an Owner RPC.
-            assert "maximum" not in tools["work.list"].input_schema["properties"]["limit"]
 
     asyncio.run(scenario())

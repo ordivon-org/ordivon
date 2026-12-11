@@ -11,7 +11,6 @@ from pydantic import (
     AfterValidator,
     ConfigDict,
     Field,
-    StrictInt,
     TypeAdapter,
     ValidationError,
     with_config,
@@ -19,7 +18,7 @@ from pydantic import (
 
 from ...logic.host_tool_contracts import HostCollectionBytes, HostSmallPageLimit
 from ...logic.owner_protocol import OwnerCallError
-from .numeric_wire import HostAdvancableRevision, HostReadBigint
+from .numeric_wire import HostAdvancableRevision, HostPositiveRevision
 
 
 # Match the natural Host's published WorkSnapshotInput wire shape without
@@ -62,7 +61,6 @@ class WorkSnapshotInput(TypedDict):
 # checks are composed in numeric_wire; Host still owns the CAS and read horizon.
 # The remaining adapters check the original payload before an upstream effect.
 _SNAPSHOT = TypeAdapter(WorkSnapshotInput)
-_LIST_LIMIT = TypeAdapter(HostSmallPageLimit)
 
 
 def _legacy_work_validation_error(
@@ -115,26 +113,22 @@ def register_host_work_tools(
         )
 
     @server.tool(name="work.get")
-    async def work_get(workRef: str, revision: HostReadBigint | None = None) -> dict[str, Any]:
+    async def work_get(workRef: str, revision: HostPositiveRevision | None = None) -> dict[str, Any]:
         return await _host("work.get", {"workRef": workRef, "revision": revision})
 
     @server.tool(name="work.list")
     async def work_list(
         state: Literal["open", "completed", "abandoned"] | None = None,
-        limit: StrictInt = 50,
+        limit: HostSmallPageLimit = 50,
         beforeUpdatedAt: str | None = None,
         beforeWorkRef: str | None = None,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
-        try:
-            verified_limit = _LIST_LIMIT.validate_python(limit)
-        except ValidationError:
-            return _legacy_work_validation_error("work.list", project_error)
         return await _host(
             "work.list",
             {
                 "state": state,
-                "limit": verified_limit,
+                "limit": limit,
                 "beforeUpdatedAt": beforeUpdatedAt,
                 "beforeWorkRef": beforeWorkRef,
                 "maxBytes": maxBytes,

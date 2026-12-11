@@ -85,51 +85,39 @@ def test_native_sdk_host_numeric_boundary(name, field, base):
             spec = tools[name].input_schema["properties"][field]
             if "anyOf" in spec:
                 spec = next(x for x in spec["anyOf"] if x.get("type") == "integer")
-            read = name in {
-                "attention.delta",
-                "attention.reentry",
-                "topic.resume",
-                "message.search",
-                "message.relation.list",
-                "work.get",
-            }
             maximum = (
-                (1 << 63) - 1 if read else SAFE - 1 if name == "work.snapshot.commit" else SAFE
+                (1 << 63) - 1
+                if name == "message.search"
+                else SAFE - 1
+                if name == "work.snapshot.commit"
+                else SAFE
             )
             minimum = 1 if name.startswith("work.") or name == "message.search" else 0
-            invalid = [True, False, 1.0, 1.5, "1"]
-            if not read:
-                invalid.append(minimum - 1)
-            if not read or name in {"message.search", "work.get"}:
-                invalid.append(maximum + 1)
-            for value in invalid:
+            assert (spec["type"], spec["minimum"], spec["maximum"]) == ("integer", minimum, maximum)
+            for value in (True, False, 1.0, 1.5, "1", minimum - 1, maximum + 1):
                 result = await client.call_tool(name, {**base, field: value})
                 assert result.is_error, (name, value, result)
                 assert not owner.calls, (name, value, owner.calls)
-            assert spec.get("type") == "integer"
-            assert "minimum" not in spec and "maximum" not in spec
-            # Cover exact legacy read sentinels, including the first integer
-            # that binary64 cannot preserve, through the same native MCP seam.
-            valid = (minimum, maximum, SAFE + 1, SAFE + 2) if read else (minimum, maximum)
+            valid = (
+                (minimum, maximum, SAFE + 1, SAFE + 2)
+                if name == "message.search"
+                else (minimum, maximum)
+            )
             for value in valid:
                 result = await client.call_tool(name, {**base, field: value})
                 assert not result.is_error, (name, value, result)
                 owner_id, forwarded_name, args = owner.calls.pop()
                 assert owner_id == "host" and forwarded_name == name
                 assert type(args[field]) is int and args[field] == value
-            # This double verifies transport and error projection only.
-            # The native Host tests establish the actual domain rejection.
-            if read:
-                value = minimum - 1
-                owner.rejection = {"code": "INVALID_ARGUMENT", "kind": "ordivon.host-domain-error"}
-                result = await client.call_tool(name, {**base, field: value})
-                assert result.is_error, (name, value, result)
-                assert result.structured_content["error"] == owner.rejection
-                assert result.structured_content["gatewayOwnerId"] == "host"
-                assert result.structured_content["gatewayOwnerTool"] == name
-                owner_id, forwarded_name, args = owner.calls.pop()
-                assert owner_id == "host" and forwarded_name == name
-                assert type(args[field]) is int and args[field] == value
+            # Valid syntax does not guarantee an existing cursor or revision.
+            # Genuine Owner rejection must still retain its original projection.
+            owner.rejection = {"code": "INVALID_ARGUMENT", "kind": "ordivon.host-domain-error"}
+            result = await client.call_tool(name, {**base, field: minimum})
+            assert result.is_error
+            assert result.structured_content["error"] == owner.rejection
+            assert result.structured_content["gatewayOwnerId"] == "host"
+            assert result.structured_content["gatewayOwnerTool"] == name
+            assert owner.calls.pop()[2][field] == minimum
             assert not owner.calls
 
     asyncio.run(scenario())
