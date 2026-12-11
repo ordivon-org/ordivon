@@ -1,0 +1,18 @@
+# Tagged source producer binds the exact archive digest and release version.
+# Site-local transitional unit ownership. No executable or shared support ownership.
+pkgname=ordivon-runtime-lifecycle-units
+pkgver=0.1.2
+pkgrel=1
+pkgdesc='Ordivon native PostgreSQL Workspace lifecycle systemd unit declarations'
+arch=('any')
+license=('Apache-2.0')
+depends=('ordivon-runtime-pg-reclaimer' 'systemd')
+options=('!strip' '!debug')
+backup=('etc/ordivon/workspace-retention.json')
+source=('source.tar.gz')
+sha256sums=('b178e04388d031b583d9ee11fe81da856824c53276a77448ce12d92a8b8fac98')
+package() {
+  install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-runtime-lifecycle.service" "$pkgdir/etc/systemd/system/ordivon-runtime-lifecycle.service"
+  install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-runtime-lifecycle.timer" "$pkgdir/etc/systemd/system/ordivon-runtime-lifecycle.timer"
+  install -Dm644 "$srcdir/source/services/runtime/packaging/systemd/ordivon-workspace-retention.json" "$pkgdir/etc/ordivon/workspace-retention.json"
+}
