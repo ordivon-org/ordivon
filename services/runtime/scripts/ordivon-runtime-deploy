@@ -1521,6 +1521,30 @@ def prepare_candidate(args: argparse.Namespace) -> dict[str, object]:
     binary_names = binaries(args)
     if args.candidate_dir.name != "release":
         raise RuntimeError("candidate-dir must be the release directory under one Cargo target root")
+    # A prepared candidate is a durable release subject, not a Cargo cache.
+    # Reuse its original manifest only after checking the actual artifact set.
+    # Re-preparation must never replace an already committed subject.
+    if os.path.lexists(args.candidate_manifest):
+        if args.candidate_manifest.is_symlink() or not args.candidate_manifest.is_file():
+            raise RuntimeError("existing candidate manifest is not a regular file")
+        raw = args.candidate_manifest.read_bytes()
+        existing = decode_release_record(raw)
+        if not isinstance(existing, dict) or existing.get("cargo") != str(args.cargo):
+            raise RuntimeError("existing candidate has a different preparation identity")
+        observed = argparse.Namespace(**{**vars(args),
+            "git": Path("/usr/bin/git"),
+            "candidate_manifest_digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+        })
+        _, blockers = validate_candidate_manifest(observed, candidate_artifacts(observed))
+        if blockers:
+            raise RuntimeError("existing candidate differs: " + "; ".join(blockers))
+        if args.candidate_manifest.read_bytes() != raw:
+            raise RuntimeError("existing candidate manifest changed")
+        return {**existing, "candidateManifest": str(args.candidate_manifest.resolve()),
+                "reused": True}
+    if any(os.path.lexists(args.candidate_dir / str(spec["name"]))
+           for spec in release_artifact_specs(args)):
+        raise RuntimeError("candidate artifacts already exist without the requested manifest")
     toolchain = build_toolchain_identity(args.cargo)
     # Preserve the invocation path for rustup-style proxy symlinks. The resolved
     # path remains digest-bound in the manifest, but invoking that resolved

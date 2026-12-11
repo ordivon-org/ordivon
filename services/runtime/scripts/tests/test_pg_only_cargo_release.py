@@ -290,6 +290,70 @@ class PgOnlyReleaseBuildContract(unittest.TestCase):
                         value["binaries"][0]["digest"] = "sha256:" + "0" * 64
                     self.assertTrue(blockers(value), case)
 
+    def test_prepare_reuses_exact_existing_subject_without_build_or_overwrite(self) -> None:
+        import json
+        import subprocess
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test",
+                            "-c", "user.email=test@example.invalid", "commit",
+                            "--allow-empty", "-qm", "initial"], check=True)
+            commit = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            target = root / "target" / "release"
+            target.mkdir(parents=True)
+            args = argparse.Namespace(
+                binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                candidate_dir=target, candidate_manifest=target / "ordivon-deployment-manifest.json",
+                source_repo=repo, commit=commit, cargo=Path("/test/cargo"),
+            )
+            for spec in _deploy["release_artifact_specs"](args):
+                artifact = target / str(spec["name"])
+                artifact.write_bytes(str(spec["name"]).encode())
+                artifact.chmod(int(spec["mode"]))
+            artifacts = _deploy["candidate_artifacts"](args)
+            tool = {"version": "test", "resolvedPath": "/test",
+                    "digest": "sha256:" + "a" * 64}
+            manifest = {
+                "schemaVersion": _deploy["SCHEMA_VERSION"], "commit": commit,
+                "sourceRepo": str(repo), "sourceOwnerPrefix": "",
+                "sourceMaterialization": "detached_git_checkout",
+                "candidateDir": str(target), "cargo": str(args.cargo),
+                "toolchain": {"cargo": tool, "rustc": tool, "host": "test"},
+                "artifacts": artifacts, "binaries": artifacts,
+            }
+            original = json.dumps(manifest).encode()
+            args.candidate_manifest.write_bytes(original)
+            prepare = _deploy["prepare_candidate"]
+            with patch.dict(prepare.__globals__, {
+                "build_toolchain_identity": lambda *_: self.fail("unexpected rebuild"),
+                "publish_private_artifact": lambda *_a, **_kw: self.fail("unexpected overwrite"),
+            }):
+                result = prepare(args)
+                self.assertTrue(result["reused"])
+                self.assertEqual(args.candidate_manifest.read_bytes(), original)
+                self.assertEqual(_deploy["candidate_artifacts"](args), artifacts)
+                binary = target / args.binaries[0]
+                binary.write_bytes(b"changed")
+                with self.assertRaisesRegex(RuntimeError, "existing candidate differs"):
+                    prepare(args)
+                self.assertEqual(binary.read_bytes(), b"changed")
+                self.assertEqual(args.candidate_manifest.read_bytes(), original)
+                binary.write_bytes(args.binaries[0].encode())
+                other = argparse.Namespace(**{**vars(args), "candidate_manifest": target / "other.json"})
+                with self.assertRaisesRegex(RuntimeError, "artifacts already exist"):
+                    prepare(other)
+                self.assertFalse(other.candidate_manifest.exists())
+                args.candidate_manifest.unlink()
+                args.candidate_manifest.symlink_to(target / "missing.json")
+                with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+                    prepare(args)
+                self.assertTrue(args.candidate_manifest.is_symlink())
+
     def test_binary_subset_retains_old_mode_and_wrong_opt_in_pair_is_rejected(self) -> None:
         subset = argparse.Namespace(
             binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
