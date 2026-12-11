@@ -26,7 +26,8 @@ function Assert-State($name,$status,$mode) {
     $v=Get-Service -Name $name
     if ($v.Status -ne $status -or $v.StartType -ne $mode) { throw "Unexpected state $name $($v.Status) $($v.StartType)" }
 }
-function Compile-Service($name,$exe) {
+function Compile-Service($name,$exe,[switch]$FailStart) {
+    $fail=if($FailStart){'true'}else{'false'}
     $code=@"
 using System;
 using System.IO;
@@ -35,7 +36,7 @@ public sealed class Fixture : ServiceBase {
     private readonly string env;
     private Fixture(string p) { ServiceName="$name"; env=p; CanStop=true; }
     protected override void OnStart(string[] args) {
-        if (env != null && File.ReadAllText(env).Contains("# FAIL")) throw new InvalidOperationException("fixture start failure");
+        if ($fail || (env != null && File.ReadAllText(env).Contains("# FAIL"))) throw new InvalidOperationException("fixture start failure");
     }
     protected override void OnStop() {}
     public static void Main(string[] args) { ServiceBase.Run(new Fixture(args.Length==3?args[2]:null)); }
@@ -127,6 +128,107 @@ try {
     $null=& $Operator @params -Apply -IngressQuiesced -OriginalConsumerQualified -OriginalWriterDrained
     Assert-State $legacy 'Running' 'Manual';Assert-State $pg 'Stopped' 'Disabled'
     'PASS_EXPLICIT_RESTORE_AFTER_FAILED_START'
+
+    # Actual same-SCM-identity update using only this disposable fixture.
+    # The fixture has no PG database, credentials, or real Runtime Writer.
+    [IO.File]::WriteAllText($envFile,('ORDIVON_PG_RUNNER='+$launcher))
+    $null=& $sc config $pg start= demand
+    if($LASTEXITCODE -ne 0){throw 'fixture mode update failed'}
+    Start-Service $pg
+    (Get-Service $pg).WaitForStatus('Running',[TimeSpan]::FromSeconds(20))
+    $samePid=Get-WriterPid $pg
+    $sameTicks=(Get-Process -Id $samePid).StartTime.ToUniversalTime().Ticks
+    $package=Join-Path $root 'same-service-package'
+    $null=[IO.Directory]::CreateDirectory($package)
+    $newExe=Join-Path $package 'ordivon-runtime-pg.exe'
+    $newLauncher=Join-Path $package 'ordivon-windows-pg-job-launcher.exe'
+    Compile-Service $pg $newExe
+    [IO.File]::WriteAllText($newLauncher,'next launcher fixture')
+    $names=@('ordivon-runtime-pg.exe','ordivon-windows-pg-job-launcher.exe','ordivon-windows-privileged-broker.exe','packaging/windows/materialize-ordivon-runtime-service.ps1','packaging/windows/activate-ordivon-runtime-pg-service.ps1','packaging/windows/windows-pg-release-provenance.ps1','scripts/windows-native-runtime-pg-acceptance.ps1')
+    foreach($name in $names[2..6]) {
+        $f=Join-Path $package $name
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($f))
+        [IO.File]::WriteAllText($f,'isolated fixture member')
+    }
+    $newEnv=Join-Path $root 'same-service-next.env'
+    [IO.File]::WriteAllText($newEnv,('ORDIVON_PG_RUNNER='+$newLauncher))
+    $newManifest=Join-Path $package 'manifest.json'
+    $nextRelease=[ordered]@{schemaVersion=1;kind='ordivon.windows-pg-release';truthRole='builder-manifest-claim-bound-to-exact-bytes-not-reproducible-build-proof';source=[ordered]@{commit=('f'*40);runtimeTree=('c'*40);runtimeSourceArchiveSha256=('d'*64);cargoLockSha256=('e'*64)};files=@(foreach($name in $names){$f=Join-Path $package $name;[ordered]@{path=$name;size=(Get-Item $f).Length;sha256=(Get-FileHash $f).Hash.ToLowerInvariant()}})}
+    [IO.File]::WriteAllText($newManifest,($nextRelease|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $receiptDir=Join-Path $root 'same-service-receipt'
+    $null=[IO.Directory]::CreateDirectory($receiptDir)
+    $same=@{
+        Direction='UpdatePg';LegacyService=$pg;PgService=$pg;LegacyAccount='LocalSystem';PgAccount='LocalSystem'
+        LegacyImagePath=$newImage;PgImagePath=('"{0}" --windows-service --env-file "{1}"' -f $newExe,$newEnv)
+        LegacyStartMode='Manual';PgStartMode='Manual';ExpectedWriterPid=$samePid;ExpectedWriterStartTimeUtcTicks=$sameTicks
+        LegacyBinary=$pgExe;ExpectedLegacySha256=(Get-FileHash $pgExe).Hash
+        PreviousPgEnvironment=$envFile;ExpectedPreviousEnvironmentSha256=(Get-FileHash $envFile).Hash
+        PreviousPgLauncher=$launcher;ExpectedPreviousLauncherSha256=(Get-FileHash $launcher).Hash
+        PgBinary=$newExe;ExpectedPgSha256=(Get-FileHash $newExe).Hash;PgLauncher=$newLauncher;ExpectedLauncherSha256=(Get-FileHash $newLauncher).Hash
+        PgEnvironment=$newEnv;ExpectedEnvironmentSha256=(Get-FileHash $newEnv).Hash
+        PackageRoot=$package;ReceiptDirectory=$receiptDir;PgReleaseManifest=$newManifest
+        ExpectedReleaseManifestSha256=(Get-FileHash $newManifest).Hash;ExpectedSourceCommit=('f'*40);TimeoutSeconds=15
+    }
+    $preview=& $Operator @same|ConvertFrom-Json
+    if($preview.effect -or $preview.fullCutoverAccepted -or $preview.preimage.pid -ne $samePid){throw 'same-service preview truth differs'}
+    $bad=@{}+$same;$bad.ExpectedWriterStartTimeUtcTicks=$sameTicks+1
+    Expect-Reject { & $Operator @bad -Apply -IngressQuiesced -OriginalConsumerQualified -OriginalWriterDrained } 'creation identity changed'
+    if((Get-WriterPid $pg) -ne $samePid -or @(Get-ChildItem -LiteralPath $receiptDir).Count -ne 0){throw 'stale preimage caused effect'}
+    Expect-Reject { & $Operator @same -Apply } 'Operator must establish'
+    if((Get-WriterPid $pg) -ne $samePid){throw 'unqualified same-service update caused effect'}
+    $result=& $Operator @same -Apply -IngressQuiesced -OriginalConsumerQualified -OriginalWriterDrained|ConvertFrom-Json
+    if(-not $result.scmTransitionObserved -or $result.fullCutoverAccepted -or $result.consumerQualificationEvaluated -or $result.ingressReopened){throw 'same-service update overclaims'}
+    Assert-State $pg 'Running' 'Manual'
+    $actual=Get-CimInstance Win32_Service -Filter "Name='$pg'"
+    if($actual.StartName -ine 'LocalSystem' -or $actual.PathName -cne $same.PgImagePath -or $actual.ProcessId -eq $samePid){throw 'same-service SCM readback differs'}
+    if((Get-FileHash $pgExe).Hash -ne $same.ExpectedLegacySha256 -or (Get-FileHash $envFile).Hash -ne $same.ExpectedPreviousEnvironmentSha256){throw 'original inputs mutated'}
+    if(-not (Test-Path -LiteralPath (Join-Path $receiptDir 'scm-preimage.json')) -or -not (Test-Path -LiteralPath (Join-Path $receiptDir 'scm-observed.json'))){throw 'durable physical receipt missing'}
+    Expect-Reject { & $Operator @same -Apply -IngressQuiesced -OriginalConsumerQualified -OriginalWriterDrained } 'SCM identity changed|preimage changed'
+    'PASS_REAL_SCM_SAME_SERVICE_UPDATE_PRESERVES_ACCOUNT_AND_PREIMAGE'
+    # The next native image refuses OnStart. The source must not be
+    # restarted automatically after an uncertain candidate effect.
+    $failedPackage=Join-Path $root 'same-service-failed-package'
+    $null=[IO.Directory]::CreateDirectory($failedPackage)
+    foreach($name in $names){
+        $f=Join-Path $failedPackage $name
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($f))
+        [IO.File]::Copy((Join-Path $package $name),$f)
+    }
+    $failedExe=Join-Path $failedPackage $names[0]
+    [IO.File]::Delete($failedExe)
+    Compile-Service $pg $failedExe -FailStart
+    $failedLauncher=Join-Path $failedPackage $names[1]
+    $failedEnv=Join-Path $root 'same-service-failed.env'
+    [IO.File]::WriteAllText($failedEnv,('ORDIVON_PG_RUNNER='+$failedLauncher))
+    $failedManifest=Join-Path $failedPackage 'manifest.json'
+    $nextRelease.source.commit='1'*40
+    $nextRelease.files=@(foreach($name in $names){$f=Join-Path $failedPackage $name;[ordered]@{path=$name;size=(Get-Item $f).Length;sha256=(Get-FileHash $f).Hash.ToLowerInvariant()}})
+    [IO.File]::WriteAllText($failedManifest,($nextRelease|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $failedReceipts=Join-Path $root 'same-service-failed-receipt'
+    $null=[IO.Directory]::CreateDirectory($failedReceipts)
+    $failure=@{}+$same
+    $failure.ExpectedWriterPid=Get-WriterPid $pg
+    $failure.ExpectedWriterStartTimeUtcTicks=(Get-Process -Id $failure.ExpectedWriterPid).StartTime.ToUniversalTime().Ticks
+    $failure.LegacyImagePath=$same.PgImagePath
+    $failure.LegacyBinary=$newExe;$failure.ExpectedLegacySha256=$same.ExpectedPgSha256
+    $failure.PreviousPgEnvironment=$newEnv;$failure.ExpectedPreviousEnvironmentSha256=$same.ExpectedEnvironmentSha256
+    $failure.PreviousPgLauncher=$newLauncher;$failure.ExpectedPreviousLauncherSha256=$same.ExpectedLauncherSha256
+    $failure.PgBinary=$failedExe;$failure.ExpectedPgSha256=(Get-FileHash $failedExe).Hash
+    $failure.PgLauncher=$failedLauncher;$failure.ExpectedLauncherSha256=(Get-FileHash $failedLauncher).Hash
+    $failure.PgEnvironment=$failedEnv;$failure.ExpectedEnvironmentSha256=(Get-FileHash $failedEnv).Hash
+    $failure.PgImagePath=('"{0}" --windows-service --env-file "{1}"' -f $failedExe,$failedEnv)
+    $failure.PackageRoot=$failedPackage;$failure.PgReleaseManifest=$failedManifest
+    $failure.ExpectedReleaseManifestSha256=(Get-FileHash $failedManifest).Hash
+    $failure.ExpectedSourceCommit='1'*40;$failure.ReceiptDirectory=$failedReceipts
+    Expect-Reject { & $Operator @failure -Apply -IngressQuiesced -OriginalConsumerQualified -OriginalWriterDrained } 'PG update failed'
+    Assert-State $pg 'Stopped' 'Disabled'
+    if((Get-FileHash $newExe).Hash -ne $failure.ExpectedLegacySha256 -or (Get-FileHash $newEnv).Hash -ne $failure.ExpectedPreviousEnvironmentSha256){throw 'previous candidate changed during failed update'}
+    if(Test-Path -LiteralPath (Join-Path $failedReceipts 'scm-observed.json')){throw 'failed start wrote success observation'}
+    $recovery=Get-Content -LiteralPath (Join-Path $failedReceipts 'scm-recovery-required.json') -Raw|ConvertFrom-Json
+    if($recovery.status -ne 'reconciliation_required' -or $recovery.fullCutoverAccepted -or -not $recovery.disabled){throw 'incorrect failed update recovery projection'}
+    'PASS_REAL_SCM_SAME_SERVICE_FAILED_START_FENCED_WITHOUT_ROLLBACK'
+
+
 } finally {
     foreach($name in @($legacy,$pg)){
         if (Get-Service -Name $name -ErrorAction SilentlyContinue){
