@@ -60,10 +60,13 @@ from ordivon_capital.applications.paper_execution_journal import (
     minor,
     require,
 )
-from ordivon_capital.applications.paper_hourly_history import catch_up, latest_complete_close
+from ordivon_capital.applications.paper_hourly_history import (
+    catch_up,
+    latest_complete_close,
+    replay_policy,
+)
 from ordivon_capital.markets.crypto_public_streaming import BINANCE_URL
 from ordivon_capital.markets.websocket_proxy_lifecycle import NetworkV2ProxyClientConnection
-from ordivon_capital.research.paper_hourly_policy import HourlyPaperState
 
 V = Venue("PAPER")
 I = InstrumentId.from_str(SYMBOL)
@@ -147,16 +150,7 @@ class BinancePublic:
 class Policy:
     def __init__(self, journal: Journal):
         self.journal = journal
-        self.state = HourlyPaperState()
-        # Independent replay of policy history: no execution occurs while catching up.
-        for _seq, identity, _pred, raw, delta in journal.rows():
-            doc = json.loads(raw)
-            require(doc["kind"] == "closed_hour" and identity == "bar:" + str(doc["close_ms"]) and delta == 0,
-                    "invalid policy history")
-            state, reason = self.state.step(doc["close_ms"], D(doc["price"]))
-            require(state.document() == doc["state"] and reason == doc["reason"]
-                    and reason not in ("DUPLICATE", "GAP_EXIT_INTENT"), "policy replay mismatch")
-            self.state = state
+        self.state = replay_policy(journal.rows())
 
     def refresh(self, source) -> int:
         count = 0

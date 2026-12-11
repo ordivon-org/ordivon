@@ -90,6 +90,29 @@ class Intent:
         return -self.side * LOT * D(self.expected_fill()["px"]) - FEE
 
 
+def verified_rows(db, stream, cursor):
+    rows = db.execute(
+        "SELECT sequence,event_id,predecessor,document,cash_delta "
+        "FROM ordivon_capital.paper_event_receipts WHERE stream_id=%s ORDER BY sequence",
+        (stream,),
+    ).fetchall()
+    previous = ""
+    for i, (seq, identity, pred, _document, _delta) in enumerate(rows, 1):
+        require(seq == i and pred == previous, "broken event chain")
+        previous = identity
+    require(cursor == ((rows[-1][0], rows[-1][1]) if rows else None), "cursor changed")
+    return rows
+
+
+
+def verified_balance(wallet, counter):
+    require(wallet.credits_posted == counter.debits_posted and wallet.debits_posted == counter.credits_posted,
+            "unbalanced paper ledger")
+    require(wallet.debits_pending == wallet.credits_pending == counter.debits_pending == counter.credits_pending == 0,
+            "pending virtual cash")
+    return wallet.credits_posted - wallet.debits_posted
+
+
 class Journal:
     def __init__(self, dsn: str, stream: str, ledger: PostgresAccountingLedger):
         self.dsn, self.stream, self.ledger = dsn, stream, ledger
@@ -97,17 +120,7 @@ class Journal:
 
     def rows(self) -> list[tuple]:
         with psycopg.connect(self.dsn) as db:
-            rows = db.execute(
-                "SELECT sequence,event_id,predecessor,document,cash_delta "
-                "FROM ordivon_capital.paper_event_receipts WHERE stream_id=%s ORDER BY sequence",
-                (self.stream,),
-            ).fetchall()
-        previous = ""
-        for i, (seq, identity, pred, _document, _delta) in enumerate(rows, 1):
-            require(seq == i and pred == previous, "broken event chain")
-            previous = identity
-        require(self.cursor == ((rows[-1][0], rows[-1][1]) if rows else None), "cursor changed")
-        return rows
+            return verified_rows(db, self.stream, self.cursor)
 
     def append(self, identity: str, doc: dict, delta: int = 0) -> None:
         status, seq = self.ledger.commit_paper_event(
@@ -119,11 +132,7 @@ class Journal:
 
     def balance(self) -> int:
         wallet, counter = (self.ledger.account(a) for a in self.ledger.paper_account_ids(self.stream))
-        require(wallet.credits_posted == counter.debits_posted and wallet.debits_posted == counter.credits_posted,
-                "unbalanced paper ledger")
-        require(wallet.debits_pending == wallet.credits_pending == counter.debits_pending == counter.credits_pending == 0,
-                "pending virtual cash")
-        return wallet.credits_posted - wallet.debits_posted
+        return verified_balance(wallet, counter)
 
 
 def lock_key(stream: str) -> int:
@@ -133,7 +142,10 @@ def lock_key(stream: str) -> int:
 def load_execution(journal: Journal) -> tuple[list[Intent], Intent | None, int, int]:
     if journal.cursor is None:
         journal.append("seed", {"kind": "seed", "cash_minor": SEED, "minor_scale": 8}, SEED)
-    rows = journal.rows()
+    return fold_execution(journal.rows(), journal.balance())
+
+
+def fold_execution(rows, balance: int) -> tuple[list[Intent], Intent | None, int, int]:
     require(bool(rows), "missing seed")
     require(rows[0][1:3] == ("seed", "") and json.loads(rows[0][3]) == {
         "kind": "seed", "cash_minor": SEED, "minor_scale": 8} and rows[0][4] == SEED, "invalid seed")
@@ -158,5 +170,5 @@ def load_execution(journal: Journal) -> tuple[list[Intent], Intent | None, int, 
             pending = None
         else:
             raise RuntimeError("unknown execution event")
-    require(journal.balance() == cash, "independent cash fold differs from ledger")
+    require(balance == cash, "independent cash fold differs from ledger")
     return settled, pending, cash, units

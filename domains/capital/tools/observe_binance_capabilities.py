@@ -1,0 +1,183 @@
+"""Operator-side, bounded acquisition. stdout contains no raw provider records or key IDs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import runpy
+from datetime import UTC, datetime
+from decimal import ROUND_DOWN, Decimal
+from pathlib import Path
+
+from ordivon_capital.binance_sdk import unwrap_sdk_oneof
+
+
+def observe(call):
+    try:
+        response = call()
+        if response.status != 200:
+            return {"result": "ERROR", "http": response.status}, None
+        return {"result": "OK", "http": 200}, unwrap_sdk_oneof(response.data())
+    except Exception as err:
+        code = getattr(err, "error_code", None)
+        if not isinstance(code, int):
+            code = next((arg for arg in err.args if type(arg) is int), None)
+        return {"result": "ERROR", "error": type(err).__name__, "code": code}, None
+
+
+def rule(row):
+    for f in row.get("filters", []):
+        f = f.get("actual_instance") or f
+        if f.get("filter_type") in {"MIN_NOTIONAL", "NOTIONAL"}:
+            value = f.get("notional") or f.get("min_notional")
+            return str(value) if value is not None else None
+    return None
+
+
+def usdm(bound, precheck):
+    from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
+    from ordivon_capital.trading.binance_usdm_private_capture import _open_observer
+
+    c = _open_observer(bound, usdm_proxy_host="127.0.0.1", usdm_proxy_port=19287, retries=0)
+    permission = probe_or_unavailable(bound, proxy_host="127.0.0.1")
+    signed, account = observe(lambda: c.account_information_v3(recv_window=5000))
+    _, info = observe(c.exchange_information)
+    _, mode = observe(lambda: c.get_current_position_mode(recv_window=5000))
+    out = {}
+    for sym in ("DOGEUSDT", "SNDKUSDT"):
+        rec = next((r for r in (info or {}).get("symbols", []) if r["symbol"] == sym), {})
+        position_read, rows = observe(
+            lambda: c.position_information_v3(symbol=sym, recv_window=5000)
+        )
+        position = (
+            any(Decimal(r["position_amt"]) != 0 for r in rows) if isinstance(rows, list) else None
+        )
+        stage = {
+            "accountRead": signed,
+            "positionRead": position_read,
+            "hasPosition": position,
+            "minimum": rule(rec),
+            "marketStatus": rec.get("status"),
+            "tradeGrant": permission.get("observed", {}).get("enableFutures"),
+            "accountCanTrade": (account or {}).get("can_trade"),
+        }
+        if (
+            precheck
+            and sym == "DOGEUSDT"
+            and rec.get("status") == "TRADING"
+            and isinstance(mode, dict)
+        ):
+            _, mark = observe(lambda: c.mark_price(symbol=sym))
+            if not mark:
+                out[sym] = stage
+                continue
+            filters = {f["filter_type"]: f for f in rec["filters"]}
+            tick = Decimal(filters["PRICE_FILTER"]["tick_size"])
+            step = Decimal(filters["LOT_SIZE"]["step_size"])
+            price = (Decimal(mark["mark_price"]) / tick).to_integral_value(
+                rounding=ROUND_DOWN
+            ) * tick
+            qty = (1 / (price * step)).to_integral_value(rounding=ROUND_DOWN) * step
+            if 0 < qty * price <= 1:
+                result, _ = observe(
+                    lambda: c.test_order(
+                        symbol=sym,
+                        side="BUY",
+                        type="LIMIT",
+                        position_side="LONG" if mode["dual_side_position"] else "BOTH",
+                        quantity=float(qty),
+                        price=float(price),
+                        time_in_force="GTX",
+                        recv_window=5000,
+                    )
+                )
+                stage["orderTest"] = {
+                    **result,
+                    "quoteNotional": str(qty * price),
+                    "matching": False,
+                }
+        out[sym] = stage
+    return out
+
+
+def spot(bound, precheck):
+    from binance_common.utils import send_request
+    from binance_sdk_spot.spot import ConfigurationRestAPI, Spot
+
+    c = Spot(
+        config_rest_api=ConfigurationRestAPI(
+            api_key=(bound / "api_key").read_text().strip(),
+            private_key=(bound / "private.pem").read_bytes(),
+            timeout=10000,
+            retries=0,
+            proxy={"protocol": "http", "host": "127.0.0.1", "port": 19290},
+        )
+    ).rest_api
+    c._session.max_redirects = 0
+    c._session.trust_env = False
+    signed, account = observe(lambda: c.get_account(omit_zero_balances=True))
+    out = {}
+    for sym in ("BTCUSDT", "KORUBUSDT"):
+        _, info = observe(lambda: c.exchange_info(symbol=sym))
+        rows = (info or {}).get("symbols", [])
+        rec = rows[0] if rows else {}
+        available = (
+            any(
+                r.get("asset") == rec.get("base_asset") and Decimal(r["free"]) > 0
+                for r in account["balances"]
+            )
+            if account and rec
+            else None
+        )
+        stage = {
+            "accountRead": signed,
+            "minimum": rule(rec),
+            "marketStatus": rec.get("status"),
+            "hasBaseInventory": available,
+            "accountCanTrade": (account or {}).get("can_trade"),
+        }
+        if precheck and sym == "BTCUSDT":
+            result, _ = observe(
+                lambda: c.order_test(
+                    symbol=sym, side="BUY", type="MARKET", quote_order_qty=1, recv_window=5000
+                )
+            )
+            stage["orderTest"] = {**result, "quoteNotional": "1", "matching": False}
+        out[sym] = stage
+    read, _ = observe(
+        lambda: send_request(
+            c._session,
+            c.configuration,
+            "GET",
+            "/sapi/v1/equity/order/open-orders",
+            {},
+            is_signed=True,
+            signer=c._signer,
+        )
+    )
+    out["ACCOUNT"] = {"openOrdersRead": read}
+    return out
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("product", choices=["spot", "usdm"])
+    p.add_argument("--test-one-usdt", action="store_true")
+    args = p.parse_args()
+    capital = Path(__file__).resolve().parents[1]
+    policy = json.loads((capital / "config/live_test_account_policy.json").read_text())
+    if args.test_one_usdt and (
+        not policy["canaryModes"]["nonMatchingValidation"]["authorized"]
+        or Decimal(policy["maxTestNotionalQuote"]) < 1
+    ):
+        p.error("one USDT nonmatching probe outside policy")
+    binding = runpy.run_path(str(capital / "scripts/check-network-v2-public-data"))
+    cfg = json.loads(binding["CFG"].read_text())
+    authorities = ["binanceWalletRest"] + (["binanceUsdmRest"] if args.product == "usdm" else [])
+    for name in authorities:
+        binding["verify_authority"](
+            name, cfg["authorities"][name], cfg, binding["NETWORK"] / "consumers/finance/config"
+        )
+    bound = Path(policy["venues"]["BINANCE"]["observerCredential"])
+    data = (spot if args.product == "spot" else usdm)(bound, args.test_one_usdt)
+    print(json.dumps({"observedAt": datetime.now(UTC).isoformat(), "instruments": data}))

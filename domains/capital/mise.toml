@@ -292,3 +292,11 @@ set -euo pipefail
 cd ../../tools/formal
 mise exec -- lean ../../domains/capital/formal/PortfolioLiabilityReserve.lean
 """
+
+[tasks."finance:agent:mcp"]
+description = "Serve Finance tools over MCP stdio"
+run = "bash scripts/run-finance-agent-mcp"
+
+[tasks."finance:agent:check"]
+description = "Check Finance capability decisions using the MCP host interpreter"
+run = '"${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" tools/test_finance_agent_mcp.py'
