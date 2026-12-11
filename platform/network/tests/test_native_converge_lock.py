@@ -73,7 +73,8 @@ def command(owner: str) -> list[str]:
         return [native_task, "--silent", name]
     native_mise = shutil.which("mise")
     if native_mise:
-        return [native_mise, "exec", "task@3.54.0", "--", "task", "--silent", name]
+        version = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]["task"]
+        return [native_mise, "exec", f"task@{version}", "--", "task", "--silent", name]
     pytest.skip("native Go Task/mise is unavailable on this test platform")
 
 
@@ -149,6 +150,9 @@ def test_different_consumers_share_the_same_publish_lock(tmp_path: Path) -> None
         first.communicate(timeout=7)
 
 
-def test_native_task_toolchain_pinned_for_ci() -> None:
+def test_native_task_toolchain_pinned_for_ci(monkeypatch: pytest.MonkeyPatch) -> None:
     config = tomllib.loads((ROOT / "mise.toml").read_text())
-    assert config["tools"]["task"] == "3.54.0"
+    version = config["tools"]["task"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version)
+    monkeypatch.setattr(shutil, "which", lambda tool: None if tool == "task" else "/usr/bin/mise")
+    assert command("finance")[2] == f"task@{version}"

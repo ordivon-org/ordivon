@@ -43,9 +43,9 @@ systemd-run --quiet --unit="$UNIT" --property=Type=simple --property=Restart=no 
 ready=0
 for _ in $(seq 1 80); do
   if systemctl is-active --quiet "$UNIT" && \
-     ip -n "$NS" link show nv2tun0 2>/dev/null | grep -q 'UP' && \
-     ip -n "$NS" route show table 2022 2>/dev/null | grep -q '^default ' && \
-     ip -n "$NS" -6 route show table 2022 2>/dev/null | grep -q '^default '; then
+     ip -n "$NS" link show nv2tun0 2>/dev/null | grep 'UP' >/dev/null && \
+     ip -n "$NS" route show table 2022 2>/dev/null | grep '^default ' >/dev/null && \
+     ip -n "$NS" -6 route show table 2022 2>/dev/null | grep '^default ' >/dev/null; then
     ready=1; break
   fi
   sleep 0.2

@@ -12,7 +12,7 @@ check_local_relay() {
   systemctl is-active --quiet "$target" &&
     systemctl is-active --quiet "$proxy" &&
     systemctl is-active --quiet "$relay" &&
-    ss -ltn "( sport = :${RELAY_PROXY##*:} )" | grep -Fq -- "${RELAY_PROXY#http://}"
+    ss -ltn "( sport = :${RELAY_PROXY##*:} )" | grep -F -- "${RELAY_PROXY#http://}" >/dev/null
 }
 # Network readiness verifies only the scoped HTTPS tunnel and origin response.
 # Do not let inherited ~/.curlrc, HTTPS_PROXY or NO_PROXY change this path.

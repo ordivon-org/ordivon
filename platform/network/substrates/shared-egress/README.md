@@ -165,7 +165,7 @@ it does not claim that networkd itself owns these manually-placed veths.
 Use the owner-native command below to verify existing shared Docker forwarding
 rules can be reused without changing the real VPN lifecycle:
 
-    mise exec task@3.54.0 -- task substrate:shared-egress:forward:idempotence
+    mise exec -- task substrate:shared-egress:forward:idempotence
 
 The task independently verifies installed source, loaded systemd state,
 kernel rules and Carrier readiness; invokes the already-installed
