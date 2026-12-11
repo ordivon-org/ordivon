@@ -22,7 +22,6 @@ BUNDLE = Path("/etc/credstore.encrypted/ordivon-finance-binance-observer")
 POLICY = Path("/etc/ordivon/security/gateway-authzen/trusted-issuer.json")
 PDP = "ordivon-security-gateway-authzen.service"
 GRANT_REF = Path("/etc/credstore/ordivon-finance-observer-request")
-SNAPSHOT = Path("/run/credentials") / PDP / "finance-observer-request"
 SOCKET = "ordivon-finance-binance-read.socket"
 GRANTS = "gateway_finance_binance_observer_grants"
 ACTION = "finance.binance.read_account_configuration"
@@ -84,7 +83,7 @@ def call(args, code, data=None, output=False):
             timeout=35,
             env={"PATH": "/usr/bin:/bin", "LANG": "C"},
         ).stdout
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         raise Blocked(code) from None
 
 
@@ -238,10 +237,7 @@ def materialize(cfg, subject, issuer, apply):
     require(record["config"] == cfg and record["sources"] == ids, "BINDING_CONFLICT")
     expected = record["grant"]
     require(
-        expected
-        == grant_for(
-            cfg, subject, issuer, expected["validFrom"], expected["validUntil"]
-        ),
+        expected == grant_for(cfg, subject, issuer, expected["validFrom"], expected["validUntil"]),
         "BINDING_CONFLICT",
     )
     require(gp.exists(), "GRANT_REMOVED")
@@ -250,6 +246,51 @@ def materialize(cfg, subject, issuer, apply):
         regular(BUNDLE / k, "CREDENTIAL_BUNDLE_INCOMPLETE", secret=True)
         require(sha(BUNDLE / k) == record["encrypted"][k], "CREDENTIAL_BUNDLE_CHANGED")
     return gp, expected
+
+
+def pdp_invocation():
+    # Single manager observation; a PID (or a pathname in our namespace) is not an invocation.
+    result = call(
+        ["/usr/bin/systemctl", "show", "-p", "InvocationID,ActiveState", PDP],
+        "SYSTEM_MANAGER_UNAVAILABLE",
+        output=True,
+    )
+    props = dict(line.split("=", 1) for line in result.decode().splitlines() if "=" in line)
+    ident = props.get("InvocationID", "")
+    return (
+        ident
+        if props.get("ActiveState") == "active" and re.fullmatch(HEX, ident) and ident != "0" * 32
+        else None
+    )
+
+
+def refresh_pdp(grant, apply):
+    # A local operator receipt suppresses repeated service restarts; it grants no access.
+    # Keep it outside the immutable bound bundle and within its same locked, protected parent.
+    receipt = BUNDLE.parent / ".ordivon-finance-pdp-reload"
+    digest = hashlib.sha256(
+        json.dumps(grant, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    seen = ""
+    if receipt.exists() or receipt.is_symlink():
+        regular(receipt, "PDP_RESTART_RECEIPT_INVALID", secret=True)
+        seen = receipt.read_text()
+    before = pdp_invocation()
+    if before and seen == f"{digest} {before}":
+        return before
+    require(apply, "PDP_RESTART_NOT_WITNESSED")
+    call(["/usr/bin/systemctl", "restart", PDP], "PDP_RELOAD_FAILED")
+    after = pdp_invocation()
+    require(after and after != before, "PDP_RESTART_NOT_WITNESSED")
+    with tempfile.NamedTemporaryFile(mode="w", dir=BUNDLE.parent, delete=False) as tmp:
+        name = Path(tmp.name)
+        try:
+            tmp.write(f"{digest} {after}")
+            tmp.flush()
+            os.replace(name, receipt)
+        finally:
+            name.unlink(missing_ok=True)
+    return after
 
 
 def operate(principal, apply):
@@ -263,10 +304,7 @@ def operate(principal, apply):
     }
     require(
         set(cfg) == set(patterns)
-        and all(
-            isinstance(cfg[k], str) and re.fullmatch(rx, cfg[k])
-            for k, rx in patterns.items()
-        ),
+        and all(isinstance(cfg[k], str) and re.fullmatch(rx, cfg[k]) for k, rx in patterns.items()),
         "GATEWAY_BINDING_INVALID",
     )
     launcher = Path("/usr/local/bin/ordivon-finance-observer-issuer")
@@ -297,34 +335,19 @@ def operate(principal, apply):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX if apply else fcntl.LOCK_SH)
         issuer = site_issuer(cfg)
-        gp, g = materialize(cfg, principal, issuer, apply)
-
-        def loaded():
-            return SNAPSHOT.is_file() and SNAPSHOT.read_bytes() == gp.read_bytes()
-
-        if not loaded():
-            require(apply, "PDP_SNAPSHOT_NOT_LOADED")
-            call(["/usr/bin/systemctl", "restart", PDP], "PDP_RELOAD_FAILED")
-        # Type=simple can be active before systemd has provided the invocation credentials.
-        deadline = min(
-            time.monotonic() + 6,
-            time.monotonic() + max(0, g["validUntil"] - time.time()),
-        )
-        while not loaded() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        require(
-            unit(PDP, "ActiveState") == "active" and loaded(), "PDP_SNAPSHOT_NOT_LOADED"
-        )
+        _, g = materialize(cfg, principal, issuer, apply)
+        invocation = refresh_pdp(g, apply)
         if unit(SOCKET, "ActiveState") != "active":
             require(apply, "WORKER_SOCKET_NOT_ACTIVE")
             call(["/usr/bin/systemctl", "start", SOCKET], "WORKER_SOCKET_START_FAILED")
         require(unit(SOCKET, "ActiveState") == "active", "WORKER_SOCKET_NOT_ACTIVE")
         require(issuer == site_issuer(cfg), "TRUSTED_ISSUER_CHANGED")
-        check_grant(read(gp, "GRANT_REMOVED"), g, int(time.time()))
+        require(pdp_invocation() == invocation, "PDP_INVOCATION_CHANGED")
+        check_grant(read(BUNDLE / "grant.json", "GRANT_REMOVED"), g, int(time.time()))
         return {
             "state": "Installed",
-            "reason": "AWAITING_ORIGINAL_GATEWAY_READ",
-            "policySnapshotLoaded": True,
+            "reason": "AWAITING_ORIGINAL_GATEWAY_DECISION",
+            "pdpRestartWitnessed": True,
             "workerSocketActive": True,
             "requestId": cfg["requestId"],
             "validUntil": g["validUntil"],
@@ -335,9 +358,7 @@ def operate(principal, apply):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "operation", choices=("check", "apply"), nargs="?", default="check"
-    )
+    parser.add_argument("operation", choices=("check", "apply"), nargs="?", default="check")
     parser.add_argument(
         "--principal",
         required=True,
@@ -353,9 +374,7 @@ if __name__ == "__main__":
             json.dumps(
                 {
                     "state": "NotReady",
-                    "reason": str(e)
-                    if isinstance(e, Blocked)
-                    else "SITE_CONFIGURATION_INVALID",
+                    "reason": str(e) if isinstance(e, Blocked) else "SITE_CONFIGURATION_INVALID",
                 }
             )
         )

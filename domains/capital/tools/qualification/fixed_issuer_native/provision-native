@@ -25,17 +25,34 @@ mv /root/.config/ordivon/secrets/binance/observer/api_key{,.fixture-away}
 out=$("$cli" apply --principal "$principal") && exit 1
 [[ $out == *REGISTERED_API_KEY_UNAVAILABLE* ]]
 mv /root/.config/ordivon/secrets/binance/observer/api_key{.fixture-away,}
-first=$("$cli" apply --principal "$principal")
+# Actual separate invocation namespaces: no PDP credentials are exposed to the caller.
+test ! -e /run/credentials/ordivon-security-gateway-authzen.service
+unit=ordivon-security-gateway-authzen.service
+invocation() { systemctl show "$unit" -p InvocationID --value; }
+before_invocation=$(invocation)
+first=$("$cli" apply --principal "$principal") || { echo "NATIVE_PROVISION_REJECTED $first"; exit 1; }
+after_invocation=$(invocation)
+[[ -n "$after_invocation" && "$after_invocation" != "$before_invocation" ]]
 second=$("$cli" apply --principal "$principal")
 third=$("$cli" check --principal "$principal")
 [[ "$before" == "$(sha256sum "$d/trusted-issuer.json")" ]]
 /opt/native/snapshot-fixture allow
-[[ "$first" == "$second" && "$second" == "$third" && "$first" == *AWAITING_ORIGINAL_GATEWAY_READ* ]]
+[[ "$first" == "$second" && "$second" == "$third" && "$first" == *AWAITING_ORIGINAL_GATEWAY_DECISION* ]]
 python - <<'PY'
 import json
 from pathlib import Path
 s=json.loads(Path("/etc/ordivon/security/gateway-authzen/trusted-issuer.json").read_bytes())["ordivon"]["security"]
 assert s == {"gateway_artifact_config":{"cf_issuer":"https://fixture.invalid"},"control":{"other":"untouched"}}
-assert json.loads(Path("/run/credentials/ordivon-security-gateway-authzen.service/finance-observer-request").read_bytes())["active"] is True
+
 PY
+[[ "$(invocation)" == "$after_invocation" ]]
+# A different running invocation must not inherit the installer witness. The actual decision
+# still belongs to Security; no marked invocation can allow a denied request.
+systemctl restart "$unit"
+out=$("$cli" check --principal "$principal") && exit 1
+[[ "$out" == *PDP_RESTART_NOT_WITNESSED* ]]
+prior=$(sha256sum /etc/credstore.encrypted/ordivon-finance-binance-observer/grant.json)
+"$cli" apply --principal "$principal" >/dev/null
+[[ "$prior" == "$(sha256sum /etc/credstore.encrypted/ordivon-finance-binance-observer/grant.json)" ]]
+/opt/native/snapshot-fixture allow
 echo NATIVE_PROVISION_REPLAY_RETURNS_SAME_BINDING

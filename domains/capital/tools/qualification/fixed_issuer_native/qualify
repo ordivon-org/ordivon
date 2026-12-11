@@ -28,6 +28,7 @@ Requires=ordivon-finance-binance-read.socket
 After=ordivon-finance-binance-read.socket
 [Service]
 Type=oneshot
+TemporaryFileSystem=/run/credentials:ro
 StandardOutput=append:/evidence/service
 StandardError=append:/evidence/service
 ExecStart=/opt/qualification/controller
