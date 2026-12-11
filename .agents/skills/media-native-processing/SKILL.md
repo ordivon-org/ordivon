@@ -20,7 +20,6 @@ Primary implementation and contract:
 - `capabilities/media/src/ordivon_studio/agent_processing.py`
 - `capabilities/media/src/ordivon_studio/agent_surface.py`
 - `capabilities/media/processing/README.md` and `processing/profiles/*.json`
-- `capabilities/media/planning/lego-plan-r1.json`
 - `capabilities/media/src/ordivon_studio/qc.py` (generic native FFprobe observation and profile-specific QC)
 
 Read the current source rather than reimplementing FFmpeg, OpenTimelineIO,
