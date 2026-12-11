@@ -5,10 +5,10 @@ import json
 import subprocess
 import sys
 import tempfile
-from importlib.resources import files
 from pathlib import Path
 
 import authority_catalog as catalog
+from ordivon_composition.standard_native_enterprise_r2 import authority_decision_ids
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -20,9 +20,6 @@ OBS_SCHEMA = (
 )
 INDEX_SCHEMA = (
     ROOT / "catalogs/authorities/schemas/external-authority-index-v1.schema.json"
-)
-DOGFOOD = files("ordivon_composition").joinpath(
-    "evidence", "standard-native-enterprise-r2-dogfood-20260914.json"
 )
 ENTERPRISE = (
     ROOT
@@ -73,15 +70,9 @@ def main() -> int:
             fail("serialized discovery index changed its projected content")
         run("check-jsonschema", "--schemafile", str(INDEX_SCHEMA), str(temp_index))
 
-    dogfood = json.loads(DOGFOOD.read_text(encoding="utf-8"))
-    required_ids = set()
-    deferred_ids = set()
-    for case in dogfood["cases"]:
-        for row in case["authorityDecisions"]:
-            if row["disposition"] == "DEFERRED":
-                deferred_ids.add(row["id"])
-            else:
-                required_ids.add(row["id"])
+    decisions = authority_decision_ids()
+    required_ids = set(decisions.required)
+    deferred_ids = decisions.deferred
     enterprise = json.loads(ENTERPRISE.read_text(encoding="utf-8"))
     required_ids.update(row["id"] for row in enterprise["externalManagementGuidance"])
     missing = sorted(required_ids - set(records))

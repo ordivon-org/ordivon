@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from importlib.resources import files
+from typing import Any, NamedTuple, Never
 
 from jsonschema import Draft202012Validator
 
@@ -14,11 +15,11 @@ RECEIPT = files("ordivon_composition").joinpath(
 )
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> Never:
     raise SystemExit(message)
 
 
-def main() -> int:
+def _validated_dogfood() -> tuple[dict[str, Any], dict[str, Any]]:
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
 
@@ -69,6 +70,28 @@ def main() -> int:
     if not expected_distinctive.issubset(union):
         fail("dogfood lost distinctive domain verdict semantics")
 
+    return by_id, obs
+
+
+class AuthorityDecisionIds(NamedTuple):
+    required: frozenset[str]
+    deferred: frozenset[str]
+
+
+def authority_decision_ids() -> AuthorityDecisionIds:
+    """Read the validated historical profile's external-standard references."""
+    by_id, _ = _validated_dogfood()
+    required: set[str] = set()
+    deferred: set[str] = set()
+    for case in by_id.values():
+        for row in case["authorityDecisions"]:
+            target = deferred if row["disposition"] == "DEFERRED" else required
+            target.add(row["id"])
+    return AuthorityDecisionIds(frozenset(required), frozenset(deferred))
+
+
+def main() -> int:
+    by_id, obs = _validated_dogfood()
     result = {
         "schemaVersion": 1,
         "kind": "ordivon.standard-native.enterprise-r2-acceptance",
