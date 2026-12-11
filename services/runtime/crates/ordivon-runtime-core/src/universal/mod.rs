@@ -46,7 +46,8 @@ pub(crate) use types::{
 #[cfg(any(feature = "runtime-contract", test))]
 pub use workspace::workspace_source_state_digest;
 pub(crate) use workspace::{
-    create_git_workspace_record, load_workspace_record, read_workspace_text, workspace_diff,
+    create_git_workspace_record, load_workspace_record, prepare_git_workspace_record,
+    publish_prepared_git_workspace, read_workspace_text, workspace_diff,
 };
 pub use workspace::{read_workspace_content, read_workspace_file, workspace_changes_page};
 pub(crate) use workspace::{

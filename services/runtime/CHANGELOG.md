@@ -16,6 +16,8 @@ All user-visible changes to Ordivon Runtime are recorded here. The repository fo
 
 ## Unreleased
 
+- Linux PG Workspace open accepts an optional original initial Claim: native OPENING persists across failure, and OPEN is published only after the authenticated Claim commits. Existing ordinary open remains supported. Claim release authority is unchanged; an interrupted birth requires exact-key reconciliation.
+
 - Prepare the next additive Runtime source release (0.2.0). Keep the existing 0.1.2 tag and its historical artifacts unchanged. Source includes explicit source-CAS Workspace retirement and the native activity-generation reclamation fence. Version identity does not imply installation, Windows ReleaseEffect consumer availability, or completion of full release qualification; those require the existing protected-tag verification, native receipts and connector acceptance. No database migration or Tool schema change is introduced by this version metadata change.
 
 - Align Workspace close continuation and packaged clean-carrier retention to 4 hours, matching installed hourly PostgreSQL reclaim. Active Job, Git dependency, and dirty-source owner disposition remain independent native preconditions. A source change is not an installed release.

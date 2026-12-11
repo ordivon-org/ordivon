@@ -10,6 +10,8 @@ struct OpeningWorkspaceRecord {
     source_revision: String,
     requested_revision: String,
     created_unix_ms: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim_birth_digest: Option<String>,
 }
 
 // Share the shape predicate between the read projection and dependency scan.
@@ -20,7 +22,8 @@ fn validated_opening_record(bytes: &[u8]) -> Option<OpeningWorkspaceRecord> {
         && !opening.source_repo.is_empty()
         && !opening.requested_revision.is_empty()
         && matches!(opening.source_revision.len(), 40 | 64)
-        && opening.source_revision.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && opening.source_revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && opening.claim_birth_digest.as_deref().is_none_or(|d| parse_sha256_digest(d).is_some()))
         .then_some(opening)
 }
 
@@ -584,6 +587,21 @@ pub(crate) fn create_git_workspace_record(
     config: &UniversalExecutorConfig,
     request: &GitWorkspaceCreateRequest,
 ) -> Result<WorkspaceRecord, UniversalExecError> {
+    let record = prepare_git_workspace_record(config, request, None)?;
+    publish_prepared_git_workspace(config, &record, None)?;
+    Ok(record)
+}
+
+/// Materialize the original durable OPENING intent without exposing an OPEN
+/// Workspace. A combined birth binds that intent to its original Claim key.
+pub(crate) fn prepare_git_workspace_record(
+    config: &UniversalExecutorConfig,
+    request: &GitWorkspaceCreateRequest,
+    claim_birth_digest: Option<&str>,
+) -> Result<WorkspaceRecord, UniversalExecError> {
+    if claim_birth_digest.is_some_and(|d| parse_sha256_digest(d).is_none()) {
+        return Err(unfinished_open_error("invalid Claim birth identity"));
+    }
     config.ensure_store()?;
     request.validate_shape()?;
     let target = config.workspace_path(&request.workspace_id);
@@ -607,6 +625,7 @@ pub(crate) fn create_git_workspace_record(
         if existing.schema_version != UNIVERSAL_EXEC_SCHEMA_VERSION
             || existing.source_repo != source_repo.to_string_lossy()
             || existing.requested_revision != request.source_revision
+            || existing.claim_birth_digest.as_deref() != claim_birth_digest
         {
             return Err(unfinished_open_error("request does not match the durable opening intent"));
         }
@@ -634,6 +653,7 @@ pub(crate) fn create_git_workspace_record(
             source_revision: revision,
             requested_revision: request.source_revision.clone(),
             created_unix_ms: now_unix_ms()?,
+            claim_birth_digest: claim_birth_digest.map(str::to_owned),
         };
         write_json_atomic(&record_path, &opening)?;
         opening
@@ -693,8 +713,30 @@ pub(crate) fn create_git_workspace_record(
         workspace_path: canonical_target.to_string_lossy().into_owned(),
         created_unix_ms: opening.created_unix_ms,
     };
-    write_json_atomic(&record_path, &record)?;
     Ok(record)
+}
+
+/// The existing identity file is the publication boundary. A different
+/// caller cannot convert a Claim-bound interrupted birth into an ordinary
+/// OPEN. The PG owner calls this only after the exact Claim is durable.
+pub(crate) fn publish_prepared_git_workspace(
+    config: &UniversalExecutorConfig,
+    record: &WorkspaceRecord,
+    claim_birth_digest: Option<&str>,
+) -> Result<(), UniversalExecError> {
+    let record_path = config.workspace_record_path(&record.workspace_id);
+    let bytes = read_workspace_record_bytes(&record_path)?;
+    let opening = validated_opening_record(&bytes)
+        .ok_or_else(|| unfinished_open_error("publication requires original OPENING intent"))?;
+    if opening.source_repo != record.source_repo
+        || opening.source_revision != record.source_revision
+        || opening.created_unix_ms != record.created_unix_ms
+        || opening.claim_birth_digest.as_deref() != claim_birth_digest
+    {
+        return Err(unfinished_open_error("publication identity differs from original OPENING"));
+    }
+    write_json_atomic(&record_path, record)?;
+    Ok(())
 }
 
 pub(crate) fn load_workspace_record(

@@ -217,6 +217,166 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         workspace_headroom: vec![],
     })
     .expect("real qualified app role and Runtime PG epoch");
+    // New combined birth: the existing native OPENING intent is not an
+    // executable/closable Workspace. An ordinary open or changed claim key
+    // cannot publish a crash-interrupted Claim-bound opening.
+    let birth = GitWorkspaceCreateRequest {
+        schema_version: 1,
+        workspace_id: "ws-claim-atomic-birth".into(),
+        source_repo: repo.to_string_lossy().into_owned(),
+        source_revision: head.clone(),
+    };
+    let owner = "principal:atomic-birth";
+    let key = "request:atomic-birth";
+    let run = "run:atomic-birth";
+    let identity = super::admission::claim_birth_identity(owner, &birth, key, run);
+    let prepared = universal::prepare_git_workspace_record(&config, &birth, Some(&identity))
+        .expect("physical Git effect before PG Claim commit");
+    assert!(Path::new(&prepared.workspace_path).is_dir());
+    assert!(universal::load_workspace_record(&config, &birth.workspace_id).is_err());
+    assert!(rt.open_workspace(&birth).is_err());
+    assert!(
+        rt.open_workspace_with_claim(owner, &birth, "request:wrong-birth", run)
+            .is_err()
+    );
+    let opened = rt
+        .open_workspace_with_claim(owner, &birth, key, run)
+        .expect("recover original opening, commit Claim before publish");
+    assert_eq!(opened.workspace_id, birth.workspace_id);
+    let held = rt
+        .get_workspace_claim(
+            owner,
+            &WorkspaceClaimKeyRequest {
+                schema_version: 1,
+                client_request_id: key.into(),
+            },
+        )
+        .expect("independent PG Claim readback");
+    assert_eq!(held.state, "held");
+    let digest = universal::workspace_source_state_digest(&config, &birth.workspace_id).unwrap();
+    assert_eq!(held.source_state_digest_at_reserve, digest);
+    let close = WorkspaceCloseRequest {
+        schema_version: 1,
+        workspace_id: birth.workspace_id.clone(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(digest),
+        age24_fence: None,
+    };
+    assert_eq!(
+        rt.close_workspace(&close).unwrap_err().code,
+        RuntimeErrorCode::ConcurrencyLimit
+    );
+    assert!(
+        rt.open_workspace_with_claim(owner, &birth, key, run)
+            .is_err()
+    );
+    assert_eq!(
+        rt.get_workspace_claim(
+            owner,
+            &WorkspaceClaimKeyRequest {
+                schema_version: 1,
+                client_request_id: key.into(),
+            }
+        )
+        .unwrap()
+        .claim_id,
+        held.claim_id
+    );
+    // Test-only isolated core release: this does NOT qualify the production
+    // MCP finalizer ingress or grant Domain/NoFutureSpawn authority.
+    rt.release_workspace_claim(
+        owner,
+        &WorkspaceClaimKeyRequest {
+            schema_version: 1,
+            client_request_id: key.into(),
+        },
+    )
+    .unwrap();
+    assert!(rt.close_workspace(&close).unwrap().removed);
+
+    // Second crash boundary: native Claim is committed, but the original
+    // OPENING identity has not yet been published. Reuse that exact row.
+    let pending = GitWorkspaceCreateRequest {
+        schema_version: 1,
+        workspace_id: "ws-claim-committed-before-open".into(),
+        source_repo: repo.to_string_lossy().into_owned(),
+        source_revision: head.clone(),
+    };
+    let pending_key = "request:committed-before-open";
+    let pending_identity =
+        super::admission::claim_birth_identity(owner, &pending, pending_key, run);
+    let prepared =
+        universal::prepare_git_workspace_record(&config, &pending, Some(&pending_identity))
+            .expect("native prepared but not published");
+    let physical_digest =
+        universal::workspace_source_state_digest_at(Path::new(&prepared.workspace_path)).unwrap();
+    let reserve = WorkspaceClaimReserveRequest {
+        schema_version: 1,
+        workspace_id: pending.workspace_id.clone(),
+        client_request_id: pending_key.into(),
+        run_ref: run.into(),
+        expected_source_state_digest: physical_digest.clone(),
+    };
+    let mut db = rt.store().unwrap();
+    let mut tx = rt.begin_workspace_effect_tx(&mut db).unwrap();
+    let store_root = config
+        .canonical_store_root()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let committed = super::admission::insert_held_claim(
+        &mut tx,
+        owner,
+        &reserve,
+        &store_root,
+        &prepared,
+        &physical_digest,
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert!(universal::load_workspace_record(&config, &pending.workspace_id).is_err());
+    assert!(rt.open_workspace(&pending).is_err());
+    assert!(
+        rt.open_workspace_with_claim(owner, &pending, pending_key, "run:wrong")
+            .is_err()
+    );
+    rt.open_workspace_with_claim(owner, &pending, pending_key, run)
+        .unwrap();
+    let observed = rt
+        .get_workspace_claim(
+            owner,
+            &WorkspaceClaimKeyRequest {
+                schema_version: 1,
+                client_request_id: pending_key.into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(observed.claim_id, committed.claim_id);
+    assert_eq!(observed.state, "held");
+    let pending_close = WorkspaceCloseRequest {
+        schema_version: 1,
+        workspace_id: pending.workspace_id.clone(),
+        force: false,
+        consumer_released: true,
+        expected_source_state_digest: Some(physical_digest),
+        age24_fence: None,
+    };
+    assert_eq!(
+        rt.close_workspace(&pending_close).unwrap_err().code,
+        RuntimeErrorCode::ConcurrencyLimit
+    );
+    // Isolated PG fixture only; production release remains disabled.
+    rt.release_workspace_claim(
+        owner,
+        &WorkspaceClaimKeyRequest {
+            schema_version: 1,
+            client_request_id: pending_key.into(),
+        },
+    )
+    .unwrap();
+    assert!(rt.close_workspace(&pending_close).unwrap().removed);
+
     let workspace_id = "ws-claim-real-git";
     rt.open_workspace(&GitWorkspaceCreateRequest {
         schema_version: 1,
@@ -473,25 +633,27 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         let (operation, live, binary, edited_head, edited_digest) = cache_fixture;
         // PG unsettled Job and external physical consumer each block effects.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(rt
-            .detach_incremental_cache(
+        assert!(
+            rt.detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| panic!("held reservation must block before process observation")
             )
-            .is_err());
+            .is_err()
+        );
         admin.execute("UPDATE concurrency_reservations SET state='released' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(rt
-            .detach_incremental_cache(
+        assert!(
+            rt.detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| Err(io("physical consumer still present"))
             )
-            .is_err());
+            .is_err()
+        );
         assert!(live.is_dir());
         // Physical observation callback is a controlled fixture. The native
         // PG, filesystem, immutable markers and rename are real.
@@ -532,11 +694,12 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             fs::read(live.join("new-output")).unwrap(),
             b"new independent generation"
         );
-        assert!(rt
-            .dispose_detached_incremental_cache(operation, |_| Err(io(
+        assert!(
+            rt.dispose_detached_incremental_cache(operation, |_| Err(io(
                 "retained detached consumer"
             )))
-            .is_err());
+            .is_err()
+        );
         assert!(detached.is_dir());
         rt.dispose_detached_incremental_cache(operation, |_| Ok(()))
             .unwrap();
@@ -560,9 +723,10 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         );
         assert_eq!(fs::read(journal.join("result.json")).unwrap(), plan);
         // Completed operation recovery cannot be rebound to another source.
-        assert!(rt
-            .retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
-            .is_err());
+        assert!(
+            rt.retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
+                .is_err()
+        );
         // A new held Job may use the regenerated live cache, but replay of
         // the old already-disposed generation has no new physical effect.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
