@@ -442,3 +442,52 @@ def test_caller_supplied_gate_report_does_not_prove_owner_verification() -> None
     assert projected["evidenceVerificationStanding"] == "UNKNOWN"
     assert projected["mechanicalClosure"] is False
     assert projected["standing"] == "COMPOSITION_GATES_REPORTED_SATISFIED"
+
+
+@pytest.mark.parametrize("profile", ["interactive", "workload"])
+def test_batch_uses_one_manifest_digest_preserving_result_binding(profile: str) -> None:
+    import json
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from ordivon_composition import cognitive_circuit_r1 as compiler
+
+    path = Path(__file__).resolve().parents[1] / "profiles" / "admission" / (
+        f"admission-{profile}-circuit-r1.json"
+    )
+    manifest = json.loads(path.read_text())
+    compiled = compile_manifest(manifest)
+    results = [
+        {
+            "schemaVersion": 1,
+            "kind": "ordivon.composition-gate-result",
+            "circuitId": manifest["circuitId"],
+            "manifestDigest": compiled["manifestDigest"],
+            "gateId": gate["id"],
+            "verifierOwnerId": gate["verifierOwnerId"],
+            "standing": "SATISFIED",
+            "evidenceRefs": ["evidence:fixture"],
+            "supportScope": gate["supportScope"],
+            "nonClaims": ["Bounded projection only."],
+        }
+        for gate in manifest["gateRequirements"]
+    ]
+    with patch.object(compiler, "canonical_digest", wraps=canonical_digest) as digest:
+        projection = evaluate_gate_results(manifest, results)
+    assert sum(call.args[0] is manifest for call in digest.call_args_list) == 1
+    assert projection["domainAcceptanceEstablished"] is False
+    assert projection["evidenceVerificationStanding"] == "UNKNOWN"
+
+    for field, value in (
+        ("manifestDigest", "sha256:" + "0" * 64),
+        ("verifierOwnerId", "wrong-owner"),
+        ("supportScope", "wrong-scope"),
+    ):
+        corrupted = copy.deepcopy(results)
+        corrupted[-1][field] = value
+        with pytest.raises(CircuitContractError):
+            evaluate_gate_results(manifest, corrupted)
+
+    stale = dict(compiled, manifestDigest="sha256:" + "0" * 64)
+    with pytest.raises(CircuitContractError, match="compiled manifest digest"):
+        validate_gate_result(manifest, stale, results[0])
