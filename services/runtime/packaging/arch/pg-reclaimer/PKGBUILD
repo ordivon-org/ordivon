@@ -1,7 +1,5 @@
-# Exact SourceCut: ca933187b690857ee03266cd1d7d21204b116e4e
-# Native package epoch retires nonmonotonic historical Git SHA version ordering.
+# Tagged source producer binds the exact archive digest and release version.
 pkgname=ordivon-runtime-pg-reclaimer
-epoch=1
 pkgver=0.1.2
 pkgrel=1
 pkgdesc='Ordivon deployed native PG Workspace reclaimer'
