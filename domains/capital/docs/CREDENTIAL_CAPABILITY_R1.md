@@ -117,4 +117,26 @@ result through an exact order lookup. It is not order admission:
 First live run (2026-12-11): DOGEUSDT BUY 111 @ 0.04607 (5.11 USDT), venue order
 `107467826099`, acknowledged `NEW`, canceled, `executed_qty=0`, no open orders.
 
+## NautilusTrader execution client
 
+`scripts/run-binance-nautilus-smoke` drives the same canary through
+`nautilus_trader==2.0.0rc9` instead of the raw SDK, so the engine owns the order
+lifecycle (ACCEPTED/PENDING_CANCEL/CANCELED, reconciliation, hedge position ids).
+The Capital module only supplies one intent and supervises the run; it never loops.
+
+Engine notes that are not obvious from the rc9 API:
+
+- the USD-M instrument id is `DOGEUSDT-PERP.BINANCE`, not `DOGEUSDT.BINANCE`;
+- `Strategy.cancel_order` takes the `ClientOrderId`, not the `Order`;
+- `BinanceExecutionClientConfig` accepts the Ed25519 PEM in `api_secret` (keys are
+  auto-detected); `max_retries=0`, `use_ws_trading=False`, `proxy_url` is the
+  declared USD-M route;
+- the node logs account balances at INFO, so the run sets the logger to WARNING;
+- a crashed or mis-cancelled node can leave an order behind, so the wrapper runs an
+  independent verifier in the provider-SDK environment afterwards: it cancels by
+  venue order id and reports, but never cancels, foreign open orders.
+
+First engine run (2026-12-11): DOGEUSDT mark 0.047510, BUY 110 @ 0.046550
+(5.12 USDT), venue order `107469116334`, `OrderAccepted` → `OrderPendingCancel` →
+`OrderCanceled`; the independent verifier reports `VERIFIED_CANCELED`,
+`openOrderCountAfter=0`.
