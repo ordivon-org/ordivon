@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, is_cancelled_exception
 
 GITHUB_MERGE_WAIT_WORKFLOW = "ordivon.github.merge-wait"
 GITHUB_PR_OBSERVE_ACTIVITY = "ordivon.github.pr-observe"
@@ -94,9 +94,22 @@ class GitHubMergeWaitWorkflow:
                     GITHUB_PR_OBSERVE_ACTIVITY, value, result_type=dict,
                     start_to_close_timeout=timedelta(seconds=20),
                     schedule_to_close_timeout=timedelta(seconds=_ACTIVITY_BUDGET_SECONDS),
-                    retry_policy=RetryPolicy(maximum_attempts=1),
+                    # Native Temporal retries transient read-only failures within
+                    # the SAME schedule-to-close budget. Backoff holds no Activity
+                    # executor or Runtime Job; malformed identity is not retried.
+                    retry_policy=RetryPolicy(
+                        initial_interval=timedelta(seconds=1),
+                        maximum_interval=timedelta(seconds=4),
+                        maximum_attempts=3,
+                        non_retryable_error_types=[
+                            "ValueError", "TypeError", "JSONDecodeError",
+                            "FileNotFoundError", "PermissionError",
+                        ],
+                    ),
                 )
-            except ActivityError:
+            except ActivityError as error:
+                if is_cancelled_exception(error):
+                    raise
                 # A provider failure is not evidence of an open or merged PR.
                 # Propagate cancellation; never transform it into a successful wait.
                 return {"standing": "OBSERVATION_UNAVAILABLE", "observations": count,

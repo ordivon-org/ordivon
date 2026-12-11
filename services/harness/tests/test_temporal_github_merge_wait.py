@@ -118,6 +118,65 @@ class NativeTemporalWaitTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_native_retry_recovers_transient_observation_without_new_workflow(self):
+        from temporalio import activity
+        from temporalio.exceptions import ApplicationError
+        from temporalio.testing import WorkflowEnvironment
+        from temporalio.worker import Worker, Replayer
+
+        async def scenario():
+            async with await WorkflowEnvironment.start_local(
+                dev_server_existing_path=os.environ["ORDIVON_TEMPORAL_TEST_SERVER"]
+            ) as env:
+                calls = []
+
+                @activity.defn(name=GITHUB_PR_OBSERVE_ACTIVITY)
+                async def fixture(value: GitHubMergeWaitInput) -> dict:
+                    attempt = activity.info().attempt
+                    calls.append((value.number, attempt))
+                    if value.number == 3569 and attempt < 3:
+                        raise ApplicationError("temporary provider outage", type="CalledProcessError")
+                    if value.number == 3570:
+                        raise ValueError("unqualified provider identity")
+                    if value.number == 3571:
+                        raise ApplicationError("persistent provider outage", type="TimeoutExpired")
+                    merged = raw("MERGED")
+                    merged["mergeCommit"] = {"oid": MERGE}
+                    return qualify_observation(value, merged)
+
+                # Distinct identities and exact one-workflow result per input;
+                # native retries must not mint additional workflow executions.
+                async with Worker(env.client, task_queue="native-retry",
+                                  workflows=[GitHubMergeWaitWorkflow], activities=[fixture]):
+                    recovered = await env.client.start_workflow(
+                        GitHubMergeWaitWorkflow.run, INPUT, id="retry-transient",
+                        task_queue="native-retry",
+                    )
+                    result = await asyncio.wait_for(recovered.result(), 20)
+                    self.assertEqual(result["standing"], "MERGED")
+                    self.assertEqual(result["mergeCommit"], MERGE)
+                    self.assertEqual(result["observations"], 1)
+                    self.assertEqual(calls, [(3569, 1), (3569, 2), (3569, 3)])
+                    await Replayer(workflows=[GitHubMergeWaitWorkflow]).replay_workflow(
+                        await recovered.fetch_history()
+                    )
+                    print("TRANSIENT_RECOVERED_NATIVE_ATTEMPTS", calls, flush=True)
+
+                    for number, expected_attempts in ((3570, [1]), (3571, [1, 2, 3])):
+                        handle = await env.client.start_workflow(
+                            GitHubMergeWaitWorkflow.run,
+                            GitHubMergeWaitInput(INPUT.repository, number, HEAD, 60, 2),
+                            id=f"retry-{number}", task_queue="native-retry",
+                        )
+                        outcome = await asyncio.wait_for(handle.result(), 20)
+                        self.assertEqual(outcome["standing"], "OBSERVATION_UNAVAILABLE")
+                        self.assertIsNone(outcome["lastObservation"])
+                        self.assertEqual(outcome["observations"], 0)
+                        self.assertEqual([a for n, a in calls if n == number], expected_attempts)
+                        print("NO_FALSE_SUCCESS", number, expected_attempts, flush=True)
+
+        asyncio.run(scenario())
+
     def test_timer_releases_activity_and_survives_worker_restart(self):
         from temporalio import activity
         from temporalio.testing import WorkflowEnvironment
