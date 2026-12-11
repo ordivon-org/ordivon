@@ -366,3 +366,25 @@ def test_unqualified_research_descriptions_do_not_promise_execution(
     result = asyncio.run(GatewayService(ResolverCaller()).capability_describe(capability))
     assert len(result.capabilities) == 1
     assert expected_scope in result.capabilities[0].description
+
+
+def test_research_module_identity_is_unique_and_native_candidates_are_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ordivon_gateway.logic import research_routes
+
+    specs = research_routes.research_capabilities()
+    caller = ResolverCaller()
+    service = GatewayService(caller)
+    for capability, spec in specs.items():
+        result = asyncio.run(service.capability_resolve(capability=capability))
+        assert result.skill_candidates == list(spec.preferred_skills)
+        assert result.semantic_owner == spec.semantic_owner
+        assert result.completion_owner == spec.completion_owner
+        assert result.source_refs == list(spec.source_refs)
+        assert result.execution_capability == spec.execution_capability
+    assert caller.calls == []
+    first = next(iter(specs.values()))
+    monkeypatch.setattr(research_routes, "_PROJECTED", (first, first))
+    with pytest.raises(ValueError, match="duplicate Research capability identity"):
+        research_routes.research_capabilities()
