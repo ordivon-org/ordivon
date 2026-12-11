@@ -2232,6 +2232,29 @@ exit 0
                             self.assertEqual(entry.mode, mode)
                             self.assertEqual(archive.extractfile(entry).read(),
                                              git("show", commit+":services/runtime/"+relative))
+                    if name == "lifecycle":
+                        # The package install function is the consumer, not
+                        # the source archive's mode or a text spelling.
+                        install_root = Path(temporary) / "install-contract"
+                        source_root = install_root / "src"
+                        package_root = install_root / "pkg"
+                        source_root.mkdir(parents=True)
+                        package_root.mkdir()
+                        recipe_file = install_root / "PKGBUILD"
+                        recipe_file.write_bytes(recipe)
+                        with tarfile.open(fileobj=io.BytesIO(source)) as archive:
+                            archive.extractall(source_root, filter="data")
+                        installed = subprocess.run(
+                            ["bash", "-c", 'source "$1"; package', "bash", str(recipe_file)],
+                            env=dict(os.environ, srcdir=str(source_root), pkgdir=str(package_root)),
+                            capture_output=True, text=True, timeout=15)
+                        self.assertEqual(installed.returncode, 0, installed.stderr)
+                        private = package_root / "etc/ordivon"
+                        policy = private / "workspace-retention.json"
+                        self.assertEqual(private.stat().st_mode & 0o777, 0o700)
+                        self.assertEqual(policy.stat().st_mode & 0o777, 0o600)
+                        self.assertEqual(policy.read_bytes(), git("show", commit+
+                            ":services/runtime/packaging/systemd/ordivon-workspace-retention.json"))
             self.assertNotEqual(produce(owner_tree="0"*40).returncode, 0)
             self.assertNotEqual(produce(version="0.2.0-rc.1").returncode, 0)
 
