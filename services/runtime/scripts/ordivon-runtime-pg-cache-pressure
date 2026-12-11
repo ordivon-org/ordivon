@@ -318,6 +318,39 @@ def admit_new_cycle(observation, current_free, has_ledger):
     return has_ledger or current_free <= int(observation["policy"]["hardFloorBytes"]) or decision
 
 
+def with_host_headroom(report, env, sample=os.statvfs):
+    """Observe the configured physical carrier independently of guest eviction.
+
+    Runtime owns the existing headroom pair. A guest cache cycle neither
+    proves host capacity nor authorizes host compaction. Never credit host
+    reclaimed bytes from a guest effect, and never turn missing evidence into
+    available capacity.
+    """
+    path = env.get("ORDIVON_WORKSPACE_HEADROOM_PATH")
+    minimum = env.get("ORDIVON_WORKSPACE_MIN_FREE_BYTES")
+    if path is None and minimum is None:
+        host = {"standing": "not-configured"}
+    else:
+        try:
+            floor = int(minimum)
+            if not isinstance(path, str) or not Path(path).is_absolute() or floor <= 0:
+                raise ValueError("invalid host headroom")
+        except (TypeError, ValueError):
+            host = {"standing": "invalid-configuration"}
+        else:
+            try:
+                supply = sample(Path(path))
+                free_bytes = supply.f_bavail * supply.f_frsize
+            except OSError:
+                host = {"standing": "unobserved"}
+            else:
+                standing = ("below-floor" if free_bytes < floor else
+                            "at-floor" if free_bytes == floor else "above-floor")
+                host = {"standing": standing, "freeBytes": free_bytes,
+                        "floorBytes": floor, "headroomBytes": free_bytes - floor}
+    return {**report, "statusScope": "runtime-store-filesystem", "hostHeadroom": host}
+
+
 def run(args):
     import psycopg
     from psycopg import sql
@@ -330,6 +363,9 @@ def run(args):
     pressure = runpy.run_path(str(HERE / "ordivon-runtime-pressure-control"))
     files = effective_files()
     env = native["effective_environment"](files[0], files[1:])
+    def project(report):
+        return with_host_headroom(report, env, os.statvfs)
+
     root = Path(env["ORDIVON_PG_STORE_ROOT"])
     if root != STORE_ROOT:
         raise ValueError("unexpected-runtime-store")
@@ -524,7 +560,7 @@ def run(args):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return {"status":"already-running","evicted":0}
+            return project({"status":"already-running","evicted":0})
         # Keep the read-only observer under the cycle lock and one bounded
         # subprocess deadline. Its state is persisted only by this consumer.
         observation = qualified_observation(args, files)
@@ -539,17 +575,17 @@ def run(args):
             if ledger is not None:
                 recover_pending()
         if any((root / "cache/.prune-detached").glob("pg-pressure-*")):
-            return {"status":"detached-reconciliation-required","evicted":0}
+            return project({"status":"detached-reconciliation-required","evicted":0})
         if args.apply and ledger is None:
             current = free()
             if current >= int(policy["softTriggerBytes"]):
                 pressure["write_json_atomic"](args.state_file, observation["state"])
-                return cycle(free, lambda: (), evict, int(policy["softTriggerBytes"]), 60*GIB, budget, True)
+                return project(cycle(free, lambda: (), evict, int(policy["softTriggerBytes"]), 60*GIB, budget, True))
             if not admit_new_cycle(observation, current, False):
                 pressure["write_json_atomic"](args.state_file, observation["state"])
-                return {"status":"pressure-deferred", "evicted":0, "eligibleBytes":0,
+                return project({"status":"pressure-deferred", "evicted":0, "eligibleBytes":0,
                         "freeBefore":current, "freeAfter":current,
-                        "reason":observation["decision"]["reason"]}
+                        "reason":observation["decision"]["reason"]})
             ledger = {"schemaVersion": 1, "budgetBytes": budget, "pending": None, "outcomes": []}
             save()
         report = cycle(free, lambda: inventory(root, crate_only=True), evict,
@@ -568,7 +604,7 @@ def run(args):
                 pressure["update_backoff"](state, now_ms=observation["observedAtMs"],
                                            yield_bytes=yield_bytes, policy=policy)
             pressure["write_json_atomic"](args.state_file, state)
-        return report
+        return project(report)
 
 
 def main():
