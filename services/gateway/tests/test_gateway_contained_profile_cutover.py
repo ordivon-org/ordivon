@@ -8,11 +8,14 @@ the actual Runtime denial/replay/contained systemd effects.
 from __future__ import annotations
 
 import asyncio
+import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from ordivon_gateway.service import GatewayService
+from ordivon_gateway.transport.owner_error_decode import extract_owner_tool_error
 from ordivon_gateway.transport.upstream import OwnerCallError
 
 
@@ -307,3 +310,244 @@ def test_old_request_with_different_bytes_must_not_be_reinterpreted() -> None:
         "workspace.exec",
     ]
     assert len(owner.committed) == 1
+
+
+class DeploymentFenceOwner(ProfileCutoverOwner):
+    def __init__(self, remaining: int, override: dict[str, Any] | None = None):
+        super().__init__()
+        self.remaining = remaining
+        self.override = override or {}
+
+    async def call_tool(self, owner_id, tool_name, arguments):
+        if self.remaining:
+            self.remaining -= 1
+            self.calls.append((owner_id, tool_name, arguments))
+            raise OwnerCallError(
+                "deployment fence",
+                owner_id=owner_id,
+                tool_name=tool_name,
+                error={
+                    "origin": "runtime_core",
+                    "code": "DEPLOYMENT_IN_PROGRESS",
+                    "commitState": "not_started",
+                    "retryClass": "safe_same_request",
+                    "retryable": True,
+                    "retryAfterMs": 1,
+                    **self.override,
+                },
+            )
+        return await super().call_tool(owner_id, tool_name, arguments)
+
+
+def test_typed_deployment_fence_replays_exact_original_request():
+    owner = DeploymentFenceOwner(2)
+    receipt = asyncio.run(_submit(GatewayService(owner), "fenced-key"))
+    assert receipt.native_id == "job-original-1"
+    assert len(owner.calls) == 3
+    assert all(call == owner.calls[0] for call in owner.calls)
+    assert len(owner.committed) == 1
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"commitState": "unknown"},
+        {"commitState": "committed"},
+        {"commitState": "not_committed"},
+        {"retryClass": "reconcile_first"},
+        {"retryable": False},
+        {"origin": "gateway_adapter"},
+        {"code": "AUTHORIZATION_DENIED"},
+        {"retryAfterMs": True},
+        {"retryAfterMs": 0},
+        {"retryAfterMs": 1001},
+        {"retryAfterMs": None},
+    ],
+)
+def test_unqualified_fence_never_retries(override):
+    owner = DeploymentFenceOwner(1, override)
+    with pytest.raises(OwnerCallError):
+        asyncio.run(_submit(GatewayService(owner), "no-retry"))
+    assert len(owner.calls) == 1
+    assert not owner.committed
+
+
+def test_persistent_deployment_fence_has_bounded_retry():
+    owner = DeploymentFenceOwner(100)
+    with pytest.raises(OwnerCallError):
+        asyncio.run(_submit(GatewayService(owner), "bounded-key"))
+    assert len(owner.calls) == 4
+    assert not owner.committed
+
+
+def test_cancellation_during_fence_delay_does_not_submit():
+    async def scenario():
+        owner = DeploymentFenceOwner(1, {"retryAfterMs": 1000})
+        task = asyncio.create_task(_submit(GatewayService(owner), "cancel-key"))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(owner.calls) == 1
+        assert not owner.committed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("structured", [True, False])
+def test_native_deployment_fence_wire_roundtrip(structured):
+    wire = {
+        "origin": "runtime_core",
+        "code": "DEPLOYMENT_IN_PROGRESS",
+        "message": "A committed Runtime Release is pending",
+        "commitState": "not_started",
+        "retryClass": "safe_same_request",
+        "retryable": True,
+        "retryAfterMs": 1,
+    }
+    result = SimpleNamespace(
+        structured_content={"error": wire} if structured else None,
+        content=[]
+        if structured
+        else [
+            SimpleNamespace(
+                text="Error executing tool workspace.exec: " + json.dumps({"error": wire})
+            )
+        ],
+    )
+    assert (
+        extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec")
+        == wire
+    )
+    assert extract_owner_tool_error(result, owner_id="host", tool_name="workspace.exec") is None
+    for invalid in [True, -1, 1.5, "1", None, 2**64]:
+        bad = {**wire, "retryAfterMs": invalid}
+        result.structured_content = {"error": bad}
+        result.content = []
+        assert (
+            extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec")
+            is None
+        )
+
+    class WireOwner(DeploymentFenceOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            if self.remaining:
+                self.remaining -= 1
+                self.calls.append((owner_id, tool_name, arguments))
+                envelope = SimpleNamespace(
+                    structured_content={"error": wire} if structured else None,
+                    content=[]
+                    if structured
+                    else [SimpleNamespace(text=json.dumps({"error": wire}))],
+                )
+                raise OwnerCallError(
+                    "owner error",
+                    owner_id=owner_id,
+                    tool_name=tool_name,
+                    error=extract_owner_tool_error(
+                        envelope, owner_id=owner_id, tool_name=tool_name
+                    ),
+                )
+            return await super().call_tool(owner_id, tool_name, arguments)
+
+    owner = WireOwner(2)
+    receipt = asyncio.run(_submit(GatewayService(owner), "wire-fenced-key"))
+    assert receipt.native_id == "job-original-1"
+    assert len(owner.calls) == 3
+    assert all(call == owner.calls[0] for call in owner.calls)
+    assert len(owner.committed) == 1
+
+
+def test_native_budget_and_lease_survive_qualified_retry_through_mcp() -> None:
+    from mcp import Client
+
+    from ordivon_gateway.mcp_server import build_server
+
+    owner = DeploymentFenceOwner(2)
+    budget = {
+        "scheduling": {
+            "resources": {
+                "cpuMillis": 400,
+                "memoryBytes": 268435456,
+                "pids": 16,
+                "ioIntensive": False,
+            },
+            "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
+        },
+    }
+
+    async def scenario():
+        async with Client(build_server(GatewayService(owner)), raise_exceptions=True) as client:
+            result = await client.call_tool(
+                "execution.submit",
+                {
+                    "capability": "execution.linux",
+                    "requestId": "bounded-reader-retry",
+                    "workspaceId": "ws-original",
+                    "executable": "/usr/bin/printf",
+                    "args": ["original"],
+                    "budget": budget,
+                },
+            )
+            assert not result.is_error
+
+    asyncio.run(scenario())
+    assert len(owner.calls) == 3
+    assert len(owner.committed) == 1
+    assert all(call == owner.calls[0] for call in owner.calls)
+    assert all(call[2]["execution"]["budget"] == budget for call in owner.calls)
+
+
+def test_caller_budget_mutation_does_not_change_frozen_retry_payload() -> None:
+    budget = {
+        "scheduling": {
+            "resources": {"memoryBytes": 268435456},
+            "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
+        }
+    }
+    expected = json.loads(json.dumps(budget))
+
+    class MutatingCaller(DeploymentFenceOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            if self.remaining:
+                budget["scheduling"]["resources"]["memoryBytes"] = 134217728
+                budget["scheduling"]["workspaceAccess"]["readPaths"].append("other")
+            return await super().call_tool(owner_id, tool_name, arguments)
+
+    owner = MutatingCaller(1)
+    receipt = asyncio.run(_submit(GatewayService(owner), "frozen-budget", budget=budget))
+    assert receipt.native_id == "job-original-1"
+    assert budget != expected
+    assert len(owner.calls) == 2
+    assert all(call[2]["execution"]["budget"] == expected for call in owner.calls)
+
+
+@pytest.mark.parametrize("delay", [0, 1001, 2**64 - 1])
+def test_native_backoff_evidence_is_preserved_but_does_not_authorize_wait(delay):
+    wire = {
+        "origin": "runtime_core",
+        "code": "DEPLOYMENT_IN_PROGRESS",
+        "message": "A committed Runtime Release is pending",
+        "commitState": "not_started",
+        "retryClass": "safe_same_request",
+        "retryable": True,
+        "retryAfterMs": delay,
+    }
+    envelope = SimpleNamespace(structured_content={"error": wire}, content=[])
+    decoded = extract_owner_tool_error(
+        envelope, owner_id="runtime.linux", tool_name="workspace.exec"
+    )
+    assert decoded == wire
+
+    class NativeEvidenceOwner(DeploymentFenceOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            self.calls.append((owner_id, tool_name, arguments))
+            raise OwnerCallError(
+                "native fence", owner_id=owner_id, tool_name=tool_name, error=decoded
+            )
+
+    owner = NativeEvidenceOwner(1)
+    with pytest.raises(OwnerCallError):
+        asyncio.run(_submit(GatewayService(owner), "evidence-not-authorization"))
+    assert len(owner.calls) == 1
+    assert not owner.committed
