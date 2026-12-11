@@ -314,6 +314,27 @@ def evaluate_gate_results(
     return projection
 
 
+def explain_workflow(manifest: dict[str, Any], results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Join native workflow declarations to original, bound reports; never fetch evidence."""
+    projection = evaluate_gate_results(manifest, results)
+    reported = {result["gateId"]: result for result in results}
+    return {
+        "schemaVersion": 1,
+        "kind": "ordivon.cognitive-circuit-explanation",
+        "truthRole": "declared-workflow-and-reported-references-not-execution-evidence",
+        "circuitId": manifest["circuitId"],
+        "objectiveRef": manifest["objectiveRef"],
+        "manifestDigest": projection["manifestDigest"],
+        "stages": manifest["stages"],
+        "edges": manifest["edges"],
+        "obligations": [
+            {"requirement": gate, "reportedResult": reported.get(gate["id"])}
+            for gate in manifest["gateRequirements"]
+        ],
+        "gateProjection": projection,
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -321,9 +342,10 @@ def _parser() -> argparse.ArgumentParser:
     compile_parser = sub.add_parser("compile")
     compile_parser.add_argument("manifest", type=Path)
 
-    verify_parser = sub.add_parser("verify-gates")
-    verify_parser.add_argument("manifest", type=Path)
-    verify_parser.add_argument("results", nargs="*", type=Path)
+    for command in ("verify-gates", "explain"):
+        result_parser = sub.add_parser(command)
+        result_parser.add_argument("manifest", type=Path)
+        result_parser.add_argument("results", nargs="*", type=Path)
 
     return parser
 
@@ -336,7 +358,8 @@ def main() -> int:
             output = compile_manifest(manifest)
         else:
             results = [_load_json(path) for path in args.results]
-            output = evaluate_gate_results(manifest, results)
+            evaluator = explain_workflow if args.command == "explain" else evaluate_gate_results
+            output = evaluator(manifest, results)
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"cognitive circuit R1 failed: {exc}") from exc
     print(json.dumps(output, indent=2, sort_keys=True))
