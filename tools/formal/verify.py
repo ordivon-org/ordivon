@@ -66,6 +66,7 @@ SOURCE_FILES = (
     "capabilities/media/formal/LoudnessProfileSafety.smt2",
     "capabilities/media/src/ordivon_studio/agent_processing.py",
     "capabilities/media/src/ordivon_studio/qc.py",
+    "capabilities/media/tests/test_qc.py",
     "tools/formal/Proof.rs",
     "tools/formal/Proof.dfy",
     "tools/formal/ProofKani.rs",
