@@ -182,6 +182,9 @@ pub(super) fn observe_active_preflight(
         let attempt_id: String = row.get(2);
         let workspace_id: String = row.get(4);
         preflight.active_attempts.insert(attempt_id);
+        if let Some(id) = &r.exclusive_gpu_uuid {
+            preflight.gpu_leases.insert(id.clone());
+        }
         preflight.reserved_cpu = preflight
             .reserved_cpu
             .saturating_add(u64::from(r.cpu_millis));

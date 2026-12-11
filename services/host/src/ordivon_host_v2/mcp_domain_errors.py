@@ -14,6 +14,7 @@ from .errors import (
     InvalidArgumentError,
     WorkNotFound,
     WorkRevisionUnavailable,
+    WorkSnapshotPreconditionFailed,
 )
 from .social_errors import MessageNotFound, SpaceNotFound, TopicNotFound, TopicResumeCursorAhead
 
@@ -58,6 +59,26 @@ def _domain_error_payload(exc: Exception) -> dict[str, object]:
             resourceKind="message",
             resourceRef=str(exc),
             suggestedAction="inspect-owner-inventory",
+        )
+    elif isinstance(exc, WorkSnapshotPreconditionFailed):
+        action = {
+            "expected_revision_ahead": "wait-for-work-revision-and-revalidate",
+            "expected_revision_stale": "reread-current-work-and-reconcile",
+            "work_terminal": "stop-new-work-snapshot-commits",
+        }[exc.reason]
+        payload.update(
+            code="CONFLICT",
+            detail=str(exc),
+            operation="work.snapshot.commit",
+            reason=exc.reason,
+            resourceKind="work",
+            resourceRef=exc.work_ref,
+            expectedRevision=exc.expected_revision,
+            observedCurrentRevision=exc.current_revision,
+            observedWorkState=exc.work_state,
+            requestDigest=exc.request_digest,
+            evidenceBoundary="same-transaction-host-work-precondition",
+            suggestedAction=action,
         )
     elif isinstance(exc, WorkRevisionUnavailable):
         # CONFLICT and its original detail text remain compatible. Reason,

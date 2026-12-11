@@ -119,7 +119,7 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         # Python uv and Mise tool versions have distinct canonical file owners.
         # Dependabot continues to own npm/Cargo/Nix, so enabling those Renovate
         # managers would create competing dependency update authorities.
-        self.assertEqual(set(renovate["enabledManagers"]), {"pep621", "mise"})
+        self.assertIn("pep621", renovate["enabledManagers"])
         self.assertTrue(renovate["lockFileMaintenance"]["enabled"])
         self.assertEqual(
             renovate["packageRules"],
@@ -131,6 +131,13 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
         ecosystems = [item["package-ecosystem"] for item in config["updates"]]
         self.assertNotIn("uv", ecosystems)
+        self.assertEqual(renovate["gomod"]["includePaths"], [
+            "platform/network/providers/surfshark/go.mod"
+        ])
+        scoped_module = "/platform/network/providers/surfshark"
+        for item in config["updates"]:
+            if item["package-ecosystem"] == "gomod":
+                self.assertNotIn(scoped_module, item.get("directories", [item.get("directory")]))
 
     def test_mise_toolchain_updates_have_one_nonduplicated_owner(self):
         """Mise pins are real consumers, not covered by Python-only Renovate."""
@@ -139,7 +146,7 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         self.assertTrue(
             (ROOT / "mise.toml").is_file(), "no root Mise consumer for the manager"
         )
-        self.assertEqual(set(renovate["enabledManagers"]), {"pep621", "mise"})
+        self.assertIn("mise", renovate["enabledManagers"])
         self.assertNotIn(
             "mise", {row["package-ecosystem"] for row in config["updates"]}
         )

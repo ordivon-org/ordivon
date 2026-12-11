@@ -84,7 +84,7 @@ check_carrier() {
 
   systemctl is-active --quiet "$TARGET"
   test -e "/run/netns/$NS"
-  ip netns exec "$NS" ss -ltn | grep -Fq -- "${PROXY#http://}"
+  ip netns exec "$NS" ss -ltn | grep -F -- "${PROXY#http://}" >/dev/null
 
   check_default_route 4 42
   check_default_route 6 43

@@ -9661,3 +9661,144 @@ fn pg_legacy_private_workspace_is_rejected_before_new_job_birth() {
     }
     eprintln!("NATIVE_PG_LEGACY_PRIVATE_PRECOMMIT_ZERO_JOB_ATTEMPT_EVENT");
 }
+
+#[test]
+#[ignore = "requires explicitly selected idle NVIDIA GPU and disposable native PG/systemd"]
+fn exclusive_gpu_native_pg_admission_releases_and_reenters() {
+    let uuid =
+        std::env::var("ORDIVON_GPU_TEST_UUID").expect("explicit physical GPU test UUID required");
+    let mut fixture = Fixture::new_with_fsync(true);
+    fixture.host_visible_test_runner = true;
+    let repo = fixture.repo();
+    let mut endpoint = fixture.endpoint();
+    for w in ["gpu-a", "gpu-b", "cpu-c"] {
+        let opened = call(
+            &endpoint,
+            "workspace.open",
+            json!({
+                "workspaceId":w,"sourceRepo":repo,"sourceRevision":"HEAD"
+            }),
+        );
+        assert_ne!(opened["isError"], true, "{opened}");
+    }
+    let release = fixture.root.join("release-gpu-a");
+    let holder = format!("while [ ! -f '{}' ]; do sleep 0.1; done", release.display());
+    let submit = |endpoint: &str, id: &str, w: &str, script: &str, gpu: bool| {
+        let mut resources = json!({"cpuMillis":100,"memoryBytes":16777216,"pids":8});
+        if gpu {
+            resources["exclusiveGpuUuid"] = json!(uuid);
+        }
+        let value = call(
+            endpoint,
+            "workspace.exec",
+            json!({
+                "clientRequestId":id,"execution":{"workspaceId":w,
+                "executable":"/usr/bin/sh","args":["-c",script],"cwdRelative":".",
+                "timeoutMs":120000,"budget":{"scheduling":{"resources":resources}}},
+                "waitMs":0,"stdoutTailBytes":0,"stderrTailBytes":0
+            }),
+        );
+        assert_ne!(value["isError"], true, "{value}");
+        value["structuredContent"]["jobId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let active = |db: &mut Client, id: &str| {
+        db.query_one("SELECT EXISTS(SELECT 1 FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id WHERE a.job_id=$1 AND x.state='active')", &[&id]).unwrap().get::<_,bool>(0)
+    };
+    let wait_active = |db: &mut Client, id: &str| {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !active(db, id) {
+            assert!(
+                Instant::now() < deadline,
+                "GPU declaration not admitted; check actual device supply"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let wait_terminal = |db: &mut Client, id: &str| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let result: Option<String> = db
+                .query_one("SELECT resolution FROM jobs WHERE job_id=$1", &[&id])
+                .unwrap()
+                .get(0);
+            if let Some(result) = result {
+                assert_eq!(result, "succeeded");
+                break;
+            }
+            assert!(Instant::now() < deadline, "durable pending Job not resumed");
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let a = submit(&endpoint, "gpu-holder", "gpu-a", &holder, true);
+    wait_active(&mut fixture.db, &a);
+    let b = submit(&endpoint, "gpu-waiter", "gpu-b", "printf GPU_WAITER", true);
+    assert!(!active(&mut fixture.db, &b));
+    let observed = call(&endpoint, "job.get", json!({"jobId":b}));
+    assert_ne!(observed["isError"], true, "{observed}");
+    assert_eq!(
+        observed["structuredContent"]["scheduling"]["state"], "pending",
+        "{observed}"
+    );
+    assert_eq!(
+        observed["structuredContent"]["scheduling"]["placementObservation"]["outcome"]["blocker"]
+            ["kind"],
+        "gpu_lease",
+        "{observed}"
+    );
+    let c = submit(
+        &endpoint,
+        "cpu-independent",
+        "cpu-c",
+        "printf CPU_INDEPENDENT",
+        false,
+    );
+    wait_terminal(&mut fixture.db, &c);
+    assert!(!active(&mut fixture.db, &b));
+    assert_eq!(
+        submit(&endpoint, "gpu-waiter", "gpu-b", "printf GPU_WAITER", true),
+        b
+    );
+    // The original native runner owns the holder. Restart only the disposable
+    // control plane, never production systemd or the GPU workload.
+    let control = fixture.endpoint.as_mut().unwrap();
+    assert!(Command::new("kill")
+        .args(["-INT", &control.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = control.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "control plane restart did not drain"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    endpoint = fixture.endpoint();
+    assert!(active(&mut fixture.db, &a));
+    assert!(!active(&mut fixture.db, &b));
+    fs::write(&release, b"release").unwrap();
+    wait_terminal(&mut fixture.db, &a);
+    wait_terminal(&mut fixture.db, &b);
+    let row=fixture.db.query_one("SELECT (SELECT released_at_ms FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id WHERE a.job_id=$1),(SELECT acquired_at_ms FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id WHERE a.job_id=$2)", &[&a,&b]).unwrap();
+    let released: i64 = row.get(0);
+    let acquired: i64 = row.get(1);
+    assert!(acquired >= released, "overlapping declared GPU grants");
+    let done = call(
+        &endpoint,
+        "job.observe",
+        json!({"jobId":b,"waitMs":0,"stdoutTailBytes":128}),
+    );
+    assert_eq!(
+        done["structuredContent"]["stdoutTail"], "GPU_WAITER",
+        "{done}"
+    );
+    eprintln!("GPU_NATIVE_PG_HOLDER {a} WAITER {b} CPU {c} release={released} acquire={acquired}");
+}

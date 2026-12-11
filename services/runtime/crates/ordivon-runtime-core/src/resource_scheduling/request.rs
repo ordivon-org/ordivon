@@ -12,7 +12,33 @@ pub struct ResourceRequest {
     pub pids: u32,
     #[serde(default)]
     pub io_intensive: bool,
+    /// Exclusive named NVIDIA GPU reservation among declared Runtime Jobs.
+    /// Native occupancy is advisory for non-participating processes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_gpu_uuid: Option<String>,
 }
+impl ResourceRequest {
+    pub(crate) fn gpu_conflicts(&self, other: &Self) -> bool {
+        self.exclusive_gpu_uuid
+            .as_ref()
+            .is_some_and(|id| other.exclusive_gpu_uuid.as_ref() == Some(id))
+    }
+}
+
+fn canonical_gpu_uuid(s: &str) -> bool {
+    let Some(id) = s.strip_prefix("GPU-") else {
+        return false;
+    };
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+            }
+        })
+}
+
 impl Default for ResourceRequest {
     fn default() -> Self {
         Self {
@@ -20,6 +46,7 @@ impl Default for ResourceRequest {
             memory_bytes: 128 * 1024 * 1024,
             pids: 16,
             io_intensive: false,
+            exclusive_gpu_uuid: None,
         }
     }
 }
@@ -79,6 +106,18 @@ impl ResourceScheduling {
             || self.owner.contains(['\0', '\n'])
         {
             return Err("invalid resource request or accounting owner".into());
+        }
+        if self
+            .resources
+            .exclusive_gpu_uuid
+            .as_deref()
+            .is_some_and(|id| !canonical_gpu_uuid(id))
+        {
+            return Err("exclusiveGpuUuid must be a canonical NVIDIA GPU UUID".into());
+        }
+        #[cfg(windows)]
+        if self.resources.exclusive_gpu_uuid.is_some() {
+            return Err("exclusiveGpuUuid currently requires the Linux NVIDIA provider".into());
         }
         if self.memory_high_bytes == Some(0)
             || self.io_weight.is_some_and(|w| !(1..=10000).contains(&w))
@@ -147,6 +186,7 @@ mod property_tests {
                 memory_bytes: 1024,
                 pids: 1,
                 io_intensive: false,
+                exclusive_gpu_uuid: None,
             },
             workspace_access: WorkspaceAccess::default(),
             owner: "owner".to_string(),
@@ -173,7 +213,7 @@ mod property_tests {
                     cpu_millis: 0,
                     memory_bytes: memory,
                     pids,
-                    io_intensive: false,
+                    io_intensive: false, exclusive_gpu_uuid: None,
                 },
                 workspace_access: WorkspaceAccess {
                     read_only,
@@ -211,7 +251,7 @@ mod property_tests {
         #[test]
         fn canonical_request_is_accepted(cpu in 0u32..10_000, memory in 1u64..(1u64 << 40), pids in 1u32..1_000) {
             let mut spec = baseline();
-            spec.resources = ResourceRequest { cpu_millis: cpu, memory_bytes: memory, pids, io_intensive: false };
+            spec.resources = ResourceRequest { cpu_millis: cpu, memory_bytes: memory, pids, io_intensive: false, exclusive_gpu_uuid: None };
             spec.workspace_access.read_only = true;
             spec.workspace_access.read_paths = vec!["src".to_string(), "docs/api".to_string()];
             prop_assert!(spec.validate().is_ok());
