@@ -36,7 +36,7 @@ fn python_source_evidence_640_stateful_transitions() {
     let mut checked = 0;
     for line in data.lines() {
         let fields: Vec<&str> = line.split('\t').collect();
-        let ["E", scenario, tool, status, signature, encoded, expected_only, expected_action, expected_new, expected_signatures, expected_keys, expected_members, prior_n, prior_o, max_n, max_o, next_n, next_o, expected_gate] =
+        let ["E", scenario, tool, status, counts_activity, signature, encoded, expected_only, expected_action, expected_new, expected_signatures, expected_keys, expected_members, prior_n, prior_o, max_n, max_o, next_n, next_o, expected_gate] =
             fields.as_slice()
         else {
             panic!("malformed oracle vector: {line}");
@@ -67,6 +67,7 @@ fn python_source_evidence_640_stateful_transitions() {
         let input = Observation {
             tool_name: tool,
             status,
+            counts_activity: *counts_activity == "1",
             evidence_signature: signature,
             search_units,
         };

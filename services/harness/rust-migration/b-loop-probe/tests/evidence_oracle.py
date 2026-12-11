@@ -8,6 +8,7 @@ from ordivon_harness.ordivon.run_contract import RunBudget
 from ordivon_harness.agent_tool_observation import HarnessToolObservation
 from ordivon_harness.ordivon.run_recovery import (
     _advance_turn_evidence,
+    _counts_observed_activity,
     _observation_evidence_signature,
     _search_evidence,
 )
@@ -28,7 +29,8 @@ for scenario in range(16):
     for turn in range(40):
         index = scenario * 40 + turn
         tool = rng.choice(("search_workspace", "search_workspace",
-                           "read_workspace", "read_artifact", "edit_workspace"))
+                           "read_workspace", "read_artifact", "edit_workspace",
+                           "run_check", "run_in_workspace"))
         status = rng.choice(("observed", "observed", "observed", "observed",
                              "unknown", "rejected", "cancelled", "cancel-requested"))
         query = rng.choice(("rust", "lease", "provider"))
@@ -55,7 +57,16 @@ for scenario in range(16):
             args = {"relativePath": path}
             content = {"value": rng.randrange(5), "kind": rng.choice(("ok", "uncertain"))}
         call = AgentToolCall(f"call-{index}", tool, args)
-        obs = HarnessToolObservation(f"call-{index}", tool, status, content)
+        job = None
+        if tool in {"run_check", "run_in_workspace"} and status == "observed":
+            job = f"job-{index}"
+            content = {"jobId": job, "executionTerminal": True,
+                       "executionDisposition": rng.choice(("failed", "timed_out", "succeeded")),
+                       "deliveryDisposition": "committed", "recoveryRequired": False,
+                       "resultAvailable": True}
+            if turn % 7 == 0:
+                content["recoveryRequired"] = True
+        obs = HarnessToolObservation(f"call-{index}", tool, status, content, job)
         has_call = turn % 17 != 0
         calls = (call,) if has_call else ()
         units = (_search_evidence(call, obs)
@@ -78,7 +89,7 @@ for scenario in range(16):
                 for key, matches in units
             )
         print("\t".join((
-            "E", str(scenario), tool, status, signature, encoded,
+            "E", str(scenario), tool, status, str(int(_counts_observed_activity(obs))), signature, encoded,
             str(int(actual.observation_only)),
             str(int(actual.action_progress)),
             str(int(actual.new_evidence)),
