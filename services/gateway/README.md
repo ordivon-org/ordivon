@@ -598,6 +598,28 @@ identity, route or policy migration, validate the affected consumers through
 the existing Owner and Security interfaces. Do not read another service's
 private credential store. No extra deployment role or policy engine is needed.
 
+**Optional offline check of two already-authorized policy observations.** The normal
+post-restart check above is unchanged. If your authorized acceptance client already
+observed one expected permit and one expected refusal using the PDP's
+`X-Ordivon-Policy-Standing: v1`, pipe their captures (allow first) to:
+
+```sh
+python3 packaging/check_running_release.py --check-policy-pair \
+  "$EXPECTED_REGO_SHA256" "$EXPECTED_ALLOW_INPUT_SHA256" "$EXPECTED_DENY_INPUT_SHA256" "$MAX_AGE_SECONDS"
+```
+
+Supply the three `sha256:<hex>` expectations from the reviewed policy and intended
+canary wire bytes, independently of the captures. Standard input is a JSON array
+of two records, each with exactly `requestId`, `requestBodyB64` (the actual sent
+UTF-8 JSON bytes, **not** reserialized JSON), `responseStatus`, `responseRequestId`
+(the echoed HTTP header) and `responseBody` (the returned JSON object). Do not pass
+HTTP headers, tokens or private policy data. The check does not contact the PDP,
+issue a permit or attest capture origin. Exit 0 means only that the supplied
+observations match the declared canaries and age window, in one instance with one
+policy and data commitment. Exit 3 means the pair was not established, not that an
+operator was denied. Neither outcome changes the ordinary release-readiness result.
+
+
 ## Linux PG Runtime business delivery (official MCP SDK)
 
 Gateway forwards real Linux Runtime Job and Artifact operations through the full
