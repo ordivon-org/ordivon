@@ -75,6 +75,37 @@ class OperatorBinaryProfileGuards(unittest.TestCase):
                         op.main()
                     pg_connection.assert_not_called()
 
+    def test_direct_apply_rejects_invalid_release_duration_before_pg(self) -> None:
+        for name in ("drain_seconds", "wait_seconds"):
+            for value in (True, "90", 0, -1, float("nan"), float("inf"), 10**400):
+                with self.subTest(name=name, value=value):
+                    args = Namespace(
+                        binaries=["ordivon-runtime-pg", "ordivon-runtime-runner"],
+                        drain_seconds=90., wait_seconds=60.,
+                    )
+                    setattr(args, name, value)
+                    with patch.object(op, "pg_connection") as connect:
+                        with self.assertRaisesRegex(RuntimeError, name):
+                            op.apply_release(args)
+                        connect.assert_not_called()
+
+    def test_native_cli_rejects_nonfinite_or_nonpositive_release_durations(self) -> None:
+        import contextlib
+        import io
+        import sys
+
+        for flag in ("--drain-seconds", "--wait-seconds"):
+            for value in ("nan", "inf", "-inf", "0", "-1"):
+                with self.subTest(flag=flag, value=value):
+                    stderr = io.StringIO()
+                    with patch.object(sys, "argv", ["operator", "apply", flag + "=" + value]), \
+                         contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            op.arguments()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(flag, stderr.getvalue())
+                    self.assertIn(f"argument {flag}: value must be finite and positive", stderr.getvalue())
+
     def test_direct_profile_accepts_both_required_native_consumers(self) -> None:
         args = Namespace(
             binaries=["ordivon-runtime-runner", "ordivon-runtime-pg"],

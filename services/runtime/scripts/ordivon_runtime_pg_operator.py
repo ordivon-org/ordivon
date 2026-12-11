@@ -1938,6 +1938,14 @@ def operator_approved_systemd_services() -> frozenset[str]:
 
 def apply_release(args: argparse.Namespace) -> dict[str, Any]:
     require_complete_native_release(args)
+    for name in ("drain_seconds", "wait_seconds"):
+        value = getattr(args, name, None)
+        if type(value) not in (int, float):
+            raise RuntimeError(f"{name} must be a finite positive number")
+        try:
+            DEPLOY["positive_float"](str(value))
+        except (ValueError, OverflowError, argparse.ArgumentTypeError) as error:
+            raise RuntimeError(f"{name} must be a finite positive number") from error
     qualify(args.effect_id,EFFECT,"effectId")
     qualify(args.commit,COMMIT,"commit")
     qualify(args.candidate_manifest_digest,DIGEST,"candidateManifestDigest")
@@ -2047,8 +2055,8 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--include-pg-buildcache-evictor",action="store_true")
     parser.add_argument("--include-pg-cache-pressure",action="store_true")
     parser.add_argument("--require-ref",default="origin/main")
-    parser.add_argument("--drain-seconds",type=float,default=30.0)
-    parser.add_argument("--wait-seconds",type=float,default=60.0)
+    parser.add_argument("--drain-seconds",type=DEPLOY["positive_float"],default=30.0)
+    parser.add_argument("--wait-seconds",type=DEPLOY["positive_float"],default=60.0)
     parser.add_argument("--lock-file",type=Path,required=True)
     parser.add_argument("--systemctl",type=Path,default=Path("/usr/bin/systemctl"))
     parser.add_argument("--git",type=Path,default=Path("/usr/bin/git"))
