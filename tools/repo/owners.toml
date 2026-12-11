@@ -110,15 +110,10 @@ name = "chaoxing-autosign"
 root = "apps/chaoxing-autosign/"
 verify_task = "chaoxing:verify"
 
-# Keep the normative Recursive LEGO calculus separate from advisory/domain Skills.
-[[source_regions]]
-name = "lego-specification-and-calculus"
-paths = [".agents/skills/recursive-lego-calculus/"]
-
+# All project Skills are advisory source content.
 [[source_regions]]
 name = "agent-method-content"
 paths = [".agents/skills/"]
-exclude = [".agents/skills/recursive-lego-calculus/"]
 
 # S5-deployed reusable knowledge source. Edited Git bytes and provenance remain
 # non-authoritative catalog material; current consumers keep their own authority.
