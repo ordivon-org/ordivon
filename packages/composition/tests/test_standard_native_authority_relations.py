@@ -56,3 +56,37 @@ def test_invalid_profile_carriers_rejected_before_projection(monkeypatch, tmp_pa
     monkeypatch.setattr(profile, "RECEIPT", path)
     with pytest.raises(profile.ProfileValidationError):
         profile.authority_decision_ids()
+
+
+@pytest.mark.parametrize(
+    "change", ["missing_shared", "extra_status", "duplicate_union", "equal_vocabularies"]
+)
+def test_recorded_verdict_relations_are_derived_from_cases(monkeypatch, tmp_path, change):
+    receipt = json.loads(profile.RECEIPT.read_text(encoding="utf-8"))
+    if change == "missing_shared":
+        del receipt["cases"][0]["verdict"]["summary"]["PASS"]
+    elif change == "extra_status":
+        receipt["cases"][0]["verdict"]["summary"]["NEW_DOMAIN_STATUS"] = 1
+    elif change == "duplicate_union":
+        receipt["observations"]["unionVerdictStatuses"].append("PASS")
+    else:
+        summary = {status: 1 for status in receipt["observations"]["unionVerdictStatuses"]}
+        for case in receipt["cases"]:
+            case["verdict"]["summary"] = summary.copy()
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    monkeypatch.setattr(profile, "RECEIPT", path)
+    with pytest.raises(profile.ProfileValidationError):
+        profile.authority_decision_ids()
+    with pytest.raises(SystemExit):
+        profile.main()
+
+
+def test_recorded_verdict_relations_ignore_union_order(monkeypatch, tmp_path, capsys):
+    receipt = json.loads(profile.RECEIPT.read_text(encoding="utf-8"))
+    receipt["observations"]["unionVerdictStatuses"].reverse()
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    monkeypatch.setattr(profile, "RECEIPT", path)
+    assert profile.main() == 0
+    assert json.loads(capsys.readouterr().out)["sharedVerdictStatuses"] == ["PASS"]
