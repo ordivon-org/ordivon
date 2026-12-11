@@ -1,6 +1,6 @@
 """Public MCP presentation of Owner failures; no credential or policy authority.
 
-Only qualified Host navigation and Runtime Artifact error envelopes may
+Only qualified Host navigation, Runtime Artifact and temporary admission error envelopes may
 contribute bounded diagnostic fields to user-visible text. Other upstream
 content remains opaque.
 """
@@ -85,6 +85,34 @@ def _runtime_artifact_recovery_text(exc: OwnerCallError) -> str | None:
     )
 
 
+def _runtime_admission_recovery_text(exc: OwnerCallError) -> str | None:
+    """Expose the native temporary refusal, not authority to issue a new effect."""
+    if exc.owner_id not in {"runtime.linux", "runtime.windows", "runtime.harness"} or exc.tool_name != "workspace.exec":
+        return None
+    error = exc.error
+    if not isinstance(error, dict) or (
+        error.get("origin") != "runtime_core"
+        or error.get("commitState") != "not_started"
+        or error.get("retryClass") != "safe_same_request"
+        or error.get("retryable") is not True
+    ):
+        return None
+    code = error.get("code")
+    if not isinstance(code, str) or code not in {
+        "DEPLOYMENT_IN_PROGRESS", "REGISTRY_BUSY", "WORKSPACE_BUSY"
+    }:
+        return None
+    delay = error.get("retryAfterMs")
+    if "retryAfterMs" in error and (type(delay) is not int or not 0 <= delay <= 2**64 - 1):
+        return None
+    backoff = "" if delay is None else f" retryAfterMs={delay}"
+    return (
+        f"owner tool returned error: {exc.owner_id}/workspace.exec; "
+        f"code={code} commitState=not_started retryClass=safe_same_request retryable=true"
+        f"{backoff} suggestedAction=resolve-original-request-and-observe-blocker"
+    )
+
+
 def owner_error_result(exc: OwnerCallError) -> CallToolResult:
     """Preserve the wire envelope while emitting a qualified safe recovery summary."""
     error = (
@@ -101,7 +129,12 @@ def owner_error_result(exc: OwnerCallError) -> CallToolResult:
         structured["gatewayOwnerId"] = exc.owner_id
     if exc.tool_name is not None:
         structured["gatewayOwnerTool"] = exc.tool_name
-    message = _host_cursor_recovery_text(exc) or _runtime_artifact_recovery_text(exc) or str(exc)
+    message = (
+        _host_cursor_recovery_text(exc)
+        or _runtime_artifact_recovery_text(exc)
+        or _runtime_admission_recovery_text(exc)
+        or str(exc)
+    )
     return CallToolResult(
         content=[TextContent(type="text", text=message)],
         structuredContent=structured,
