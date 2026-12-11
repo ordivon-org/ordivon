@@ -41,7 +41,16 @@ def _validated_runtime_error(error: object) -> dict[str, Any] | None:
         type(error["retryAfterMs"]) is not int or not 0 <= error["retryAfterMs"] <= 2**64 - 1
     ):
         return None
-    fields = ("code", "commitState", "message", "origin", "retryClass", "retryable", "field", "retryAfterMs")
+    fields = (
+        "code",
+        "commitState",
+        "message",
+        "origin",
+        "retryClass",
+        "retryable",
+        "field",
+        "retryAfterMs",
+    )
     return {field: error[field] for field in fields if field in error}
 
 

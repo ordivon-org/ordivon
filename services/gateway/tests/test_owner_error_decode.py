@@ -141,20 +141,37 @@ def test_unqualified_owner_cannot_promote_raw_error_into_gateway_truth():
         is None
     )
 
+
 @pytest.mark.parametrize("code", ["DEPLOYMENT_IN_PROGRESS", "REGISTRY_BUSY", "WORKSPACE_BUSY"])
 @pytest.mark.parametrize("text_only", [False, True])
 def test_runtime_native_not_started_preserves_exact_recovery_evidence(code, text_only):
-    error = _runtime(code=code, commitState="not_started", retryClass="safe_same_request",
-                     retryable=True, retryAfterMs=1000)
+    error = _runtime(
+        code=code,
+        commitState="not_started",
+        retryClass="safe_same_request",
+        retryable=True,
+        retryAfterMs=1000,
+    )
     # Exact Runtime-native shape, including the observed admission fence.
-    result = (_result(message=json.dumps({"error": error})) if text_only
-              else _result(structured={"error": error}))
-    assert extract_owner_tool_error(result, owner_id="runtime.linux",
-                                    tool_name="workspace.exec") == error
+    result = (
+        _result(message=json.dumps({"error": error}))
+        if text_only
+        else _result(structured={"error": error})
+    )
+    assert (
+        extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec")
+        == error
+    )
 
 
 @pytest.mark.parametrize("delay", [True, -1, 2**64, "1000", 1.25, None])
 def test_runtime_malformed_backoff_is_not_qualified(delay):
     error = _runtime(commitState="not_started", retryAfterMs=delay)
-    assert extract_owner_tool_error(_result(structured={"error": error}),
-                                    owner_id="runtime.linux", tool_name="workspace.exec") is None
+    assert (
+        extract_owner_tool_error(
+            _result(structured={"error": error}),
+            owner_id="runtime.linux",
+            tool_name="workspace.exec",
+        )
+        is None
+    )

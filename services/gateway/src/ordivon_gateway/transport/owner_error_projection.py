@@ -87,7 +87,10 @@ def _runtime_artifact_recovery_text(exc: OwnerCallError) -> str | None:
 
 def _runtime_admission_recovery_text(exc: OwnerCallError) -> str | None:
     """Expose the native temporary refusal, not authority to issue a new effect."""
-    if exc.owner_id not in {"runtime.linux", "runtime.windows", "runtime.harness"} or exc.tool_name != "workspace.exec":
+    if (
+        exc.owner_id not in {"runtime.linux", "runtime.windows", "runtime.harness"}
+        or exc.tool_name != "workspace.exec"
+    ):
         return None
     error = exc.error
     if not isinstance(error, dict) or (
@@ -99,7 +102,9 @@ def _runtime_admission_recovery_text(exc: OwnerCallError) -> str | None:
         return None
     code = error.get("code")
     if not isinstance(code, str) or code not in {
-        "DEPLOYMENT_IN_PROGRESS", "REGISTRY_BUSY", "WORKSPACE_BUSY"
+        "DEPLOYMENT_IN_PROGRESS",
+        "REGISTRY_BUSY",
+        "WORKSPACE_BUSY",
     }:
         return None
     delay = error.get("retryAfterMs")

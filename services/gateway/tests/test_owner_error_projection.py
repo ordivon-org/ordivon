@@ -70,11 +70,16 @@ def test_unvalidated_upstream_does_not_gain_public_error_authority():
     exc = OwnerCallError("safe generic", owner_id="host", error=_host_error(schemaVersion=True))
     assert owner_error_result(exc).content[0].text == "safe generic"
 
+
 def _runtime_admission_error(**overrides):
     return {
-        "code": "DEPLOYMENT_IN_PROGRESS", "origin": "runtime_core",
-        "message": "PRIVATE_OWNER_DETAIL_DO_NOT_PROJECT", "commitState": "not_started",
-        "retryClass": "safe_same_request", "retryable": True, "retryAfterMs": 1000,
+        "code": "DEPLOYMENT_IN_PROGRESS",
+        "origin": "runtime_core",
+        "message": "PRIVATE_OWNER_DETAIL_DO_NOT_PROJECT",
+        "commitState": "not_started",
+        "retryClass": "safe_same_request",
+        "retryable": True,
+        "retryAfterMs": 1000,
         **overrides,
     }
 
@@ -87,9 +92,11 @@ def test_native_temporary_refusal_crosses_real_gateway_mcp_without_redispatch():
 
     original = _runtime_admission_error()
     decoded = extract_owner_tool_error(
-        SimpleNamespace(structured_content=None,
-                        content=[SimpleNamespace(text=json.dumps({"error": original}))]),
-        owner_id="runtime.linux", tool_name="workspace.exec",
+        SimpleNamespace(
+            structured_content=None, content=[SimpleNamespace(text=json.dumps({"error": original}))]
+        ),
+        owner_id="runtime.linux",
+        tool_name="workspace.exec",
     )
     assert decoded == original
 
@@ -102,16 +109,24 @@ def test_native_temporary_refusal_crosses_real_gateway_mcp_without_redispatch():
 
         async def call_tool(self, owner_id, tool_name, arguments):
             self.calls.append((owner_id, tool_name, arguments))
-            raise OwnerCallError("safe generic", owner_id=owner_id, tool_name=tool_name, error=decoded)
+            raise OwnerCallError(
+                "safe generic", owner_id=owner_id, tool_name=tool_name, error=decoded
+            )
 
     async def run():
         owner = Owner()
         async with Client(build_server(GatewayService(owner)), raise_exceptions=False) as client:
-            result = await client.call_tool("execution.submit", {
-                "capability": "execution.linux", "requestId": "maze-original-request",
-                "workspaceId": "ws-fixture", "executable": "/usr/bin/true",
-                "args": [], "context": "trusted_local",
-            })
+            result = await client.call_tool(
+                "execution.submit",
+                {
+                    "capability": "execution.linux",
+                    "requestId": "maze-original-request",
+                    "workspaceId": "ws-fixture",
+                    "executable": "/usr/bin/true",
+                    "args": [],
+                    "context": "trusted_local",
+                },
+            )
             assert result.is_error is True
             assert result.structured_content["error"] == original
             visible = result.content[0].text
@@ -125,16 +140,19 @@ def test_native_temporary_refusal_crosses_real_gateway_mcp_without_redispatch():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("owner,tool,overrides", [
-    ("host", "workspace.exec", {}),
-    ("runtime.linux", "artifact.read", {}),
-    ("runtime.linux", "workspace.exec", {"commitState": "unknown"}),
-    ("runtime.linux", "workspace.exec", {"commitState": "committed"}),
-    ("runtime.linux", "workspace.exec", {"retryClass": "reconcile_first"}),
-    ("runtime.linux", "workspace.exec", {"retryable": 1}),
-    ("runtime.linux", "workspace.exec", {"retryAfterMs": True}),
-    ("runtime.linux", "workspace.exec", {"code": "AUTHORIZATION_DENIED"}),
-])
+@pytest.mark.parametrize(
+    "owner,tool,overrides",
+    [
+        ("host", "workspace.exec", {}),
+        ("runtime.linux", "artifact.read", {}),
+        ("runtime.linux", "workspace.exec", {"commitState": "unknown"}),
+        ("runtime.linux", "workspace.exec", {"commitState": "committed"}),
+        ("runtime.linux", "workspace.exec", {"retryClass": "reconcile_first"}),
+        ("runtime.linux", "workspace.exec", {"retryable": 1}),
+        ("runtime.linux", "workspace.exec", {"retryAfterMs": True}),
+        ("runtime.linux", "workspace.exec", {"code": "AUTHORIZATION_DENIED"}),
+    ],
+)
 def test_only_exact_native_temporary_refusal_gets_recovery_text(owner, tool, overrides):
     error = _runtime_admission_error(**overrides)
     result = owner_error_result(
