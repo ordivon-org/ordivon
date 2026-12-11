@@ -105,6 +105,11 @@ if [[ -z "$UV" ]]; then
   UV=$(cd "$RELEASE" && "$MISE_BIN" which uv)
 fi
 [[ -x "$UV" ]] || { echo "release-selected uv is not executable: $UV" >&2; exit 127; }
+UV_REQUEST=$(/usr/bin/python3 -c 'import re,sys,tomllib; v=tomllib.load(open(sys.argv[1],"rb"))["tools"]["uv"]; assert isinstance(v,str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v), "release uv must be an exact version"; print(v)' "$RELEASE/mise.toml")
+read -r UV_NAME UV_VERSION _ <<< "$("$UV" --version)"
+[[ "$UV_NAME" == uv && "$UV_VERSION" == "$UV_REQUEST" ]] || {
+  echo "release uv differs from mise.toml" >&2; exit 2;
+}
 
 # Keep interpreter bytes in a service-readable prefix. A mismatch
 # between .python-version and the release's mise pin fails before publication.
@@ -145,11 +150,22 @@ ACTUAL_PYTHON=$("$PYTHON" -c 'import platform; print(platform.python_version())'
   exit 2
 }
 # The lock file belongs to the immutable Git release. The venv belongs to that release too.
-if [[ "$ACTIVE_REPLAY" == true ]]; then
-  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --check --locked --no-dev --python "$PYTHON" --project "$RELEASE"
+if [[ "$ACTIVE_REPLAY" == true || -e "$RELEASE/.venv" || -L "$RELEASE/.venv" ]]; then
+  # Prepared generations are immutable too. A failed/partial environment
+  # requires explicit repair or a separate generation, not an implicit rebuild.
+  [[ -d "$RELEASE/.venv" && ! -L "$RELEASE/.venv" && -x "$RELEASE/.venv/bin/python" ]] || {
+    echo "prepared release environment is incomplete; repair outside activation" >&2
+    exit 2
+  }
+  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --check --locked --no-editable --no-dev --python "$PYTHON" --project "$RELEASE"
 else
-  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --no-dev --python "$PYTHON" --project "$RELEASE"
+  # Normalize source permissions before installation. Install a non-editable
+  # package so serving imports resolve within the release-local environment.
   chmod -R a+rX "$RELEASE"
+  # A release environment must not share writable inodes with uv's cache.
+  # Explicit copy also avoids filesystem-dependent clone-to-hardlink fallback.
+  UV_PYTHON_INSTALL_DIR="$PYTHON_INSTALL_DIR" "$UV" sync --locked --link-mode copy --no-editable --no-dev --python "$PYTHON" --project "$RELEASE"
+  chmod -R a+rX "$RELEASE/.venv"
 fi
 
 # Qualify the frozen release with the official MCP SDK before activation:
@@ -157,10 +173,10 @@ fi
 PYTHONDONTWRITEBYTECODE=1 "$RELEASE/.venv/bin/python" "$RELEASE/packaging/verify_release.py"
 
 # Build, lock and source-verify the complete candidate before changing any
-# serving symlink. Host upstream authentication cannot safely be switched
-# until the real Gateway/peer/Cloudflare consumers and Security Principal
-# grants are qualified. This mode is never a live release or a permission
-# to skip Gateway's independent Host/Security release admission gate.
+# serving symlink. Ordinary software upgrades preserve existing identity,
+# routes and authorization; verify actual consumers after restart. Changes
+# to those boundaries require independent qualification of the affected
+# consumers and native Security grants. Preparation never authorizes activation.
 if [ "$PREPARE_ONLY" = true ]; then
   printf 'prepared_release=%s\n' "$COMMIT"
   printf 'prepared_host_tree=%s\n' "$EXPECTED_HOST_TREE"

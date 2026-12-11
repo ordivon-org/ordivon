@@ -7,6 +7,8 @@ import os
 import shutil
 import subprocess
 import sys
+from fractions import Fraction
+from itertools import combinations, product
 from pathlib import Path
 
 import pytest
@@ -50,35 +52,79 @@ def test_existing_portfolio_is_not_sold_to_chase_target_weights() -> None:
     assert result["dataStanding"] == "CALLER_SUPPLIED_UNATTESTED"
 
 
-@pytest.mark.parametrize("contribution", [0, 1, 2, 99, 101, 10001, 19999])
-@pytest.mark.parametrize(
-    "holdings",
-    [
-        {"INDEX_CORE": 60000, "BOND_CORE": 40000},
-        {"INDEX_CORE": 100000, "BOND_CORE": 0},
-        {"INDEX_CORE": 0, "BOND_CORE": 0},
-        {"INDEX_CORE": 33333, "BOND_CORE": 66667},
-    ],
-)
-def test_exact_conservation_and_no_sell_under_drift(
-    contribution: int, holdings: dict[str, int]
+def _exact_allocation(amount: int, holdings: dict[str, int], weights: dict[str, int]) -> dict[str, int]:
+    if amount == 0:
+        return dict.fromkeys(holdings, 0)
+    total = sum(holdings.values()) + amount
+    gaps = {
+        k: max(Fraction(0), Fraction(total * weights[k], 10000) - holdings[k])
+        for k in holdings
+    }
+    denominator = sum(gaps.values())
+    assert denominator >= amount > 0
+    quota = {k: amount * gap / denominator for k, gap in gaps.items()}
+    lower = {k: q.numerator // q.denominator for k, q in quota.items()}
+    remaining = amount - sum(lower.values())
+    # Reuse the conservation and remainder-bound obligations of
+    # PortfolioApportionmentGeneral.lean; independently enumerate feasible
+    # quota increments, rather than reproducing the production sort.
+    assert 0 <= remaining < len(holdings)
+    choices = combinations(sorted(k for k in quota if quota[k] != lower[k]), remaining)
+    selected = min(
+        choices,
+        key=lambda keys: (-sum(quota[k] - lower[k] for k in keys), keys),
+    )
+    return {k: lower[k] + (k in selected) for k in holdings}
+
+
+def _assert_allocation_refinement(
+    holdings: dict[str, int], weights: dict[str, int], amount: int
 ) -> None:
     source = request()
-    source["holdingsMinor"] = holdings
-    source["contributionMinor"] = contribution
-    source["targetWeightsBps"] = {"INDEX_CORE": 6000, "BOND_CORE": 4000}
+    source.update(holdingsMinor=holdings, targetWeightsBps=weights, contributionMinor=amount)
     result = plan_strategic_contribution(source)
     allocated = result["allocationsMinor"]
-    assert sum(allocated.values()) == contribution
-    assert all(x >= 0 for x in allocated.values())
-    assert all(
-        result["projectedHoldingsMinor"][k] == holdings[k] + allocated[k]
-        for k in holdings
-    )
-    assert result["projectedInvestmentMinor"] == sum(holdings.values()) + contribution
-    assert result["cashAfterMinor"] == source["cashMinor"] - contribution
+    assert allocated == _exact_allocation(amount, holdings, weights)
+    assert sum(allocated.values()) == amount
+    assert all(type(x) is int and x >= 0 for x in allocated.values())
+    assert result["projectedHoldingsMinor"] == {k: holdings[k] + allocated[k] for k in holdings}
+    assert result["projectedInvestmentMinor"] == sum(holdings.values()) + amount
+    assert result["cashAfterMinor"] == source["cashMinor"] - amount
     assert result["cashAfterMinor"] >= source["protectedReserveMinor"]
+    source["holdingsMinor"] = dict(reversed(list(holdings.items())))
+    source["targetWeightsBps"] = dict(reversed(list(weights.items())))
+    assert plan_strategic_contribution(source) == result
 
+
+def test_exact_apportionment_refines_quota_laws() -> None:
+    weights_by_size = (
+        ((10000,),),
+        ((0, 10000), (5000, 5000), (6000, 4000), (10000, 0)),
+        ((2500, 2500, 5000), (3333, 3333, 3334), (0, 5000, 5000)),
+        ((2500, 2500, 2500, 2500), (0, 5000, 2500, 2500), (1000, 2000, 3000, 4000)),
+    )
+    for size, weight_vectors in enumerate(weights_by_size, 1):
+        keys = tuple("ABCD"[:size])
+        for weights, balances, amount in product(
+            weight_vectors, product((0, 1, 3, 6), repeat=size), (0, 1, 2, 3, 5)
+        ):
+            _assert_allocation_refinement(
+                dict(zip(keys, balances, strict=True)),
+                dict(zip(keys, weights, strict=True)),
+                amount,
+            )
+    for amount, balances in product(
+        (0, 1, 2, 99, 101, 10001, 19999),
+        ((60000, 40000), (100000, 0), (0, 0), (33333, 66667)),
+    ):
+        _assert_allocation_refinement(
+            dict(zip(("INDEX_CORE", "BOND_CORE"), balances, strict=True)),
+            {"INDEX_CORE": 6000, "BOND_CORE": 4000},
+            amount,
+        )
+    _assert_allocation_refinement(
+        {"BOND_CORE": 0, "INDEX_CORE": 0}, {"BOND_CORE": 5000, "INDEX_CORE": 5000}, 1
+    )
 
 
 def test_native_consumer_breaks_equal_deficit_ties_by_asset_id() -> None:
@@ -102,16 +148,6 @@ def test_native_consumer_breaks_equal_deficit_ties_by_asset_id() -> None:
     observed = run_cli(json.dumps(source))
     assert observed.returncode == 0, observed.stderr
     assert json.loads(observed.stdout) == projection
-
-
-def test_deterministic_instrument_order_and_rounding() -> None:
-    source = request()
-    source["holdingsMinor"] = {"BOND_CORE": 0, "INDEX_CORE": 0}
-    source["targetWeightsBps"] = {"BOND_CORE": 5000, "INDEX_CORE": 5000}
-    source["contributionMinor"] = 1
-    result = plan_strategic_contribution(source)
-    assert result["allocationsMinor"] == {"BOND_CORE": 1, "INDEX_CORE": 0}
-    assert result == plan_strategic_contribution(source)
 
 
 @pytest.mark.parametrize(

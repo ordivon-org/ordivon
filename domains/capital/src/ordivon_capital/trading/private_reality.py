@@ -5,6 +5,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
+from ordivon_capital.trading.binance_key_permission import (
+    EXECUTOR_ORDER_CAPABLE,
+    MIXED_NON_COMPLIANT,
+    OBSERVER_READ_ONLY,
+    UNATTESTED,
+    classify,
+    fund_safe,
+)
 
 
 class PrivateRealityError(ValueError):
@@ -43,7 +51,15 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         and observed.get('enableReading') is True
         and observed.get('enableSpotAndMarginTrading') is False
         and observed.get('enableWithdrawals') is False
+        and observed.get('permitsUniversalTransfer') is not True
+        and observed.get('enableInternalTransfer') is not True
     )
+    spot_fund_safe = (
+        observed.get('enableWithdrawals') is False
+        and observed.get('permitsUniversalTransfer') is not True
+        and observed.get('enableInternalTransfer') is not True
+    ) if observed else permission_safe
+
     calls = envelope.get('calls') or {}
     account = _call_data(calls.get('account_get_account'))
     balances: list[dict[str, str]] = []
@@ -83,6 +99,9 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'sourceAuthority': 'BINANCE_USER_DATA',
         'sourceStatus': envelope.get('status'),
         'permissionStanding': 'READ_ONLY_VERIFIED' if permission_safe else 'NOT_VERIFIED',
+        'readAuthorityStanding': 'READ_ATTESTED' if permission_safe else 'UNATTESTED',
+        'credentialClass': OBSERVER_READ_ONLY if permission_safe else UNATTESTED,
+        'credentialFundSafe': spot_fund_safe,
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': [],
         'openOrders': open_orders,
@@ -263,18 +282,54 @@ def _as_rows(value: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _normalize_usdm_order_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One USD-M order row, from open orders or an exact order-status lookup."""
+    return {
+        'venueOrderId': str(row.get('order_id')) if row.get('order_id') is not None else None,
+        'clientOrderId': row.get('client_order_id'),
+        'instrumentId': row.get('symbol'),
+        'side': row.get('side'),
+        'positionSide': row.get('position_side'),
+        'orderType': row.get('type'),
+        'timeInForce': row.get('time_in_force'),
+        'status': row.get('status'),
+        'reduceOnly': row.get('reduce_only'),
+        'closePosition': row.get('close_position'),
+        'originalQty': _d(row.get('orig_qty', '0'), 'binance_usdm.orig_qty'),
+        'executedQty': _d(row.get('executed_qty', '0'), 'binance_usdm.executed_qty'),
+        'price': _d(row.get('price', '0'), 'binance_usdm.price'),
+        'venueTimestampMs': row.get('update_time') or row.get('time'),
+    }
+
+
 def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(envelope, dict):
         raise PrivateRealityError('Binance USD-M observer envelope must be an object')
     if envelope.get('externalFinancialWriteAttempted') is not False:
         raise PrivateRealityError('Binance USD-M observer must prove externalFinancialWriteAttempted=false')
 
+    restrictions = envelope.get('credentialRestrictions') or {}
     gate = envelope.get('permissionGate') or {}
-    permission_safe = gate.get('safe') is True
-    # Successful USER_DATA reads do not attest that a credential lacks write permissions.
+    observed = restrictions.get('observed') if isinstance(restrictions, dict) else None
+    if not isinstance(observed, dict):
+        observed = {}
+    credential_class = restrictions.get('class') if isinstance(restrictions, dict) else None
+    if credential_class is None and observed:
+        credential_class = classify(observed)
+    if credential_class is None and gate.get('safe') is True:
+        credential_class = OBSERVER_READ_ONLY
+    read_attested = restrictions.get('readAttested') if isinstance(restrictions, dict) else None
+    if type(read_attested) is not bool:
+        read_attested = observed.get('enableReading') is True or gate.get('safe') is True
+    credential_fund_safe = restrictions.get('fundSafe') if isinstance(restrictions, dict) else None
+    if type(credential_fund_safe) is not bool:
+        credential_fund_safe = fund_safe(observed) if observed else gate.get('safe') is True
+    permission_safe = credential_class == OBSERVER_READ_ONLY
+    # A successful USER_DATA read proves read authority, not a grant set.
     calls = envelope.get('calls') or {}
     get_verified = any(isinstance(calls.get(name), dict) and calls[name].get('ok') is True
                        for name in ('account_information_v3', 'futures_account_balance_v3', 'position_information_v3'))
+
 
     account = _sdk_data(calls.get('account_information_v3'))
     balance_rows = _as_rows(_sdk_data(calls.get('futures_account_balance_v3')))
@@ -333,22 +388,16 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
 
     open_orders = []
     for row in order_rows:
-        open_orders.append({
-            'venueOrderId': str(row.get('order_id')) if row.get('order_id') is not None else None,
-            'clientOrderId': row.get('client_order_id'),
-            'instrumentId': row.get('symbol'),
-            'side': row.get('side'),
-            'positionSide': row.get('position_side'),
-            'orderType': row.get('type'),
-            'timeInForce': row.get('time_in_force'),
-            'status': row.get('status'),
-            'reduceOnly': row.get('reduce_only'),
-            'closePosition': row.get('close_position'),
-            'originalQty': _d(row.get('orig_qty', '0'), 'binance_usdm.orig_qty'),
-            'executedQty': _d(row.get('executed_qty', '0'), 'binance_usdm.executed_qty'),
-            'price': _d(row.get('price', '0'), 'binance_usdm.price'),
-            'venueTimestampMs': row.get('update_time') or row.get('time'),
-        })
+        open_orders.append(_normalize_usdm_order_row(row))
+
+    exact = envelope.get('exactLookup') if isinstance(envelope.get('exactLookup'), dict) else None
+    order_history: list[dict[str, Any]] = []
+    if exact is not None and exact.get('orderFound') is True:
+        if isinstance(calls.get('query_order'), dict) and calls['query_order'].get('ok') is True:
+            looked_up = _sdk_data(calls.get('query_order'))
+            if isinstance(looked_up, dict):
+                order_history.append(_normalize_usdm_order_row(looked_up))
+
 
     fills = []
     for row in trade_rows:
@@ -373,12 +422,21 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'product': 'USDⓈ-M_FUTURES',
         'sourceAuthority': 'BINANCE_USDM_USER_DATA_GET_ONLY',
         'sourceStatus': envelope.get('standing'),
-        'permissionStanding': ('READ_ONLY_VERIFIED' if permission_safe else
-                               'USER_DATA_GET_VERIFIED' if get_verified else 'NOT_VERIFIED'),
+        'permissionStanding': (
+            'READ_ONLY_VERIFIED' if permission_safe else
+            'ORDER_CAPABLE_READ_ATTESTED'
+            if read_attested is True and credential_class == EXECUTOR_ORDER_CAPABLE else
+            'NON_COMPLIANT_KEY' if credential_class == MIXED_NON_COMPLIANT else
+            'USER_DATA_GET_VERIFIED' if get_verified else 'NOT_VERIFIED'),
+        'readAuthorityStanding': 'READ_ATTESTED' if read_attested is True else 'UNATTESTED',
+        'credentialClass': credential_class or UNATTESTED,
+        'credentialFundSafe': bool(credential_fund_safe),
+        'credentialObservedGrants': observed or None,
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': positions,
         'openOrders': open_orders,
-        'orderHistory': [],
+        'orderHistory': order_history,
+        'exactLookup': exact,
         'fills': fills,
         'coverage': {
             'accountComplete': isinstance(account, dict),

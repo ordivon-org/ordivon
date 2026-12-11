@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
+from unittest.mock import patch
 
 import pytest
 from mcp import Client
@@ -91,7 +92,9 @@ async def verify_contained_profile(
     print("R61_REAL_NATIVE_PG_GATEWAY_CONTAINED_NEW_AND_REPLAY_PASS")
 
 
-async def verify_direct_execution(gateway: GatewayService) -> tuple[str, ExecutionReceipt]:
+async def verify_direct_execution(
+    gateway: GatewayService, caller: McpOwnerCaller
+) -> tuple[str, ExecutionReceipt]:
     request_id = "gateway-native-" + secrets.token_hex(6)
     output = "GATEWAY_NATIVE_PG_" + request_id
     receipt = await gateway.execution_submit(
@@ -119,11 +122,33 @@ async def verify_direct_execution(gateway: GatewayService) -> tuple[str, Executi
     assert resolution.native_id == receipt.native_id
     assert resolution.workspace_id == "ws-gateway-native"
 
-    for _ in range(20):
-        observed = await gateway.execution_get(receipt.operation_ref, wait_ms=1500)
-        if observed.terminal:
-            break
+    with patch.object(caller, "call_tool", wraps=caller.call_tool) as calls:
+        for _ in range(20):
+            observed = await gateway.execution_get(receipt.operation_ref, wait_ms=1500)
+            if observed.terminal:
+                break
+    assert calls.await_count >= 1
+    assert all(call.args[1] == "job.observe" for call in calls.await_args_list)
+    print(f"NATIVE_PG_SINGLE_SNAPSHOT_OBSERVE_RPC={calls.await_count}")
     assert observed.terminal
+    # Pair both consumer paths against the SAME committed native Job, with no
+    # new admission. The comparison strips only the new witness at the adapter
+    # boundary to model an existing provider that has not yet published it.
+    actual_call = caller.call_tool
+
+    async def without_snapshot_count(owner_id, tool_name, arguments):
+        response = await actual_call(owner_id, tool_name, arguments)
+        if tool_name == "job.observe":
+            assert "artifactInventoryCount" in response
+            response = dict(response)
+            response.pop("artifactInventoryCount")
+        return response
+
+    with patch.object(caller, "call_tool", side_effect=without_snapshot_count) as old_calls:
+        prior = await gateway.execution_get(receipt.operation_ref, wait_ms=0)
+    assert [call.args[1] for call in old_calls.await_args_list] == ["job.observe", "job.get"]
+    assert prior == observed
+    print("NATIVE_PG_SAME_JOB_OBSERVATION_EQUIVALENT_RPC=2_TO_1")
     assert observed.native_id == receipt.native_id
     assert observed.exit_code == 0
     assert observed.execution_disposition == "succeeded"

@@ -19,8 +19,8 @@ from ordivon_harness.cli import build_parser, main
 from ordivon_harness.postgres_store import PostgresHarnessStore
 from ordivon_harness.store import HarnessEventWrite
 from ordivon_harness.ordivon.model import ScriptedTurnAdapter
-from tests.test_p0_sqlite_store import run_contract
-from tests.test_p0_sqlite_agent_loop import needs_input_result, contract
+from tests.run_fixtures import run_contract
+from tests.run_fixtures import needs_input_result, contract
 
 
 class NativeStatusSelectionTests(unittest.TestCase):

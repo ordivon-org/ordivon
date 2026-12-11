@@ -60,6 +60,12 @@ impl Fixture {
             "-D",
         ])
         .arg(root.join("data"));
+        // Ordinary fixtures already run with fsync=off and are discarded.
+        // Keep a fresh cluster identity, but omit initial durability work
+        // only when the test does not require durable storage.
+        if !durable {
+            init.arg("--no-sync");
+        }
         unprivileged(&mut init);
         let output = init.output().expect("native initdb installed");
         assert!(
@@ -2515,7 +2521,7 @@ fn pg_workspace_open_fails_on_either_carrier_before_git_effect() {
 fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
     use ordivon_runtime_core::{
         GitWorkspaceCreateRequest, PgRuntime, PgRuntimeConfig, UniversalExecutorConfig,
-        WorkspaceCloseRequest,
+        WorkspaceClaimKeyRequest, WorkspaceClaimReserveRequest, WorkspaceCloseRequest,
     };
 
     let mut fixture = Fixture::new();
@@ -2597,6 +2603,21 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
         })
         .unwrap();
     assert_eq!(unsettled["activeJobIds"], json!([job_id.clone()]));
+
+    let close_unsettled: WorkspaceCloseRequest = serde_json::from_value(json!({
+        "workspaceId": workspace_id,
+        "expectedSourceStateDigest": unsettled["sourceStateDigest"],
+        "force": true
+    }))
+    .unwrap();
+    let held_error = runtime.close_workspace(&close_unsettled).unwrap_err();
+    assert_eq!(held_error.code.as_str(), "CONCURRENCY_LIMIT");
+    assert!(fixture
+        .root
+        .join("store/workspaces")
+        .join(&workspace_id)
+        .is_dir());
+
     let attempt_id = format!("attempt-{}", Uuid::now_v7());
     let reservation_id = format!("reservation-{}", Uuid::now_v7());
     let unit_name = format!("{attempt_id}.service");
@@ -2668,9 +2689,136 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
     assert!(runtime
         .get_workspace(&ordivon_runtime_core::RuntimeWorkspaceGetRequest {
             schema_version: 1,
-            workspace_id,
+            workspace_id: workspace_id.clone(),
         })
         .is_ok());
+
+    let exact = visible["sourceStateDigest"].as_str().unwrap().to_owned();
+    // The native request deserializer must accept the Windows connector's
+    // shape with no consumerReleased property.
+    let close: WorkspaceCloseRequest = serde_json::from_value(json!({
+        "workspaceId": workspace_id,
+        "expectedSourceStateDigest": exact,
+        "force": false
+    }))
+    .unwrap();
+    assert!(!close.consumer_released);
+    let claim_request = WorkspaceClaimReserveRequest {
+        schema_version: 1,
+        workspace_id: workspace_id.clone(),
+        client_request_id: "retirement-r1-test-claim".into(),
+        run_ref: "retirement-r1-test-run".into(),
+        expected_source_state_digest: exact.clone(),
+    };
+    assert_eq!(
+        runtime
+            .reserve_workspace_claim("quiet-consumer", &claim_request)
+            .unwrap()
+            .state,
+        "held"
+    );
+    assert_eq!(
+        runtime.close_workspace(&close).unwrap_err().code.as_str(),
+        "CONCURRENCY_LIMIT"
+    );
+    assert_eq!(
+        runtime
+            .close_workspace(&WorkspaceCloseRequest {
+                force: true,
+                ..close.clone()
+            })
+            .unwrap_err()
+            .code
+            .as_str(),
+        "CONCURRENCY_LIMIT"
+    );
+    assert!(fixture
+        .root
+        .join("store/workspaces")
+        .join(&workspace_id)
+        .is_dir());
+    assert_eq!(
+        runtime
+            .release_workspace_claim(
+                "quiet-consumer",
+                &WorkspaceClaimKeyRequest {
+                    schema_version: 1,
+                    client_request_id: claim_request.client_request_id,
+                }
+            )
+            .unwrap()
+            .state,
+        "released"
+    );
+    let wrong = WorkspaceCloseRequest {
+        expected_source_state_digest: Some(format!("sha256:{}", "0".repeat(64))),
+        ..close.clone()
+    };
+    assert!(runtime.close_workspace(&wrong).is_err());
+    assert!(fixture
+        .root
+        .join("store/workspaces")
+        .join(&workspace_id)
+        .is_dir());
+    let retired = runtime.close_workspace(&close).unwrap();
+    assert!(retired.removed);
+    assert_eq!(retired.source_state_digest.as_deref(), Some(exact.as_str()));
+    assert!(!fixture
+        .root
+        .join("store/workspaces")
+        .join(&workspace_id)
+        .exists());
+    let replay = runtime.close_workspace(&close).unwrap();
+    assert!(!replay.removed);
+    assert_eq!(replay.source_state_digest.as_deref(), Some(exact.as_str()));
+
+    // A fresh, never-executed Workspace also needs no creation-time grace
+    // when the caller explicitly binds the source and no real consumer exists.
+    let fresh_id = format!("ws-fresh-exact-retirement-{}", Uuid::now_v7().simple());
+    runtime
+        .open_workspace(&GitWorkspaceCreateRequest {
+            schema_version: 1,
+            workspace_id: fresh_id.clone(),
+            source_repo: repo.to_string_lossy().into_owned(),
+            source_revision: "HEAD".into(),
+        })
+        .unwrap();
+    let fresh = fixture.root.join("store/workspaces").join(&fresh_id);
+    fs::write(
+        fresh.join("unpublished.txt"),
+        b"local source must not disappear",
+    )
+    .unwrap();
+    let read = || {
+        runtime
+            .get_workspace(&ordivon_runtime_core::RuntimeWorkspaceGetRequest {
+                schema_version: 1,
+                workspace_id: fresh_id.clone(),
+            })
+            .unwrap()
+    };
+    let close_dirty: WorkspaceCloseRequest = serde_json::from_value(json!({
+        "workspaceId": fresh_id,
+        "expectedSourceStateDigest": read()["sourceStateDigest"],
+    }))
+    .unwrap();
+    assert_eq!(
+        runtime
+            .close_workspace(&close_dirty)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "WORKSPACE_DIRTY"
+    );
+    assert!(fresh.join("unpublished.txt").is_file());
+    fs::remove_file(fresh.join("unpublished.txt")).unwrap();
+    let close_fresh: WorkspaceCloseRequest = serde_json::from_value(json!({
+        "workspaceId": fresh_id,
+        "expectedSourceStateDigest": read()["sourceStateDigest"],
+    }))
+    .unwrap();
+    assert!(runtime.close_workspace(&close_fresh).unwrap().removed);
+    assert!(!fresh.exists());
 }
 
 /// End-to-end native PostgreSQL application regression for the lock/snapshot

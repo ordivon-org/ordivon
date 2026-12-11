@@ -1766,15 +1766,9 @@
       "standing": "LOCAL_BOUNDED_DOCUMENT_VALIDATORS_PREFERRED",
       "externalOwnerAdmitted": false,
       "evidence": {
-        "frozen": "tools/jsonschema_4_26_0/qualification-r18.json",
-        "differentialCases": 6000,
-        "differentialMismatches": 0,
-        "riskCases": 2000,
-        "inventoryCases": 4000,
-        "externalDependencyClosureBytes": 1874489,
-        "canonicalLocalReplay": "PASS_ZERO_MISMATCH_6000"
+        "frozen": "tools/jsonschema_4_26_0/qualification-r18.json"
       },
-      "decision": "Remove jsonschema from the current Capital runtime. Two fixed schemas are fully covered by small domain-local fail-closed validators with exact schema-digest binding and 6000-case zero-mismatch differential evidence. Retain jsonschema 4.26.0 only as an isolated differential oracle and future candidate if schema semantics materially expand."
+      "decision": "Remove jsonschema from the current Capital runtime. Two fixed schemas are fully covered by small domain-local fail-closed validators with exact schema-digest binding and the referenced historical differential evidence. Retain jsonschema 4.26.0 only as an isolated differential oracle and future candidate if schema semantics materially expand."
     },
     {
       "contractId": "market-numerical-array-primitives",

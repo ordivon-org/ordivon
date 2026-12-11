@@ -132,3 +132,41 @@ def test_bounded_derisk_algebra_is_a_consumed_mechanical_invariant(
     assert out["gateSet"]["gates"][0]["standing"] == "INCOMPLETE"
     assert out["executionAuthorized"] is False
     assert out["rankingProduced"] is False
+
+
+@pytest.mark.provider_qualification
+def test_installed_brief_runs_without_rust_toolchain(tmp_path: Path) -> None:
+    """Exercise the actual launcher and locked sync; never sync the caller's environment."""
+    import shutil
+
+    project = tmp_path / "capital"
+    project.mkdir()
+    for name in ("scripts", "src", "config", "pyproject.toml", "uv.lock"):
+        (project / name).symlink_to(ROOT / name)
+    shutil.copyfile(ROOT / "mise.toml", project / "mise.toml")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("bash", "dirname", "mise", "python3", "uv"):
+        binary = shutil.which(name)
+        assert binary is not None, name
+        (bin_dir / name).symlink_to(binary)
+    env = dict(
+        os.environ, PATH=str(bin_dir), ORDIVON_CAPITAL_MISE=str(bin_dir / "mise"),
+        MISE_TRUSTED_CONFIG_PATHS=str(project), MISE_OFFLINE="1", UV_OFFLINE="1",
+        UV_LINK_MODE="symlink", UV_PROJECT_ENVIRONMENT=str(project / ".venv"),
+        PYTHONNOUSERSITE="1", PYTHONPATH="",
+    )
+    assert shutil.which("rustup", path=env["PATH"]) is None
+    proc = subprocess.run([project / "scripts/run-portfolio-scenario-brief"],
+                          input=FIXTURE.read_bytes(), capture_output=True, env=env, cwd=project)
+    assert proc.returncode == 0, proc.stderr.decode()
+    result = json.loads(proc.stdout)
+    assert (result["scenarioCount"], result["standing"], result["executionAuthorized"]) == (
+        3, "READ_ONLY_EVIDENCE_INCOMPLETE", False,
+    )
+
+    # The scoped exception must not widen the general capability launcher.
+    generic = subprocess.run([project / "scripts/run-capability-python", "-c", "print('ran')"],
+                             capture_output=True, env=env, cwd=project)
+    assert generic.returncode != 0 and not generic.stdout
+    assert b"rustup" in generic.stderr

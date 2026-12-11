@@ -148,7 +148,23 @@ class ExecutionObservationMethods:
         artifact_count = len(artifacts)
         artifact_projection_complete: bool | None = None
 
-        if _required_bool(result, "executionTerminal") or artifacts_available:
+        if "artifactInventoryCount" in result:
+            # Native PG returns the unpaginated inventory and cardinality from
+            # the same qualified Job snapshot. No second Owner read is needed.
+            count = result["artifactInventoryCount"]
+            if type(count) is int and count >= 0:
+                artifact_count = count
+                # Rust's native wire omits empty vectors and false booleans.
+                if count == 0 and "artifacts" not in result:
+                    inventory_qualified = True
+                if count == 0 and "artifactsAvailable" not in result:
+                    artifacts_available = False
+                artifact_projection_complete = identities_complete(
+                    artifacts, count, inventory_qualified
+                ) and artifacts_available is (count > 0)
+        elif _required_bool(result, "executionTerminal") or artifacts_available:
+            # Existing installed providers without the native snapshot witness
+            # still require the independent historical count/refresh path.
             inspection = await self._caller.call_tool(
                 owner_id,
                 "job.get",

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,12 +42,25 @@ def test_windows_release_installer_uses_pinned_managed_python_and_lock() -> None
 
 
 def test_windows_release_verifier_uses_canonical_mcp_surface() -> None:
-    text = VERIFY_RELEASE.read_text(encoding="utf-8")
-    assert 'SURFACE_PATH = Path(__file__).resolve().parents[2] / "mcp-surface.json"' in text
-    assert 'EXPECTED_VERSION = SURFACE["packageVersion"]' in text
-    assert 'EXPECTED = list(SURFACE["tools"])' in text
-    assert '"surfaceEpoch": SURFACE["surfaceEpoch"]' in text
-    assert '"0.5.0"' not in text
+    manifest = json.loads((ROOT / "mcp-surface.json").read_text(encoding="utf-8"))
+    observed = subprocess.run(
+        [sys.executable, str(VERIFY_RELEASE)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert observed.returncode == 0, observed.stdout + observed.stderr
+    assert json.loads(observed.stdout) == {
+        "packageVersion": manifest["packageVersion"],
+        "serverVersion": manifest["packageVersion"],
+        "toolCount": len(manifest["tools"]),
+        "tools": manifest["tools"],
+        "surfaceEpoch": manifest["surfaceEpoch"],
+        "matchesExpected": True,
+        "contractDigest": manifest["contractDigest"],
+        "contractMatchesExpected": True,
+    }
 
 
 def test_windows_release_installer_emits_mechanical_receipt_without_current_pointer() -> None:

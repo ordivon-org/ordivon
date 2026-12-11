@@ -26,14 +26,21 @@ DSN = os.environ.get("ORDIVON_CAPITAL_PG_TEST_DSN")
 pytestmark = pytest.mark.skipif(not DSN, reason="disposable PostgreSQL DSN is required")
 
 
+@pytest.fixture(scope="module")
+def initialized_disposable_pg_ledger():
+    if DSN:
+        PostgresAccountingLedger(DSN).close()
+
+
 @pytest.fixture(autouse=True)
-def clear_disposable_pg_ledger():
+def clear_disposable_pg_ledger(initialized_disposable_pg_ledger):
     if not DSN:
         yield
         return
     import psycopg
 
-    PostgresAccountingLedger(DSN).close()
+    # Test bodies still admit the real schema on every ledger open.
+    # This fixture only resets rows; schema-changing tests restore their schema.
     with psycopg.connect(DSN) as db:
         db.execute("TRUNCATE ordivon_capital.transfers, ordivon_capital.accounts")
     yield

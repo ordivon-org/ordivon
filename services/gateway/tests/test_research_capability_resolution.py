@@ -135,6 +135,55 @@ def test_research_resolve_binds_exact_current_skill_without_executing_it() -> No
     ]
 
 
+@pytest.mark.parametrize(
+    "authority",
+    ["EXECUTION", "ALLOW", "advisory", "arbitrary prose", " ADVISORY", "", None, True, 1, {}],
+)
+def test_research_rejects_non_advisory_skill_authority(authority: Any) -> None:
+    response = skill_resolution("paper-lookup")
+    response["resolved"]["instructionAuthority"] = authority
+    caller = ResolverCaller({("skills", "skills.resolve"): response}, {"skills"})
+    resolved = asyncio.run(
+        GatewayService(caller).capability_resolve(
+            capability="research.literature.discovery", workspace_id="ordivon-next"
+        )
+    )
+    assert resolved.selected_skill is None
+    assert resolved.observation_errors
+    assert resolved.execution_capability is None
+    assert all(name == "skills.resolve" for _, name, _ in caller.calls)
+
+
+@pytest.mark.parametrize("capability", sorted(research_capabilities()))
+def test_research_route_cannot_be_submitted_as_execution(capability: str) -> None:
+    caller = ResolverCaller()
+    service = GatewayService(caller)
+    with pytest.raises(GatewayError):
+        asyncio.run(
+            service.execution_submit(
+                capability=capability,
+                request_id="research-route-probe",
+                workspace_id="probe",
+                executable="/usr/bin/true",
+                args=[],
+            )
+        )
+    assert caller.calls == []
+
+
+def test_research_rejects_missing_skill_authority() -> None:
+    response = skill_resolution("paper-lookup")
+    del response["resolved"]["instructionAuthority"]
+    caller = ResolverCaller({("skills", "skills.resolve"): response}, {"skills"})
+    resolved = asyncio.run(
+        GatewayService(caller).capability_resolve(capability="research.literature.discovery")
+    )
+    assert resolved.selected_skill is None
+    assert resolved.execution_capability is None
+    assert resolved.observation_errors
+    assert all(name == "skills.resolve" for _, name, _ in caller.calls)
+
+
 def test_research_resolution_owner_seam_matches_public_gateway_contract() -> None:
     """Composition may move out of the catalog, but exact Skill bytes and digest do not."""
     owner_responses = {("skills", "skills.resolve"): skill_resolution("paper-lookup")}

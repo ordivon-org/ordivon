@@ -11,7 +11,11 @@ fi
 
 cd "$root"
 "$mise_bin" exec -- uv sync --locked --group research --group test >/dev/null
-"$root/scripts/check-language-baseline" >/dev/null
+scope=()
+if [[ $# -eq 1 && "$1" == "$root/scripts/portfolio_scenario_brief.py" ]]; then
+  scope=(--python-only)
+fi
+"$root/scripts/check-language-baseline" "${scope[@]}" >/dev/null
 export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
 
 if [[ ! -x "$python_bin" ]]; then

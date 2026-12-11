@@ -34,7 +34,6 @@ EXPECTED_TOOLS = {
     "artifact.content",
     "artifact.read",
     "credential.materialize",
-    "input.ingest",
     "release.apply",
     "release.get",
     "runtime.describe",
@@ -853,12 +852,6 @@ def run_journey(repo: Path, keep: bool, output: Path | None) -> dict[str, Any]:
         }
         names = set(tool_entries)
         check("tool-catalog", names == EXPECTED_TOOLS, sorted(names))
-        input_ingest_meta = tool_entries.get("input.ingest", {}).get("_meta", {})
-        check(
-            "input-ingest-default-no-file-param-advertisement",
-            "openai/fileParams" not in input_ingest_meta,
-            input_ingest_meta,
-        )
         for legacy_version in LEGACY_PROTOCOL_VERSIONS:
             legacy = McpClient(
                 endpoint,

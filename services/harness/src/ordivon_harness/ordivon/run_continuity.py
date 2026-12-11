@@ -2748,6 +2748,17 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
             allow_tool_content=self.contract.privacy.allow_tool_content,
             provider_record_reader=self._load_provider_from_event,
         )
+        # Keep the complete issued source set bound to the same terminal
+        # revision. Settled Tool receipts must not disappear from a future
+        # native drain consumer's read set.
+        issued = self.inspect_issued_tool_sources()
+        if (
+            issued["runRevision"] != projection.revision
+            or self.store.load_run(self.harness_run_id).revision != projection.revision
+        ):
+            raise HarnessRevisionConflict(
+                "terminal finalization source Run changed during issued source verification"
+            )
         blockers: list[str] = []
         if terminal.receipt.stop_reason == "unknown":
             blockers.append("unknown_run_stop")
@@ -2764,6 +2775,7 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
             "runRevision": projection.revision,
             "terminalEventId": projection.terminal_event_id,
             "runReceiptDigest": terminal.receipt.digest,
+            "issuedToolSources": issued,
             "sourceStanding": "blocked" if blockers else "source-settled",
             "blockers": blockers,
             "unsettledProviderCallIds": list(provider_ids),

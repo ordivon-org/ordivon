@@ -7,6 +7,7 @@ reuse is established. The CI consumer executes the committed script.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 import json
 import os
 import stat
@@ -30,7 +31,7 @@ SCOPE_INPUTS = {
     "ci": (".github/workflows/ci.yml", "tools/repo/ci_owner_shards.py", "tools/repo/ci_pr_execution_range.py"),
     "projection": ("tools/repo/exhaustive_coverage.py", "tools/repo/source_history_legos.py"),
     "evidence": (
-        "tools/repo/evidence_validity.py", "tools/repo/evidence_source_policy.py",
+        "tools/repo/evidence_validity.py",
         "tools/repo/evidence_github_checks.py", "tools/repo/evidence_check_decision.py",
         "tools/repo/evidence_formal_archive.py",
         "tools/repo/formal_github_origin.py",
@@ -98,38 +99,67 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
             mode, kind, oid = metadata.decode("ascii").split()
             tree[os.fsdecode(name)] = (mode, kind, oid)
 
+    tree_names = sorted(tree)
+
+    def has_descendant(relative: str) -> bool:
+        # All names with the exact directory prefix are contiguous in this
+        # order; the lower bound is sufficient to witness their existence.
+        prefix = relative + "/"
+        index = bisect_left(tree_names, prefix)
+        return index < len(tree_names) and tree_names[index].startswith(prefix)
+
     verified: set[str] = set()
 
+    def verify_files(relatives) -> None:
+        pending = []
+        for relative in relatives:
+            rel = _canonical(relative)
+            if rel in verified:
+                continue
+            path = repo / rel
+            identity = tree.get(rel)
+            category = "executed producer source" if rel.endswith(".py") else "verification contract"
+            if (identity is None or identity[0] not in ("100644", "100755")
+                    or identity[1] != "blob" or not path.is_file()
+                    or path.is_symlink() or path.resolve() != path):
+                raise ValueError(f"{category} is not a regular Git file: {rel}")
+            mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
+            if mode != identity[0]:
+                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
+            pending.append((rel, identity[2], category))
+            # Bound argv size while sharing one native Git process across
+            # regular files. --no-filters retains physical-byte identity.
+            if len(pending) == 64:
+                verify_batch(pending)
+                pending.clear()
+        if pending:
+            verify_batch(pending)
+
+    def verify_batch(pending: list[tuple[str, str, str]]) -> None:
+        actual = _native(repo, "hash-object", "--no-filters", "--",
+                         *(rel for rel, _, _ in pending)).decode().splitlines()
+        if len(actual) != len(pending):
+            raise ValueError("incomplete Git selector source identity batch")
+        for (rel, expected, category), oid in zip(pending, actual, strict=True):
+            if oid != expected:
+                raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
+            verified.add(rel)
+
     def verify_file(relative: object) -> None:
-        rel = _canonical(relative)
-        if rel in verified:
-            return
-        path = repo / rel
-        identity = tree.get(rel)
-        category = "executed producer source" if rel.endswith(".py") else "verification contract"
-        if (identity is None or identity[0] not in ("100644", "100755")
-                or identity[1] != "blob" or not path.is_file()
-                or path.is_symlink() or path.resolve() != path):
-            raise ValueError(f"{category} is not a regular Git file: {rel}")
-        mode = "100755" if path.stat().st_mode & stat.S_IXUSR else "100644"
-        actual = _native(repo, "hash-object", "--no-filters", "--", rel).decode().strip()
-        if mode != identity[0] or actual != identity[2]:
-            raise ValueError(f"{category} differs from exact Git SourceCut: {rel}")
-        verified.add(rel)
+        verify_files((relative,))
 
     def presence(relative: object) -> None:
         rel = _canonical(relative)
         path = repo / rel
         if rel in tree:
             verify_file(rel)
-        elif any(key.startswith(rel + "/") for key in tree):
+        elif has_descendant(rel):
             if not path.is_dir() or path.is_symlink() or path.resolve() != path:
                 raise ValueError(f"selector source directory differs from exact Git SourceCut: {rel}")
         elif path.exists() or path.is_symlink():
             raise ValueError(f"selector source presence differs from exact Git SourceCut: {rel}")
 
-    for rel in control_inputs(scope):
-        verify_file(rel)
+    verify_files(control_inputs(scope))
 
     # Derive witnesses from the existing dependency contract, not a new
     # registry. Parse the committed bytes after their live qualification.
@@ -164,14 +194,13 @@ def qualify_selector_source(repo: Path, source_cut: str, *, scope: str) -> None:
             }
             if not expected or actual != expected:
                 raise ValueError(f"selector Rust membership differs from exact Git SourceCut: {rel}")
-            for member in sorted(expected):
-                verify_file(member)
+            verify_files(sorted(expected))
             scanned.add(rel)
         else:
             verify_file(rel)
         if kind == "TEST_ONLY_SOURCE_CONTRACT":
             provider = _canonical(seam.get("allowed_fragment"))
-            if provider not in tree and not any(key.startswith(provider + "/") for key in tree):
+            if provider not in tree and not has_descendant(provider):
                 raise ValueError("selector provider path absent from SourceCut: " + provider)
             presence(provider)
 

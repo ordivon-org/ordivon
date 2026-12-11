@@ -4,13 +4,11 @@
 Use the already deployed Runtime workspace.get/workspace.close contract. Never
 delete physical Workspace files directly or infer domain acceptance from Job exit.
 
-No-Job and definitively failed/cancelled/timed-out carriers require an exact
-operator-owned retention-policy rule on workspaceId with
-"operatorConsumerReleased": true. That is an explicit owner disposition,
-not inferred from elapsed time, a clean Git worktree or a finished PG Job.
-The packaged automatic sweep additionally requires this exact disposition for
-successful Jobs, protecting historical unclaimed Harness Runs until their
-consumer lifecycle is qualified. Native Close remains the final authority.
+The packaged sweep requires an exact operator release disposition for legacy
+carriers. An explicitly selected disposable retention class may instead expire
+a clean carrier under the native durable activity-generation fence. This is an
+operator lifetime policy, not a claim that a Job or Run has delivered output.
+Native Close remains the final authority.
 """
 from __future__ import annotations
 
@@ -75,6 +73,10 @@ def _retention_policy(path: Path | None) -> dict | None:
             raise ValueError("invalid retention class hours")
         if type(value.get("forceCloseUnintegratedAfterRetention", False)) is not bool:
             raise ValueError("invalid unintegrated retention authority")
+        if type(value.get("disposableAfterIdle", False)) is not bool:
+            raise ValueError("invalid disposable retention class")
+    if classes[policy["defaultClass"]].get("disposableAfterIdle", False):
+        raise ValueError("disposable lifecycle requires an explicit class selector")
     rules = policy.get("rules", [])
     if not isinstance(rules, list):
         raise ValueError("invalid retention policy rules")
@@ -84,6 +86,10 @@ def _retention_policy(path: Path | None) -> dict | None:
             raise ValueError("invalid retention policy rule class")
         if sum(isinstance(rule.get(k), str) for k in ("workspaceId", "prefix")) != 1:
             raise ValueError("retention rule requires exactly one selector")
+        if classes[rule["class"]].get("disposableAfterIdle", False) and (
+            rule.get("prefix") == "" or rule.get("workspaceId") == ""
+        ):
+            raise ValueError("disposable lifecycle requires a nonempty selector")
         if "operatorConsumerReleased" in rule:
             # No blanket/prefix/age-only grant: a real operator is asserting
             # the exact Workspace owner no longer has a pending consumer.
@@ -96,23 +102,29 @@ def _retention_policy(path: Path | None) -> dict | None:
     return policy
 
 
+def _retention_class(policy: dict, workspace_id: str) -> dict:
+    for rule in policy.get("rules", []):
+        if rule.get("workspaceId") == workspace_id or (
+            isinstance(rule.get("prefix"), str) and workspace_id.startswith(rule["prefix"])
+        ):
+            return policy["classes"][rule["class"]]
+    return policy["classes"][policy["defaultClass"]]
+
+
 def _workspace_retention(
     policy: dict | None, workspace_id: str, cli_min_age_hours: float
 ) -> tuple[int | None, bool]:
     # Existing PG behavior stays fail-closed when no explicit policy is bound.
     if policy is None:
         return int(cli_min_age_hours * 3600 * 1000), False
-    name = policy["defaultClass"]
-    for rule in policy.get("rules", []):
-        if rule.get("workspaceId") == workspace_id or (
-            isinstance(rule.get("prefix"), str) and workspace_id.startswith(rule["prefix"])
-        ):
-            name = rule["class"]
-            break
-    value = policy["classes"][name]
+    value = _retention_class(policy, workspace_id)
     hours = value.get("retentionHours")
     if hours is None:
         return None, False  # pinned is not a deletion candidate
+    # Zero-age is release-driven, not an inference from an idle Job.
+    # Pinned classes still veto; ordinary positive-age sweeps are unchanged.
+    if cli_min_age_hours == 0 and _operator_attests_consumer_release(policy, workspace_id):
+        return 0, value.get("forceCloseUnintegratedAfterRetention") is True
     return int(max(cli_min_age_hours, float(hours)) * 3600 * 1000), (
         value.get("forceCloseUnintegratedAfterRetention") is True
     )
@@ -128,6 +140,29 @@ def _operator_attests_consumer_release(
         rule.get("workspaceId") == workspace_id
         and rule.get("operatorConsumerReleased") is True
         for rule in policy.get("rules", [])
+    )
+
+
+def _disposable_idle_policy(
+    policy: dict | None, workspace_id: str, *, native_age24: bool
+) -> bool:
+    # Only an explicitly selected operator lifetime class and the native
+    # durable Job-generation fence may permit retirement without a per-ID
+    # release receipt. Never manufacture consumerReleased=true.
+    return (
+        native_age24 and policy is not None
+        and _retention_class(policy, workspace_id).get("disposableAfterIdle") is True
+    )
+
+
+def _needs_owner_disposition(
+    policy: dict | None, workspace_id: str, resolution: str | None,
+    *, require_owner_disposition: bool, native_age24: bool,
+) -> bool:
+    return (
+        (require_owner_disposition or resolution != "succeeded")
+        and not _operator_attests_consumer_release(policy, workspace_id)
+        and not _disposable_idle_policy(policy, workspace_id, native_age24=native_age24)
     )
 
 
@@ -257,7 +292,7 @@ def _job_projection(
     environment: dict[str, str], workspace_ids: list[str] | set[str],
     *, durable: bool = False,
 ) -> dict[str, tuple]:
-    """Read a small PG projection; native close rechecks physical authority."""
+    """Read advisory Job and held Claim roots; native close rechecks authority."""
     import psycopg
     from psycopg import sql
     schema = environment["ORDIVON_PG_SCHEMA"]
@@ -320,6 +355,25 @@ def _job_projection(
                     if generation < count or (created is not None and last < created):
                         raise RuntimeError("inconsistent durable Workspace admission generation")
                     result[wid] = (activity, resolution, unresolved, generation, last)
+
+            # Held Claims can exist before the first Job or after the last Job
+            # settles. Exclude them before the bounded candidate batch, rather
+            # than spending every close slot on the same protected carriers.
+            # This is advisory only: NativeClose still checks the current
+            # exact store/Workspace Claim and Job roots under its PG fence.
+            store = Path(environment["ORDIVON_PG_STORE_ROOT"])
+            if not store.is_absolute():
+                raise ValueError("PG store root must be absolute")
+            held = connection.execute(sql.SQL(
+                "SELECT workspace_id, COUNT(*) FROM {}.workspace_consumer_claims "
+                "WHERE store_root=%s AND workspace_id=ANY(%s) AND state='held' "
+                "GROUP BY workspace_id"
+            ).format(sql.Identifier(schema)), (str(store.resolve(strict=True)), sorted(workspace_ids))).fetchall()
+            for wid, count in held:
+                # No-Job Claims have no Job activity or generation to invent.
+                empty = (None, None, 0, 0, None) if durable else (None, None, 0, 0, None, None)
+                row = result.get(wid, empty)
+                result[wid] = (*row[:2], row[2] + count, *row[3:])
     return result
 
 
@@ -366,7 +420,7 @@ def eligible(
     if (
         type(now_ms) is not int or type(created_ms) is not int
         or type(min_age_ms) is not int or type(unresolved) is not int
-        or now_ms < 0 or created_ms < 0 or min_age_ms <= 0 or unresolved != 0
+        or now_ms < 0 or created_ms < 0 or min_age_ms < 0 or unresolved != 0
     ):
         return False
     if latest_job_ms is None:
@@ -433,10 +487,15 @@ def run(args: argparse.Namespace) -> dict:
         bare = _git(repo, "rev-parse", "--is-bare-repository")
         if bare.returncode or bare.stdout.strip() != "true":
             raise ValueError("sourceRepo is not a Git authority")
-    if args.min_age_hours < 1 or args.min_age_hours > 168:
+    require_owner_disposition = args.require_owner_disposition
+    native_age24 = getattr(args, "native_age24", False)
+    release_driven = args.min_age_hours == 0
+    if release_driven:
+        if not require_owner_disposition or not native_age24 or args.policy_file is None:
+            raise ValueError("zero-age reclamation requires exact operator disposition, policy and native generation fence")
+    elif not 1 <= args.min_age_hours <= 168:
         raise ValueError("retention hours must be between 1 and 168")
     policy = _retention_policy(args.policy_file)
-    require_owner_disposition = args.require_owner_disposition
     now = int(time.time() * 1000)
     cwd = _active_process_cwds(root)
     results = {
@@ -446,16 +505,17 @@ def run(args: argparse.Namespace) -> dict:
         ),
         "semanticCompletionEvaluated": False,
         "requireOwnerDisposition": require_owner_disposition,
+        "releaseDriven": release_driven,
         # Old carriers may be source-clean but still owned by a
         # paused Run. Surface bounded, actionable release questions instead
         # of silently accumulating them or granting deletion by age.
         "needsOwnerDisposition": [],
+        "disposableIdleCandidates": 0,
     }
     def skip(why: str) -> None:
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
-    native_age24 = getattr(args, "native_age24", False)
     projection = _job_projection(env, sorted(registered_ids), durable=True) if native_age24 else {}
     recent = (
         {k: (v[4], v[1], v[2]) for k, v in projection.items()}
@@ -504,7 +564,7 @@ def run(args: argparse.Namespace) -> dict:
             changed_at_ms = path.stat().st_ctime * 1000
         except FileNotFoundError:
             skip("workspace_disappeared");continue
-        if native_age24:
+        if native_age24 and not (release_driven and _operator_attests_consumer_release(policy, path.name)):
             retention_ms = max(retention_ms, 86_400_000)
         if not native_age24 and changed_at_ms > now - retention_ms:
             skip("directory_recently_changed");continue
@@ -513,8 +573,8 @@ def run(args: argparse.Namespace) -> dict:
         # never grants deletion: the Git, output, process and NativeClose gates
         # below remain mandatory. Unknown runner outcomes are still retained.
         info = recent.get(path.name, (None, None, 0))
-        last_ms,resolution,nonterminal = info
-        if nonterminal or (
+        last_ms,resolution,protected = info
+        if protected or (
             last_ms is None and resolution is not None
         ) or (
             last_ms is not None and (
@@ -543,9 +603,9 @@ def run(args: argparse.Namespace) -> dict:
         )
         if ignored.returncode or ignored.stdout:
             skip("ignored_files_or_git_error");continue
-        if (
-            (require_owner_disposition or resolution != "succeeded")
-            and not _operator_attests_consumer_release(policy, path.name)
+        if _needs_owner_disposition(
+            policy, path.name, resolution, require_owner_disposition=require_owner_disposition,
+            native_age24=native_age24,
         ):
             # Even clean, fully integrated source can belong to an Agent paused
             # before its first Job or after a completed execution. Age is not
@@ -553,6 +613,8 @@ def run(args: argparse.Namespace) -> dict:
             if len(results["needsOwnerDisposition"]) < args.limit:
                 results["needsOwnerDisposition"].append(path.name)
             skip("needs_owner_disposition");continue
+        if _disposable_idle_policy(policy, path.name, native_age24=native_age24):
+            results["disposableIdleCandidates"] += 1
         candidates.append((path, head, info, retention_ms, unintegrated))
     results["unregisteredDirectoryDeletionEnabled"] = False
     if not args.apply:
@@ -567,7 +629,7 @@ def run(args: argparse.Namespace) -> dict:
         client_name="ordivon-runtime-pg-reclaim",
         timeout=20.0,
     )
-    for path, head, (last_ms, resolution, nonterminal), retention_ms, unintegrated in candidates[:args.limit]:
+    for path, head, (last_ms, resolution, protected), retention_ms, unintegrated in candidates[:args.limit]:
         close_requested = False
         try:
             workspace = client.call_tool("workspace.get", {"workspaceId":path.name,"schemaVersion":1})
@@ -578,7 +640,7 @@ def run(args: argparse.Namespace) -> dict:
                 or not eligible(
                     now_ms=now,created_ms=workspace.get("createdAtMs"),
                     latest_job_ms=last_ms, latest_resolution=resolution,
-                    unresolved=nonterminal, min_age_ms=retention_ms,
+                    unresolved=protected, min_age_ms=retention_ms,
                 )):
                 skip("runtime_authority_not_eligible");continue
             digest=workspace.get("sourceStateDigest")
@@ -597,14 +659,16 @@ def run(args: argparse.Namespace) -> dict:
             current_age, current_unintegrated_allowed = _workspace_retention(
                 current_policy, path.name, args.min_age_hours
             )
-            if native_age24 and current_age is not None:
+            explicit_release = release_driven and _operator_attests_consumer_release(current_policy, path.name)
+            if native_age24 and not explicit_release and current_age is not None:
                 current_age = max(current_age, 86_400_000)
             if (current_age is None or current_age > retention_ms
                     or (currently_unintegrated and not current_unintegrated_allowed)):
                 skip("retention_policy_changed");continue
-            if (
-                (require_owner_disposition or resolution != "succeeded")
-                and not _operator_attests_consumer_release(current_policy, path.name)
+            if _needs_owner_disposition(
+                current_policy, path.name, resolution,
+                require_owner_disposition=require_owner_disposition,
+                native_age24=native_age24,
             ):
                 skip("owner_disposition_revoked");continue
             current_git_status = _git(path,"status","--porcelain=v1","--untracked-files=normal")
@@ -633,7 +697,7 @@ def run(args: argparse.Namespace) -> dict:
                 )
                 results["preserved"].append(result)
             close_params = {"schemaVersion": 1, "workspaceId": path.name,
-                            "force": False, "consumerReleased": False,
+                            "force": False, "consumerReleased": explicit_release,
                             "expectedSourceStateDigest": digest}
             if native_age24:
                 row = projection.get(path.name)
@@ -643,7 +707,7 @@ def run(args: argparse.Namespace) -> dict:
                     "lastCreatedMs": row[4] if row else None,
                 }
             elif _jobs(env, [path.name]).get(path.name, (None, None, 0)) != (
-                last_ms, resolution, nonterminal
+                last_ms, resolution, protected
             ):
                 skip("job_activity_changed_at_close");continue
             close_requested = True
@@ -687,7 +751,8 @@ def main() -> int:
     parser.add_argument("--workspace-root",required=True,type=Path)
     parser.add_argument("--receipt-root",required=True,type=Path)
     parser.add_argument("--lock-file",required=True,type=Path)
-    parser.add_argument("--min-age-hours",type=float,default=24)
+    parser.add_argument("--min-age-hours", type=float, default=24,
+                        help="0 with exact operator disposition: no age delay for released Workspaces")
     parser.add_argument(
         "--policy-file", type=Path, default=None,
         help="Existing operator-controlled Workspace retention JSON; absent means merged-only",
@@ -698,7 +763,7 @@ def main() -> int:
         help="Require an exact operator-certified consumer disposition for every candidate",
     )
     parser.add_argument("--native-age24", action="store_true",
-                        help="Require deployed native PG age24Fence; no fallback to manual close")
+                        help="Require native PG generation fence; with explicit zero-age release, keep generation CAS without age delay")
     parser.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     if not 1<=args.limit<=100:

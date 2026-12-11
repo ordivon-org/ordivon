@@ -65,11 +65,18 @@ def main() -> int:
             raise SystemExit(f"OKX credential field unavailable: {key}")
 
     authority_path = Path(cfg["networkAuthority"]["file"])
-    if sha256(authority_path) != cfg["networkAuthority"]["digest"]:
-        raise SystemExit("Network v2 OKX authority digest drift")
+    # Bind the installed file to the Capital-owned Network v2 binding, which
+    # already compares the host file with the Network owner's SourceCut. A frozen
+    # digest copied into Capital could only ever match one machine state.
+    binding = run_json([str(ROOT / "scripts/check-network-v2-public-data")])
+    expected = (binding.get("authorities") or {}).get("okxRest", {}).get("authorityDigest")
+    if not isinstance(expected, str) or sha256(authority_path) != expected:
+        raise SystemExit("Network v2 OKX authority differs from the owner SourceCut binding")
     authority = json.loads(authority_path.read_text())
+
     if authority.get("destination", {}).get("host") != cfg["networkAuthority"]["host"]:
         raise SystemExit("Network v2 OKX host drift")
+
     if authority.get("proxy") != cfg["networkAuthority"]["proxy"]:
         raise SystemExit("Network v2 OKX proxy drift")
     for unit in (cfg["networkAuthority"]["targetUnit"], cfg["networkAuthority"]["serviceUnit"]):
@@ -117,6 +124,8 @@ def main() -> int:
         "credentialMode": "0600",
         "credentialCopiedIntoRepository": False,
         "networkAuthorityCurrent": True,
+        "networkAuthorityDigest": sha256(authority_path),
+        "networkAuthoritySourceCutMatch": True,
         "networkTargetActive": True,
         "networkServiceActive": True,
         "networkProxyReachable": True,

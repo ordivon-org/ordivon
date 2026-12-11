@@ -100,7 +100,11 @@ def test_cyclic_proof_selector_matches_independent_finite_reachability_oracle():
                 queue.extend(graph.get(candidate, ()))
             return seen
 
-        cyclic = sorted(identity for identity in proof_ids if identity in ancestors(identity))
+        # Reachability depends only on the graph, not the four evidence cuts.
+        closure = {identity: ancestors(identity) for identity in proof_ids}
+        cyclic = sorted(identity for identity in proof_ids if identity in closure[identity])
+        visited_by_proof = {identity: nodes | {identity} for identity, nodes in closure.items()}
+        cyclic_set = set(cyclic)
         for changed, unknown in (
             ({root}, set()),
             ({"proof:b"}, set()),
@@ -123,10 +127,10 @@ def test_cyclic_proof_selector_matches_independent_finite_reachability_oracle():
             result = {item["id"]: item["standing"] for item in observed["standingByObligation"]}
             expected = {}
             for identity in proof_ids:
-                visited = ancestors(identity) | {identity}
+                visited = visited_by_proof[identity]
                 if visited & changed:
                     expected[identity] = "RECHECK_REQUIRED"
-                elif visited & (unknown | set(cyclic)):
+                elif visited & (unknown | cyclic_set):
                     expected[identity] = "UNKNOWN"
                 else:
                     expected[identity] = "REUSE_CANDIDATE"
@@ -158,3 +162,32 @@ def test_recursive_proof_detection_scales_to_long_acyclic_and_cyclic_chains() ->
     assert _cyclic_proof_members([{"id": "proof:self", "dependsOn": ["proof:self"]}]) == {
         "proof:self"
     }
+
+
+def test_retired_support_and_recursive_assumptions_preserve_stronger_rank():
+    roots = ["source:runtime", "source:host"]
+    before = [
+        {"id": "proof:a", "dependsOn": ["source:runtime", "proof:b"], "dependenciesComplete": True},
+        {"id": "proof:b", "dependsOn": ["proof:a"], "dependenciesComplete": True},
+        {"id": "proof:independent", "dependsOn": ["source:host"], "dependenciesComplete": True},
+    ]
+    after = [{**before[0], "dependsOn": ["proof:b"]}, before[1], before[2]]
+    result = select_impacted_obligations(
+        authority_refs=["source:host"],
+        obligations=after,
+        changed_refs=[],
+        unknown_refs=["proof:b"],
+        previous_graph={"authorityRefs": roots, "obligations": before},
+    )
+    assert _statuses(result) == {
+        "proof:a": "RECHECK_REQUIRED",
+        "proof:b": "RECHECK_REQUIRED",
+        "proof:independent": "REUSE_CANDIDATE",
+    }
+    assert result["cyclicObligationIds"] == ["proof:a", "proof:b"]
+    assert result["unindexedChangeRefs"] == []
+    assert {c["kind"] for c in result["resolutionFrontier"]["causes"]} == {
+        "OBSERVATION_UNRESOLVED",
+        "RECURSIVE_ASSUMPTION",
+    }
+    assert result["proofReuseAdmissible"] is False

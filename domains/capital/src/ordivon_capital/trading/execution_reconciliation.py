@@ -29,6 +29,14 @@ _OKX_FIX = {
 _TERMINAL_ZERO = {('4', '4'), ('8', '8'), ('C', 'C')}
 
 
+def _read_authority_attested(reality: dict[str, Any]) -> bool:
+    """Provider-attested read authority; legacy READ_ONLY_VERIFIED snapshots still qualify."""
+    return (
+        reality.get('readAuthorityStanding') == 'READ_ATTESTED'
+        or reality.get('permissionStanding') == 'READ_ONLY_VERIFIED'
+    )
+
+
 _RESOLUTION_BY_STANDING = {
     "UNKNOWN": "NO_MUTATION",
     "AMBIGUOUS": "NO_MUTATION",
@@ -90,6 +98,11 @@ def reconcile_fix_intent(
     reality: dict[str, Any],
     exact_lookup: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # A snapshot may carry its own provider-attested, client-order-scoped lookup;
+    # use it unless the caller supplies a different one.
+    if exact_lookup is None and isinstance(reality.get('exactLookup'), dict):
+        exact_lookup = reality['exactLookup']
+
     if intent.get('protocol') != 'FIX.4.4' or intent.get('msgType') != 'D':
         raise ReconciliationError('intent must be FIX 4.4 NewOrderSingle')
     venue=str(intent.get('exDestination') or '').upper()
@@ -97,9 +110,10 @@ def reconcile_fix_intent(
         raise ReconciliationError('intent venue and reality venue differ')
     if reality.get('externalFinancialWriteAttempted') is not False:
         raise ReconciliationError('reality snapshot is not read-only evidence')
-    if reality.get('permissionStanding') != 'READ_ONLY_VERIFIED':
+    if not _read_authority_attested(reality):
         standing='UNKNOWN'
         return _result(intent, venue, standing, None, [], 'private read permission not verified')
+
 
     clid=str(intent.get('clOrdId') or '')
     if not clid:

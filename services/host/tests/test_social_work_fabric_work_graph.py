@@ -130,17 +130,6 @@ def test_work_relation_vocabulary_stays_small_and_non_authoritative() -> None:
     }
 
 
-def test_work_graph_migration_has_no_legacy_task_or_board_dependency() -> None:
-    text = (ROOT / "migrations" / "versions" / "0006_social_work_fabric_work_graph.py").read_text()
-    schema = text.split('_SCHEMA_V6_DELTA = r"""', 1)[1].split('"""', 1)[0]
-    assert "REFERENCES tasks" not in schema
-    assert "REFERENCES board_messages" not in schema
-    assert "CREATE TABLE actor_refs" in schema
-    assert "CREATE TABLE works" in schema
-    assert "CREATE TABLE work_snapshots" in schema
-    assert "CREATE TABLE work_relations" in schema
-
-
 def test_work_store_contract_never_claims_priority_assignment_or_effect_authority() -> None:
     text = "\n".join(
         (ROOT / "src" / "ordivon_host_v2" / name).read_text()

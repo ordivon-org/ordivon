@@ -35,6 +35,8 @@ The current source package requires exactly Python `3.15.1` (see `pyproject.toml
 
 ## Public API
 
+Structured result authoring uses the dedicated `AgentStructuredResult` carrier. The retired summary encoder is not a current authoring API; existing terminal records may still be decoded for historical readback.
+
 Current `HarnessRunContract` authoring is schema v2 and no longer embeds transport-only `correlation` in execution authority or its digest. Schema-v1 Contracts remain exactly readable and re-encode their historical `traceparent`/`tracestate`/link bytes for digest verification, but `HarnessCorrelationContext` is no longer a public/current authoring type. W3C Trace Context belongs to the caller/transport/observability boundary rather than the Harness Run authority waist.
 
 The duplicate public `HarnessRuntimeReference` value object is retired. `HarnessExecutionBinding.runtime_references` now accepts and freezes Runtime-native `ForeignReference` wire mappings directly, preserving the exact `foreignReferences` JSON shape and Harness Run/Contract/Tool Grant preflight. Runtime remains the schema owner; no persisted Harness execution-binding reader format changed.

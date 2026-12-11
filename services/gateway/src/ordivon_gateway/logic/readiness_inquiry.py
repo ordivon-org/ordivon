@@ -115,7 +115,7 @@ def _runtime_facts(
     candidates: list[str],
 ) -> None:
     """Inspect each raw observation as separate predicates, never Python truthiness."""
-    gateway_configured, _config_error = configured
+    gateway_configured, config_error = configured
     facts.append(
         _fact(
             owner_id,
@@ -128,13 +128,15 @@ def _runtime_facts(
     if not gateway_configured:
         facts.append(_fact(owner_id, "owner.status_observed", "unobserved", "runtime.describe"))
         unresolved.append(f"{owner_id}: natural Owner readiness not observed")
+        if config_error:
+            unresolved.append(f"{owner_id}: {config_error}")
         candidates.append(f"{owner_id}: route or Owner credential is not configured at Gateway")
         checks.append(
             _check(
                 "forward",
                 owner_id,
                 "inspect_owner_configuration",
-                "Gateway endpoint and machine identity exist",
+                config_error or "Gateway endpoint and machine identity exist",
             )
         )
         return
@@ -472,8 +474,8 @@ def project_readiness_inquiry(
                 observation=owner_observations.get("host", (None, None)),
             )
         )
-        configured, _ = owner_configurations.get("host", (False, "owner unconfigured"))
-        write_configured, _ = owner_configurations.get(
+        configured, config_error = owner_configurations.get("host", (False, "owner unconfigured"))
+        write_configured, write_error = owner_configurations.get(
             "host.write", (False, "write endpoint unconfigured")
         )
         facts.append(
@@ -493,7 +495,7 @@ def project_readiness_inquiry(
                     "forward",
                     "host",
                     "inspect_owner_write_configuration",
-                    "A separately authenticated Host write endpoint is available",
+                    write_error or "A separately authenticated Host write endpoint is available",
                 )
             )
         facts.append(
@@ -519,7 +521,18 @@ def project_readiness_inquiry(
                 "host.status",
             )
         )
-        if not valid:
+        if not configured:
+            if config_error:
+                unresolved.append(f"host: {config_error}")
+            checks.append(
+                _check(
+                    "forward",
+                    "host",
+                    "inspect_owner_configuration",
+                    config_error or "Gateway Host endpoint is qualified",
+                )
+            )
+        elif not valid:
             unresolved.append("Host status and Work/Message continuity require direct confirmation")
             if error:
                 candidates.append("Host status read may have timed out or failed at transport")

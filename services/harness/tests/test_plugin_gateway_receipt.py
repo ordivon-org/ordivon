@@ -551,6 +551,9 @@ def test_terminal_observation_confirms_original_grant_without_new_gateway_schema
     (
         ("missing-total", "artifactCount"),
         ("repeated-identity", "artifact"),
+        ("missing-inventory", "artifact"),
+        ("null-inventory", "artifact"),
+        ("blank-identity", "artifact"),
     ),
 )
 def test_gateway_committed_inventory_cannot_forge_complete_artifact_id_set(
@@ -570,9 +573,16 @@ def test_gateway_committed_inventory_cannot_forge_complete_artifact_id_set(
                 payload["delivery_disposition"] = "committed"
                 if inventory_fault == "missing-total":
                     payload.pop("artifact_count")
-                else:
+                elif inventory_fault == "repeated-identity":
                     payload["artifact_ids"] = ["same-artifact", "same-artifact"]
                     payload["artifact_count"] = 2
+                elif inventory_fault == "missing-inventory":
+                    payload.pop("artifact_ids")
+                elif inventory_fault == "null-inventory":
+                    payload["artifact_ids"] = None
+                else:
+                    payload["artifact_ids"] = [" "]
+                    payload["artifact_count"] = 1
             return is_error, payload
 
     client = IncompleteIdentityProjection()

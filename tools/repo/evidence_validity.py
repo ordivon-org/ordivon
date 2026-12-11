@@ -28,7 +28,6 @@ from evidence_github_checks import (
     bounded_provider_rows,
     observe_check,
 )
-from evidence_source_policy import qualify_current_selector
 from formal_github_origin import (
     KIND as ORIGIN_KIND,
 )
@@ -39,6 +38,7 @@ from formal_github_origin import (
     qualify_origin,
 )
 from github_workflow_observation import GitHubWorkflowReader
+from selector_source_contract import qualify_selector_source
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -58,6 +58,13 @@ def _exact_commit(sha: str, *, repo: Path | None = None) -> str:
     if actual != sha:
         raise ValueError("evidence SourceCut does not match native Git commit")
     return sha
+
+
+def qualify_current_selector(repo: Path, source_cut: str) -> None:
+    repo = repo.resolve()
+    if repo != Path(__file__).resolve().parents[2]:
+        raise ValueError("selector policy checkout differs from requested SourceCut")
+    qualify_selector_source(repo, source_cut, scope="evidence")
 
 
 def decide(
@@ -172,9 +179,9 @@ def _formal_member_delta(
 ) -> tuple[tuple[str, ...], tuple[str, ...], list[str]]:
     """Compare declared members, not unrelated entries in the containing trees."""
     old = _formal_declared_files(repo, prior_sha)
-    new = _formal_declared_files(repo, current_sha)
-    old_tree = current_tree(repo, prior_sha)
-    new_tree = current_tree(repo, current_sha)
+    new = old if current_sha == prior_sha else _formal_declared_files(repo, current_sha)
+    old_tree = current_tree(repo, prior_sha, paths=old)
+    new_tree = old_tree if current_sha == prior_sha else current_tree(repo, current_sha, paths=new)
     old_members = {path: old_tree.get(path) for path in old}
     new_members = {path: new_tree.get(path) for path in new}
     if any(
@@ -259,7 +266,7 @@ def inspect_historical_formal_report(
     blobs = report.get("sourceBlobs")
     if not isinstance(blobs, dict) or set(blobs) != set(files):
         raise ValueError("historical Formal report source membership mismatch")
-    tree = current_tree(repo, source_sha)
+    tree = current_tree(repo, source_sha, paths=files)
     for path in files:
         oid = blobs[path]
         if not isinstance(oid, str) or tree.get(path) not in (

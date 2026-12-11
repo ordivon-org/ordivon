@@ -19,7 +19,6 @@ from .structured_result_conformance import (
 )
 
 _MAX_RESULT_SCHEMA_BYTES = 65_536
-_MAX_LEGACY_RESULT_SUMMARY_BYTES = 8_000
 
 
 def _json_projection(value: Any) -> JsonValue:
@@ -61,22 +60,6 @@ def structured_completion_contract_digest(
     projected = _json_projection(completion_contract)
     assert isinstance(projected, dict)
     return canonical_digest(projected)
-
-
-def encode_structured_completion_result(
-    completion_contract: Mapping[str, Any], result: JsonValue
-) -> str:
-    """Encode only a legacy summary-sized result; current writers use the carrier."""
-    if structured_completion_result_schema(completion_contract) is None:
-        raise ValueError("Harness completion Contract is not structured-result-v1")
-    validate_json_value(result)
-    encoded = canonical_bytes(result)
-    if len(encoded) > _MAX_LEGACY_RESULT_SUMMARY_BYTES:
-        raise ValueError(
-            "structured result does not fit the legacy conclusion summary; "
-            "use AgentStructuredResult"
-        )
-    return encoded.decode("utf-8")
 
 
 def _structured_result_value(conclusion: AgentRunConclusion) -> JsonValue:
@@ -121,7 +104,6 @@ def decode_structured_completion_result(
 __all__ = [
     "STRUCTURED_COMPLETION_MODE",
     "decode_structured_completion_result",
-    "encode_structured_completion_result",
     "structured_completion_conclusion_validator",
     "structured_completion_contract_digest",
     "structured_completion_result_schema",

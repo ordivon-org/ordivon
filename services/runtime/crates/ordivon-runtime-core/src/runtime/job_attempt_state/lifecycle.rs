@@ -153,10 +153,12 @@ impl AttemptLifecycleContract {
         job_resolution: Option<JobResolution>,
         current_attempt_present: bool,
     ) -> bool {
-        Self::is_terminal(state)
-            && result_digest_present
+        let Some(resolution) = Self::resolution(state) else {
+            return false;
+        };
+        result_digest_present
             && finished_at_present
-            && job_resolution == Self::resolution(state)
+            && job_resolution == Some(resolution)
             && !current_attempt_present
     }
 }

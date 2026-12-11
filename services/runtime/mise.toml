@@ -44,17 +44,19 @@ fi
   cargo kani setup
 ) 9>"$KANI_HOME/.setup.lock"
 cargo kani --version
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_pg_terminal_transition_matches_contract --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness allocation_never_exceeds_observed_supply --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness native_stop_releases_only_with_qualified_os_evidence --default-unwind 32
+cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --default-unwind 32 --exact \
+  --harness pg_admission::terminal_contract::kani_transition_proofs::proof_pg_terminal_transition_matches_contract \
+  --harness resource_fit::proof::allocation_never_exceeds_observed_supply \
+  --harness runtime::pg_runtime::native_stop::proof::native_stop_releases_only_with_qualified_os_evidence
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features postgres-registry-admission --harness proof_win32_owner_identity_is_exact --default-unwind 8
 # Lifecycle and reservation properties use the storage-neutral source, without SQLite.
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_attempt_terminal_absorbing_and_resolution_equivalence --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_attempt_cancel_is_transition_or_stopping_replay --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_terminal_evidence_is_exact_conjunction --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_preserves_held_orphan_fence --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_fails_closed_on_incomplete_evidence --default-unwind 32
-cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_actual_terminal_reservation_target_rejects_mismatched_job_resolution --default-unwind 32
+cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --default-unwind 32 --exact \
+  --harness runtime::job_attempt_state::kani_lifecycle_contract_proofs::proof_actual_attempt_terminal_absorbing_and_resolution_equivalence \
+  --harness runtime::job_attempt_state::kani_lifecycle_contract_proofs::proof_actual_attempt_cancel_is_transition_or_stopping_replay \
+  --harness runtime::job_attempt_state::kani_lifecycle_contract_proofs::proof_terminal_evidence_is_exact_conjunction \
+  --harness runtime::reservation_state::kani_reservation_contract_proofs::proof_actual_terminal_reservation_target_preserves_held_orphan_fence \
+  --harness runtime::reservation_state::kani_reservation_contract_proofs::proof_actual_terminal_reservation_target_fails_closed_on_incomplete_evidence \
+  --harness runtime::reservation_state::kani_reservation_contract_proofs::proof_actual_terminal_reservation_target_rejects_mismatched_job_resolution
 cargo kani -p ordivon-runtime-core --lib --no-default-features --features runtime-contract --harness proof_release_dispatch_safety_envelope --default-unwind 8
 """
 
@@ -77,9 +79,11 @@ mise run formal:verify
 """
 
 [tasks."test:focused"]
-description = "Focused cargo-nextest, PG by default; explicit legacy and archive profiles (RUNTIME_TEST_EXPR)"
+description = "Focused cargo-nextest; one selector (RUNTIME_TEST_EXPR) or newline-separated independent selectors (RUNTIME_TEST_EXPR_BATCH)"
 run = """
 set -euo pipefail
+qualification=()
+run_options=()
 case "${RUNTIME_TEST_PROFILE:-pg}" in
   pg)
     feature=postgres-registry-admission
@@ -91,16 +95,43 @@ case "${RUNTIME_TEST_PROFILE:-pg}" in
     target=(--lib)
     default_selector='test(public_requests_reject_unknown_fields_and_path_escape)'
     ;;
+  reference-model)
+    feature=transactional-runtime
+    target=(--lib)
+    default_selector='test(/request_identity_and_terminal_winner_match_reference_model_shard_[0-7]$/)'
+    qualification=(--reference-model)
+    run_options=(--run-ignored only --test-threads 4 --no-fail-fast)
+    if [[ -n "${RUNTIME_TEST_EXPR_BATCH+x}" ]]; then
+      echo "reference-model requires one complete eight-shard selection" >&2
+      exit 2
+    fi
+    ;;
   archive)
     feature=operator-tools
     target=(--test archive_migration_properties)
     default_selector='all()'
     ;;
   *)
-    echo "Invalid RUNTIME_TEST_PROFILE: expected pg, legacy or archive" >&2
+    echo "Invalid RUNTIME_TEST_PROFILE: expected pg, legacy, archive or reference-model" >&2
     exit 2
     ;;
 esac
+# Multiple selectors share only the Archive created by this invocation.
+if [[ -n "${RUNTIME_TEST_EXPR_BATCH+x}" ]]; then
+  if [[ -n "${RUNTIME_TEST_EXPR+x}" ]]; then
+    echo "RUNTIME_TEST_EXPR and RUNTIME_TEST_EXPR_BATCH are mutually exclusive" >&2
+    exit 2
+  fi
+  mapfile -t selectors <<< "$RUNTIME_TEST_EXPR_BATCH"
+  for selector in "${selectors[@]}"; do
+    if [[ -z "${selector//[[:space:]]/}" ]]; then
+      echo "Empty focused batch selector" >&2
+      exit 2
+    fi
+  done
+else
+  selectors=("${RUNTIME_TEST_EXPR:-$default_selector}")
+fi
 echo "Runtime focused feature: $feature"
 # A declared pin alone is not execution evidence: missing mise once
 # resolved an older PATH cargo-nextest while a focused test still passed.
@@ -119,28 +150,61 @@ if [[ "$actual_nextest" != "$expected_nextest" ]]; then
 fi
 echo "qualified cargo-nextest $actual_nextest"
 # Native Nextest owns both discovery and execution. Use a fresh per-run store,
-# not the shared ci/junit.xml, and list ignored tests without executing them.
+# not the shared ci/junit.xml, and execute ignored tests only in the explicitly qualified reference-model profile.
 evidence=$(mktemp -d)
 trap 'rm -rf "$evidence"' EXIT
-python3 - "$evidence" <<'PY_NEXTTEST_STORE'
+configure_focused_store() {
+python3 - "$1" <<'PY_NEXTTEST_STORE'
 import json
 from pathlib import Path
 import sys
 root = Path(sys.argv[1]).resolve()
 (root / "store.toml").write_text("[store]\\ndir = " + json.dumps((root / "store").as_posix()) + "\\n", encoding="utf-8")
 PY_NEXTTEST_STORE
+}
+configure_focused_store "$evidence"
 build=(--locked "${target[@]}" -p ordivon-runtime-core --no-default-features --features "$feature")
 configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidence:$evidence/store.toml")
 # Archive once using Nextest itself. Discovery and execution consume the
 # same private build carrier even if a later Cargo build replaces a binary.
 archive="$evidence/tests.tar.zst"
-mise exec -- cargo nextest archive "${build[@]}" "${configuration[@]}" --archive-file "$archive" --zstd-level -3
+# The local OCI carrier is opt-in and digest-selected by the trusted caller.
+# Never use a mutable tag as execution authority, or silently rebuild on mismatch.
+oci_repo=127.0.0.1:5080/ordivon/runtime-nextest
+oras=/opt/ordivon/external/oras/1.3.4/bin/oras
+if [[ -n "${RUNTIME_TEST_ARCHIVE_REF:-}" ]]; then
+  if [[ -n "${RUNTIME_TEST_ARCHIVE_PUBLISH:-}" || ! "$RUNTIME_TEST_ARCHIVE_REF" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected one exact OCI manifest digest and no publish request" >&2
+    exit 2
+  fi
+  "$oras" pull --plain-http --no-tty -o "$evidence" "$oci_repo@$RUNTIME_TEST_ARCHIVE_REF"
+  mise exec -- python3 scripts/qualify_focused_evidence.py --qualify-archive-receipt "$archive" "$evidence/receipt.json" "${build[@]}"
+else
+  if [[ -n "${RUNTIME_TEST_ARCHIVE_PUBLISH:-}" ]]; then
+    [[ "$RUNTIME_TEST_ARCHIVE_PUBLISH" == 1 ]] || exit 2
+    mise exec -- python3 scripts/qualify_focused_evidence.py --source-basis "${build[@]}" > "$evidence/basis.before"
+  fi
+  mise exec -- cargo nextest archive "${build[@]}" "${configuration[@]}" --archive-file "$archive" --zstd-level -3
+  if [[ -n "${RUNTIME_TEST_ARCHIVE_PUBLISH:-}" ]]; then
+    mise exec -- python3 scripts/qualify_focused_evidence.py --source-basis "${build[@]}" > "$evidence/basis.after"
+    cmp "$evidence/basis.before" "$evidence/basis.after"
+    mise exec -- python3 scripts/qualify_focused_evidence.py --archive-receipt "$archive" "$evidence/receipt.json" "${build[@]}"
+    tag="receipt-$(python3 scripts/qualify_focused_evidence.py --digest "$evidence/receipt.json")"
+    (cd "$evidence"; "$oras" push --plain-http --no-tty --artifact-type application/vnd.ordivon.runtime.nextest.archive.v1 "$oci_repo:$tag" tests.tar.zst:application/zstd receipt.json:application/json)
+    echo "OCI_ARCHIVE_REF=$("$oras" resolve --plain-http "$oci_repo:$tag")"
+  fi
+fi
 archive_sha=$(python3 scripts/qualify_focused_evidence.py --digest "$archive")
-selection=(--archive-file "$archive" "${configuration[@]}" -E "${RUNTIME_TEST_EXPR:-$default_selector}")
-mise exec -- cargo nextest list "${selection[@]}" --message-format json --run-ignored all > "$evidence/list.json"
-python3 scripts/qualify_focused_evidence.py "$evidence/list.json"
-mise exec -- cargo nextest run "${selection[@]}" --no-tests fail --retries 0 --status-level pass
-python3 scripts/qualify_focused_evidence.py "$evidence/list.json" "$evidence/store/ci/junit.xml" "$archive" "$archive_sha"
+for selector in "${selectors[@]}"; do
+  run_dir=$(mktemp -d "$evidence/run.XXXXXX")
+  configure_focused_store "$run_dir"
+  configuration=(-P ci --user-config-file none --tool-config-file "ordivon-evidence:$run_dir/store.toml")
+  selection=(--archive-file "$archive" "${configuration[@]}" -E "$selector")
+  mise exec -- cargo nextest list "${selection[@]}" --message-format json --run-ignored all > "$run_dir/list.json"
+  python3 scripts/qualify_focused_evidence.py "${qualification[@]}" "$run_dir/list.json"
+  mise exec -- cargo nextest run "${selection[@]}" "${run_options[@]}" --no-tests fail --retries 0 --status-level pass
+  python3 scripts/qualify_focused_evidence.py "${qualification[@]}" "$run_dir/list.json" "$run_dir/store/ci/junit.xml" "$archive" "$archive_sha"
+done
 """
 
 

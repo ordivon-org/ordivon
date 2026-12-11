@@ -5,9 +5,15 @@ from mixed_audio_acceptance import PCM_BYTES, summarize_pcm, verify_audio_relati
 
 
 class AudioContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.quiet_fixture = summarize_pcm(bytes(PCM_BYTES))
+        cls.active_fixture = summarize_pcm(
+            struct.pack("<h", -32768) * 120 + bytes(PCM_BYTES - 240))
+
     def setUp(self):
-        self.quiet = summarize_pcm(bytes(PCM_BYTES))
-        self.active = summarize_pcm(struct.pack("<h", -32768) * 120 + bytes(PCM_BYTES - 240))
+        self.quiet = self.quiet_fixture.copy()
+        self.active = self.active_fixture.copy()
 
     def test_positive(self):
         self.assertEqual(self.active["peak_s16"], 32768)

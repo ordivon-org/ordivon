@@ -6,7 +6,6 @@ Fixtures are mathematical examples, not market-return or risk forecasts.
 
 from __future__ import annotations
 
-import copy
 import json
 import math
 import os
@@ -112,6 +111,12 @@ def _two_months_with_liabilities() -> MultistageProblem:
     )
 
 
+@pytest.fixture(scope="module")
+def frozen_liability_pair() -> str:
+    """One real solver witness for independent replay counterexamples."""
+    return json.dumps(_payload(_two_months_with_liabilities()))
+
+
 def test_economic_replay_respects_dated_cashflow_and_terminal_liability() -> None:
     payload = _payload(_two_months_with_liabilities())
     evidence = replay_multistage_json(**payload)
@@ -133,10 +138,9 @@ def test_economic_replay_respects_dated_cashflow_and_terminal_liability() -> Non
     ],
 )
 def test_replay_detects_forged_cashflow_or_profit(
-    path: tuple[str, ...], injection: float, message: str
+    path: tuple[str, ...], injection: float, message: str, frozen_liability_pair: str,
 ) -> None:
-    payload = _payload(_two_months_with_liabilities())
-    corrupted = copy.deepcopy(payload)
+    corrupted = json.loads(frozen_liability_pair)
     target = corrupted["solution"]
     for key in path[:-1]:
         target = target[key]
@@ -145,8 +149,8 @@ def test_replay_detects_forged_cashflow_or_profit(
         replay_multistage_json(**corrupted)
 
 
-def test_replay_detects_hidden_extra_monthly_contribution() -> None:
-    payload = _payload(_two_months_with_liabilities())
+def test_replay_detects_hidden_extra_monthly_contribution(frozen_liability_pair: str) -> None:
+    payload = json.loads(frozen_liability_pair)
     payload["problem"]["node_outflow_after_contribution_r"]["up"] = 0.0
     with pytest.raises(EconomicReplayMismatch, match="budget"):
         replay_multistage_json(**payload)
@@ -218,8 +222,8 @@ def test_independent_bisection_one_period_log_utility_checks_optimality_gap() ->
     )
 
 
-def test_replay_stands_apart_from_optimizer_gap_claim() -> None:
-    payload = _payload(_two_months_with_liabilities())
+def test_replay_stands_apart_from_optimizer_gap_claim(frozen_liability_pair: str) -> None:
+    payload = json.loads(frozen_liability_pair)
     payload["solution"]["concavity_global_utility_gap_upper"] = 0.0
     audit = replay_multistage_json(**payload)
     assert audit["standing"].endswith("NOT_OPTIMALITY_CERTIFICATE")
@@ -270,8 +274,8 @@ def test_real_replay_cli_reads_frozen_solver_pair(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("field", ["duplicate_obligation", "duplicate_solution", "integer_terminal"])
-def test_independent_replay_rejects_ambiguous_source_bytes(tmp_path, field):
-    payload = _payload(_two_months_with_liabilities())
+def test_independent_replay_rejects_ambiguous_source_bytes(tmp_path, field, frozen_liability_pair):
+    payload = json.loads(frozen_liability_pair)
     if field == "integer_terminal":
         payload["problem"]["nodes"][-1]["terminal"] = 1
     raw = json.dumps(payload)

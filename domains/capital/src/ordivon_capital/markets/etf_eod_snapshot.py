@@ -15,6 +15,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .._input_values import unique_json_pairs
 from .equity_session_calendar import (
     MarketSessionQualificationError,
     require_xnys_eod_session_closes,
@@ -75,12 +76,7 @@ def _object(value: Any, fields: str, label: str) -> dict[str, Any]:
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise SnapshotAdmissionError("duplicate JSON key")
-        result[key] = value
-    return result
+    return unique_json_pairs(pairs, SnapshotAdmissionError, 'duplicate JSON key')
 
 
 def _matches(value: Any, pattern: re.Pattern[str]) -> bool:

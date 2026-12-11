@@ -107,6 +107,9 @@
       "current_all_open_orders",
       "account_trade_list"
     ],
+    "optionalMethods": [
+      "query_order"
+    ],
     "securityType": "USER_DATA",
     "standing": "PENDING_EXPECTED_DIGEST_COMMITMENT",
     "timelinessRule": "combine Position Information V3 with USER_DATA ACCOUNT_UPDATE stream",

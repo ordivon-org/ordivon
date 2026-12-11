@@ -3,8 +3,7 @@
 1. Start with the actual product consumer and natural source owner. This package
    operates only on a read-only cross-domain discovery projection; it does not
    override domain-owned ODCS/ODPS, source bytes, scientific facts or finance.
-2. For Data changes, use README.md, the current Data Lifecycle
-   R6 source census and the applicable producer's native tests.
+2. Use current source and the affected producer's native tests.
 3. Use existing DuckDB, Parquet/PyArrow Artifact verification, domain ingest
    and W3C/Bitol standards. No duplicate parser, schema, catalog, broker or scheduler.
 4. Bind exact source revision and file/product digest. Keep missing/unavailable
@@ -18,18 +17,13 @@
    specification/model/implementation/consumer map; run `mise run
    data:formal:verify`, then `mise run data:verify` and the affected native
    consumer. Never claim CrossHair bounded search is a universal code proof.
-9. Use exact product/version/port identities. Run the selected-port CLI
-   and independent Research acceptance in data:verify for affected consumers.
-10. R1/R2 delivery plans under planning/ are historical design and counterexample
-    evidence, not current task obligations. Recover live obligations from
-    current source, the formal evidence map, actual consumers and existing Host Work.
-11. Capture the final consumer's constraints, exact source/port version, accepted
+9. Capture the final consumer's constraints, exact source/port version, accepted
     semantics and rights. For reproducible metadata use `project_owned_products.py
     --at-commit REVISION`; capture the resolved commit. It does not freeze
     external file bytes. Reuse the shared descriptor-bound reader, not a
     pathname-based hash fallback. Unsupported operations or unobserved bytes
     are UNKNOWN in discovery and rejected by strict producer binding.
-12. Distinguish format integrity, factual/scientific truth, rights and consumer
+10. Distinguish format integrity, factual/scientific truth, rights and consumer
     outcome. Use the affected Owner's native acceptance and read-back rather
     than inventing a universal verifier. Use Lean for abstract properties,
     bounded symbolic checks for pure functions and independent I/O evidence.

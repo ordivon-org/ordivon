@@ -17,8 +17,6 @@ def test_windows_discovery_is_read_only_and_native():
     assert "upgrade --source winget" in text
     assert "New-Object -ComObject Microsoft.Update.Session" not in text
     assert "Get-ScheduledTask" in text
-    assert "(?<id>\\S+)" in text
-    assert "$Matches.available" in text
     for forbidden in (
         " upgrade --all",
         "install --",
@@ -89,7 +87,10 @@ $rows = @(
   'Microsoft Visual Studio Code Microsoft.VisualStudioCode 1.96.0 1.97.0 winget',
   'Git                         Git.Git                   2.50.1    2.51.0    winget',
   'Legacy Tool                 Vendor.Legacy             1.0       1.1',
-  '3 upgrades available.'
+  'Store App Vendor.Store 2.0 2.1 msstore',
+  '',
+  '4 upgrades available.',
+  'Ignored Footer Vendor.Footer 1 2 winget'
 )
 ConvertTo-Json -Compress -Depth 6 -InputObject @(Convert-WingetUpgradeOutput -Lines $rows)
 '''
@@ -99,14 +100,13 @@ ConvertTo-Json -Compress -Depth 6 -InputObject @(Convert-WingetUpgradeOutput -Li
         check=True, capture_output=True, text=True, env=env, timeout=25,
     )
     records = json.loads(completed.stdout)
-    assert len(records) == 3
-    assert records[0]["name"] == "Microsoft Visual Studio Code"
-    assert records[0]["id"] == "Microsoft.VisualStudioCode"
-    assert records[0]["current"] == "1.96.0"
-    assert records[0]["available"] == "1.97.0"
-    assert records[0]["source"] == "winget"
-    assert records[1]["id"] == "Git.Git"
-    assert records[1]["available"] == "2.51.0"
-    assert records[2]["id"] == "Vendor.Legacy"
-    assert records[2]["available"] == "1.1"
-    assert "source" not in records[2]
+    assert records == [
+        {"name": "Microsoft Visual Studio Code", "id": "Microsoft.VisualStudioCode",
+         "current": "1.96.0", "available": "1.97.0", "source": "winget"},
+        {"name": "Git", "id": "Git.Git", "current": "2.50.1",
+         "available": "2.51.0", "source": "winget"},
+        {"name": "Legacy Tool", "id": "Vendor.Legacy",
+         "current": "1.0", "available": "1.1"},
+        {"name": "Store App", "id": "Vendor.Store",
+         "current": "2.0", "available": "2.1", "source": "msstore"},
+    ]

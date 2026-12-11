@@ -100,6 +100,14 @@ def test_readonly_environment_does_not_require_materialization_tools(tmp_path, m
     assert isolated.canonical({"b": 2, "a": 1}) == b'{"a":1,"b":2}'
     assert isolated.load_lock()["kind"] == "artifact-python-runtime-lock"
     assert not isolated.status(tmp_path)["ready"]
+    lock = isolated.load_lock()
+    assert "stablePython" not in lock
+    relocated = tmp_path / "relocated environment"
+    monkeypatch.setattr(isolated, "load_lock", lambda: {**lock, "stableRoot": str(relocated)})
+    plan = isolated.plan()
+    assert plan["stablePython"] == str(relocated / "current/bin/python")
+    assert plan["stablePython"] == plan["current"]["stablePython"]
+    assert not plan["applyEligible"] and not plan["current"]["ready"]
     with pytest.raises(RuntimeError, match="uv path is unavailable"):
         isolated.project_status(isolated.load_lock())
     with pytest.raises(RuntimeError, match="python path is unavailable"):

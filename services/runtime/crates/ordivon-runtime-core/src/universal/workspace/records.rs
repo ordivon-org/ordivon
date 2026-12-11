@@ -111,6 +111,388 @@ fn private_git_reparse(meta: &fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+#[cfg(any(unix, windows))]
+fn initialize_private_git_snapshot(
+    private: &Path,
+    source: &Path,
+    revision: &str,
+    workspace: &Path,
+) -> Result<(), UniversalExecError> {
+    let run = |label: &str, mut command: Command| -> Result<(), UniversalExecError> {
+        let output = command.output().map_err(|e| tool_unavailable("git", e))?;
+        if !output.status.success() {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::ToolFailed,
+                format!("prepare independent Workspace Git {label}: {}", String::from_utf8_lossy(&output.stderr).trim()),
+                Some("workspaceId"),
+                false,
+            ));
+        }
+        Ok(())
+    };
+    let mut init = workspace_git_command();
+    init.args(["init", "--quiet", "--bare", "--initial-branch=agent-work"]).arg(git_cli_path(private));
+    run("init", init)?;
+    let mut fetch = workspace_git_command();
+    fetch.arg("--git-dir").arg(git_cli_path(private)).args(["fetch", "--no-tags", "--depth=1"])
+        .arg(git_cli_path(source)).arg(format!("{revision}:refs/heads/agent-work"));
+    run("shallow exact revision", fetch)?;
+    let mut index = workspace_git_command();
+    index.arg("--git-dir").arg(git_cli_path(private)).arg("--work-tree").arg(git_cli_path(workspace))
+        .args(["read-tree", "HEAD"]);
+    run("private index", index)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn lock_private_git_pack_cache(shared: &Path) -> Result<Option<File>, UniversalExecError> {
+    let lock = open_directory_nofollow(shared)
+        .map_err(|e| io_error(shared, "open Pack seed cache", e))?;
+    let root = lock.metadata().map_err(|e| io_error(shared, "inspect Pack seed cache", e))?;
+    // Packs are readable by each admitted Agent through its private link;
+    // the seed itself must never widen that source's read authority.
+    if root.uid() != 0 || root.mode() & 0o077 != 0 {
+        return Ok(None);
+    }
+    lock.lock().map_err(|e| io_error(shared, "lock Pack seed cache", e))?;
+    Ok(Some(lock))
+}
+
+#[cfg(target_os = "linux")]
+const PRIVATE_GIT_PACK_SEED: &str = "private-git-pack-seed-v1";
+#[cfg(target_os = "linux")]
+const PRIVATE_GIT_PACK_STAGING: &str = ".private-git-pack-link-v1";
+
+
+#[cfg(target_os = "linux")]
+const PRIVATE_GIT_PACK_PAIR: &str = "private-git-pack-seed-v1.pair";
+#[cfg(target_os = "linux")]
+const PRIVATE_GIT_PACK_INIT: &str = ".private-git-pack-init-v1";
+
+// Only the existing root-private cache lock authorizes this disposable stage.
+// It never contains an admitted Workspace or consumer-owned output.
+#[cfg(target_os = "linux")]
+fn discard_private_git_prefill_stage(shared: &Path) -> Result<bool, UniversalExecError> {
+    let stage = shared.join(PRIVATE_GIT_PACK_INIT);
+    match fs::symlink_metadata(&stage) {
+        Ok(meta) if meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o022 == 0 => {
+            fs::remove_dir_all(&stage).map_err(|e| io_error(&stage, "discard interrupted prefill", e))?;
+        }
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(&stage, "inspect interrupted prefill", e)),
+    }
+    Ok(true)
+}
+
+// Recover only the atomic writer's own abandoned, unpublished file names.
+#[cfg(target_os = "linux")]
+fn retire_private_git_pair_stages(shared: &Path) -> Result<(), UniversalExecError> {
+    let prefix = format!(".{PRIVATE_GIT_PACK_PAIR}.tmp-");
+    for entry in fs::read_dir(shared).map_err(|e| io_error(shared, "inspect pair stages", e))? {
+        let entry = entry.map_err(|e| io_error(shared, "inspect pair stage", e))?;
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) { continue; }
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_error(&path, "inspect pair stage", e))?;
+        if meta.is_file() && meta.uid() == 0 && meta.nlink() == 1 && meta.mode() & 0o022 == 0 {
+            fs::remove_file(&path).map_err(|e| io_error(&path, "retire interrupted pair stage", e))?;
+        }
+    }
+    Ok(())
+}
+
+// A bounded derived receipt, not an authorization source. The two SHA256
+// lines bind the exact native Pack and IDX bytes that Git verified at birth.
+// The native IDX payload is copied privately; mutable consumer indexes
+// never become a qualification source.
+#[cfg(target_os = "linux")]
+fn read_qualified_private_git_pair(shared: &Path, seed: &Path) -> Result<Option<Vec<u8>>, UniversalExecError> {
+    let pair = shared.join(PRIVATE_GIT_PACK_PAIR);
+    let meta = match fs::symlink_metadata(&pair) {
+        Ok(meta) if meta.is_file() && meta.uid() == 0 && meta.nlink() == 1
+            && meta.mode() & 0o022 == 0 && meta.len() <= 64 * 1024 * 1024 => meta,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(&pair, "inspect qualified pair", e)),
+    };
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    let directory = open_directory_nofollow(shared).map_err(|e| io_error(shared, "open pair cache", e))?;
+    let mut file = open_regular_file_beneath(&directory, Path::new(PRIVATE_GIT_PACK_PAIR), true)
+        .map_err(|e| io_error(&pair, "open qualified pair", e))?;
+    let held = file.metadata().map_err(|e| io_error(&pair, "inspect qualified pair descriptor", e))?;
+    if (held.dev(), held.ino(), held.len(), held.uid(), held.mode(), held.nlink())
+        != (meta.dev(), meta.ino(), meta.len(), meta.uid(), meta.mode(), meta.nlink()) { return Ok(None); }
+    file.read_to_end(&mut bytes).map_err(|e| io_error(&pair, "read qualified pair", e))?;
+    let mut parts = bytes.splitn(3, |b| *b == b'\n');
+    let (Some(pack_sha), Some(idx_sha), Some(idx)) = (parts.next(), parts.next(), parts.next()) else {
+        return Ok(None);
+    };
+    // This optional fast path supports native SHA-1 v2 indexes only.
+    if idx.len() < 48 || !idx.starts_with(&[0xff, b't', b'O', b'c', 0, 0, 0, 2])
+        || idx_sha != sha256_bytes(idx).as_bytes()
+        || pack_sha != sha256_file(seed)?.as_bytes() { return Ok(None); }
+    use std::io::{Seek, SeekFrom};
+    let mut pack = File::open(seed).map_err(|e| io_error(seed, "open qualified Pack", e))?;
+    let mut trailer = [0u8; 20];
+    pack.seek(SeekFrom::End(-20)).and_then(|_| pack.read_exact(&mut trailer))
+        .map_err(|e| io_error(seed, "read native Pack checksum", e))?;
+    if trailer.as_slice() != &idx[idx.len()-40..idx.len()-20] { return Ok(None); }
+    Ok(Some(idx.to_vec()))
+}
+
+#[cfg(target_os = "linux")]
+fn publish_private_git_pair(shared: &Path, seed: &Path, pack: &Path) -> Result<(), UniversalExecError> {
+    let idx = pack.with_extension("idx");
+    let meta = fs::symlink_metadata(&idx).map_err(|e| io_error(&idx, "inspect fresh native index", e))?;
+    if !meta.is_file() || meta.uid() != 0 || meta.nlink() != 1
+        || meta.mode() & 0o022 != 0 || meta.len() > 64 * 1024 * 1024 { return Ok(()); }
+    let output = workspace_git_command().arg("verify-pack").arg(git_cli_path(&idx))
+        .output().map_err(|e| tool_unavailable("git verify-pack", e))?;
+    if !output.status.success() { return Err(tool_failed("git verify-pack", &output.stderr)); }
+    let native = fs::read(&idx).map_err(|e| io_error(&idx, "read fresh native index", e))?;
+    // The caller holds the cache lock and both names refer to the same
+    // immutable Pack. Sync bytes before atomically publishing the witness.
+    File::open(seed).and_then(|f| f.sync_all()).map_err(|e| io_error(seed, "sync qualified Pack", e))?;
+    let mut pair = format!("{}\n{}\n", sha256_file(seed)?, sha256_bytes(&native)).into_bytes();
+    pair.extend_from_slice(&native);
+    write_bytes_atomic(&shared.join(PRIVATE_GIT_PACK_PAIR), &pair)
+}
+
+/// Existing cache retirement owns the seed's name, never a consumer inode.
+/// The filesystem's native link count is sufficient; no separate ref ledger.
+#[cfg(target_os = "linux")]
+fn retire_unreferenced_private_git_pack(config: &UniversalExecutorConfig) -> Result<(), UniversalExecError> {
+    let shared = config.shared_caches_root();
+    let Some(_lock) = lock_private_git_pack_cache(&shared)? else {
+        return Ok(());
+    };
+    discard_private_git_prefill_stage(&shared)?;
+    retire_private_git_pair_stages(&shared)?;
+    for name in [PRIVATE_GIT_PACK_STAGING, PRIVATE_GIT_PACK_SEED] {
+        let path = shared.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if immutable_root_pack(&meta)
+                && (name == PRIVATE_GIT_PACK_STAGING || meta.nlink() == 1) => {
+                fs::remove_file(&path).map_err(|e| io_error(&path, "retire Pack cache link", e))?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&path, "inspect Pack cache link", e)),
+        }
+    }
+    if !shared.join(PRIVATE_GIT_PACK_SEED).exists() {
+        let pair = shared.join(PRIVATE_GIT_PACK_PAIR);
+        match fs::symlink_metadata(&pair) {
+            Ok(meta) if meta.is_file() && meta.uid() == 0 && meta.nlink() == 1 && meta.mode() & 0o022 == 0 => {
+                fs::remove_file(&pair).map_err(|e| io_error(&pair, "retire qualified pair", e))?;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&pair, "inspect retired pair", e)),
+        }
+    }
+    Ok(())
+}
+
+/// A bounded, optional native inode cache. The exact shallow fetch remains
+/// the object-scope authority: only a byte-identical freshly fetched Pack is
+/// eligible. A single seed link has no consumer-reference registry or GC
+/// dependency; replacing the seed cannot invalidate any private Git object.
+#[cfg(target_os = "linux")]
+fn reuse_private_git_pack(
+    config: &UniversalExecutorConfig,
+    private: &Path,
+) -> Result<(), UniversalExecError> {
+    let shared = config.shared_caches_root();
+    let Some(_lock) = lock_private_git_pack_cache(&shared)? else {
+        return Ok(());
+    };
+    retire_private_git_pair_stages(&shared)?;
+    let pack_dir = private.join("objects/pack");
+    let mut packs = fs::read_dir(&pack_dir).map_err(|e| io_error(&pack_dir, "read private Packs", e))?
+        .filter_map(|entry| match entry {
+            Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "pack") => Some(Ok(entry.path())),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        });
+    let Some(pack) = packs.next().transpose().map_err(|e| io_error(&pack_dir, "read Pack entry", e))? else {
+        return Ok(());
+    };
+    // Do not introduce a new multi-pack representation or a variable-size pool.
+    if packs.next().is_some() {
+        return Ok(());
+    }
+    let mut fresh = fs::symlink_metadata(&pack).map_err(|e| io_error(&pack, "inspect fresh Pack", e))?;
+    // Production systemd UMask=0077 masks Git's read-only 0444 Pack to
+    // 0400. Qualify only the fresh, exclusive root-owned inode inside the
+    // protected private cache, before any consumer or seed can reference it.
+    if fresh.is_file() && fresh.uid() == 0 && fresh.nlink() == 1
+        && fresh.mode() & 0o7777 == 0o400
+    {
+        let dir = open_directory_nofollow(&pack_dir)
+            .map_err(|e| io_error(&pack_dir, "open fresh Pack directory", e))?;
+        let file = open_regular_file_beneath(&dir, Path::new(pack.file_name().unwrap()), true)
+            .map_err(|e| io_error(&pack, "open fresh Pack", e))?;
+        let held = file.metadata().map_err(|e| io_error(&pack, "inspect held Pack", e))?;
+        if (held.dev(), held.ino(), held.uid(), held.nlink(), held.mode())
+            != (fresh.dev(), fresh.ino(), fresh.uid(), fresh.nlink(), fresh.mode())
+        {
+            return Ok(());
+        }
+        file.set_permissions(fs::Permissions::from_mode(0o444))
+            .map_err(|e| io_error(&pack, "qualify immutable Pack mode", e))?;
+        fresh = file.metadata().map_err(|e| io_error(&pack, "inspect qualified Pack", e))?;
+    }
+    if !immutable_root_pack(&fresh) {
+        return Ok(());
+    }
+    let seed = shared.join(PRIVATE_GIT_PACK_SEED);
+    let staging = shared.join(PRIVATE_GIT_PACK_STAGING);
+    let seed_meta = match fs::symlink_metadata(&seed) {
+        Ok(meta) if immutable_root_pack(&meta) => Some(meta),
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_error(&seed, "inspect Pack seed", e)),
+    };
+    match fs::symlink_metadata(&staging) {
+        Ok(meta) if immutable_root_pack(&meta) => {
+            fs::remove_file(&staging).map_err(|e| io_error(&staging, "retire interrupted Pack link", e))?;
+        }
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(&staging, "inspect staged Pack link", e)),
+    }
+    if seed_meta.as_ref().is_some_and(|m| m.dev() == fresh.dev() && m.ino() == fresh.ino()) {
+        return Ok(());
+    }
+    let identical = seed_meta.as_ref().is_some_and(|m| m.len() == fresh.len())
+        && sha256_file(&seed)? == sha256_file(&pack)?;
+    let (from, to) = if identical { (&seed, &pack) } else { (&pack, &seed) };
+    fs::hard_link(from, &staging).map_err(|e| io_error(&staging, "link immutable Pack", e))?;
+    if let Err(e) = fs::rename(&staging, to) {
+        // No partial replacement of an admitted private object is possible.
+        let _ = fs::remove_file(&staging);
+        return Err(io_error(to, "publish immutable Pack link", e));
+    }
+    // No pair is required for ordinary cold storage sharing. A failed
+    // publication leaves the native cold path intact.
+    publish_private_git_pair(&shared, &seed, &pack)?;
+    Ok(())
+}
+
+/// Optional bounded prefill of a fresh native Git carrier. The previous
+/// qualified root-private seed is not an authority for source admission:
+/// prove exact object scope before exposing any object to the payload, and
+/// keep native fetch as the ref/shallow/FETCH_HEAD authority.
+#[cfg(target_os = "linux")]
+fn try_initialize_private_git_from_seed(
+    config: &UniversalExecutorConfig,
+    private: &Path,
+    source: &Path,
+    revision: &str,
+    workspace: &Path,
+) -> Result<bool, UniversalExecError> {
+    if revision.len() != 40 {
+        return Ok(false); // unchanged native fallback for other formats
+    }
+    let shared = config.shared_caches_root();
+    let Some(_lock) = lock_private_git_pack_cache(&shared)? else {
+        return Ok(false);
+    };
+    let seed = shared.join(PRIVATE_GIT_PACK_SEED);
+    match fs::symlink_metadata(&seed) {
+        Ok(meta) if immutable_root_pack(&meta) => {}
+        _ => return Ok(false),
+    }
+    // Only apply to a known non-root revision. Native fetch from a root
+    // commit need not create a shallow file at all.
+    let parents = git_output(source, ["rev-list", "--parents", "-n", "1", revision])?;
+    if parents.split_whitespace().count() < 2 {
+        return Ok(false);
+    }
+    retire_private_git_pair_stages(&shared)?;
+    let Some(native_idx) = read_qualified_private_git_pair(&shared, &seed)? else {
+        return Ok(false);
+    };
+    if !discard_private_git_prefill_stage(&shared)? { return Ok(false); }
+    let stage = shared.join(PRIVATE_GIT_PACK_INIT);
+    match fs::create_dir(&stage) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(io_error(&stage, "create Pack initialization scratch", e)),
+    }
+    let attempt = || -> Result<bool, UniversalExecError> {
+        let run = |label: &str, mut cmd: Command| -> Result<Vec<u8>, UniversalExecError> {
+            let out = cmd.output().map_err(|e| tool_unavailable("git", e))?;
+            if !out.status.success() {
+                return Err(tool_failed(label, &out.stderr));
+            }
+            Ok(out.stdout)
+        };
+        let mut init = workspace_git_command();
+        init.args(["init", "--quiet", "--bare", "--initial-branch=agent-work"]).arg(git_cli_path(&stage));
+        run("initialize prefilled private Git", init)?;
+        let pack_dir = stage.join("objects/pack");
+        let oid = hex::encode(&native_idx[native_idx.len()-40..native_idx.len()-20]);
+        let pack = pack_dir.join(format!("pack-{oid}.pack"));
+        let idx = pack_dir.join(format!("pack-{oid}.idx"));
+        fs::hard_link(&seed, &pack).map_err(|e| io_error(&pack, "link qualified Pack", e))?;
+        fs::write(&idx, &native_idx).map_err(|e| io_error(&idx, "copy independent native index", e))?;
+        // The authoritative source, not a cached index, defines the exact
+        // shallow object scope. Never admit a superset or a subset.
+        let expected = run("enumerate exact source scope", {
+            let mut command = workspace_git_command();
+            command.arg("--no-replace-objects").env("GIT_NO_LAZY_FETCH", "1")
+                .arg("-C").arg(git_cli_path(source))
+                .args(["rev-list", "--objects", "--no-object-names", "--max-count=1", revision]);
+            command
+        })?;
+        fs::write(stage.join("shallow"), format!("{revision}
+"))
+            .map_err(|e| io_error(&stage, "prepare native shallow boundary", e))?;
+        let mut update = workspace_git_command();
+        update.arg("--git-dir").arg(git_cli_path(&stage)).args(["update-ref", "refs/heads/agent-work", revision]);
+        run("bind exact prefilled revision", update)?;
+        let reachable = git_output_bytes(&stage, ["rev-list", "--objects", "--no-object-names", revision])?;
+        let present = git_output_bytes(&stage, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])?;
+        let objects = |raw: &[u8]| -> BTreeSet<Vec<u8>> {
+            raw.split(|b| *b == b'\n').filter(|x| !x.is_empty()).map(|x| x.to_vec()).collect()
+        };
+        let expected = objects(&expected);
+        if expected.is_empty() || objects(&reachable) != expected || objects(&present) != expected {
+            return Ok(false);
+        }
+        // Native fetch preserves the existing ref and FETCH_HEAD contract;
+        // with the exact object set present it need not transfer a new Pack.
+        let mut fetch = workspace_git_command();
+        fetch.arg("--git-dir").arg(git_cli_path(&stage)).args(["fetch", "--no-tags", "--depth=1"])
+            .arg(git_cli_path(source)).arg(format!("{revision}:refs/heads/agent-work"));
+        run("native prefilled fetch", fetch)?;
+        let mut index = workspace_git_command();
+        index.arg("--git-dir").arg(git_cli_path(&stage)).arg("--work-tree").arg(git_cli_path(workspace)).args(["read-tree", "HEAD"]);
+        run("native prefilled index", index)?;
+        let present = git_output_bytes(&stage, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])?;
+        if objects(&present) != expected || workspace_private_git_has_outputs(&stage, revision)? {
+            return Ok(false);
+        }
+        // No consumer is admitted until the existing OPENING settles.
+        if fs::symlink_metadata(private).is_ok() {
+            return Ok(false);
+        }
+        super::rename_path_durable(&stage, private, false, "publish prefilled Git")?;
+        Ok(true)
+    };
+    let result = attempt();
+    if !matches!(result, Ok(true)) {
+        // Only the scratch created in this invocation is cleaned, under
+        // the existing lock. The original seed and source remain intact.
+        if stage.exists() {
+            fs::remove_dir_all(&stage).map_err(|e| io_error(&stage, "discard prefilled Git scratch", e))?;
+        }
+    }
+    result
+}
+
 /// Each unprivileged Workspace uses its own exact-SourceRevision shallow Git
 /// objects/index/refs; the original root-owned linked Worktree stays the
 /// physical Runtime source-digest/CAS owner. No alternates or new service.
@@ -149,41 +531,29 @@ fn create_workspace_private_git_snapshot(
         }
         _ => return Err(unfinished_open_error("Workspace Git cache is not a real directory")),
     }
-    let run = |label: &str, mut command: Command| -> Result<(), UniversalExecError> {
-        let output = command.output().map_err(|e| tool_unavailable("git", e))?;
-        if !output.status.success() {
-            return Err(UniversalExecError::new(
-                UniversalExecErrorCode::ToolFailed,
-                format!("prepare independent Workspace Git {label}: {}", String::from_utf8_lossy(&output.stderr).trim()),
-                Some("workspaceId"),
-                false,
-            ));
-        }
-        Ok(())
-    };
     match fs::symlink_metadata(&private) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let mut init = workspace_git_command();
-            init.args(["init", "--quiet", "--bare"]).arg(git_cli_path(&private));
-            run("init", init)?;
-            let mut fetch = workspace_git_command();
-            fetch.arg("--git-dir").arg(git_cli_path(&private)).args(["fetch", "--no-tags", "--depth=1"])
-                .arg(git_cli_path(source)).arg(revision);
-            run("shallow exact revision", fetch)?;
-            let mut ref_update = workspace_git_command();
-            ref_update.arg("--git-dir").arg(git_cli_path(&private))
-                .args(["update-ref", "refs/heads/agent-work", revision]);
-            run("private ref", ref_update)?;
-            let mut head = workspace_git_command();
-            head.arg("--git-dir").arg(git_cli_path(&private))
-                .args(["symbolic-ref", "HEAD", "refs/heads/agent-work"]);
-            run("private HEAD", head)?;
-            let mut index = workspace_git_command();
-            index.arg("--git-dir").arg(git_cli_path(&private)).arg("--work-tree").arg(git_cli_path(workspace))
-                .args(["read-tree", "HEAD"]);
-            run("private index", index)?;
+            #[cfg(target_os = "linux")]
+            let prefilled = match try_initialize_private_git_from_seed(config, &private, source, revision, workspace) {
+                Ok(value) => value,
+                Err(error) => {
+                    if fs::symlink_metadata(&private).is_ok() { return Err(error); }
+                    tracing::warn!(?error, "native Pack prefill unavailable");
+                    false
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let prefilled = false;
+            if !prefilled {
+                initialize_private_git_snapshot(&private, source, revision, workspace)?;
+            }
             if workspace_private_git_has_outputs(&private, revision)? {
                 return Err(unfinished_open_error("fresh private Git differs from exact source revision"));
+            }
+            #[cfg(target_os = "linux")]
+            if let Err(error) = reuse_private_git_pack(config, &private) {
+                // Sharing is an optimization, never a new opening authority.
+                tracing::warn!(?error, "private Git Pack reuse unavailable");
             }
         }
         Ok(meta) if meta.is_dir() && !private_git_reparse(&meta) => {
@@ -198,7 +568,7 @@ fn create_workspace_private_git_snapshot(
     // Only this new cache tree, not the shared source repository, is writable
     // by the ordinary Agent. Existing native ownership traversal is reused.
     #[cfg(unix)]
-    transfer_workspace_ownership(&private, uid, gid)?;
+    transfer_workspace_ownership(&private, uid, gid, true)?;
     Ok(())
 }
 
@@ -310,7 +680,7 @@ pub(crate) fn create_git_workspace_record(
         created
     };
     if let (Some(uid), Some(gid)) = (config.workspace_uid, config.workspace_gid) {
-        transfer_workspace_ownership(&canonical_target, uid, gid)?;
+        transfer_workspace_ownership(&canonical_target, uid, gid, false)?;
     }
     create_workspace_private_git_snapshot(
         config, &request.workspace_id, &source_repo, &revision, &canonical_target,
@@ -843,9 +1213,17 @@ pub(crate) fn workspace_cleanup_dependents(
             }
             Err(error) => return Err(error),
         };
+        // The original source path is needed by interrupted close recovery,
+        // even when a linked worktree shares a Git common-dir outside that path.
+        // A direct source edge also avoids an unnecessary Git probe.
+        let source = Path::new(&record.source_repo);
         let workspace_path = Path::new(&record.workspace_path);
+        if destructive_roots.iter().any(|root| source.starts_with(root)) {
+            dependents.push(record.workspace_id);
+            continue;
+        }
         let authority = workspace_git_common_dir_at(workspace_path)
-            .unwrap_or_else(|_| PathBuf::from(&record.source_repo));
+            .unwrap_or_else(|_| source.to_path_buf());
         if destructive_roots
             .iter()
             .any(|root| authority.starts_with(root))

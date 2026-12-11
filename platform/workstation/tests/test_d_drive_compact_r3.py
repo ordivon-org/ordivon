@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -200,21 +203,94 @@ def test_runner_rejects_stale_request_and_rebinds_authorizer_instance():
     assert "$authBefore=(Get-ScheduledTaskInfo -TaskName $authorizerTask).LastRunTime" in text
     assert "fresh authorizer instance did not start" in text
 
-def test_windows_json_receipts_are_bomless_durable_atomic_commits():
-    for path in (CONTROLLER, AUTHORIZER, RUNNER):
-        text = path.read_text(encoding="utf-8")
-        assert "System.Text.UTF8Encoding($false)" in text
-        assert "[System.IO.File]::Open" in text
-        assert "$stream.Flush($true)" in text
-        atomic_line = next(line for line in text.splitlines() if line.startswith("function Atomic-Json"))
-        assert "Set-Content" not in atomic_line
-        if path == AUTHORIZER:
-            assert "[System.IO.File]::Move($tmp,$Path)" in text
-            assert "FileMode]::CreateNew" in text
+def test_windows_json_receipts_are_bomless_durable_atomic_commits(tmp_path):
+    # Extract the single file writer using PowerShell's own AST, never execute
+    # the maintenance controllers. Durability calls remain a structural check;
+    # the filesystem observations below do not simulate a power loss.
+    command = r'''
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    $env:ORDIVON_PS_SOURCE, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'PowerShell parser errors' }
+$fn = $ast.Find({param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -eq 'Atomic-Json'
+}, $true)
+if (-not $fn) { throw 'missing receipt writer' }
+$flush = @($fn.FindAll({param($node)
+    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+    $node.Member.Value -eq 'Flush' -and $node.Arguments.Count -eq 1 -and
+    $node.Arguments[0] -is [System.Management.Automation.Language.VariableExpressionAst] -and
+    $node.Arguments[0].VariablePath.UserPath -eq 'true'
+}, $true))
+if ($flush.Count -ne 1) { throw 'durable flush call missing' }
+$open = @($fn.FindAll({param($node)
+    $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+    $node.Static -and $node.Member.Value -eq 'Open' -and
+    $node.Expression.TypeName.FullName -eq 'System.IO.File'
+}, $true))
+if ($open.Count -ne 1) { throw 'file stream open missing' }
+if ($env:ORDIVON_PS_CREATE_NEW -eq '1' -and
+    $open[0].Arguments[1].Member.Value -ne 'CreateNew') {
+    throw 'exclusive temporary file creation missing'
+}
+$move = @($fn.FindAll({param($node)
+    ($node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+     $node.Static -and $node.Member.Value -eq 'Move' -and
+     $node.Expression.TypeName.FullName -eq 'System.IO.File') -or
+    ($node -is [System.Management.Automation.Language.CommandAst] -and
+     $node.GetCommandName() -eq 'Move-Item')
+}, $true))
+if (-not $move.Count) { throw 'file commit move missing' }
+. ([scriptblock]::Create($fn.Extent.Text))
+$path = $env:ORDIVON_PS_TARGET
+$payload = $env:ORDIVON_PS_PAYLOAD | ConvertFrom-Json -AsHashtable
+if ($env:ORDIVON_PS_NO_CLOBBER -eq '1') {
+    Atomic-Json $path $payload -NoClobber
+} else { Atomic-Json $path $payload }
+'''
+    payloads = [
+        {"sequence": 1, "text": "中文 café", "nested": {"values": [0, True, None]}},
+        {"sequence": 2, "text": "emoji 😀", "nested": {"values": [-1, False, ""]}},
+    ]
+    for source, no_clobber, replace in (
+        (CONTROLLER, False, True),
+        (AUTHORIZER, False, False),
+        (RUNNER, False, True),
+        (RUNNER, True, False),
+    ):
+        root = tmp_path / f"{source.stem}-{no_clobber}"
+        root.mkdir()
+        target = root / "receipt.json"
+
+        def write(payload):
+            return subprocess.run(
+                ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
+                env={**os.environ, "ORDIVON_PS_SOURCE": str(source),
+                     "ORDIVON_PS_TARGET": str(target),
+                     "ORDIVON_PS_PAYLOAD": json.dumps(payload, ensure_ascii=False),
+                     "ORDIVON_PS_NO_CLOBBER": str(int(no_clobber)),
+                     "ORDIVON_PS_CREATE_NEW": str(int(source != CONTROLLER))},
+                capture_output=True, text=True, timeout=20,
+            )
+
+        first = write(payloads[0])
+        assert first.returncode == 0, first.stderr
+        before = target.read_bytes()
+        assert not before.startswith(b"\xef\xbb\xbf")
+        assert json.loads(before.decode("utf-8")) == payloads[0]
+        assert list(root.iterdir()) == [target]
+        second = write(payloads[1])
+        if replace:
+            assert second.returncode == 0, second.stderr
+            raw = target.read_bytes()
+            assert not raw.startswith(b"\xef\xbb\xbf")
+            assert json.loads(raw.decode("utf-8")) == payloads[1]
         else:
-            assert "Move-Item -Force $tmp $Path" in text
-        atomic = text.split("function Atomic-Json", 1)[1].split("}", 1)[0]
-        assert "Set-Content" not in atomic
+            assert second.returncode != 0
+            assert target.read_bytes() == before
+        assert list(root.iterdir()) == [target]
 
 
 def test_windows_controller_only_recovers_after_offline_effect_ownership_begins():

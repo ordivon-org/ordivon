@@ -1,6 +1,7 @@
 """Consumer proof: PG cutover must not silently fall back to legacy wake writes."""
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_automation_browserless as browserless  # noqa: E402
 import postgres_wake_turn_map  # noqa: E402
+import sqlite_wake_turn_map  # noqa: E402
 
 CAMPAIGN_REF = "sha256:" + "a" * 64
 TURN_ID = "019a9af0-7b00-7000-8000-000000000011"
@@ -50,7 +52,7 @@ def test_postgres_selected_only_after_source_retirement(
             return {"turnRequestId": TURN_ID}
 
     monkeypatch.setattr(postgres_wake_turn_map, "PostgresWakeTurnMap", ProofOwner)
-    monkeypatch.setattr(browserless, "SQLiteWakeTurnMap", Mock(side_effect=AssertionError("SQLite fallback")))
+    monkeypatch.setattr(sqlite_wake_turn_map, "SQLiteWakeTurnMap", Mock(side_effect=AssertionError("SQLite fallback")))
     result = service.launch_wake(
         tmp_path / "spec.json", CAMPAIGN_REF, "A01", wake_intent_id="wake:task-1", prompt="hello"
     )
@@ -105,7 +107,7 @@ def test_explicit_fresh_wake_routes_to_pg_without_sqlite(
             return {"turnRequestId": TURN_ID}
 
     monkeypatch.setattr(postgres_wake_turn_map, "PostgresWakeTurnMap", FreshOwner)
-    monkeypatch.setattr(browserless, "SQLiteWakeTurnMap", Mock(side_effect=AssertionError("SQLite fallback")))
+    monkeypatch.setattr(sqlite_wake_turn_map, "SQLiteWakeTurnMap", Mock(side_effect=AssertionError("SQLite fallback")))
     result = service.launch_wake(
         tmp_path / "spec.json", CAMPAIGN_REF, "A01", wake_intent_id="wake:fresh", prompt="hello"
     )
@@ -119,8 +121,30 @@ def test_fresh_pg_without_dsn_fails_closed_before_any_sqlite(
     service = _service(tmp_path)
     monkeypatch.delenv("ORDIVON_WAKE_TURN_POSTGRES_DSN", raising=False)
     monkeypatch.setenv("ORDIVON_WAKE_TURN_FRESH_BOOTSTRAP", "1")
-    monkeypatch.setattr(browserless, "SQLiteWakeTurnMap", Mock(side_effect=AssertionError("SQLite fallback")))
+    monkeypatch.setattr(sqlite_wake_turn_map, "SQLiteWakeTurnMap", Mock(side_effect=AssertionError("SQLite fallback")))
     with pytest.raises(browserless.BrowserlessAutomationConflict, match="SQLite fallback prohibited"):
         service.launch_wake(
             tmp_path / "spec.json", CAMPAIGN_REF, "A01", wake_intent_id="wake:fresh", prompt="hello"
         )
+
+
+@pytest.mark.parametrize("package_layout", [False, True])
+def test_pg_consumers_import_without_legacy_wake_writer(package_layout: bool) -> None:
+    # The source-backed migration and explicit legacy fallback remain supported;
+    # normal PG consumers must not load their writer at process import time.
+    prefix = "scripts." if package_layout else ""
+    probe = f"""
+import importlib
+import importlib.abc
+import sys
+if not {package_layout!r}:
+    sys.path.insert(0, "scripts")
+class NoLegacyWake(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.rsplit(".", 1)[-1] == "sqlite_wake_turn_map":
+            raise ModuleNotFoundError("legacy wake writer unavailable", name=fullname)
+sys.meta_path.insert(0, NoLegacyWake())
+for name in ("postgres_wake_turn_map", "postgres_turn_effects", "agent_automation_browserless"):
+    importlib.import_module({prefix!r} + name)
+"""
+    subprocess.run([sys.executable, "-B", "-c", probe], cwd=ROOT, check=True)

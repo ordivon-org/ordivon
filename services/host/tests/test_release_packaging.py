@@ -34,6 +34,10 @@ def _fake_uv(path: Path) -> None:
     path.write_text(
         """#!/bin/sh
 set -eu
+if [ "$1" = "--version" ]; then
+  printf 'uv %s\n' "${ORDIVON_TEST_UV_VERSION:-0.13.5}"
+  exit 0
+fi
 if [ -n "${ORDIVON_TEST_UV_CALL_LOG:-}" ]; then
   printf '%s\n' "$*" >> "$ORDIVON_TEST_UV_CALL_LOG"
 fi
@@ -45,15 +49,19 @@ if [ "$1" = "python" ] && [ "$2" = "find" ]; then
   exit 0
 fi
 if [ "$1" = "sync" ]; then
+  case " $* " in *" --no-editable "*) ;; *) exit 74 ;; esac
   if [ "${ORDIVON_TEST_UV_REJECT_LOCK:-}" = "1" ]; then exit 42; fi
   project=""
   for arg in "$@"; do project="$arg"; done
   test -f "$project/packaging/verify_release.py"
   if [ "$2" = "--check" ]; then
     test -x "$project/.venv/bin/python"
+    # Preserve the source metadata freshness regression check.
+    test "$(stat -c %z "$project/pyproject.toml")" = "$(cat "$project/.venv/source-ctime")"
     exit 0
   fi
   mkdir -p "$project/.venv/bin"
+  stat -c %z "$project/pyproject.toml" > "$project/.venv/source-ctime"
   cat > "$project/.venv/bin/python" <<'NATIVE_SDK_FAKE'
 #!/bin/sh
 set -eu
@@ -175,6 +183,8 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     calls = uv_call_log.read_text(encoding="utf-8").splitlines()
     assert len(calls) == 1
     assert calls[0].startswith("sync --locked ")
+    assert "--link-mode copy" in calls[0]
+    assert "--no-editable" in calls[0]
     assert sdk_log.read_text(encoding="utf-8").splitlines() == ["native-sdk-contract-checked"]
     assert all(not call.startswith("python ") for call in calls)
     assert mise_log.read_text(encoding="utf-8").splitlines() == [
@@ -220,6 +230,15 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
         env={**env, "ORDIVON_TEST_UV_REJECT_LOCK": "1"},
     )
     assert stale.returncode == 42, stale.stderr
+    assert (prefix / "current").resolve() == release
+
+    before_uv = uv_call_log.read_text(encoding="utf-8")
+    wrong_uv = _run(
+        str(INSTALL), str(repo), commit, str(prefix), env={**env, "ORDIVON_TEST_UV_VERSION": "0.13.6"}
+    )
+    assert wrong_uv.returncode == 2, wrong_uv.stderr
+    assert "release uv differs from mise.toml" in wrong_uv.stderr
+    assert uv_call_log.read_text(encoding="utf-8") == before_uv
     assert (prefix / "current").resolve() == release
 
     fake_python.write_text("#!/bin/sh\nprintf '3.15.2\\n'\n", encoding="utf-8")
@@ -275,8 +294,16 @@ def test_install_release_extracts_host_subtree_from_monorepo(tmp_path: Path) -> 
     # The ordinary path can later activate the same Git-reviewed candidate.
     # Restore the old serving pointer immediately in this disposable fixture
     # so the drift and wrong-tree negative cases retain their original scope.
+    prepared_before = (staged_next / ".venv/bin/python").stat()
+    before_activation_calls = len(uv_call_log.read_text(encoding="utf-8").splitlines())
     activated = _run(str(INSTALL), str(repo), next_commit, str(prefix), expected_tree, env=env)
     assert activated.returncode == 0, activated.stderr
+    activation_calls = uv_call_log.read_text(encoding="utf-8").splitlines()[before_activation_calls:]
+    assert len(activation_calls) == 1 and activation_calls[0].startswith("sync --check --locked ")
+    prepared_after = (staged_next / ".venv/bin/python").stat()
+    assert (prepared_before.st_ino, prepared_before.st_ctime_ns) == (
+        prepared_after.st_ino, prepared_after.st_ctime_ns
+    )
     assert f"installed_release={next_commit}" in activated.stdout
     assert (prefix / "current").resolve() == staged_next
     reverted = _run(str(INSTALL), str(repo), commit, str(prefix), expected_tree, env=env)

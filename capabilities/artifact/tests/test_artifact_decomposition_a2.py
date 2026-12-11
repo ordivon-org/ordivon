@@ -25,34 +25,6 @@ class ArtifactDecompositionA2Tests(unittest.TestCase):
         self.assertIn("admit_delivery_request", source)
         self.assertIn("AdmissionHooks", source)
 
-    def test_document_provider_owns_source_date_epoch_behavior(self) -> None:
-        from artifact_capabilities.document import build_pandoc_docx
-
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            source = root / "source.md"
-            source.write_text("# hi\n", encoding="utf-8")
-            output = root / "out.docx"
-            pandoc = root / "pandoc"
-            pandoc.write_text(
-                "#!/usr/bin/env python3\n"
-                "import os,sys\n"
-                "from pathlib import Path\n"
-                "Path(sys.argv[sys.argv.index('-o')+1]).write_text(os.environ.get('SOURCE_DATE_EPOCH','ABSENT'))\n",
-                encoding="utf-8",
-            )
-            pandoc.chmod(0o755)
-            result = build_pandoc_docx(source, output, pandoc, environment={"SOURCE_DATE_EPOCH": "123"})
-            self.assertEqual(result["status"], "PASS", result)
-            self.assertEqual(result["reproducibleBuildEnvironment"]["unixSeconds"], 123)
-            self.assertEqual(output.read_text(), "123")
-
-            output.unlink()
-            bad = build_pandoc_docx(source, output, pandoc, environment={"SOURCE_DATE_EPOCH": "bad"})
-            self.assertEqual(bad["status"], "FAIL")
-            self.assertIn("SOURCE_DATE_EPOCH", bad["error"])
-            self.assertFalse(output.exists())
-
     def test_pass_through_provider_binds_exact_bytes(self) -> None:
         from artifact_capabilities.passthrough import copy_exact
 

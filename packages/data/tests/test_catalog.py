@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import subprocess
@@ -18,24 +19,35 @@ from ordivon_data.catalog import inspect_catalog, inspect_distribution
 
 
 class CatalogProjectionTests(TestCase):
-    def test_existing_three_product_federation_is_discovered_without_promoting_truth(
-        self,
-    ):
+    def test_frozen_catalog_preserves_source_projection_without_promoting_truth(self):
         path = (
             REPO_ROOT
             / "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld"
         )
+        source = json.loads(path.read_text(encoding="utf-8"))
         result = inspect_catalog(path)
-        self.assertEqual(len(result["products"]), 3)
-        self.assertEqual(sum(len(p["distributions"]) for p in result["products"]), 4)
-        self.assertTrue(
-            all(
-                d["verification"] == "NOT_CHECKED"
-                for p in result["products"]
-                for d in p["distributions"]
+        expected = [
+            (
+                row["dct:identifier"], row["dcat:version"], row.get("odrl:hasPolicy"),
+                [(port.get("@id"), port.get("dct:identifier"),
+                  port.get("dcat:accessURL", {}).get("@id"))
+                 for port in row.get("dcat:distribution", [])],
             )
+            for row in source["dcat:dataset"]
+        ]
+        self.assertEqual(
+            [(row["id"], row["version"], row["policy"],
+              [(port["id"], port["declaredDigest"], port["uri"])
+               for port in row["distributions"]])
+             for row in result["products"]],
+            expected,
         )
-        self.assertIn("not_domain_truth", result["scope"])
+        self.assertTrue(expected)
+        self.assertTrue(any(row[3] for row in expected))
+        for product in result["products"]:
+            for distribution in product["distributions"]:
+                self.assertEqual(distribution["verification"], "NOT_CHECKED")
+                self.assertNotIn("observedDigest", distribution)
 
     def test_valid_scoped_file_digest_is_verified_and_mismatch_is_falsified(self):
         with TemporaryDirectory() as tmp:
@@ -288,37 +300,73 @@ class CatalogProjectionTests(TestCase):
             self.assertEqual(observed["verification"], "UNKNOWN")
             self.assertEqual(observed["reason"], "file_changed_during_read")
 
-    def test_non_catalog_projection_is_rejected(self):
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "not-catalog.json"
-            path.write_text(json.dumps({"@type": "dcat:Dataset"}))
-            with self.assertRaises(ValueError):
-                inspect_catalog(path)
-
-    def test_duplicate_product_version_and_malformed_distribution_fail(self):
-        source = (
-            REPO_ROOT
-            / "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld"
+    def test_catalog_shape_admission_law(self):
+        catalog_types = [("dcat:Catalog", True), ("dcat:Dataset", False)]
+        dataset_types = [
+            ("dcat:Dataset", True),
+            (["odrl:Asset", "dcat:Dataset"], True),
+            ("odrl:Asset", False),
+        ]
+        identifiers = [("product", True), ("", False), (0, False)]
+        versions = [("v1", True), ("", False), (None, False)]
+        distributions = [
+            ([], True),
+            ([{"@id": "urn:fixture:port"}], True),
+            ([None], False),
+            ({}, False),
+        ]
+        collection_modes = [("single", True), ("duplicate", False), ("object", False)]
+        factors = (
+            catalog_types, dataset_types, identifiers,
+            versions, distributions, collection_modes,
         )
-        catalog = json.loads(source.read_text(encoding="utf-8"))
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "catalog.json"
-            catalog["dcat:dataset"].append(dict(catalog["dcat:dataset"][0]))
-            path.write_text(json.dumps(catalog), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "duplicate data product"):
-                inspect_catalog(path)
+            for choices in itertools.product(*factors):
+                (kind, dtype, identity, version, ports, mode) = (
+                    value for value, _ in choices
+                )
+                row = {
+                    "@type": dtype, "dct:identifier": identity,
+                    "dcat:version": version, "dcat:distribution": ports,
+                }
+                rows = (
+                    [row] if mode == "single" else
+                    [row, dict(row)] if mode == "duplicate" else row
+                )
+                path.write_text(
+                    json.dumps({"@type": kind, "dcat:dataset": rows}),
+                    encoding="utf-8",
+                )
+                with self.subTest(choices=choices):
+                    if all(valid for _, valid in choices):
+                        result = inspect_catalog(path)
+                        self.assertEqual(
+                            [(p["id"], p["version"]) for p in result["products"]],
+                            [(identity, version)],
+                        )
+                        self.assertEqual(
+                            [p["id"] for p in result["products"][0]["distributions"]],
+                            [p.get("@id") for p in ports],
+                        )
+                    else:
+                        with self.assertRaises((TypeError, ValueError)):
+                            inspect_catalog(path)
 
-            catalog["dcat:dataset"].pop()
-            catalog["dcat:dataset"][0]["dcat:distribution"] = [None]
-            path.write_text(json.dumps(catalog), encoding="utf-8")
-            with self.assertRaisesRegex(TypeError, "list of objects"):
-                inspect_catalog(path)
-
-            catalog["dcat:dataset"][0]["dcat:distribution"] = []
-            catalog["dcat:dataset"][0].pop("dcat:version")
-            path.write_text(json.dumps(catalog), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "identifier and version"):
-                inspect_catalog(path)
+            # Preserve the public error-type distinction for isolated faults.
+            row = {"@type": "dcat:Dataset", "dct:identifier": "product",
+                   "dcat:version": "v1", "dcat:distribution": []}
+            for invalid, error in (
+                ({"@type": "dcat:Dataset"}, ValueError),
+                ({"@type": "dcat:Catalog", "dcat:dataset": [row, row]}, ValueError),
+                ({"@type": "dcat:Catalog", "dcat:dataset": [
+                    {**row, "dcat:distribution": [None]}]}, TypeError),
+                ({"@type": "dcat:Catalog", "dcat:dataset": [
+                    {k: v for k, v in row.items() if k != "dcat:version"}]}, ValueError),
+            ):
+                path.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.subTest(invalid=invalid), self.assertRaises(error):
+                    inspect_catalog(path)
 
     def test_ambiguous_catalog_member_cannot_pass_integrity_gate(self):
         with TemporaryDirectory() as tmp:

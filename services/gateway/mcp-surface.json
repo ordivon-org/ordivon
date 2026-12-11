@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "ordivon.mcp-tool-surface",
   "service": "ordivon-gateway",
-  "packageVersion": "0.10.23",
+  "packageVersion": "0.10.25",
   "surfaceEpoch": 20,
   "tools": [
     "actor.declare",

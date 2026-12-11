@@ -27,7 +27,7 @@ run_installed_consumer_tests() {
       export "ORDIVON_HARNESS_NATIVE_${selector}_BIN=$journal_bin"
     done
     uv run --offline --locked python -m pytest -q -ra -m 'not node_qualification' \
-      tests/test_postgres_harness_store.py tests/test_gateway_cli_consumer.py \
+      tests/test_postgres_harness_store.py tests/test_postgres_harness_finalization.py tests/test_postgres_harness_continuity.py tests/test_postgres_harness_history.py tests/test_gateway_cli_consumer.py \
       tests/test_r2_turn_projection_kernel.py tests/test_turn_evidence_transition.py \
       tests/test_r2_provider_lifecycle_port.py \
       tests/test_workspace_claim_cli.py tests/test_workspace_claim_run_birth.py \

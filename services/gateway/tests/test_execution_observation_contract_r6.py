@@ -121,3 +121,47 @@ def test_observation_accepts_distinct_job_summary_and_attempt_state(
     assert result.state == job_status
     assert result.terminal is False
     assert caller.calls == ["job.observe"]
+
+
+@pytest.mark.parametrize(
+    ("inventory", "count", "available", "expected_ids", "complete"),
+    [
+        ([{"artifactId": "a"}, {"artifactId": "b"}], 2, True, ["a", "b"], True),
+        ([], 0, False, [], True),
+        (..., 0, ..., [], True),  # canonical omitted empty Rust wire fields
+        (None, 0, False, [], False),  # explicit null inventory is not omission
+        ([], 0, None, [], False),  # explicit null availability is not omission
+        ([{"artifactId": "a"}], 2, True, ["a"], False),
+        ([{"artifactId": "a"}, {"artifactId": "a"}], 2, True, ["a", "a"], False),
+        ([{"artifactId": "a"}, None], 1, True, ["a"], False),
+        ([{"artifactId": "a"}], 1, False, ["a"], False),
+        ([{"artifactId": "a"}], 1, ..., ["a"], False),
+        ([], 0, True, [], False),
+        ("not-a-list", 0, False, [], False),
+        ([{"artifactId": "a"}], True, True, ["a"], None),
+        ([{"artifactId": "a"}], "1", True, ["a"], None),
+        ([{"artifactId": "a"}], -1, True, ["a"], None),
+        ([{"artifactId": "a"}], None, True, ["a"], None),
+    ],
+)
+def test_same_snapshot_artifact_inventory_requires_only_one_owner_rpc(
+    inventory, count, available, expected_ids, complete
+) -> None:
+    payload = {
+        "jobId": "job-r6-type-observe",
+        "status": "succeeded",
+        "executionTerminal": True,
+        "artifactInventoryCount": count,
+    }
+    if inventory is not ...:
+        payload["artifacts"] = inventory
+    if available is not ...:
+        payload["artifactsAvailable"] = available
+    caller = ObservationOwner(payload)
+    result = observe(caller)
+    assert result.artifact_projection_complete is complete
+    assert result.artifact_ids == expected_ids
+    assert result.artifact_count == (
+        count if type(count) is int and count >= 0 else len(expected_ids)
+    )
+    assert caller.calls == ["job.observe"]

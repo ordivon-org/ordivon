@@ -20,11 +20,9 @@ import psycopg
 from psycopg.rows import dict_row
 
 try:
-    from sqlite_wake_turn_map import SQLiteWakeTurnMap
     from standard_identifiers import require_uuid7
     from wake_turn_contract import WakeTurnConflict, _digest, _text
 except ModuleNotFoundError:
-    from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap
     from scripts.standard_identifiers import require_uuid7
     from scripts.wake_turn_contract import WakeTurnConflict, _digest, _text
 
@@ -306,6 +304,10 @@ class PostgresWakeTurnMap:
             raise WakeTurnConflict("legacy wake source missing")
         # Reuse the already-qualified SQLite source owner; adding a second
         # direct SQLite connection site violates PG-first source debt bounds.
+        try:
+            from sqlite_wake_turn_map import SQLiteWakeTurnMap
+        except ModuleNotFoundError:
+            from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap
         legacy = object.__new__(SQLiteWakeTurnMap)
         legacy.path = path
         db = legacy._connect(read_only=not write)

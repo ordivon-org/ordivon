@@ -159,6 +159,21 @@ class ResourceWorkloadProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "provider"):
                 MODULE.build_profile([path], expected_attempts=1)
 
+    def test_invalid_native_schema_version_and_digest_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "resource-receipt.json"
+            for field, value in (
+                ("schemaVersion", True),
+                ("schemaVersion", 1.0),
+                ("launchTokenDigest", "sha256:" + "g" * 64),
+            ):
+                with self.subTest(field=field, value=value):
+                    payload = receipt(cpu=1, memory=2, read=3, write=4)
+                    payload[field] = value
+                    write_receipt(path, payload)
+                    with self.assertRaisesRegex(ValueError, field):
+                        MODULE.build_profile([path], expected_attempts=1)
+
     def test_expected_attempts_cannot_be_below_receipt_count(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "resource-receipt.json"

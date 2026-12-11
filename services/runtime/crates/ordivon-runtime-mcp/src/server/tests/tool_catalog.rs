@@ -13,7 +13,6 @@ fn tool_catalog_uses_transactional_job_contract() {
             "artifact.content",
             "artifact.read",
             "credential.materialize",
-            "input.ingest",
             "job.cancel",
             "job.get",
             "job.list",
@@ -344,7 +343,7 @@ fn tools_list_projection_carries_required_private_zero_ttl_cache_hints() {
     assert!(value.get("tools").and_then(Value::as_array).is_some());
 }
 #[test]
-fn compiled_tool_catalog_identity_is_deterministic_and_host_extension_free() {
+fn compiled_tool_catalog_identity_matches_current_wire_catalog() {
     let first = RuntimeServer::compiled_tool_catalog_identity();
     let second = RuntimeServer::compiled_tool_catalog_identity();
     assert_eq!(first, second);
@@ -355,7 +354,12 @@ fn compiled_tool_catalog_identity_is_deterministic_and_host_extension_free() {
     assert_eq!(first.1.len(), 71);
 
     let sandbox = Sandbox::new("compiled-catalog-base");
-    let server = sandbox.server_with_input_ingress();
+    let server = sandbox.server();
     assert_eq!(RuntimeServer::compiled_tool_catalog_identity(), first);
-    assert_ne!(server.tool_catalog_digest(), first.1);
+    assert_eq!(server.tool_catalog_digest(), first.1);
+    assert!(server.get_tool("input.ingest").is_none());
+    assert!(!server
+        .catalog_tools()
+        .iter()
+        .any(|tool| tool.name.as_ref() == "input.ingest"));
 }

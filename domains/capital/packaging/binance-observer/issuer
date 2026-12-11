@@ -1,0 +1,178 @@
+#!/usr/bin/python3 -I
+"""Non-secret, fixed Runtime child. No options for external effects, identity, network or keys."""
+
+import ctypes
+import hashlib
+import json
+import os
+import pwd
+import re
+import socket
+import stat
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+BRIDGE = Path("/run/ordivon-finance-bridge")
+WORKER = "/run/ordivon-finance-observer/issuer.sock"
+READY = "/usr/local/libexec/network-v2/finance-ready"
+M = "futures_account_configuration"
+ROUTE = Path("/etc/network-v2/finance/binance-usdm-rest-authority.json")
+ROUTE_SHA256 = "@ROUTE_SHA256@"  # known Network declaration at @COMMIT@
+
+
+def message(s):
+    data, _, f, _ = s.recvmsg(1025, 0)
+    if not data or len(data) > 1024 or f & (socket.MSG_CTRUNC | socket.MSG_TRUNC):
+        raise ValueError
+
+    def unique(parts):
+        result = dict(parts)
+        if len(result) != len(parts):
+            raise ValueError
+        return result
+
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def put(s, obj):
+    s.sendall(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
+def source_owned(path):
+    p = Path(path)
+    for each in [p, *p.parents]:
+        st = each.lstat()
+        if st.st_uid != 0 or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
+            raise ValueError
+    if not stat.S_ISREG(p.stat().st_mode):
+        raise ValueError
+
+
+def network_status():
+    # Use only the protected lane needed by this operation, not unrelated network processes.
+    try:
+        source_owned(READY)
+        source_owned(ROUTE)
+        with ROUTE.open("rb") as f:
+            if hashlib.sha256(f.read(8193)).hexdigest() != ROUTE_SHA256:
+                return "NETWORK_ROUTE_BINDING_UNAVAILABLE"
+    except (OSError, ValueError):
+        return "NETWORK_ROUTE_BINDING_UNAVAILABLE"
+    # No signing credentials have been acquired here. Keep route readiness distinct from the grant.
+    check = subprocess.run(
+        [READY, "binance-usdm", "30"],
+        env={"LANG": "C", "HOME": "/nonexistent", "PATH": "/usr/bin:/bin"},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=34,
+        check=False,
+    )
+    return "NETWORK_ROUTE_NOT_READY" if check.returncode else None
+
+
+def run():
+    if (
+        len(sys.argv) != 3
+        or not re.fullmatch("[a-f0-9]{64}", sys.argv[1])
+        or not re.fullmatch("sha256:[a-f0-9]{64}", sys.argv[2])
+    ):
+        return 3
+    key, cut = sys.argv[1:]
+    issuer = pwd.getpwnam("ordivon-finance-issuer")
+    gateway = pwd.getpwnam("ordivon-gateway").pw_uid
+    if min(issuer.pw_uid, issuer.pw_gid, gateway) <= 0:
+        return 3
+    if os.geteuid() == 0:
+        os.initgroups(issuer.pw_name, issuer.pw_gid)
+        os.setresgid(issuer.pw_gid, issuer.pw_gid, issuer.pw_gid)
+        os.setresuid(issuer.pw_uid, issuer.pw_uid, issuer.pw_uid)
+    if len(set(os.getresuid())) != 1 or os.geteuid() != issuer.pw_uid:
+        return 3
+    if ctypes.CDLL(None, use_errno=True).prctl(38, 1, 0, 0, 0) != 0:
+        return 3  # PR_SET_NO_NEW_PRIVS
+    os.environ.clear()
+    os.chdir("/")
+    with (
+        socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as g,
+        socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as w,
+    ):
+        for s in (g, w):
+            s.settimeout(12)
+        g.connect(str(BRIDGE / (key + ".sock")))
+        if (
+            struct.unpack("3i", g.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+            != gateway
+        ):
+            return 3
+        reason = network_status()
+        if reason is not None:
+            put(g, {"routeStanding": reason})
+            # Hold this authenticated peer until Gateway attaches the denial to the original Attempt.
+            message(g)
+            return 3
+        w.connect(WORKER)
+        h = message(w)
+        if not isinstance(h, dict) or set(h) != {
+            "invocationId",
+            "workerRelease",
+            "carrierGeneration",
+        }:
+            return 3
+        put(g, {**h, "proposalCut": cut})
+        permit = message(g)
+        if (
+            not isinstance(permit, dict)
+            or any(permit.get(k) != v for k, v in h.items())
+            or permit.get("purpose") != M
+        ):
+            return 3
+        put(w, permit)
+        answer = message(w)
+        if (
+            not isinstance(answer, dict)
+            or set(answer) != {"method", "standing", "externalFinancialWriteAttempted"}
+            or answer["method"] != M
+            or answer["externalFinancialWriteAttempted"] is not False
+        ):
+            return 3
+        # Never forward arbitrary strings or raw provider fields beyond this boundary.
+        a = answer["standing"]
+        if not isinstance(a, str) or a not in {
+            "SIGNED_READ_CONFIRMED",
+            "SIGNED_READ_RESPONSE_UNRECOGNIZED",
+            "BOUND_OBSERVER_MATERIAL_UNAVAILABLE",
+            "OFFICIAL_SDK_UNAVAILABLE",
+            "OBSERVER_CLIENT_SETUP_FAILED",
+            "SIGNED_REQUEST_UNAUTHORIZED",
+            "SIGNED_REQUEST_FORBIDDEN",
+            "SIGNED_READ_NETWORK_FAILED",
+            "SIGNED_REQUEST_RATE_LIMITED",
+            "SIGNED_REQUEST_REJECTED",
+            "SIGNED_READ_PROVIDER_FAILED",
+            "SIGNED_READ_NOT_CONFIRMED",
+            "OBSERVER_RESPONSE_UNQUALIFIED",
+            "PURPOSE_GRANT_NOT_CURRENT",
+            "MANAGER_INVOCATION_MISMATCH",
+            "CARRIER_GENERATION_MISMATCH",
+            "WORKER_RELEASE_MISMATCH",
+            "PURPOSE_GRANT_MISMATCH",
+            "PEER_NOT_AUTHORIZED",
+            "PURPOSE_GRANT_UNAVAILABLE",
+            "OBSERVER_AUTHORITY_UNAVAILABLE",
+        }:
+            return 3
+        # Native Runtime stdout is bounded to 512 B; only the checked three-field result survives a lost Gateway ACK.
+        print(json.dumps(answer, sort_keys=True, separators=(",", ":")), flush=True)
+        put(g, answer)
+        return 0 if a == "SIGNED_READ_CONFIRMED" else 3
+
+
+if __name__ == "__main__":
+    try:
+        rc = run()
+    except OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired:
+        rc = 3
+    raise SystemExit(rc)

@@ -90,10 +90,9 @@ run = """
 set -euo pipefail
 mise run test:native
 mise run test:native-receipt-selftest
-mise run test:encounter
-mise run test:agent-episode
+python3 scripts/native_scene_acceptance.py --suite room
+mise run test:native-trace
 mise run test:visual-native
-mise run test:dialogue-native
 mise run verify:room-smt
 echo GAME_FACTORY_GODOT_VALIDATED
 """

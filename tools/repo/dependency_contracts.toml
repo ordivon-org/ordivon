@@ -421,6 +421,17 @@ kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "services/host/src/ordivon_host_v2/postgres_bounds.py"
 
+# Gateway's opt-in native HTTP fixture starts the actual Security test PDP.
+# This is a test-only consumer of the same adapter, not a grant or production dependency.
+[[seams]]
+from_owner = "gateway"
+to_owner = "security"
+source_glob = "services/gateway/tests/finance_observer_native_round.py"
+allowed_fragment = "platform/security/services/gateway-authzen/"
+kind = "TEST_ONLY_SOURCE_CONTRACT"
+selection_scope = "PATH"
+contract_ref = "platform/security/services/gateway-authzen/README.md"
+
 [[seams]]
 from_owner = "workstation"
 to_owner = "runtime"

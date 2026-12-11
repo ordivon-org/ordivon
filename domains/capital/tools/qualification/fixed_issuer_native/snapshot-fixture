@@ -1,0 +1,36 @@
+#!/usr/bin/python3 -I
+"""Only in the private-network disposable manager fixture: observe the running Security PDP."""
+import json
+import sys
+import time
+import uuid
+import urllib.request
+from pathlib import Path
+
+assert Path("/run/ordinate-fixture").exists()
+assert {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}
+from hashlib import sha256
+cfg=json.loads(Path("/etc/ordivon/gateway/finance-observer.json").read_text())
+subject="principal:cf-access:"+sha256(b"ordivon-gateway-cf-access-principal-v1\0https://fixture.invalid\0fixed-fixture").hexdigest()
+action="finance.binance.read_account_configuration"
+payload=json.dumps({"subject":{"type":"user","id":subject,"properties":{"issuer":"https://fixture.invalid"}},
+    "action":{"name":action,"properties":{"gatewayTool":action}},
+    "resource":{"type":"ordivon.finance.binance-observer-read",
+        "id":"finance:binance:usdm:read:v1:"+cfg["requestId"],
+        "properties":dict(requestId=cfg["requestId"],workerRelease=cfg["workerRelease"],
+            carrierGeneration=cfg["carrierGeneration"],purpose="futures_account_configuration",nodeId="linux-pg")}}).encode()
+token=Path("/run/gw-fixture-pdp-token").read_text().strip()
+for _ in range(40):
+    rid=str(uuid.uuid4())
+    req=urllib.request.Request("http://127.0.0.1:18787/access/v1/evaluation",data=payload,
+               headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","X-Request-ID":rid})
+    try:
+        with urllib.request.urlopen(req,timeout=0.5) as resp:
+            assert resp.headers["X-Request-ID"]==rid
+            assert json.load(resp)["decision"] is (sys.argv[1]=="allow")
+            print("PDP_SNAPSHOT_DECISION",sys.argv[1],flush=True)
+            break
+    except (ConnectionError,urllib.error.URLError):
+        time.sleep(0.05)
+else:
+    raise AssertionError("PDP did not report a decision")

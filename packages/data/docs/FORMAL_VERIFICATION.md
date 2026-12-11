@@ -10,7 +10,7 @@ registry, security policy, or claim of universal correctness. The OL foundationa
 | --- | --- | --- | --- |
 | Specification | `formal/DataProduct.lean` | Optional digest observations, selected admission, exact output-port (name, optional version) abstract selection/frame law, and `(id, version)` product identity uniqueness | Python selector equivalence, source bytes and domain factual truth |
 | Model and proof | Lean 4.35 kernel | Missing digest => UNKNOWN; VERIFIED requires two matching observations; FALSIFIED requires distinct observations; a unique product registry stays unique on admission | Python installed-code correctness |
-| Implementation candidate | `src/ordivon_data/verification.py` | Pure `digest_verdict` with PEP 316 contracts; CrossHair 0.0.112 / Z3 searches symbolic executions | CrossHair bounded search is not a theorem |
+| Implementation candidate | `src/ordivon_data/verification.py` | Pure `digest_verdict` restricted to equality-only AST and executed with native Python over all five quotient classes | Exact built-in string/None inputs, supported pure fragment only; not Python runtime or physical refinement |
 | File/consumer refinement | `src/ordivon_data/catalog.py` and `tests/test_catalog.py` | Real file SHA-256 read-back, deliberate digest mismatch, unavailable/out-of-scope UNKNOWN; product ID-version reject | Atomicity against concurrent file changes; universal URI/JSON-LD semantics |
 | Native consumer | `studies/data-lifecycle/tests` + domain-specific consumers | Selected frozen Data Lifecycle, Capital/Finance, Episode and Artifact contracts | Live finance API freshness, scientific causal validity, external distribution rights |
 
@@ -48,7 +48,7 @@ Native negative tests demonstrate that replacing v1 by v2 rejects the input,
 while adding same-name v2 alongside a valid v1 does not block v1.
 No claim of physical immutability, rights, generalization or Finance adoption.
 The formal task explicitly uses Ordivon's existing pinned Lean tool group and
-CrossHair's standard PEP 316 implementation; no private theorem kernel or DSL.
+the native Python compiler for the equality-only digest source fragment. Grammar admission excludes content, length, identity between strings, calls and side effects; exact built-in string equality makes five representatives exhaustive. The admission checker and compiler are trusted, not separately machine-proved.
 
 The Lean proof output depends only on Lean's ordinary `propext` axiom; there
 are no `sorry` assumptions. It proves the stated **abstract** model under

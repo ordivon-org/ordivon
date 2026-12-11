@@ -114,9 +114,8 @@ pub(super) fn run() -> Result<Value, &'static str> {
         },
     )
     .map_err(|_| "INVALID_ARGUMENT")?;
-    let signatures: BTreeSet<_> = out.evidence.state.signatures.into_iter().collect();
+    let signatures: BTreeSet<_> = out.state.signatures.into_iter().collect();
     let search: BTreeMap<_, _> = out
-        .evidence
         .state
         .search
         .into_iter()
@@ -129,9 +128,10 @@ pub(super) fn run() -> Result<Value, &'static str> {
     let wire_count = |count: &num_bigint::BigUint| {
         Number::from_str(&count.to_string()).map_err(|_| "INVALID_COUNTER")
     };
+    let (observation_only, action_progress) = out.progress.activity.flags();
     Ok(
-        json!({"signatures":signatures,"search":search,"observationOnly":out.progress.observation_only,
-        "actionProgress":out.progress.action_progress,"newEvidence":out.progress.new_evidence,
+        json!({"signatures":signatures,"search":search,"observationOnly":observation_only,
+        "actionProgress":action_progress,"newEvidence":out.progress.new_evidence,
         "observationOnlyTurns":wire_count(&out.progress.counters.observation_only_turns)?,"noProgressTurns":wire_count(&out.progress.counters.no_progress_turns)?,
         "gateReason":out.progress.gate.map(|g|g.reason())}),
     )

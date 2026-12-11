@@ -127,17 +127,34 @@ def test_path_alias_preserves_consumer_selection(paths, aliases):
     assert selection(list(reversed(current))) == expected
 
 
-@settings(max_examples=80, deadline=None, derandomize=True)
+@settings(max_examples=160, deadline=None, derandomize=True)
 @given(st.lists(st.sampled_from(TASKS), unique=True),
        st.integers(min_value=1, max_value=ci_owner_shards.MAX_SHARDS),
-       st.booleans())
-def test_sharding_is_a_lossless_order_independent_partition(tasks, count, formal):
+       st.booleans(), st.data(), st.integers(min_value=1, max_value=100))
+def test_sharding_is_a_lossless_order_independent_partition(tasks, count, formal, data, scale):
     selected = tasks + (["formal:verify"] if formal else [])
-    rows = ci_owner_shards.shard_queue(selected, count)["include"]
-    assert 1 <= len(rows) <= count
-    assert len({row["shard"] for row in rows}) == len(rows)
-    assert Counter(task for row in rows for task in row["tasks"]) == Counter(tasks)
-    assert rows == ci_owner_shards.shard_queue(list(reversed(selected)), count)["include"]
+    weights = data.draw(st.fixed_dictionaries({
+        task: st.integers(min_value=1, max_value=10**6) for task in tasks
+    }))
+    permutation = list(data.draw(st.permutations(selected)))
+    for scenario in (None, weights):
+        rows = ci_owner_shards.shard_queue(selected, count, task_weights=scenario)["include"]
+        assert 1 <= len(rows) <= count
+        assert len({row["shard"] for row in rows}) == len(rows)
+        assert all(0 <= row["shard"] < count for row in rows)
+        assert Counter(task for row in rows for task in row["tasks"]) == Counter(tasks)
+        assert rows == ci_owner_shards.shard_queue(list(reversed(selected)), count, task_weights=scenario)["include"]
+        assert rows == ci_owner_shards.shard_queue(permutation, count, task_weights=scenario)["include"]
+        if not tasks:
+            assert rows == [{"shard": 0, "tasks": []}]
+    rows = ci_owner_shards.shard_queue(selected, count, task_weights=weights)["include"]
+    assert rows == ci_owner_shards.shard_queue(
+        permutation, count, task_weights={task: weight * scale for task, weight in weights.items()}
+    )["include"]
+    if tasks:
+        loads = [sum(weights[task] for task in row["tasks"]) for row in rows]
+        assert sum(loads) == sum(weights.values())
+        assert count * max(loads) <= sum(weights.values()) + (count - 1) * max(weights.values())
 
 
 def test_root_pytest_lane_uses_native_execution_under_ambient_controls(tmp_path):

@@ -708,11 +708,12 @@ def test_cross_sha_policy_mismatch_cannot_emit_source_affected(monkeypatch):
 def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     import subprocess
 
-    import evidence_source_policy as policy
+    import evidence_validity as policy
+    from selector_source_contract import control_inputs
 
     repo = tmp_path.resolve()
     monkeypatch.setattr(
-        policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py")
+        policy, "__file__", str(repo / "tools/repo/evidence_validity.py")
     )
 
     def git(*args):
@@ -723,7 +724,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     git("init", "-q")
     git("config", "user.name", "Evidence Test")
     git("config", "user.email", "evidence-test@example.invalid")
-    for relative in policy.CONTROL_INPUTS:
+    for relative in control_inputs("evidence"):
         path = repo / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("control input " + relative + "\n")
@@ -733,7 +734,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     git("commit", "-qm", "exact policy fixture")
     cut = git("rev-parse", "HEAD")
     policy.qualify_current_selector(repo, cut)
-    for relative in policy.CONTROL_INPUTS:
+    for relative in control_inputs("evidence"):
         path = repo / relative
         original = path.read_bytes()
         path.write_bytes(original + b"changed")
@@ -741,7 +742,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
             policy.qualify_current_selector(repo, cut)
         path.write_bytes(original)
     policy.qualify_current_selector(repo, cut)
-    executable = repo / policy.CONTROL_INPUTS[0]
+    executable = repo / control_inputs("evidence")[0]
     original_mode = executable.stat().st_mode
     executable.chmod(original_mode | 0o100)
     with pytest.raises(ValueError, match="differs from exact Git SourceCut"):
@@ -750,7 +751,7 @@ def test_selector_control_inputs_use_actual_git_blobs(monkeypatch, tmp_path):
     policy.qualify_current_selector(repo, cut)
     with pytest.raises(ValueError, match="SourceCut mismatch"):
         policy.qualify_current_selector(repo, "0" * len(cut))
-    path = repo / policy.CONTROL_INPUTS[0]
+    path = repo / control_inputs("evidence")[0]
     original = path.read_bytes()
     path.unlink()
     with pytest.raises(ValueError, match="not a regular Git file"):
@@ -795,7 +796,16 @@ contract_ref = "fixture/harness.py"
     write("docs/architecture/structure-r2-transition-r1.json",
           '{"mappings":[{"mode":"move","standing":"DEPLOYED",'
           '"sourcePaths":["old/root/"],"targetPaths":["fixture/runtime/"]}]}')
+    # Lexicographically adjacent paths are not descendants of the old root.
+    write("old/root-other/neighbor.txt", "not a descendant")
+    write("old/root0/neighbor.txt", "not a descendant")
+    write("fixture/runtime-other/outside.rs", "// outside scanner root")
     rust = write("fixture/runtime/issuer.rs", "// original test\n")
+    # Exercise more than one bounded native hash batch, with a late
+    # member that cannot be accepted based on the earlier batch.
+    for index in range(65):
+        write(f"fixture/runtime/member_{index:02d}.rs", f"// member {index}\n")
+    late = repo / "fixture/runtime/member_64.rs"
     write("fixture/harness.py", "# witness\n")
     git("add", ".")
     git("commit", "-qm", "qualified source fixture")
@@ -815,6 +825,10 @@ contract_ref = "fixture/harness.py"
     rust.write_bytes(original + b"changed")
     all_reject("differs from exact Git SourceCut")
     rust.write_bytes(original)
+    late_original = late.read_bytes()
+    late.write_bytes(late_original + b"changed")
+    all_reject("differs from exact Git SourceCut")
+    late.write_bytes(late_original)
     extra = write("fixture/runtime/extra.rs", "// new member\n")
     all_reject("Rust membership differs")
     extra.unlink()
@@ -829,7 +843,6 @@ contract_ref = "fixture/harness.py"
     old.mkdir(parents=True)
     all_reject("source presence differs")
     old.rmdir()
-    old.parent.rmdir()
     all_clean()
 
 
@@ -1057,7 +1070,7 @@ def test_formal_source_delta_unchanged_despite_unrelated_source_change(monkeypat
         "tools/formal/verify.py": "100644:blob:" + "1" * 40,
         "a/source.lean": "100644:blob:" + "2" * 40,
     }
-    monkeypatch.setattr(module, "current_tree", lambda repo, sha: dict(tree))
+    monkeypatch.setattr(module, "current_tree", lambda repo, sha, *, paths=None: dict(tree))
     result = module.declared_formal_source_delta(
         repo=Path("/unused"),
         prior_sha=PREVIOUS,
@@ -1080,7 +1093,7 @@ def test_formal_source_delta_exact_change_and_declaration_change(monkeypatch):
         lambda repo, *args: old_declaration if PREVIOUS in args[2] else new_declaration,
     )
 
-    def tree(repo, sha):
+    def tree(repo, sha, *, paths=None):
         if sha == PREVIOUS:
             return {
                 "tools/formal/verify.py": "100644:blob:" + "1" * 40,
@@ -1187,7 +1200,7 @@ def test_formal_member_projection_exhaustive_two_path_oracle(monkeypatch):
                    if state is not None}}
 
     monkeypatch.setattr(module, "_formal_declared_files", lambda repo, sha: declared(sha))
-    monkeypatch.setattr(module, "current_tree", lambda repo, sha: tree(sha))
+    monkeypatch.setattr(module, "current_tree", lambda repo, sha, *, paths=None: tree(sha))
     cases = 0
     for before, after in itertools.product(itertools.product(states, repeat=2), repeat=2):
         cuts.update({PREVIOUS: before, CURRENT: after})
@@ -1226,7 +1239,7 @@ def test_formal_readset_refuses_nonregular_git_object(monkeypatch):
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {"tools/formal/verify.py": "120000:blob:" + "1" * 40},
+        lambda repo, sha, *, paths=None: {"tools/formal/verify.py": "120000:blob:" + "1" * 40},
     )
     with pytest.raises(ValueError, match="non-regular"):
         module.declared_formal_source_delta(
@@ -1284,7 +1297,7 @@ def test_newly_declared_formal_file_is_affected_not_unqualified(monkeypatch):
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             "tools/formal/verify.py": "100644:blob:"
             + ("1" * 40 if sha == PREVIOUS else "2" * 40),
             **(
@@ -1343,7 +1356,7 @@ def test_historical_formal_content_matches_exact_git_source_but_never_proof(
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             names[0]: "100644:blob:" + "1" * 40,
             names[1]: "100755:blob:" + "2" * 40,
         },
@@ -1364,7 +1377,7 @@ def test_historical_formal_content_refuses_mutated_inputs_and_false_proof(monkey
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             names[0]: "100644:blob:" + "1" * 40,
             names[1]: "100644:blob:" + "2" * 40,
         },
@@ -1881,7 +1894,7 @@ def test_fetch_original_formal_report_uses_github_run_and_native_gh(monkeypatch)
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             names[0]: "100644:blob:" + "1" * 40,
             names[1]: "100644:blob:" + "2" * 40,
         },
@@ -2012,7 +2025,7 @@ def test_real_pr_merge_formal_artifact_needs_both_exact_git_parents(monkeypatch)
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             names[0]: "100644:blob:" + "1" * 40,
             names[1]: "100644:blob:" + "2" * 40,
         },
@@ -2137,7 +2150,7 @@ def test_original_formal_merge_and_head_snapshot_green_never_grants_proof(monkey
         files[0]: "100644:blob:" + "1" * 40,
         files[1]: "100644:blob:" + "2" * 40,
     }
-    monkeypatch.setattr(module, "current_tree", lambda repo, sha: dict(tree))
+    monkeypatch.setattr(module, "current_tree", lambda repo, sha, *, paths=None: dict(tree))
     monkeypatch.setattr(
         module,
         "require_ancestral_source_cuts",
@@ -2179,7 +2192,7 @@ def test_original_formal_source_snapshot_red_for_blob_mode_and_membership(monkey
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: old_tree if sha == original else new_tree,
+        lambda repo, sha, *, paths=None: old_tree if sha == original else new_tree,
     )
     result = module.compare_formal_execution_inputs_to_candidate(
         repo=Path("/repo"),
@@ -2202,7 +2215,7 @@ def test_formal_original_snapshot_refuses_nonregular_or_missing_git_member(monke
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             filenames[0]: "120000:blob:" + "1" * 40
             if sha == original
             else "100644:blob:" + "1" * 40
@@ -2692,7 +2705,7 @@ def test_original_report_without_dynamic_observations_remains_partial(monkeypatc
     monkeypatch.setattr(
         module,
         "current_tree",
-        lambda repo, sha: {
+        lambda repo, sha, *, paths=None: {
             names[0]: "100644:blob:" + "1" * 40,
             names[1]: "100755:blob:" + "2" * 40,
         },
@@ -2856,7 +2869,6 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
     """Exact bytes can describe invalid data; no untyped source qualification failure."""
     import subprocess
 
-    import evidence_source_policy as policy
     import evidence_validity as native
     from selector_source_contract import control_inputs, qualify_selector_source
 
@@ -2895,7 +2907,7 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
     # Only the provider observations and the unreachable plan are fixtures.
     # Native Git, ancestry, and the real source qualifier execute.
     monkeypatch.chdir(repo)
-    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py"))
+    monkeypatch.setattr(native, "__file__", str(repo / "tools/repo/evidence_validity.py"))
     plan = Mock(side_effect=AssertionError("invalid shape must not reach domain selector"))
     monkeypatch.setattr(native.convergence_plan, "build_plan", plan)
     observed = native.decide(
@@ -2914,11 +2926,12 @@ def test_exact_invalid_manifest_shape_is_typed_unknown(
 def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path):
     import subprocess
 
-    import evidence_source_policy as policy
+    import evidence_validity as policy
     from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+    from selector_source_contract import control_inputs
 
     repo = tmp_path.resolve()
-    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_source_policy.py"))
+    monkeypatch.setattr(policy, "__file__", str(repo / "tools/repo/evidence_validity.py"))
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
@@ -2932,7 +2945,7 @@ def test_selector_seam_inputs_derive_from_native_manifest(monkeypatch, tmp_path)
     git("init", "-q")
     git("config", "user.name", "Evidence Test")
     git("config", "user.email", "evidence-test@example.invalid")
-    for relative in policy.CONTROL_INPUTS:
+    for relative in control_inputs("evidence"):
         write(relative, "control input\n")
     write("docs/architecture/structure-r2-transition-r1.json", '{"mappings":[]}')
     source = write("services/gateway/tests/consumer.py", "provider fragment\n")
@@ -2972,3 +2985,48 @@ contract_ref = "services/harness/contract.md"
     extra.unlink()
     unrelated.write_text("unrelated edit\n")
     policy.qualify_current_selector(repo, cut)
+
+
+def test_exact_formal_member_projection_reuses_same_cut_and_preserves_modes(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    from source_history_legos import current_tree
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+    git("init", "-q")
+    git("config", "user.name", "Formal fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (repo / "tools/formal").mkdir(parents=True)
+    (repo / "tools/formal/verify.py").write_text("SOURCE_FILES = ('tools/formal/verify.py', 'literal*.lean')\n")
+    (repo / "literal*.lean").write_text("def value := 1\n")
+    (repo / "literalX.lean").write_text("unrelated\n")
+    (repo / "alias.lean").symlink_to("literal*.lean")
+    (repo / "other").mkdir()
+    (repo / "other/child").write_text("unrelated")
+    git("add", ".")
+    git("commit", "-qm", "literal inputs")
+    old = git("rev-parse", "HEAD")
+    paths = ("literal*.lean", "alias.lean", "other", "other/child", "absent", "./literal*.lean", "other//child")
+    full = current_tree(repo, old)
+    for requested in (paths, paths[:5], (), ("literal*.lean", "x" * 33000)):
+        assert current_tree(repo, old, paths=requested) == {p: full[p] for p in requested if p in full}
+    assert current_tree(repo, old, paths=("literal*.lean",)) == {"literal*.lean": full["literal*.lean"]}
+    reader = Mock(wraps=current_tree)
+    monkeypatch.setattr(module, "current_tree", reader)
+    same = module.compare_formal_execution_inputs_to_candidate(repo=repo, execution_sha=old, candidate_sha=old)
+    assert same["standing"] == "UNCHANGED_DECLARED_SOURCE_INPUTS"
+    assert same["proofReuseAdmissible"] is False
+    assert reader.call_count == 1
+    assert reader.call_args.kwargs["paths"] == ("tools/formal/verify.py", "literal*.lean")
+    git("update-index", "--chmod=+x", "literal*.lean")
+    git("commit", "-qm", "mode change")
+    new = git("rev-parse", "HEAD")
+    delta = module.declared_formal_source_delta(repo=repo, prior_sha=old, current_sha=new)
+    assert delta["changedDeclaredPaths"] == ["literal*.lean"]
+    assert delta["proofReuseAdmissible"] is False
+    (repo / "tools/formal/verify.py").write_text("SOURCE_FILES = ('tools/formal/verify.py', 'alias.lean')\n")
+    git("add", "tools/formal/verify.py")
+    git("commit", "-qm", "nonregular declared input")
+    with pytest.raises(ValueError, match="non-regular"):
+        module.compare_formal_execution_inputs_to_candidate(repo=repo, execution_sha=new, candidate_sha=git("rev-parse", "HEAD"))
