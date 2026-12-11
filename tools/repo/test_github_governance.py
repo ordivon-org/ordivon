@@ -2200,77 +2200,83 @@ exit 0
         import yaml
 
         doc = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml").read_text())
-        steps = {step["name"]: step for step in doc["jobs"]["runtime-release"]["steps"]}
+        jobs = doc["jobs"]
+        steps = {step["name"]: step for step in jobs["runtime-release"]["steps"]}
         title = "Materialize native Arch package source from verified Runtime artifacts"
         self.assertLess(list(steps).index("Verify signed canonical Runtime release attestations"),
                         list(steps).index(title))
         self.assertLess(list(steps).index("Verify native Arch source bundle provenance"),
                         list(steps).index("Retain canonical Runtime release evidence"))
-        script = steps[title]["run"]
+        source_job = jobs["arch-operator-source"]
+        self.assertEqual(source_job["needs"], "release-source")
+        source_steps = {step["name"]: step for step in source_job["steps"]}
+        source_title = "Materialize independent native operator package sources"
+        self.assertLess(list(source_steps).index("Verify independent native operator source provenance"),
+                        list(source_steps).index("Retain independent native operator source evidence"))
         def git(*args):
             return subprocess.check_output(["git", "-C", str(ROOT), *args])
         commit = git("rev-parse", "HEAD").decode().strip()
         tree = git("rev-parse", commit + ":services/runtime").decode().strip()
         sha = lambda data: hashlib.sha256(data).hexdigest()
+        partitions = {
+            "reclaimer": {
+                "scripts/ordivon-runtime-pg-reclaim": 0o750,
+                "LICENSE": 0o644,
+            },
+            "operator": {
+                "scripts/ordivon-runtime-deploy": 0o755,
+                "scripts/ordivon-runtime-pg-operator": 0o755,
+                "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
+                "scripts/ordivon_runtime_pg_operator.py": 0o644,
+                "scripts/mcp_probe.py": 0o644,
+                "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
+                "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
+                "LICENSE": 0o644,
+            },
+            "lifecycle": {
+                "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
+                "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
+            },
+        }
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "ordivon-runtime-tagged-release"
-            stage = root / "attest-subjects"
-            stage.mkdir(parents=True)
-            artifacts = []
-            for name in ("ordivon-runtime-pg", "ordivon-runtime-runner"):
-                data = name.encode()
-                path = stage / name
-                path.write_bytes(data)
-                path.chmod(0o755)
-                artifacts.append({"name": name, "kind": "binary", "mode": 0o755,
-                                  "digest": "sha256:" + sha(data)})
-            manifest = {"commit": commit, "sourceOwnerPrefix": "services/runtime",
-                        "artifacts": artifacts}
+            root.mkdir()
+            operator_root = Path(temporary) / "ordivon-runtime-operator-source"
             identity = {"ownerCommit": commit, "ownerTree": tree, "version": "0.1.2"}
-            (root / "candidate-manifest.json").write_text(json.dumps(manifest))
             identity_path = root / "release-identity.json"
             identity_path.write_text(json.dumps(identity))
+            env = dict(os.environ, RUNNER_TEMP=temporary)
             def produce():
-                return subprocess.run(["bash", "-c", script], cwd=ROOT,
-                                      env=dict(os.environ, RUNNER_TEMP=temporary),
+                return subprocess.run(["bash", "-c", steps[title]["run"]], cwd=ROOT,
+                                      env=env, capture_output=True, text=True, timeout=15)
+            def produce_sources(version="0.1.2", owner_tree=tree):
+                return subprocess.run(["bash", "-c", source_steps[source_title]["run"]], cwd=ROOT,
+                                      env=dict(env, RELEASE_COMMIT=commit, OWNER_COMMIT=commit,
+                                               OWNER_TREE=owner_tree, RELEASE_VERSION=version,
+                                               GITHUB_REF_NAME="runtime-v"+version),
                                       capture_output=True, text=True, timeout=15)
-            result = produce()
+
+            # Execute the actual independent job step with no binary or manifest.
+            self.assertFalse((root / "candidate-manifest.json").exists())
+            self.assertFalse((root / "attest-subjects").exists())
+            result = produce_sources()
             self.assertEqual(result.returncode, 0, result.stderr)
-            bundle = (root / "arch-package-source.tar.gz").read_bytes()
-            self.assertEqual(produce().returncode, 0)
-            self.assertEqual((root / "arch-package-source.tar.gz").read_bytes(), bundle)
-            with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
-                partitions = {
-                    "reclaimer": {
-                        "scripts/ordivon-runtime-pg-reclaim": 0o750,
-                        "LICENSE": 0o644,
-                    },
-                    "operator": {
-                        "scripts/ordivon-runtime-deploy": 0o755,
-                        "scripts/ordivon-runtime-pg-operator": 0o755,
-                        "scripts/ordivon-runtime-pg-release-dispatch": 0o755,
-                        "scripts/ordivon_runtime_pg_operator.py": 0o644,
-                        "scripts/mcp_probe.py": 0o644,
-                        "packaging/systemd/ordivon-runtime-pg-release-dispatch.service": 0o644,
-                        "packaging/systemd/ordivon-runtime-pg-release-dispatch.timer": 0o644,
-                        "LICENSE": 0o644,
-                    },
-                    "lifecycle": {
-                        "packaging/systemd/ordivon-runtime-lifecycle.service": 0o644,
-                        "packaging/systemd/ordivon-runtime-lifecycle.timer": 0o644,
-                    },
-                }
+            sources_path = operator_root / "arch-operator-source.tar.gz"
+            source_bundle = sources_path.read_bytes()
+            self.assertEqual(produce_sources().returncode, 0)
+            self.assertEqual(sources_path.read_bytes(), source_bundle)
+            self.assertNotEqual(produce().returncode, 0)
+            self.assertFalse((root / "arch-pg-payload-source.tar.gz").exists())
+            with tarfile.open(fileobj=io.BytesIO(source_bundle)) as archive:
                 self.assertEqual(set(archive.getnames()), {
-                    "PKGBUILD", "source.tar.gz",
+                    "release-identity.json",
                     *(path for name in partitions for path in
                       (name, name + "/PKGBUILD", name + "/source.tar.gz")),
                 })
-                source = archive.extractfile("source.tar.gz").read()
-                payload_recipe = archive.extractfile("PKGBUILD").read()
-                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), payload_recipe)
-                self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
-                self.assertIn(b"pkgrel=1\n", payload_recipe)
-                self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
+                record = json.loads(archive.extractfile("release-identity.json").read())
+                self.assertEqual(record["ownerCommit"], commit)
+                self.assertEqual(record["ownerTree"], tree)
+                self.assertEqual(record["repositoryCommit"], commit)
                 for name, entries in partitions.items():
                     payload = archive.extractfile(name + "/source.tar.gz").read()
                     recipe = archive.extractfile(name + "/PKGBUILD").read()
@@ -2289,6 +2295,33 @@ exit 0
                             self.assertEqual(entry.mode, mode)
                             self.assertEqual(source_archive.extractfile(entry).read(),
                                              git("show", commit + ":services/runtime/" + relative))
+            stage = root / "attest-subjects"
+            stage.mkdir()
+            artifacts = []
+            for name in ("ordivon-runtime-pg", "ordivon-runtime-runner"):
+                data = name.encode()
+                path = stage / name
+                path.write_bytes(data)
+                path.chmod(0o755)
+                artifacts.append({"name": name, "kind": "binary", "mode": 0o755,
+                                  "digest": "sha256:" + sha(data)})
+            manifest = {"commit": commit, "sourceOwnerPrefix": "services/runtime",
+                        "artifacts": artifacts}
+            (root / "candidate-manifest.json").write_text(json.dumps(manifest))
+            result = produce()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload_path = root / "arch-pg-payload-source.tar.gz"
+            bundle = payload_path.read_bytes()
+            self.assertEqual(produce().returncode, 0)
+            self.assertEqual(payload_path.read_bytes(), bundle)
+            with tarfile.open(fileobj=io.BytesIO(bundle)) as archive:
+                self.assertEqual(set(archive.getnames()), {"PKGBUILD", "source.tar.gz"})
+                source = archive.extractfile("source.tar.gz").read()
+                payload_recipe = archive.extractfile("PKGBUILD").read()
+                self.assertIn(("sha256sums=('"+sha(source)+"')").encode(), payload_recipe)
+                self.assertIn(b"pkgver=0.1.2\n", payload_recipe)
+                self.assertIn(b"pkgrel=1\n", payload_recipe)
+                self.assertNotIn(b"pkgver=0.1.2.r", payload_recipe)
             with tarfile.open(fileobj=io.BytesIO(source)) as archive:
                 for item in artifacts:
                     entry = archive.getmember("source/" + item["name"])
@@ -2303,20 +2336,26 @@ exit 0
                 self.assertEqual(record["releaseIdentity"], identity)
             for version in ("0.1.3", "0.1.10", "1.0.0"):
                 identity_path.write_text(json.dumps({**identity, "version": version}))
-                result = produce()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                with tarfile.open(root / "arch-package-source.tar.gz") as archive:
-                    for name in ("PKGBUILD", *(p + "/PKGBUILD" for p in partitions)):
-                        self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name).read())
+                self.assertEqual(produce().returncode, 0)
+                self.assertEqual(produce_sources(version).returncode, 0)
+                with tarfile.open(payload_path) as archive:
+                    self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile("PKGBUILD").read())
+                with tarfile.open(sources_path) as archive:
+                    for name in partitions:
+                        self.assertIn(f"pkgver={version}\n".encode(), archive.extractfile(name + "/PKGBUILD").read())
             for version in ("0.1.3-rc.1", "0.1.3+build", "00.1.3"):
                 identity_path.write_text(json.dumps({**identity, "version": version}))
                 self.assertNotEqual(produce().returncode, 0)
+                self.assertNotEqual(produce_sources(version).returncode, 0)
             identity_path.write_text(json.dumps(identity))
             (stage / artifacts[0]["name"]).write_bytes(b"changed")
             self.assertNotEqual(produce().returncode, 0)
+            self.assertEqual(produce_sources().returncode, 0)
+            self.assertEqual(sources_path.read_bytes(), source_bundle)
             (stage / artifacts[0]["name"]).write_bytes(artifacts[0]["name"].encode())
             identity_path.write_text(json.dumps({**identity, "ownerTree": "0" * 40}))
             self.assertNotEqual(produce().returncode, 0)
+            self.assertNotEqual(produce_sources(owner_tree="0"*40).returncode, 0)
 
     def test_runtime_release_attestations_verify_every_subject_and_fail_closed(self) -> None:
         """Exercise official verifier CLI orchestration, not cryptographic trust."""
