@@ -135,6 +135,8 @@ class HarnessAgentBridge:
         self,
         messages: tuple[dict[str, JsonValue], ...],
         observations: tuple[_ToolObservationView, ...],
+        *,
+        consumed_model_call_ids: frozenset[str],
     ) -> dict[str, JsonValue]:
         restorer = getattr(
             self.run_store,
@@ -146,7 +148,9 @@ class HarnessAgentBridge:
                 "Harness continuity store cannot reconstruct current projected cognition",
                 kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
             )
-        return restorer(messages, observations)
+        return restorer(
+            messages, observations, consumed_model_call_ids=consumed_model_call_ids,
+        )
 
     def configure_provider_call(
         self,
