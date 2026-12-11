@@ -161,5 +161,145 @@ class ConclusionCorrectionSeparationTests(unittest.TestCase):
             mismatched.require_contract_match(contract)
 
 
+def test_projected_conclusion_correction_reuses_prior_observation():
+    from ordivon_harness.postgres_store import PostgresHarnessStore
+    from tests.pg_test_support import isolated_harness_schema
+    from tests.test_current_no_tool_conclusion_control_regression import (
+        invalid_conclusion_turn, valid_conclusion_turn,
+    )
+    from tests.test_pc15_epistemic_control import (
+        EpistemicControlTests, run_budget, tool_call, tool_turn,
+    )
+    from tests.test_p0_sqlite_runtime_bridge import FakeRuntime
+
+    with isolated_harness_schema() as (dsn, schema), PostgresHarnessStore(dsn, schema=schema) as store:
+        runtime = FakeRuntime("direct")
+        _, clock, contract, continuity, bridge, projector, _ = EpistemicControlTests().initialize(
+            store, "projected-conclusion-correction", max_model_calls=3,
+            max_tool_calls=1, runtime=runtime,
+        )
+        adapter = ScriptedTurnAdapter((
+            tool_turn("retained-observation", (
+                tool_call("tool-call:retained-observation", "Runtime"),
+            )),
+            invalid_conclusion_turn(),
+            valid_conclusion_turn(),
+        ))
+        result = OrdivonAgentLoop(
+            adapter, bridge, budget=run_budget(max_model_calls=3, max_tool_calls=1),
+            clock_ms=clock, monotonic_ms=clock, working_view_projector=projector,
+        ).run(
+            harness_run_id=contract.harness_run_id,
+            assignment_id=continuity.binding.assignment_id,
+            context_digest=contract.context_refs[0].digest,
+            initial_messages=({"role": "user", "content": "Retain evidence and correct only the conclusion."},),
+        )
+        assert result.stop_code is RunStopCode.CANDIDATE_COMPLETED
+        assert runtime.workspace_exec_count == 1
+        assert result.tool_calls == 1
+        assert result.usage["conclusionCorrections"] == 1
+        assert len(adapter.requests) == 3
+        final = adapter.requests[-1]
+        assert final.tools == ()
+        assert any(m.get("role") == "tool" for m in final.messages)
+        assert any("invalid_conclusion: summary must be a string" in str(m.get("content"))
+                   for m in final.messages)
+        assert continuity.doctor()["healthy"]
+
+
+
+def test_projected_conclusion_reentry_after_lost_completion_response():
+    import pytest
+    from ordivon_harness.postgres_store import PostgresHarnessStore
+    from ordivon_harness.ordivon.runtime_bridge import HarnessRuntimeBridge
+    from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
+    from ordivon_harness.working_view import WorkingSetViewProjector
+    from tests.pg_test_support import isolated_harness_schema
+    from tests.test_current_no_tool_conclusion_control_regression import (
+        invalid_conclusion_turn, valid_conclusion_turn,
+    )
+    from tests.test_pc15_epistemic_control import (
+        EpistemicControlTests, run_budget, tool_call, tool_turn, needs_input_turn,
+    )
+    from tests.test_p0_sqlite_runtime_bridge import FakeRuntime, execution_binding
+
+    class LoseMalformedResponse(HarnessRuntimeBridge):
+        def complete_provider_call(self, request, result):
+            super().complete_provider_call(request, result)
+            if result == invalid_conclusion_turn():
+                raise RuntimeError("lost malformed conclusion response after durable completion")
+
+    with isolated_harness_schema() as (dsn, schema):
+        runtime = FakeRuntime("direct")
+        store = PostgresHarnessStore(dsn, schema=schema)
+        _, clock, contract, continuity, bridge, projector, _ = EpistemicControlTests().initialize(
+            store, "projected-conclusion-reentry", max_model_calls=4,
+            max_tool_calls=1, runtime=runtime,
+        )
+        # Use the normal durable pause/resume source contract: the single
+        # prior observation has already settled before the lost response.
+        first = ScriptedTurnAdapter((
+            tool_turn("reentry-observation", (
+                tool_call("tool-call:reentry-observation", "Runtime"),
+            )),
+            needs_input_turn("reentry-pause", "A caller fact is needed to finish."),
+        ))
+        limits = run_budget(max_model_calls=4, max_tool_calls=1)
+        def loop(adapter, bridge, projector):
+            return OrdivonAgentLoop(
+                adapter, bridge, budget=limits, clock_ms=clock, monotonic_ms=clock,
+                working_view_projector=projector,
+            )
+        result = loop(first, bridge, projector).run(
+            harness_run_id=contract.harness_run_id,
+            assignment_id=continuity.binding.assignment_id,
+            context_digest=contract.context_refs[0].digest,
+            initial_messages=({"role": "user", "content": "Observe then conclude."},),
+        )
+        assert result.stop_code is RunStopCode.NEEDS_INPUT
+        assert runtime.workspace_exec_count == 1
+        paused = continuity.load_current_snapshot()
+        losing_runtime = FakeRuntime("direct")
+        losing_bridge = LoseMalformedResponse(
+            contract, continuity, execution_binding(contract, continuity), losing_runtime,
+            provider_source=continuity.snapshot_provider_source(paused),
+        )
+        failed = ScriptedTurnAdapter((invalid_conclusion_turn(),))
+        with pytest.raises(RuntimeError, match="lost malformed conclusion response"):
+            loop(failed, losing_bridge, projector).resume(
+                retained=paused, assignment_id=continuity.binding.assignment_id,
+                context_digest=contract.context_refs[0].digest,
+                additional_messages=({"role": "user", "content": "Here is the authorized fact."},),
+            )
+        assert losing_runtime.workspace_exec_count == 0
+        store.close()
+        with PostgresHarnessStore(dsn, schema=schema) as reopened:
+            recovered = EventSourcedRunContinuity.open(
+                reopened, contract.harness_run_id, clock_ms=clock,
+            )
+            retained = recovered.load_current_snapshot()
+            replay_runtime = FakeRuntime("direct")
+            replay_bridge = HarnessRuntimeBridge(
+                contract, recovered, execution_binding(contract, recovered), replay_runtime,
+                provider_source=recovered.snapshot_provider_source(retained),
+            )
+            corrected = ScriptedTurnAdapter((valid_conclusion_turn(),))
+            final = loop(corrected, replay_bridge, WorkingSetViewProjector(reopened, recovered)).resume(
+                retained=retained, assignment_id=recovered.binding.assignment_id,
+                context_digest=contract.context_refs[0].digest,
+            )
+            assert final.stop_code is RunStopCode.CANDIDATE_COMPLETED
+            assert final.usage["providerResultsReplayed"] == 1
+            assert final.usage["conclusionCorrections"] == 1
+            assert replay_runtime.workspace_exec_count == 0
+            assert len(corrected.requests) == 1
+            assert corrected.requests[0].tools == ()
+            assert any(m.get("role") == "tool" for m in corrected.requests[0].messages)
+            assert sum("invalid_conclusion: summary must be a string" in str(m.get("content"))
+                       for m in corrected.requests[0].messages) == 1
+            assert recovered.doctor()["healthy"]
+
+
+
 if __name__ == "__main__":
     unittest.main()
