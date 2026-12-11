@@ -36,7 +36,7 @@ fn proposal(profile: ExecutionProfile) -> JobRunProposal {
                 timeout_ms: Some(1_000),
                 continue_on_error: false,
             }],
-            budget: ExecutionBudget::default(),
+            budget: Default::default(),
             execution_profile: profile,
             execution_target: ExecutionTarget::LocalLinux,
             windows_authority: WindowsAuthority::Limited,

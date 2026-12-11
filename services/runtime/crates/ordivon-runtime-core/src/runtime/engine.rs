@@ -822,7 +822,7 @@ mod trusted_systemd_command_tests {
                 stdout_limit_bytes: Some(request.execution.stdout_limit_bytes),
                 stderr_limit_bytes: Some(request.execution.stderr_limit_bytes),
                 steps: Vec::new(),
-                budget: request.execution.budget.clone(),
+                budget: request.execution.budget.clone().into(),
                 execution_profile: request.execution.execution_profile,
                 execution_target: request.execution.execution_target,
                 windows_authority: request.execution.windows_authority,
@@ -1119,7 +1119,7 @@ mod trusted_systemd_command_tests {
                         continue_on_error: false,
                     })
                     .collect(),
-                budget: ExecutionBudget::default(),
+                budget: Default::default(),
                 execution_profile: ExecutionProfile::TrustedLocal,
                 execution_target: crate::runtime::ExecutionTarget::LocalLinux,
                 windows_authority: crate::runtime::WindowsAuthority::Limited,
