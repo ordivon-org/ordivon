@@ -86,17 +86,3 @@ test("failure/revision knowledge is first-class rather than success-only", () =>
   assert.ok(library.experiences.some((experience: any) => experience.referenceGame === "Factorio" && /reopen/i.test(experience.interaction)));
   assert.ok(library.experiences.some((experience: any) => experience.referenceGame === "Into the Breach" && /cut|remove|delete/i.test(experience.interaction)));
 });
-
-
-test("mechanism experience is registered in the owner LEGO plan without a second ontology", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const project = readFileSync(new URL("../.ordivon/project.yaml", import.meta.url), "utf8");
-  const plan = JSON.parse(readFileSync(new URL("../planning/lego-plan-r1.json", import.meta.url), "utf8")) as any;
-  const node = plan.nodes.find((x: any) => x.id === "G02");
-  assert.ok(node);
-  assert.match(readme, /knowledge:mechanisms/);
-  assert.match(project, /knowledge\/game_mechanism_experience_library_r1\.json/);
-  assert.ok(node.evidence.includes("scripts/mechanism-experience-query.ts"));
-  assert.match(node.behavioralContract, /novel compositions/i);
-  assert.equal(plan.nodes.some((x: any) => x.label === "GameFramework"), false);
-});

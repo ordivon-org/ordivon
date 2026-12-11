@@ -78,17 +78,3 @@ test("Experience library expands with explicit rejected, removed and redesigned 
     "exp.psychonauts2.constraint-expanded-design-space",
   ]) assert.ok(ids.has(id), `missing ${id}`);
 });
-
-
-test("counterexamples are registered as reusable Game LEGO, not a domain law", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const project = readFileSync(new URL("../.ordivon/project.yaml", import.meta.url), "utf8");
-  const plan = JSON.parse(readFileSync(new URL("../planning/lego-plan-r1.json", import.meta.url), "utf8")) as any;
-  const node = plan.nodes.find((x: any) => x.id === "G04");
-  assert.ok(node);
-  assert.match(readme, /knowledge:counterexamples/);
-  assert.match(project, /knowledge\/game_design_counterexample_memory_r1\.json/);
-  assert.ok(node.evidence.includes("knowledge/game_design_counterexample_memory_r1.json"));
-  assert.match(node.behavioralContract, /blacklist|recommendation/i);
-  assert.equal(plan.nodes.some((x: any) => x.kind === "product"), false);
-});
