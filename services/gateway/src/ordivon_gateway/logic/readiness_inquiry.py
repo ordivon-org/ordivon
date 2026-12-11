@@ -182,20 +182,6 @@ def _runtime_facts(
         return
     facts.append(_fact(owner_id, "owner.status_envelope_valid", "supported", "runtime.describe"))
     targets = response.get("targets")
-    if not isinstance(targets, list):
-        facts.append(_fact(owner_id, "owner.target_inventory_valid", "invalid", "runtime.describe"))
-        unresolved.append(f"{owner_id}: target inventory is malformed; readiness unverified")
-        checks.append(
-            _check(
-                "reverse",
-                owner_id,
-                "runtime.describe",
-                "Versioned owner target inventory is well formed",
-                request={"schemaVersion": 1},
-            )
-        )
-        return
-
     facts.append(_fact(owner_id, "owner.target_inventory_is_list", "supported", "runtime.describe"))
     if not valid_runtime_target_inventory(targets):
         facts.append(
@@ -203,7 +189,7 @@ def _runtime_facts(
         )
         unresolved.append(f"{owner_id}: strict target inventory is invalid")
 
-    all_rows = [item for item in targets if isinstance(item, dict)]
+    all_rows = targets
     # Inventory identity uniqueness is a *global* Owner contract, even if
     # this capability uses only one selected target. A duplicate sibling
     # target must not be hidden by an otherwise healthy selected target.
