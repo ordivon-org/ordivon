@@ -341,7 +341,12 @@ def source_membership_deltas(
             containing_members=observed[parent] if parent is not None else None,
         )
 
-    for prefix in prefixes:
+    # Query enclosing scopes first so native tree reads do not depend on
+    # the caller's enumeration order. Return deltas in the original order.
+    order = list(enumerate(prefixes))
+    if all(_canonical_source_prefix(prefix) for prefix in prefixes):
+        order.sort(key=lambda item: len(item[1]))
+    for index, prefix in order:
         before = observe(previous_cut, before_tree, prefix, before_members)
         before_scope = before_scopes.get(prefix[:-1])
         after_scope = after_scopes.get(prefix[:-1])
@@ -355,10 +360,10 @@ def source_membership_deltas(
         after_members[prefix] = after["members"]
         if scope_ref is None:
             scope_ref = _source_scope_ref(repo)
-        result.append(_source_membership_delta_from_facts(
+        result.append((index, _source_membership_delta_from_facts(
             previous_cut, current_cut, prefix, scope_ref, before, after,
-        ))
-    return result
+        )))
+    return [delta for _, delta in sorted(result)]
 
 
 def _source_scope_ref(repo: Path) -> str:
