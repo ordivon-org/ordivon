@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 $tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Operator).Path,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors|Out-String) }
-foreach ($name in @('Assert-Commitment','Assert-PgEnvironmentBindings','Assert-Commitments')) {
+foreach ($name in @('Assert-Commitment','Assert-PgEnvironmentBindings','Assert-Commitments','Read-CommittedEnvironment','Assert-SamePgConfiguration')) {
     $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if ($null -eq $fn) { throw "Missing original function $name" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -105,4 +105,39 @@ try {
     $Direction='RestoreLegacy'
     Assert-Commitments
     'PASS explicit restore independent of candidate configuration binding'
+    # Same-service updates preserve exact configuration bytes except for one
+    # Launcher binding; no SCM, token or real PG source is consumed here.
+    $PreviousPgEnvironment=Join-Path $fixture 'previous.env'
+    $PreviousPgLauncher=Join-Path $fixture 'previous-launcher.bin'
+    [IO.File]::WriteAllText($PreviousPgLauncher,'prior fixture launcher')
+    $priorLines=@("ORDIVON_PG_RUNNER=$PreviousPgLauncher",'ORDIVON_PG_SCHEMA=fresh',('ORDIVON_PG_SOURCE_SHA256='+('a'*64)),'# preserve exactly')
+    [IO.File]::WriteAllLines($PreviousPgEnvironment,$priorLines,$utf8)
+    $ExpectedPreviousEnvironmentSha256=(Get-FileHash $PreviousPgEnvironment).Hash
+    $nextLines=@($priorLines | ForEach-Object {if($_.StartsWith('ORDIVON_PG_RUNNER=')) {"ORDIVON_PG_RUNNER=$PgLauncher"} else {$_}})
+    $ExpectedEnvironmentSha256=Write-Fixture $nextLines
+    Assert-SamePgConfiguration
+    'PASS exact same-service PG Launcher-only configuration change'
+    foreach($change in @('ORDIVON_PG_SCHEMA=other',('ORDIVON_PG_SOURCE_SHA256='+('b'*64)),'# changed')) {
+        $key=($change -split '=',2)[0]
+        $bad=@($nextLines|ForEach-Object {if($_.StartsWith($key+'=') -or ($_ -eq '# preserve exactly' -and $change -eq '# changed')) {$change} else {$_}})
+        if (($bad -join '|') -ceq ($nextLines -join '|')) { throw 'mutation fixture did not change bytes' }
+        $ExpectedEnvironmentSha256=Write-Fixture $bad
+        $rejected=$false
+        try { Assert-SamePgConfiguration } catch {if($_.Exception.Message -notmatch 'changes configuration beyond'){throw};$rejected=$true}
+        if(-not $rejected){throw 'PG configuration mutation accepted'}
+    }
+    'PASS same-service PG schema, source and unrelated bytes protected'
+    $ExpectedEnvironmentSha256=Write-Fixture $nextLines
+    [IO.File]::AppendAllText($PreviousPgEnvironment,'# changed after observation')
+    $rejected=$false
+    try { Assert-SamePgConfiguration } catch {if($_.Exception.Message -notmatch 'commitment differs|bytes changed'){throw};$rejected=$true}
+    if(-not $rejected){throw 'stale previous configuration accepted'}
+    'PASS stale previous environment digest refused'
+    [IO.File]::WriteAllLines($PreviousPgEnvironment,($priorLines+@('ORDIVON_WINDOWS_PRIVILEGED_BROKER_PIPE=fixture')),$utf8)
+    $ExpectedPreviousEnvironmentSha256=(Get-FileHash $PreviousPgEnvironment).Hash
+    $rejected=$false
+    try { Assert-SamePgConfiguration } catch {if($_.Exception.Message -notmatch 'coordinated Broker'){throw};$rejected=$true}
+    if(-not $rejected){throw 'uncoordinated Broker accepted'}
+    'PASS uncoordinated Broker configuration refused'
+
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

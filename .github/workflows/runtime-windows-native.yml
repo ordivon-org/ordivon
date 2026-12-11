@@ -30,6 +30,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify isolated same-identity native SCM update and recovery
+        shell: powershell
+        run: |
+          & ./services/runtime/tests/windows_pg_scm_transition_native.ps1
       - name: Verify read-only Windows PG reachability and refusal matrix
         shell: powershell
         run: |
