@@ -30,6 +30,8 @@ def test_native_read_only_command_set_and_explicit_unknowns():
     assert calls == [
         ["checkupdates", "--nocolor"],
         ["mise", "outdated", "--bump", "--json", "--local"],
+        ["mise", "ls", "--current", "--global", "--json", "github:taiki-e/cargo-hack"],
+        ["uv", "tool", "dir"],
         ["podman", "auto-update", "--dry-run", "--format", "json"],
     ]
     assert result["checks"]["arch"]["items"][0]["package"] == "curl"
@@ -272,3 +274,54 @@ def test_mise_evidence_composition_preserves_independent_rows():
                 if issues:
                     expected.update(reason="mise_incomplete_version_evidence", issues=issues)
                 assert module.normalize_mise({"returncode": 0, "stdout": json.dumps(payload)}) == expected
+
+
+def test_standalone_discovery_requires_installed_and_registry_witnesses():
+    import json
+    from pathlib import Path
+
+    ok = lambda s: {"returncode": 0, "stdout": s}
+    selected = [{"version": "0.6.48", "requested_version": "latest", "active": True, "installed": True}]
+    for a, b, expected in [(selected, {}, "current"), ([], {}, "missing"),
+                            (selected, None, "unknown"),
+                            (selected, {"github:taiki-e/cargo-hack": {"current": "0.6.48", "latest": "0.6.49"}}, "updates_available")]:
+        def probe(cmd, **kwargs):
+            if cmd[1] == "ls":
+                return ok(json.dumps(a))
+            assert "outdated" in cmd and "--global" in cmd
+            return ok(json.dumps(b)) if b is not None else {**ok("{}"), "latest_lookup_failed": True}
+        assert module.check_global_cargo_hack("/tmp", probe)["state"] == expected
+
+    for latest, expected in [("1.0.12", "current"), ("1.0.13", "updates_available"),
+                             ("wrong-package", "unknown"), (None, "unknown")]:
+        def probe(cmd, **kwargs):
+            if cmd[1:3] == ["tool", "dir"]:
+                return ok("/fixture/tools\n")
+            assert cmd[cmd.index("--python") + 1] == str(Path("/fixture/tools/browser-use/bin/python"))
+            if "show" in cmd:
+                return ok("Name: browser-use\nVersion: 1.0.12\n")
+            assert cmd[1:3] == ["pip", "compile"] and "--no-deps" in cmd
+            assert kwargs["input_text"] == "browser-use>=1.0.12\n"
+            if latest is None:
+                return {"returncode": 1, "stdout": ""}
+            name = "foreign" if latest == "wrong-package" else "browser-use"
+            return ok(f'[[packages]]\nname="{name}"\nversion="{latest}"\n')
+        result = module.check_uv_browser_use("/tmp", probe)
+        assert result["state"] == expected
+        if expected == "updates_available":
+            assert result["items"][0]["current"] == "1.0.12" and result["items"][0]["latest"] == "1.0.13"
+
+
+def test_collect_includes_two_standalone_checks_without_changing_effects():
+    report = module.collect("/tmp", probe=lambda *a, **k: {"state": "missing"}, mise_scopes=[])
+    assert {"globalCargoHack", "uvBrowserUse"} <= report["checks"].keys()
+    assert report["effects"] == {"packagesUpgraded": 0, "containersRestarted": 0, "deploymentChanged": False}
+
+
+def test_operator_forced_offline_cannot_certify_latest_from_an_old_cache(monkeypatch):
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("MISE_OFFLINE", "true")
+    def no_lookup(*args, **kwargs):
+        raise AssertionError("a disabled remote registry is not a latest-version witness")
+    for check in (module.check_global_cargo_hack, module.check_uv_browser_use):
+        assert check("/tmp", no_lookup)["reason"] == "offline_lookup_disabled"

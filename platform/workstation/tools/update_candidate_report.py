@@ -11,16 +11,18 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 
-def run_probe(command: list[str], *, cwd: str, timeout: int) -> dict[str, Any]:
+def run_probe(command: list[str], *, cwd: str, timeout: int, input_text: str | None = None) -> dict[str, Any]:
     if shutil.which(command[0]) is None:
         return {"state": "missing", "items": [], "reason": "executable_not_found"}
     try:
@@ -28,6 +30,7 @@ def run_probe(command: list[str], *, cwd: str, timeout: int) -> dict[str, Any]:
             command,
             cwd=cwd,
             text=True,
+            input=input_text,
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -124,6 +127,73 @@ def normalize_mise(result: dict[str, Any]) -> dict[str, Any]:
             "issues": issues,
         }
     return {"state": "updates_available" if rows else "current", "items": rows}
+
+
+def check_global_cargo_hack(cwd: str, probe=run_probe) -> dict[str, Any]:
+    if os.environ.get("MISE_OFFLINE", "").lower() in {"1", "true", "yes", "on"}:
+        return {"state": "unknown", "items": [], "reason": "offline_lookup_disabled"}
+    tool = "github:taiki-e/cargo-hack"
+    found = probe(["mise", "ls", "--current", "--global", "--json", tool], cwd=cwd, timeout=8)
+    if "state" in found:
+        return found
+    try:
+        rows = json.loads(found["stdout"])
+        if found["returncode"] or not isinstance(rows, list):
+            raise ValueError
+        if not rows:
+            return {"state": "missing", "items": [], "reason": "no_global_mise_request"}
+        (selected,) = rows
+        if not isinstance(selected, dict) or selected.get("active") is not True:
+            raise ValueError
+        if selected.get("installed") is False:
+            return {"state": "missing", "items": [], "reason": "global_mise_tool_not_installed"}
+        current = selected["version"]
+        if selected.get("installed") is not True or not isinstance(current, str) or not current.strip():
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        return {"state": "unknown", "items": [], "reason": "invalid_global_mise_inventory"}
+    result = normalize_mise(probe(["mise", "outdated", "--global", "--bump", "--json", tool], cwd=cwd, timeout=12))
+    if any(row["tool"] != tool or row["current"] != current for row in result.get("items", [])):
+        return {"state": "unknown", "items": [], "reason": "global_mise_inventory_mismatch"}
+    return {**result, "installed": current}
+
+
+def check_uv_browser_use(cwd: str, probe=run_probe) -> dict[str, Any]:
+    if os.environ.get("UV_OFFLINE", "").lower() in {"1", "true", "yes", "on"}:
+        return {"state": "unknown", "items": [], "reason": "offline_lookup_disabled"}
+    tool = "browser-use"
+    base = probe(["uv", "tool", "dir"], cwd=cwd, timeout=5)
+    if "state" in base:
+        return base
+    where = base["stdout"].strip()
+    if base["returncode"] or not Path(where).is_absolute() or "\n" in where:
+        return {"state": "unknown", "items": [], "reason": "uv_tool_directory_unavailable"}
+    python = str(Path(where) / tool / "bin/python")
+    found = probe(["uv", "pip", "show", "--python", python, tool], cwd=cwd, timeout=8)
+    if "state" in found:
+        return found
+    current = re.search(r"^Version: ([0-9][a-zA-Z0-9.!+_-]*)$", found["stdout"], re.MULTILINE)
+    if found["returncode"] or "Name: browser-use" not in found["stdout"].splitlines() or not current:
+        return {"state": "unknown", "items": [], "reason": "uv_tool_installation_not_observed"}
+    version = current[1]
+    # 'uv tool list --outdated' can silently return empty while offline.
+    # Resolve this one wheel even when the installed version satisfies the requirement.
+    resolved = probe(["uv", "pip", "compile", "-", "--no-deps", "--only-binary", ":all:",
+                      "--prerelease", "disallow", "--refresh-package", tool, "--no-sources",
+                      "--format", "pylock.toml", "--default-index", "https://pypi.org/simple",
+                      "--python", python, "--quiet"], cwd=cwd, timeout=12,
+                     input_text=f"{tool}>={version}\n")
+    if "state" in resolved:
+        return resolved
+    try:
+        (row,) = tomllib.loads(resolved["stdout"])["packages"]
+        if resolved["returncode"] or row["name"] != tool or not isinstance(row["version"], str) or not row["version"].strip():
+            raise ValueError
+        latest = row["version"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {"state": "unknown", "items": [], "installed": version, "reason": "uv_stable_resolution_unavailable"}
+    items = [] if latest == version else [{"tool": tool, "current": version, "latest": latest}]
+    return {"state": "updates_available" if items else "current", "items": items, "installed": version}
 
 
 def normalize_podman(result: dict[str, Any]) -> dict[str, Any]:
@@ -277,6 +347,8 @@ def collect(
     checks = {
         "arch": normalize_arch(probe(["checkupdates", "--nocolor"], cwd=cwd, timeout=70)),
         "mise": check_mise_scopes(cwd, scopes, probe=probe),
+        "globalCargoHack": check_global_cargo_hack(cwd, probe),
+        "uvBrowserUse": check_uv_browser_use(cwd, probe),
         "podman": normalize_podman(
             probe(["podman", "auto-update", "--dry-run", "--format", "json"], cwd=cwd, timeout=55)
         ),

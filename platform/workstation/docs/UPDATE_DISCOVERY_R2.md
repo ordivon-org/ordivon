@@ -150,3 +150,13 @@ requires native Windows ACL and scheduled-task readback.
 The next rung for **automatic installation**, not just discovery, is an
 isolated accepted release path for a named low-risk update family and a
 verified rollback. Do not add a global root-level `pacman -Syu` cron job.
+
+
+The Linux report also checks two operator-tool installations outside project locks:
+`checks.globalCargoHack` reads the active, installed global mise request and
+uses `mise outdated --global`; `checks.uvBrowserUse` resolves a stable PyPI
+wheel for the actual uv tool interpreter without installing it or its dependencies.
+Each reports `installed` when witnessed and `items[].current/latest` for a newer
+candidate. An unavailable source is not “current”. In particular, `uv tool list
+--outdated` may quietly return an empty list offline. Neither check updates the
+tool, starts a browser, or schedules another job.
