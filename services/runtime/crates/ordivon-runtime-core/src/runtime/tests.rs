@@ -3998,7 +3998,7 @@ fn workspace_close_preserves_child_git_authority_through_store_alias() {
 }
 
 #[test]
-fn workspace_close_tracks_git_authority_not_source_path_text() {
+fn workspace_close_retains_linked_source_until_child_recovery_is_settled() {
     let (_sandbox, runtime, executor) = workspace_fixture(
         "workspace-dependent-authority-not-path",
         "workspace-authority-parent",
@@ -4016,6 +4016,8 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
         .unwrap();
     let child_workspace = executor.workspace_path(child_id);
     let child_head = git_output(&child_workspace, &["rev-parse", "HEAD"]);
+    // A linked child shares an external common dir, but its original
+    // source path still participates in interrupted-close recovery.
     let parent_close = runtime
         .close_workspace(&WorkspaceCloseRequest {
             age24_fence: None,
@@ -4025,8 +4027,10 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
             consumer_released: true,
             expected_source_state_digest: None,
         })
-        .unwrap();
-    assert!(parent_close.removed);
+        .unwrap_err();
+    assert_eq!(parent_close.code, RuntimeErrorCode::WorkspaceBusy);
+    assert!(parent_close.message.contains(child_id));
+    assert!(parent_workspace.is_dir());
     assert_eq!(
         git_output(&child_workspace, &["rev-parse", "HEAD"]),
         child_head
@@ -4041,6 +4045,19 @@ fn workspace_close_tracks_git_authority_not_source_path_text() {
             expected_source_state_digest: None,
         })
         .unwrap();
+    assert!(!child_workspace.exists());
+    let parent_close = runtime
+        .close_workspace(&WorkspaceCloseRequest {
+            age24_fence: None,
+            schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
+            workspace_id: parent_id.to_string(),
+            force: true,
+            consumer_released: true,
+            expected_source_state_digest: None,
+        })
+        .unwrap();
+    assert!(parent_close.removed);
+    assert!(!parent_workspace.exists());
 }
 
 #[test]

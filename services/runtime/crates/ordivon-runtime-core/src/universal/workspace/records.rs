@@ -1213,9 +1213,17 @@ pub(crate) fn workspace_cleanup_dependents(
             }
             Err(error) => return Err(error),
         };
+        // The original source path is needed by interrupted close recovery,
+        // even when a linked worktree shares a Git common-dir outside that path.
+        // A direct source edge also avoids an unnecessary Git probe.
+        let source = Path::new(&record.source_repo);
         let workspace_path = Path::new(&record.workspace_path);
+        if destructive_roots.iter().any(|root| source.starts_with(root)) {
+            dependents.push(record.workspace_id);
+            continue;
+        }
         let authority = workspace_git_common_dir_at(workspace_path)
-            .unwrap_or_else(|_| PathBuf::from(&record.source_repo));
+            .unwrap_or_else(|_| source.to_path_buf());
         if destructive_roots
             .iter()
             .any(|root| authority.starts_with(root))
