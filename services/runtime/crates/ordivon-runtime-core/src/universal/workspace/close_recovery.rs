@@ -483,6 +483,37 @@ fn ensure_no_closing_workspace_systemd_consumer(target: &Path) -> Result<(), Uni
     Ok(())
 }
 
+// A partially completed Git removal can leave empty directories behind.
+// The original source CAS does not attest to the contents of a later residue.
+// Never recursively delete files, symlinks or Windows junctions on replay.
+fn remove_empty_closing_residue(target: &Path) -> Result<(), UniversalExecError> {
+    let mut pending = vec![target.to_path_buf()];
+    let mut directories = Vec::new();
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| io_error(&path, "inspect closing residue", e))?;
+        if !meta.is_dir() || private_git_reparse(&meta) {
+            return Err(UniversalExecError::new(
+                UniversalExecErrorCode::WorkspaceDirty,
+                "interrupted close retains files or redirected paths requiring fresh disposition",
+                Some("workspaceId"),
+                false,
+            ));
+        }
+        for entry in fs::read_dir(&path).map_err(|e| io_error(&path, "list closing residue", e))? {
+            let entry = entry.map_err(|e| io_error(&path, "read closing residue", e))?;
+            pending.push(entry.path());
+        }
+        directories.push(path);
+    }
+    // remove_dir, unlike remove_dir_all, cannot delete new payload appearing
+    // after the preflight; a nonempty directory leaves CLOSING recoverable.
+    for path in directories.into_iter().rev() {
+        fs::remove_dir(&path).map_err(|e| io_error(&path, "remove empty closing residue", e))?;
+    }
+    Ok(())
+}
+
 fn reconcile_closing_workspace(
     config: &UniversalExecutorConfig,
     request: &WorkspaceCloseRequest,
@@ -549,7 +580,7 @@ fn reconcile_closing_workspace(
         Err(error) => return Err(io_error(target, "inspect interrupted Workspace close", error)),
     };
     if let Some(metadata) = &target_meta {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if private_git_reparse(metadata) || !metadata.is_dir() {
             return Err(UniversalExecError::new(
                 UniversalExecErrorCode::MetadataCorrupt,
                 "interrupted Workspace directory is not a regular managed directory",
@@ -567,6 +598,40 @@ fn reconcile_closing_workspace(
                 Some("workspaceId"),
                 false,
             ));
+        }
+        let git_marker = actual.join(".git");
+        match fs::symlink_metadata(&git_marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if request.expected_source_state_digest.as_deref()
+                    != Some(closing.source_state_digest.as_str())
+                    || registered_workspace_head(&record)?.is_some()
+                {
+                    return Err(UniversalExecError::new(
+                        UniversalExecErrorCode::WorkspaceStateMismatch,
+                        "partial Git removal requires exact original CAS and absent Git registration",
+                        Some("workspaceId"),
+                        false,
+                    ));
+                }
+                if closing.final_head != record.source_revision {
+                    ensure_rescue_ref(source_repo, workspace_id, &closing.final_head)?;
+                }
+                remove_empty_closing_residue(&actual)?;
+                cleanup_workspace_caches(config, workspace_id)?;
+                write_closed_workspace_record(
+                    record_path,
+                    Some(closing.source_state_digest.clone()),
+                    closing.age24_fence,
+                )?;
+                return Ok(WorkspaceCloseResult {
+                    workspace_id: workspace_id.clone(),
+                    removed: true,
+                    closure_disposition: WorkspaceClosureDisposition::Removed,
+                    source_state_digest: Some(closing.source_state_digest),
+                });
+            }
+            Err(error) => return Err(io_error(&git_marker, "inspect closing Git marker", error)),
+            Ok(_) => {}
         }
         let current_head = git_output(&actual, ["rev-parse", "HEAD"])?;
         let observed_head = registered_workspace_head(&record)?;
@@ -2349,6 +2414,48 @@ mod durable_closing_intent_tests {
             .expect("closed tombstone remains idempotent with exact original digest");
         assert_eq!(repeat.closure_disposition, WorkspaceClosureDisposition::AlreadyClosed);
         assert_eq!(repeat.source_state_digest.as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn partial_git_close_empty_residue_settles_without_erasing_new_payload() {
+        let (_temp, config, record, digest) = source_workspace("ws-close-partial-residue");
+        let request = closing_fixture(&config, &record, &digest);
+        let target = Path::new(&record.workspace_path);
+        remove_git_worktree_from_workspace(target, false).unwrap();
+        assert!(registered_workspace_head(&record).unwrap().is_none());
+        let leaf = target.join("cache").join("nested");
+        fs::create_dir_all(&leaf).unwrap();
+        let payload = leaf.join("new-output.bin");
+        fs::write(&payload, b"new output after close intent").unwrap();
+        let err = remove_git_workspace(&config, &request).unwrap_err();
+        assert_eq!(err.code, UniversalExecErrorCode::WorkspaceDirty);
+        assert_eq!(fs::read(&payload).unwrap(), b"new output after close intent");
+        fs::remove_file(&payload).unwrap();
+        let weak = WorkspaceCloseRequest {
+            expected_source_state_digest: None,
+            ..request.clone()
+        };
+        assert!(remove_git_workspace(&config, &weak).is_err());
+        assert!(leaf.is_dir());
+        let settled = remove_git_workspace(&config, &request).unwrap();
+        assert!(settled.removed);
+        assert_eq!(settled.source_state_digest.as_deref(), Some(digest.as_str()));
+        assert!(!target.exists());
+        let replay = remove_git_workspace(&config, &request).unwrap();
+        assert_eq!(replay.closure_disposition, WorkspaceClosureDisposition::AlreadyClosed);
+    }
+
+    #[test]
+    fn partial_git_close_with_registration_is_not_empty_residue_proof() {
+        let (_temp, config, record, digest) = source_workspace("ws-close-partial-registered");
+        let request = closing_fixture(&config, &record, &digest);
+        let target = Path::new(&record.workspace_path);
+        fs::remove_file(target.join(".git")).unwrap();
+        fs::remove_file(target.join("tracked.txt")).unwrap();
+        assert!(registered_workspace_head(&record).unwrap().is_some());
+        let err = remove_git_workspace(&config, &request).unwrap_err();
+        assert_eq!(err.code, UniversalExecErrorCode::WorkspaceStateMismatch);
+        assert!(target.is_dir());
     }
 
     #[test]
