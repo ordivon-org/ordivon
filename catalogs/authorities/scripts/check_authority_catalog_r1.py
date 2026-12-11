@@ -8,7 +8,10 @@ import tempfile
 from pathlib import Path
 
 import authority_catalog as catalog
-from ordivon_composition.standard_native_enterprise_r2 import authority_decision_ids
+from ordivon_composition.standard_native_enterprise_r2 import (
+    ProfileValidationError,
+    authority_decision_ids,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -70,7 +73,10 @@ def main() -> int:
             fail("serialized discovery index changed its projected content")
         run("check-jsonschema", "--schemafile", str(INDEX_SCHEMA), str(temp_index))
 
-    decisions = authority_decision_ids()
+    try:
+        decisions = authority_decision_ids()
+    except ProfileValidationError as exc:
+        raise SystemExit(str(exc)) from exc
     required_ids = set(decisions.required)
     deferred_ids = decisions.deferred
     enterprise = json.loads(ENTERPRISE.read_text(encoding="utf-8"))
