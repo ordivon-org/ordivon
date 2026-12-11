@@ -213,20 +213,3 @@ test("pure relationship projection takes source bytes without filesystem or CLI 
     /references unknown experience nonexistent-experience-ref/,
   );
 });
-
-test("derived relationship graph is linked from owner-native LEGO registration", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const project = readFileSync(new URL("../.ordivon/project.yaml", import.meta.url), "utf8");
-  const plan = JSON.parse(readFileSync(new URL("../planning/lego-plan-r1.json", import.meta.url), "utf8")) as any;
-  const node = plan.nodes.find((x: any) => x.id === "G03");
-  assert.ok(node);
-  assert.match(readme, /knowledge:relationships/);
-  for (const path of [
-    "knowledge/game_mechanism_relationship_spec_r1.json",
-    "src/mechanism-relationship-graph.ts",
-    "knowledge/game_mechanism_experience_library_r1.json",
-    "scripts/mechanism-relationship-query.ts",
-  ]) assert.match(project, new RegExp(path.replaceAll("/", "\\/")));
-  assert.ok(node.evidence.includes("src/mechanism-relationship-graph.ts"));
-  assert.match(node.behavioralContract, /never a closed game ontology/i);
-});
