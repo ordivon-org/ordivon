@@ -26,11 +26,92 @@ OWNERS = frozenset({"runtime.linux", "runtime.windows", "runtime.harness"})
 DELIVERY = frozenset({"unknown", "in_progress", "committed", "reconciliation_required"})
 
 
+def _project_goal_navigation(
+    proof_graph: dict[str, Any],
+    impact: dict[str, Any],
+    alternatives: list[list[str]],
+) -> dict[str, Any]:
+    """Reverse closure of caller-declared OR alternatives of AND obligations.
+
+    The full graph has already been validated by the existing impact selector.
+    Subsumption is only over declared prerequisite sets, never proof standing,
+    owner authority or permission to omit an actual effect reconciliation.
+    """
+    claims = {row["id"]: row for row in proof_graph["obligations"]}
+    if not isinstance(alternatives, list) or not alternatives:
+        raise CircuitContractError("goal alternatives must be a nonempty array")
+    groups: set[tuple[str, ...]] = set()
+    for group in alternatives:
+        if (
+            not isinstance(group, list)
+            or not group
+            or any(not isinstance(ref, str) or ref not in claims for ref in group)
+        ):
+            raise CircuitContractError("each goal alternative needs known obligation references")
+        groups.add(tuple(sorted(set(group))))
+
+    closures: dict[tuple[str, ...], frozenset[str]] = {}
+    for group in sorted(groups):
+        seen: set[str] = set()
+        pending = list(group)
+        while pending:
+            ref = pending.pop()
+            if ref in seen:
+                continue
+            seen.add(ref)
+            if ref in claims:
+                pending.extend(claims[ref]["dependsOn"])
+        closures[group] = frozenset(seen)
+
+    # Exact equality of prerequisite closures is navigation-equivalence only.
+    # Keep a stable representative; strict supersets require at least the
+    # prerequisites of another caller-declared alternative.
+    minimal: list[tuple[str, ...]] = []
+    for group in sorted(groups, key=lambda g: (len(closures[g]), g)):
+        if not any(closures[other] <= closures[group] for other in minimal):
+            minimal.append(group)
+
+    standing = {row["id"]: row["standing"] for row in impact["standingByObligation"]}
+    cause_rows = impact["resolutionFrontier"]["causes"]
+    rows = []
+    for group in sorted(minimal):
+        refs = closures[group]
+        unresolved = sorted(
+            ref for ref in refs if ref in standing and standing[ref] != "REUSE_CANDIDATE"
+        )
+        causes = {
+            ref
+            for cause in cause_rows
+            for ref in cause["refs"]
+            if ref in refs or cause.get("scope") == "ALL_OBLIGATIONS"
+        }
+        rows.append(
+            {
+                "goalRefs": list(group),
+                "dependencyRefs": sorted(refs),
+                "unresolvedObligationRefs": unresolved,
+                "unresolvedCauseRefs": sorted(causes),
+            }
+        )
+    return {
+        "truthRole": "caller-declared-goal-relative-navigation",
+        "alternatives": rows,
+        "subsumedGoalSets": [list(group) for group in sorted(groups - set(minimal))],
+        "proofAcceptanceEstablished": False,
+        "nonClaims": [
+            "OR equivalence is declared by the caller, not authenticated.",
+            "REUSE_CANDIDATE is not proof acceptance.",
+            "Subsumption is navigation only; the complete impact and effect fence remain.",
+        ],
+    }
+
+
 def qualify_execution_effect_frontier(
     *,
     observation: dict[str, Any],
     expected_operation_ref: str,
     proof_graph: dict[str, Any],
+    goal_alternatives: list[list[str]] | None = None,
 ) -> dict[str, Any]:
     """Read-only task-local projection; supplied JSON is not owner-authenticated."""
     if (
@@ -101,7 +182,7 @@ def qualify_execution_effect_frontier(
         # A terminal process with exit code zero and committed delivery
         # is still NOT evidence of a successful external effect.
         next_read = "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
-    return {
+    result = {
         "kind": "ordivon.task-local-external-effect-reconciliation-frontier",
         "truthRole": "caller-supplied-gateway-shape-not-owner-authenticated",
         "operationRef": ref,
@@ -119,6 +200,9 @@ def qualify_execution_effect_frontier(
             "Unindexed effect reference broadens UNKNOWN, never narrows impact.",
         ],
     }
+    if goal_alternatives is not None:
+        result["goalNavigation"] = _project_goal_navigation(proof_graph, impact, goal_alternatives)
+    return result
 
 
 def main() -> int:
@@ -126,12 +210,22 @@ def main() -> int:
     parser.add_argument("gateway_observation", type=Path)
     parser.add_argument("proof_graph", type=Path)
     parser.add_argument("--expected-operation-ref", required=True)
+    parser.add_argument(
+        "--goal-alternatives", type=Path, help="JSON object with alternatives array"
+    )
     args = parser.parse_args()
     try:
+        goals = None
+        if args.goal_alternatives:
+            goal_document = _load_json(args.goal_alternatives)
+            if set(goal_document) != {"alternatives"} or goal_document["alternatives"] is None:
+                raise CircuitContractError("goal document requires exactly alternatives")
+            goals = goal_document["alternatives"]
         result = qualify_execution_effect_frontier(
             observation=_load_json(args.gateway_observation),
             expected_operation_ref=args.expected_operation_ref,
             proof_graph=_load_json(args.proof_graph),
+            goal_alternatives=goals,
         )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"effect reconciliation refused: {exc}") from exc
