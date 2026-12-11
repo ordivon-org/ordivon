@@ -6,9 +6,9 @@ requires-python = "==3.15.1"
 dependencies = ["ordivon-composition"]
 
 [dependency-groups]
-test = ["pytest==9.1.1"]
-quality = ["ruff==0.17.2"]
-authority = ["check-jsonschema==0.38.0"]
+test = ["pytest==9.2.0"]
+quality = ["ruff==0.17.7"]
+authority = ["check-jsonschema==0.40.0"]
 security = ["bandit==1.9.4"]
 
 [tool.uv.sources]

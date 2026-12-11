@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from ...contracts import (
@@ -77,6 +78,7 @@ class ExecutionCommandMethods:
         stdout_limit_bytes: int | None = None,
         stderr_limit_bytes: int | None = None,
         authority_references: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
     ) -> ExecutionReceipt:
         route = self._routes.get(capability)
         if route is None:
@@ -134,6 +136,13 @@ class ExecutionCommandMethods:
             if any(not isinstance(item, dict) for item in authority_references):
                 raise GatewayError("authorityReferences must contain objects")
             execution["foreignReferences"] = [dict(item) for item in authority_references]
+
+        if budget is not None:
+            if not isinstance(budget, dict):
+                raise GatewayError("budget must be a native Runtime object")
+            # Runtime owns the resource and lease contract; never widen the
+            # frozen caller proposal or invent a different default.
+            execution["budget"] = deepcopy(budget)
 
         payload = {
             "schemaVersion": 1,

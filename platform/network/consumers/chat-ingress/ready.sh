@@ -6,7 +6,7 @@ relay=network-v2-chat-ingress-relay.service
 systemctl is-active --quiet "$target"
 systemctl is-active --quiet "$proxy"
 systemctl is-active --quiet "$relay"
-ss -ltn '( sport = :19081 )' | grep -q '127.0.0.1:19081'
+ss -ltn '( sport = :19081 )' | grep '127.0.0.1:19081' >/dev/null
 # One typed observation for this actual HTTPS consumer. HTTP status alone
 # cannot prove that the declared proxy established a CONNECT tunnel; inherited
 # curlrc/NO_PROXY must not create a silently different network path.

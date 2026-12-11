@@ -100,11 +100,15 @@ class GatewayExecutionPort:
         *,
         max_observations: int = 4096,
         poll_interval_seconds: float = 0.25,
+        observation_wait_ms: int = 0,
     ) -> None:
         if max_observations < 1:
             raise ValueError('max_observations must be positive')
         if not 0 <= poll_interval_seconds <= 5:
             raise ValueError('poll_interval_seconds must be between 0 and 5')
+        if type(observation_wait_ms) is not int or not 0 <= observation_wait_ms <= 30_000:
+            raise ValueError('observation_wait_ms must be between 0 and 30000')
+        self.observation_wait_ms = observation_wait_ms
         self.client = client
         self.max_observations = max_observations
         self.poll_interval_seconds = poll_interval_seconds
@@ -163,15 +167,36 @@ class GatewayExecutionPort:
         execution_budget = (request.timeout_ms or 60_000) / 1000 + 15.0
         deadline = time.monotonic() + execution_budget
         for _ in range(self.max_observations):
-            last = self._call(
-                'execution.get',
-                {
-                    'operationRef': operation_ref,
-                    'eventLimit': 10,
-                    'requestId': request.request_id,
-                    'capability': request.capability,
-                },
-            )
+            started = time.monotonic()
+            remaining = deadline - started
+            if remaining <= 0:
+                break
+            arguments: dict[str, JsonValue] = {
+                'operationRef': operation_ref,
+                'eventLimit': 10,
+                'requestId': request.request_id,
+                'capability': request.capability,
+            }
+            # Delegate waiting to the existing Owner change-or-terminal
+            # observation. A caller must bind this to its transport budget.
+            wait_ms = min(self.observation_wait_ms, int(remaining * 1000))
+            if wait_ms:
+                arguments['waitMs'] = wait_ms
+            last = self._call('execution.get', arguments)
+
+            def pace_retry() -> bool:
+                # Fast unchanged or terminal-but-unsettled projections can
+                # still return immediately. Preserve pacing, but do not add
+                # a second wait after a blocking Owner observation.
+                now = time.monotonic()
+                remaining = deadline - now
+                if remaining <= 0:
+                    return False
+                delay = min(remaining, self.poll_interval_seconds - (now - started))
+                if delay > 0:
+                    time.sleep(delay)
+                return True
+
             if _field(last, 'operation_ref', 'operationRef') != operation_ref:
                 raise GatewayExecutionError('Gateway observation changed operation identity')
             observed_native = _required_text(
@@ -192,11 +217,8 @@ class GatewayExecutionPort:
                 if type(recovery) is not bool:
                     raise GatewayExecutionError('Gateway observation recoveryRequired is invalid')
                 if recovery or delivery != 'committed':
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    if not pace_retry():
                         break
-                    if self.poll_interval_seconds:
-                        time.sleep(min(self.poll_interval_seconds, remaining))
                     continue
                 projection_complete = _field(
                     last, 'artifact_projection_complete', 'artifactProjectionComplete'
@@ -209,11 +231,8 @@ class GatewayExecutionPort:
                     # Physical terminal and durable delivery do not guarantee the
                     # projection of exact artifact identities. Observation may
                     # converge; it must never trigger a second execution.submit.
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    if not pace_retry():
                         break
-                    if self.poll_interval_seconds:
-                        time.sleep(min(self.poll_interval_seconds, remaining))
                     continue
                 artifact_ids = _field(last, 'artifact_ids', 'artifactIds')
                 if (
@@ -250,11 +269,8 @@ class GatewayExecutionPort:
                 raise GatewayExecutionError('Gateway non-terminal observation contradicts committed delivery')
             if delivery not in {None, 'reconciliation_required', 'unknown', 'in_progress'}:
                 raise GatewayExecutionError('Gateway observation has invalid delivery disposition')
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if not pace_retry():
                 break
-            if self.poll_interval_seconds:
-                time.sleep(min(self.poll_interval_seconds, remaining))
         state = last.get('state') if isinstance(last, dict) else None
         raise GatewayExecutionAmbiguous(
             f'Gateway execution remained non-terminal or delivery not reconciled after bounded observation; state={state}'

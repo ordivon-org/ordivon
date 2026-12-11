@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from ordivon_harness import gateway_execution_port as execution_port
+
 from ordivon_harness.gateway_execution_port import (
     GatewayExecutionAmbiguous,
     GatewayExecutionError,
@@ -399,3 +401,80 @@ def test_complete_empty_projection_requires_list_not_missing(omit):
     else:
         assert port.execute(request()).artifact_ids == ()
     assert [name for name, _ in client.calls] == ["execution.submit", "execution.get"]
+
+class ObservationClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert seconds >= 0
+        self.now += seconds
+
+
+class TimedGateway(FakeGateway):
+    """Replay a fixed terminal time, not a fixed number of reads."""
+
+    def __init__(self, clock, ready_seconds, *, lost_submit=False, unsettled=False):
+        super().__init__(lose_submit=lost_submit)
+        self.clock = clock
+        self.ready_seconds = ready_seconds
+        self.unsettled = unsettled
+
+    def call_tool(self, name, arguments):
+        error, result = super().call_tool(name, arguments)
+        if name != "execution.get":
+            return error, result
+        wait = arguments.get("waitMs", 0) / 1000
+        if self.clock.now < self.ready_seconds:
+            self.clock.sleep(min(wait, self.ready_seconds - self.clock.now))
+        if self.clock.now < self.ready_seconds:
+            return False, {"operation_ref": arguments["operationRef"], "native_id": "job-1",
+                           "state": "working", "terminal": False}
+        if self.unsettled:
+            result["delivery_disposition"] = "in_progress"
+        return error, result
+
+
+@pytest.mark.parametrize("duration", [8.273, 26.081, 9.865, 68.788])
+@pytest.mark.parametrize("lost_submit", [False, True])
+def test_native_wait_reduces_reads_at_equal_budget(monkeypatch, duration, lost_submit):
+    # Durations are fixed inputs to a controlled transport replay. The
+    # terminal observation and retained artifact identity are unchanged.
+    outcomes = []
+    for wait in (0, 5000):
+        clock = ObservationClock()
+        monkeypatch.setattr(execution_port, "time", clock)
+        client = TimedGateway(clock, duration, lost_submit=lost_submit)
+        result = GatewayExecutionPort(client, observation_wait_ms=wait).execute(request())
+        gets = [a for name, a in client.calls if name == "execution.get"]
+        assert [n for n, _ in client.calls].count("execution.submit") == 1
+        assert all(a["requestId"] == request().request_id for a in gets)
+        assert all(a["capability"] == request().capability for a in gets)
+        assert all(0 <= a.get("waitMs", 0) <= wait for a in gets)
+        assert clock.now >= duration
+        outcomes.append((result, len(gets), clock.now))
+    baseline, native = outcomes
+    assert baseline[0] == native[0]
+    assert native[1] < baseline[1]
+    assert native[2] <= baseline[2] + 1e-9
+    print(f"duration={duration} loss={lost_submit} reads={baseline[1]}->{native[1]}")
+
+
+@pytest.mark.parametrize("unsettled", [False, True])
+def test_native_wait_does_not_turn_deadline_or_unsettled_effect_into_success(monkeypatch, unsettled):
+    clock = ObservationClock()
+    monkeypatch.setattr(execution_port, "time", clock)
+    client = TimedGateway(clock, 1 if unsettled else 100, unsettled=unsettled)
+    with pytest.raises(GatewayExecutionAmbiguous):
+        GatewayExecutionPort(client, observation_wait_ms=5000).execute(request())
+    assert clock.now <= 75.000001
+    assert [n for n, _ in client.calls].count("execution.submit") == 1
+
+
+@pytest.mark.parametrize("wait", [-1, 30001, True, 0.25])
+def test_native_wait_rejects_invalid_budget(wait):
+    with pytest.raises(ValueError, match="observation_wait_ms"):
+        GatewayExecutionPort(FakeGateway(), observation_wait_ms=wait)
