@@ -79,3 +79,20 @@ attested, regardless of whether the reader key can also trade.
 
 `orderSubmissionAllowed` stays `False`. Account qualification never mints order
 authority, and the external-write lane remains `NOT_ADMITTED`.
+
+## Exact order status
+
+`capture --client-order-id <id>` adds one `GET /fapi/v1/order` scoped to the client
+order id (the FIX Order Status Request analogue). This is what makes executed orders
+visible at all: a filled order has already left the open-order set, and the broad
+USD-M snapshot keeps no order history.
+
+- `-2013 Order does not exist.` is an authoritative absence: `querySucceeded=true`,
+  `orderFound=false`. It proves no effect and releases a pending reservation.
+- Any other rejection or transport failure is `querySucceeded=false` and proves
+  nothing; the reconciliation stays `UNKNOWN`.
+- A found order enters `orderHistory`, so the FIX state machine can reach
+  `POSITIVE_EXECUTION` once fills reconcile.
+- The snapshot carries `exactLookup`; `reconcile_fix_intent` consumes it unless the
+  caller supplies a different lookup.
+

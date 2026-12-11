@@ -95,12 +95,60 @@ def _read_access_standing(bound: Path) -> str:
         }.get(type(exc).__name__, "SIGNED_READ_NOT_CONFIRMED")
 
 
+def _query_order_exact(
+    usdm: Any,
+    *,
+    symbol: str,
+    client_order_id: str,
+    trade_rows: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Ask the venue for one order by client id (FIX Order Status Request analogue).
+
+    A -2013 rejection is an authoritative "this order does not exist", not a
+    transport failure; every other rejection leaves the effect unknown.
+    """
+    lookup: dict[str, Any] = {
+        "venue": "BINANCE",
+        "clientOrderId": client_order_id,
+        "authoritative": True,
+        "querySucceeded": False,
+        "orderFound": False,
+        "fillFound": False,
+    }
+    try:
+        response = usdm.query_order(
+            symbol=symbol, orig_client_order_id=client_order_id, recv_window=5000
+        )
+    except Exception as exc:
+        code = exc.args[0] if exc.args else None
+        if code == -2013 or "Order does not exist" in str(exc):
+            lookup["querySucceeded"] = True
+            return lookup, None
+        lookup["reason"] = type(exc).__name__
+        return lookup, None
+    if getattr(response, "status", None) != 200:
+        lookup["reason"] = f"HTTP_{getattr(response, 'status', 'UNKNOWN')}"
+        return lookup, None
+    data = unwrap_sdk_oneof(response.data())
+    if not isinstance(data, dict) or data.get("order_id") is None:
+        lookup["reason"] = "UNRECOGNIZED_RESPONSE"
+        return lookup, None
+    lookup["querySucceeded"] = True
+    lookup["orderFound"] = True
+    lookup["venueOrderId"] = str(data.get("order_id"))
+    lookup["fillFound"] = any(
+        str(row.get("order_id")) == lookup["venueOrderId"] for row in trade_rows
+    )
+    return lookup, data
+
+
 def capture(
     *,
     symbol: str,
     credential_dir: Path,
     usdm_proxy_host: str = "127.0.0.1",
     usdm_proxy_port: int = 19287,
+    client_order_id: str | None = None,
 ) -> dict[str, Any]:
     usdm = _open_observer(
         credential_dir, usdm_proxy_host=usdm_proxy_host, usdm_proxy_port=usdm_proxy_port,
@@ -170,6 +218,20 @@ def capture(
         ),
     }
     envelope["calls"].update(calls)
+    # Exact, client-order-scoped lookup so a filled order is not invisible just
+    # because it left the open-order set and the broad snapshot keeps no history.
+    if client_order_id:
+        trade_data = unwrap_sdk_oneof(calls["account_trade_list"].get("data"))
+        exact, order_row = _query_order_exact(
+            usdm,
+            symbol=symbol,
+            client_order_id=client_order_id,
+            trade_rows=trade_data if isinstance(trade_data, list) else [],
+        )
+        envelope["exactLookup"] = exact
+        if order_row is not None:
+            envelope["calls"]["query_order"] = {"ok": True, "data": order_row}
+
     # Ask the venue what this key may do. A successful GET is not a grant set.
     # The wallet egress route is chosen inside the attestation module.
     from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
@@ -248,6 +310,16 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         "tradFiAgreementStanding": "UNKNOWN_NO_READ_ONLY_STATUS_API",
         "tradeEligibilityStanding": "NOT_INFERRED_FROM_READ_SURFACE",
         "privateAccountDataUsed": result.get("privateAccountDataUsed") is True,
+        "exactLookup": (
+            {
+                "clientOrderId": exact.get("clientOrderId"),
+                "querySucceeded": exact.get("querySucceeded") is True,
+                "orderFound": exact.get("orderFound") is True,
+                "fillFound": exact.get("fillFound") is True,
+            }
+            if isinstance(exact := result.get("exactLookup"), dict)
+            else None
+        ),
         "externalFinancialWriteAttempted": False,
     }
 
@@ -258,7 +330,10 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-read-access", action="store_true",
                         help="one signed account-config GET using bound observer materials; status only")
+    parser.add_argument("--client-order-id",
+                        help="exact order-status lookup for one client order id (GET /fapi/v1/order)")
     args = parser.parse_args()
+
     bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     bound = Path(bound_dir) if bound_dir else Path("/run/ordivon/inputs/binance-observer")
     if args.check_read_access:
@@ -268,7 +343,12 @@ def main() -> int:
         print(json.dumps({"method": "futures_account_configuration", "standing": standing,
                           "externalFinancialWriteAttempted": False}, sort_keys=True))
         return 0 if standing == "SIGNED_READ_CONFIRMED" else 3
-    result = capture(symbol=args.symbol, credential_dir=args.credential_dir or bound)
+    result = capture(
+        symbol=args.symbol,
+        credential_dir=args.credential_dir or bound,
+        client_order_id=args.client_order_id,
+    )
+
     rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

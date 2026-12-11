@@ -155,3 +155,121 @@ def test_spot_observer_requires_fund_safety_not_only_read_only():
     assert transferring["permissionStanding"] == "NOT_VERIFIED"
     assert transferring["credentialFundSafe"] is False
 
+
+_ORDER_ROW = {
+    "order_id": 42,
+    "client_order_id": "c1",
+    "symbol": "BTCUSDT",
+    "status": "FILLED",
+    "orig_qty": "0.1",
+    "executed_qty": "0.1",
+    "price": "0",
+    "side": "BUY",
+    "position_side": "BOTH",
+    "type": "MARKET",
+    "time_in_force": "GTC",
+    "reduce_only": False,
+    "close_position": False,
+    "time": 1,
+    "update_time": 2,
+}
+
+_TRADE_ROW = {
+    "id": 7,
+    "order_id": 42,
+    "symbol": "BTCUSDT",
+    "qty": "0.1",
+    "price": "100",
+    "commission": "0.01",
+    "commission_asset": "USDT",
+    "side": "BUY",
+}
+
+
+def _usdm_envelope(*, exact, order=None, trades=()):
+    calls = {
+        "account_information_v3": {"ok": True, "data": {}},
+        "futures_account_balance_v3": {"ok": True, "data": []},
+        "position_information_v3": {"ok": True, "data": []},
+        "current_all_open_orders": {"ok": True, "data": []},
+        "account_trade_list": {"ok": True, "data": list(trades)},
+    }
+    envelope = {
+        "standing": "READ_ONLY_PRIVATE_REALITY_CAPTURED",
+        "externalFinancialWriteAttempted": False,
+        "credentialRestrictions": attest(dict(GRANTS, enableFutures=True)),
+        "calls": calls,
+        "exactLookup": exact,
+    }
+    if order is not None:
+        envelope["calls"]["query_order"] = {"ok": True, "data": order}
+    return envelope
+
+
+def _intent():
+    return {
+        "protocol": "FIX.4.4",
+        "msgType": "D",
+        "exDestination": "BINANCE",
+        "symbol": "BTCUSDT",
+        "clOrdId": "c1",
+        "orderQty": "0.1",
+    }
+
+
+def test_exact_lookup_order_is_visible_to_reconciliation():
+    envelope = _usdm_envelope(
+        exact={
+            "venue": "BINANCE",
+            "clientOrderId": "c1",
+            "authoritative": True,
+            "querySucceeded": True,
+            "orderFound": True,
+            "fillFound": True,
+            "venueOrderId": "42",
+        },
+        order=_ORDER_ROW,
+        trades=[_TRADE_ROW],
+    )
+    snap = normalize_binance_usdm_observer(envelope)
+    assert [row["venueOrderId"] for row in snap["orderHistory"]] == ["42"]
+    assert snap["exactLookup"]["orderFound"] is True
+
+
+def test_exact_lookup_proves_no_effect():
+    envelope = _usdm_envelope(
+        exact={
+            "venue": "BINANCE",
+            "clientOrderId": "c1",
+            "authoritative": True,
+            "querySucceeded": True,
+            "orderFound": False,
+            "fillFound": False,
+        }
+    )
+    snap = normalize_binance_usdm_observer(envelope)
+    result = reconcile_fix_intent(intent=_intent(), reality=snap)
+    assert result["standing"] == "PROVEN_NO_EFFECT"
+    assert result["reservationResolution"] == "VOID_PENDING_TRANSFER"
+
+
+def test_exact_lookup_reaches_positive_execution_with_fills():
+    envelope = _usdm_envelope(
+        exact={
+            "venue": "BINANCE",
+            "clientOrderId": "c1",
+            "authoritative": True,
+            "querySucceeded": True,
+            "orderFound": True,
+            "fillFound": True,
+            "venueOrderId": "42",
+        },
+        order=_ORDER_ROW,
+        trades=[_TRADE_ROW],
+    )
+    snap = normalize_binance_usdm_observer(envelope)
+    result = reconcile_fix_intent(intent=_intent(), reality=snap)
+    assert result["standing"] == "POSITIVE_EXECUTION"
+    assert result["matchedFillCount"] == 1
+
+
