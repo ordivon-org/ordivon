@@ -39,7 +39,7 @@ from the task; a custom planning node identifier is not required for this
 initial observation. For example, from the repository root:
 
 ```sh
-python3 -B tools/repo/check_architecture_docs.py --source-revision "$SOURCE_CUT" --inspect-owner-path packages/composition/pyproject.toml --inspect-owner-path capabilities/media/pyproject.toml --inspect-owner-path catalogs/authorities/pyproject.toml
+python3 -B tools/repo/check_architecture_docs.py --source-revision "$SOURCE_CUT" --inspect-source-path packages/composition/pyproject.toml --inspect-source-path capabilities/media/pyproject.toml --inspect-source-path catalogs/authorities/pyproject.toml
 ```
 
 Use source identities and native declarations as scoped inputs. Preserve the
