@@ -9,6 +9,7 @@ from __future__ import annotations
 import itertools
 import json
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,43 @@ class ReleaseReceiptSemanticsTests(unittest.TestCase):
         self._temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self._temporary.cleanup)
         self.root = Path(self._temporary.name)
+
+    def test_shared_receipt_reader_does_not_require_posix_lock_module(self) -> None:
+        # Run a fresh interpreter so a cached import cannot hide the platform
+        # dependency. Lock-taking calls must still fail before creating paths.
+        make_receipt(self.root)
+        before = receipt_bytes(self.root)
+        code = '''
+import json
+import runpy
+import sys
+from pathlib import Path
+sys.modules["fcntl"] = None
+script, root = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(script.parent))
+owner = runpy.run_path(str(script))
+receipt = root / ("effect-" + "e" * 64)
+request = json.loads((receipt / "effect-request.json").read_text(encoding="utf-8"))
+assert owner["existing_structured_release_result"](receipt, request)["replayed"] is True
+lock = root / "not-created" / "operator.lock"
+for acquire in (
+    lambda: owner["exclusive_lock"](lock).__enter__(),
+    lambda: owner["acquire_exclusive_admission_fence"](lock),
+):
+    try:
+        acquire()
+    except ModuleNotFoundError as error:
+        assert error.name == "fcntl"
+    else:
+        raise AssertionError("POSIX lock must not silently succeed without fcntl")
+    assert not lock.parent.exists()
+'''
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(SCRIPT), str(self.root)],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(receipt_bytes(self.root), before)
 
     def test_missing_receipt_is_not_claimed_successful(self) -> None:
         self.assertIsNone(RECEIPT_READ(self.root / "absent", request()))

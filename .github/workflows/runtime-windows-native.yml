@@ -51,6 +51,23 @@ jobs:
             throw 'The exact native Windows regression did not pass'
           }
 
+      - name: Verify native Windows ReleaseEffect platform and shared receipt reader
+        working-directory: services/runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $case = 'runtime::pg_runtime::release::admission::platform_identity_tests::external_release_effect_uses_native_pg_platform_identity'
+          $output = & cargo test --locked --target x86_64-pc-windows-msvc --lib -p ordivon-runtime-core --no-default-features --features postgres-registry-admission $case -- --exact --test-threads=1
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0 -or -not ($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;')) {
+            throw 'Native Windows ReleaseEffect platform identity did not pass'
+          }
+          python -B -m unittest discover -s scripts/tests -p test_release_receipt_semantics_r1.py -k test_shared_receipt_reader_does_not_require_posix_lock_module -v
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Native Windows shared receipt reader did not pass'
+          }
+
   isolated-pg-package:
     # This is not a tagged release. Keep the normal signed producer and
     # installation qualification unchanged; only the test build is independent.
