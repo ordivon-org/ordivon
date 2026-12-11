@@ -110,7 +110,7 @@ if [ "${NETWORK_V2_BROWSERLESS_CUTOVER_INNER:-0}" != 1 ]; then
     # Migration-only path: old Surfpath graduation status can report FREE while
     # ordinary workers still hold shared flock state. The caller must quiesce all
     # old mutators first; refuse direct promotion if any Surfpath lock remains.
-    if lslocks -o PATH 2>/dev/null | grep -Eq '/run/ordivon/surfpath-(graduation|mutation-drain)\.lock|/run/ordivon/surfpath\.lock'; then
+    if lslocks -o PATH 2>/dev/null | grep -E '/run/ordivon/surfpath-(graduation|mutation-drain)\.lock|/run/ordivon/surfpath\.lock' >/dev/null; then
       echo 'direct quiesced promotion refused: Surfpath lock still held' >&2
       rc=70
     else

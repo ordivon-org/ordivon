@@ -32,6 +32,7 @@ pub(super) struct SchedulerPreflight {
     pub(super) newly_reserved_pids: u64,
     pub(super) active_attempts: BTreeSet<String>,
     pub(super) leases: BTreeMap<String, Vec<WorkspaceAccess>>,
+    pub(super) gpu_leases: BTreeSet<String>,
 }
 
 pub(super) use crate::resource_scheduling::PreflightBlocker;
@@ -44,6 +45,15 @@ impl SchedulerPreflight {
     ) -> Result<(), PreflightBlocker> {
         if self.active_attempts.contains(&candidate.attempt_id) {
             return Ok(());
+        }
+        if candidate
+            .spec
+            .resources
+            .exclusive_gpu_uuid
+            .as_ref()
+            .is_some_and(|id| self.gpu_leases.contains(id))
+        {
+            return Err(PreflightBlocker::GpuLease);
         }
         node.pressure_decision(&candidate.spec.resources)
             .map_err(PreflightBlocker::Pressure)?;
@@ -86,6 +96,9 @@ impl SchedulerPreflight {
     pub(super) fn record_allocation(&mut self, candidate: &PendingCandidate) -> bool {
         if !self.active_attempts.insert(candidate.attempt_id.clone()) {
             return false;
+        }
+        if let Some(id) = &candidate.spec.resources.exclusive_gpu_uuid {
+            self.gpu_leases.insert(id.clone());
         }
         self.reserved_cpu = self
             .reserved_cpu
@@ -204,6 +217,7 @@ mod property_tests {
                     memory_bytes: memory.max(1),
                     pids,
                     io_intensive: false,
+                    exclusive_gpu_uuid: None,
                 },
                 owner: owner.into(),
                 priority,

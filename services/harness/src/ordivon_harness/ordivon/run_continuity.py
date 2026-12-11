@@ -2706,7 +2706,11 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 allow_tool_content=self.contract.privacy.allow_tool_content,
                 provider_record_reader=self._load_provider_from_event,
             )
-            if self.store.load_run(self.harness_run_id).revision != projection.revision:
+            issued = self.inspect_issued_tool_sources()
+            if (
+                issued["runRevision"] != projection.revision
+                or self.store.load_run(self.harness_run_id).revision != projection.revision
+            ):
                 raise HarnessRevisionConflict(
                     "nonterminal finalization source Run changed during verification"
                 )
@@ -2724,6 +2728,7 @@ class EventSourcedRunContinuity(_WorkingSetReadQueries):
                 "runRevision": projection.revision,
                 "terminalEventId": None,
                 "runReceiptDigest": None,
+                "issuedToolSources": issued,
                 "sourceStanding": "blocked",
                 "blockers": blockers,
                 "unsettledProviderCallIds": list(provider_ids),

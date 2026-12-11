@@ -4,8 +4,8 @@ version = "0.1.0"
 description = "Task-local PostgreSQL analytical consumer for Experimental Episode projections."
 requires-python = "==3.15.1"
 dependencies = [
-  "alembic==1.18.5",
-  "psycopg[binary]==3.3.6",
+  "alembic==1.20.1",
+  "psycopg[binary]==3.3.10",
   "sqlalchemy>=2.0,<3",
   "ordivon-composition",
 ]
@@ -13,9 +13,9 @@ dependencies = [
 [dependency-groups]
 test = [
     "jsonschema>=4.26,<5",
-    "pytest==9.1.1",
+    "pytest==9.2.0",
 ]
-quality = ["ruff==0.17.2"]
+quality = ["ruff==0.17.7"]
 
 [project.scripts]
 ordivon-episode-store = "ordivon_experimental_episode_store.ingest:main"

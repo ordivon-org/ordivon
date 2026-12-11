@@ -597,3 +597,48 @@ fn typed_preflight_reasons_preserve_native_boolean_projection() {
         Err(PreflightBlocker::Pressure(PressureBlocker::KernelLowMemory))
     );
 }
+
+#[test]
+fn exclusive_gpu_uuid_is_a_node_wide_lease_not_a_workspace_lease() {
+    let node = realistic_node();
+    let uuid = "GPU-5d4f5d74-9cd2-dcfe-b96f-b09b6de7fb4a";
+    let mut a = candidate("a", 0, 1);
+    let mut b = candidate("b", 0, 2);
+    b.workspace_id = "other-workspace".into();
+    a.spec.resources.exclusive_gpu_uuid = Some(uuid.into());
+    b.spec.resources.exclusive_gpu_uuid = Some(uuid.into());
+    let mut preflight = SchedulerPreflight::default();
+    assert!(preflight.allows(&a, &node));
+    assert!(preflight.record_allocation(&a));
+    assert_eq!(
+        preflight.decision(&b, &node),
+        Err(crate::resource_scheduling::PreflightBlocker::GpuLease)
+    );
+    assert!(preflight.allows(&a, &node));
+    b.spec.resources.exclusive_gpu_uuid = None;
+    assert!(preflight.allows(&b, &node));
+    b.spec.resources.exclusive_gpu_uuid = Some("GPU-00000000-0000-0000-0000-000000000001".into());
+    assert!(preflight.allows(&b, &node));
+}
+
+#[test]
+fn gpu_uuid_request_is_canonical_and_omission_preserves_old_json() {
+    let old = serde_json::to_value(ResourceRequest::default()).unwrap();
+    assert!(old.get("exclusiveGpuUuid").is_none());
+    let mut spec: ResourceScheduling = ResourceScheduling::default();
+    for bad in [
+        "0",
+        "GPU-INVALID",
+        "GPU-5D4F5D74-9cd2-dcfe-b96f-b09b6de7fb4a",
+        "GPU-5d4f5d74-9cd2-dcfe-b96f-b09b6de7fb4a ",
+    ] {
+        spec.resources.exclusive_gpu_uuid = Some(bad.into());
+        assert!(spec.validate().is_err(), "{bad}");
+    }
+    spec.resources.exclusive_gpu_uuid = Some("GPU-5d4f5d74-9cd2-dcfe-b96f-b09b6de7fb4a".into());
+    assert_eq!(spec.validate().is_ok(), cfg!(not(windows)));
+    assert_eq!(
+        serde_json::from_value::<ResourceRequest>(old).unwrap(),
+        ResourceRequest::default()
+    );
+}

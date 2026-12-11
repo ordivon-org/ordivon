@@ -77,9 +77,12 @@ def main() -> int:
         "Renovate must own Mise toolchain version manifests"
     )
     # No duplicate npm/Cargo dependency owner: those are Dependabot's job.
-    assert set(renovate.get("enabledManagers", [])) == {"pep621", "mise"}, (
+    assert set(renovate.get("enabledManagers", [])) == {"pep621", "mise", "gomod"}, (
         "Renovate must not duplicate Dependabot npm/Cargo/Nix ownership"
     )
+    assert renovate.get("gomod", {}).get("includePaths") == [
+        "platform/network/providers/surfshark/go.mod"
+    ], "Go update discovery must stay within the opted-in Network module"
     assert renovate.get("lockFileMaintenance", {}).get("enabled") is True, (
         "Renovate must refresh uv.lock files"
     )

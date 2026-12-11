@@ -76,6 +76,9 @@ impl PgRuntime {
         for row in rows {
             let resources: ResourceRequest = decode(&row.get::<_, String>(1))?;
             let access: WorkspaceAccess = decode(&row.get::<_, String>(2))?;
+            if resources.gpu_conflicts(&spec.resources) {
+                return Ok(false);
+            }
             if row.get::<_, String>(3) == plan.workspace_id
                 && access.conflicts(&spec.workspace_access)
             {
@@ -103,6 +106,16 @@ impl PgRuntime {
             .is_err()
         {
             return Ok(false);
+        }
+        // Device observation is bounded, request-scoped and advisory about
+        // external processes. The existing PG allocation lock is the authority
+        // for exclusivity between declared Jobs; unknown supply stays pending.
+        if let Some(id) = &spec.resources.exclusive_gpu_uuid {
+            if super::native_capacity::gpu_observation(id)
+                != super::native_capacity::GpuObservation::Idle
+            {
+                return Ok(false);
+            }
         }
         tx.execute("INSERT INTO job_allocations(attempt_id,resources_json,workspace_access_json,owner,state,acquired_at_ms) VALUES($1,$2,$3,$4,'active',$5)",
             &[&a.attempt_id,&encode(&spec.resources)?,&encode(&spec.workspace_access)?,&spec.owner,&now()?]).map_err(io)?;

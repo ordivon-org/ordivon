@@ -156,3 +156,96 @@ mod resident_credit_tests {
         }
     }
 }
+
+/// An observation of the native compute-app list, not physical isolation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GpuObservation {
+    Idle,
+    Busy,
+    Unknown,
+}
+
+#[cfg(not(windows))]
+fn parse_gpu_observation(identity: &str, apps: &str, requested: &str) -> GpuObservation {
+    if identity.trim() != requested {
+        return GpuObservation::Unknown;
+    }
+    if apps.trim().is_empty() {
+        return GpuObservation::Idle;
+    }
+    if apps
+        .lines()
+        .all(|line| line.trim().parse::<u32>().is_ok_and(|pid| pid > 0))
+    {
+        GpuObservation::Busy
+    } else {
+        GpuObservation::Unknown
+    }
+}
+
+pub(super) fn gpu_observation(_id: &str) -> GpuObservation {
+    #[cfg(not(windows))]
+    {
+        use std::process::{Command, Stdio};
+        // Absolute native tools, bounded execution, no caller-controlled PATH.
+        let Some(smi) = ["/usr/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"]
+            .into_iter()
+            .find(|p| Path::new(p).is_file())
+        else {
+            return GpuObservation::Unknown;
+        };
+        let query = |field: &str| -> Option<String> {
+            let out = Command::new("/usr/bin/timeout")
+                .args([
+                    "--kill-after=1s",
+                    "2s",
+                    smi,
+                    "--id",
+                    _id,
+                    field,
+                    "--format=csv,noheader",
+                ])
+                .env_clear()
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if !out.status.success() || out.stdout.len() > 65536 {
+                return None;
+            }
+            String::from_utf8(out.stdout).ok()
+        };
+        let (Some(identity), Some(apps)) =
+            (query("--query-gpu=uuid"), query("--query-compute-apps=pid"))
+        else {
+            return GpuObservation::Unknown;
+        };
+        parse_gpu_observation(&identity, &apps, _id)
+    }
+    #[cfg(windows)]
+    {
+        GpuObservation::Unknown
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod gpu_observation_tests {
+    use super::*;
+    #[test]
+    fn device_observation_never_treats_missing_or_malformed_supply_as_idle() {
+        let id = "GPU-5d4f5d74-9cd2-dcfe-b96f-b09b6de7fb4a";
+        assert_eq!(parse_gpu_observation(id, "", id), GpuObservation::Idle);
+        assert_eq!(
+            parse_gpu_observation(id, "1234\n4567\n", id),
+            GpuObservation::Busy
+        );
+        for bad in ["N/A", "Not Supported", "0", "123\nN/A"] {
+            assert_eq!(parse_gpu_observation(id, bad, id), GpuObservation::Unknown);
+        }
+        assert_eq!(parse_gpu_observation("", "", id), GpuObservation::Unknown);
+        assert_eq!(
+            parse_gpu_observation("GPU-other", "", id),
+            GpuObservation::Unknown
+        );
+    }
+}
