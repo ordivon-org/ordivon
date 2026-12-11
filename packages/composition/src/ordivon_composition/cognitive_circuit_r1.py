@@ -214,13 +214,23 @@ def validate_gate_result(
         raise CircuitContractError(
             f"gate {result['gateId']} compiled manifest digest does not match current manifest"
         )
+    _bind_gate_result(manifest, compiled, result)
+
+
+def _bind_gate_result(
+    manifest: dict[str, Any],
+    compiled: dict[str, Any],
+    result: dict[str, Any],
+    gates: dict[str, dict[str, Any]] | None = None,
+) -> None:
     if result["circuitId"] != manifest["circuitId"]:
         raise CircuitContractError(f"gate {result['gateId']} binds a different circuitId")
     if result["manifestDigest"] != compiled["manifestDigest"]:
         raise CircuitContractError(
             f"gate {result['gateId']} binds a stale/different manifest digest"
         )
-    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
+    if gates is None:
+        gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
     gate = gates.get(result["gateId"])
     if gate is None:
         raise CircuitContractError(f"unknown composition gate result: {result['gateId']}")
@@ -235,9 +245,13 @@ def evaluate_gate_results(
     results: list[dict[str, Any]],
 ) -> dict[str, Any]:
     compiled = compile_manifest(manifest)
+    # The synchronous batch owns its compiled input; reuse only this call's
+    # manifest digest and index. Every result still has its schema and binding checked.
+    gates = {gate["id"]: gate for gate in manifest["gateRequirements"]}
     by_gate: dict[str, dict[str, Any]] = {}
     for result in results:
-        validate_gate_result(manifest, compiled, result)
+        _validate_schema(result, GATE_SCHEMA, "composition gate result")
+        _bind_gate_result(manifest, compiled, result, gates)
         gate_id = result["gateId"]
         if gate_id in by_gate:
             raise CircuitContractError(f"duplicate composition gate result: {gate_id}")
