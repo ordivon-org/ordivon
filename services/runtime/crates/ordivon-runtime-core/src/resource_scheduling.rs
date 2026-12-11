@@ -21,6 +21,9 @@ pub enum PreflightBlocker {
     Pressure(PressureBlocker),
     Capacity(CapacityBlocker),
     WorkspaceLease,
+    GpuLease,
+    GpuBusy,
+    GpuSupplyUnavailable,
 }
 
 #[cfg(feature = "postgres-registry-admission")]

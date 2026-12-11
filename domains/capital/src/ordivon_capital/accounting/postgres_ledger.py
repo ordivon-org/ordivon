@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable
 from typing import TypeVar
 
@@ -15,6 +16,7 @@ from .substrate import (
     AccountState,
     LedgerApplyStatus,
     TransferState,
+    stable_accounting_id,
 )
 
 T = TypeVar("T")
@@ -28,10 +30,11 @@ class PostgresAccountingLedger:
     not a fallback on missing PostgreSQL.
     """
 
-    def __init__(self, dsn: str) -> None:
+    def __init__(self, dsn: str, *, paper_events: bool = False) -> None:
         if not isinstance(dsn, str) or not dsn.strip():
             raise ValueError("PostgreSQL accounting requires explicit DSN")
         self.dsn = dsn
+        self._paper_events = paper_events
         self._initialize_schema()
 
     def _connect(self) -> psycopg.Connection:
@@ -73,10 +76,23 @@ class PostgresAccountingLedger:
                         status TEXT NOT NULL CHECK (status IN ('PENDING','POSTED','VOIDED'))
                     )"""
                 )
-                self._verify_schema(db)
+                if self._paper_events:
+                    db.execute(
+                        """CREATE TABLE IF NOT EXISTS ordivon_capital.paper_event_receipts(
+                            stream_id TEXT NOT NULL,
+                            sequence BIGINT NOT NULL,
+                            event_id TEXT NOT NULL,
+                            predecessor TEXT NOT NULL,
+                            document TEXT NOT NULL,
+                            cash_delta NUMERIC(39,0) NOT NULL,
+                            PRIMARY KEY (stream_id, sequence),
+                            UNIQUE (stream_id, event_id)
+                        )"""
+                    )
+                self._verify_schema(db, paper_events=self._paper_events)
 
     @staticmethod
-    def _verify_schema(db: psycopg.Connection) -> None:
+    def _verify_schema(db: psycopg.Connection, *, paper_events: bool = False) -> None:
         """Reject same-name counterfeit tables before admitting accounting effects.
 
         PostgreSQL pg_catalog is the authoritative type/constraint structure.
@@ -102,6 +118,15 @@ class PostgresAccountingLedger:
                 ("status", "text", True),
             ],
         }
+        if paper_events:
+            expected_columns["paper_event_receipts"] = [
+                ("stream_id", "text", True),
+                ("sequence", "bigint", True),
+                ("event_id", "text", True),
+                ("predecessor", "text", True),
+                ("document", "text", True),
+                ("cash_delta", "numeric(39,0)", True),
+            ]
         expected_constraints = {
             "accounts": {
                 ("p", ("id",)),
@@ -118,6 +143,11 @@ class PostgresAccountingLedger:
                 ("c", ("status",)),
             },
         }
+        if paper_events:
+            expected_constraints["paper_event_receipts"] = {
+                ("p", ("stream_id", "sequence")),
+                ("u", ("stream_id", "event_id")),
+            }
         # PostgreSQL 18 native deparser is the constraint expression oracle.
         # Matching only CHECK count/columns admits weakening like x > -100.
         # On a future PostgreSQL deparser change this deliberately fails closed
@@ -177,10 +207,11 @@ class PostgresAccountingLedger:
                     AS cols(attnum, position) ON TRUE
                 JOIN pg_catalog.pg_attribute att
                     ON att.attrelid=con.conrelid AND att.attnum=cols.attnum
-                WHERE con.conrelid=%s AND con.contype IN ('p', 'f', 'c')
+                WHERE con.conrelid=%s AND (con.contype IN ('p', 'f', 'c')
+                    OR (con.contype='u' AND %s))
                 GROUP BY con.oid, con.contype
                 """,
-                (oid,),
+                (oid, table == "paper_event_receipts"),
             ).fetchall()
             actual = {
                 (kind, tuple(fields)) for kind, fields, valid, _, _ in constraints
@@ -289,6 +320,111 @@ class PostgresAccountingLedger:
             operation=str(operation),
             status=str(status),
         )
+
+    @staticmethod
+    def paper_account_ids(stream_id: str) -> tuple[int, int]:
+        """Isolated virtual wallet and counterparty; never a provider account."""
+        return (
+            stable_accounting_id("ordivon:paper-event:wallet", stream_id),
+            stable_accounting_id("ordivon:paper-event:counterparty", stream_id),
+        )
+
+    def paper_event_cursor(self, stream_id: str) -> tuple[int, str] | None:
+        """Read the last committed local sequence and opaque source event identity."""
+        if not self._paper_events:
+            raise ValueError("explicit paper event consumer required")
+        with self._connect() as db:
+            return self._paper_event_cursor(db, stream_id)
+
+    @staticmethod
+    def _paper_event_cursor(
+        db: psycopg.Connection, stream_id: str,
+    ) -> tuple[int, str] | None:
+        return db.execute(
+            "SELECT sequence,event_id FROM ordivon_capital.paper_event_receipts "
+            "WHERE stream_id=%s ORDER BY sequence DESC LIMIT 1", (stream_id,),
+        ).fetchone()
+
+    def commit_paper_event(
+        self, *, stream_id: str, event_id: str, predecessor: str | None,
+        document: dict, cash_delta_minor: int,
+    ) -> tuple[LedgerApplyStatus, int]:
+        """Atomically commit a paper event, its virtual cash effect and its cursor.
+
+        The caller must establish source identity/continuity and economic truth.
+        An opaque predecessor is not a substitute for provider sequence validation.
+        No credentials, provider orders, or real-account mapping are admitted.
+        An old exact duplicate is recognized even when the head has advanced.
+        """
+        if not self._paper_events:
+            raise ValueError("explicit paper event consumer required")
+        for name, value in (("stream_id", stream_id), ("event_id", event_id)):
+            if not isinstance(value, str) or not value or len(value) > 512:
+                raise ValueError(f"invalid {name}")
+        if predecessor is not None and (
+            not isinstance(predecessor, str) or not predecessor or len(predecessor) > 512
+        ):
+            raise ValueError("invalid predecessor")
+        if type(cash_delta_minor) is not int or abs(cash_delta_minor) >= 2**128:
+            raise ValueError("invalid paper cash delta")
+        if not isinstance(document, dict):
+            raise ValueError("paper document must be a mapping")
+        canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        if len(canonical.encode()) > 1024 * 1024:
+            raise ValueError("paper event document too large")
+        previous = predecessor or ""
+        wallet, counterparty = self.paper_account_ids(stream_id)
+        debit, credit = (counterparty, wallet) if cash_delta_minor >= 0 else (wallet, counterparty)
+        transfer_id = stable_accounting_id("ordivon:paper-event:cash", stream_id, event_id)
+        lock = int.from_bytes(
+            hashlib.sha256(("ordivon:paper-event:" + stream_id).encode()).digest()[:8],
+            "big", signed=True,
+        )
+
+        def commit(db: psycopg.Connection) -> tuple[LedgerApplyStatus, int]:
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (lock,))
+            old = db.execute(
+                "SELECT sequence,predecessor,document,cash_delta "
+                "FROM ordivon_capital.paper_event_receipts WHERE stream_id=%s AND event_id=%s",
+                (stream_id, event_id),
+            ).fetchone()
+            if old is not None:
+                if tuple(old[1:]) != (previous, canonical, cash_delta_minor):
+                    return LedgerApplyStatus.ID_CONFLICT, old[0]
+                if cash_delta_minor:
+                    observed = db.execute(
+                        "SELECT debit_id,credit_id,amount,operation,status,pending_id "
+                        "FROM ordivon_capital.transfers WHERE id=%s", (str(transfer_id),),
+                    ).fetchone()
+                    if observed != (str(debit), str(credit), abs(cash_delta_minor),
+                                    "IMMEDIATE", "POSTED", None):
+                        raise RuntimeError("paper receipt without matching cash settlement")
+                return LedgerApplyStatus.EXISTS, old[0]
+            head = self._paper_event_cursor(db, stream_id)
+            if previous != (head[1] if head else ""):
+                raise ValueError("paper event predecessor differs from committed cursor")
+            seq = head[0] + 1 if head else 1
+            if cash_delta_minor:
+                for aid in (wallet, counterparty):
+                    if self._create_account_in_transaction(db, AccountingAccount(aid)) not in (
+                        LedgerApplyStatus.CREATED, LedgerApplyStatus.EXISTS,
+                    ):
+                        raise RuntimeError("paper account identity conflict")
+                if self._apply_in_transaction(
+                    db, transfer_id=transfer_id, debit_account_id=debit,
+                    credit_account_id=credit, amount=abs(cash_delta_minor),
+                    operation="IMMEDIATE", pending_id=0,
+                ) != LedgerApplyStatus.CREATED:
+                    raise RuntimeError("unreceipted paper cash identity")
+            db.execute(
+                "INSERT INTO ordivon_capital.paper_event_receipts "
+                "(stream_id,sequence,event_id,predecessor,document,cash_delta) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                (stream_id, seq, event_id, previous, canonical, cash_delta_minor),
+            )
+            return LedgerApplyStatus.CREATED, seq
+
+        return self._atomic(commit)
 
     def apply_immediate_transfer(
         self, *, transfer_id: int, debit_account_id: int,
