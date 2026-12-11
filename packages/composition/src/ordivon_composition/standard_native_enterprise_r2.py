@@ -71,13 +71,19 @@ def _validated_dogfood() -> tuple[dict[str, Any], dict[str, Any]]:
             fail(f"dogfood invariant false: {key}")
     if obs.get("universalVerdictNormalizationApplied") is not False:
         fail("universal verdict normalization must remain false")
-    if obs.get("sharedVerdictStatuses") != ["PASS"]:
-        fail(f"unexpected cross-domain verdict intersection: {obs.get('sharedVerdictStatuses')}")
+    vocabularies = [set(case["verdict"]["summary"]) for case in by_id.values()]
+    shared = set.intersection(*vocabularies)
+    union = set.union(*vocabularies)
+    if len({frozenset(vocabulary) for vocabulary in vocabularies}) != len(vocabularies):
+        fail("domain verdict vocabularies are not distinct")
+    if shared != {"PASS"} or obs.get("sharedVerdictStatuses") != sorted(shared):
+        fail("unexpected cross-domain verdict intersection")
 
     statuses = obs.get("unionVerdictStatuses", [])
     if not isinstance(statuses, list) or not all(isinstance(v, str) for v in statuses):
         fail("unionVerdictStatuses must be a list of strings")
-    union = set(statuses)
+    if len(statuses) != len(union) or set(statuses) != union:
+        fail("recorded verdict union differs from domain summaries")
     expected_distinctive = {
         "EXTERNAL_ASSERTION_REQUIRED",
         "NOT_CLAIMED",
