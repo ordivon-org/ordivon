@@ -307,3 +307,58 @@ def test_capability_standing_rejects_malformed_structured_context():
         GatewayExecutionPort(MalformedStructuredContextGateway()).capability_standing(
             'execution.windows'
         )
+
+def test_owner_configured_wait_reaches_terminal_and_retains_read_only_recovery():
+    client = FakeGateway()
+    port = GatewayExecutionPort(client, observation_wait_ms=5000)
+    result = port.resolve_terminal(request())
+    assert result is not None
+    assert result.native_id == "job-1"
+    assert port.read_stderr(result) == "stderr evidence\n"
+    gets = [args for name, args in client.calls if name == "execution.get"]
+    assert len(gets) == 1
+    assert gets[0]["waitMs"] == 5000
+    assert gets[0]["requestId"] == request().request_id
+    assert gets[0]["capability"] == request().capability
+    assert all(name != "execution.submit" for name, _ in client.calls)
+
+
+def test_owner_recovery_does_not_accept_terminal_unsettled_delivery():
+    class UnsettledGateway(FakeGateway):
+        def call_tool(self, name, arguments):
+            error, result = super().call_tool(name, arguments)
+            if name == "execution.get":
+                result["delivery_disposition"] = "in_progress"
+                result["recovery_required"] = False
+            return error, result
+
+    client = UnsettledGateway()
+    with pytest.raises(GatewayExecutionAmbiguous):
+        GatewayExecutionPort(client, observation_wait_ms=5000).resolve_terminal(request())
+    assert [name for name, _ in client.calls] == ["execution.resolve", "execution.get"]
+
+
+def test_owner_recovery_rejects_incomplete_artifact_projection():
+    class IncompleteGateway(FakeGateway):
+        def call_tool(self, name, arguments):
+            error, result = super().call_tool(name, arguments)
+            if name == "execution.get":
+                result["artifact_projection_complete"] = False
+            return error, result
+
+    client = IncompleteGateway()
+    with pytest.raises(GatewayExecutionAmbiguous):
+        GatewayExecutionPort(client, observation_wait_ms=5000).resolve_terminal(request())
+    assert [name for name, _ in client.calls] == ["execution.resolve", "execution.get"]
+
+def test_owner_single_recovery_observation_does_not_sleep_after_last_attempt(monkeypatch):
+    from ordivon_harness import gateway_execution_port
+
+    def no_sleep(seconds):
+        raise AssertionError(f"unnecessary sleep after last observation: {seconds}")
+
+    monkeypatch.setattr(gateway_execution_port.time, "sleep", no_sleep)
+    client = FakeGateway(working_observations=1)
+    with pytest.raises(GatewayExecutionAmbiguous):
+        GatewayExecutionPort(client, observation_wait_ms=5000).resolve_terminal(request())
+    assert [name for name, _ in client.calls] == ["execution.resolve", "execution.get"]

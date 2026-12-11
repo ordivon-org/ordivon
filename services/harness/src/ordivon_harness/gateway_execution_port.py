@@ -109,11 +109,15 @@ class GatewayExecutionPort:
         *,
         max_observations: int = 4096,
         poll_interval_seconds: float = 0.25,
+        observation_wait_ms: int = 0,
     ) -> None:
         if max_observations < 1:
             raise ValueError('max_observations must be positive')
         if not 0 <= poll_interval_seconds <= 5:
             raise ValueError('poll_interval_seconds must be between 0 and 5')
+        if type(observation_wait_ms) is not int or not 0 <= observation_wait_ms <= 30_000:
+            raise ValueError('observation_wait_ms must be between 0 and 30000')
+        self.observation_wait_ms = observation_wait_ms
         self.client = client
         self.max_observations = max_observations
         self.poll_interval_seconds = poll_interval_seconds
@@ -228,45 +232,8 @@ class GatewayExecutionPort:
             _field(resolution, 'operation_ref', 'operationRef'), 'operationRef'
         )
         native_id = _required_text(_field(resolution, 'native_id', 'nativeId'), 'nativeId')
-        observed = self._call(
-            'execution.get', {'operationRef': operation_ref, 'eventLimit': 10}
-        )
-        observed_native = _required_text(
-            _field(observed, 'native_id', 'nativeId'), 'observation nativeId'
-        )
-        if observed_native != native_id:
-            raise GatewayExecutionError('Gateway resolution changed native execution identity')
-        terminal = _field(observed, 'terminal', 'terminal')
-        if terminal is not True:
-            if terminal is False:
-                raise GatewayExecutionAmbiguous(
-                    'resolved Gateway execution is not terminal; observation-only retry required'
-                )
-            raise GatewayExecutionError('Gateway observation omitted terminal')
-        artifact_ids = _field(observed, 'artifact_ids', 'artifactIds') or []
-        if not isinstance(artifact_ids, list) or any(
-            not isinstance(item, str) for item in artifact_ids
-        ):
-            raise GatewayExecutionError('Gateway observation artifact ids are invalid')
-        exit_code = _field(observed, 'exit_code', 'exitCode')
-        if exit_code is not None and type(exit_code) is not int:
-            raise GatewayExecutionError('Gateway observation exit code is invalid')
-        recovery = _field(observed, 'recovery_required', 'recoveryRequired')
-        if recovery is None:
-            recovery = False
-        if not isinstance(recovery, bool):
-            raise GatewayExecutionError('Gateway observation recoveryRequired is invalid')
-        if recovery:
-            raise GatewayExecutionAmbiguous(
-                'resolved Gateway execution is process-terminal but delivery reconciliation is still required; observation-only retry required'
-            )
-        return GatewayExecutionResult(
-            operation_ref=operation_ref,
-            native_id=native_id,
-            state=_required_text(observed.get('state'), 'execution state'),
-            exit_code=exit_code,
-            artifact_ids=tuple(artifact_ids),
-            recovery_required=recovery,
+        return self._observe_terminal(
+            request, operation_ref, native_id, max_observations=1
         )
 
     def execute(self, request: GatewayExecutionRequest) -> GatewayExecutionResult:
@@ -280,41 +247,107 @@ class GatewayExecutionPort:
             )
             native_id = _required_text(_field(receipt, 'native_id', 'nativeId'), 'nativeId')
 
+        return self._observe_terminal(
+            request, operation_ref, native_id, max_observations=self.max_observations
+        )
+
+    def _observe_terminal(
+        self, request: GatewayExecutionRequest, operation_ref: str, native_id: str,
+        *, max_observations: int,
+    ) -> GatewayExecutionResult:
         last: dict[str, JsonValue] | None = None
         execution_budget = (request.timeout_ms or 60_000) / 1000 + 15.0
         deadline = time.monotonic() + execution_budget
-        for _ in range(self.max_observations):
-            last = self._call(
-                'execution.get',
-                {'operationRef': operation_ref, 'eventLimit': 10},
-            )
+        def pace_retry(started: float, index: int) -> bool:
+            # Fast unchanged or terminal-but-unsettled projections can
+            # still return immediately. Preserve pacing, but do not add
+            # a second wait after a blocking Owner observation.
+            if index + 1 >= max_observations:
+                return False
+            now = time.monotonic()
+            remaining = deadline - now
+            if remaining <= 0:
+                return False
+            delay = min(remaining, self.poll_interval_seconds - (now - started))
+            if delay > 0:
+                time.sleep(delay)
+            return True
+
+        for index in range(max_observations):
+            started = time.monotonic()
+            remaining = deadline - started
+            if remaining <= 0:
+                break
+            arguments: dict[str, JsonValue] = {
+                'operationRef': operation_ref,
+                'eventLimit': 10,
+                'requestId': request.request_id,
+                'capability': request.capability,
+            }
+            # Delegate waiting to the existing Owner change-or-terminal
+            # observation. A caller must bind this to its transport budget.
+            wait_ms = min(self.observation_wait_ms, int(remaining * 1000))
+            if wait_ms:
+                arguments['waitMs'] = wait_ms
+            last = self._call('execution.get', arguments)
+
+
+            if _field(last, 'operation_ref', 'operationRef') != operation_ref:
+                raise GatewayExecutionError('Gateway observation changed operation identity')
             observed_native = _required_text(
                 _field(last, 'native_id', 'nativeId'), 'observation nativeId'
             )
             if observed_native != native_id:
                 raise GatewayExecutionError('Gateway observation changed native execution identity')
             terminal = _field(last, 'terminal', 'terminal')
+            delivery = _field(last, 'delivery_disposition', 'deliveryDisposition')
             if terminal is True:
-                artifact_ids = _field(last, 'artifact_ids', 'artifactIds') or []
-                if not isinstance(artifact_ids, list) or any(
-                    not isinstance(item, str) for item in artifact_ids
+                # The physical Runner can finish before durable Gateway
+                # delivery. Process completion alone is not consumer evidence.
+                if delivery not in {
+                    'committed', 'reconciliation_required', 'unknown', 'in_progress'
+                }:
+                    raise GatewayExecutionError('Gateway terminal delivery disposition is invalid')
+                recovery = _field(last, 'recovery_required', 'recoveryRequired')
+                if type(recovery) is not bool:
+                    raise GatewayExecutionError('Gateway observation recoveryRequired is invalid')
+                if recovery or delivery != 'committed':
+                    if not pace_retry(started, index):
+                        break
+                    continue
+                projection_complete = _field(
+                    last, 'artifact_projection_complete', 'artifactProjectionComplete'
+                )
+                if type(projection_complete) is not bool:
+                    raise GatewayExecutionError(
+                        'Gateway artifact projection completeness is invalid'
+                    )
+                if not projection_complete:
+                    # Physical terminal and durable delivery do not guarantee the
+                    # projection of exact artifact identities. Observation may
+                    # converge; it must never trigger a second execution.submit.
+                    if not pace_retry(started, index):
+                        break
+                    continue
+                artifact_ids = _field(last, 'artifact_ids', 'artifactIds')
+                if (
+                    not isinstance(artifact_ids, list)
+                    or any(not isinstance(item, str) or not item.strip() for item in artifact_ids)
+                    or len(set(artifact_ids)) != len(artifact_ids)
                 ):
                     raise GatewayExecutionError('Gateway observation artifact ids are invalid')
+                artifact_count = _field(last, 'artifact_count', 'artifactCount')
+                if artifact_count is not None and (
+                    type(artifact_count) is not int
+                    or artifact_count < 0
+                    or artifact_count != len(artifact_ids)
+                ):
+                    raise GatewayExecutionError(
+                        'Gateway complete artifact count disagrees with exact ids'
+                    )
                 exit_code = _field(last, 'exit_code', 'exitCode')
                 if exit_code is not None and type(exit_code) is not int:
                     raise GatewayExecutionError('Gateway observation exit code is invalid')
-                recovery = _field(last, 'recovery_required', 'recoveryRequired')
-                if recovery is None:
-                    recovery = False
-                if not isinstance(recovery, bool):
-                    raise GatewayExecutionError('Gateway observation recoveryRequired is invalid')
-                if recovery:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    if self.poll_interval_seconds:
-                        time.sleep(min(self.poll_interval_seconds, remaining))
-                    continue
                 return GatewayExecutionResult(
                     operation_ref=operation_ref,
                     native_id=native_id,
@@ -325,14 +358,15 @@ class GatewayExecutionPort:
                 )
             if terminal is not False:
                 raise GatewayExecutionError('Gateway observation omitted terminal')
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if delivery == 'committed':
+                raise GatewayExecutionError('Gateway non-terminal observation contradicts committed delivery')
+            if delivery not in {None, 'reconciliation_required', 'unknown', 'in_progress'}:
+                raise GatewayExecutionError('Gateway observation has invalid delivery disposition')
+            if not pace_retry(started, index):
                 break
-            if self.poll_interval_seconds:
-                time.sleep(min(self.poll_interval_seconds, remaining))
         state = last.get('state') if isinstance(last, dict) else None
         raise GatewayExecutionAmbiguous(
-            f'Gateway execution remained non-terminal after bounded observation; state={state}'
+            f'Gateway execution remained non-terminal or delivery reconciliation required after bounded observation; state={state}'
         )
 
     def _read_text_artifact(

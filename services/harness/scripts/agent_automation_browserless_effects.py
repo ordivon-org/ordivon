@@ -115,7 +115,10 @@ class BrowserlessEffectAdapter:
             timeout_seconds=max(1.0, cfg.timeout_ms / 1000),
         )
         controller = UserBrowserGatewayController(
-            GatewayExecutionPort(client, max_observations=4096, poll_interval_seconds=0.25),
+            GatewayExecutionPort(
+                client, max_observations=4096, poll_interval_seconds=0.25,
+                observation_wait_ms=min(5_000, int(client.timeout_seconds * 500)),
+            ),
             UserBrowserGatewayConfig(
                 workspace_id=cfg.workspace_id,
                 powershell_path=cfg.powershell_path,
