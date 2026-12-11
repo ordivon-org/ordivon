@@ -19,12 +19,6 @@ from typing import Any
 import psycopg
 from psycopg.rows import dict_row
 
-try:
-    from sqlite_wake_turn_map import SQLiteWakeTurnMap
-except ModuleNotFoundError:
-    from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap
-
-
 class TurnEffectConflict(RuntimeError):
     pass
 
@@ -73,15 +67,24 @@ class PostgresTurnEffects:
         return (key, prompt, target, state, receipt, updated)
 
     @staticmethod
+    def _legacy_connection(source: Path, *, read_only: bool):
+        # The migration path alone needs the legacy connection authority.
+        try:
+            from sqlite_wake_turn_map import SQLiteWakeTurnMap
+        except ModuleNotFoundError:
+            from scripts.sqlite_wake_turn_map import SQLiteWakeTurnMap
+        legacy = object.__new__(SQLiteWakeTurnMap)
+        legacy.path = source
+        return legacy._connect(read_only=read_only)
+
+    @staticmethod
     def _legacy_rows(source: Path) -> list[tuple[str, str, str, str, str | None, int]]:
         source = Path(source)
         if not source.is_file() or source.is_symlink():
             raise TurnEffectConflict("exact legacy effects source missing")
         # Reuse the qualified legacy source-reader capability. Introducing a
         # second direct SQLite API would increase source debt before PG cutover.
-        legacy = object.__new__(SQLiteWakeTurnMap)
-        legacy.path = source
-        with closing(legacy._connect(read_only=True)) as db:
+        with closing(PostgresTurnEffects._legacy_connection(source, read_only=True)) as db:
             rows = db.execute(
                 "SELECT turn_request_id,prompt_digest,target_coordinate,state,"
                 "receipt_json,updated_at_ms FROM turn_effects ORDER BY turn_request_id"
@@ -171,9 +174,7 @@ class PostgresTurnEffects:
         source = Path(source)
         if not source.is_file() or source.is_symlink():
             raise TurnEffectConflict("exact legacy effects source missing")
-        legacy = object.__new__(SQLiteWakeTurnMap)
-        legacy.path = source
-        db = legacy._connect(read_only=False)
+        db = self._legacy_connection(source, read_only=False)
         source_committed = False
         with closing(db):
             db.execute("BEGIN IMMEDIATE")
@@ -254,7 +255,7 @@ class PostgresTurnEffects:
                         # admission fence changes; failure preserves PENDING.
                         if self._legacy_rows(source) != expected:
                             raise TurnEffectConflict("retired legacy effect source changed")
-                        with closing(legacy._connect(read_only=True)) as sealed_db:
+                        with closing(self._legacy_connection(source, read_only=True)) as sealed_db:
                             observed = dict(
                                 sealed_db.execute(
                                     "SELECT name,sql FROM sqlite_master WHERE type='trigger'"
@@ -299,23 +300,44 @@ class PostgresTurnEffects:
                 if marker != ("ACTIVE", None):
                     raise TurnEffectConflict("PG cutover already pending or sealed")
 
-    def _require_active(self, pg: psycopg.Connection) -> None:
-        pg.execute("SELECT pg_advisory_xact_lock_shared(%s)", (self._LOCK_KEY,))
+    @classmethod
+    def _require_active(cls, pg: psycopg.Connection) -> None:
+        pg.execute("SELECT pg_advisory_xact_lock_shared(%s)", (cls._LOCK_KEY,))
         marker = pg.execute(
             "SELECT state FROM ordivon_harness.turn_effect_cutover WHERE cutover_id='legacy'"
         ).fetchone()
         if marker is None or marker["state"] != "ACTIVE":
             raise TurnEffectConflict("PG effects cutover PENDING or not certified")
 
-    def get(self, turn_id: str) -> dict[str, Any] | None:
-        with psycopg.connect(self.dsn, row_factory=dict_row) as pg:
+    @classmethod
+    def read_existing(cls, dsn: str, turn_id: str) -> dict[str, Any] | None:
+        """Observe durable effect standing without initializing a writer."""
+        if not isinstance(dsn, str) or not dsn.strip():
+            raise ValueError("PostgreSQL effect reader requires an explicit DSN")
+        if not isinstance(turn_id, str) or not turn_id:
+            raise TurnEffectConflict("missing effect identity")
+        names = (
+            "turn_request_id", "prompt_digest", "target_coordinate",
+            "state", "receipt_json", "updated_at_ms",
+        )
+        with psycopg.connect(dsn, row_factory=dict_row) as pg:
             with pg.transaction():
-                self._require_active(pg)
-                row = pg.execute(
-                    "SELECT * FROM ordivon_harness.turn_effects WHERE turn_request_id=%s",
-                    (turn_id,),
-                ).fetchone()
-                return dict(row) if row else None
+                pg.execute("SET TRANSACTION READ ONLY")
+                cls._require_active(pg)
+                rows = pg.execute(
+                    "SELECT turn_request_id,prompt_digest,target_coordinate,state,"
+                    "receipt_json,updated_at_ms FROM ordivon_harness.turn_effects "
+                    "WHERE turn_request_id=%s", (turn_id,),
+                ).fetchmany(2)
+                if not rows:
+                    return None
+                if len(rows) != 1 or rows[0]["turn_request_id"] != turn_id:
+                    raise TurnEffectConflict("PostgreSQL effect observation identity ambiguous")
+                cls._validate_row(tuple(rows[0][name] for name in names))
+                return dict(rows[0])
+
+    def get(self, turn_id: str) -> dict[str, Any] | None:
+        return self.read_existing(self.dsn, turn_id)
 
     def claim_before_send(
         self, turn_id: str, prompt: str, target: str, *, now_ms: int | None = None

@@ -197,6 +197,38 @@ pub(super) fn load_pg_startup() -> Result<PgStartup, Box<dyn std::error::Error>>
         }
         None => required("ORDIVON_PG_DSN")?,
     };
+    // Normalize the executable allowlist once, at startup: an instance path
+    // under the Workspace store is widened to the generic store root, the
+    // list is deduplicated in canonical form, and every root must exist.
+    // A broken allowlist must fail before the Runtime advertises itself, not
+    // on every later request. See `executable_roots` for the policy.
+    let configured_executable_roots: Vec<PathBuf> =
+        serde_json::from_str(&required("ORDIVON_PG_EXECUTABLE_ROOTS_JSON")?)?;
+    let executable_workspace_store = store_root.join("workspaces");
+    let executable_roots = ordivon_runtime_core::normalize_executable_roots(
+        &configured_executable_roots,
+        Some(executable_workspace_store.as_path()),
+    )
+    .map_err(std::io::Error::other)?;
+    for (instance, generic) in &executable_roots.collapsed {
+        eprintln!(
+            "PG Runtime: instance executable root {} collapsed to generic Workspace root {}",
+            instance.display(),
+            generic.display()
+        );
+    }
+    // Authority is only useful if the operator can see what was accepted. The
+    // contained payload PATH is a separate policy default (job environment),
+    // not a projection of this list, so state both explicitly.
+    eprintln!(
+        "PG Runtime: executable roots [{}]; contained payload PATH defaults to /usr/bin:/bin unless the Job sets PATH",
+        executable_roots
+            .roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let config = PgRuntimeConfig {
         #[cfg(windows)]
         windows: windows_config(PathBuf::from(required("ORDIVON_PG_RUNNER")?))?,
@@ -230,9 +262,7 @@ pub(super) fn load_pg_startup() -> Result<PgStartup, Box<dyn std::error::Error>>
             workspace_uid: contained_workspace_owner.map(|(uid, _)| uid),
             workspace_gid: contained_workspace_owner.map(|(_, gid)| gid),
             runner_path: Some(PathBuf::from(required("ORDIVON_PG_RUNNER")?)),
-            allowed_executable_roots: serde_json::from_str(&required(
-                "ORDIVON_PG_EXECUTABLE_ROOTS_JSON",
-            )?)?,
+            allowed_executable_roots: executable_roots.roots.clone(),
             max_runtime_ms: 30 * 60 * 1000,
             max_output_bytes: 4 * 1024 * 1024,
         },

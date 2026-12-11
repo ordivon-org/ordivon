@@ -129,6 +129,14 @@ def _decide_turn_progress(
     budget: RunBudget,
 ) -> _TurnProgressDecision:
     """Derive progress from immutable inputs; Loop alone applies the decision."""
+    import os
+    binary = os.environ.get("ORDIVON_HARNESS_NATIVE_PROGRESS_BIN")
+    if binary is not None:
+        return _native_turn_progress(
+            binary, calls, turn_observations, observation_only_tool_names,
+            evidence_signatures, search_evidence,
+            prior_observation_only_turns, prior_no_progress_turns, budget,
+        )
     evidence = _advance_turn_evidence(
         calls,
         turn_observations,
@@ -153,6 +161,74 @@ def _decide_turn_progress(
             observation_only_turns=observation_only_turns,
         ),
     )
+
+
+def _native_turn_progress(
+    binary, calls, observations, names, signatures, search,
+    prior_observation, prior_no_progress, budget,
+) -> _TurnProgressDecision:
+    """Project source evidence identities, then let Rust own the pure transition.
+
+    This temporary selected transport never dispatches a Tool or retries via
+    Python on native failure. Canonical evidence identity remains source-owned.
+    """
+    import json
+    from pathlib import Path
+    import subprocess
+
+    if not Path(binary).is_absolute():
+        raise RuntimeError("selected native turn progress unavailable: absolute executable required")
+
+    def units(entries):
+        return [{"query": q, "path": p, "matches": sorted(matches)}
+                for (q, p), matches in sorted(entries)]
+
+    calls_by_id = {call.tool_call_id: call for call in calls}
+    projected = []
+    for observation in observations:
+        if observation.status != "observed":
+            continue
+        call = calls_by_id.get(observation.tool_call_id)
+        search_units = (
+            units(_search_evidence(call, observation))
+            if observation.tool_name == "search_workspace" and call is not None
+            else None
+        )
+        projected.append({
+            "name": observation.tool_name, "status": observation.status,
+            "signature": _observation_evidence_signature(observation),
+            "searchUnits": search_units,
+        })
+    request = {
+        "signatures": sorted(signatures), "search": units(search.items()),
+        "observations": projected, "observationOnlyNames": sorted(names),
+        "observationOnlyTurns": prior_observation, "noProgressTurns": prior_no_progress,
+        "maxObservationOnlyTurns": budget.max_observation_only_turns,
+        "maxNoProgressTurns": budget.max_no_progress_turns,
+    }
+    try:
+        result = subprocess.run(
+            [binary, "--turn-progress"], input=json.dumps(request, ensure_ascii=True),
+            text=True, capture_output=True, timeout=5, check=True, env={},
+        )
+        payload = json.loads(result.stdout)
+        if payload.get("ok") is not True:
+            raise ValueError("native progress unqualified")
+        value = payload["value"]
+        flags = [value[k] for k in ("observationOnly", "actionProgress", "newEvidence")]
+        counts = [value[k] for k in ("observationOnlyTurns", "noProgressTurns")]
+        if any(type(x) is not bool for x in flags) or any(type(x) is not int or x < 0 for x in counts):
+            raise ValueError("invalid native progress decision")
+        gate = value["gateReason"]
+        if gate is not None and not isinstance(gate, str):
+            raise ValueError("invalid native gate")
+        evidence = _TurnEvidenceTransition(
+            *flags, set(value["signatures"]),
+            {(u["query"], u["path"]): set(u["matches"]) for u in value["search"]},
+        )
+        return _TurnProgressDecision(evidence, *counts, gate)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise RuntimeError("selected native turn progress unavailable or unqualified") from exc
 
 
 def _retained_tool_calls(

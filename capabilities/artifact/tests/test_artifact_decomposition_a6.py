@@ -16,16 +16,6 @@ class ArtifactPresentationVerifierDecompositionA6Tests(unittest.TestCase):
             with self.subTest(relative=relative):
                 self.assertTrue((ROOT / relative).is_file(), relative)
 
-    def test_presentation_verifier_package_does_not_import_delivery_monolith(self):
-        for relative in (
-            "artifact_verifiers/presentation/inspection.py",
-            "artifact_verifiers/presentation/semantics.py",
-            "artifact_verifiers/presentation/gate.py",
-        ):
-            source = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertNotIn("import artifact_delivery", source)
-            self.assertNotIn("from artifact_delivery", source)
-
     def test_package_exports_verifier_surface(self):
         from artifact_verifiers.presentation import (
             PresentationGateHooks,

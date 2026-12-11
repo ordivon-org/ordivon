@@ -138,6 +138,17 @@ class NativeBuildCacheEvictionTests(unittest.TestCase):
                         self.assertTrue(cache.is_dir())
                         self.assertEqual(list((root / "lifecycle-receipts").iterdir()), [])
                         args.apply = True
+                        db.execute(
+                            "INSERT INTO workspace_consumer_claims "
+                            "(claim_id,principal,client_request_id,store_root,workspace_id,run_ref,source_repo,source_revision,source_state_digest,state,created_at_ms,updated_at_ms) "
+                            "VALUES('claim','test','claim-request',%s,'ws-cache','paused-run',%s,%s,%s,'held',%s,%s)",
+                            (str(root.resolve()), str(work), head, DIGEST, old, old),
+                        )
+                        with self.assertRaisesRegex(RuntimeError, "long-lived consumer Claims"):
+                            evict.run(args)
+                        self.assertTrue(cache.is_dir())
+                        self.assertEqual(list((root / "lifecycle-receipts").iterdir()), [])
+                        db.execute("UPDATE workspace_consumer_claims SET state='released' WHERE claim_id='claim'")
                         db.execute("UPDATE concurrency_reservations SET state='held_orphaned'")
                         with self.assertRaisesRegex(RuntimeError, "recent, unresolved, held"):
                             evict.run(args)
@@ -149,6 +160,45 @@ class NativeBuildCacheEvictionTests(unittest.TestCase):
                         self.assertTrue(cache.is_dir())
                         db.execute("UPDATE jobs SET resolution='succeeded'")
                         self.assertEqual(list((root / "lifecycle-receipts").iterdir()), [])
+                        # Dirty source must not qualify whole-cache removal. The
+                        # explicitly scoped rustc cache can be detached while
+                        # preserving the source, debug binary and other outputs.
+                        incremental = cache / "cargo/debug/incremental"
+                        crate = incremental / "fixture-123abc"
+                        session = crate / "s-123abc-456def-789ghi"
+                        session.mkdir(parents=True)
+                        (session / "dep-graph.bin").write_bytes(b"rebuildable graph")
+                        (crate / "s-123abc-456def.lock").touch()
+                        (cache / "cargo/debug/unique-binary").write_bytes(b"keep")
+                        (work / "source.txt").write_text("dirty source", encoding="utf-8")
+                        reply["dirty"] = True
+                        with self.assertRaisesRegex(RuntimeError, "Workspace witness changed"):
+                            evict.run(args)
+                        args.incremental_only = True
+                        args.apply = False
+                        reply["sourceStateDigest"] = "sha256:" + "c" * 64
+                        with self.assertRaisesRegex(RuntimeError, "Workspace witness changed"):
+                            evict.run(args)
+                        reply["sourceStateDigest"] = DIGEST
+                        args.apply = False
+                        self.assertEqual(evict.run(args)["cacheScope"], "cargo-debug-incremental")
+                        args.apply = True
+                        with self.assertRaisesRegex(ValueError, "stable --operation-id"):
+                            evict.run(args)
+                        args.operation_id = str(uuid.uuid4())
+                        # Native PG/Git/FS effect is exercised in the existing
+                        # Rust integration fixture; here forbid legacy fallback.
+                        with patch.object(evict, "native_incremental_apply",
+                                          return_value={"effect": "evicted"}) as native:
+                            self.assertEqual(evict.run(args)["effect"], "evicted")
+                            native.assert_called_once()
+                        self.assertTrue(incremental.is_dir())
+                        self.assertEqual(observations, [])
+                        args.operation_id = None
+                        observations.clear()
+                        (work / "source.txt").write_text("source", encoding="utf-8")
+                        reply["dirty"] = False
+                        args.incremental_only = False
                         with (
                             patch.object(evict.os, "rename", side_effect=rename_under_fence),
                             patch.object(evict.shutil, "rmtree", side_effect=unlink_outside_fence),

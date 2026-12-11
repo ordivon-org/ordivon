@@ -2,40 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
 
-WRITE_CAPABLE_PERMISSION_FIELDS = (
-    "enable_withdrawals",
-    "enable_internal_transfer",
-    "enable_margin",
-    "enable_futures",
-    "permits_universal_transfer",
-    "enable_vanilla_options",
-    "enable_fix_api_trade",
-    "enable_spot_and_margin_trading",
-    "enable_portfolio_margin_trading",
-)
-
 
 class BinanceUsdmPrivateCaptureError(RuntimeError):
     pass
-
-
-def permission_gate(permission: dict[str, Any]) -> dict[str, Any]:
-    reading = permission.get("enable_reading") is True
-    writes = {name: permission.get(name) is True for name in WRITE_CAPABLE_PERMISSION_FIELDS}
-    safe = reading and not any(writes.values())
-    return {
-        "safe": safe,
-        "enableReading": reading,
-        "writeCapablePermissions": writes,
-        "ipRestrict": permission.get("ip_restrict"),
-        "createTime": permission.get("create_time"),
-    }
 
 
 def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
@@ -49,20 +25,13 @@ def _call(name: str, fn: Callable[..., Any], **kwargs: Any) -> dict[str, Any]:
         }
 
 
-def capture(
-    *,
-    symbol: str,
-    credential_dir: Path,
-    wallet_proxy_host: str = "127.0.0.1",
-    wallet_proxy_port: int = 19290,
-    usdm_proxy_host: str = "127.0.0.1",
-    usdm_proxy_port: int = 19287,
-) -> dict[str, Any]:
+def _open_observer(
+    credential_dir: Path, *, usdm_proxy_host: str, usdm_proxy_port: int, retries: int | None = None,
+) -> Any:
     from binance_common.configuration import ConfigurationRestAPI
     from binance_sdk_derivatives_trading_usds_futures.derivatives_trading_usds_futures import (
         DerivativesTradingUsdsFutures,
     )
-    from binance_sdk_wallet.wallet import Wallet
 
     api_key_path = credential_dir / "api_key"
     private_key_path = credential_dir / "private.pem"
@@ -74,20 +43,68 @@ def capture(
     if not api_key or not private_key:
         raise BinanceUsdmPrivateCaptureError("bound observer credential files are empty")
 
-    wallet = Wallet(
+    api = DerivativesTradingUsdsFutures(
         config_rest_api=ConfigurationRestAPI(
             api_key=api_key,
             api_secret=None,
             private_key=private_key,
             timeout=10_000,
-            proxy={"protocol": "http", "host": wallet_proxy_host, "port": wallet_proxy_port},
+            **({} if retries is None else {"retries": retries}),
+            proxy={"protocol": "http", "host": usdm_proxy_host, "port": usdm_proxy_port},
         )
     ).rest_api
+    if retries == 0:  # Only the one-operation read-access observer uses the no-retry constructor.
+        # The locked upstream account client shares this requests.Session with its account API.
+        # Reject redirections before a second send; do not accept ambient HTTP proxy or CA overrides.
+        api._session.max_redirects = 0
+        api._session.trust_env = False
+    return api
 
-    permission_call = _call("get_api_key_permission", wallet.get_api_key_permission, recv_window=5000)
-    permission = permission_call.get("data") if permission_call.get("ok") else None
-    gate = permission_gate(permission if isinstance(permission, dict) else {})
 
+def _read_access_standing(bound: Path) -> str:
+    """Check just the signed account-config GET. Do not emit provider data or error text."""
+    try:
+        usdm = _open_observer(bound, usdm_proxy_host="127.0.0.1", usdm_proxy_port=19287, retries=0)
+    except BinanceUsdmPrivateCaptureError:
+        return "BOUND_OBSERVER_MATERIAL_UNAVAILABLE"
+    except ImportError:
+        return "OFFICIAL_SDK_UNAVAILABLE"
+    except Exception:
+        return "OBSERVER_CLIENT_SETUP_FAILED"
+    try:
+        response = usdm.futures_account_configuration(recv_window=5000)
+        if response.status == 200:
+            config = unwrap_sdk_oneof(response.data())
+            # The SDK allows an empty model. False permissions are still a successful read.
+            if isinstance(config, dict) and (
+                any(type(config.get(k)) is bool for k in
+                    ("can_trade", "can_deposit", "can_withdraw", "dual_side_position", "multi_assets_margin"))
+                or any(type(config.get(k)) is int for k in ("fee_tier", "update_time", "trade_group_id"))
+            ):
+                return "SIGNED_READ_CONFIRMED"
+        return "SIGNED_READ_RESPONSE_UNRECOGNIZED"
+    except Exception as exc:
+        return {
+            "UnauthorizedError": "SIGNED_REQUEST_UNAUTHORIZED",
+            "ForbiddenError": "SIGNED_REQUEST_FORBIDDEN",
+            "NetworkError": "SIGNED_READ_NETWORK_FAILED",
+            "TooManyRequestsError": "SIGNED_REQUEST_RATE_LIMITED",
+            "RateLimitBanError": "SIGNED_REQUEST_RATE_LIMITED",
+            "BadRequestError": "SIGNED_REQUEST_REJECTED",
+            "ServerError": "SIGNED_READ_PROVIDER_FAILED",
+        }.get(type(exc).__name__, "SIGNED_READ_NOT_CONFIRMED")
+
+
+def capture(
+    *,
+    symbol: str,
+    credential_dir: Path,
+    usdm_proxy_host: str = "127.0.0.1",
+    usdm_proxy_port: int = 19287,
+) -> dict[str, Any]:
+    usdm = _open_observer(
+        credential_dir, usdm_proxy_host=usdm_proxy_host, usdm_proxy_port=usdm_proxy_port,
+    )
     envelope: dict[str, Any] = {
         "schemaVersion": 2,
         "kind": "ordivon.capital.trading.binance-usdm-private-observer",
@@ -95,36 +112,14 @@ def capture(
         "product": "USDⓈ-M_FUTURES",
         "symbol": symbol,
         "officialSdk": {
-            "wallet": "binance-sdk-wallet==13.4.0",
             "usdm": "binance-sdk-derivatives-trading-usds-futures==17.4.0",
         },
         "credentialBinding": "RUNTIME_DIGEST_BOUND_INPUT_AUTHORITY",
-        "permission": permission_call,
-        "permissionGate": gate,
         "calls": {},
-        "standing": "PERMISSION_NOT_VERIFIED",
+        "standing": "USER_DATA_GET_PENDING",
         "privateAccountDataUsed": False,
         "externalFinancialWriteAttempted": False,
     }
-
-    if not gate["safe"]:
-        envelope["standing"] = (
-            "PERMISSION_NOT_READ_ONLY"
-            if permission_call.get("ok")
-            else "PERMISSION_QUERY_FAILED"
-        )
-        return envelope
-
-    # Only after the API key is proven read-only do we touch USD-M private USER_DATA.
-    usdm = DerivativesTradingUsdsFutures(
-        config_rest_api=ConfigurationRestAPI(
-            api_key=api_key,
-            api_secret=None,
-            private_key=private_key,
-            timeout=10_000,
-            proxy={"protocol": "http", "host": usdm_proxy_host, "port": usdm_proxy_port},
-        )
-    ).rest_api
 
     calls = {
         "account_information_v3": _call(
@@ -175,6 +170,15 @@ def capture(
         ),
     }
     envelope["calls"].update(calls)
+    # Ask the venue what this key may do. A successful GET is not a grant set.
+    # The wallet egress route is chosen inside the attestation module.
+    from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
+
+    envelope["credentialRestrictions"] = probe_or_unavailable(
+        credential_dir,
+        proxy_host=usdm_proxy_host,
+    )
+
     required = (
         "account_information_v3",
         "futures_account_balance_v3",
@@ -185,14 +189,14 @@ def capture(
         "position_information_v3",
         "current_all_open_orders",
     )
-    envelope["privateAccountDataUsed"] = True
+    envelope["privateAccountDataUsed"] = any(call["ok"] for call in calls.values())
     envelope["standing"] = (
         "READ_ONLY_PRIVATE_REALITY_CAPTURED"
         if all(calls[name]["ok"] for name in required)
-        else "READ_ONLY_PERMISSION_VERIFIED_PARTIAL_PRIVATE_REALITY"
+        else "READ_ONLY_PRIVATE_REALITY_PARTIAL"
+        if envelope["privateAccountDataUsed"] else "USER_DATA_GET_FAILED"
     )
     return envelope
-
 
 
 def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
@@ -217,7 +221,6 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
         "product": "USDⓈ-M_FUTURES",
         "symbol": result.get("symbol"),
         "standing": result.get("standing"),
-        "permissionGate": result.get("permissionGate"),
         "callStatus": {
             name: {
                 "ok": call.get("ok") is True,
@@ -251,14 +254,21 @@ def qualification_summary(result: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--symbol", default="SNDKUSDT")
-    parser.add_argument(
-        "--credential-dir",
-        type=Path,
-        default=Path("/run/ordivon/inputs/binance-observer"),
-    )
+    parser.add_argument("--credential-dir", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--check-read-access", action="store_true",
+                        help="one signed account-config GET using bound observer materials; status only")
     args = parser.parse_args()
-    result = capture(symbol=args.symbol, credential_dir=args.credential_dir)
+    bound_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    bound = Path(bound_dir) if bound_dir else Path("/run/ordivon/inputs/binance-observer")
+    if args.check_read_access:
+        if args.credential_dir is not None or args.output is not None:
+            parser.error("--check-read-access only uses bound credentials and does not write a report")
+        standing = _read_access_standing(bound)
+        print(json.dumps({"method": "futures_account_configuration", "standing": standing,
+                          "externalFinancialWriteAttempted": False}, sort_keys=True))
+        return 0 if standing == "SIGNED_READ_CONFIRMED" else 3
+    result = capture(symbol=args.symbol, credential_dir=args.credential_dir or bound)
     rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -39,12 +39,33 @@ function Assert-CandidateBoundary {
     if ($Endpoint -eq $ProductionEndpoint -or $Endpoint -match ':8897(?:/|$)') {
         throw 'Windows PG acceptance refuses the production MCP endpoint.'
     }
-    if ($ExpectedNodeId -eq $ProductionNodeId) {
+    if ($ExpectedNodeId -eq $ProductionNodeId -or $ExpectedNodeId -eq 'windows-main-pg') {
         throw 'Windows PG acceptance refuses the production node identity.'
     }
     if ($ServiceName -notmatch 'Candidate' -or $ServiceName -match 'R6') {
         throw 'Windows PG acceptance requires an explicitly candidate-scoped service name.'
     }
+}
+
+# Bind readback to the registered process and its exact loopback listener.
+function Get-PgReadbackInstance {
+    if ($ServiceName -notmatch '^[a-zA-Z0-9_.-]{1,96}$') { throw 'Invalid PG SCM identity.' }
+    $svc = Get-CimInstance Win32_Service -Filter ("Name='" + $ServiceName + "'") -ErrorAction Stop
+    if (-not $svc -or $svc.State -ne 'Running' -or $svc.ProcessId -le 0) { throw 'No running PG SCM process.' }
+    $cmd = [regex]::Match([string]$svc.PathName, '^\s*(?:"([^"]+)"|([^\s"]+))')
+    $image = if ($cmd.Groups[1].Success) { $cmd.Groups[1].Value } else { $cmd.Groups[2].Value }
+    $proc = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [uint32]$svc.ProcessId) -ErrorAction Stop
+    if (-not $proc -or -not $proc.CreationDate -or -not $proc.ExecutablePath -or
+        -not [IO.Path]::IsPathRooted($image) -or [IO.Path]::GetFileName($image) -ine 'ordivon-runtime-pg.exe' -or
+        $proc.ExecutablePath -ine $image) { throw 'PG SCM image does not match its live process.' }
+    $port = ([Uri]$Endpoint).Port
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalAddress '127.0.0.1' -LocalPort $port -ErrorAction Stop)
+    if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $svc.ProcessId) { throw 'PG SCM process does not own the exact MCP listener.' }
+    return ('{0}:{1}:{2}' -f $svc.ProcessId, $proc.CreationDate.ToUniversalTime().Ticks, $image)
+}
+
+function Assert-PgReadbackInstance {
+    if ((Get-PgReadbackInstance) -cne $script:PgReadbackInstance) { throw 'PG SCM instance changed during readback.' }
 }
 
 function Read-BearerToken {
@@ -97,7 +118,8 @@ function Invoke-McpRequest {
         params = $requestParams
     } | ConvertTo-Json -Depth 32 -Compress
 
-    $response = Invoke-WebRequest -UseBasicParsing -Method Post -Uri $Endpoint -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 10
+    if ($Mode -eq 'PgSession1Readback') { Assert-PgReadbackInstance }
+    $response = Invoke-WebRequest -MaximumRedirection 0 -UseBasicParsing -Method Post -Uri $Endpoint -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 10
 
     $text = [string]$response.Content
     if ($response.Headers['Content-Type'] -like 'text/event-stream*') {
@@ -605,7 +627,12 @@ function Invoke-PgSession1Readback {
     }
 }
 
-Assert-CandidateBoundary
+# Production may read a pre-existing receipt, never create a fixture or a Job.
+if ($Mode -eq 'PgSession1Readback' -and $ServiceName -ieq 'OrdivonRuntimePg') {
+    if ($ExpectedNodeId -cne 'windows-main-pg' -or $Endpoint -match ':8897(?:/|$)') {
+        throw 'Refusing an unbound production PG readback.'
+    }
+} else { Assert-CandidateBoundary }
 if ($Mode -in @('PrepareFixture', 'WorkspaceCwdAdmission') -and
     -not [IO.Path]::IsPathRooted($AcceptanceRoot)) {
     throw 'An absolute AcceptanceRoot is required for fixture operations.'
@@ -615,6 +642,7 @@ if ($Mode -ne 'PrepareFixture') {
         [string]::IsNullOrWhiteSpace($ExpectedNodeId)) {
         throw 'An exact loopback MCP endpoint and expected PG node are required.'
     }
+    if ($Mode -eq 'PgSession1Readback') { $script:PgReadbackInstance = Get-PgReadbackInstance }
     $script:BearerToken = Read-BearerToken
 }
 
@@ -634,6 +662,8 @@ switch ($Mode) {
         } | ConvertTo-Json -Depth 16
     }
     'PgSession1Readback' {
-        (Invoke-PgSession1Readback) | ConvertTo-Json -Depth 16
+        $receipt = Invoke-PgSession1Readback
+        Assert-PgReadbackInstance
+        $receipt | ConvertTo-Json -Depth 16
     }
 }

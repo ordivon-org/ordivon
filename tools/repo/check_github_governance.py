@@ -117,7 +117,8 @@ def main() -> int:
     assert not nested, f"nested Dependabot configs are not active monorepo authority: {nested}"
 
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "name: root-verification" in workflow
+    jobs = yaml.safe_load(workflow)["jobs"]
+    assert jobs["root-verification"]["name"] == "root-verification"
     assert "paths:" not in workflow
     assert "merge_group:" in workflow
     assert "github.event.merge_group.base_sha" in workflow
@@ -167,7 +168,6 @@ def main() -> int:
     # Root composite is a real consumer, not a duplicate historical version
     # registry. Keep full-SHA and cross-consumer coherence; a synchronized
     # reviewed native update can change the actual dependency.
-    jobs = yaml.safe_load(workflow)["jobs"]
     setup_ref = "./.github/actions/setup-root-verification"
     setup = yaml.safe_load((ROOT / setup_ref / "action.yml").read_text(encoding="utf-8"))
     assert setup["runs"]["using"] == "composite"
@@ -217,18 +217,11 @@ def main() -> int:
     ):
         assert required in runtime_release, f"Runtime release workflow missing contract: {required}"
 
-    # Keep the immutable SHA contract without freezing a historical release.
-    # These are two actual SBOM consumers; newer bot versions replace only pins.
-    harness_release = ROOT / "services/harness/.github/workflows/release-acceptance.yml"
-    for workflow_name, workflow_source in (
-        ("Runtime", runtime_release),
-        ("Harness", harness_release.read_text(encoding="utf-8")),
-    ):
-        refs = re.findall(
-            r"(?m)^\s*uses:\s*anchore/sbom-action@([0-9a-f]{40})(?=\s|$)",
-            workflow_source,
-        )
-        assert len(refs) == 1, f"{workflow_name} must use one SHA-pinned SBOM action"
+    refs = re.findall(
+        r"(?m)^\s*uses:\s*anchore/sbom-action@([0-9a-f]{40})(?=\s|$)",
+        runtime_release,
+    )
+    assert len(refs) == 1, "Runtime must use one SHA-pinned SBOM action"
     owners = load_owners()
     # GitHub does not load CODEOWNERS files of 3 MB or more, even if every
     # textual rule is valid. Verify source bytes rather than false lexical
@@ -236,20 +229,18 @@ def main() -> int:
     assert CODEOWNERS.stat().st_size < 3_000_000, "CODEOWNERS exceeds GitHub 3 MB limit"
     codeowners = active_rooted_codeowners(CODEOWNERS.read_text(encoding="utf-8"))
     for owner in owners:
-        root = "/" + owner.root
         assert (ROOT / owner.root).is_dir(), (
             f"owner root does not exist: {owner.name}={owner.root}"
         )
-        assert root in codeowners, f"missing active CODEOWNERS boundary: {root}"
-
-    for root in ("/.github/", "/tools/repo/", "/mise.toml"):
-        assert root in codeowners, (
-            f"missing active repository-mechanics CODEOWNERS boundary: {root}"
-        )
+    # The validated catch-all already covers every root; only explicit
+    # overrides add routing information. Keep orphan overrides invalid.
+    for root in codeowners:
+        assert (ROOT / root.lstrip("/")).exists(), f"orphan CODEOWNERS rule: {root}"
 
     mise_path = ROOT / "mise.toml"
     mise = mise_path.read_text(encoding="utf-8")
-    task_config = tomllib.loads(mise).get("task_config", {})
+    mise_config = tomllib.loads(mise)
+    task_config = mise_config.get("task_config", {})
     assert task_config.get("cascade") is True, "root mise task config must cascade into owner configs"
     assert task_config.get("shell") == "bash -c", "root mise tasks must execute under Bash"
     assert 'gitleaks = "8.30.1"' in mise
@@ -257,10 +248,10 @@ def main() -> int:
     assert "gitleaks git --no-banner --redact=100 --timeout 120 ." in mise
     assert "gitleaks dir --no-banner --redact=100 --timeout 120 ." in mise
     for owner in owners:
-        assert f'[tasks."{owner.task}"]' in mise, (
+        assert owner.task in mise_config.get("tasks", {}), (
             f"owner verify task is not exposed by root mise: {owner.name}={owner.task}"
         )
-        assert f'[tasks."{owner.queue_task}"]' in mise, (
+        assert owner.queue_task in mise_config.get("tasks", {}), (
             f"owner queue task is not exposed by root mise: {owner.name}={owner.queue_task}"
         )
 

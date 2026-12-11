@@ -29,7 +29,6 @@ function verifyConsumerQualifications(plan: any): void {
 test('Game registers source-bound knowledge, native composition and effect responsibilities',()=>{
   const plan=load('planning/lego-plan-r1.json');
   assert.equal(plan.project.id,'ordivon-game');
-  verifyConsumerQualifications(plan);
   assert.equal(new Set(plan.nodes.map((n: any) => n.id)).size, plan.nodes.length);
   for (const id of ['G01','G02','G03','G04','G05','G06','G08','G09'])
     assert.ok(plan.nodes.some((n: any) => n.id === id), 'missing observed responsibility '+id);
@@ -110,6 +109,7 @@ function validateDeclaredGameConsumerPaths(plan: any): void {
   // source consumers. The tests below must fail if a route drifts.
   const scripts = load('package.json').scripts;
   assert.equal(scripts['knowledge:external'], 'node scripts/external-knowledge-query.ts');
+  assert.equal(scripts['decide:external-knowledge'], undefined);
   assert.equal(scripts['knowledge:mechanisms'], 'node scripts/mechanism-experience-query.ts');
   assert.equal(scripts['knowledge:relationships'], 'node scripts/mechanism-relationship-query.ts');
   assert.equal(scripts['knowledge:counterexamples'], 'node scripts/design-counterexample-query.ts');

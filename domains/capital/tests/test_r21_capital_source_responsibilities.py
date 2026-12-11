@@ -34,38 +34,34 @@ def _qualify_native_plan(plan: dict) -> None:
         for source in node["evidence"]:
             assert ".." not in Path(source).parts
             assert (CAPITAL / source).is_file(), (node["id"], source)
-        if node["id"] == "CA10":
-            assert node["formalQualification"] == "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN"
-            assert node["effectBoundary"] == "NON_LIVE_SOURCE_ONLY"
-            for consumer in node["consumerEvidence"]:
-                assert (CAPITAL / consumer["path"]).is_file()
-        elif node["id"] == "CA09":
-            assert node["effectBoundary"] == "NO_EXTERNAL_EFFECT"
-            assert node["formalQualification"] == (
-                "INTEGER_CONSERVATION_INVARIANTS_TESTED_NO_UNIVERSAL_PROOF"
-            )
+        allocation = node["id"] == "CA09"
+        assert node["effectBoundary"] == (
+            "NO_EXTERNAL_EFFECT" if allocation else "NON_LIVE_SOURCE_ONLY"
+        )
+        assert node["formalQualification"] == (
+            "INTEGER_CONSERVATION_INVARIANTS_TESTED_NO_UNIVERSAL_PROOF"
+            if allocation else "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN"
+        )
+        if allocation:
             assert {row["standing"] for row in node["consumerEvidence"]} == {
                 "NATIVE_REAL_READ_ONLY_CLI_CONSUMER",
                 "NATIVE_TEST_AND_INVARIANT_MATRIX",
             }
-            for consumer in node["consumerEvidence"]:
-                assert (CAPITAL / consumer["path"]).is_file()
-        else:
-            assert node["effectBoundary"] == "NON_LIVE_SOURCE_ONLY"
-            assert node["formalQualification"] == (
-                "ABSTRACT_AND_REAL_PROVIDER_REFINEMENT_UNKNOWN"
-            )
-            for consumer in node["consumerEvidence"]:
-                assert consumer["standing"] == "NATIVE_TEST_STATIC_CONSUMER_ONLY"
-                path = consumer["path"]
-                assert path.startswith("tests/")
-                tree = ast.parse((CAPITAL / path).read_text(encoding="utf-8"))
-                assert any(
-                    isinstance(row, ast.ImportFrom)
-                    and row.module
-                    and row.module.startswith("ordivon_capital.")
-                    for row in ast.walk(tree)
-                ), (node["id"], path)
+        for consumer in node["consumerEvidence"]:
+            path = consumer["path"]
+            if allocation or node["id"] == "CA10":
+                assert (CAPITAL / path).is_file()
+                continue
+            assert consumer["standing"] == "NATIVE_TEST_STATIC_CONSUMER_ONLY"
+            assert path.startswith("tests/")
+            tree = ast.parse((CAPITAL / path).read_text(encoding="utf-8"))
+            assert any(
+                isinstance(row, ast.ImportFrom)
+                and row.module
+                and row.module.startswith("ordivon_capital.")
+                for row in ast.walk(tree)
+            ), (node["id"], path)
+
 
 
 def _plan() -> dict:

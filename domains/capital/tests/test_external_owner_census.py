@@ -1,3 +1,4 @@
+import ast
 import importlib.util
 import json
 import subprocess
@@ -259,10 +260,17 @@ def test_canonical_docs_do_not_claim_nautilus_is_currently_admitted_owner():
 def test_market_core_source_tree_has_no_nautilus_imports():
     offenders = []
     for file in (ROOT / "src/ordivon_capital").rglob("*.py"):
-        text = file.read_text()
-        if "nautilus_trader" in text:
-            offenders.append(file.name)
-    assert offenders == []
+        tree = ast.parse(file.read_text(encoding="utf-8"), filename=str(file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                modules = [node.module or ""]
+            else:
+                continue
+            if any(name.split(".", 1)[0] == "nautilus_trader" for name in modules):
+                offenders.append((file.relative_to(ROOT).as_posix(), node.lineno))
+    assert not offenders, offenders
 
 
 def test_policy_owner_was_revoked_after_local_differential_win():

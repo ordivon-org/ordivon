@@ -79,7 +79,7 @@
 - [ ] Reuse existing `tools/formal/RecursiveLegoRefinement.lean` conditional non-consumer theorem instead of writing a duplicate deletion calculus.
 - [ ] State explicit assumptions for noninterference: Host-only SQL effect, closed/current consumer observation, natural-owner boundary; negative proof case when consumer closure is unknown.
 - [ ] Exercise actual PG Work CAS and readback under Hypothesis/state-machine tests where a generated operation sequence exposes a new failure.
-- [ ] Run `mise run formal:reply-source`, `formal:work-graph`, `formal:dag-theorem`, `formal:unicode-search` only for changed proof obligations; never infer PG installed currentness from a Lean theorem.
+- [ ] Run `mise run formal:reply-source`, `formal:dag-theorem`, `formal:unicode-search` only for changed proof obligations; never infer PG installed currentness from a Lean theorem.
 - [ ] Commit source-bound proof only if real implementation-refinement premise has been established.
 
 ## Task F1 — Retire dead documents and redundant declarations

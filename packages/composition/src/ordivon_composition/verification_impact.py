@@ -640,8 +640,7 @@ def select_impacted_obligations(
             status = "REUSE_CANDIDATE"
         statuses[identity] = status
     # Standard monotone worklist over the existing declared dependency graph.
-    # Each node can be raised at most twice in the three-element lattice, so
-    # unrelated proof nodes are not repeatedly rescanned on every change.
+    # Use descending ranks so a node is expanded only at its final standing.
     from collections import deque
 
     dependents: dict[str, set[str]] = {identity: set() for identity in statuses}
@@ -649,13 +648,40 @@ def select_impacted_obligations(
         for dependency in claim["dependsOn"]:
             dependents[dependency].add(identity)
 
-    pending = deque(sorted(identity for identity, status in statuses.items() if rank[status] > 0))
-    while pending:
-        dependency = pending.popleft()
-        for consumer in sorted(dependents[dependency]):
-            if rank[statuses[dependency]] > rank[statuses[consumer]]:
-                statuses[consumer] = statuses[dependency]
-                pending.append(consumer)
+    # Propagate stronger evidence first. Once a rank has closed, lower
+    # ranks cannot raise any of its members; every node is expanded once.
+    for standing in ("RECHECK_REQUIRED", "UNKNOWN"):
+        pending = deque(identity for identity in statuses if statuses[identity] == standing)
+        while pending:
+            dependency = pending.popleft()
+            for consumer in dependents[dependency]:
+                if rank[standing] > rank[statuses[consumer]]:
+                    statuses[consumer] = standing
+                    pending.append(consumer)
+
+    # Preserve unresolved causes even when a stronger standing dominates.
+    # Factor paths into edges rather than duplicating transitive cause sets.
+    causes = []
+    for kind, refs, action in (
+        ("OBSERVATION_UNRESOLVED", unknown - set(unindexed), "REOBSERVE_EXACT_REFERENCES"),
+        (
+            "DEPENDENCY_READSET_INCOMPLETE",
+            {identity for identity, claim in claims.items() if not claim["dependenciesComplete"]},
+            "QUALIFY_DEPENDENCY_READSET",
+        ),
+        ("RECURSIVE_ASSUMPTION", cyclic, "DISCHARGE_RECURSIVE_OBLIGATIONS"),
+    ):
+        if refs:
+            causes.append({"kind": kind, "refs": sorted(refs), "nextAction": action})
+    if unindexed:
+        causes.append(
+            {
+                "kind": "UNINDEXED_REFERENCE",
+                "refs": unindexed,
+                "nextAction": "QUALIFY_REFERENCE_MEMBERSHIP",
+                "scope": "ALL_OBLIGATIONS",
+            }
+        )
 
     projection = {
         "kind": "ordivon.task-local-obligation-impact",
@@ -663,6 +689,17 @@ def select_impacted_obligations(
         "standingByObligation": [
             {"id": identity, "standing": statuses[identity]} for identity in sorted(claims)
         ],
+        "resolutionFrontier": {
+            "causes": causes,
+            "affectedDependencyEdges": [
+                {"dependency": dependency, "consumer": consumer}
+                for consumer in sorted(claims)
+                for dependency in sorted(claims[consumer]["dependsOn"])
+                if rank[statuses[dependency]] > 0
+            ]
+            if causes
+            else [],
+        },
         "unindexedChangeRefs": unindexed,
         "cyclicObligationIds": sorted(cyclic),
         "derivedRelationChangedRefs": sorted(derived_relation_changes),

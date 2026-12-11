@@ -149,10 +149,7 @@ function Assert-Commitments {
             [string]::IsNullOrWhiteSpace($ExpectedSourceCommit)) {
             throw 'PG activation requires exact release-manifest provenance inputs.'
         }
-        $script:releaseProvenance=Get-OrdivonWindowsPgReleaseProvenance -ManifestPath $PgReleaseManifest -ExpectedSourceCommit $ExpectedSourceCommit -RuntimePath $PgBinary -LauncherPath $PgLauncher -ExpectedRuntimeSha256 $ExpectedPgSha256 -ExpectedLauncherSha256 $ExpectedLauncherSha256
-        if ($script:releaseProvenance.manifestSha256 -ine $ExpectedReleaseManifestSha256) {
-            throw 'PG release manifest digest changed after materialization.'
-        }
+        $script:releaseProvenance=Get-OrdivonWindowsPgReleaseProvenance -ManifestPath $PgReleaseManifest -ExpectedSourceCommit $ExpectedSourceCommit -RuntimePath $PgBinary -LauncherPath $PgLauncher -ExpectedRuntimeSha256 $ExpectedPgSha256 -ExpectedLauncherSha256 $ExpectedLauncherSha256 -ExpectedManifestSha256 $ExpectedReleaseManifestSha256
     }
     # Bind the operator's file commitments to the exact installed image paths.
     # Native SCM can omit quotes on whitespace-free paths.

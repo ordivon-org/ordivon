@@ -711,10 +711,11 @@ class GatewayMcpRuntimeAdapter:
         if terminal and not binding_confirmed:
             recovery = True
         artifact_ids = _gateway_field(observed, "artifact_ids", "artifactIds")
+        inventory_present = artifact_ids is not None
         if artifact_ids is None:
             artifact_ids = []
         if not isinstance(artifact_ids, list) or any(
-            not isinstance(item, str) or not item for item in artifact_ids
+            not isinstance(item, str) or not item.strip() for item in artifact_ids
         ):
             raise HarnessRuntimeClientError("Gateway artifactIds are invalid")
         if len(artifact_ids) != len(set(artifact_ids)):
@@ -744,7 +745,11 @@ class GatewayMcpRuntimeAdapter:
                 # until the exact consumer-visible artifact set is projected.
                 delivery = "reconciliation_required"
                 recovery = True
-            elif artifact_count is not None and artifact_count != len(artifact_ids):
+            elif not inventory_present:
+                raise HarnessRuntimeClientError(
+                    "Gateway complete artifactIds must be an explicit list"
+                )
+            elif artifact_count != len(artifact_ids):
                 raise HarnessRuntimeClientError(
                     "Gateway artifact count differs from exact artifact identities"
                 )
@@ -1023,8 +1028,12 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
                 kind=ToolBridgeErrorKind.PROTOCOL_INVALID,
             ) from exc
 
+        issuer_bound = self.gateway_grant.capability == "execution.harness"
+        # The issuer guards the exact journaled request. Keep the existing
+        # ordinary Gateway idempotency namespace for already published Runs.
+        request_prefix = "request:harness:" if issuer_bound else "request:harness-gateway:"
         request_id = (
-            "request:harness-gateway:"
+            request_prefix
             + canonical_digest(
                 {
                     "harnessRunId": self.contract.harness_run_id,
@@ -1043,8 +1052,10 @@ class PluginGatewayExecutionBridge(HarnessRuntimeBridge):
             "stderrLimitBytes": DEFAULT_RUNTIME_EXEC_OUTPUT_LIMIT_BYTES,
             "foreignReferences": [dict(item) for item in self.execution_binding.runtime_references],
         }
-        if env is not None:
-            execution["env"] = dict(env)
+        if env is not None or issuer_bound:
+            # Native Runtime's issuer checks a canonical plan with an env
+            # object even when the Tool did not supply any variables.
+            execution["env"] = dict(env) if env is not None else {}
         # Runtime's omitted-timeout default is owned by Runtime and may be
         # wider than this Harness caller's grant. Preserve the explicit
         # capability bound even when the model leaves timeoutMs unspecified.

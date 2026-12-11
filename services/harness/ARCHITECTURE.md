@@ -150,9 +150,9 @@ and evaluation fixtures are not authoritative execution entrypoints.
 | `docs/`, `research/`, `evidence/` | Current owner guidance, prior experiments and provenance | Keep the source-of-truth distinction explicit: historical results are not automatically current deployment claims |
 | `systemd/`, `containers/`, `.github/` | Service units, containers, native release automation | Verify installed revision and live consumer independently of a Git or CI result |
 
-`sqlite_store.py` and `scripts/sqlite_*` are still separately reachable legacy
-implementations or migration inputs; their existence does not authorize them as
-the active PostgreSQL write authority. The old `store_ops.py` SQLite-only backup
+The legacy Run Store and file CAS are retired; separate `scripts/sqlite_*`
+automation implementations or migration inputs remain scoped to their own
+consumers and are not Run Store authority. The old `store_ops.py` SQLite-only backup
 implementation had no non-test current source consumer and is retired rather than
 kept as a misleading generic Store interface. Native PG backup/recovery belongs
 to the PostgreSQL owner and its installed operational workflow.

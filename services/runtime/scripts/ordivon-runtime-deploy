@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import ctypes
 import fcntl
 import hashlib
@@ -144,13 +145,17 @@ def parse_args() -> argparse.Namespace:
     prepare = subparsers.add_parser(
         "prepare", help="build one exact clean commit and write a digest-bound candidate manifest"
     )
-    prepare.add_argument("--source-repo", type=absolute_path, required=True)
+    prepare.add_argument("--source-repo", type=absolute_path)
     prepare.add_argument("--commit", type=exact_commit, required=True)
-    prepare.add_argument("--candidate-dir", type=absolute_path, required=True)
-    prepare.add_argument("--candidate-manifest", type=absolute_path, required=True)
+    prepare.add_argument("--operator-config", type=absolute_path,
+                         help="derive production candidate path and artifact selection from the existing owner config")
+    prepare.add_argument("--candidate-dir", type=absolute_path)
+    prepare.add_argument("--candidate-manifest", type=absolute_path)
     prepare.add_argument("--cargo", type=absolute_path, required=True)
     prepare.add_argument("--binary", action="append", dest="binaries")
     prepare.add_argument("--include-pg-reclaimer", action="store_true")
+    prepare.add_argument("--include-pg-buildcache-evictor", action="store_true")
+    prepare.add_argument("--include-pg-cache-pressure", action="store_true")
     prepare.add_argument("--pretty", action="store_true")
 
     plan = subparsers.add_parser("plan", help="validate a candidate deployment without mutation")
@@ -197,6 +202,8 @@ def add_deployment_arguments(parser: argparse.ArgumentParser, *, require_confirm
     parser.add_argument("--lock-file", type=absolute_path, default=Path("/run/ordivon-runtime-deploy.lock"))
     parser.add_argument("--binary", action="append", dest="binaries")
     parser.add_argument("--include-pg-reclaimer", action="store_true")
+    parser.add_argument("--include-pg-buildcache-evictor", action="store_true")
+    parser.add_argument("--include-pg-cache-pressure", action="store_true")
     parser.add_argument("--required-tool", action="append", dest="required_tools")
     parser.add_argument("--expected-tool-count", type=nonnegative_int)
     parser.add_argument("--require-ref", default="origin/main")
@@ -254,6 +261,47 @@ def nonnegative_int(value: str) -> int:
     return parsed
 
 
+def pg_operator_release_selection(config: dict[str, object]) -> dict[str, object]:
+    """One artifact selection for preparation and independent dispatch."""
+    names = config.get("binaries")
+    if (not isinstance(names, list) or len(names) != 2
+            or not all(isinstance(name, str) for name in names)
+            or set(names) != {"ordivon-runtime-pg", "ordivon-runtime-runner"}):
+        raise RuntimeError("complete native PG and Runner release binary set required")
+    selection = {"binaries": list(names)}
+    for key, attr in (
+        ("includePgReclaimer", "include_pg_reclaimer"),
+        ("includePgBuildcacheEvictor", "include_pg_buildcache_evictor"),
+        ("includePgCachePressure", "include_pg_cache_pressure"),
+    ):
+        value = config.get(key, False)
+        if type(value) is not bool:
+            raise RuntimeError(f"{key} must be an exact boolean")
+        selection[attr] = value
+    return selection
+
+
+def pg_release_candidate_path(source_repo: Path, commit: str) -> Path:
+    return source_repo / "target" / "ordivon-release-candidates" / commit / "release"
+
+
+def prepare_from_operator_config(args: argparse.Namespace, config: dict[str, object]) -> None:
+    """Project, never grant or modify, the independent operator's selection."""
+    selection = pg_operator_release_selection(config)
+    if any(getattr(args, key, None) is not None for key in (
+            "source_repo", "candidate_dir", "candidate_manifest", "binaries")) or any(
+            getattr(args, key, False) for key in selection if key != "binaries"):
+        raise RuntimeError("operator-config preparation cannot mix manual paths or artifact flags")
+    source = Path(config["sourceRepo"])
+    if not source.is_absolute() or ".." in source.parts:
+        raise RuntimeError("invalid independently configured sourceRepo")
+    args.source_repo = source
+    args.candidate_dir = pg_release_candidate_path(source, args.commit)
+    args.candidate_manifest = args.candidate_dir / "ordivon-deployment-manifest.json"
+    for key, value in selection.items():
+        setattr(args, key, value)
+
+
 def binaries(args: argparse.Namespace) -> tuple[str, ...]:
     values = tuple(args.binaries or DEFAULT_BINARIES)
     if not values or len(values) != len(set(values)):
@@ -272,19 +320,50 @@ def release_operator_artifacts(
     The two-binary PG build must not use the legacy --all-features build path,
     while its lifecycle consumer should not be an unreceipted sidecar.
     """
+    include_pressure = getattr(args, "include_pg_cache_pressure", False)
+    if type(include_pressure) is not bool:
+        raise RuntimeError("cache pressure release opt-in must be boolean")
     if args.binaries is None:
+        if include_pressure:
+            raise RuntimeError("PG cache pressure release requires the full native PG binary pair")
         return DEFAULT_OPERATOR_ARTIFACTS
-    if not getattr(args, "include_pg_reclaimer", False):
+    include_reclaimer = getattr(args, "include_pg_reclaimer", False)
+    include_evictor = getattr(args, "include_pg_buildcache_evictor", False) or include_pressure
+    if not include_reclaimer and not include_evictor:
         return ()
     names = binaries(args)
     if len(names) != 2 or set(names) != {
         "ordivon-runtime-pg", "ordivon-runtime-runner",
     }:
-        raise RuntimeError("PG Reclaimer release requires the full native PG binary pair")
-    return tuple(
+        raise RuntimeError("PG lifecycle release requires the full native PG binary pair")
+    selected = tuple(
         item for item in DEFAULT_OPERATOR_ARTIFACTS
-        if item[0] == "ordivon-runtime-pg-reclaim"
+        if include_reclaimer and item[0] == "ordivon-runtime-pg-reclaim"
     )
+    if include_evictor:
+        selected += ((
+            "ordivon-runtime-pg-buildcache-evict",
+            "scripts/ordivon-runtime-pg-buildcache-evict", 0o755, "operator",
+        ),)
+    if include_pressure:
+        # Same carrier and immutable candidate manifest as the native pair.
+        # The scheduler's direct imports and observation subprocess are also
+        # release artifacts, not unreceipted sidecars.
+        selected += (
+            ("ordivon-runtime-pg-cache-pressure", "scripts/ordivon-runtime-pg-cache-pressure", 0o755, "operator"),
+            ("ordivon-runtime-pressure-control", "scripts/ordivon-runtime-pressure-control", 0o755, "operator"),
+            ("mcp_probe.py", "scripts/mcp_probe.py", 0o644, "support"),
+        )
+        # The PG observer imports the existing qualification functions from
+        # the operator module, which in turn loads the existing deploy script.
+        # Reuse their exact root-bundle names and modes. A source-tree import
+        # can hide a missing staged dependency, so both must be manifest-bound.
+        selected += tuple(
+            (name, f"scripts/{name}", mode, "support")
+            for name, mode in ROOT_OPERATOR_BUNDLE
+            if name in {"ordivon_runtime_pg_operator.py", "ordivon-runtime-deploy"}
+        )
+    return selected
 
 
 def release_artifact_specs(args: argparse.Namespace) -> tuple[dict[str, object], ...]:
@@ -1471,27 +1550,54 @@ def prepare_candidate(args: argparse.Namespace) -> dict[str, object]:
         build_env["RUSTDOC"] = str(rustdoc)
     build_env["PATH"] = str(args.cargo.parent) + os.pathsep + build_env.get("PATH", "")
     runtime_policy = None
-    print("prepare: materializing exact source", file=sys.stderr, flush=True)
-    with exact_source_checkout(args.source_repo, args.commit) as build_source:
-        stage_operator_artifacts(args, build_source)
-        if args.binaries is None:
-            runtime_policy = candidate_runtime_policy(build_source)
-        commands = candidate_build_commands(
-            args.cargo, args.candidate_dir, binary_names,
-            explicit_binary_selection=args.binaries is not None,
-        )
-        for index, command in enumerate(commands, start=1):
-            print(f"prepare: building native candidate {index}/{len(commands)}", file=sys.stderr, flush=True)
-            run_candidate_build(command, cwd=build_source, env=build_env)
-        print("prepare: validating source and artifact identities", file=sys.stderr, flush=True)
-        post_build_status = git_text(
-            Path("/usr/bin/git"),
-            build_source,
-            ["status", "--porcelain", "--untracked-files=all"],
-        )
-        if post_build_status:
-            raise RuntimeError("candidate build changed the detached release source")
-    candidate = candidate_artifacts(args)
+    # The Cargo target is disposable build state, not the durable release
+    # artifact set. Keep it outside the published release directory and
+    # materialize only declared, validated artifacts after source acceptance.
+    args.candidate_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".build-", dir=args.candidate_dir.parent.resolve()
+    ) as temporary:
+        retained = Path(temporary) / "validated"
+        retained.mkdir()
+        with tempfile.TemporaryDirectory(prefix="cargo-", dir=temporary) as build_temporary:
+            staged_args = argparse.Namespace(
+                **{**vars(args), "candidate_dir": Path(build_temporary) / "release"}
+            )
+            print("prepare: materializing exact source", file=sys.stderr, flush=True)
+            with exact_source_checkout(args.source_repo, args.commit) as build_source:
+                stage_operator_artifacts(staged_args, build_source)
+                if args.binaries is None:
+                    runtime_policy = candidate_runtime_policy(build_source)
+                commands = candidate_build_commands(
+                    args.cargo, staged_args.candidate_dir, binary_names,
+                    explicit_binary_selection=args.binaries is not None,
+                )
+                for index, command in enumerate(commands, start=1):
+                    print(f"prepare: building native candidate {index}/{len(commands)}", file=sys.stderr, flush=True)
+                    run_candidate_build(command, cwd=build_source, env=build_env)
+                print("prepare: validating source and artifact identities", file=sys.stderr, flush=True)
+                post_build_status = git_text(
+                    Path("/usr/bin/git"),
+                    build_source,
+                    ["status", "--porcelain", "--untracked-files=all"],
+                )
+                if post_build_status:
+                    raise RuntimeError("candidate build changed the detached release source")
+                staged = candidate_artifacts(staged_args)
+            for item in staged:
+                path = retained / str(item["name"])
+                os.replace(Path(str(item["path"])), path)
+                item["path"] = str(path)
+        # All private build aliases have now been retired. Any remaining
+        # hardlink is still isolated by publish_private_artifact's copy path.
+        for item in staged:
+            publish_private_artifact(
+                Path(str(item["path"])), args.candidate_dir / str(item["name"]),
+                mode=int(item["mode"]),
+            )
+        candidate = candidate_artifacts(args)
+        if release_artifact_fingerprint(candidate) != release_artifact_fingerprint(staged):
+            raise RuntimeError("published release artifacts differ from the validated build")
     binary_set = set(binary_names)
     _git_root, owner_prefix = release_source_layout(Path("/usr/bin/git"), args.source_repo)
     manifest = {
@@ -1862,6 +1968,27 @@ def wait_for_service_mcp_ready(
                 raise RuntimeError(f"service stopped before MCP readiness: {service}") from error
             if time.monotonic() >= deadline:
                 raise RuntimeError(str(error)) from error
+
+
+def publish_private_artifact(source: Path, destination: Path, *, mode: int) -> None:
+    """Consume an exclusive, validated artifact from prepare's private build."""
+    observed = source.lstat()
+    if not stat.S_ISREG(observed.st_mode) or stat.S_IMODE(observed.st_mode) != mode:
+        raise RuntimeError(f"staged release artifact changed type or mode: {source}")
+    # Cargo may hardlink binaries to its dependency directory. Preserve the
+    # previous independent-inode contract for any multiply linked artifact.
+    if observed.st_nlink != 1:
+        atomic_copy(source, destination, mode=mode)
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as handle:
+        os.fsync(handle.fileno())
+    try:
+        os.replace(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        atomic_copy(source, destination, mode=mode)
 
 
 def atomic_copy(source: Path, destination: Path, *, mode: int = 0o755) -> None:
@@ -3040,6 +3167,20 @@ def main() -> int:
             print(json.dumps(inspect_candidate_retention(args), sort_keys=True))
             return 0
         if args.command == "prepare":
+            if args.operator_config is not None:
+                config_path = args.operator_config
+                if config_path.is_symlink() or not config_path.is_file():
+                    raise RuntimeError("operator config must be a regular file")
+                metadata = config_path.stat()
+                if metadata.st_uid != 0 or metadata.st_mode & 0o022:
+                    raise RuntimeError("operator config must be root-owned and not group/world writable")
+                config = decode_release_record(config_path.read_bytes())
+                if not isinstance(config, dict) or "sourceRepo" not in config:
+                    raise RuntimeError("operator config is incomplete")
+                prepare_from_operator_config(args, config)
+            elif any(getattr(args, key) is None for key in (
+                    "source_repo", "candidate_dir", "candidate_manifest")):
+                raise RuntimeError("manual preparation requires source-repo, candidate-dir and candidate-manifest")
             value = prepare_candidate(args)
             print(json.dumps(value, indent=2 if args.pretty else None, sort_keys=args.pretty))
             return 0

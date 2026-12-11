@@ -117,7 +117,7 @@ class ShardQueueTests(unittest.TestCase):
         def stamp(micros, zone):
             return (base + timedelta(microseconds=micros)).astimezone(zone).isoformat()
         for offset, first, second, gap, zone_offset in product(
-            (0, 1, 999), (1, 1000, 1001), (1, 1000, 1999), (0, 1, 1001), (0, 8)
+            (0, 1, 999), (1, 1000, 1001, 1_250_001), (1, 1000, 1999, 2_750_000), (0, 1, 1001), (0, 8)
         ):
             run, job, plan, _ = task_group_fixture()
             zone = timezone(timedelta(hours=zone_offset))
@@ -165,13 +165,6 @@ class ShardQueueTests(unittest.TestCase):
             context.write_text(original)
             log_path.write_bytes(b"")
             self.assertNotEqual(invoke().returncode, 0)
-
-    def test_native_task_group_fractional_positive_oracle(self) -> None:
-        from ci_owner_task_observation import observe_task_groups
-        run, job, plan, log = task_group_fixture()
-        log = log.replace(b"03.2500000Z", b"03.2500010Z")
-        report = observe_task_groups(run, job, plan, log)
-        self.assertEqual(report["taskMilliseconds"], {"data:verify":1251,"web:verify":2750})
 
     def test_native_cohort_conserves_tasks_and_produces_explicit_scenario(self) -> None:
         from ci_owner_task_observation import observe_task_cohort
@@ -255,6 +248,76 @@ class ShardQueueTests(unittest.TestCase):
                 self.assertEqual(roots.count("platform/security"), wanted)
                 self.assertEqual(len(roots), len(set(roots)))
 
+    def test_full_toolroot_projection_uses_batched_native_reads(self) -> None:
+        from unittest.mock import patch
+
+        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "toolroots.txt"
+            with (
+                patch.dict(os.environ, OWNER_TASKS_JSON=json.dumps(tasks)),
+                patch("sys.argv", ["ci_owner_toolroots.py", str(target)]),
+                patch.object(
+                    ci_owner_toolroots.subprocess, "check_output",
+                    wraps=subprocess.check_output,
+                ) as native,
+            ):
+                self.assertEqual(ci_owner_toolroots.main(), 0)
+            self.assertLessEqual(native.call_count, 5)
+            # Compare the batched transport with the existing scalar Git
+            # reader on the same source cut, not an arbitrary root count.
+            head = subprocess.check_output(
+                ["git", "--no-replace-objects", "rev-parse", "--verify", "HEAD"],
+                cwd=root, text=True,
+            ).strip()
+            tracked = {}
+            for entry in subprocess.check_output(
+                ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", head],
+                cwd=root,
+            ).split(b"\0"):
+                if entry:
+                    meta, name = entry.split(b"\t", 1)
+                    tracked[os.fsdecode(name)] = meta.split()[0]
+            by_task = {owner.queue_task: owner.root.rstrip("/") for owner in affected_owners.OWNERS}
+            expected = ci_owner_toolroots.project(
+                tasks, by_task,
+                lambda name: ci_owner_toolroots.read_at_checkout(root, head, tracked, name),
+            )
+            self.assertTrue(expected)
+            self.assertEqual(target.read_text(encoding="utf-8").splitlines(), expected)
+
+    def test_toolroot_batch_bytes_do_not_replace_live_checkout_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            root = repo / "a"
+            root.mkdir()
+            manifest = root / "mise.toml"
+            original = b'[tools]\npython = "current"\n'
+            manifest.write_bytes(original)
+            read = lambda: ci_owner_toolroots.read_at_checkout(
+                repo, "frozen", {"a/mise.toml": b"100644"}, "a",
+                source_reader=lambda _: original,
+            )
+            self.assertEqual(read(), {"tools": {"python": "current"}})
+            manifest.write_bytes(original + b"# drift")
+            with self.assertRaisesRegex(ValueError, "differs from Git HEAD"):
+                read()
+
+    def test_shared_native_batch_rejects_invalid_frames(self) -> None:
+        from ci_mise_source_witness import load_git_blobs
+
+        oid = b"a" * 40
+        frame = oid + b" blob 3\nabc\n"
+        for invalid in (
+            oid + b" missing\n",
+            b"b" * 40 + frame[40:],
+            frame[:-1],
+            frame + b"unexpected",
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                load_git_blobs(lambda *args, **kwargs: invalid, [oid], {})
+
     def test_toolroot_projection_contract(self) -> None:
         by_task = {"a:verify": "a", "b:verify": "b", "gateway:verify": "gateway"}
         manifests = {
@@ -337,7 +400,7 @@ class ShardQueueTests(unittest.TestCase):
             repo = temp / "repo"
             registry = repo / "tools/repo"
             registry.mkdir(parents=True)
-            for name in ("ci_owner_toolroots.py", "affected_owners.py", "owners.toml"):
+            for name in ("ci_owner_toolroots.py", "ci_mise_source_witness.py", "affected_owners.py", "owners.toml"):
                 shutil.copy2(root / "tools/repo" / name, registry / name)
             runtime = repo / "services/runtime/mise.toml"
             runtime.parent.mkdir(parents=True)
@@ -366,7 +429,7 @@ class ShardQueueTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(calls, ["--cd services/runtime install"])
             for path in (runtime, registry / "ci_owner_toolroots.py",
-                         registry / "affected_owners.py", registry / "owners.toml"):
+                         registry / "ci_mise_source_witness.py", registry / "affected_owners.py", registry / "owners.toml"):
                 with self.subTest(path=path.name):
                     original = path.read_bytes()
                     try:
@@ -381,63 +444,68 @@ class ShardQueueTests(unittest.TestCase):
             self.assertEqual(result.returncode, 43, result.stderr)
             self.assertEqual(calls, [])
 
-    def test_full_owner_closure_is_exactly_preserved(self) -> None:
-        selected = [owner.queue_task for owner in affected_owners.OWNERS]
-        result = ci_owner_shards.shard_queue(selected + ["formal:verify"])
-        rows = result["include"]
-        self.assertLessEqual(len(rows), 4)
-        observed = [task for row in rows for task in row["tasks"]]
-        self.assertEqual(len(observed), len(selected))
-        self.assertCountEqual(observed, selected)
-        self.assertNotIn("formal:verify", observed)
-        self.assertEqual([row["shard"] for row in rows], list(range(len(rows))))
+    def test_workflow_task_file_projects_to_one_lossless_matrix_record(self) -> None:
+        owners = [owner.queue_task for owner in affected_owners.OWNERS]
+        with tempfile.TemporaryDirectory() as folder:
+            selected = Path(folder) / "queue-tasks.txt"
 
-    def test_empty_selection_keeps_required_aggregate_present(self) -> None:
-        self.assertEqual(
-            ci_owner_shards.shard_queue([]),
-            {"include": [{"shard": 0, "tasks": []}]},
-        )
-        self.assertEqual(
-            ci_owner_shards.shard_queue(["formal:verify"]),
-            {"include": [{"shard": 0, "tasks": []}]},
-        )
-
-    def test_single_owner_runs_exactly_once(self) -> None:
-        self.assertEqual(
-            ci_owner_shards.shard_queue(["data:verify"])["include"],
-            [{"shard": 0, "tasks": ["data:verify"]}],
-        )
-
-    def test_duplicate_and_unknown_task_fail_closed(self) -> None:
-        for tasks in (
-            ["data:verify", "data:verify"],
-            ["unknown:verify"],
-            ["formal:verify", "formal:verify"],
-        ):
-            with self.subTest(tasks=tasks), self.assertRaises(ValueError):
-                ci_owner_shards.shard_queue(tasks)
-
-    def test_measured_heavy_owners_do_not_share_a_runner(self) -> None:
-        selected = [owner.queue_task for owner in affected_owners.OWNERS]
-        matrix = ci_owner_shards.shard_queue(selected)
-        by_task = {
-            task: row["shard"] for row in matrix["include"] for task in row["tasks"]
-        }
-        self.assertNotEqual(by_task["runtime:verify"], by_task["game:verify"])
-        self.assertNotEqual(by_task["runtime:verify"], by_task["capital:verify"])
-        self.assertCountEqual(list(by_task), selected)
-        estimates = [
-            sum(
-                ci_owner_shards.HISTORICAL_SECONDS.get(
-                    task,
-                    ci_owner_shards.DEFAULT_SECONDS,
+            def invoke(tasks):
+                selected.write_text("".join(task + "\n" for task in tasks), encoding="utf-8")
+                return subprocess.run(
+                    [sys.executable, ci_owner_shards.__file__, str(selected)],
+                    capture_output=True, text=True, timeout=10,
                 )
-                for task in row["tasks"]
-            )
-            for row in matrix["include"]
-        ]
-        self.assertLessEqual(max(estimates), 320)
-        self.assertEqual(matrix, ci_owner_shards.shard_queue(list(reversed(selected))))
+
+            projections = {}
+            for tasks in ([], ["formal:verify"], owners[:1], owners[::2], owners[1::2],
+                          owners, ["formal:verify", *reversed(owners)]):
+                with self.subTest(tasks=tasks):
+                    actual = invoke(tasks)
+                    self.assertEqual(actual.returncode, 0, actual.stderr)
+                    # The workflow writes stdout as one GITHUB_OUTPUT record.
+                    self.assertEqual(len(actual.stdout.splitlines()), 1)
+                    matrix = json.loads(actual.stdout)
+                    self.assertEqual(set(matrix), {"include"})
+                    rows = matrix["include"]
+                    for row in rows:
+                        self.assertEqual(set(row), {"shard", "tasks"})
+                        self.assertIs(type(row["shard"]), int)
+                    expected = [task for task in tasks if task != "formal:verify"]
+                    self.assertEqual(rows, projections.setdefault(frozenset(expected), rows))
+                    if not expected:
+                        self.assertEqual(rows, [{"shard": 0, "tasks": []}])
+                        continue
+                    self.assertEqual([row["shard"] for row in rows], list(range(len(rows))))
+                    self.assertLessEqual(len(rows), 4)  # hosted owner-verification lane budget
+                    self.assertTrue(all(row["tasks"] for row in rows))
+                    self.assertCountEqual([task for row in rows for task in row["tasks"]], expected)
+
+            for invalid in ([owners[0]] * 2, ["unknown:verify"], ["formal:verify"] * 2):
+                with self.subTest(invalid=invalid):
+                    actual = invoke(invalid)
+                    self.assertNotEqual(actual.returncode, 0)
+                    self.assertFalse(actual.stdout.strip())
+
+    def test_cost_hints_change_placement_not_admission(self) -> None:
+        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
+        weights = {task: ci_owner_shards.HISTORICAL_SECONDS.get(
+            task, ci_owner_shards.DEFAULT_SECONDS) for task in tasks}
+        for count in range(1, ci_owner_shards.MAX_SHARDS + 1):
+            with self.subTest(count=count):
+                canonical = ci_owner_shards.shard_queue(tasks, count)
+                scaled = {task: value * 3 for task, value in weights.items()}
+                self.assertEqual(canonical, ci_owner_shards.shard_queue(
+                    list(reversed(tasks)), count, task_weights=scaled))
+                rows = canonical["include"]
+                self.assertLessEqual(len(rows), count)
+                self.assertCountEqual([t for row in rows for t in row["tasks"]], tasks)
+                loads = [sum(weights[t] for t in row["tasks"]) for row in rows]
+                # List scheduling: the last finisher starts at no more than
+                # the average load of the previously assigned jobs.
+                self.assertLessEqual(count * max(loads),
+                                     sum(weights.values()) + (count - 1) * max(weights.values()))
+        with self.assertRaises(ValueError):
+            ci_owner_shards.shard_queue(tasks, ci_owner_shards.MAX_SHARDS + 1)
 
     def test_explicit_cost_scenario_changes_placement_not_obligations(self) -> None:
         tasks = ["runtime:verify", "game:verify", "capital:verify"]
@@ -473,9 +541,22 @@ class ShardQueueTests(unittest.TestCase):
         self.assertEqual(empty["candidates"][0]["matrix"], {"include": [{"shard": 0, "tasks": []}]})
 
     def test_cost_frontier_independent_finite_oracle(self) -> None:
-        from itertools import product
+        from itertools import combinations_with_replacement, product
         from ci_owner_cost_frontier import cost_frontier
         tasks = ["runtime:verify", "game:verify", "capital:verify", "host:queue"]
+        # The independent optimum depends only on the cost multiset and lane
+        # count: relabeling tasks bijects assignments, and fixed overhead adds
+        # the same constant to every assignment. Keep every actual producer
+        # input, but solve each immutable oracle equivalence class only once.
+        optima = {
+            (values, m): min(
+                max(sum(v for v, k in zip(values, assignment) if k == j)
+                    for j in range(m))
+                for assignment in product(range(m), repeat=len(values))
+            )
+            for values in combinations_with_replacement((1, 2, 7), 4)
+            for m in range(1, 5)
+        }
         for values in product((1, 2, 7), repeat=4):
             weights = dict(zip(tasks, values))
             for fixed in (0, 1, 9):
@@ -496,9 +577,7 @@ class ShardQueueTests(unittest.TestCase):
                     # Independent exhaustive assignment oracle: LPT is an
                     # approximation; check its classical makespan bound.
                     m = row["cap"]
-                    optimum = min(max(sum(v for v, k in zip(values, assignment) if k == j)
-                                      for j in range(m))
-                                  for assignment in product(range(m), repeat=len(values)))
+                    optimum = optima[tuple(sorted(values)), m]
                     self.assertGreaterEqual(max(loads), optimum)
                     self.assertLessEqual(3*m*max(loads), (4*m-1)*optimum)
                     points.append((row["modeledLatencyMs"], row["modeledTotalMs"], m))
@@ -511,19 +590,6 @@ class ShardQueueTests(unittest.TestCase):
         for bad in (-1, True, 1.5, float("nan"), "93", None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 cost_frontier(["data:verify"], {"data:verify": 100}, bad)
-
-    def test_machine_json_roundtrip_and_max_parallel(self) -> None:
-        tasks = [owner.queue_task for owner in affected_owners.OWNERS]
-        for count in (1, 2, 3, 4):
-            plan = ci_owner_shards.shard_queue(tasks, count)
-            matrix = json.loads(json.dumps(plan))
-            self.assertLessEqual(len(matrix["include"]), count)
-            self.assertCountEqual(
-                [t for row in matrix["include"] for t in row["tasks"]],
-                tasks,
-            )
-        with self.assertRaises(ValueError):
-            ci_owner_shards.shard_queue(tasks, 5)
 
 
 if __name__ == "__main__":

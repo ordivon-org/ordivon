@@ -72,6 +72,17 @@ def _assert_exact_host_tool_dispatch(directory: Path) -> set[str]:
             assert isinstance(payload, ast.Dict), f"{public}: dynamic delegated argument map"
             forwarded = {}
             for key, value in zip(payload.keys, payload.values, strict=True):
+                if key is None:
+                    # A closed conditional contributes one possible literal key or none.
+                    # Keep its IfExp as the value: it cannot prove a required read selector.
+                    assert (
+                        isinstance(value, ast.IfExp)
+                        and isinstance(value.body, ast.Dict)
+                        and len(value.body.keys) == 1
+                        and isinstance(value.orelse, ast.Dict)
+                        and not value.orelse.keys
+                    ), f"{public}: dynamic delegated argument map"
+                    key = value.body.keys[0]
                 assert isinstance(key, ast.Constant) and isinstance(key.value, str), public
                 assert key.value not in forwarded, f"{public}: duplicate delegated field"
                 forwarded[key.value] = value
@@ -108,6 +119,25 @@ def test_every_registered_host_action_and_read_selector_matches_actual_owner_cal
             "social.py",
             '"topic.resume",\n            {\n                "topicRef": topicRef,',
             '"topic.resume",\n            {\n                "topicRef": forgedTopicRef,',
+            "authorized selector topicRef changed",
+        ),
+        (
+            "social.py",
+            '{"clientRequestId": wire["clientRequestId"]}',
+            '{"topicRef": topicRef}',
+            "duplicate delegated field",
+        ),
+        (
+            "social.py",
+            '{"clientRequestId": wire["clientRequestId"]}',
+            '{"clientRequestId": wire["clientRequestId"], **extras}',
+            "dynamic delegated argument map",
+        ),
+        (
+            "social.py",
+            '"topic.resume",\n            {\n                "topicRef": topicRef,',
+            '"topic.resume",\n            {\n                '
+            '**({"topicRef": topicRef} if topicRef else {}),',
             "authorized selector topicRef changed",
         ),
     ],

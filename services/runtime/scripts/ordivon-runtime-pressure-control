@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Host-storage pressure observation; effectful actuators remain legacy SQLite."""
+"""Qualified PostgreSQL pressure observation and native reclamation."""
 
 from __future__ import annotations
 
 import argparse
 import fcntl
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -18,7 +17,7 @@ from pathlib import Path
 SCHEMA_VERSION = 1
 DEFAULT_POLICY = {
     "schemaVersion": 1,
-    "hostStoragePath": "/mnt/d",
+    "hostStoragePath": None,  # Required explicit carrier; never infer a host drive.
     "hardFloorBytes": 20 * 1024**3,
     "softTriggerBytes": 28 * 1024**3,
     "reactionHorizonSeconds": 2 * 3600,
@@ -59,26 +58,24 @@ def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="ordivon-runtime-pressure-control")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("observe", "cycle"):
-        cmd = sub.add_parser(name)
-        cmd.add_argument("--database", type=absolute_path, required=True)
-        cmd.add_argument("--registry-root", type=absolute_path, required=True)
-        cmd.add_argument("--runtime-store-root", type=absolute_path, required=True)
-        cmd.add_argument("--env-file", type=absolute_path, required=True)
-        cmd.add_argument("--policy-file", type=absolute_path, required=True)
-        cmd.add_argument("--state-file", type=absolute_path, required=True)
-        cmd.add_argument("--receipt-root", type=absolute_path, required=True)
-        cmd.add_argument("--lock-file", type=absolute_path, required=True)
-        cmd.add_argument("--reclaim-lock-file", type=absolute_path, required=True)
-        cmd.add_argument("--cache-lock-file", type=absolute_path, required=True)
-        cmd.add_argument("--busy-timeout-ms", type=int, default=5_000)
-        cmd.add_argument("--pretty", action="store_true")
-    pg = sub.add_parser("observe-pg", help="Read-only PostgreSQL pressure observation")
-    pg.add_argument("--env-file", type=absolute_path, required=True)
-    pg.add_argument("--env-overlay", type=absolute_path, action="append", default=[])
-    pg.add_argument("--policy-file", type=absolute_path, required=True)
-    pg.add_argument("--state-file", type=absolute_path, required=True)
-    pg.add_argument("--pretty", action="store_true")
+    for name in ("observe-pg", "sample-pg", "cycle-pg"):
+        pg = sub.add_parser(name, help="PostgreSQL pressure sampling or certified native reclamation")
+        pg.add_argument("--env-file", type=absolute_path, required=True)
+        pg.add_argument("--env-overlay", type=absolute_path, action="append", default=[])
+        pg.add_argument("--policy-file", type=absolute_path, required=True)
+        pg.add_argument("--state-file", type=absolute_path, required=True)
+        pg.add_argument("--pretty", action="store_true")
+        if name == "observe-pg":
+            pg.add_argument("--qualified-state", action="store_true",
+                            help="project carrier-qualified state without writing it")
+        if name in ("sample-pg", "cycle-pg"):
+            pg.add_argument("--lock-file", type=absolute_path, required=True)
+        if name == "cycle-pg":
+            pg.add_argument("--receipt-root", type=absolute_path, required=True)
+            pg.add_argument("--reclaim-lock-file", type=absolute_path, required=True)
+            pg.add_argument("--retention-policy-file", type=absolute_path, required=True)
+            pg.add_argument("--source-repo", type=absolute_path, action="append", default=[])
+            pg.add_argument("--local-source-repo", type=absolute_path, action="append", default=[])
     return parser.parse_args(argv)
 
 
@@ -118,26 +115,6 @@ def load_policy(path: Path) -> dict[str, object]:
     return value
 
 
-def runtime_inspect_binary() -> Path:
-    configured = os.environ.get("ORDIVON_RUNTIME_INSPECT")
-    candidates = []
-    if configured:
-        candidate = Path(configured)
-        if not candidate.is_absolute():
-            raise RuntimeError("ORDIVON_RUNTIME_INSPECT must be absolute")
-        candidates.append(candidate)
-    candidates.extend(
-        [
-            Path(__file__).resolve().with_name("ordivon-runtime-inspect"),
-            Path(__file__).resolve().parents[1] / "target/debug/ordivon-runtime-inspect",
-        ]
-    )
-    for candidate in candidates:
-        if candidate.is_file() and not candidate.is_symlink() and os.access(candidate, os.X_OK):
-            return candidate
-    raise RuntimeError("ordivon-runtime-inspect is unavailable")
-
-
 def operator_program(name: str) -> Path:
     sibling = Path(__file__).resolve().with_name(name)
     if sibling.is_file() and not sibling.is_symlink() and os.access(sibling, os.X_OK):
@@ -148,71 +125,9 @@ def operator_program(name: str) -> Path:
     raise RuntimeError(f"{name} is unavailable")
 
 
-def require_legacy_runtime_authority() -> None:
-    """Refuse the SQLite actuator unless the packaged legacy service is running.
-
-    This is a point-in-time native preflight, not a cross-backend maintenance
-    fence. An operator must still quiesce the old carrier before PG cutover.
-    """
-
-    def main_pid() -> int:
-        result = subprocess.run(
-            ["/usr/bin/systemctl", "show", "--property=MainPID", "--value", "ordivon-runtime.service"],
-            check=False,
-            text=True,
-            capture_output=True,
-            timeout=5,
-        )
-        raw = result.stdout.strip()
-        if result.returncode or not raw.isascii() or not raw.isdecimal() or int(raw) <= 0:
-            raise ValueError("service MainPID is unavailable")
-        return int(raw)
-
-    expected = "/usr/local/libexec/ordivon/ordivon-runtime"
-    try:
-        pid = main_pid()
-        image = f"/proc/{pid}/exe"
-        if os.readlink(image) != expected or main_pid() != pid or os.readlink(image) != expected:
-            raise ValueError("running service is not the packaged legacy Runtime")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(f"legacy Runtime authority unavailable: {exc}") from exc
-
-
-def registry_signal(database: Path, busy_timeout_ms: int) -> dict[str, int]:
-    cp = subprocess.run(
-        [
-            str(runtime_inspect_binary()),
-            "registry-status",
-            "--database",
-            str(database),
-            "--busy-timeout-ms",
-            str(busy_timeout_ms),
-        ],
-        check=False,
-        text=True,
-        capture_output=True,
-    )
-    if cp.returncode != 0:
-        raise RuntimeError(cp.stderr.strip() or cp.stdout.strip() or "registry-status failed")
-    value = json.loads(cp.stdout)
-    if not isinstance(value, dict):
-        raise RuntimeError("registry-status returned a non-object")
-    result: dict[str, int] = {}
-    for key in (
-        "jobsTotal",
-        "activeReservations",
-        "heldReservations",
-        "recoveryRequired",
-        "migrationVersion",
-    ):
-        raw = value.get(key)
-        if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
-            raise RuntimeError(f"registry-status omitted valid {key}")
-        result[key] = raw
-    return result
-
-
-def pg_registry_signal(env_file: Path, overlays: list[Path]) -> dict[str, object]:
+def pg_registry_signal(
+    env_file: Path, overlays: list[Path], *, carrier_path: Path | None = None
+) -> dict[str, object]:
     """Read current PG activity; never grant the pressure controller effect authority.
 
     Use the existing operator's source/schema and physical writer-epoch binding.
@@ -229,6 +144,15 @@ def pg_registry_signal(env_file: Path, overlays: list[Path]) -> dict[str, object
         environment = load_environment_file(env_file)
         for path in overlays:
             environment.update(load_environment_file(path))
+        carrier = None
+        if carrier_path is not None:
+            store_root = Path(environment["ORDIVON_PG_STORE_ROOT"])
+            if (not store_root.is_absolute() or not carrier_path.is_dir()
+                    or carrier_path.resolve(strict=True) != store_root.resolve(strict=True)):
+                raise RuntimeError("PG pressure policy must name the installed store root")
+            metadata = carrier_path.stat()
+            carrier = {"path": str(carrier_path.resolve(strict=True)),
+                       "device": metadata.st_dev, "inode": metadata.st_ino}
         source = qualify(environment["ORDIVON_PG_SOURCE_SHA256"], EFFECT, "PG source")
         dsn = make_conninfo(environment["ORDIVON_PG_DSN"], connect_timeout=8)
         with pg_connection(dsn, environment["ORDIVON_PG_SCHEMA"]) as conn:
@@ -258,34 +182,14 @@ def pg_registry_signal(env_file: Path, overlays: list[Path]) -> dict[str, object
                           AND state IN ('starting','stopping','recovering'))
                         AS "unfinishedTransitionAttempts"
                 """).fetchone()
-                return {"backend": "postgresql", "writerEpoch": epoch, **counts}
+                result = {"backend": "postgresql", "writerEpoch": epoch, **counts}
+                if carrier is not None:
+                    result["storageCarrier"] = carrier
+                return result
     except Exception:
         # PG drivers and configuration parsers can include connection details.
         # Do not send arbitrary inner exception strings to pressure receipts.
         raise RuntimeError("qualified PostgreSQL pressure observation unavailable") from None
-
-
-def registry_activity_changed(previous: object, current: dict[str, object]) -> bool:
-    if not isinstance(previous, dict):
-        return False
-    if current.get("backend") == "postgresql":
-        # An old SQLite count or another physical writer epoch is not a
-        # comparable counter. A change is an observation, not cleanup approval.
-        if (previous.get("backend") != "postgresql"
-                or previous.get("writerEpoch") != current.get("writerEpoch")):
-            return True
-        keys = ("heldReservations", "unfinishedTransitionAttempts")
-    else:
-        keys = ("heldReservations", "recoveryRequired", "migrationVersion")
-    previous_jobs = previous.get("jobsTotal")
-    jobs = current["jobsTotal"]
-    if type(previous_jobs) is int and type(jobs) is int and jobs > previous_jobs:
-        return True
-    for key in keys:
-        old = previous.get(key)
-        if type(old) is int and current[key] != old:
-            return True
-    return False
 
 
 def load_state(path: Path) -> dict[str, object]:
@@ -334,117 +238,6 @@ def physical_free_bytes(path: Path) -> int:
     return int(shutil.disk_usage(path).free)
 
 
-def normalized_samples(state: dict[str, object], now_ms: int, free_bytes: int, window_seconds: int) -> list[dict[str, int]]:
-    cutoff = now_ms - window_seconds * 1000
-    rows: list[dict[str, int]] = []
-    raw_samples = state.get("samples", [])
-    if isinstance(raw_samples, list):
-        for raw in raw_samples:
-            if not isinstance(raw, dict):
-                continue
-            observed = raw.get("observedAtMs")
-            free = raw.get("freeBytes")
-            # Persisted samples are untrusted historical observations. Reject
-            # bools, floats, numeric strings, negative free space and bad time:
-            # otherwise an invented slope can trigger an expensive reclaim.
-            if (
-                type(observed) is int
-                and type(free) is int
-                and 0 <= observed < now_ms
-                and observed >= cutoff
-                and free >= 0
-            ):
-                rows.append({"observedAtMs": observed, "freeBytes": free})
-    rows.append({"observedAtMs": now_ms, "freeBytes": free_bytes})
-    rows.sort(key=lambda row: row["observedAtMs"])
-    return rows[-128:]
-
-
-def conservative_consumption_rate(samples: list[dict[str, int]]) -> float:
-    rates: list[float] = []
-    for before, after in zip(samples, samples[1:]):
-        elapsed = (after["observedAtMs"] - before["observedAtMs"]) / 1000.0
-        consumed = before["freeBytes"] - after["freeBytes"]
-        if elapsed > 0 and consumed > 0:
-            rates.append(consumed / elapsed)
-    return max(rates, default=0.0)
-
-
-def decide(
-    *,
-    now_ms: int,
-    free_bytes: int,
-    registry: dict[str, object],
-    state: dict[str, object],
-    policy: dict[str, object],
-    samples: list[dict[str, int]],
-) -> dict[str, object]:
-    hard = int(policy["hardFloorBytes"])
-    soft = int(policy["softTriggerBytes"])
-    rate = conservative_consumption_rate(samples)
-    time_to_floor = None
-    if rate > 0 and free_bytes > hard:
-        time_to_floor = (free_bytes - hard) / rate
-    signal_changed = registry_activity_changed(state.get("registrySignal"), registry)
-    last_probe = state.get("lastExpensiveProbeAtMs")
-    last_probe_ms = int(last_probe) if isinstance(last_probe, int) else None
-    since_probe = math.inf if last_probe_ms is None else max(0.0, (now_ms - last_probe_ms) / 1000.0)
-    next_after = state.get("nextExpensiveProbeAfterMs")
-    cooldown_elapsed = not isinstance(next_after, int) or now_ms >= next_after
-
-    action = False
-    reason = "NORMAL_ABOVE_SOFT_TRIGGER"
-    horizon_breached = time_to_floor is not None and time_to_floor <= int(
-        policy["reactionHorizonSeconds"]
-    )
-    # A 6h zero-yield backoff cannot defer the next probe beyond the
-    # forecast disk hard floor. This is a probe admission condition, not
-    # permission to bypass the reclaim operator's consumer protections.
-    cooldown_outlasts_floor = (
-        horizon_breached
-        and isinstance(next_after, int)
-        and time_to_floor is not None
-        and (next_after - now_ms) >= time_to_floor * 1000
-    )
-    if free_bytes <= hard:
-        action = True
-        reason = "HARD_FLOOR_REACHED"
-    elif horizon_breached and (free_bytes <= soft or cooldown_elapsed or cooldown_outlasts_floor):
-        # A rapidly falling free-space trend is relevant even before the
-        # static soft threshold is crossed. Above soft, honour the existing
-        # bounded expensive-probe cooldown; the actuator still reclaims
-        # Workspaces only below soft after its cache stage.
-        action = True
-        reason = "TIME_TO_FLOOR_WITHIN_REACTION_HORIZON"
-    elif horizon_breached and free_bytes > soft:
-        reason = "FORECAST_PRESSURE_COOLDOWN"
-    elif free_bytes <= soft:
-        if signal_changed and since_probe >= int(policy["eventProbeMinIntervalSeconds"]):
-            action = True
-            reason = "REGISTRY_ACTIVITY_CHANGED"
-        elif since_probe >= int(policy["maxProbeIntervalSeconds"]) and cooldown_elapsed:
-            action = True
-            reason = "MAX_PROBE_INTERVAL_ELAPSED"
-        elif cooldown_elapsed and last_probe_ms is None:
-            action = True
-            reason = "FIRST_SOFT_PRESSURE_PROBE"
-        else:
-            reason = "SOFT_PRESSURE_COOLDOWN"
-    return {
-        "action": action,
-        "reason": reason,
-        "freeBytes": free_bytes,
-        "hardFloorBytes": hard,
-        "softTriggerBytes": soft,
-        "consumptionBytesPerSecond": rate,
-        "timeToHardFloorSeconds": time_to_floor,
-        "registrySignal": registry,
-        "registryActivityChanged": signal_changed,
-        "secondsSinceExpensiveProbe": None if math.isinf(since_probe) else since_probe,
-        "cooldownElapsed": cooldown_elapsed,
-    }
-
-
 def run_json(command: list[str], accepted_codes: tuple[int, ...]) -> dict[str, object]:
     cp = subprocess.run(command, check=False, text=True, capture_output=True)
     if cp.returncode not in accepted_codes:
@@ -455,88 +248,25 @@ def run_json(command: list[str], accepted_codes: tuple[int, ...]) -> dict[str, o
     return value
 
 
-def actuate(args: argparse.Namespace, policy: dict[str, object], receipt: Path, before_free: int) -> dict[str, object]:
-    require_legacy_runtime_authority()
-    cache = run_json(
-        [
-            sys.executable,
-            str(operator_program("ordivon-runtime-cache")),
-            "prune",
-            "--database",
-            str(args.database),
-            "--registry-root",
-            str(args.registry_root),
-            "--runtime-store-root",
-            str(args.runtime_store_root),
-            "--receipt-root",
-            str(receipt / "cache"),
-            "--lock-file",
-            str(args.cache_lock_file),
-            "--env-file",
-            str(args.env_file),
-            "--confirm-policy",
-            "PRUNE_EXECUTION_CACHES",
-        ],
-        (0, 1),
-    )
-    host_path = Path(str(policy["hostStoragePath"]))
-    after_cache_free = physical_free_bytes(host_path)
-    reclaim: dict[str, object] | None = None
-    if after_cache_free <= int(policy["softTriggerBytes"]):
-        require_legacy_runtime_authority()
-        reclaim = run_json(
-            [
-                sys.executable,
-                str(operator_program("ordivon-runtime-reclaim")),
-                "apply",
-                "--database",
-                str(args.database),
-                "--runtime-store-root",
-                str(args.runtime_store_root),
-                "--env-file",
-                str(args.env_file),
-                "--receipt-root",
-                str(receipt / "reclaim"),
-                "--lock-file",
-                str(args.reclaim_lock_file),
-                "--minimum-age-hours",
-                "0",
-                "--classification",
-                "closable",
-                "--classification",
-                "stale_record",
-                "--confirm-policy",
-                "RECLAIM_ELIGIBLE_WORKSPACES",
-            ],
-            (0, 2),
-        )
-    final_free = physical_free_bytes(host_path)
-    return {
-        "cache": cache,
-        "reclaim": reclaim,
-        "beforeFreeBytes": before_free,
-        "afterCacheFreeBytes": after_cache_free,
-        "finalFreeBytes": final_free,
-        "observedFreeDeltaBytes": final_free - before_free,
-    }
-
-
 def update_backoff(
     state: dict[str, object],
     *,
     now_ms: int,
-    yield_bytes: int,
+    yield_bytes: int | None,
     policy: dict[str, object],
 ) -> None:
-    effective = yield_bytes >= int(policy["minimumEffectiveYieldBytes"])
-    # Saturating counter, with a typed nonnegative base even when a persisted
-    # record is corrupted. Negative streaks otherwise produce FLOAT cooldowns.
+    # Only a qualified completed cycle can establish a zero-yield streak.
+    # Contention or uncertain effects are not a negative resource observation.
     saved = state.get("zeroYieldStreak", 0)
-    prior = saved if type(saved) is int and saved >= 0 else 0
-    streak = 0 if effective else min(prior + 1, 20)
+    prior = min(saved, 20) if type(saved) is int and saved >= 0 else 0
     base = int(policy["baseCooldownSeconds"])
     maximum = int(policy["maxCooldownSeconds"])
-    cooldown = base if effective else min(maximum, base * (2 ** min(streak, 10)))
+    if yield_bytes is None:
+        streak, cooldown = prior, base
+    else:
+        effective = yield_bytes >= int(policy["minimumEffectiveYieldBytes"])
+        streak = 0 if effective else min(prior + 1, 20)
+        cooldown = base if effective else min(maximum, base * (2 ** min(streak, 10)))
     state["zeroYieldStreak"] = streak
     state["lastYieldBytes"] = yield_bytes
     state["lastExpensiveProbeAtMs"] = now_ms
@@ -555,28 +285,64 @@ def receipt_path(root: Path, now_ms: int) -> Path:
     return candidate
 
 
+def native_pressure_plan(*, now_ms, policy, registry, state):
+    """Consume the existing PG Rust binary; never fall back to a second decision path."""
+    configured = os.environ.get("ORDIVON_RUNTIME_PG")
+    if configured:
+        binary = Path(configured)
+        if (not binary.is_absolute() or not binary.is_file() or
+                binary.is_symlink() or not os.access(binary, os.X_OK)):
+            raise RuntimeError("ORDIVON_RUNTIME_PG must name an absolute executable")
+    else:
+        binary = operator_program("ordivon-runtime-pg")
+    result = subprocess.run(
+        [str(binary), "--storage-pressure-plan"],
+        input=json.dumps({"nowMs": now_ms, "policy": policy,
+                          "registry": registry, "state": state}),
+        capture_output=True, text=True, timeout=25, check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError("native PG pressure observation unavailable")
+    value = json.loads(result.stdout)
+    if not isinstance(value, dict) or not isinstance(value.get("decision"), dict) or not isinstance(value.get("samples"), list):
+        raise RuntimeError("native PG pressure observation malformed")
+    return value
+
+
 def observe(args: argparse.Namespace) -> dict[str, object]:
     policy = load_policy(args.policy_file)
     host_path = Path(str(policy["hostStoragePath"]))
     if not host_path.is_dir():
         raise RuntimeError(f"host storage path unavailable: {host_path}")
     now_ms = int(time.time() * 1000)
-    free = physical_free_bytes(host_path)
     state = load_state(args.state_file)
-    samples = normalized_samples(state, now_ms, free, int(policy["sampleWindowSeconds"]))
-    registry = (
-        pg_registry_signal(args.env_file, args.env_overlay)
-        if args.command == "observe-pg"
-        else registry_signal(args.database, args.busy_timeout_ms)
-    )
-    decision = decide(
-        now_ms=now_ms,
-        free_bytes=free,
-        registry=registry,
-        state=state,
-        policy=policy,
-        samples=samples,
-    )
+    qualified = args.command in ("sample-pg", "cycle-pg") or (
+        args.command == "observe-pg" and getattr(args, "qualified_state", False))
+    registry = pg_registry_signal(args.env_file, args.env_overlay,
+                                  carrier_path=host_path if qualified else None)
+    if qualified:
+        carrier = registry["storageCarrier"]
+        previous = state.get("registrySignal")
+        if (not isinstance(previous, dict) or previous.get("backend") != "postgresql"
+                or previous.get("writerEpoch") != registry["writerEpoch"]
+                or previous.get("storageCarrier") != carrier):
+            state = {"schemaVersion": SCHEMA_VERSION, "samples": [], "zeroYieldStreak": 0}
+        before = host_path.stat()
+    native = native_pressure_plan(now_ms=now_ms, policy=policy, registry=registry, state=state)
+    samples, decision = native["samples"], native["decision"]
+    free = decision["freeBytes"]
+    if qualified:
+        after = host_path.stat()
+        if (not isinstance(carrier, dict) or
+                (before.st_dev, before.st_ino) != (carrier["device"], carrier["inode"]) or
+                (after.st_dev, after.st_ino) != (carrier["device"], carrier["inode"]) or
+                str(host_path.resolve(strict=True)) != carrier["path"]):
+            raise RuntimeError("PG pressure carrier changed during observation")
+        state.update({"schemaVersion": SCHEMA_VERSION, "samples": samples,
+                      "registrySignal": registry, "lastObservedAtMs": now_ms,
+                      "lastFreeBytes": free})
+        if args.command == "sample-pg":
+            write_json_atomic(args.state_file, state)
     return {
         "schemaVersion": SCHEMA_VERSION,
         "kind": "ordivon.runtime-storage-pressure-observation",
@@ -588,65 +354,94 @@ def observe(args: argparse.Namespace) -> dict[str, object]:
     }
 
 
-def cycle(args: argparse.Namespace) -> dict[str, object]:
-    require_legacy_runtime_authority()
+def cycle_pg(args: argparse.Namespace) -> dict[str, object]:
+    """Compose the native PG reclaimer; pressure is never a release grant."""
+    repos = [(repo, "refs/remotes/origin/main") for repo in args.source_repo]
+    repos += [(repo, "refs/heads/main") for repo in args.local_source_repo]
+    if not repos or len({repo for repo, _ in repos}) != len(repos):
+        raise RuntimeError("PG pressure requires distinct explicit source repositories")
     with exclusive_lock(args.lock_file):
-        policy = load_policy(args.policy_file)
+        observation = observe(args)
+        decision, policy, state = (observation[k] for k in ("decision", "policy", "state"))
+        now = observation["observedAtMs"]
         host_path = Path(str(policy["hostStoragePath"]))
-        if not host_path.is_dir():
-            raise RuntimeError(f"host storage path unavailable: {host_path}")
-        now_ms = int(time.time() * 1000)
-        before_free = physical_free_bytes(host_path)
-        state = load_state(args.state_file)
-        state_before = json.loads(json.dumps(state))
-        samples = normalized_samples(state, now_ms, before_free, int(policy["sampleWindowSeconds"]))
-        registry = registry_signal(args.database, args.busy_timeout_ms)
-        decision = decide(
-            now_ms=now_ms,
-            free_bytes=before_free,
-            registry=registry,
-            state=state,
-            policy=policy,
-            samples=samples,
-        )
-        receipt = receipt_path(args.receipt_root, now_ms)
-        action: dict[str, object] | None = None
+        signal = decision["registrySignal"]
+        before = decision["freeBytes"]
         failures: list[str] = []
-        if decision["action"] is True:
+        reports: list[dict[str, object]] = []
+        receipt = None
+        final_free = None
+
+        def requalify() -> None:
+            current = pg_registry_signal(args.env_file, args.env_overlay, carrier_path=host_path)
+            if (current["writerEpoch"] != signal["writerEpoch"] or
+                    current["storageCarrier"] != signal["storageCarrier"]):
+                raise RuntimeError("PG pressure authority or carrier changed")
+
+        if decision["action"]:
+            receipt = receipt_path(args.receipt_root, now)
+            for repo, integration in repos:
+                try:
+                    requalify()
+                    command = [sys.executable, str(operator_program("ordivon-runtime-pg-reclaim")),
+                               "--apply", "--require-owner-disposition", "--env-file", str(args.env_file)]
+                    for overlay in args.env_overlay:
+                        command.extend(["--env-overlay", str(overlay)])
+                    command.extend(["--source-repo", str(repo), "--integration-ref", integration,
+                                    "--workspace-root", str(host_path / "workspaces"),
+                                    "--receipt-root", str(receipt / "reclaim"),
+                                    "--lock-file", str(args.reclaim_lock_file),
+                                    "--policy-file", str(args.retention_policy_file),
+                                    "--min-age-hours", "4", "--limit", "25"])
+                    report = run_json(command, (0, 2))
+                    reports.append(report)
+                    if (report.get("kind") != "ordivon.pg-native-workspace-reclaim"
+                            or report.get("applied") is not True
+                            or report.get("requireOwnerDisposition") is not True
+                            or not isinstance(report.get("receipt"), str)
+                            or not isinstance(report.get("closed"), list)
+                            or report.get("errors") != []):
+                        failures.append("native reclaim incomplete or not qualified")
+                        break
+                except Exception:
+                    # An unknown subordinate effect must not be reported as zero
+                    # effects or retried within this cycle. Its native receipt owns truth.
+                    failures.append("native reclaim or authority observation incomplete")
+                    break
             try:
-                action = actuate(args, policy, receipt, before_free)
-                actual_yield = max(0, int(action["finalFreeBytes"]) - before_free)
-                update_backoff(state, now_ms=now_ms, yield_bytes=actual_yield, policy=policy)
-            except Exception as error:
-                failures.append(str(error))
-                update_backoff(state, now_ms=now_ms, yield_bytes=0, policy=policy)
-        state["schemaVersion"] = SCHEMA_VERSION
-        state["samples"] = samples
-        state["registrySignal"] = registry
-        state["lastObservedAtMs"] = now_ms
-        state["lastFreeBytes"] = before_free
-        write_json_atomic(args.state_file, state)
+                requalify()
+                final_free = physical_free_bytes(host_path)
+                requalify()
+            except Exception:
+                final_free = None
+                failures.append("post-reclaim physical observation unavailable")
+            update_backoff(state, now_ms=now, yield_bytes=(
+                max(0, final_free - before) if final_free is not None and not failures else None), policy=policy)
         result = {
-            "schemaVersion": SCHEMA_VERSION,
-            "kind": "ordivon.runtime-storage-pressure-cycle",
-            "status": "completed" if not failures else "partial",
-            "observedAtMs": now_ms,
-            "decision": decision,
-            "action": action,
-            "failures": failures,
-            "stateBefore": state_before,
-            "stateAfter": state,
-            "receipt": str(receipt),
-            "truthBoundary": "controller/orchestration receipt; subordinate Runtime operators retain reclaim/cache effect authority and receipts",
+            "schemaVersion": SCHEMA_VERSION, "kind": "ordivon.runtime-storage-pressure-cycle",
+            "status": "partial" if failures else "completed", "observedAtMs": now,
+            "decision": decision, "action": ({"reclaim": reports, "beforeFreeBytes": before,
+                "finalFreeBytes": final_free, "observedFreeDeltaBytes": (
+                    final_free - before if final_free is not None else None)} if receipt else None),
+            "failures": failures, "stateAfter": state, "receipt": str(receipt) if receipt else None,
+            "truthBoundary": "controller receipt; native reclaimer owns effects; physical free delta includes concurrent activity",
         }
-        write_json_atomic(receipt / "result.json", result)
+        if receipt:
+            write_json_atomic(receipt / "result.json", result)
+        write_json_atomic(args.state_file, state)
         return result
 
 
 def main() -> int:
     try:
         args = parse_args()
-        value = cycle(args) if args.command == "cycle" else observe(args)
+        if args.command == "sample-pg":
+            with exclusive_lock(args.lock_file):
+                value = observe(args)
+        elif args.command == "cycle-pg":
+            value = cycle_pg(args)
+        else:
+            value = observe(args)
         print(json.dumps(value, indent=2 if args.pretty else None, sort_keys=args.pretty))
         return 0 if value.get("status") != "partial" else 2
     except (OSError, RuntimeError, json.JSONDecodeError) as error:

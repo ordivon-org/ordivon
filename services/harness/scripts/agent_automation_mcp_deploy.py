@@ -113,7 +113,7 @@ def private_token(path: Path, create: bool) -> dict:
 
 
 def _runtime_versions(py: Path) -> dict:
-    code = """import importlib.metadata as m,json,sqlite3,sys\nnames=["mcp","mcp-types","uvicorn","pydantic","jsonschema","rfc8785"]\nforbidden={}\nfor n in ["ordivon-protocol"]:\n try: forbidden[n]=m.version(n)\n except m.PackageNotFoundError: forbidden[n]=None\nprint(json.dumps({"versions":{n:m.version(n) for n in names},"forbidden":forbidden,"pythonVersion":sys.version.split()[0],"sqliteVersion":sqlite3.sqlite_version},sort_keys=True))"""
+    code = """import importlib.metadata as m,json,sqlite3,sys\nimport psycopg\nnames=["mcp","mcp-types","uvicorn","pydantic","jsonschema","rfc8785","psycopg"]\nforbidden={}\nfor n in ["ordivon-protocol"]:\n try: forbidden[n]=m.version(n)\n except m.PackageNotFoundError: forbidden[n]=None\nprint(json.dumps({"versions":{n:m.version(n) for n in names},"forbidden":forbidden,"pythonVersion":sys.version.split()[0],"sqliteVersion":sqlite3.sqlite_version},sort_keys=True))"""
     proc = subprocess.run(
         [str(py), "-c", code], capture_output=True, text=True, timeout=10, check=True
     )
@@ -138,14 +138,18 @@ def runtime_check(c: dict) -> dict:
             f"observed {observed.get('sqliteVersion')}"
         )
     versions = observed["versions"]
-    expected = {
-        "mcp": "2.0.0",
-        "mcp-types": "2.0.0",
-        "uvicorn": "0.52.1",
-        "pydantic": "2.14.1",
-        "jsonschema": "4.26.0",
-        "rfc8785": "0.1.4",
-    }
+    requirements = ROOT / c.get("mcp_requirements", "config/agent-automation-mcp-requirements.txt")
+    names = ("mcp", "mcp-types", "uvicorn", "pydantic", "jsonschema", "rfc8785", "psycopg")
+    expected: dict[str, str] = {}
+    for raw in requirements.read_text(encoding="utf-8").splitlines():
+        name, sep, version = raw.strip().partition("==")
+        if name not in names:
+            continue
+        if not sep or not version or name in expected or any(c.isspace() or c in "<>=!~;#" for c in version):
+            raise RuntimeError("MCP exact dependency freeze contains invalid requirement")
+        expected[name] = version
+    if set(expected) != set(names):
+        raise RuntimeError("MCP exact dependency freeze lacks a required consumer")
     if versions != expected:
         raise RuntimeError(f"MCP runtime versions differ: {versions}")
     forbidden = observed.get("forbidden") or {}

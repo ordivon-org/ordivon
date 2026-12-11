@@ -34,7 +34,6 @@ EXPECTED_TOOLS = {
     "artifact.content",
     "artifact.read",
     "credential.materialize",
-    "input.ingest",
     "release.apply",
     "release.get",
     "runtime.describe",
@@ -742,8 +741,8 @@ def run_journey(repo: Path, keep: bool, output: Path | None) -> dict[str, Any]:
     if Path("/proc/1/comm").read_text(encoding="utf-8").strip() != "systemd":
         raise ValueError("MCP E2E requires systemd as PID 1")
     repo = repo.resolve()
-    command("cargo", "build", "-p", "ordivon-runtime-core", "--bin", "ordivon-runtime-runner", cwd=repo)
-    command("cargo", "build", "-p", "ordivon-runtime-mcp", cwd=repo)
+    command("cargo", "build", "-p", "ordivon-runtime-core", "--no-default-features", "--features", "universal-executor", "--bin", "ordivon-runtime-runner", cwd=repo)
+    command("cargo", "build", "-p", "ordivon-runtime-mcp", "--no-default-features", "--features", "legacy-runtime", "--bin", "ordivon-runtime", cwd=repo)
     metadata = json.loads(command("cargo", "metadata", "--no-deps", "--format-version", "1", cwd=repo))
     target_dir = Path(metadata["target_directory"])
     binary_digests: dict[str, str] = {}
@@ -853,12 +852,6 @@ def run_journey(repo: Path, keep: bool, output: Path | None) -> dict[str, Any]:
         }
         names = set(tool_entries)
         check("tool-catalog", names == EXPECTED_TOOLS, sorted(names))
-        input_ingest_meta = tool_entries.get("input.ingest", {}).get("_meta", {})
-        check(
-            "input-ingest-default-no-file-param-advertisement",
-            "openai/fileParams" not in input_ingest_meta,
-            input_ingest_meta,
-        )
         for legacy_version in LEGACY_PROTOCOL_VERSIONS:
             legacy = McpClient(
                 endpoint,

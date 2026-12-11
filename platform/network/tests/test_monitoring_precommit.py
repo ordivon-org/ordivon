@@ -1,6 +1,9 @@
 """Consumer contract: prevent an old repo Network source from erasing live monitors."""
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -113,6 +116,45 @@ def test_core_install_checks_drift_before_any_live_writes():
     assert core.index(guard) < core.index("install -d")
     assert core.index(guard) < core.index("install -m")
 
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_rules_stage_offline_uses_native_task_and_promtool(tmp_path, valid):
+    task = shutil.which("task")
+    if task is None or shutil.which("promtool") is None:
+        pytest.skip("requires the native Go Task and Promtool used for Network release")
+
+    stage = tmp_path / "network"
+    # Keep the actual public Taskfile and its eagerly read includes/lockfiles.
+    shutil.copytree(ROOT, stage, ignore=shutil.ignore_patterns(".pytest_cache", ".task", "__pycache__"))
+    rules = stage / "config/prometheus/consumer.rules.yml"
+    with rules.open("a", encoding="utf-8") as output:
+        output.write("\n# planned rules-only change\n" if valid else "\ngroups: invalid-test-shape\n")
+
+    # No live release tools may be called even on validation failure.
+    tripwires = tmp_path / "bin"
+    tripwires.mkdir()
+    attempts = tmp_path / "effects.log"
+    for name in ("systemctl", "sysctl", "install", "curl", "dig", "kill", "prometheus"):
+        witness = tripwires / name
+        witness.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> "$NETWORK_EFFECTS"\nexit 99\n')
+        witness.chmod(0o755)
+    env = dict(os.environ, NETWORK_EFFECTS=str(attempts))
+    env["PATH"] = f"{tripwires}{os.pathsep}{Path(task).parent}{os.pathsep}{env['PATH']}"
+    result = subprocess.run(
+        [task, "core:rules:stage"], cwd=stage, env=env,
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+        check=False,
+    )
+    assert not attempts.exists(), attempts.read_text() if attempts.exists() else ""
+    verdict = "NETWORK_RULES=OFFLINE_VALIDATED LIVE_RULES=NOT_EVALUATED"
+    if valid:
+        assert result.returncode == 0, result.stdout
+        assert verdict in result.stdout
+    else:
+        assert result.returncode != 0, result.stdout
+        assert "consumer.rules.yml" in result.stdout and "does not exist" not in result.stdout
+        assert verdict not in result.stdout
 
 
 def test_checked_in_monitoring_probes_have_bound_modules_and_targets():
@@ -445,3 +487,52 @@ def test_loaded_graph_malformed_api_is_typed_rejection(pools, targets):
     owner = _load()
     with pytest.raises(ValueError):
         owner.verify_active_targets([{"job_name": "only"}], pools, targets)
+
+@pytest.mark.parametrize("source_state", ("MATCH", "DRIFT", "UNKNOWN"))
+@pytest.mark.parametrize("external_ok", (False, True))
+def test_core_converge_reaches_verification_under_legal_source_state(tmp_path, source_state, external_ok):
+    """Run actual Task control flow with recording substitutes for physical effects."""
+    task = shutil.which("go-task") or shutil.which("task")
+    assert task, "Network CI requires native Go Task"
+    content = (ROOT / "Taskfile.yml").read_text()
+    def section(name, next_name):
+        return content.split(f"  {name}:\n", 1)[1].split(f"\n  {next_name}:", 1)[0]
+    converge = section("core:converge", "accept:connectivity")
+    sourcecut = section("core:sourcecut", "core:install")
+    # Preserve native Task status and actual source admission; replace only effects.
+    install = section("core:install", "core:verify").split("      - task: core:validate", 1)[0]
+    trace = tmp_path / "trace"
+    (tmp_path / "task").symlink_to(task)
+    fake = tmp_path / "systemctl"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$REACH_TRACE"\n')
+    fake.chmod(0o755)
+    (tmp_path / "Taskfile.yml").write_text(
+        "version: '3'\ntasks:\n"
+        "  core:converge:\n" + converge + "\n"
+        "  core:sourcecut:\n" + sourcecut + "\n"
+        "  core:install:\n" + install +
+        '      - echo install >> "$REACH_TRACE"\n'
+        '      - systemctl restart network-v2-r0.target\n'
+        '  core:classify:\n    cmds:\n      - |\n'
+        '        if [ "$SOURCE_STATE" = UNKNOWN ]; then exit 2; fi\n'
+        '        echo "$SOURCE_STATE"\n'
+        '  core:validate:\n    cmds:\n      - echo validate >> "$REACH_TRACE"\n'
+        '  core:verify:\n    cmds:\n      - echo verify >> "$REACH_TRACE"\n'
+        '      - test "$EXTERNAL_OK" = 1\n'
+    )
+    result = subprocess.run(
+        [task, "--silent", "core:converge"], cwd=tmp_path, capture_output=True,
+        text=True, timeout=15,
+        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+             "REACH_TRACE": str(trace), "SOURCE_STATE": source_state,
+             "EXTERNAL_OK": str(int(external_ok))},
+    )
+    expected = ["validate"]
+    if source_state == "DRIFT":
+        expected += ["install", "restart network-v2-r0.target"]
+    if source_state != "UNKNOWN":
+        expected += ["start network-v2-r0.target",
+                     "start network-v2-dnsproxy.service network-v2-singbox.service "
+                     "network-v2-blackbox.service network-v2-prometheus.service", "verify"]
+    assert trace.read_text().splitlines() == expected, result.stderr
+    assert (result.returncode == 0) == (source_state != "UNKNOWN" and external_ok), result.stderr

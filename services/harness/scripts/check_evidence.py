@@ -130,6 +130,7 @@ def _git_owner_path_at_revision(
     relative_path: str,
     *,
     required: bool,
+    owner: tuple[Path, str] | None = None,
 ) -> str | None:
     _validate_revision_token(revision)
     normalized = relative_path.rstrip("/")
@@ -139,9 +140,8 @@ def _git_owner_path_at_revision(
         or any(part in {"", ".", ".."} for part in normalized.split("/"))
     ):
         raise ValueError(f"invalid owner-relative Git path: {relative_path}")
-    prefix = _git_owner_prefix()
+    repository_root, prefix = owner or (_git_repository_root(), _git_owner_prefix())
     candidates = ([f"{prefix}{normalized}"] if prefix else []) + [normalized]
-    repository_root = _git_repository_root()
     for candidate in dict.fromkeys(candidates):
         exists = subprocess.run(
             ["git", "cat-file", "-e", f"{revision}:{candidate}"],
@@ -160,8 +160,18 @@ def _git_owner_path_at_revision(
 
 
 def _git_file_bytes(revision: str, relative_path: str) -> bytes:
-    repository_root = _git_repository_root()
-    resolved = _git_owner_path_at_revision(revision, relative_path, required=True)
+    # Resolve the checkout for this read, not for a previous receipt or process.
+    result = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel", "--show-prefix"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+    )
+    location = result.stdout.splitlines()
+    if result.returncode == 0 and len(location) == 2:
+        owner = Path(location[0].strip()), location[1].strip()
+    else:  # Retain the native error, or handle an owner path with an embedded newline.
+        owner = _git_repository_root(), _git_owner_prefix()
+    repository_root, _ = owner
+    resolved = _git_owner_path_at_revision(revision, relative_path, required=True, owner=owner)
     assert resolved is not None
     return subprocess.check_output(
         ["git", "show", f"{revision}:{resolved}"],
@@ -220,8 +230,8 @@ def _git_creation_revisions(relative_path: str) -> list[str]:
     return []
 
 
-def _runtime_dependency_closure_projection(revision: str) -> dict[str, object]:
-    lock = tomllib.loads(_git_file_bytes(revision, "uv.lock").decode("utf-8"))
+def _runtime_dependency_closure_projection(lock_bytes: bytes) -> dict[str, object]:
+    lock = tomllib.loads(lock_bytes.decode("utf-8"))
     packages = [item for item in lock.get("package", []) if isinstance(item, dict)]
     by_name: dict[str, dict[str, object]] = {}
     for package in packages:
@@ -320,8 +330,12 @@ def _runtime_python_compatibility_projection(
 
 
 def _runtime_dependency_closure_digest(revision: str) -> str:
+    return _lock_closure_digest(_git_file_bytes(revision, "uv.lock"))
+
+
+def _lock_closure_digest(lock_bytes: bytes) -> str:
     encoded = json.dumps(
-        _runtime_dependency_closure_projection(revision),
+        _runtime_dependency_closure_projection(lock_bytes),
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -813,6 +827,9 @@ def main() -> int:
     if not isinstance(entries, list):
         errors.append("index entries are missing")
         entries = []
+    # Reuse only the pure projection of byte-identical lockfiles in this index read.
+    # Each receipt still resolves its own revision/path and checks its own claim.
+    digest_for_lock = lru_cache(maxsize=1)(_lock_closure_digest)
     claim_ids: set[str] = set()
     files: set[str] = set()
     for entry in entries:
@@ -859,7 +876,7 @@ def main() -> int:
                 )
             else:
                 try:
-                    historical_dependency_digest = _runtime_dependency_closure_digest(revision)
+                    historical_dependency_digest = digest_for_lock(_git_file_bytes(revision, "uv.lock"))
                 except (
                     OSError,
                     subprocess.CalledProcessError,

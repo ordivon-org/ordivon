@@ -9,9 +9,20 @@ EXTENDS Integers, FiniteSets, Sequences, TLC
 CONSTANT Horizon
 ASSUME Horizon \in Nat \ {0}
 
+\* A delivery slot is not a durable request identity. Slots 1 and 3 are
+\* compatible caller/worker generations on the SAME Host PG schema. Their
+\* order is nondeterministic; neither slot grants authority. The two payloads
+\* may match or conflict. Slot 2 models an independent command on this cursor.
+\* Native: command_receipts.try_claim_command_receipt serializes the stable
+\* client_request_id; operation+request_digest reject different content.
+\* AttentionStore.ack / SocialStore.ack_topic_cursor update cursor and receipt
+\* in the same transaction. This does not model physical effects outside PG.
 Requests == 1..2
+Deliveries == 1..3
+Key(d) == IF d = 3 THEN 1 ELSE d
 NoReceipt == [before |-> -1, after |-> -1]
-NoReplay == [id |-> 0, before |-> -1, after |-> -1]
+NoReplay == [id |-> 0, before |-> -1, after |-> -1,
+             inFlight |-> FALSE, observedAt |-> 0]
 ReceiptType == [before: 0..Horizon, after: 0..Horizon]
 
 VARIABLES cursor, pending, requested, sawAbsent, receipts, history, lastReplay
@@ -20,62 +31,80 @@ vars == <<cursor, pending, requested, sawAbsent, receipts, history, lastReplay>>
 Init ==
   /\ cursor = 0
   /\ pending = {}
-  /\ requested = [i \in Requests |-> 0]
-  /\ sawAbsent = [i \in Requests |-> FALSE]
+  /\ requested = [i \in Deliveries |-> 0]
+  /\ sawAbsent = [i \in Deliveries |-> FALSE]
   /\ receipts = [i \in Requests |-> NoReceipt]
   /\ history = <<>>
   /\ lastReplay = NoReplay
 
-Begin(i, n) ==
-  /\ i \notin pending
-  /\ receipts[i] = NoReceipt
-  /\ pending' = pending \cup {i}
-  /\ requested' = [requested EXCEPT ![i] = n]
-  /\ sawAbsent' = [sawAbsent EXCEPT ![i] = (Len(history) = 0)]
+Begin(d, n) ==
+  /\ d \notin pending
+  /\ receipts[Key(d)] = NoReceipt
+  /\ pending' = pending \cup {d}
+  /\ requested' = [requested EXCEPT ![d] = n]
+  /\ sawAbsent' = [sawAbsent EXCEPT ![d] = (Len(history) = 0)]
   /\ UNCHANGED <<cursor, receipts, history, lastReplay>>
 
-Admissible(i) ==
-  /\ i \in pending
-  /\ cursor <= requested[i]
-  /\ requested[i] <= Horizon
-  /\ receipts[i] = NoReceipt
+Admissible(d) ==
+  /\ d \in pending
+  /\ cursor <= requested[d]
+  /\ requested[d] <= Horizon
+  /\ receipts[Key(d)] = NoReceipt
 
-CommitWithBefore(i, b) ==
-  /\ Admissible(i)
-  /\ cursor' = requested[i]
+CommitWithBefore(d, b) ==
+  /\ Admissible(d)
+  /\ cursor' = requested[d]
   /\ receipts' = [receipts EXCEPT
-       ![i] = [before |-> b, after |-> requested[i]]]
-  /\ history' = Append(history, i)
-  /\ pending' = pending \ {i}
+       ![Key(d)] = [before |-> b, after |-> requested[d]]]
+  /\ history' = Append(history, Key(d))
+  /\ pending' = pending \ {d}
   /\ UNCHANGED <<requested, sawAbsent, lastReplay>>
 
 \* The native SQL effect returns OLD/NEW at the actual write.
-Commit(i) == CommitWithBefore(i, cursor)
+Commit(d) == CommitWithBefore(d, cursor)
 
 \* Prior implementation: a missing row did not lock anything. A second
 \* first writer could report zero after the first commit was already visible.
-UnsafeCommit(i) ==
-  CommitWithBefore(i, IF sawAbsent[i] THEN 0 ELSE cursor)
+UnsafeCommit(d) ==
+  CommitWithBefore(d, IF sawAbsent[d] THEN 0 ELSE cursor)
 
 \* Reject an invalid monotone/horizon request or lose/abort a pending
 \* transaction before commit. No cursor or durable receipt effect.
-Reject(i) ==
-  /\ i \in pending
-  /\ ~Admissible(i)
-  /\ pending' = pending \ {i}
+Reject(d) ==
+  /\ d \in pending
+  /\ ~Admissible(d)
+  /\ (receipts[Key(d)] = NoReceipt \/ requested[d] # receipts[Key(d)].after)
+  /\ pending' = pending \ {d}
   /\ UNCHANGED <<cursor, requested, sawAbsent, receipts, history, lastReplay>>
 
-Abort(i) ==
-  /\ i \in pending
-  /\ pending' = pending \ {i}
+Abort(d) ==
+  /\ d \in pending
+  /\ pending' = pending \ {d}
   /\ UNCHANGED <<cursor, requested, sawAbsent, receipts, history, lastReplay>>
+
+\* inFlight/observedAt are model observations at return, not durable SQL
+\* columns, authorization or extra fields in the wire receipt.
+ReplayValue(i, held) ==
+  [id |-> i, before |-> receipts[i].before, after |-> receipts[i].after,
+   inFlight |-> held, observedAt |-> cursor]
+
+\* A call began before the other generation committed this key. Its eventual
+\* INSERT will not acquire the key. Replay the original receipt, not a live
+\* cursor SELECT. A mismatched coordinate is rejected (Reject above).
+FinishHeld(d) ==
+  LET i == Key(d) IN
+    /\ d \in pending
+    /\ receipts[i] # NoReceipt
+    /\ requested[d] = receipts[i].after
+    /\ lastReplay' = ReplayValue(i, TRUE)
+    /\ pending' = pending \ {d}
+    /\ UNCHANGED <<cursor, requested, sawAbsent, receipts, history>>
 
 \* Same request ID and same coordinate: replay the historical transition.
 Replay(i, n) ==
   /\ receipts[i] # NoReceipt
   /\ n = receipts[i].after
-  /\ lastReplay' = [id |-> i, before |-> receipts[i].before,
-                    after |-> receipts[i].after]
+  /\ lastReplay' = ReplayValue(i, FALSE)
   /\ UNCHANGED <<cursor, pending, requested, sawAbsent, receipts, history>>
 
 \* Same ID with changed coordinate is a conflict, not a new transition.
@@ -89,27 +118,28 @@ RejectReuse(i, n) ==
 UnsafeReplay(i, n) ==
   /\ receipts[i] # NoReceipt
   /\ n = receipts[i].after
-  /\ lastReplay' = [id |-> i, before |-> cursor, after |-> cursor]
+  /\ lastReplay' = [id |-> i, before |-> cursor, after |-> cursor,
+                    inFlight |-> FALSE, observedAt |-> cursor]
   /\ UNCHANGED <<cursor, pending, requested, sawAbsent, receipts, history>>
 
 Common ==
-  \/ \E i \in Requests, n \in 0..(Horizon + 1): Begin(i, n)
-  \/ \E i \in Requests: Reject(i) \/ Abort(i)
+  \/ \E d \in Deliveries, n \in 0..(Horizon + 1): Begin(d, n)
+  \/ \E d \in Deliveries: Reject(d) \/ Abort(d) \/ FinishHeld(d)
   \/ \E i \in Requests, n \in 0..(Horizon + 1): RejectReuse(i, n)
 
 Next ==
   \/ Common
-  \/ \E i \in Requests: Commit(i)
+  \/ \E d \in Deliveries: Commit(d)
   \/ \E i \in Requests, n \in 0..(Horizon + 1): Replay(i, n)
 
 UnsafeNext ==
   \/ Common
-  \/ \E i \in Requests: UnsafeCommit(i)
+  \/ \E d \in Deliveries: UnsafeCommit(d)
   \/ \E i \in Requests, n \in 0..(Horizon + 1): Replay(i, n)
 
 UnsafeReplayNext ==
   \/ Common
-  \/ \E i \in Requests: Commit(i)
+  \/ \E d \in Deliveries: Commit(d)
   \/ \E i \in Requests, n \in 0..(Horizon + 1): UnsafeReplay(i, n)
 
 Spec == Init /\ [][Next]_vars
@@ -118,19 +148,21 @@ UnsafeReplaySpec == Init /\ [][UnsafeReplayNext]_vars
 
 TypeOK ==
   /\ cursor \in 0..Horizon
-  /\ pending \subseteq Requests
-  /\ requested \in [Requests -> 0..(Horizon + 1)]
-  /\ sawAbsent \in [Requests -> BOOLEAN]
+  /\ pending \subseteq Deliveries
+  /\ requested \in [Deliveries -> 0..(Horizon + 1)]
+  /\ sawAbsent \in [Deliveries -> BOOLEAN]
   /\ receipts \in [Requests -> ReceiptType \cup {NoReceipt}]
   /\ history \in Seq(Requests)
   /\ Len(history) <= Cardinality(Requests)
-  /\ lastReplay \in {NoReplay} \cup [id: Requests, before: 0..Horizon, after: 0..Horizon]
+  /\ lastReplay \in {NoReplay} \cup [id: Requests, before: 0..Horizon, after: 0..Horizon,
+                                        inFlight: BOOLEAN, observedAt: 0..Horizon]
 
 NoOrphanReceipt ==
   /\ Cardinality({history[j] : j \in 1..Len(history)}) = Len(history)
   /\ \A i \in Requests:
        (receipts[i] # NoReceipt) <=> i \in {history[j] : j \in 1..Len(history)}
-  /\ \A i \in pending: receipts[i] = NoReceipt
+  \* A committed key can still have another generation in flight. Its slot
+  \* cannot be mistaken for a second logical commit (first conjunct).
 
 ReceiptChain ==
   /\ \A j \in 1..Len(history):
@@ -146,5 +178,12 @@ ReplayExact ==
     /\ receipts[lastReplay.id] # NoReceipt
     /\ lastReplay.before = receipts[lastReplay.id].before
     /\ lastReplay.after = receipts[lastReplay.id].after
+
+\* Positive witness, via the expected counterexample of the dedicated cfg:
+\* the delayed call replays the original after a different logical command
+\* advanced this cursor. Ordinary post-commit retry alone cannot satisfy it.
+NoHeldHistoricalReplay ==
+  ~(lastReplay.inFlight /\ lastReplay.before < lastReplay.after
+                         /\ lastReplay.after < lastReplay.observedAt)
 
 =============================================================================

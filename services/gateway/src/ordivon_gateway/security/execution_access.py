@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import TYPE_CHECKING
 
 from mcp.server.mcpserver import Context
@@ -39,6 +40,16 @@ def verified_execution_request_id(
     if verified is None:
         return public_request_id
     issuer, principal = verified
+    # The native Harness signs the exact request it has already journaled.
+    # Only the verified local Harness ingress owns that disjoint key space;
+    # cloud callers and the ordinary Runtime still get principal-scoped keys.
+    # Runtime still checks the issuer, exact plan and current dispatch fence.
+    if (
+        capability == "execution.harness"
+        and verified == ("ordivon-local-service", "principal:local-service:harness")
+        and re.fullmatch(r"request:harness:[0-9a-f]{32}", public_request_id)
+    ):
+        return public_request_id
     canonical = json.dumps(
         [
             "ordivon.gateway-principal-scoped-execution-request.v1",

@@ -10,6 +10,7 @@ privileged host operator runs it with its own PostgreSQL role and systemd rights
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -249,7 +250,8 @@ def inspect_effect(
 
 def systemd_property(args: argparse.Namespace, name: str) -> str:
     """Read the effective systemd Unit, including its *last* drop-in override."""
-    if name not in {"ExecStart", "MainPID", "EnvironmentFiles"}:
+    if name not in {"ExecStart", "MainPID", "EnvironmentFiles", "ActiveState",
+                    "SubState", "UnitFileState", "KillMode", "Type", "User", "Unit"}:
         raise RuntimeError("unsupported systemd process witness")
     try:
         command = subprocess.run(
@@ -423,6 +425,58 @@ def committed_candidate_identity(
     return identity
 
 
+CACHE_PRESSURE_SERVICE = "ordivon-runtime-pg-cache-pressure.service"
+CACHE_PRESSURE_TIMER = "ordivon-runtime-pg-cache-pressure.timer"
+CACHE_PRESSURE_LOCK = Path("/run/ordivon-pg-cache-pressure.lock")
+CACHE_PRESSURE_PYTHON = "/opt/ordivon/runtime-cache-pressure/current/.venv/bin/python"
+CACHE_PRESSURE_POLICY = "/opt/ordivon/runtime-cache-pressure/current/policy.json"
+CACHE_PRESSURE_STATE = "/var/lib/ordivon/pg-candidate/cache-pressure-observation.json"
+
+
+
+def qualified_cache_pressure_binding(args: argparse.Namespace) -> None:
+    """Only an already-bound and quiesced existing consumer may be replaced.
+
+    Never migrate live service paths or disable/enable a timer implicitly in
+    the legacy payload installer. The independent outer release owner must
+    preserve the original unit/timer preimage and restore it after health.
+    """
+    if not getattr(args, "include_pg_cache_pressure", False):
+        return
+    service = argparse.Namespace(**vars(args))
+    service.service = CACHE_PRESSURE_SERVICE
+    timer = argparse.Namespace(**vars(args))
+    timer.service = CACHE_PRESSURE_TIMER
+    python = CACHE_PRESSURE_PYTHON
+    expected = [
+        python, "-B", str(args.install_dir / "ordivon-runtime-pg-cache-pressure"),
+        "--policy-file", CACHE_PRESSURE_POLICY,
+        "--state-file", CACHE_PRESSURE_STATE,
+        "--lock-file", str(CACHE_PRESSURE_LOCK), "--apply",
+    ]
+    effective = systemd_property(service, "ExecStart")
+    # No shell, wrapper, multiple ExecStart commands or alternate lock path.
+    paths = re.findall(r"(?:^|\{)\s*path=([^;{}\n]+?)\s*;", effective)
+    argv = re.findall(r"(?:^|;)\s*argv\[\]=([^;{}\n]+?)\s*;", effective)
+    if paths != [python] or argv != [" ".join(expected)]:
+        raise RuntimeError("PG cache pressure consumer is not bound to the same installed payload")
+    for unit, prop, wanted in (
+        (timer, "Unit", CACHE_PRESSURE_SERVICE),
+        (timer, "UnitFileState", "disabled"),
+        (timer, "ActiveState", "inactive"),
+        (service, "ActiveState", "inactive"),
+        (service, "SubState", "dead"),
+        (service, "MainPID", "0"),
+        (service, "KillMode", "control-group"),
+        (service, "Type", "oneshot"),
+        (service, "User", "root"),
+    ):
+        if systemd_property(unit, prop) != wanted:
+            raise RuntimeError("PG cache pressure consumer is not persistently quiesced")
+    if systemd_property(timer, "UnitFileState") != "disabled" or systemd_property(timer, "ActiveState") != "inactive":
+        raise RuntimeError("PG cache pressure timer changed during observation")
+
+
 def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     require_complete_native_release(args)
     # Full candidate manifest/ref/installed binary checks are the SAME
@@ -458,6 +512,7 @@ def physical_preflight(args: argparse.Namespace, effect: dict[str, Any]) -> tupl
     # boundaries in this P0 repair; do not silently broaden zero-effect policy.
     qualified_service_executable_path(args)
     qualified_runner_binding(args)
+    qualified_cache_pressure_binding(args)
     return specs, summary
 
 
@@ -669,6 +724,7 @@ def operator_fenced_install(
         "releaseEffect": request,
     })
     replaced = False
+    stop_requested = False
     stopped = False
     source_epoch = None
     try:
@@ -698,6 +754,8 @@ def operator_fenced_install(
             if active_executions(conn, row["job_id"]):
                 raise RuntimeError("new PG Job appeared before release cutover")
             require_release_preimage(args.install_dir, specs, baseline)
+            # The stop can take effect before the command returns or raises.
+            stop_requested = True
             DEPLOY["run"]([str(args.systemctl), "stop", args.service])
             stopped = True
             if active_executions(conn, row["job_id"]):
@@ -780,9 +838,17 @@ def operator_fenced_install(
             try:
                 require_release_preimage(args.install_dir, specs, baseline)
                 DEPLOY["run"]([str(args.systemctl),"start",args.service])
+                probe = pg_mcp_readiness(args, previous_image=True)
+                require_release_preimage(args.install_dir, specs, baseline)
+                rollback = {"serviceActive": True, "probe": probe}
             except Exception as resume_error:
                 status = "reconciliation_required"
                 rollback = {"error":str(resume_error),"suppressed":True}
+        elif stop_requested:
+            # A failed response does not establish whether systemd stopped the
+            # service. Preserve the effect identity for independent reconciliation.
+            status = "reconciliation_required"
+            rollback = {"error": "systemd stop outcome unknown", "suppressed": True}
         result = {
             "schemaVersion":2,"status":status,"commit":args.commit,
             "finishedAtMs":int(time.time()*1000),
@@ -1106,7 +1172,9 @@ def apply_release(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("operator paths must be absolute")
     if args.receipt_root.is_symlink() or args.install_dir.is_symlink():
         raise RuntimeError("operator release roots cannot be symlinks")
-    with DEPLOY["exclusive_lock"](args.lock_file):
+    pressure_lock = (DEPLOY["exclusive_lock"](CACHE_PRESSURE_LOCK)
+                     if getattr(args, "include_pg_cache_pressure", False) else nullcontext())
+    with DEPLOY["exclusive_lock"](args.lock_file), pressure_lock:
         with pg_connection(args.pg_dsn,args.pg_schema) as conn:
             qualified_physical_pg_epoch(conn,args.source_sha256)
             row, bound = inspect_effect(
@@ -1194,6 +1262,8 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--required-tool",action="append",dest="required_tools",default=[])
     parser.add_argument("--binary",action="append",dest="binaries",required=True)
     parser.add_argument("--include-pg-reclaimer",action="store_true")
+    parser.add_argument("--include-pg-buildcache-evictor",action="store_true")
+    parser.add_argument("--include-pg-cache-pressure",action="store_true")
     parser.add_argument("--require-ref",default="origin/main")
     parser.add_argument("--drain-seconds",type=float,default=30.0)
     parser.add_argument("--wait-seconds",type=float,default=60.0)

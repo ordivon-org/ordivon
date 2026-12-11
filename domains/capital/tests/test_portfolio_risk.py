@@ -2,6 +2,8 @@ import json
 import math
 import tempfile
 import unittest
+from fractions import Fraction
+from itertools import product
 from pathlib import Path
 
 from ordivon_capital.risk.portfolio_risk import (
@@ -167,40 +169,37 @@ class PortfolioRiskTests(unittest.TestCase):
                 proxy_returns={i: i / 2000 for i in range(20)},
             )
 
-    def test_empirical_expected_shortfall_uses_empirical_quantile_without_regulatory_scaling(self):
-        returns = [0.01] * 19 + [-0.20]
-        out = historical_expected_shortfall(returns, confidence=0.95)
-        self.assertEqual(out["componentId"], "historical-expected-shortfall")
-        self.assertEqual(out["valueAtRiskLossFraction"], "-0.01000000")
-        self.assertEqual(out["expectedShortfallLossFraction"], "0.20000000")
-        self.assertGreaterEqual(
-            float(out["expectedShortfallLossFraction"]),
-            float(out["valueAtRiskLossFraction"]),
-        )
-        self.assertFalse(out["liquidityHorizonScalingApplied"])
-        self.assertFalse(out["regulatoryCapitalCalculation"])
-
-    def test_historical_es_integrates_fractional_boundary_probability(self):
-        # Empirical losses: 18 x 0, then 1, 2, 10. At c=.9 there are
-        # exactly 2.1 observations of tail mass (not all three full losses).
-        returns = [0.0] * 18 + [-1.0, -2.0, -10.0]
-        report = historical_expected_shortfall(returns, confidence=0.9)
-        self.assertEqual(report["method"], "EMPIRICAL_QUANTILE_INTEGRATED_TAIL")
-        self.assertEqual(report["valueAtRiskLossFraction"], "1.00000000")
-        self.assertEqual(report["expectedShortfallLossFraction"], "5.76190476")
-        self.assertEqual(report["tailObservationCount"], 3)
-        self.assertEqual(report["effectiveTailObservationWeight"], "2.1")
-        self.assertEqual(
-            report, historical_expected_shortfall(list(reversed(returns)), confidence=0.9)
-        )
-
-    def test_historical_es_integrates_ties_without_inflating_tail_mass(self):
-        # Tied worst losses are included fractionally, not as 20 observations.
-        report = historical_expected_shortfall([-0.1] * 20, confidence=0.975)
-        self.assertEqual(report["tailObservationCount"], 1)
-        self.assertEqual(report["effectiveTailObservationWeight"], "0.5")
-        self.assertEqual(report["valueAtRiskLossFraction"], "0.10000000")
-        self.assertEqual(report["expectedShortfallLossFraction"], "0.10000000")
+    def test_historical_es_empirical_measure_laws(self):
+        # Preserve all three historical regression inputs; extend with an
+        # exhaustive size × loss-shape × confidence matrix.
+        historical = [([0.01] * 19 + [-0.20], .95),
+                      ([0.] * 18 + [-1., -2., -10.], .9), ([-.1] * 20, .975)]
+        matrix = (([shape(i) for i in range(n)], q) for n, shape, q in product(
+            (20, 21, 32), (lambda i: -2, lambda i: i % 3 - 1, lambda i: i - 10),
+            (.5, .75, .875, .9375, .975)))
+        for returns, q in (*historical, *matrix):
+            with self.subTest(returns=returns, confidence=q):
+                # Exact empirical CDF interval intersection, independently of
+                # NumPy quantile, integer snapping, or tail slicing.
+                losses = sorted(-Fraction(str(x)) for x in returns)
+                cutoff = Fraction(str(q)) * len(losses)
+                weights = [max(Fraction(0), min(1, i - cutoff))
+                           for i in range(1, len(losses) + 1)]
+                mass = sum(weights)
+                var = losses[math.ceil(cutoff) - 1]
+                es = sum(w * x for w, x in zip(weights, losses, strict=True)) / mass
+                report = historical_expected_shortfall(returns, confidence=q)
+                self.assertEqual(report["componentId"], "historical-expected-shortfall")
+                self.assertEqual(report["method"], "EMPIRICAL_QUANTILE_INTEGRATED_TAIL")
+                self.assertEqual(report["tailObservationCount"], sum(w > 0 for w in weights))
+                self.assertEqual(report["effectiveTailObservationWeight"], format(float(mass), ".12g"))
+                for field, expected in (("valueAtRiskLossFraction", var), ("expectedShortfallLossFraction", es)):
+                    actual = report[field] if expected else report[field].lstrip("-")
+                    self.assertEqual(actual, format(float(expected), ".8f"))
+                self.assertGreaterEqual(es, var)
+                self.assertFalse(report["liquidityHorizonScalingApplied"])
+                self.assertFalse(report["regulatoryCapitalCalculation"])
+                self.assertEqual(report, historical_expected_shortfall(returns[::-1], confidence=q))
 
     def test_factor_observatory_allows_multiple_proxies_per_factor_but_rejects_duplicate_pair(self):
         base = {i: 0.001 * math.sin(i / 5) for i in range(1, 70)}

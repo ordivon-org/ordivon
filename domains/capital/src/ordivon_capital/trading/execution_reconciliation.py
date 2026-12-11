@@ -29,6 +29,14 @@ _OKX_FIX = {
 _TERMINAL_ZERO = {('4', '4'), ('8', '8'), ('C', 'C')}
 
 
+def _read_authority_attested(reality: dict[str, Any]) -> bool:
+    """Provider-attested read authority; legacy READ_ONLY_VERIFIED snapshots still qualify."""
+    return (
+        reality.get('readAuthorityStanding') == 'READ_ATTESTED'
+        or reality.get('permissionStanding') == 'READ_ONLY_VERIFIED'
+    )
+
+
 _RESOLUTION_BY_STANDING = {
     "UNKNOWN": "NO_MUTATION",
     "AMBIGUOUS": "NO_MUTATION",
@@ -97,9 +105,10 @@ def reconcile_fix_intent(
         raise ReconciliationError('intent venue and reality venue differ')
     if reality.get('externalFinancialWriteAttempted') is not False:
         raise ReconciliationError('reality snapshot is not read-only evidence')
-    if reality.get('permissionStanding') != 'READ_ONLY_VERIFIED':
+    if not _read_authority_attested(reality):
         standing='UNKNOWN'
         return _result(intent, venue, standing, None, [], 'private read permission not verified')
+
 
     clid=str(intent.get('clOrdId') or '')
     if not clid:

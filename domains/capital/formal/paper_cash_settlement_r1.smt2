@@ -3,6 +3,8 @@
 ; Solver: upstream Z3, QF_LIA exact unbounded mathematical integers.
 ; This model aggregates identities only AFTER upstream fill/clock/admission.
 ; Model proof != Python implementation refinement or deployed PG proof.
+; Pure settlement neutrality and guard equivalence are checked by the
+; existing PaperCloseAmounts.lean task composed by formal:paper.
 (set-logic QF_LIA)
 (set-option :produce-models true)
 
@@ -55,21 +57,7 @@
 (check-sat)
 (pop 1)
 
-; PROOF 2: pure settlement (no investment/deposit/price change)
-; cannot create or destroy net asset value, irrespective of how much matures.
-(push 1)
-(assert (= deposit 0))
-(assert (= reserve-add 0))
-(assert (= buy-cost 0))
-(assert (= sale-proceeds 0))
-(assert (= held-price-delta 0))
-(assert (= bought-mark 0))
-(assert (= sold-mark 0))
-(assert (not (= nav1 nav0)))
-(check-sat)
-(pop 1)
-
-; PROOF 3: current source's intraday buying-power fence subtracts
+; PROOF 2: current source's intraday buying-power fence subtracts
 ; newly settled sale proceeds before checking protected reserves.
 ; If it accepts, then unencumbered cash without unsettled receivables
 ; is nonnegative after the day close. Expected: unsat.
@@ -95,14 +83,6 @@
 (assert (> due-r 0))
 (assert (>= (- cash1 payable1) protected1))
 (assert (< (- cash1 payable1 due-r) protected1))
-(check-sat)
-(pop 1)
-
-; PROOF 4: the fenced guard exactly equals prior free cash plus deposits
-; minus new buys, with no spending of newly settled sale receivables.
-(push 1)
-(assert (not (= (>= (- cash1 payable1 due-r) protected1)
-                (>= (- (+ (- c0 p0) deposit) buy-cost) protected1))))
 (check-sat)
 (pop 1)
 

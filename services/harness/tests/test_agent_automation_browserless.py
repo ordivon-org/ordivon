@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.conversation_binding_fixtures import config_temporal as config
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
@@ -29,45 +31,6 @@ def spec():
         "campaignId": "campaign:test-browserless",
         "sharedPrompt": "Do bounded work.",
         "roster": [{"agentId": "A01", "roleCard": "Reviewer."}],
-    }
-
-
-def config(root: Path):
-    token = root / "token"
-    token.write_text("secret")
-    return {
-        "schemaVersion": 1,
-        "stateRoot": str(root / "state"),
-        "playwrightPython": "/venv/bin/python",
-        "browserlessSubmitScript": str(ROOT / "scripts/playwright_browserless_chatgpt_submit.py"),
-        "browserlessReconcileScript": str(
-            ROOT / "scripts/playwright_browserless_binding_reconcile.py"
-        ),
-        "browserlessTurnScript": str(ROOT / "scripts/playwright_browserless_turn_once.py"),
-        "browserlessPreflightScript": str(
-            ROOT / "scripts/playwright_browserless_provider_preflight.py"
-        ),
-        "temporalPython": "/temporal/bin/python",
-        "temporalLaunchScript": str(ROOT / "scripts/temporal_agent_automation_launch.py"),
-        "temporalAddress": "127.0.0.1:7233",
-        "temporalNamespace": "default",
-        "temporalTaskQueue": "ordivon-agent-automation",
-        "browserlessHumanHandoffMs": 300000,
-        "waitStableSeconds": 150,
-        "browserlessSessionTimeoutMs": 480000,
-        "browserSubstrate": {
-            "kind": "browserless",
-            "endpoints": [
-                {
-                    "id": "carrier-a",
-                    "websocketEndpoint": "ws://127.0.0.1:3011/chromium",
-                    "httpEndpoint": "http://127.0.0.1:3011",
-                    "operatorHttpEndpoint": "http://127.0.0.1:13111",
-                    "tokenFile": str(token),
-                    "networkNamespace": "surfpath-test",
-                }
-            ],
-        },
     }
 
 
@@ -1773,10 +1736,34 @@ class BrowserlessAutomationServiceTests(unittest.TestCase):
             self.assertFalse(result["safeToResend"])
 
     def test_cli_reconcile_routes_to_temporal_admission_not_raw_reconcile(self):
-        text = (ROOT / "scripts/agent_automation_browserless.py").read_text()
-        self.assertIn('elif a.action == "reconcile":', text)
-        self.assertIn('r = svc.launch_reconcile(a.spec, a.agent_id)', text)
-        self.assertNotIn('r = svc.reconcile(a.spec, a.agent_id)', text)
+        import contextlib
+        import io
+
+        from agent_automation_browserless import main
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cp, sp = root / "config.json", root / "spec.json"
+            cp.write_text(json.dumps(config(root)))
+            sp.write_text(json.dumps(spec()))
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(sys, "argv", [
+                    "agent_automation_browserless", "--config", str(cp),
+                    "reconcile", "--spec", str(sp), "--agent-id", "A01",
+                ]),
+                mock.patch("agent_automation_browserless.campaign_census", return_value={
+                    "materializations": [{"agentId": "A01", "materializationStanding": "unknown"}]
+                }),
+                mock.patch.object(BrowserlessAutomationService, "_temporal_admit",
+                                  return_value={"workflowId": "fixture"}) as admit,
+                contextlib.redirect_stdout(stdout),
+            ):
+                self.assertEqual(main(), 0)
+            admit.assert_called_once_with(sp, "reconcile", agent_id="A01")
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["temporal"]["workflowId"], "fixture")
+            self.assertFalse(result["safeToResend"])
 
     def test_reconcile_admission_treats_bound_occurrence_as_converged_noop(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1806,6 +1793,40 @@ class BrowserlessAutomationServiceTests(unittest.TestCase):
                     result["census"]["materializations"][0]["materializationStanding"],
                     "bound",
                 )
+
+    def test_reconcile_reads_native_ready_confirmed_terminal_without_new_effect(self):
+        from sqlite_conversation_materializer import SQLiteConversationMaterializer
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            sp = root / "spec.json"
+            sp.write_text(json.dumps(spec()))
+            service = BrowserlessAutomationService(
+                BrowserlessAutomationConfig.from_dict(config(root))
+            )
+            request = service._materialization(service.load_spec(sp), "A01")
+            target = mock.Mock()
+            target.materialize.return_value = TargetMaterializationObservation(
+                standing=MaterializationStanding.READY_CONFIRMED,
+                evidence_digest="sha256:" + "a" * 64,
+            )
+            ledger = SQLiteConversationMaterializer(service.config.ledger, target)
+            original = ledger.materialize(request)
+            self.assertEqual(original.standing, MaterializationStanding.READY_CONFIRMED)
+            target.materialize.assert_called_once()
+            with mock.patch.object(service, "_temporal_admit") as temporal:
+                for _ in range(2):
+                    result = service.launch_reconcile(sp, "A01")
+                    self.assertEqual(result["effectId"], request.request_id)
+                    self.assertFalse(result["safeToResend"])
+                    self.assertEqual(
+                        result["census"]["materializations"][0]["materializationStanding"],
+                        "ready-confirmed",
+                    )
+                temporal.assert_not_called()
+            target.reconcile.assert_not_called()
+            target.materialize.assert_called_once()
+            self.assertEqual(ledger.reconcile(request), original)
 
     def test_reconcile_admission_reenters_pre_effect_failed_with_same_effect_identity(self):
         with tempfile.TemporaryDirectory() as d:

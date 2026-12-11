@@ -71,10 +71,7 @@
       "credentialCarrierStanding": "ACTIVE_RUNTIME_INPUT_AUTHORITY",
       "expectedDigestStanding": "CALLER_COMMITMENT_MISSING",
       "normalizer": "src/ordivon_capital/trading/private_reality.py::normalize_binance_usdm_observer",
-      "permissionClient": "binance-sdk-wallet 13.4.0",
-      "permissionGate": "enableReading=true; all write-capable permission flags=false",
       "permissionStanding": "PENDING_FRESH_PROVIDER_VERIFICATION",
-      "permissionTruthOwner": "Binance Wallet GET /sapi/v1/account/apiRestrictions",
       "privateCaptureImplementation": "src/ordivon_capital/trading/binance_usdm_private_capture.py",
       "productEligibilityStanding": "PENDING_PROVIDER_VERIFICATION",
       "requiredQueries": [
@@ -93,7 +90,8 @@
       "timelinessOwner": "USER_DATA ACCOUNT_UPDATE / ORDER_TRADE_UPDATE streams",
       "tradFiAgreementAutomationAllowed": false,
       "tradFiAgreementStanding": "UNKNOWN_NO_READ_ONLY_STATUS_API",
-      "tradePermissionRequired": false
+      "tradePermissionRequired": false,
+      "readAuthorizationTruthOwner": "Binance signed USER_DATA GET result; credential delivery and action authorization remain external"
     },
     "OKX": {
       "authoritativeReality": "OKX private account/order/trade API",

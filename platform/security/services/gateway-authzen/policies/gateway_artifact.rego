@@ -8,11 +8,13 @@ import rego.v1
 # Policy cannot independently prove that Job authorization or Runtime bytes.
 default allow := false
 
-valid_issuer if {
+valid_local_harness if {
   input.subject.type == "user"
   input.subject.id == "principal:local-service:harness"
   input.subject.properties.issuer == "ordivon-local-service"
 }
+
+valid_issuer if { valid_local_harness }
 
 valid_issuer if {
   input.subject.type == "user"
@@ -26,6 +28,13 @@ valid_owner if {
 
 valid_owner if {
   input.resource.properties.ownerId == "runtime.windows"
+}
+
+# The dedicated profile does not extend the Cloudflare user artifact surface.
+# Gateway still reattaches this Artifact to the same Harness request/Job.
+valid_owner if {
+  input.resource.properties.ownerId == "runtime.harness"
+  valid_local_harness
 }
 
 valid_resource if {
@@ -383,4 +392,58 @@ runtime_release_operator_granted if {
 
 allow if {
   runtime_release_operator_granted
+}
+
+# This fixed name is populated by Security only for the exact Finance evaluation.
+# No policy, arbitrary field or second writer is accepted from the Finance credential.
+default legacy_finance_grants := []
+legacy_finance_grants := data.ordivon.security.gateway_finance_binance_observer_grants
+
+default packaged_finance_grant := {}
+packaged_finance_grant := data.ordivon_finance_observer_packaged_grant
+
+# One side-effect-free decision for one pre-provisioned USD-M account-config read.
+# Gateway authenticates the subject; manager-owned data supplies the exact permit.
+# This decision neither issues nor consumes an attempt and cannot authorize a write.
+allow if {
+  valid_issuer
+  startswith(input.subject.id, "principal:cf-access:")
+  action := "finance.binance.read_account_configuration"
+  input.action == {"name": action, "properties": {"gatewayTool": action}}
+  p := input.resource.properties
+  object.keys(p) == {"requestId", "purpose", "nodeId", "carrierGeneration", "workerRelease"}
+  p.nodeId == "linux-pg"
+  p.purpose == "futures_account_configuration"
+  regex.match("^[0-9a-f]{32}$", p.requestId)
+  regex.match("^[0-9a-f]{32}$", p.carrierGeneration)
+  regex.match("^sha256:[0-9a-f]{64}$", p.workerRelease)
+  input.resource == {
+    "type": "ordivon.finance.binance-observer-read",
+    "id": sprintf("finance:binance:usdm:read:v1:%s", [p.requestId]),
+    "properties": p,
+  }
+
+  gs := [candidate |
+    some candidate in legacy_finance_grants
+    candidate.requestId == p.requestId
+  ]
+  extra := packaged_finance_grant
+  named := [extra | extra.requestId == p.requestId]
+  matches := array.concat(gs, named)
+  count(matches) == 1
+  g := matches[0]
+  g.active == true
+  g.role == "operator"
+  g.principalId == input.subject.id
+  g.issuer == input.subject.properties.issuer
+  g.action == action
+  object.remove(g, {"active", "role", "principalId", "issuer", "action", "validFrom", "validUntil"}) == p
+  is_number(g.validFrom)
+  is_number(g.validUntil)
+  floor(g.validFrom) == g.validFrom
+  floor(g.validUntil) == g.validUntil
+  g.validUntil - g.validFrom <= 120
+  now := time.now_ns() / 1000000000
+  g.validFrom <= now
+  now < g.validUntil
 }

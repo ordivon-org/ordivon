@@ -115,7 +115,7 @@ def _runtime_facts(
     candidates: list[str],
 ) -> None:
     """Inspect each raw observation as separate predicates, never Python truthiness."""
-    gateway_configured, _config_error = configured
+    gateway_configured, config_error = configured
     facts.append(
         _fact(
             owner_id,
@@ -128,13 +128,15 @@ def _runtime_facts(
     if not gateway_configured:
         facts.append(_fact(owner_id, "owner.status_observed", "unobserved", "runtime.describe"))
         unresolved.append(f"{owner_id}: natural Owner readiness not observed")
+        if config_error:
+            unresolved.append(f"{owner_id}: {config_error}")
         candidates.append(f"{owner_id}: route or Owner credential is not configured at Gateway")
         checks.append(
             _check(
                 "forward",
                 owner_id,
                 "inspect_owner_configuration",
-                "Gateway endpoint and machine identity exist",
+                config_error or "Gateway endpoint and machine identity exist",
             )
         )
         return
@@ -277,6 +279,36 @@ def _runtime_facts(
                 "runtime.describe",
                 "Confirm target identity and strict boolean/status contract",
                 request={"schemaVersion": 1},
+            )
+        )
+
+
+def _record_invalid_payload_witness(
+    observations: list[ReadinessOwnerStatusWitness],
+    owner_observations: Mapping[str, OwnerObservation],
+    facts: list[ReadinessFact],
+    unresolved: list[str],
+    checks: list[ReadinessCheck],
+) -> None:
+    for witness in observations:
+        response, _error = owner_observations.get(witness.owner_id, (None, None))
+        if witness.disposition != "no_result" or response is None:
+            continue
+        predicate = "owner.status_payload_canonicalizable"
+        facts.append(_fact(witness.owner_id, predicate, "invalid", witness.tool_name))
+        unresolved.append(
+            f"{witness.owner_id}: {predicate} failed; a response was received "
+            "but cannot be bound to a JSON digest"
+        )
+        checks.append(
+            _check(
+                "reverse",
+                witness.owner_id,
+                witness.tool_name,
+                "Canonicalizable native status JSON",
+                request={"detail": "summary"}
+                if witness.tool_name == "host.status"
+                else {"schemaVersion": 1},
             )
         )
 
@@ -442,8 +474,8 @@ def project_readiness_inquiry(
                 observation=owner_observations.get("host", (None, None)),
             )
         )
-        configured, _ = owner_configurations.get("host", (False, "owner unconfigured"))
-        write_configured, _ = owner_configurations.get(
+        configured, config_error = owner_configurations.get("host", (False, "owner unconfigured"))
+        write_configured, write_error = owner_configurations.get(
             "host.write", (False, "write endpoint unconfigured")
         )
         facts.append(
@@ -463,7 +495,7 @@ def project_readiness_inquiry(
                     "forward",
                     "host",
                     "inspect_owner_write_configuration",
-                    "A separately authenticated Host write endpoint is available",
+                    write_error or "A separately authenticated Host write endpoint is available",
                 )
             )
         facts.append(
@@ -489,7 +521,18 @@ def project_readiness_inquiry(
                 "host.status",
             )
         )
-        if not valid:
+        if not configured:
+            if config_error:
+                unresolved.append(f"host: {config_error}")
+            checks.append(
+                _check(
+                    "forward",
+                    "host",
+                    "inspect_owner_configuration",
+                    config_error or "Gateway Host endpoint is qualified",
+                )
+            )
+        elif not valid:
             unresolved.append("Host status and Work/Message continuity require direct confirmation")
             if error:
                 candidates.append("Host status read may have timed out or failed at transport")
@@ -563,6 +606,8 @@ def project_readiness_inquiry(
             _fact(route.owner_id, "owner.readiness", "unobserved", "route_without_adapter")
         )
         unresolved.append("No Owner-specific readiness observer is implemented")
+
+    _record_invalid_payload_witness(observations, owner_observations, facts, unresolved, checks)
 
     # A status-only "ready" must not silently drop an unsatisfied proof
     # obligation. Do not create a second classifier: enumerate each existing

@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from collections.abc import Mapping
 from pathlib import Path
 
 from artifact_core.contracts import file_fact
@@ -13,16 +12,12 @@ def build_pandoc_docx(
     source_path: Path,
     output_path: Path,
     pandoc: Path,
-    *,
-    environment: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """Execute the bounded Markdown -> DOCX Pandoc provider contract."""
     if not pandoc.is_file():
         return {"status": "FAIL", "provider": "pandoc", "error": f"Pandoc not found: {pandoc}"}
 
     provider_env = os.environ.copy()
-    if environment is not None:
-        provider_env.update(environment)
     source_date_epoch = provider_env.get("SOURCE_DATE_EPOCH")
     source_date_epoch_fact: dict[str, object] = {
         "name": "SOURCE_DATE_EPOCH",

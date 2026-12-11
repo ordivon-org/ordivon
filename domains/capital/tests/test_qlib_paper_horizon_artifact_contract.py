@@ -6,14 +6,20 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 from copy import deepcopy
 from datetime import date, timedelta
+from functools import cache
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from ordivon_capital.markets.equity_ohlcv_shape import require_ohlcv_shape_for_hilo
+from ordivon_capital.markets.equity_ohlcv_shape import (
+    EquityOhlcvIssue,
+    EquityOhlcvShapeError,
+    require_ohlcv_shape_for_hilo,
+)
 from ordivon_capital.markets.equity_session_calendar import require_xnys_session_grid
 
 SCRIPT = (
@@ -31,9 +37,7 @@ def _script_module():
     return module
 
 
-def _source_bundle(tmp_path, monkeypatch, *, hold=5, exit_kind="next_open"):
-    module = _script_module()
-    monkeypatch.setattr(module, "OUT", tmp_path)
+def _build_source_template(tmp_path, *, hold=5, exit_kind="next_open"):
     sessions = []
     cursor = date(2025, 10, 1)
     while len(sessions) < hold + 4:
@@ -125,14 +129,41 @@ def _source_bundle(tmp_path, monkeypatch, *, hold=5, exit_kind="next_open"):
             "point_in_time_eligible": False,
         },
     }
-    return module, report
+    return report
+
+
+@pytest.fixture(scope="module")
+def source_template(tmp_path_factory):
+    @cache
+    def template(hold, exit_kind):
+        root = tmp_path_factory.mktemp("qlib-source-template")
+        report = _build_source_template(root, hold=hold, exit_kind=exit_kind)
+        # Only immutable bytes cross test boundaries; every consumer gets its
+        # own files, report and module instance.
+        files = tuple((path.name, path.read_bytes()) for path in sorted(root.iterdir()))
+        return files, json.dumps(report)
+
+    return template
+
+
+@pytest.fixture
+def source_bundle(tmp_path, monkeypatch, source_template):
+    def create(*, hold=5, exit_kind="next_open"):
+        files, report = source_template(hold, exit_kind)
+        for name, content in files:
+            (tmp_path / name).write_bytes(content)
+        module = _script_module()
+        monkeypatch.setattr(module, "OUT", tmp_path)
+        return module, json.loads(report)
+
+    return create
 
 
 @pytest.mark.parametrize("exit_kind", ["next_open", "close"])
 def test_real_hypothetical_qlib_model_matches_declared_label_and_portfolio_replay(
-    tmp_path, monkeypatch, exit_kind,
+    tmp_path, source_bundle, exit_kind,
 ):
-    module, study = _source_bundle(tmp_path, monkeypatch, exit_kind=exit_kind)
+    module, study = source_bundle(exit_kind=exit_kind)
     result = module.run_multisession(study, 5)
     assert result["exit_price_kind"] == exit_kind
     assert result["holding_sessions"] == 5
@@ -152,9 +183,9 @@ def test_real_hypothetical_qlib_model_matches_declared_label_and_portfolio_repla
     ("forecast", "native_strategy_exit_event_matches_target", False),
 ])
 def test_hypothetical_economic_comparison_rejects_wrong_study_target_before_reading_prices(
-    tmp_path, monkeypatch, field, key, corrupt,
+    tmp_path, source_bundle, field, key, corrupt,
 ):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+    module, report = source_bundle()
     invalid = deepcopy(report)
     invalid[field][key] = corrupt
     with pytest.raises((ValueError, AssertionError), match="horizon|forecast|label|target|exit"):
@@ -163,9 +194,9 @@ def test_hypothetical_economic_comparison_rejects_wrong_study_target_before_read
 
 
 def test_hypothetical_consumer_rejects_changed_score_csv_even_if_column_named(
-    tmp_path, monkeypatch,
+    tmp_path, source_bundle,
 ):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+    module, report = source_bundle()
     csv_file = tmp_path / "qlib_test_predictions.csv"
     csv_file.write_bytes(csv_file.read_bytes().replace(b"0.03", b"0.93"))
     with pytest.raises((ValueError, AssertionError), match="digest|sha|snapshot|prediction"):
@@ -174,9 +205,9 @@ def test_hypothetical_consumer_rejects_changed_score_csv_even_if_column_named(
 
 
 def test_hypothetical_consumer_cannot_replay_modified_provider_rows_with_old_receipt(
-    tmp_path, monkeypatch,
+    tmp_path, source_bundle,
 ):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+    module, report = source_bundle()
     prices = tmp_path / "openbb_cboe_IWM_normalized.csv"
     # A blank trailing row does not change the parsed market price series.
     prices.write_bytes(prices.read_bytes() + b"\n")
@@ -186,9 +217,9 @@ def test_hypothetical_consumer_cannot_replay_modified_provider_rows_with_old_rec
 
 
 def test_hypothetical_consumer_rejects_changed_qlib_dataset_unrelated_feature(
-    tmp_path, monkeypatch,
+    tmp_path, source_bundle,
 ):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+    module, report = source_bundle()
     path = tmp_path / "qlib_static_dataset.parquet"
     dataset = pd.read_parquet(path)
     dataset[("feature", "RET1")] = [1.0, 2.0, 3.0]
@@ -202,8 +233,6 @@ def test_hypothetical_consumer_rejects_changed_qlib_dataset_unrelated_feature(
 def test_h1_hypothetical_preflight_matches_producer_without_replaying_future(
     tmp_path, monkeypatch, wrong_target,
 ):
-    import json
-
     module = _script_module()
     monkeypatch.setattr(module, "OUT", tmp_path)
     report = {
@@ -252,17 +281,17 @@ def test_h1_hypothetical_preflight_matches_producer_without_replaying_future(
 @pytest.mark.parametrize(
     ("poison", "message"),
     (
-        ("impossible_high", "OHLC_BOUNDS_INVALID_FOR_HILO"),
+        ("impossible_high", EquityOhlcvIssue.BOUNDS),
         ("invented_weekend", "XNYS_SESSION_GRID_MISMATCH"),
         ("missing_shape_receipt", "source OHLCV qualification"),
         ("missing_calendar_receipt", "source session qualification"),
     ),
 )
 def test_native_portfolio_refuses_digest_bound_unqualified_market_bars(
-    tmp_path, monkeypatch, poison, message,
+    tmp_path, source_bundle, poison, message,
 ):
     """The actual Portfolio consumer must independently recheck Markets qualifiers."""
-    module, report = _source_bundle(tmp_path, monkeypatch)
+    module, report = source_bundle()
     receipt = next(r for r in report["provider_receipts"] if r["symbol"] == "SPY")
     path = tmp_path / "openbb_cboe_SPY_normalized.csv"
     if poison == "missing_shape_receipt":
@@ -278,13 +307,18 @@ def test_native_portfolio_refuses_digest_bound_unqualified_market_bars(
             frame.loc[2, "session_date"] = "2025-10-04"
         frame.to_csv(path, index=False)
         receipt["normalized_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
-    with pytest.raises(ValueError, match=message):
-        module._native_pinned_bars("SPY", report)
+    if isinstance(message, EquityOhlcvIssue):
+        with pytest.raises(EquityOhlcvShapeError) as observed:
+            module._native_pinned_bars("SPY", report)
+        assert observed.value.code is message
+    else:
+        with pytest.raises(ValueError, match=message):
+            module._native_pinned_bars("SPY", report)
     assert not (tmp_path / "qlib_disjoint_holding_economic_result.json").exists()
 
 
-def test_successful_consumer_emits_exact_study_identity(tmp_path, monkeypatch):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+def test_successful_consumer_emits_exact_study_identity(tmp_path, source_bundle):
+    module, report = source_bundle()
     result = module.run_multisession(report, 5)
     identity = result["native_study_identity"]
     assert identity["exitPriceKind"] == "next_open"
@@ -299,8 +333,8 @@ def test_successful_consumer_emits_exact_study_identity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("mutation", ["extra", "missing", "duplicate", "wrong_provider"])
-def test_native_economics_requires_exact_source_universe(tmp_path, monkeypatch, mutation):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+def test_native_economics_requires_exact_source_universe(tmp_path, source_bundle, mutation):
+    module, report = source_bundle()
     rows = report["provider_receipts"]
     if mutation == "extra":
         rows.append({**rows[0], "symbol": "OTHER"})
@@ -317,8 +351,8 @@ def test_native_economics_requires_exact_source_universe(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("mutation", ["duplicate_prediction", "extra_instrument", "duplicate_label",
                                       "missing_label"])
-def test_hash_matched_malformed_keys_do_not_reach_economics(tmp_path, monkeypatch, mutation):
-    module, report = _source_bundle(tmp_path, monkeypatch)
+def test_hash_matched_malformed_keys_do_not_reach_economics(tmp_path, source_bundle, mutation):
+    module, report = source_bundle()
     if mutation in {"duplicate_prediction", "extra_instrument"}:
         path = tmp_path / "qlib_test_predictions.csv"
         frame = pd.read_csv(path)
@@ -342,8 +376,8 @@ def test_hash_matched_malformed_keys_do_not_reach_economics(tmp_path, monkeypatc
     assert not (tmp_path / "qlib_disjoint_holding_economic_result.json").exists()
 
 
-def test_cross_study_close_prediction_cannot_be_relabelled_next_open(tmp_path, monkeypatch):
-    module, report = _source_bundle(tmp_path, monkeypatch, exit_kind="close")
+def test_cross_study_close_prediction_cannot_be_relabelled_next_open(tmp_path, source_bundle):
+    module, report = source_bundle(exit_kind="close")
     skill = report["signal_quality"]
     forecast = report["forecast"]
     skill.update(

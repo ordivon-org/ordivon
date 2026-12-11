@@ -1,0 +1,33 @@
+#!/usr/bin/bash
+# Inside DISPOSABLE nspawn only; generated synthetic principal. No production DSN or key accepted.
+set -eu
+test -e /run/ordinate-fixture || { echo 'missing disposable boot token' >&2; exit 1; }
+test "$(cat /etc/machine-id)" = "$(cat /opt/native/machine-id)"
+test "$(ls -1 /sys/class/net)" = lo
+test "$(cat /proc/1/comm)" = systemd
+q=/opt/native
+p=/run/qualpg
+mkdir -p /opt/ordivon "$p" /var/tmp /tmp /var/lib /run/dbus /var/lib/dbus /work
+chmod 1777 /tmp /var/tmp
+chown nobody:nobody "$p"
+runpg=(/usr/bin/setpriv --reuid=nobody --regid=nobody --clear-groups)
+"${runpg[@]}" initdb --no-locale --encoding=UTF8 -A trust -U postgres -D "$p/data" >/evidence/pg-init 2>&1
+"${runpg[@]}" pg_ctl -D "$p/data" -l "$p/log" -o "-h '' -k $p -p 5432 -c dynamic_shared_memory_type=mmap" -w start >/dev/null
+PSQL=(psql -X -q -v ON_ERROR_STOP=1 -h "$p" -U postgres postgres)
+"${PSQL[@]}" -c 'create schema fresh'
+PGOPTIONS='-c search_path=fresh' "${PSQL[@]}" -f "$q/schema.sql"
+src=$(sha256sum "$q/ordivon-runtime-pg" | cut -d' ' -f1)
+read -r sys tim < <("${PSQL[@]}" -At -F' ' -c 'select (select system_identifier from pg_control_system()),(select timeline_id from pg_control_checkpoint())')
+epoch=$(printf 'ordivon-pg-writer-epoch-v1\0%s\0%s\0%s' "$src" "$sys" "$tim" | sha256sum | cut -d' ' -f1)
+"${PSQL[@]}" -c "INSERT INTO fresh._stage_control VALUES ('source','QUALIFIED_WRITER','$src',true),('epoch','QUALIFIED_EPOCH','$epoch',true);
+ CREATE ROLE runtime_app LOGIN; GRANT USAGE ON SCHEMA fresh TO runtime_app;
+ GRANT ALL ON ALL TABLES IN SCHEMA fresh TO runtime_app; REVOKE ALL ON fresh._stage_control FROM runtime_app; GRANT SELECT, UPDATE(id) ON fresh._stage_control TO runtime_app;"
+# Fresh, local-only random bearer. Never printed. This is a disposable harness, not a production identity issuer.
+umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /run/fixture-token
+mkdir -p /work/repo /work/store; git init -q /work/repo
+git -C /work/repo -c user.name=qual -c user.email=qual@example.invalid commit -q --allow-empty -m fixture
+# Use only the private manager; disable release operators; one runtime and one native operation.
+env -i PATH=/usr/bin:/bin HOME=/root LANG=C ORDIVER_FIXTURE=1 ORDIVON_PG_DSN="host=$p user=runtime_app dbname=postgres" ORDIVON_PG_SCHEMA=fresh ORDIVON_PG_SOURCE_SHA256="$src" ORDIVON_PG_STORE_ROOT=/work/store ORDIVON_PG_RUNNER="$q/ordivon-runtime-runner" ORDIVON_PG_EXECUTABLE_ROOTS_JSON='["/usr/bin","/opt/ordivon","/usr/local/bin"]' ORDIVON_PG_BIND=127.0.0.1:17863 ORDIVON_PG_TOKEN="$(cat /run/fixture-token)" ORDIVON_PG_PRINCIPAL=finance-fixture-route "$q/ordivon-runtime-pg" >/evidence/runtime 2>&1 &
+echo "$!" > /run/fixture-endpoint-pid
+for ((i=0;i<100;i++)); do if (echo >/dev/tcp/127.0.0.1/17863) 2>/dev/null; then break; fi; kill -0 "$(cat /run/fixture-endpoint-pid)" || { cat /evidence/runtime >&2; exit 2; }; sleep 0.1; done
+(echo >/dev/tcp/127.0.0.1/17863) 2>/dev/null

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from itertools import combinations, product
 from pathlib import Path
 
 SOURCE = Path(__file__).with_name("workspace-ready")
@@ -233,6 +234,55 @@ class WorkspaceReadyTests(unittest.TestCase):
                 self.assertEqual(package["packageManager"], f"pnpm@{owner['pnpm']}")
                 self.assertEqual(package["engines"]["node"], owner["node"])
 
+    def test_package_manager_description_without_pin_reaches_locked_consumer(self):
+        import json
+
+        node_path = shutil.which("node")
+        if node_path is None:
+            self.skipTest("requires native Node to interpret a real package manifest")
+        nested = self.scope / "node"
+        nested.mkdir()
+        manifest = nested / "package.json"
+        manifest.write_text('{"name":"nested","description":"Optional packageManager documentation"}\n')
+        (nested / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+        toolbin = self.root / "toolbin"
+        toolbin.mkdir()
+        (toolbin / "node").symlink_to(Path(node_path).resolve())
+        pnpm = toolbin / "pnpm"
+        pnpm.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--version" ]; then echo 12.16.1; exit 0; fi\n'
+            'printf "pnpm:%s\\n" "$*" >> "$RECORDER"\n'
+        )
+        pnpm.chmod(0o755)
+        self.env["MISE_INSTALLED"] = "true"
+        self.env["MISE_SELECTED_BIN"] = str(toolbin)
+        self.env["PATH"] = f"{toolbin}:/usr/bin:/bin"
+        result = self.run_ready("services/harness/node", "--", "/usr/bin/printf", "ready")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "ready")
+        self.assertIn("pnpm:install --frozen-lockfile --offline", self.events())
+
+        # Equivalent spellings of non-ASCII metadata both inherit the owner.
+        # With no candidate field or escape the native parser fast path remains.
+        doc = {"name": "nested", "description": "Résumé"}
+        for ascii_only in (False, True):
+            with self.subTest(ascii_only=ascii_only):
+                self.log.unlink()
+                manifest.write_text(json.dumps(doc, ensure_ascii=ascii_only))
+                result = self.run_ready("services/harness/node", "--", "/usr/bin/printf", "ready")
+                self.assertEqual((result.returncode, result.stdout), (0, "ready"), result.stderr)
+                self.assertEqual(any("node -e " in line for line in self.events()), ascii_only)
+                self.assertFalse(any("pnpm --version" in line for line in self.events()))
+
+        # A malformed declared pin is not equivalent to an absent optional field.
+        self.log.unlink()
+        manifest.write_text('{"name":"nested","packageManager":null}\n')
+        rejected = self.run_ready("services/harness/node", "--", "/usr/bin/true")
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("packageManager", rejected.stderr)
+        self.assertNotIn("pnpm:install", self.log.read_text())
+
     def test_nested_pnpm_version_must_match_owner_selection_before_install(self):
         # Historical local c582107 consumer condition, now at workspace-ready.
         # A real packageManager override must not select an older pnpm binary
@@ -416,43 +466,74 @@ class WorkspaceReadyTests(unittest.TestCase):
         self.assertIn("VPN", result.stderr)
         self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools"])
 
-    def test_absent_python_lock_fails_before_mise_preflight_or_install(self):
-        (self.scope / "pyproject.toml").write_text(
-            "[project]\nname='missing-lock'\nversion='0.1.0'\n"
-        )
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("uv.lock", result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_absent_pnpm_lock_fails_before_mise_preflight_or_install(self):
-        (self.scope / "package.json").write_text('{"name":"missing-lock"}\n')
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pnpm-lock.yaml", result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_mixed_npm_and_pnpm_locks_fail_before_any_tool_or_network_effect(self):
-        # A partially migrated consumer must fail closed, not arbitrarily
-        # select the pnpm branch and ignore its stale npm lock.
-        (self.scope / "package.json").write_text('{"name":"conflicted-locks"}\n')
-        (self.scope / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-        (self.scope / "package-lock.json").write_text('{"lockfileVersion":3}\n')
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("mixed npm and pnpm locks", result.stderr)
-        self.assertFalse(self.log.exists())
-
-    def test_mixed_technology_owner_requires_every_lock_before_side_effects(self):
-        (self.scope / "pyproject.toml").write_text(
-            "[project]\nname='mixed-owner'\nversion='0.1.0'\n"
-        )
-        (self.scope / "uv.lock").write_text("version = 1\n")
-        (self.scope / "package.json").write_text('{"name":"mixed-owner"}\n')
-        result = self.run_ready("services/harness", "--", "/usr/bin/true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pnpm-lock.yaml", result.stderr)
-        self.assertFalse(self.log.exists())
+    def test_package_locks_reach_the_right_bootstrap_boundary(self):
+        # Core CI needs no generator or download: exercise this entire small domain.
+        fields = {
+            "Kind": ("py", "js", "both"),
+            "UV": ("na", "missing", "locked"),
+            "JS": ("na", "missing", "pnpm", "npm", "mixed", "shrink", "mixedshrink"),
+            "Owner": ("generic", "script"),
+            "Call": ("explicit", "implicit"),
+        }
+        universe = {row for row in product(*fields.values())
+                    if (row[0] in ("py", "both")) == (row[1] != "na")
+                    and (row[0] in ("js", "both")) == (row[2] != "na")}
+        cases = sorted(universe)
+        # Optional Microsoft PICT differential on the same consumer and oracle.
+        if pict := os.environ.get("ORDIVON_TEST_PICT"):
+            model = self.root / "locks.pict"
+            model.write_text("".join(k + ": " + ", ".join(v) + "\n" for k, v in fields.items()) +
+                'IF [Kind] = "py" THEN [UV] <> "na" AND [JS] = "na";\n'
+                'IF [Kind] = "js" THEN [UV] = "na" AND [JS] <> "na";\n'
+                'IF [Kind] = "both" THEN [UV] <> "na" AND [JS] <> "na";\n')
+            tsv = subprocess.check_output([pict, str(model), "/o:3", "/r:17"], text=True, timeout=10)
+            header, *rows = (line.split("\t") for line in tsv.splitlines())
+            self.assertEqual(header, list(fields))
+            cases = [tuple(row) for row in rows]
+            self.assertTrue(set(cases) <= universe)
+            for i, j, k in combinations(range(len(fields)), 3):
+                self.assertEqual({(r[i], r[j], r[k]) for r in cases},
+                                 {(r[i], r[j], r[k]) for r in universe})
+        self.env["MISE_PREFLIGHT_BROKEN"] = "true"  # stop at first read-only probe
+        for _, uv, js, owner, entry in cases:
+            delegated = owner == "script"
+            with self.subTest(uv=uv, js=js, owner=owner, entry=entry):
+                with tempfile.TemporaryDirectory(dir=self.root) as path:
+                    scope = Path(path)
+                    (scope / "mise.toml").touch()
+                    for name, present in (
+                        ("pyproject.toml", uv != "na"),
+                        ("uv.lock", uv == "locked"),
+                        ("package.json", js != "na"),
+                        ("pnpm-lock.yaml", js in ("pnpm", "mixed", "mixedshrink")),
+                        ("package-lock.json", js in ("npm", "mixed")),
+                        ("npm-shrinkwrap.json", js in ("shrink", "mixedshrink")),
+                    ):
+                        if present:
+                            (scope / name).touch()
+                    if delegated:
+                        (scope / "scripts").mkdir()
+                        (scope / "scripts/owner-environment").touch()
+                    self.log.unlink(missing_ok=True)
+                    args = [scope.name] if entry == "explicit" else []
+                    result = self.run_ready(*args, "--", "/usr/bin/true", cwd=scope)
+                    if js in ("mixed", "mixedshrink"):
+                        missing = "mixed npm and pnpm locks"
+                    elif js in ("npm", "shrink"):
+                        missing = "npm lock unsupported"
+                    elif not delegated and uv == "missing":
+                        missing = "uv.lock"
+                    elif not delegated and js == "missing":
+                        missing = "pnpm-lock.yaml"
+                    else:
+                        missing = None
+                    if missing:
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertIn(missing, result.stderr)
+                        self.assertFalse(self.log.exists())
+                    else:
+                        self.assertEqual(result.returncode, 69, result.stderr)
+                        self.assertEqual(self.events(), ["mise:install --dry-run-code --include-task-tools"])
 
     def test_invalid_cli_does_not_trigger_mise_preflight_or_installs(self):
         for args in (("--",), ("services/harness", "--"), ("services/harness", "wrong")):

@@ -37,7 +37,7 @@ tower-http.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Services"] }
 
 [features]
-default = ["legacy-runtime"]
+default = ["postgres-runtime"]
 legacy-runtime = ["ordivon-runtime-core/transactional-runtime"]
 postgres-runtime = ["ordivon-runtime-core/postgres-registry-admission"]
 

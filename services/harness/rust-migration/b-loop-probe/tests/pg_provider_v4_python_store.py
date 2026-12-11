@@ -12,13 +12,15 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
-from anc_canonical import canonical_digest, digest_bytes
+from anc_canonical import canonical_bytes, canonical_digest, digest_bytes
 from ordivon_harness.core_contracts import HarnessRunContract
 from ordivon_harness.ordivon.continuity_records import (
     HarnessProviderCallRecordV3,
     build_provider_call_record_v4,
 )
+from ordivon_harness.ordivon.run_continuity import EventSourcedRunContinuity
 from ordivon_harness.postgres_store import PostgresHarnessStore
 from ordivon_harness.protocol import (
     HarnessProviderCallFailureReceipt,
@@ -26,6 +28,7 @@ from ordivon_harness.protocol import (
     HarnessProviderCallStatus,
 )
 from ordivon_harness.run_state import HarnessRunState
+from ordivon_harness.store import StoredHarnessObject
 
 
 dsn = os.environ["HARNESS_RUST_TEST_PG_DSN"]
@@ -41,9 +44,19 @@ if len(sys.argv) > 1 and sys.argv[1] == "verify-native":
         run = store.load_run(native["runId"])
         assert run.revision == 4
         for entry in native["events"]:
+            digest = entry["data"]["providerCallRecordObjectDigest"]
+            value = store.get_object(digest, expected_kind="harness-provider-call-record")
+            assert canonical_digest(value) == digest
+            assert {
+                key: field for key, field in value.items()
+                if key not in {"schemaVersion", "kind", "recordId"}
+            } == entry["recordFields"]
             assert any(
                 event.event_id == entry["eventId"]
                 and event.event_kind == entry["eventKind"]
+                and event.data == entry["data"]
+                and event.caused_by_event_id == entry["causedByEventId"]
+                and event.recorded_at_ms == entry["recordedAtMs"]
                 for event in store.list_run_events(native["runId"])
             )
     print("PYTHON_VALIDATED_RUST_NATIVE_PROVIDER_UNKNOWN_JOURNAL_PASS")
@@ -325,7 +338,7 @@ with PostgresHarnessStore(dsn, schema=schema, initialize=False) as store:
         harness_run_id=native_id,
         caller_run_ref="test-run-native-provider-unknown",
     )
-    assert store.create_run(native).value == "created"
+    # The Rust consumer will create the Run from the independently authored Contract.
     native_state = HarnessRunState(
         messages=(), observations=(), remaining_budget={"maxTurns": 2},
         requested_model_id=native.requested_model_id,
@@ -390,33 +403,41 @@ with PostgresHarnessStore(dsn, schema=schema, initialize=False) as store:
             expires_at_ms=50000,
             recorded_at_ms=when,
         )
-        record_ref = store.put_object(
-            record.to_dict(), kind="harness-provider-call-record"
+        # Oracle metadata only: Rust must insert these exact bytes itself.
+        record_ref = StoredHarnessObject(
+            record.digest, len(canonical_bytes(record.to_dict())),
+            "harness-provider-call-record",
         )
-        references = [record_ref, native_state_ref]
-        if status is HarnessProviderCallStatus.UNKNOWN:
-            references.append(native_failure_ref)
-        data = {
-            "providerCallRecordDigest": record.digest,
-            "providerCallRecordObjectDigest": record_ref.digest,
-            "stateObjectDigest": native_state_ref.digest,
-            "requestObjectDigest": None,
-            "resultObjectDigest": None,
-            "failureObjectDigest": (
-                native_failure_ref.digest
-                if status is HarnessProviderCallStatus.UNKNOWN else None
+        # Exercise the ORIGINAL Python Event producer as the independent oracle.
+        # Only its Store append is replaced with a capture; Rust owns the write.
+        captured = {}
+        EventSourcedRunContinuity._append_provider_event(
+            SimpleNamespace(_append_event=lambda **kwargs: captured.update(kwargs)),
+            lease=None,
+            event_kind=f"harness.provider-call-{status.value}",
+            stored=SimpleNamespace(
+                record=record, record_object=record_ref, state_object=native_state_ref,
+                request_object=None, result_object=None,
+                failure_object=native_failure_ref if status is HarnessProviderCallStatus.UNKNOWN else None,
             ),
-        }
+            caused_by_event_id=native_events[-1]["eventId"] if native_events else None,
+        )
         native_events.append({
-            "eventId": f"event:rust-native-provider-{status.value}",
-            "eventKind": f"harness.provider-call-{status.value}",
-            "recordedAtMs": when,
-            "data": data,
-            "references": [item.to_dict() for item in references],
+            "eventId": captured["event_id"],
+            "eventKind": captured["event_kind"],
+            "recordedAtMs": captured["recorded_at_ms"],
+            "causedByEventId": captured["caused_by_event_id"],
+            "data": captured["data"],
+            "references": [item.to_dict() for item in captured["referenced_objects"]],
+            "recordFields": {
+                key: value for key, value in record.to_dict().items()
+                if key not in {"schemaVersion", "kind", "recordId"}
+            },
         })
         prior = record
     all_cases["rust_native_provider"] = {
         "runId": native_id,
+        "contract": native.to_dict(),
         "expectedRecordDigest": prior.digest,
         "events": native_events,
     }

@@ -1,7 +1,6 @@
 """Phase-1-only source-content classification, never execution or proof."""
 from __future__ import annotations
 import importlib.util
-import json
 import pathlib
 import os
 import subprocess
@@ -84,7 +83,10 @@ class SourceContentFacetTests(unittest.TestCase):
                     call()
                 self.assertEqual(snapshot(), before)
             # Explicit acquisition is a different effect, and replay succeeds.
-            native(reader, "fetch", "--no-tags", "origin", oid)
+            # Explicit fixture acquisition must finish before the snapshot.
+            # Git may otherwise run detached automatic maintenance and change
+            # the object store (including maintenance.lock) during observation.
+            native(reader, "fetch", "--no-auto-maintenance", "--no-tags", "origin", oid)
             acquired = snapshot()
             sizes = M.batch_sizes(reader, [oid])
             self.assertEqual(M.batch_contents(reader, [oid], sizes)[oid], b"unique local source\n")
@@ -124,35 +126,36 @@ class SourceContentFacetTests(unittest.TestCase):
     def test_symbolic_sha_rejected(self):
         with self.assertRaisesRegex(ValueError,"exact"):
             M.exact_git_commit(ROOT,"HEAD")
-    def test_specific_aliases_never_authorize_rename(self):
-        seed=json.loads((ROOT / "docs/architecture/evidence/ORDIVON_PHASE1_NAME_SEEDS_20261027_R4.json").read_text())
-        self.assertEqual(len(seed["specificPathDisplayAliases"]),26)
-        self.assertEqual(len({v["candidateName"] for v in seed["specificPathDisplayAliases"]}),26)
-        self.assertTrue(all(x["semanticQualification"]=="UNQUALIFIED"
-                            and x["canRenamePhysicalPath"] is False
-                            and x["consumerStanding"]=="UNKNOWN"
-                            for x in seed["specificPathDisplayAliases"]))
-
-    def test_content_grounded_names_do_not_override_legacy_paths(self):
-        seed=json.loads((ROOT / "docs/architecture/evidence/ORDIVON_PHASE1_NAME_SEEDS_20261027_R4.json").read_text())
-        cases=seed["contentObservedNameCounterexamples"]
-        self.assertEqual(len(cases),12)
-        self.assertEqual(len({c["sourcePrefix"] for c in cases}),12)
-        self.assertTrue(all(c["mayRenamePhysicalPath"] is False
-                            and c["consumerStanding"]=="UNKNOWN"
-                            and len(c["baselineWitnessGitBlob"])==40
-                            for c in cases))
-        self.assertTrue(any(c["sourcePrefix"]=="domains/capital/destroyer/"
-                            and "false-positive" in c["proposedDisplayName"]
-                            for c in cases))
-
-    def test_external_standards_records_are_not_runtime_authority(self):
-        seed=json.loads((ROOT / "docs/architecture/evidence/ORDIVON_PHASE1_NAME_SEEDS_20261027_R4.json").read_text())
-        original={x["sourcePrefix"]:x for x in seed["specificPathDisplayAliases"]}
-        self.assertIn("external-standard",original["meta/next/authorities/records/"]["candidateName"])
-        self.assertIn("observations",original["meta/next/authorities/observations/"]["candidateName"])
-        self.assertNotEqual(original["meta/next/authorities/records/"]["candidateName"],
-                            original["meta/next/authorities/observations/"]["candidateName"])
+    def test_specific_alias_contract_exhaustive_finite_domain(self):
+        from itertools import product
+        # Independent finite oracle: uniqueness and non-authority depend on
+        # the records, not the cardinality of one historical source cut.
+        rows = [
+            {"sourcePrefix": prefix, "candidateName": name,
+             "semanticQualification": standing, "canRenamePhysicalPath": rename}
+            for prefix, name, standing, rename in product(
+                ("region/", "invalid"), ("a", "b"),
+                ("UNQUALIFIED", "QUALIFIED"), (False, True))
+        ]
+        count = accepted = 0
+        for length in range(4):
+            for sequence in product(rows, repeat=length):
+                count += 1
+                names = [row["candidateName"] for row in sequence]
+                expected = (len(names) == len(set(names)) and all(
+                    row["sourcePrefix"] == "region/"
+                    and row["semanticQualification"] == "UNQUALIFIED"
+                    and row["canRenamePhysicalPath"] is False
+                    for row in sequence))
+                try:
+                    M.validate_specific_aliases(list(sequence))
+                except ValueError:
+                    observed = False
+                else:
+                    observed = True
+                self.assertEqual(observed, expected, sequence)
+                accepted += observed
+        self.assertEqual((count, accepted), (4369, 5))
 
     def test_shebang_without_extension_is_observable(self):
         v=M.content_probe("scripts/check-provider","100755",26,b"#!/usr/bin/env bash\nexit 0\n")

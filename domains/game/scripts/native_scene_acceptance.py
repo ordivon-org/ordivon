@@ -82,7 +82,7 @@ def smoke_project(project: Path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--suite", choices=("encounter", "dialogue", "composition", "visual", "beacon", "agent", "selftest"),
+    parser.add_argument("--suite", choices=("encounter", "dialogue", "composition", "visual", "beacon", "agent", "selftest", "room"),
                         required=True)
     suite = parser.parse_args().suite
     if suite == "selftest":
@@ -188,13 +188,10 @@ def main():
         import_project(project)
         engine("acceptance.gd", "GAME_BEACON_RELAY_PASS", project=project)
         return
-    if suite == "agent":
-        from agent_episode_acceptance import main as accept_agent_episodes
-        import_project(GAME)
-        accept_agent_episodes()
-        return
+    # One import per Room acceptance invocation; no reusable success receipt.
+    # Each engine/episode still starts a fresh native process.
     import_project(GAME)
-    if suite == "encounter":
+    if suite in ("encounter", "room"):
         with tempfile.TemporaryDirectory(prefix="ordivon-game-checkpoint-") as tmp:
             integrated_slot = str(Path(tmp) / "integrated.cfg")
             engine("assert.gd", "GAME_ROOM_ENCOUNTER_PASS",
@@ -204,7 +201,10 @@ def main():
                 engine("assert_process_restart.gd",
                        f"GAME_ROOM_PROCESS_RESTART_PASS checks={number} phase={phase}",
                        ("--", "--phase", phase, "--slot", slot))
-    else:
+    if suite in ("agent", "room"):
+        from agent_episode_acceptance import main as accept_agent_episodes
+        accept_agent_episodes()
+    if suite in ("dialogue", "room"):
         engine("narrative/acceptance.gd", "GAME_INTEGRATED_ROOM_DIALOGUE_PASS")
         smoke_project(GAME)
 

@@ -34,6 +34,7 @@
     "permissionStanding": {
       "enum": [
         "READ_ONLY_VERIFIED",
+        "USER_DATA_GET_VERIFIED",
         "NOT_VERIFIED"
       ]
     },

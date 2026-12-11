@@ -85,6 +85,38 @@ class OperatorBinaryProfileGuards(unittest.TestCase):
             args.install_dir / "ordivon-runtime-runner",
         )
 
+    def test_cache_pressure_consumer_binding_rejects_old_carrier_and_live_timer(self) -> None:
+        args = Namespace(install_dir=Path("/usr/local/libexec/ordivon"), include_pg_cache_pressure=True)
+        python = "/opt/ordivon/runtime-cache-pressure/current/.venv/bin/python"
+        script = args.install_dir / "ordivon-runtime-pg-cache-pressure"
+        command = (f"{{ path={python} ; argv[]={python} -B {script} "
+                   "--policy-file /opt/ordivon/runtime-cache-pressure/current/policy.json "
+                   "--state-file /var/lib/ordivon/pg-candidate/cache-pressure-observation.json "
+                   "--lock-file /run/ordivon-pg-cache-pressure.lock --apply ; ignore_errors=no ; }}")
+        timer = op.CACHE_PRESSURE_TIMER
+        service = op.CACHE_PRESSURE_SERVICE
+        values = {(service, "ExecStart"): command, (timer, "Unit"): service,
+                  (timer, "UnitFileState"): "disabled", (timer, "ActiveState"): "inactive",
+                  (service, "ActiveState"): "inactive", (service, "SubState"): "dead",
+                  (service, "MainPID"): "0", (service, "KillMode"): "control-group",
+                  (service, "Type"): "oneshot", (service, "User"): "root"}
+        with patch.object(op, "systemd_property", side_effect=lambda unit, prop: values[(unit.service, prop)]):
+            op.qualified_cache_pressure_binding(args)
+            values[(service, "ExecStart")] = command.replace(str(script),
+                "/opt/ordivon/runtime-cache-pressure/current/ordivon-runtime-pg-cache-pressure")
+            with self.assertRaisesRegex(RuntimeError, "same installed payload"):
+                op.qualified_cache_pressure_binding(args)
+            values[(service, "ExecStart")] = command
+            values[(timer, "UnitFileState")] = "enabled"
+            with self.assertRaisesRegex(RuntimeError, "persistently quiesced"):
+                op.qualified_cache_pressure_binding(args)
+            values[(timer, "UnitFileState")] = "disabled"
+            values[(service, "MainPID")] = "1"
+            with self.assertRaisesRegex(RuntimeError, "persistently quiesced"):
+                op.qualified_cache_pressure_binding(args)
+            args.include_pg_cache_pressure = False
+            op.qualified_cache_pressure_binding(args)
+
     def test_backend_neutral_restore_prefers_explicit_pg_probe(self) -> None:
         # PG-only service environment has no legacy ORDIVON_BIND. Reusing
         # generic restore_previous must NOT invoke the SQLite probe.
@@ -243,7 +275,8 @@ class NativePgReleaseOperator(unittest.TestCase):
         log = (cls.root/"postgres.log").open("wb")
         cls.postgres = subprocess.Popen([
             binary("postgres"),"-D",str(cls.root/"data"),
-            "-k",str(cls.root),"-h","","-p","5432","-c","fsync=off",
+            "-k",str(cls.root),"-h","","-p","5432","-c",
+            "fsync=on" if os.environ.get("ORDIVON_RUN_NATIVE_PG_SYSTEMD_RELEASE") == "1" else "fsync=off",
             # Match pg_vertical.rs: isolate this disposable PG from shared POSIX DSM.
             "-c","dynamic_shared_memory_type=mmap",
         ],preexec_fn=unprivileged if os.geteuid()==0 else None,
@@ -325,6 +358,13 @@ class NativePgReleaseOperator(unittest.TestCase):
             "test_pg_reclaimer_helper_rolls_back_with_native_pair",
             "test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch",
             "test_actual_systemd_pg_binary_replacement_and_http_mcp_readback",
+            "test_pg_lifecycle_bundle_installs_and_replays",
+            "test_pg_lifecycle_bundle_rolls_back",
+        }
+        qualified_evictor = self._testMethodName in {
+            "test_pg_lifecycle_bundle_installs_and_replays",
+            "test_pg_lifecycle_bundle_rolls_back",
+            "test_actual_systemd_pg_binary_replacement_and_http_mcp_readback",
         }
         if qualified_helper:
             (self.candidate/"ordivon-runtime-pg-reclaim").write_bytes(
@@ -333,9 +373,18 @@ class NativePgReleaseOperator(unittest.TestCase):
             (self.install/"ordivon-runtime-pg-reclaim").write_bytes(
                 b"old-qualified-pg-reclaimer"
             )
+        if qualified_evictor:
+            (self.candidate/"ordivon-runtime-pg-buildcache-evict").write_bytes(
+                b"new-qualified-pg-evictor"
+            )
+            (self.install/"ordivon-runtime-pg-buildcache-evict").write_bytes(
+                b"old-qualified-pg-evictor"
+            )
         installed_names = ("ordivon-runtime-pg", "ordivon-runtime-runner")
         if qualified_helper:
             installed_names += ("ordivon-runtime-pg-reclaim",)
+        if qualified_evictor:
+            installed_names += ("ordivon-runtime-pg-buildcache-evict",)
         for name in installed_names:
             (self.candidate/name).chmod(0o755)
             (self.install/name).chmod(0o755)
@@ -354,6 +403,14 @@ class NativePgReleaseOperator(unittest.TestCase):
                 op.DEPLOY["artifact_description"](
                     self.candidate/"ordivon-runtime-pg-reclaim",
                     {"name": "ordivon-runtime-pg-reclaim",
+                     "kind": "operator", "mode": 0o755},
+                )
+            )
+        if qualified_evictor:
+            artifacts.append(
+                op.DEPLOY["artifact_description"](
+                    self.candidate/"ordivon-runtime-pg-buildcache-evict",
+                    {"name": "ordivon-runtime-pg-buildcache-evict",
                      "kind": "operator", "mode": 0o755},
                 )
             )
@@ -392,6 +449,7 @@ class NativePgReleaseOperator(unittest.TestCase):
             required_tools=["runtime.describe","release.get"],
             binaries=["ordivon-runtime-pg","ordivon-runtime-runner"],
             include_pg_reclaimer=qualified_helper,
+            include_pg_buildcache_evictor=qualified_evictor,
             require_ref="HEAD",
             drain_seconds=3.,wait_seconds=2.,
             lock_file=self.work/"operator.lock",
@@ -733,6 +791,61 @@ class NativePgReleaseOperator(unittest.TestCase):
                             (self.job_id,)).fetchone()["resolution"], "failed",
         )
 
+    def test_pg_lifecycle_bundle_installs_and_replays(self) -> None:
+        names = {"ordivon-runtime-pg", "ordivon-runtime-runner",
+                 "ordivon-runtime-pg-reclaim", "ordivon-runtime-pg-buildcache-evict"}
+        calls = []
+        old = {name: (self.install/name).read_bytes() for name in names}
+        with patch.object(op, "pg_mcp_readiness", return_value={
+            "toolCount": 20, "toolCatalogDigest": "sha256:" + "f" * 64,
+        }), patch.dict(op.DEPLOY, {"run": lambda command: calls.append(tuple(command))}), (
+            patch.object(op, "verified_release_consumer")
+        ):
+            result = op.apply_release(self.args)
+            self.assertEqual(result["status"], "deployed")
+            self.assertEqual(result["pgTerminal"], "succeeded")
+            self.assertEqual({record["name"] for record in result["installed"]}, names)
+            receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+            for name in names:
+                self.assertEqual((self.install/name).read_bytes(),
+                                 (self.candidate/name).read_bytes())
+                self.assertEqual((receipt/"previous"/name).read_bytes(), old[name])
+            replay = op.apply_release(self.args)
+            self.assertTrue(replay["replayed"])
+            self.assertEqual(len(calls), 2)
+
+    def test_pg_lifecycle_bundle_rolls_back(self) -> None:
+        names = {"ordivon-runtime-pg", "ordivon-runtime-runner",
+                 "ordivon-runtime-pg-reclaim", "ordivon-runtime-pg-buildcache-evict"}
+        old = {name: (self.install/name).read_bytes() for name in names}
+        calls = []
+
+        def fail_start(command):
+            calls.append(tuple(command))
+            if command[-2:] == ["start", self.args.service]:
+                raise RuntimeError("injected start failure")
+
+        def restore(previous, install_dir, records, systemctl, service, env_file,
+                    wait_seconds, *, readiness_probe=None):
+            self.assertEqual({record["name"] for record in records}, names)
+            for record in records:
+                op.DEPLOY["atomic_copy"](previous/record["name"],
+                                        install_dir/record["name"], mode=record["mode"])
+            return {"serviceActive": True, "probe": {"recovered": True}}
+
+        with patch.dict(op.DEPLOY, {"run": fail_start, "restore_previous": restore}):
+            with self.assertRaisesRegex(RuntimeError, "rolled_back"):
+                op.apply_release(self.args)
+        self.assertEqual({name: (self.install/name).read_bytes() for name in names}, old)
+        self.assertEqual(len(calls), 2)
+        receipt = self.args.receipt_root / f"effect-{self.args.effect_id}"
+        self.assertEqual(json.loads((receipt/"result.json").read_text())["status"],
+                         "rolled_back")
+        self.assertEqual(
+            self.db.execute("SELECT resolution FROM jobs WHERE job_id=%s",
+                            (self.job_id,)).fetchone()["resolution"], "failed"
+        )
+
     def test_pg_reclaimer_helper_candidate_digest_fails_before_dispatch(self) -> None:
         """A changed helper cannot borrow an older two-binary ReleaseEffect."""
         self.args.include_pg_reclaimer = True
@@ -915,6 +1028,65 @@ class NativePgReleaseOperator(unittest.TestCase):
         self.assertIsNone(self.db.execute(
             "SELECT resolution FROM jobs WHERE job_id=%s", (self.job_id,),
         ).fetchone()["resolution"])
+
+    def test_stop_response_loss_requires_reconciliation_not_terminal_failure(self) -> None:
+        def run(cmd):
+            self.calls.append(tuple(cmd))
+            if cmd[-2:] == ["stop", self.args.service]:
+                raise RuntimeError("injected uncertain stop response")
+
+        with patch.dict(op.DEPLOY, {"run": run}), patch.object(
+            op, "verified_release_consumer"
+        ):
+            with self.assertRaisesRegex(RuntimeError, "reconciliation_required"):
+                op.apply_release(self.args)
+        result = json.loads((self.args.receipt_root /
+                             f"effect-{self.args.effect_id}" / "result.json").read_text())
+        self.assertEqual(result["status"], "reconciliation_required")
+        self.assertEqual([cmd[-2] for cmd in self.calls], ["stop"])
+        self.assertIsNone(self.db.execute(
+            "SELECT resolution FROM jobs WHERE job_id=%s", (self.job_id,),
+        ).fetchone()["resolution"])
+
+    def test_pre_replace_recovery_requires_old_image_readiness(self) -> None:
+        original_active = op.active_executions
+        def active(conn, job_id):
+            if self.calls:
+                raise RuntimeError("injected post-stop observation failure")
+            return original_active(conn, job_id)
+
+        with patch.dict(op.DEPLOY, {"run": lambda cmd: self.calls.append(tuple(cmd))}), \
+             patch.object(op, "active_executions", side_effect=active), \
+             patch.object(op, "pg_mcp_readiness", side_effect=RuntimeError("old image not ready")) as probe, \
+             patch.object(op, "verified_release_consumer"):
+            with self.assertRaisesRegex(RuntimeError, "reconciliation_required"):
+                op.apply_release(self.args)
+        probe.assert_called_once_with(self.args, previous_image=True)
+        self.assertEqual([cmd[-2] for cmd in self.calls], ["stop", "start"])
+        self.assertIsNone(self.db.execute(
+            "SELECT resolution FROM jobs WHERE job_id=%s", (self.job_id,),
+        ).fetchone()["resolution"])
+
+    def test_pre_replace_recovery_accepts_verified_old_image(self) -> None:
+        original_active = op.active_executions
+        def active(conn, job_id):
+            if self.calls:
+                raise RuntimeError("injected post-stop observation failure")
+            return original_active(conn, job_id)
+
+        with patch.dict(op.DEPLOY, {"run": lambda cmd: self.calls.append(tuple(cmd))}), \
+             patch.object(op, "active_executions", side_effect=active), \
+             patch.object(op, "pg_mcp_readiness", return_value={"toolCount": 20}) as probe, \
+             patch.object(op, "verified_release_consumer"):
+            with self.assertRaisesRegex(RuntimeError, "not_committed"):
+                op.apply_release(self.args)
+        probe.assert_called_once_with(self.args, previous_image=True)
+        self.assertEqual([cmd[-2] for cmd in self.calls], ["stop", "start"])
+        self.assertEqual((self.install / "ordivon-runtime-pg").read_bytes(), b"old-pg-runtime")
+        result = json.loads((self.args.receipt_root /
+                             f"effect-{self.args.effect_id}" / "result.json").read_text())
+        self.assertEqual(result["status"], "not_committed")
+        self.assertEqual(result["rollback"]["probe"]["toolCount"], 20)
 
     def test_systemd_start_failure_restores_preimage_and_terminal_failure(self) -> None:
         calls=[]
@@ -1364,9 +1536,12 @@ class NativePgReleaseOperator(unittest.TestCase):
         # 21 portable + 3 Claim - release.apply - claim.release = 22.
         # Preserve an exact source-bound catalog assertion in native E2E.
         native_tool_count = 22
+        self.assertEqual(self.db.execute("SHOW fsync").fetchone()["fsync"], "on")
+        self.assertEqual(self.db.execute("SHOW synchronous_commit").fetchone()["synchronous_commit"], "on")
         self.args.expected_tool_count = native_tool_count
-        runner=SCRIPTS.parent/"target/debug/ordivon-runtime-runner"
-        pg_binary=SCRIPTS.parent/"target/debug/ordivon-runtime-pg"
+        target = Path(os.environ.get("CARGO_TARGET_DIR", str(SCRIPTS.parent / "target"))).resolve()
+        runner = target / "debug/ordivon-runtime-runner"
+        pg_binary = target / "debug/ordivon-runtime-pg"
         if not runner.is_file() or not pg_binary.is_file():
             raise RuntimeError("build native PG Runner and MCP binaries before test")
         original=(self.install/"ordivon-runtime-pg")
@@ -1391,13 +1566,18 @@ class NativePgReleaseOperator(unittest.TestCase):
                 {"name":name,"kind":"binary","mode":0o755},
             ) for name in self.args.binaries
         ]
-        if self.args.include_pg_reclaimer:
-            obj["artifacts"].append(
-                op.DEPLOY["artifact_description"](
-                    self.candidate/"ordivon-runtime-pg-reclaim",
-                    {"name":"ordivon-runtime-pg-reclaim","kind":"operator","mode":0o755},
-                )
-            )
+        self.args.include_pg_cache_pressure = True
+        lifecycle_specs = [item for item in op.DEPLOY["release_artifact_specs"](self.args)
+                           if item["kind"] != "binary"]
+        lifecycle_helpers = tuple(item["name"] for item in lifecycle_specs)
+        op.DEPLOY["stage_operator_artifacts"](self.args, SCRIPTS.parent)
+        for spec in lifecycle_specs:
+            name = str(spec["name"])
+            installed = self.install / name
+            if not installed.exists():
+                installed.write_bytes(b"disposable previous support artifact")
+                installed.chmod(int(spec["mode"]))
+            obj["artifacts"].append(op.DEPLOY["artifact_description"](self.candidate / name, spec))
         obj["binaries"]=[item for item in obj["artifacts"]
                          if item["kind"]=="binary"]
         self.manifest.write_text(json.dumps(obj),encoding="utf-8")
@@ -1469,8 +1649,50 @@ class NativePgReleaseOperator(unittest.TestCase):
             encoding="utf-8",
         )
         systemctl=binary("systemctl")
+        # Real but completely private systemd consumers. Never stop or
+        # reconfigure the actual production cache timer in a test.
+        prefix = f"ordivon-pg-pressure-acceptance-{uuid.uuid4().hex[:13]}"
+        pressure_service, pressure_timer = prefix + ".service", prefix + ".timer"
+        pressure_unit = Path("/run/systemd/system") / pressure_service
+        timer_unit = Path("/run/systemd/system") / pressure_timer
+        pressure_lock = self.work / "private-pressure.lock"
+        policy = self.work / "private-policy.json"
+        observation = self.work / "private-pressure-state.json"
+        for field, value in (
+            ("CACHE_PRESSURE_SERVICE", pressure_service),
+            ("CACHE_PRESSURE_TIMER", pressure_timer),
+            ("CACHE_PRESSURE_LOCK", pressure_lock),
+            ("CACHE_PRESSURE_PYTHON", sys.executable),
+            ("CACHE_PRESSURE_POLICY", str(policy)),
+            ("CACHE_PRESSURE_STATE", str(observation)),
+        ):
+            patcher = patch.object(op, field, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        pressure_argv = (f"{sys.executable} -B {self.install/'ordivon-runtime-pg-cache-pressure'} "
+                         f"--policy-file {policy} --state-file {observation} "
+                         f"--lock-file {pressure_lock} --apply")
+        def write_pressure_unit(argv):
+            # This test observes the exact service binding, never starts it.
+            # Its private missing condition makes accidental start harmless.
+            pressure_unit.write_text(
+                "[Unit]\nDescription=Private cache pressure release witness\n"
+                f"ConditionPathExists={self.work/'never-created'}\n"
+                "[Service]\nType=oneshot\nUser=root\nKillMode=control-group\n"
+                f"ExecStart={argv}\n", encoding="utf-8")
+        write_pressure_unit(pressure_argv.replace(str(self.install), str(self.candidate)))
+        timer_unit.write_text(
+            "[Unit]\nDescription=Private cache pressure timer witness\n"
+            f"[Timer]\nOnBootSec=1h\nUnit={pressure_service}\n"
+            "[Install]\nWantedBy=timers.target\n", encoding="utf-8")
         try:
             subprocess.run([systemctl,"daemon-reload"],check=True,capture_output=True)
+            with self.assertRaisesRegex(RuntimeError, "same installed payload"):
+                op.qualified_cache_pressure_binding(self.args)
+            write_pressure_unit(pressure_argv)
+            subprocess.run([systemctl,"daemon-reload"],check=True,capture_output=True)
+            op.qualified_cache_pressure_binding(self.args)
+            print("PRIVATE_REAL_SYSTEMD_CACHE_CONSUMER_BINDING_PASS", flush=True)
             subprocess.run([systemctl,"start",service],check=True,capture_output=True)
             # Real consumer misbinding: the unit can execute a totally
             # different ELF while the operator installs a candidate into
@@ -1546,13 +1768,13 @@ class NativePgReleaseOperator(unittest.TestCase):
             self.assertEqual(observed["status"],"deployed")
             self.assertEqual(observed["pgTerminal"],"succeeded")
             self.assertEqual(original.read_bytes(),pg_binary.read_bytes())
+            op.qualified_cache_pressure_binding(self.args)
+            print("PRIVATE_PG_SYSTEMD_RELEASE_WITH_CACHE_PAYLOAD_PASS", flush=True)
+            for name in lifecycle_helpers:
+                self.assertEqual((self.install / name).read_bytes(), (SCRIPTS / name).read_bytes())
             self.assertEqual(
-                (self.install/"ordivon-runtime-pg-reclaim").read_bytes(),
-                (self.candidate/"ordivon-runtime-pg-reclaim").read_bytes(),
-            )
-            self.assertIn(
-                "ordivon-runtime-pg-reclaim",
                 {entry["name"] for entry in observed["installed"]},
+                set(self.args.binaries) | set(lifecycle_helpers),
             )
             self.assertEqual(observed["probe"]["toolCount"],native_tool_count)
             active=observed["probe"]["activeRuntimeImage"]
@@ -1681,9 +1903,46 @@ class NativePgReleaseOperator(unittest.TestCase):
             ).fetchone()["n"]
             self.assertEqual(count,1,"terminal readback failure cannot dispatch again")
         finally:
-            subprocess.run([systemctl,"stop",service],capture_output=True)
+            subprocess.run([systemctl,"stop",pressure_timer,pressure_service,service],capture_output=True)
+            timer_unit.unlink(missing_ok=True)
+            pressure_unit.unlink(missing_ok=True)
             unit.unlink(missing_ok=True)
             subprocess.run([systemctl,"daemon-reload"],capture_output=True)
+
+    def test_staged_cache_pressure_observer_qualifies_actual_pg_without_source_imports(self) -> None:
+        # Real staging and PostgreSQL, not an import from the source tree.
+        # No production service/config or cache is used.
+        stage = self.work / "pressure-payload"
+        stage.mkdir()
+        args = Namespace(**vars(self.args))
+        args.include_pg_cache_pressure = True
+        args.candidate_dir = stage
+        op.DEPLOY["stage_operator_artifacts"](args, SCRIPTS.parent)
+        env_file = self.work / "pressure-fixture.env"
+        env_file.write_text(
+            f'ORDIVON_PG_DSN="{self.dsn}"\n'
+            f"ORDIVON_PG_SOURCE_SHA256={self.source_sha}\n"
+            "ORDIVON_PG_SCHEMA=fresh\n",
+            encoding="utf-8",
+        )
+        env_file.chmod(0o600)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        code = (
+            "import json,runpy,sys; from pathlib import Path; "
+            "from ordivon_runtime_pg_operator import __file__ as operator_file; "
+            "assert Path(operator_file).parent == Path.cwd(); "
+            "p=runpy.run_path('ordivon-runtime-pressure-control'); "
+            "print(json.dumps(p['pg_registry_signal'](Path(sys.argv[1]), [])))"
+        )
+        result = subprocess.run([sys.executable, "-B", "-c", code, str(env_file)],
+                                cwd=stage, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observation = json.loads(result.stdout)
+        self.assertEqual(observation["backend"], "postgresql")
+        self.assertEqual(observation["writerEpoch"], self.epoch)
+        self.assertEqual(observation["jobsTotal"], 1)
+        self.assertEqual(observation["activeReservations"], 1)
+        print("STAGED_OBSERVER_REAL_PG_QUALIFICATION_PASS", flush=True)
 
     def test_physical_epoch_drift_fails_closed_before_dispatch(self) -> None:
         self.db.execute(

@@ -1,7 +1,11 @@
 import importlib.util
 import json
+import string
 import unittest
 from pathlib import Path
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 ROOT=Path(__file__).resolve().parents[1]
 SPEC=importlib.util.spec_from_file_location('artifact_profile_v2',ROOT/'scripts/artifact_profile_v2.py')
@@ -129,77 +133,73 @@ class ArtifactProfileV2Tests(unittest.TestCase):
         self.assertEqual(mapped['objectContract']['binding'],'request-digest')
         self.assertEqual(mapped['classification']['format']['mediaType'],'application/vnd.apache.parquet')
 
-    def test_message_shadow_maps_parser_matrix_and_message_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/message-internet-text-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'message')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'message/rfc822')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
+    def test_shadow_object_contract_and_authority_matrix(self):
+        # Independent semantic expectations for the existing catalog fixtures.
+        # Each row is a named subtest, not a separately maintained assertion body.
+        cases = (
+            ("message-internet-text-r1", "message", "mediaType", "message/rfc822", "independent-implementation-matrix"),
+            ("web-archive-warc-response-r1", "web-archive", "mediaType", "application/warc", "independent-implementation-matrix"),
+            ("design-2d-aseprite-horizontal-sheet-r1", "design-2d", "name", "Aseprite (.ase/.aseprite)", "native-consumer"),
+            ("design-2d-tiled-tmj-object-map-r1", "design-2d", "name", "Tiled JSON Map (TMJ)", "native-consumer"),
+            ("design-3d-glb-static-mesh-r1", "design-3d", "mediaType", "model/gltf-binary", "standard-validator"),
+            ("software-release-oci-image-r1", "software-release", "mediaType", "application/vnd.oci.image.manifest.v1+json", "independent-implementation-matrix"),
+            ("software-release-linux-elf-executable-r1", "software-release", "mediaType", "application/vnd.elf", "independent-implementation-matrix"),
+            ("moving-image-matroska-ffv1-v3-r1", "moving-image", "mediaType", "video/matroska", "standard-validator"),
+            ("audio-wave-pcm16-r1", "audio", "mediaType", "audio/vnd.wave", "independent-implementation-matrix"),
+            ("geospatial-geopackage-point-r1", "geospatial", "mediaType", "application/geopackage+sqlite3", "standard-validator"),
+        )
+        for profile, family, format_field, format_value, authority in cases:
+            with self.subTest(profile=profile):
+                source = json.loads((ROOT / "artifact-delivery/shadow-profiles" / f"{profile}.json").read_text())
+                mapped = MODULE.map_shadow(source)
+                self.assertEqual(MODULE.validate(mapped), [])
+                self.assertEqual(mapped["classification"]["family"], family)
+                self.assertEqual(mapped["classification"]["format"][format_field], format_value)
+                self.assertEqual(mapped["objectContract"], source["objectContract"])
+                self.assertEqual(mapped["targetAuthorities"][0]["authorityClass"], authority)
 
-    def test_web_archive_shadow_maps_parser_matrix_and_capture_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/web-archive-warc-response-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'web-archive')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'application/warc')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
+    @settings(max_examples=30, derandomize=True, database=None)
+    @given(required=st.booleans(), claim=st.text(alphabet=string.ascii_letters, min_size=1, max_size=40))
+    def test_generated_shadow_evidence_mapping_preserves_independent_fields(self, required, claim):
+        # Vary evidence on every actual catalog profile, rather than pinning
+        # the original fixture truth values or the current claim wording.
+        for path in sorted((ROOT / "artifact-delivery/shadow-profiles").glob("*.json")):
+            source = json.loads(path.read_text())
+            before = MODULE.map_shadow(source)
+            for item in source["requiredEvidence"].values():
+                item["required"] = required
+                item["claim"] = claim
+            after = MODULE.map_shadow(source)
+            self.assertEqual(
+                {key: value for key, value in before.items() if key != "requiredEvidence"},
+                {key: value for key, value in after.items() if key != "requiredEvidence"},
+                path.name,
+            )
+            self.assertEqual(set(after["requiredEvidence"]), set(source["requiredEvidence"]), path.name)
+            for name, item in source["requiredEvidence"].items():
+                actual = after["requiredEvidence"][name]
+                self.assertIs(actual["required"], required, f"{path.name}:{name}")
+                self.assertEqual(actual["claim"], claim, f"{path.name}:{name}")
+                self.assertEqual(actual.get("parameters", {}), {
+                    key: value for key, value in item.items() if key not in {"required", "claim"}
+                }, f"{path.name}:{name}")
 
-    def test_design2d_aseprite_shadow_maps_native_exporter_and_object_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/design-2d-aseprite-horizontal-sheet-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'design-2d')
-        self.assertEqual(mapped['classification']['format']['name'],'Aseprite (.ase/.aseprite)')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'native-consumer')
-
-    def test_design2d_tiled_shadow_maps_native_authority_and_object_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/design-2d-tiled-tmj-object-map-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'design-2d')
-        self.assertEqual(mapped['classification']['format']['name'],'Tiled JSON Map (TMJ)')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'native-consumer')
-
-    def test_design3d_shadow_maps_standard_validator_and_scene_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/design-3d-glb-static-mesh-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'design-3d')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'model/gltf-binary')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'standard-validator')
-
-    def test_software_release_shadow_maps_implementation_matrix_and_release_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/software-release-oci-image-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'software-release')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'application/vnd.oci.image.manifest.v1+json')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
-
-    def test_linux_elf_release_shadow_maps_tool_matrix_and_release_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/software-release-linux-elf-executable-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'software-release')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'application/vnd.elf')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
-
-    def test_moving_image_shadow_maps_standard_validator_and_decoded_content_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/moving-image-matroska-ffv1-v3-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'moving-image')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'video/matroska')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'standard-validator')
+    @settings(max_examples=20, derandomize=True, database=None)
+    @given(suffix=st.text(alphabet=string.ascii_letters, min_size=1, max_size=30))
+    def test_generated_evidence_field_update_commutes_with_projection(self, suffix):
+        for path in sorted((ROOT / "artifact-delivery/shadow-profiles").glob("*.json")):
+            source = json.loads(path.read_text())
+            before = MODULE.map_shadow(source)["requiredEvidence"]
+            for name, entry in source["requiredEvidence"].items():
+                changed = json.loads(json.dumps(source))
+                replacement = changed["requiredEvidence"][name]
+                replacement["required"] = not entry["required"]
+                replacement["claim"] = f"{name}:{suffix}"
+                after = MODULE.map_shadow(changed)["requiredEvidence"]
+                expected = before | {name: before[name] | {
+                    "required": replacement["required"], "claim": replacement["claim"]
+                }}
+                self.assertEqual(after, expected, f"{path.name}:{name}")
 
     def test_audio_shadow_maps_decoder_matrix_and_generic_object_contract(self):
         source=json.loads((ROOT/'artifact-delivery/shadow-profiles/audio-flac-pcm16-r1.json').read_text())
@@ -211,15 +211,6 @@ class ArtifactProfileV2Tests(unittest.TestCase):
         self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
         self.assertGreaterEqual(mapped['targetAuthorities'][0]['minimumIndependentImplementations'],2)
 
-    def test_wave_audio_shadow_maps_decoder_matrix_and_separate_profile_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/audio-wave-pcm16-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'audio')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'audio/vnd.wave')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
-
     def test_ogg_vorbis_audio_shadow_maps_browser_decoder_matrix_and_contract(self):
         source=json.loads((ROOT/'artifact-delivery/shadow-profiles/audio-ogg-vorbis-r1.json').read_text())
         mapped=MODULE.map_shadow(source)
@@ -229,15 +220,6 @@ class ArtifactProfileV2Tests(unittest.TestCase):
         self.assertEqual(mapped['objectContract'],source['objectContract'])
         self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'independent-implementation-matrix')
         self.assertGreaterEqual(mapped['targetAuthorities'][0]['minimumIndependentImplementations'],2)
-
-    def test_geospatial_shadow_maps_standard_validator_and_generic_object_contract(self):
-        source=json.loads((ROOT/'artifact-delivery/shadow-profiles/geospatial-geopackage-point-r1.json').read_text())
-        mapped=MODULE.map_shadow(source)
-        self.assertEqual(MODULE.validate(mapped),[])
-        self.assertEqual(mapped['classification']['family'],'geospatial')
-        self.assertEqual(mapped['classification']['format']['mediaType'],'application/geopackage+sqlite3')
-        self.assertEqual(mapped['objectContract'],source['objectContract'])
-        self.assertEqual(mapped['targetAuthorities'][0]['authorityClass'],'standard-validator')
 
     def test_schema_rejects_old_category_error_as_family(self):
         source=json.loads((ROOT/'artifact-delivery/shadow-profiles/still-image-png-srgb-r1.json').read_text())

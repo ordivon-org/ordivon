@@ -279,7 +279,7 @@ scripts/ordivon-runtime-deploy plan \
   --database /var/lib/ordivon/registry/registry.sqlite3 \
   --env-file /etc/ordivon/ordivon-runtime.env \
   --receipt-root /var/lib/ordivon/deployments \
-  --expected-tool-count 26 \
+  --expected-tool-count 25 \
   --pretty
 
 scripts/ordivon-runtime-deploy apply \
@@ -292,7 +292,7 @@ scripts/ordivon-runtime-deploy apply \
   --database /var/lib/ordivon/registry/registry.sqlite3 \
   --env-file /etc/ordivon/ordivon-runtime.env \
   --receipt-root /var/lib/ordivon/deployments \
-  --expected-tool-count 26 \
+  --expected-tool-count 25 \
   --drain-seconds 30
 ```
 
@@ -317,7 +317,7 @@ Eligibility requires:
 
 Runtime startup does not run an unbounded reconciliation scan before binding MCP ingress. Core construction performs the recovery that must precede serving (including recoverable orphan/input ownership convergence); after the listener is established, the existing maintenance loop fires immediately and processes recovery-required, held-orphaned, and other nonterminal Attempts in operator-bounded batches (`ORDIVON_RECONCILE_BATCH_SIZE`, default 32). Registry history size therefore does not gate socket readiness.
 
-The tool first stages receipt-local previous artifacts without replacing the running release. It then takes an exclusive Registry `admission.lock`. Runtime new admission takes a shared lock only after exact replay has been checked, so a deployed Runtime returns retryable `DEPLOYMENT_IN_PROGRESS` for new work while already committed requests remain replayable. Under the exclusive fence, `apply` waits for active/held reservations to drain naturally and then stops MCP ingress immediately. It rechecks the Registry with ingress closed, reruns the complete deployment plan, and writes that final plan to the receipt before any release replacement. Only then are `.next` / `.previous` install artifacts staged. For a full release, the deployer verifies every candidate-owned Runtime-policy key against the pre-drain observation, atomically updates only those owned keys in the installation-owned environment file, and then commits the staged Runtime artifact set below `--install-dir`; unrelated environment lines are preserved. The two timeout keys are always owned. `ORDIVON_GLOBAL_MAX_CONCURRENCY` is owned only when the exact candidate Runtime policy contains `globalMaxConcurrency`; legacy manifests that omit it neither compare-and-swap nor mutate that key. New receipts mirror the candidate's optional-field ownership on their previous side, recording a numeric preimage or explicit absence only when the candidate owns that optional field. If the post-commit probe fails, the deployer re-observes the Registry migration version before choosing any binary rollback. Automatic restoration of the receipt-local previous Runtime artifact set and previous candidate-owned Runtime-policy values is permitted only when the Registry migration version is provably unchanged from the pre-commit cut. If the schema advanced, otherwise changed, or cannot be re-observed reliably, previous-binary restoration is suppressed and the release is receipted as reconciliation_required; this prevents a schema-new Registry from being restarted under a schema-old Runtime. The new service must become `active`, complete modern discovery, expose the expected 26-Tool catalog including `release.apply`, `release.get`, `runtime.describe`, `workspace.file`, `workspace.content`, and `artifact.content`, and match the bound candidate identities.
+The tool first stages receipt-local previous artifacts without replacing the running release. It then takes an exclusive Registry `admission.lock`. Runtime new admission takes a shared lock only after exact replay has been checked, so a deployed Runtime returns retryable `DEPLOYMENT_IN_PROGRESS` for new work while already committed requests remain replayable. Under the exclusive fence, `apply` waits for active/held reservations to drain naturally and then stops MCP ingress immediately. It rechecks the Registry with ingress closed, reruns the complete deployment plan, and writes that final plan to the receipt before any release replacement. Only then are `.next` / `.previous` install artifacts staged. For a full release, the deployer verifies every candidate-owned Runtime-policy key against the pre-drain observation, atomically updates only those owned keys in the installation-owned environment file, and then commits the staged Runtime artifact set below `--install-dir`; unrelated environment lines are preserved. The two timeout keys are always owned. `ORDIVON_GLOBAL_MAX_CONCURRENCY` is owned only when the exact candidate Runtime policy contains `globalMaxConcurrency`; legacy manifests that omit it neither compare-and-swap nor mutate that key. New receipts mirror the candidate's optional-field ownership on their previous side, recording a numeric preimage or explicit absence only when the candidate owns that optional field. If the post-commit probe fails, the deployer re-observes the Registry migration version before choosing any binary rollback. Automatic restoration of the receipt-local previous Runtime artifact set and previous candidate-owned Runtime-policy values is permitted only when the Registry migration version is provably unchanged from the pre-commit cut. If the schema advanced, otherwise changed, or cannot be re-observed reliably, previous-binary restoration is suppressed and the release is receipted as reconciliation_required; this prevents a schema-new Registry from being restarted under a schema-old Runtime. The new service must become `active`, complete modern discovery, expose the expected 25-Tool catalog including `release.apply`, `release.get`, `runtime.describe`, `workspace.file`, `workspace.content`, and `artifact.content`, and match the bound candidate identities.
 
 Structured self-release is opt-in operator authority. Set `ORDIVON_RELEASE_SOURCE_REPO` to the canonical Runtime owner directory (the repository root in a standalone checkout, or `services/runtime` in the modular monorepo) and keep `ORDIVON_RELEASE_REQUIRED_REF` as the repository publication authority. Runtime derives the enclosing Git root and owner prefix, and `release.apply.commit` is the Runtime-owner Commit resolved from the bound Workspace HEAD. The deploy transaction owns any transition of those two settings, records previous/candidate authority in its receipt, and rolls the authority back with the artifact set on a safe rollback; optional `ORDIVON_RELEASE_INSTALL_DIR`, `ORDIVON_RELEASE_ENV_FILE`, `ORDIVON_RELEASE_RECEIPT_ROOT`, `ORDIVON_RELEASE_REQUIRED_REF`, and `ORDIVON_RELEASE_TIMEOUT_MS` refine the installation-owned boundary. `ORDIVON_RELEASE_DRAIN_TIMEOUT_MS` is an installation-owned deployer policy for structured releases: when present, the candidate deployer uses that positive millisecond window while holding the exclusive admission fence, rather than the compatibility CLI drain value supplied by an older Runtime. Agents cannot set or override this value through `release.apply`, and the applied plan records both the effective drain duration and its policy source. The Registry database is derived from `ORDIVON_REGISTRY_ROOT`. Callers do not provide these host paths. `runtime.describe.structuredReleaseConfigured` reports whether the authority exists. `release.apply` accepts only a Workspace identity, exact Commit, exact candidate-manifest digest, expected Tool count, and durable `clientRequestId`. If the initiating connection disappears while Runtime replaces itself, do **not** send a new release request: reconnect and call `release.get` with the same `clientRequestId`. A deterministic `effect-<effectId>` receipt is the release-effect evidence; generic process exit or transport loss is not. Explicit rollback remains `ordivon-runtime-deploy rollback --receipt <receipt>` and is never selected automatically by Runtime.
 
@@ -550,6 +550,60 @@ recoverable plan receipt; do not assume the caller's error means no effects.
 
 Example (use the exact current values returned by `workspace.get`):
 
+For scoped `--incremental-only --apply`, persist one non-nil canonical
+operation UUID before invocation and pass it as `--operation-id`. On response
+loss or operator death, repeat the same exact Workspace/head/source-digest and
+UUID; never generate a replacement identity for the ambiguous effect.
+The installed native PG executable owns the physical transaction and its
+immutable plan/detached/result receipts. The scoped apply has no Python
+physical fallback. Whole-cache retirement remains the existing legacy path.
+For a budgeted pressure cycle, pass the exact compiler crate basename
+(`--crate-name`) and the remaining cycle budget (`--budget-bytes`, maximum
+2 GiB) together. The Rust effect remeasures allocated blocks under the
+existing PG fence, requires compiler metadata, and binds scope, budget and
+allocation to the immutable receipt. Deduplicate `allocatedBytes` by
+`operationId` on retries; it is an allocation charge, not an observed
+filesystem free-space gain. Whole incremental scope remains available for
+the existing explicit operator contract, not the budgeted scheduler.
+
+The existing cache-pressure service consumes the scoped native operation
+through its original local operator. Its owner-private
+`lifecycle-receipts/cache-pressure-cycle.json` is written atomically before
+a candidate effect and after its result, using the existing cycle lock.
+The native child inherits the lock descriptor; parent death cannot release
+the lock while that child still runs. Resume the durable pending UUID before
+new candidates, even above the soft trigger. The accumulated allocation
+charge is deduplicated by operation and capped at 2 GiB, with at most 12
+successful effects. A terminal native refusal with no durable plan or
+detached object is a zero-charge outcome; ambiguous failures retain intent.
+Completed legacy bytecode receipts can be reconciled; unresolved legacy
+detaches require explicit recovery, not a repeated deletion. The source
+change alone does not authorize installation or switching the live timer.
+
+The explicit `--include-pg-cache-pressure` release profile adds the existing
+cache-pressure script, PG buildcache evictor, pressure observer and MCP helper
+to the native PG/Runner candidate manifest, together with the two existing
+PG qualification imports (the operator module and deploy script). Their
+bytes/modes are taken from the same source release; they do not create a
+second release-dispatch service or change the independent root bundle
+authority. The root-owned dispatcher opt-in
+is `includePgCachePressure`; absent/false retains the existing profile.
+The scheduler requires the adjacent native PG binary for observation and
+effects, not an independently installed sidecar. The existing payload
+operator also holds the original pressure cycle lock and requires the
+existing service to use that same payload carrier and its timer to be
+persistently disabled/inactive. Missing installed preimages still block.
+The independent outer release owner must perform the initial qualified
+migration of the existing service path and its preimage/restore transaction;
+this profile neither changes a Unit nor enables/disables a timer, and does
+not change the existing root-owned storage pressure policy.
+
+
+
+The current separate live pressure timer is not qualified by this local
+operator contract alone; it must persist caller intent and consume the native
+receipt before claiming a new automatic effect.
+
 ```bash
 python3 scripts/ordivon-runtime-pg-buildcache-evict \
   --env-file /etc/ordivon/ordivon-runtime-pg-only.env \
@@ -584,19 +638,33 @@ scripts/ordivon-runtime-cache prune \
 
 ## Capacity acceptance
 
-`scripts/ordivon-runtime-pressure-control` is a thin feedback controller over existing Runtime-owned cache and Workspace-reclaim actuators. Its cheap observation path reads host free bytes plus the bounded Runtime Core `registry-status` projection and persists a bounded sample/backoff state; it does not interpret Registry tables or gain Workspace deletion authority. The default policy separates a 20 GiB hard floor from a 28 GiB soft trigger, estimates time-to-floor from recent physical free-space consumption, wakes on material Registry activity, and exponentially backs off after low-yield expensive probes. Cache pruning runs before semantic Workspace reclaim; the latter is attempted only when physical free space remains below the soft trigger. Subordinate cache/reclaim receipts remain the effect authority. The packaged five-minute timer is therefore a cheap sampling cadence, not a five-minute full semantic scan. The effectful cycle and its SQLite actuators are legacy-only: the effectful cycle refuses a non-legacy or unobservable running service before taking its cycle lock, and rechecks native service identity before each actuator. That point-in-time preflight is not a durable cutover fence; the operator must still quiesce the legacy carrier and keep this timer disabled on PostgreSQL Runtime until a PG-native pressure policy is independently qualified.
+`scripts/ordivon-runtime-pressure-control` reuses Runtime-owned observation,
+pressure decisions, bounded samples and backoff. The packaged PG policy binds
+its storage path to the actual PG store root; the 20 GiB hard floor and 28 GiB
+soft trigger are unchanged. The five-minute timer is a sampling cadence, not
+an unconditional semantic sweep. Host backing-carrier capacity remains a
+separate admission concern.
 
-The PostgreSQL-native observation path is explicitly read-only:
-`ordivon-runtime-pressure-control observe-pg --env-file <qualified-pg-env>
---env-overlay <effective-overlay> --policy-file <policy> --state-file <state>`.
-It reuses the existing controller decision and qualified physical writer epoch,
-does not read SQLite, and does not persist state, invoke the old actuators or
-authorize a cache/Workspace effect. PG unfinished transition attempts are a
-distinct count, not the legacy SQLite recovery-required flag. Exact global
-counts are bounded by a database statement timeout; this manual observation
-does not establish timer performance or installed release qualification.
-The current effectful `cycle` and packaged unit remain legacy-only until
-the PG cache/reclaim and cross-owner pressure maintenance contracts qualify.
+`observe-pg` is read-only; `sample-pg` persists qualified carrier/epoch samples
+without reclamation. `cycle-pg` additionally invokes the existing native PG
+reclaimer only when the pressure decision requests action, with the shared
+reclaim lock, exact ordered environment overlays, and mandatory
+`--require-owner-disposition`. It records partial/unknown subordinate effects
+without asserting consumer release or retrying them in the same cycle. It
+requalifies the writer epoch and physical carrier around reclamation; observed
+free-space deltas can include concurrent activity. No-action samples need no
+per-cycle receipt directory. The initial PG actuator is limited to certified
+Workspace retirement (including its native cache retirement); it does not
+sweep private build caches independently or erase ignored/unknown outputs.
+The old `cycle` and its cache-first SQLite actuators remain legacy-only and
+refuse the live PG service. They are not the packaged PG timer path.
+
+Do not enable the PG pressure or lifecycle timer until the exact guarded
+reclaimer, pressure executable/support modules, systemd units and policy have
+been installed through the existing qualified release/maintenance path, and
+actual paused/held-consumer refusal and delivered-consumer reclamation are
+independently verified. Exact owner disposition is a transitional requirement;
+quiet successful Jobs alone cannot establish legacy external consumer release.
 
 
 ### Storage-pressure input/type refinement (LEGO R2.1 / CEGAR)
@@ -703,6 +771,15 @@ guard replay, unknown commit, restart recovery, rollback and readback.
 No additional Registry, workflow engine or scheduler is introduced.
 
 Production installation is NOT performed by checking in this source.
+Here "Root operator" names the privileged execution control plane, not a
+separate human product role or an additional discretionary approval
+committee. The goal is an evidence-driven, automated release through the
+existing authorized mechanism: exact protected source, relevant passing
+tests, candidate identity, physical preimage, admission fencing, durable
+receipt and independent consumer readback. Test success establishes a
+correctness qualification; it neither changes the execution identity nor
+proves that a production effect has occurred. Until the control-plane
+upgrader is implemented and qualified, staging alone cannot perform it.
 The separately controlled Root release-operator bundle (dispatcher,
 its Python operator module, the existing ordivon-runtime-deploy helper and
 mcp_probe.py) is installed together under
@@ -972,7 +1049,7 @@ For a release/cutover acceptance, preserve evidence for all of the following:
 
 `ORDIVON_WINDOWS_WSL_DISTRIBUTION`, `WSL_INTEROP`, `\\wsl.localhost` path projection, the WSL systemd Windows carrier, and the old WSL restart watchdog/supervisor are retired. Historical destructive-WSL evidence remains useful as migration evidence, but it is not part of the current operational procedure.
 
-See `RUNTIME_WINDOWS_R6C_ACCEPTANCE_R1.md` for the historical R6 migration ledger and `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
+See `NATIVE_RUNTIME_NODES_R1.md` for the node-ownership design history.
 
 ## Contained-local acceptance
 

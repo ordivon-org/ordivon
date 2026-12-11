@@ -113,7 +113,7 @@ PY
 }
 materialize_runtime_inspect() {
   cd "$repo"
-  "$cargo_bin" build --locked -p ordivon-runtime-core --features operator-tools --bin ordivon-runtime-inspect
+  "$cargo_bin" build --locked -p ordivon-runtime-core --no-default-features --features operator-tools --bin ordivon-runtime-inspect
   target_dir=$("$cargo_bin" metadata --locked --no-deps --format-version 1 | "$python_bin" -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
   source_inspect="$target_dir/debug/ordivon-runtime-inspect"
   [[ -x "$source_inspect" ]] || { echo "Runtime inspector build is unavailable: $source_inspect" >&2; exit 1; }
@@ -125,6 +125,19 @@ materialize_runtime_inspect() {
     exit 1
   }
   export ORDIVON_RUNTIME_INSPECT="$inspect_dir/ordivon-runtime-inspect"
+  # The PG pressure consumer uses the exact native binary, not a legacy
+  # inspector or a Python fallback for the pressure decision.
+  if [[ ${1:-} == with-pg && "$(uname -s)" == Linux ]]; then
+    "$cargo_bin" build --locked -p ordivon-runtime-mcp --no-default-features --features postgres-runtime --bin ordivon-runtime-pg
+    source_pg="$target_dir/debug/ordivon-runtime-pg"
+    [[ -x "$source_pg" ]] || { echo "PG Runtime build is unavailable: $source_pg" >&2; exit 1; }
+    install -m 0755 "$source_pg" "$inspect_dir/ordivon-runtime-pg"
+    cmp -s "$source_pg" "$inspect_dir/ordivon-runtime-pg" || {
+      echo 'materialized PG Runtime differs from Cargo build bytes' >&2
+      exit 1
+    }
+    export ORDIVON_RUNTIME_PG="$inspect_dir/ordivon-runtime-pg"
+  fi
 }
 lint_python_sources() {
   # Ruff does not find extensionless Python executables during directory scans.
@@ -155,7 +168,7 @@ run_tests() {
   cd "$repo"
   lint_python_sources
   "$cargo_bin" test --locked --workspace --all-targets --all-features -- --skip request_identity_and_terminal_winner_match_reference_model
-  materialize_runtime_inspect
+  materialize_runtime_inspect with-pg
   "$python_bin" -m unittest discover -s scripts/tests -q
   PYTHON_BIN="$python_bin" scripts/local-acceptance check
 }
@@ -176,7 +189,7 @@ ensure_materialized_environment() {
 run_extended() {
   ensure_materialized_environment
   cd "$repo"
-  CARGO_BIN="$cargo_bin" "$python_bin" scripts/verify_reference_model_shards.py --shards 8 --parallel 4
+  env -u RUNTIME_TEST_EXPR -u RUNTIME_TEST_EXPR_BATCH RUNTIME_TEST_PROFILE=reference-model mise run test:focused
 }
 run_lifecycle_tests() {
   ensure_materialized_environment

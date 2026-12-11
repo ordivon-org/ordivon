@@ -27,11 +27,55 @@ class AffectedOwnersTests(unittest.TestCase):
     def queue_tasks(self, *paths: str) -> list[str]:
         return [owner.queue_task for owner in MODULE.owners_for_paths(paths)]
 
-    def test_owner_local_change_selects_only_that_owner(self) -> None:
-        self.assertEqual(
-            self.names("extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"),
-            ["skills"],
-        )
+    def test_declared_owner_selection_and_composition_matrix(self) -> None:
+        import itertools
+        import tomllib
+
+        # Read the public manifest independently of the implementation's parser.
+        rows = tomllib.loads(MODULE.MANIFEST_PATH.read_text(encoding="utf-8"))["owners"]
+        paths = [row["root"] + "README.md" for row in rows]
+        expected = [(row["name"], row["verify_task"],
+                     row.get("queue_verify_task", row["verify_task"])) for row in rows]
+        def projection(*indices):
+            return [(o.name, o.task, o.queue_task)
+                    for o in MODULE.owners_for_paths([paths[i] for i in indices])]
+        for i, value in enumerate(expected):
+            with self.subTest(owner=value[0]):
+                self.assertEqual(projection(i), [value])
+        for i, j in itertools.product(range(len(rows)), repeat=2):
+            with self.subTest(pair=(i, j)):
+                self.assertEqual(projection(i, j), [expected[k] for k in sorted({i, j})])
+        self.assertEqual(projection(*reversed(range(len(rows)))), expected)
+
+    def test_existing_consumer_task_contract_matrix(self) -> None:
+        for path, task, queue in (
+            ("catalogs/authorities/README.md", "authority-catalog:verify", "authority-catalog:verify"),
+            ("services/host/README.md", "host:verify", "host:queue"),
+            ("services/harness/README.md", "harness:verify", "harness:queue"),
+            ("services/gateway/src/ordivon_gateway/service.py", "gateway:verify", "gateway:verify"),
+            ("capabilities/artifact/README.md", "artifact:verify", "artifact:queue"),
+            ("extensions/ordivon-control-plane/plugin.json", "control-plugin:verify", None),
+            ("apps/web/src/app.ts", "web:verify", None),
+            ("capabilities/preservation/SOURCE_BOUNDARY.json", "preservation:verify", None),
+            ("platform/network/config/sing-box/direct.json", "network:ci", None),
+            ("platform/workstation/tests/test_service_profiles.py", "workstation:ci", None),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(self.tasks(path), [task])
+                if queue is not None:
+                    self.assertEqual(self.queue_tasks(path), [queue])
+        self.assertEqual(self.names("extensions/chatgpt-skills-mcp/src/ordivon_skills/catalog.py"), ["skills"])
+        self.assertEqual(self.names("domains/game/package.json",
+                                    "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
+                                    "services/host/src/ordivon_host/api.py"), ["runtime", "host", "game"])
+
+    def test_cross_cutting_contract_matrix(self) -> None:
+        expected = [owner.name for owner in MODULE.OWNERS]
+        for path in ("mise.toml", ".github/workflows/ci.yml", "tools/repo/owners.toml",
+                     "tools/repo/affected_owners.py", "tools/repo/dependency_contracts.toml",
+                     "tools/repo/check_owner_boundaries.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.names(path), expected)
 
     def test_project_agent_skill_changes_select_existing_skills_consumer(self) -> None:
         # Real Skills test reads this canonical project Skill, not just extensions/chatgpt-skills-mcp source.
@@ -61,16 +105,6 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertEqual(self.names(source), ["runtime"])
         self.assertEqual(self.queue_tasks(source), ["runtime:verify"])
         self.assertEqual(self.names(".github/workflows/release-notes-example.yml"), [])
-
-    def test_multiple_existing_owner_changes_preserve_relative_order(self) -> None:
-        self.assertEqual(
-            self.names(
-                "domains/game/package.json",
-                "services/runtime/crates/ordivon-runtime-core/src/lib.rs",
-                "services/host/src/ordivon_host/api.py",
-            ),
-            ["runtime", "host", "game"],
-        )
 
     def test_root_mise_formal_task_contract_change_requires_formal_verifier(self) -> None:
         # Root mise.toml defines formal:verify itself. A change to the task
@@ -107,49 +141,6 @@ class AffectedOwnersTests(unittest.TestCase):
             "services/harness/README.md",
         )))
 
-    def test_authority_catalog_queue_verification_defaults_to_full_verify(self) -> None:
-        self.assertEqual(self.tasks("catalogs/authorities/README.md"), ["authority-catalog:verify"])
-        self.assertEqual(self.queue_tasks("catalogs/authorities/README.md"), ["authority-catalog:verify"])
-
-    def test_host_has_explicit_postgres_queue_verification(self) -> None:
-        self.assertEqual(self.tasks("services/host/README.md"), ["host:verify"])
-        self.assertEqual(self.queue_tasks("services/host/README.md"), ["host:queue"])
-
-    def test_harness_has_explicit_queue_portable_verification(self) -> None:
-        self.assertEqual(self.tasks("services/harness/README.md"), ["harness:verify"])
-        self.assertEqual(
-            self.queue_tasks("services/harness/README.md"), ["harness:queue"]
-        )
-
-    def test_gateway_queue_verification_defaults_to_full_verify(self) -> None:
-        self.assertEqual(
-            self.queue_tasks("services/gateway/src/ordivon_gateway/service.py"),
-            ["gateway:verify"],
-        )
-
-    def test_artifact_has_explicit_queue_portable_verification(self) -> None:
-        self.assertEqual(
-            self.tasks("capabilities/artifact/README.md"), ["artifact:verify"]
-        )
-        self.assertEqual(
-            self.queue_tasks("capabilities/artifact/README.md"), ["artifact:queue"]
-        )
-
-    def test_control_plugin_is_a_first_class_owner(self) -> None:
-        self.assertEqual(
-            self.tasks("extensions/ordivon-control-plane/plugin.json"),
-            ["control-plugin:verify"],
-        )
-
-    def test_gateway_is_a_first_class_owner(self) -> None:
-        self.assertEqual(
-            self.tasks("services/gateway/src/ordivon_gateway/service.py"),
-            ["gateway:verify"],
-        )
-
-    def test_web_is_a_first_class_owner(self) -> None:
-        self.assertEqual(self.tasks("apps/web/src/app.ts"), ["web:verify"])
-
     def test_chaoxing_is_an_independent_registered_app_owner(self) -> None:
         self.assertEqual(
             self.tasks("apps/chaoxing-autosign/chaoxing_mvp/ledger.py"),
@@ -160,45 +151,6 @@ class AffectedOwnersTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "unregistered owner path"):
             MODULE.require_registered_execution_paths(["apps/unregistered/unclaimed.py"])
-
-    def test_preservation_is_a_first_class_owner(self) -> None:
-        self.assertEqual(
-            self.tasks("capabilities/preservation/SOURCE_BOUNDARY.json"),
-            ["preservation:verify"],
-        )
-
-    def test_network_uses_portable_root_ci_task_not_full_live_verify(self) -> None:
-        self.assertEqual(
-            self.tasks("platform/network/config/sing-box/direct.json"),
-            ["network:ci"],
-        )
-
-    def test_workstation_uses_portable_ci_not_live_consequence_verify(self) -> None:
-        self.assertEqual(
-            self.tasks("platform/workstation/tests/test_service_profiles.py"),
-            ["workstation:ci"],
-        )
-
-    def test_root_mise_is_cross_cutting(self) -> None:
-        self.assertEqual(self.names("mise.toml"), [owner.name for owner in MODULE.OWNERS])
-
-    def test_root_required_workflow_is_cross_cutting(self) -> None:
-        self.assertEqual(
-            self.names(".github/workflows/ci.yml"),
-            [owner.name for owner in MODULE.OWNERS],
-        )
-
-    def test_owner_manifest_change_is_cross_cutting(self) -> None:
-        self.assertEqual(
-            self.names("tools/repo/owners.toml"),
-            [owner.name for owner in MODULE.OWNERS],
-        )
-
-    def test_selector_change_is_cross_cutting(self) -> None:
-        self.assertEqual(
-            self.names("tools/repo/affected_owners.py"),
-            [owner.name for owner in MODULE.OWNERS],
-        )
 
     def test_executed_shared_producer_selects_exact_known_owner_consumer(self) -> None:
         # The root repo:ci always checks the repository source tools.
@@ -243,18 +195,6 @@ class AffectedOwnersTests(unittest.TestCase):
         self.assertEqual(self.queue_tasks("tools/repo/exhaustive_coverage.py"), [])
         self.assertEqual(self.names("tools/repo/README.md"), [])
         self.assertEqual(self.names("tools/repo/test_source_history_legos.py"), [])
-
-    def test_dependency_policy_change_is_cross_cutting(self) -> None:
-        self.assertEqual(
-            self.names("tools/repo/dependency_contracts.toml"),
-            [owner.name for owner in MODULE.OWNERS],
-        )
-
-    def test_dependency_checker_change_is_cross_cutting(self) -> None:
-        self.assertEqual(
-            self.names("tools/repo/check_owner_boundaries.py"),
-            [owner.name for owner in MODULE.OWNERS],
-        )
 
     def test_governance_or_docs_only_change_does_not_fake_owner_impact(self) -> None:
         self.assertEqual(
@@ -424,6 +364,41 @@ class AffectedOwnersTests(unittest.TestCase):
                          lambda: MODULE.load_owners(path)):
                 with self.assertRaisesRegex(ValueError, "duplicate root"):
                     read()
+
+    def test_manifest_schema_version_requires_exact_integer(self) -> None:
+        text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
+        for version in ("true", "false", "1.0", "1e0", '"1"', "0", "2", "[1]", "{value = 1}"):
+            with self.subTest(version=version):
+                invalid = text.replace("schema_version = 1\n", f"schema_version = {version}\n", 1)
+                with self.assertRaisesRegex(ValueError, "schema_version"):
+                    MODULE.parse_owners(invalid)
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "owners.toml"
+                    path.write_text(invalid, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "schema_version"):
+                        MODULE.load_owners(path)
+        self.assertEqual(MODULE.parse_owners(text), MODULE.load_owners())
+
+    def test_source_region_cannot_admit_unregistered_executable_path(self) -> None:
+        text = MODULE.MANIFEST_PATH.read_text(encoding="utf-8")
+        path = "services/zero-prose-fixture/probe.py"
+        row = (
+            '\nname = "zero-prose-fixture"\n'
+            'root = "services/zero-prose-fixture/"\n'
+            'verify_task = "zero-prose-fixture:verify"\n'
+        )
+        region_text = text + "\n[[source_regions]]" + row + 'paths = ["services/zero-prose-fixture/"]\n'
+        region = MODULE.parse_owners(region_text)
+        self.assertEqual(region, MODULE.OWNERS)
+        self.assertEqual(MODULE.owners_for_paths([path], owners=region), ())
+        with self.assertRaisesRegex(ValueError, "unregistered owner path"):
+            MODULE.require_registered_execution_paths([path], owners=region)
+        registered = MODULE.parse_owners(text + "\n[[owners]]" + row)
+        MODULE.require_registered_execution_paths([path], owners=registered)
+        self.assertEqual(
+            [o.name for o in MODULE.owners_for_paths([path], owners=registered)],
+            ["zero-prose-fixture"],
+        )
 
     def test_manifest_rejects_duplicate_names(self) -> None:
         content = """schema_version = 1

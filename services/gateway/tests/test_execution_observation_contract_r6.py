@@ -39,46 +39,29 @@ def observe(owner: ObservationOwner):
 
 
 @pytest.mark.parametrize(
-    "corrupt",
+    ("field", "value"),
     [
-        {"status": True},
-        {"status": ["succeeded"]},
-        {"status": None},
-        {"status": ""},
-        {"deliveryDisposition": True},
-        {"deliveryDisposition": {"status": "committed"}},
-        {"deliveryDisposition": ""},
-        {"executionDisposition": False},
-        {"executionDisposition": ["succeeded"]},
-        {"executionDisposition": ""},
-    ],
+        (field, value)
+        for field in ("status", "attemptState", "deliveryDisposition", "executionDisposition")
+        for value in (True, False, 0, [], ["succeeded"], {"status": "committed"}, "", 1.0)
+    ]
+    + [("status", None), ("attemptState", None)],
 )
-def test_observation_rejects_malformed_owner_wire_text(corrupt: dict[str, Any]) -> None:
+def test_observation_rejects_malformed_owner_wire_text(field: str, value: Any) -> None:
     result: dict[str, Any] = {
         "jobId": "job-r6-type-observe",
         "executionTerminal": False,
         "artifactsAvailable": False,
-        "status": "working",
-        "deliveryDisposition": "in_progress",
-        "executionDisposition": "running",
     }
-    result.update(corrupt)
+    # Preserve the sparse Attempt-only case as well as populated Job summaries.
+    if field != "attemptState":
+        result.update(
+            status="working",
+            deliveryDisposition="in_progress",
+            executionDisposition="running",
+        )
+    result[field] = value
     caller = ObservationOwner(result)
-    with pytest.raises(GatewayError, match="Runtime owner response"):
-        observe(caller)
-    assert caller.calls == ["job.observe"]
-
-
-@pytest.mark.parametrize("bad_value", [False, 0, [], None, ""])
-def test_observation_invalid_attempt_state_must_not_become_fake_text(bad_value: Any) -> None:
-    caller = ObservationOwner(
-        {
-            "jobId": "job-r6-type-observe",
-            "executionTerminal": False,
-            "artifactsAvailable": False,
-            "attemptState": bad_value,
-        }
-    )
     with pytest.raises(GatewayError, match="Runtime owner response"):
         observe(caller)
     assert caller.calls == ["job.observe"]
@@ -137,4 +120,48 @@ def test_observation_accepts_distinct_job_summary_and_attempt_state(
     result = observe(caller)
     assert result.state == job_status
     assert result.terminal is False
+    assert caller.calls == ["job.observe"]
+
+
+@pytest.mark.parametrize(
+    ("inventory", "count", "available", "expected_ids", "complete"),
+    [
+        ([{"artifactId": "a"}, {"artifactId": "b"}], 2, True, ["a", "b"], True),
+        ([], 0, False, [], True),
+        (..., 0, ..., [], True),  # canonical omitted empty Rust wire fields
+        (None, 0, False, [], False),  # explicit null inventory is not omission
+        ([], 0, None, [], False),  # explicit null availability is not omission
+        ([{"artifactId": "a"}], 2, True, ["a"], False),
+        ([{"artifactId": "a"}, {"artifactId": "a"}], 2, True, ["a", "a"], False),
+        ([{"artifactId": "a"}, None], 1, True, ["a"], False),
+        ([{"artifactId": "a"}], 1, False, ["a"], False),
+        ([{"artifactId": "a"}], 1, ..., ["a"], False),
+        ([], 0, True, [], False),
+        ("not-a-list", 0, False, [], False),
+        ([{"artifactId": "a"}], True, True, ["a"], None),
+        ([{"artifactId": "a"}], "1", True, ["a"], None),
+        ([{"artifactId": "a"}], -1, True, ["a"], None),
+        ([{"artifactId": "a"}], None, True, ["a"], None),
+    ],
+)
+def test_same_snapshot_artifact_inventory_requires_only_one_owner_rpc(
+    inventory, count, available, expected_ids, complete
+) -> None:
+    payload = {
+        "jobId": "job-r6-type-observe",
+        "status": "succeeded",
+        "executionTerminal": True,
+        "artifactInventoryCount": count,
+    }
+    if inventory is not ...:
+        payload["artifacts"] = inventory
+    if available is not ...:
+        payload["artifactsAvailable"] = available
+    caller = ObservationOwner(payload)
+    result = observe(caller)
+    assert result.artifact_projection_complete is complete
+    assert result.artifact_ids == expected_ids
+    assert result.artifact_count == (
+        count if type(count) is int and count >= 0 else len(expected_ids)
+    )
     assert caller.calls == ["job.observe"]

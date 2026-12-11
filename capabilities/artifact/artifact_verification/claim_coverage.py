@@ -7,7 +7,7 @@ contains no additional profile registry, provider selection or transport semanti
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 _STATUSES = frozenset({"PASS", "FAIL", "NOT_EVALUATED"})
 
@@ -179,12 +179,32 @@ def assess_required_evidence(
     }
 
 
+VerificationStatus = Literal[
+    "PASS", "FAIL", "NO_REQUIREMENTS", "EVIDENCE_REJECTED",
+    "REQUIRED_EVIDENCE_MISSING", "REQUIRED_CHECKS_NOT_EVALUATED",
+    "REQUIRED_EVIDENCE_MISSING_AND_NOT_EVALUATED",
+]
+
+
+class RequiredCoverage(TypedDict):
+    required: list[str]
+    passed: list[str]
+    failed: list[str]
+    missing: list[str]
+    notEvaluated: list[str]
+    invalidObservations: list[str]
+    evidenceIssues: list[str]
+    verificationStatus: VerificationStatus
+    complete: bool
+    consumerAcceptance: Literal["EXTERNAL_NOT_EVALUATED"]
+
+
 def assess_required_statuses(
     required: set[str] | list[str],
     observed: dict[str, str],
     *,
     issues: tuple[str, ...] | list[str] = (),
-) -> dict[str, Any]:
+) -> RequiredCoverage:
     """Pure required-evidence coverage for both verification entrypoints.
 
     This is not native tool attestation, trust, deployment, or consumer acceptance.
@@ -194,21 +214,29 @@ def assess_required_statuses(
     expected = sorted(set(required))
     missing = sorted(set(expected) - observed.keys())
     failed = [name for name in expected if observed.get(name) == "FAIL"]
-    not_evaluated = [
+    not_evaluated = [name for name in expected if observed.get(name) == "NOT_EVALUATED"]
+    invalid = [
         name for name in expected
-        if name in observed and observed[name] not in {"PASS", "FAIL"}
+        if name in observed and (
+            not isinstance(observed[name], str) or observed[name] not in _STATUSES
+        )
     ]
     issues_list = list(issues)
+    status: VerificationStatus
     if not expected:
         issues_list.append("no mandatory requirements declared")
-    # A reported failure without a valid independent witness is NOT proof of
-    # falsification. Conflicting or malformed evidence remains UNKNOWN.
-    if issues_list:
-        status = "UNKNOWN"
+        status = "NO_REQUIREMENTS"
+    elif issues_list or invalid:
+        # A disputed witness does not establish either acceptance or falsification.
+        status = "EVIDENCE_REJECTED"
     elif failed:
         status = "FAIL"
-    elif missing or not_evaluated:
-        status = "UNKNOWN"
+    elif missing and not_evaluated:
+        status = "REQUIRED_EVIDENCE_MISSING_AND_NOT_EVALUATED"
+    elif missing:
+        status = "REQUIRED_EVIDENCE_MISSING"
+    elif not_evaluated:
+        status = "REQUIRED_CHECKS_NOT_EVALUATED"
     else:
         status = "PASS"
     return {
@@ -217,6 +245,7 @@ def assess_required_statuses(
         "failed": failed,
         "missing": missing,
         "notEvaluated": not_evaluated,
+        "invalidObservations": invalid,
         "evidenceIssues": issues_list,
         "verificationStatus": status,
         "complete": status == "PASS",

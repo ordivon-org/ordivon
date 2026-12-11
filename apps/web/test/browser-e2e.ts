@@ -8,21 +8,21 @@ import { createWebApp } from "../src/app.ts";
 import type { WebConfig } from "../src/config.ts";
 import { WebStore } from "../src/store.ts";
 
-const config: WebConfig = {
+const config = {
   host: "127.0.0.1",
-  port: 8790,
-  origin: "http://localhost:8790",
+  port: 0,
+  origin: "http://localhost:0",
   rpID: "localhost",
   rpName: "Ordivon Browser E2E",
   databasePath: ":memory:",
   bootstrapEnrollmentToken: "browser-bootstrap",
   sessionIdleSeconds: 300,
   sessionAbsoluteSeconds: 3600,
-};
+} satisfies WebConfig;
 
-const chromiumExecutable = process.env.ORDIVON_WEB_CHROMIUM_EXECUTABLE;
-if (chromiumExecutable === undefined || chromiumExecutable === "") {
-  throw new Error("ORDIVON_WEB_CHROMIUM_EXECUTABLE is required");
+const chromiumExecutable = process.env.ORDIVON_WEB_CHROMIUM_EXECUTABLE ?? chromium.executablePath();
+if (chromiumExecutable === "") {
+  throw new Error("ORDIVON_WEB_CHROMIUM_EXECUTABLE must not be empty");
 }
 const bootstrapToken = config.bootstrapEnrollmentToken;
 if (bootstrapToken === undefined || bootstrapToken === "") {
@@ -32,6 +32,13 @@ if (bootstrapToken === undefined || bootstrapToken === "") {
 const store = new WebStore(":memory:");
 const app = await createWebApp(config, { store });
 await app.listen({ host: config.host, port: config.port });
+// The kernel owns port allocation. Use this exact listener's port for all
+// WebAuthn, same-origin and audience checks before sending any requests.
+const address = app.server.address();
+assert.ok(address !== null && typeof address !== "string");
+config.port = address.port;
+config.origin = "http://localhost:" + address.port;
+
 
 const browser = await chromium.launch({
   headless: true,
@@ -514,6 +521,7 @@ try {
         },
         browserFlow,
         auditCount,
+        listenerOrigin: config.origin,
         productionHumanPresenceClaim: false,
       },
       null,

@@ -28,6 +28,23 @@ This SourceCut was reimported from the deployed consumer on 2026-11-05.
 Source and installed unit need a separately witnessed reconciliation. A
 readiness PASS does not prove that an iPad or iPhone has selected the node.
 
+## Resolver and snapshot prerequisites
+
+The Mobile/DNS operator provisions the root-owned, nonempty regular file
+`/etc/network-v2/mobile-tailnet-exit/resolv.conf` separately. This repository does
+not establish its resolver payload or a replacement upstream policy. A missing,
+unreadable or unsafe source blocks SourceCut rather than being auto-generated,
+copied from the host default, or treated as repairable drift by this task.
+
+For server READY, the daemon's actual `/etc/resolv.conf` must resolve to the same
+file identity as the configured bind source. Equal bytes at a stale bind target
+do not suffice. READY fences the status/prefs/health observations with the same
+systemd and daemon process instances, control socket ownership, provider
+container ID/process instance and network namespace. The check does not prove
+an unchanged upstream carrier inside the same process/namespace, atomic
+Tailscale preferences, a DNS policy, or any device's route. Neither a transient
+SNAPSHOT_STALE nor RESOLVER_UNVERIFIED authorizes a restart.
+
 ## Client-origin iPad / iPhone acceptance (N8)
 
 The Linux exit node **cannot read another device's active exit-node choice**.

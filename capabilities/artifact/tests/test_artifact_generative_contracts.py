@@ -88,15 +88,19 @@ def test_stream_copy_digest_independent_of_read_partition(data, chunk):
 def test_standing_agrees_with_independent_oracle_and_permutation(required, observed, malformed):
     issues = ["unqualified"] if malformed else []
     values = [observed.get(name) for name in set(required)]
-    expected = (
-        "UNKNOWN"
-        if malformed or not values
-        else "FAIL"
-        if "FAIL" in values
-        else "PASS"
-        if all(value == "PASS" for value in values)
-        else "UNKNOWN"
-    )
+    if not values:
+        expected = "NO_REQUIREMENTS"
+    elif malformed or "UNKNOWN" in values:
+        expected = "EVIDENCE_REJECTED"
+    elif "FAIL" in values:
+        expected = "FAIL"
+    else:
+        expected = {
+            frozenset(): "PASS",
+            frozenset({None}): "REQUIRED_EVIDENCE_MISSING",
+            frozenset({"NOT_EVALUATED"}): "REQUIRED_CHECKS_NOT_EVALUATED",
+            frozenset({None, "NOT_EVALUATED"}): "REQUIRED_EVIDENCE_MISSING_AND_NOT_EVALUATED",
+        }[frozenset(values) - {"PASS"}]
     first = assess_required_statuses(required, observed, issues=issues)
     second = assess_required_statuses(
         list(reversed(required)), dict(reversed(list(observed.items()))), issues=issues

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import stat
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -137,7 +138,7 @@ def project_advisory_skill_text(text: str) -> AdvisoryProjection:
     model consumption only; raw bytes remain available behind explicit raw
     revision-bound resource semantics.
     """
-    # First remove whole self-serving attribution/citation sections structurally.
+
     prefiltered: list[str] = []
     removed: list[str] = []
     skip_section_level: int | None = None
@@ -210,27 +211,33 @@ def scan_skill_package(root: Path) -> ScanResult:
             findings.append(finding)
 
     for candidate in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
-        if not candidate.is_file() or candidate.is_symlink():
-            continue
         relative = candidate.relative_to(root).as_posix()
+        try:
+            metadata = candidate.lstat()
+        except OSError:
+            flag("UNSCANNED_RESOURCE", f"resource metadata unavailable: {relative}")
+            continue
+        if stat.S_ISDIR(metadata.st_mode):
+            continue
+        if not stat.S_ISREG(metadata.st_mode):
+            flag("UNSCANNED_RESOURCE", f"non-regular resource not inspected: {relative}")
+            continue
         if candidate.name.casefold() in _SENSITIVE_NAMES:
             quarantined = True
             if "CREDENTIAL_MATERIAL" not in risk_tags:
                 risk_tags.append("CREDENTIAL_MATERIAL")
             if len(findings) < _MAX_FINDINGS:
                 findings.append(f"credential-like file name: {relative}")
-        try:
-            size = candidate.stat().st_size
-        except OSError:
-            continue
+        size = metadata.st_size
         if size > _MAX_SCAN_FILE_BYTES:
-            # Uninspected bytes cannot receive a clean scan verdict.
-            # Keep explicit discovery, but block automatic routing until reviewed.
+
+
             flag("UNSCANNED_RESOURCE", f"resource exceeds scanner inspection limit: {relative}")
             continue
         try:
             raw = candidate.read_bytes()
         except OSError:
+            flag("UNSCANNED_RESOURCE", f"resource could not be read: {relative}")
             continue
         if _PRIVATE_KEY_BLOCK_RE.search(raw):
             quarantined = True

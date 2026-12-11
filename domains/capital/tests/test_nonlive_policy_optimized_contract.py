@@ -164,6 +164,8 @@ def _binding_fixture(tmp_path: Path):
         p.chmod(0o600)
     executor = tmp_path / "fake-executor-excluded"
     executor.mkdir()
+    # A staged executor binding must be owner-only; the checker enforces 0700.
+    executor.chmod(0o700)
     bindings = data["credentialBindings"]
     bindings["OKX"]["binding"] = str(okx)
     bindings["BINANCE"]["binding"] = str(binance)

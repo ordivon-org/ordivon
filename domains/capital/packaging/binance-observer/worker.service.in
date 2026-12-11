@@ -1,0 +1,33 @@
+# Prepared source artifact only. Default-off; activate only from the independently provisioned dedicated issuer socket.
+# A dedicated, qualified issuer MUST own current ingress admission and credential-free Network preflight.
+[Unit]
+Description=One already-authorized Finance observer request
+RefuseManualStart=yes
+AssertPathExists=@RELEASE@/release-identity
+
+[Service]
+Type=exec
+User=ordivon-finance-observer
+ExecStart=@RELEASE@/.venv/bin/python -IB -m ordivon_capital.trading.binance_observer_service
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+LoadCredentialEncrypted=api_key:/etc/credstore.encrypted/ordivon-finance-binance-observer/api_key
+LoadCredentialEncrypted=private.pem:/etc/credstore.encrypted/ordivon-finance-binance-observer/private.pem
+LoadCredentialEncrypted=generation:/etc/credstore.encrypted/ordivon-finance-binance-observer/generation
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+UMask=0077
+LimitCORE=0
+MemoryMax=256M
+RuntimeMaxSec=35
+TimeoutStopSec=2
+KillMode=control-group
+Restart=no

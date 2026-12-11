@@ -11,6 +11,7 @@ from .capability_authz import CapabilityAuthorizer
 from .entrypoint import (
     access_verifier_from_env,
     capability_authorizer_from_env,
+    install_finance_observer_tool,
     install_tool_security,
     protect_http_app,
     require_release_access,
@@ -49,6 +50,7 @@ __all__ = [
     "CapabilityAuthorizer",
     "access_verifier_from_env",
     "capability_authorizer_from_env",
+    "install_finance_observer_tool",
     "install_tool_security",
     "protect_http_app",
     "qualify_gateway_operation_ref",

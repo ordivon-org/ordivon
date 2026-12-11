@@ -161,13 +161,17 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(any("historical source missing" in e for e in errors))
 
     def test_repository_models_are_valid(self) -> None:
-        self.assertEqual(validate_repository(), [])
+        with self.subTest(contract="assetless writing witness"):
+            production_root = ROOT / "productions/browser-perception-note"
+            production = json.loads((production_root / "production.json").read_text(encoding="utf-8"))
+            self.assertNotIn("assets", production["sources"])
+            self.assertFalse((production_root / "assets.json").exists())
+        with self.subTest(contract="native repository validation"):
+            self.assertEqual(validate_repository(), [])
 
     def test_production_cognition_uses_protocol_sections_without_second_manifest(self) -> None:
         path = ROOT / "productions/runtime-introduction/cognition.md"
         self.assertEqual(_validate_cognition_record(path), [])
-        text = path.read_text(encoding="utf-8")
-        self.assertIn("not a second Production manifest", text)
         production = json.loads((ROOT / "productions/runtime-introduction/production.json").read_text(encoding="utf-8"))
         self.assertEqual(production["sources"]["cognition"], "cognition.md")
 
@@ -186,13 +190,6 @@ class ModelTests(unittest.TestCase):
             errors = _validate_cognition_record(path)
             self.assertTrue(any("missing cognition section EXPRESS" in error for error in errors))
 
-
-    def test_assetless_writing_does_not_require_empty_asset_manifest(self) -> None:
-        production_root = ROOT / "productions/browser-perception-note"
-        production = json.loads((production_root / "production.json").read_text(encoding="utf-8"))
-        self.assertNotIn("assets", production["sources"])
-        self.assertFalse((production_root / "assets.json").exists())
-        self.assertEqual(validate_repository(), [])
 
     def test_receipt_references_are_only_enveloped_records(self) -> None:
         production = json.loads((ROOT / "productions/archive-archipelago-001/production.json").read_text(encoding="utf-8"))

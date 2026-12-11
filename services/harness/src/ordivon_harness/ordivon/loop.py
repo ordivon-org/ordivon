@@ -29,6 +29,7 @@ from .model import (
     AgentTurnCallHandle,
     AgentTurnDispatchSafety,
     AgentTurnFailureCode,
+    AgentTurnResult,
 )
 from .provider_lifecycle import ProviderCallLifecycle, ProviderLifecycleError
 from .run_contract import AgentLoopResult, RunBudget, RunStopCode
@@ -39,7 +40,11 @@ from .run_recovery import (
     _retained_tool_calls,
     _search_evidence,
 )
-from .run_store_port import HarnessProviderCallRecoveryRequired, StoredHarnessRunSnapshot
+from .run_store_port import (
+    HarnessProviderCallRecoveryRequired,
+    HarnessProviderCallRequestMismatch,
+    StoredHarnessRunSnapshot,
+)
 from ..agent_tool_observation import HarnessToolObservation
 from .tool_bridge import ToolBridge
 from .tool_errors import ToolBridgeError, ToolBridgeErrorKind
@@ -196,12 +201,16 @@ class OrdivonAgentLoop:
         )
 
     @staticmethod
-    def _cancel_and_drain_model_call(handle: AgentTurnCallHandle) -> None:
-        handle.cancel()
+    def _cancel_and_drain_model_call(handle: AgentTurnCallHandle) -> AgentTurnResult | None:
         try:
-            handle.poll(0.5)
+            handle.cancel()
+        except Exception:  # noqa: BLE001 - a failed cancel is not a Provider outcome.
+            pass
+        try:
+            result = handle.poll(0.5)
+            return result if isinstance(result, AgentTurnResult) else None
         except Exception:  # noqa: BLE001 - cancellation drain is best effort.
-            return
+            return None
 
     def _run(
         self,
@@ -1412,10 +1421,46 @@ class OrdivonAgentLoop:
                     detail=("effective Run deadline expired during Provider request preparation"),
                 )
             bind_run_state()
-            provider_outcome = self.provider_lifecycle.begin(
-                request,
-                provider_request_digest=provider_request_digest,
-            )
+            try:
+                provider_outcome = self.provider_lifecycle.begin(
+                    request,
+                    provider_request_digest=provider_request_digest,
+                )
+            except HarnessProviderCallRequestMismatch:
+                replay = self.provider_lifecycle.replay_completed(request)
+                if replay is None:
+                    raise
+                request, provider_request_digest, provider_outcome, replay_state = replay
+                replay_wall = replay_state.remaining_budget.get("wallTimeMs")
+                replay_retries = replay_state.remaining_budget.get(
+                    "modelRetries", self.budget.max_model_retries,
+                )
+                if (
+                    type(replay_wall) is not int
+                    or not 0 <= replay_wall <= self.budget.max_wall_time_ms
+                    or type(replay_retries) is not int
+                    or not 0 <= replay_retries <= self.budget.max_model_retries
+                ):
+                    raise
+                # The retained Provider outcome already paid for its active time
+                # and retries. A new process may only tighten the remaining limit.
+                prior_elapsed_ms = max(
+                    prior_elapsed_ms,
+                    self.budget.max_wall_time_ms - replay_wall,
+                    replay_state.active_elapsed_ms or 0,
+                )
+                model_retries = max(
+                    model_retries, self.budget.max_model_retries - replay_retries,
+                )
+                replay_expiry = started_at_ms + max(
+                    0, self.budget.max_wall_time_ms - prior_elapsed_ms,
+                )
+                if replay_expiry < deadline.expires_at_ms:
+                    deadline = RunDeadline(replay_expiry, self.monotonic_ms)
+                    control = ExecutionControl(cancellation, deadline)
+                effective_total_wall_budget_ms = prior_elapsed_ms + max(
+                    0, deadline.expires_at_ms - started_at_ms,
+                )
             replayed_failure = (
                 provider_outcome
                 if isinstance(
@@ -1509,7 +1554,10 @@ class OrdivonAgentLoop:
                         handle = start_invoke(request, control)
                         while True:
                             if cancellation.cancelled or execution_deadline_expired():
-                                self._cancel_and_drain_model_call(handle)
+                                result = self._cancel_and_drain_model_call(handle)
+                                if result is not None:
+                                    # Reuse normal result accounting and the post-return stop check.
+                                    break
                                 interrupted = AgentTurnAdapterError(
                                     (
                                         "Provider cancellation outcome is unknown"

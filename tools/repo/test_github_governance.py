@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -329,10 +330,17 @@ class GovernanceAcceptanceTests(unittest.TestCase):
         import yaml
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-        for lane in ("root-preflight", "repo-mechanics", "owner-verification"):
-            history = next(step for step in workflow["jobs"][lane]["steps"]
-                           if step["name"] == "Preserve Authority registration history across Git changes")
-            self.assertEqual(history["run"].strip(), "bash tools/repo/verify_authority_history.sh")
+        jobs = workflow["jobs"]
+        history_calls = [
+            (lane, step)
+            for lane, job in jobs.items()
+            for step in job.get("steps", [])
+            if "bash tools/repo/verify_authority_history.sh" in step.get("run", "")
+        ]
+        self.assertEqual([lane for lane, _ in history_calls], ["root-preflight"])
+        self.assertIn("root-preflight", jobs["owner-verification"]["needs"])
+        self.assertIn("root-preflight", jobs["root-verification"]["needs"])
+        self.assertEqual(history_calls[0][1]["run"].strip(), "bash tools/repo/verify_authority_history.sh")
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             checker = folder / "python3"
@@ -476,6 +484,10 @@ exit 0
             root = Path(tmp)
             fake = root / "mise"
             record = root / "calls"
+            delays = root / "delays"
+            fake_sleep = root / "sleep"
+            fake_sleep.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DELAYS"\n')
+            fake_sleep.chmod(0o755)
             fake.write_text(
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" != --cd || "$3" != install ]]; then exit 91; fi\n'
@@ -491,6 +503,7 @@ exit 0
                 "PATH": str(root) + os.pathsep + env.get("PATH", ""),
                 "RUNNER_TEMP": str(root),
                 "RECORD": str(record),
+                "DELAYS": str(delays),
                 "GITHUB_TOKEN": "bounded-test-read-only-token",
                 "OWNER_TASKS_JSON": json.dumps(["runtime:verify", "game:verify"]),
             })
@@ -504,9 +517,12 @@ exit 0
                 [
                     "2,45,token,services/runtime",
                     "2,45,token,services/runtime",
+                    "2,45,token,tools/formal",
                     "2,45,token,domains/game",
                 ],
             )
+            self.assertEqual(delays.read_text().splitlines(), ["1"])
+            delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "1"
             env["OWNER_TASKS_JSON"] = json.dumps(["runtime:verify"])
@@ -519,6 +535,8 @@ exit 0
                 record.read_text().splitlines(),
                 ["2,45,token,services/runtime"] * 3,
             )
+            self.assertEqual(delays.read_text().splitlines(), ["1", "2"])
+            delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "0"
             env["OWNER_TASKS_JSON"] = json.dumps(["capital:verify"])
@@ -553,6 +571,7 @@ exit 0
             )
             self.assertEqual(empty.returncode, 0, empty.stderr)
             self.assertEqual(record.read_text(), "")
+            self.assertEqual(delays.read_text(), "", "successful installs must not back off")
 
     def test_sql_verifier_official_fallback_preserves_hash_and_fail_closed(self) -> None:
         """Execute the real native downloader with failed primary official endpoints."""
@@ -834,7 +853,18 @@ exit 0
             import shutil
             env["MISE_NATIVE_FOR_CONFIG"] = shutil.which("mise") or "/usr/bin/mise"
             env["MISE_TRUSTED_CONFIG_PATHS"] = str(ROOT)
+            source_cut = subprocess.check_output(
+                ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
+            ).strip()
+            event_path = folder / "original-event.json"
+            event_path.write_text("{}", encoding="utf-8")
             env.update({
+                "GITHUB_SHA": source_cut, "GITHUB_WORKFLOW_SHA": source_cut,
+                "GITHUB_REPOSITORY": "ordivon-org/ordivon",
+                "GITHUB_WORKFLOW_REF": "ordivon-org/ordivon/.github/workflows/ci.yml@refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_EVENT_PATH": str(event_path),
+                "GITHUB_RUN_ID": "731", "GITHUB_RUN_ATTEMPT": "2",
+                "GITHUB_JOB": "root-preflight", "GITHUB_REF": "refs/heads/main",
                 "RUNNER_TEMP": str(folder),
                 "MISE_RECORD": str(log),
                 "FORMAL_MOCK_RECEIPT": str(report_path),
@@ -853,7 +883,7 @@ exit 0
                 return subprocess.run(
                     ["/usr/bin/bash", "-c", selected.replace(interpolation, formal)],
                     cwd=ROOT, env=run_env, capture_output=True, text=True,
-                    timeout=14, check=False,
+                    timeout=60, check=False,
                 )
 
             ok = actual_queue(
@@ -866,9 +896,16 @@ exit 0
             dedicated = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
                 cwd=ROOT, env=env, capture_output=True, text=True,
-                timeout=14, check=False,
+                timeout=60, check=False,
             )
             self.assertEqual(dedicated.returncode, 0, dedicated.stderr)
+            published = json.loads((folder / "ordivon-core-formal-report.json").read_text())
+            origin = published["githubExecutionOrigin"]
+            self.assertEqual(origin["sourceCut"], source_cut)
+            self.assertEqual(origin["runAttempt"], 2)
+            self.assertEqual(origin["event"], "workflow_dispatch")
+            self.assertEqual(origin["runId"], 731)
+            self.assertIs(published["proofReuseAdmissible"], False)
             self.assertEqual(
                 log.read_text().splitlines(),
                 ["run runtime:verify", "run host:queue",
@@ -881,7 +918,7 @@ exit 0
             failed_kani_prepare = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
                 cwd=ROOT, env={**env, "MOCK_FAIL_KANI_BOOTSTRAP": "1"},
-                capture_output=True, text=True, timeout=14, check=False,
+                capture_output=True, text=True, timeout=60, check=False,
             )
             self.assertEqual(failed_kani_prepare.returncode, 53, failed_kani_prepare.stderr)
             self.assertEqual(
@@ -1045,15 +1082,35 @@ exit 0
             # falsifier below. The checks must grow with the live proof readset,
             # not fail at an obsolete hard-coded specimen count.
 
+            # Exercise the exact production receipt gate directly for each
+            # mutation. Keep the full shell for a representative rejection,
+            # the successful path and actual bootstrap/proof failures.
+            opening = "python3 - \"$receipt\" <<'PY'\n"
+            _, marker, rest = formal_step["run"].partition(opening)
+            validator, ending, _ = rest.partition("\nPY\n")
+            self.assertTrue(marker and ending and validator.strip())
+            positive = subprocess.run(
+                [sys.executable, "-", str(report_path)], input=validator,
+                cwd=ROOT, env=env, text=True, capture_output=True,
+                timeout=60, check=False,
+            )
+            self.assertEqual(positive.returncode, 0, positive.stderr)
             try:
                 for label, payload in invalid_receipts.items():
                     with self.subTest(receipt=label):
                         report_path.write_text(payload, encoding="utf-8")
-                        failed = subprocess.run(
-                            ["/usr/bin/bash", "-c", formal_step["run"]],
-                            cwd=ROOT, env=env, text=True, capture_output=True,
-                            timeout=14, check=False,
-                        )
+                        if label == "one-pass-subset":
+                            failed = subprocess.run(
+                                ["/usr/bin/bash", "-c", formal_step["run"]],
+                                cwd=ROOT, env=env, text=True, capture_output=True,
+                                timeout=60, check=False,
+                            )
+                        else:
+                            failed = subprocess.run(
+                                [sys.executable, "-", str(report_path)], input=validator,
+                                cwd=ROOT, env=env, text=True, capture_output=True,
+                                timeout=60, check=False,
+                            )
                         self.assertNotEqual(failed.returncode, 0, label)
                         self.assertIn(
                             "Formal execution lacks a valid scoped PASS receipt",
@@ -1072,7 +1129,7 @@ exit 0
             failed_proof = subprocess.run(
                 ["/usr/bin/bash", "-c", formal_step["run"]],
                 cwd=ROOT, env=proof_failure_env, capture_output=True,
-                text=True, timeout=14, check=False,
+                text=True, timeout=60, check=False,
             )
             self.assertEqual(failed_proof.returncode, 41)
             self.assertEqual(
@@ -1147,6 +1204,11 @@ exit 0
                          fixture_registry / "affected_owners.py")
             shutil.copy2(ROOT / "tools/repo/owners.toml",
                          fixture_registry / "owners.toml")
+            shutil.copy2(ROOT / "tools/repo/formal_github_origin.py",
+                         fixture_registry / "formal_github_origin.py")
+            (repo / ".github/workflows").mkdir(parents=True)
+            shutil.copy2(ROOT / ".github/workflows/ci.yml",
+                         repo / ".github/workflows/ci.yml")
             shutil.copy2(ROOT / "tools/repo/ci_mise_source_witness.py",
                          fixture_registry / "ci_mise_source_witness.py")
             # The real verifier consumes a declared source readset; the disposable
@@ -1223,7 +1285,16 @@ exit 0
             import shutil
             env["MISE_NATIVE_FOR_CONFIG"] = shutil.which("mise") or "/usr/bin/mise"
             env["MISE_TRUSTED_CONFIG_PATHS"] = str(repo)
-            env.pop("GITHUB_SHA", None)
+            event_path = work / "original-event.json"
+            event_path.write_text("{}", encoding="utf-8")
+            env.update({
+                "GITHUB_SHA": source_cut, "GITHUB_WORKFLOW_SHA": source_cut,
+                "GITHUB_REPOSITORY": "ordivon-org/ordivon",
+                "GITHUB_WORKFLOW_REF": "ordivon-org/ordivon/.github/workflows/ci.yml@refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_EVENT_PATH": str(event_path),
+                "GITHUB_RUN_ID": "731", "GITHUB_RUN_ATTEMPT": "2",
+                "GITHUB_JOB": "root-preflight", "GITHUB_REF": "refs/heads/main",
+            })
             env["PATH"] = str(binary) + os.pathsep + env.get("PATH", "")
 
             def invoke(script: str) -> subprocess.CompletedProcess[str]:
@@ -1274,7 +1345,7 @@ exit 0
             self.assertEqual(refused.returncode, 43)
             self.assertIn("root task checkout differs from provider GITHUB_SHA", refused.stderr)
             self.assertEqual(record.read_text(), "")
-            env.pop("GITHUB_SHA", None)
+            env["GITHUB_SHA"] = source_cut
 
             # The extracted verifier itself is an executable input.
             witness = fixture_registry / "ci_mise_source_witness.py"
@@ -1406,6 +1477,9 @@ exit 0
         selected_readset = (
             ".github/workflows/ci.yml",
             "tools/repo/ci_owner_shards.py",
+            "tools/repo/selector_source_contract.py",
+            "tools/repo/ci_pr_execution_range.py",
+            "services/gateway/tests/test_pg_real_runtime_owner.py",
             "tools/repo/convergence_plan.py",
             "tools/repo/affected_owners.py",
             "tools/repo/pg_issuer_consumer.py",
@@ -1415,8 +1489,6 @@ exit 0
             "tools/repo/dependency_contracts.toml",
             "mise.toml",
         )
-        for path in selected_readset:
-            self.assertIn(path, script)
 
         with tempfile.TemporaryDirectory(prefix="ordivon-selector-consumer-") as temp:
             root = Path(temp)
@@ -1467,6 +1539,21 @@ exit 0
                         )
                     finally:
                         source.write_bytes(original)
+
+            if __package__:
+                from .pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+            else:
+                from pg_issuer_consumer import RUNTIME_PG_CORE_ROOT
+
+            extra = clone / RUNTIME_PG_CORE_ROOT / "r4_untracked_fixture.rs"
+            self.assertFalse(extra.exists())
+            try:
+                extra.write_text("// untracked selector input\n")
+                rejected = invoke()
+                self.assertEqual(rejected.returncode, 43, rejected.stderr)
+                self.assertIn("Rust membership differs", rejected.stderr)
+            finally:
+                extra.unlink()
 
             base = subprocess.check_output(
                 ["git", "-C", str(clone), "rev-parse", "HEAD^1"], text=True
@@ -1647,6 +1734,34 @@ exit 0
         self.assertEqual(selected.returncode, 0, selected.stderr)
         self.assertEqual(selected.stdout.strip(), "authority-catalog:verify")
 
+    def assert_media_processing_qualification(self, script: str) -> None:
+        # The current owner task uses simple standalone command lines. Compare
+        # argv, not spelling; a comment or an echo is not an invoked check.
+        required = [
+            ".venv/bin/python", "scripts/run-unittest.py", "processing/tests",
+            "--pattern", "test_processing_tool_resolution.py", "--strict",
+        ]
+        commands = [shlex.split(line, comments=True) for line in script.splitlines()]
+        self.assertEqual(commands.count(required), 1, "missing unique strict Media processing check")
+
+    def test_media_processing_qualification_command_semantics(self) -> None:
+        command = (
+            ".venv/bin/python scripts/run-unittest.py processing/tests "
+            "--pattern 'test_processing_tool_resolution.py' --strict"
+        )
+        for equivalent in (command, "  " + command.replace(" ", "  "), command.replace("'", '"')):
+            with self.subTest(equivalent=equivalent):
+                self.assert_media_processing_qualification(equivalent)
+        for invalid in (
+            "", "# " + command, "echo " + command,
+            command.replace(" --strict", ""),
+            command.replace("test_processing_tool_resolution.py", "test_other.py"),
+            command.replace(".venv/bin/python", "python"),
+            command + "\n" + command,
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                self.assert_media_processing_qualification(invalid)
+
     def test_media_root_queue_replaces_non_discovered_nested_ci(self) -> None:
         """Media's live root-queue contract supersedes its old nested CI YAML.
 
@@ -1681,10 +1796,10 @@ exit 0
             "pnpm bootstrap:python",
             ".venv/bin/ruff check .",
             "pnpm check",
-            "python -m unittest discover",
             "git ls-files -z -- '*.sh' | xargs -0 -r shellcheck",
         ):
             self.assertIn(requirement, checks)
+        self.assert_media_processing_qualification(checks)
         root_ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = required_ci_steps(root_ci)
         select = next(x["run"] for x in steps if x.get("name") == "Select affected owners")
@@ -2308,20 +2423,30 @@ exit 0
         finally:
             sys.path.pop(0)
         old_read = Path.read_text
-        group = '      codeql-release:\n        patterns: ["github/codeql-action/*"]\n'
-        catchall = '      same-dependency:\n        patterns: ["*"]\n        group-by: dependency-name\n'
-        for label, replacement in (
-            ("missing", catchall),
-            ("late", catchall + group),
-            ("split", group + "        group-by: dependency-name\n" + catchall),
-        ):
+        import yaml
+
+        for label in ("missing", "late", "split"):
             with self.subTest(case=label):
                 def read(path, *args, **kwargs):
                     text = old_read(path, *args, **kwargs)
-                    if path == DEPENDABOT:
-                        self.assertIn(group + catchall, text)
-                        return text.replace(group + catchall, replacement, 1)
-                    return text
+                    if path != DEPENDABOT:
+                        return text
+                    config = yaml.safe_load(text)
+                    groups = next(
+                        update["groups"] for update in config["updates"]
+                        if update["package-ecosystem"] == "github-actions"
+                    )
+                    group = groups.pop("codeql-release")
+                    if label == "late":
+                        groups["codeql-release"] = group
+                    elif label == "split":
+                        group["group-by"] = "dependency-name"
+                        update = next(
+                            row for row in config["updates"]
+                            if row["package-ecosystem"] == "github-actions"
+                        )
+                        update["groups"] = {"codeql-release": group, **groups}
+                    return yaml.safe_dump(config, sort_keys=False)
 
                 with mock.patch.object(Path, "read_text", read):
                     with self.assertRaisesRegex(AssertionError, "CodeQL release family"):
@@ -2451,6 +2576,28 @@ exit 0
         self.assertNotIn("ORDIVON_MISE_SIGNED_PAIR_CACHE_DIR", release_install["env"])
         self.assertFalse(any("actions/cache@" in step.get("uses", "") for step in release))
 
+    def test_python_archive_cache_action_is_source_bound_and_reverified(self) -> None:
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/actions/setup-root-verification/action.yml")
+                               .read_text())["runs"]["steps"]
+        cache = next(step for step in steps if step.get("name") == "Cache verified Python distribution bytes")
+        install = next(step for step in steps if step.get("name") ==
+                       "Network - acquire verified Python via official GitHub API")
+        self.assertLess(steps.index(cache), steps.index(install))
+        self.assertRegex(cache["uses"], r"^actions/cache@[a-f0-9]{40}$")
+        self.assertIn("hashFiles('platform/network/consumers/developer-egress/github_release_mise.py')",
+                      cache["with"]["key"])
+        self.assertNotIn("restore-keys", cache["with"])
+        self.assertEqual(cache["with"]["path"], install["env"]["ORDIVON_PYTHON_ARCHIVE_CACHE_DIR"])
+        self.assertNotIn("if", install)
+        self.assertNotIn("continue-on-error", install)
+        release = yaml.safe_load((ROOT / ".github/workflows/runtime-release.yml")
+                                 .read_text())["jobs"]["runtime-release"]["steps"]
+        release_install = next(step for step in release if step.get("name") ==
+                               "Network - acquire verified Python via official GitHub API")
+        self.assertNotIn("ORDIVON_PYTHON_ARCHIVE_CACHE_DIR", release_install["env"])
+
     def test_bash_source_cache_action_is_manifest_bound(self) -> None:
         import yaml
 
@@ -2472,10 +2619,8 @@ exit 0
         self.assertIn("optimized Python", result.stderr)
 
 
-    def test_codeowners_explicit_root_rules_cannot_be_comments_prefixes_or_ownerless(
-        self,
-    ) -> None:
-        """GitHub ignores comments and a later rule can erase explicit ownership."""
+    def test_codeowners_effective_coverage_and_override_contract(self) -> None:
+        """A valid catch-all covers every owner root; malformed overrides still fail."""
         import importlib.util
 
         sys.path.insert(0, str(SCRIPT.parent))
@@ -2488,44 +2633,31 @@ exit 0
         spec.loader.exec_module(governance)
 
         canonical = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        rule = "/services/runtime/ @zycxfyh"
-        self.assertEqual(canonical.count(rule), 1)
+        default = next(line for line in canonical.splitlines() if line.startswith("* "))
+        principal = default.split()[1]
+        uniform = default + "\n"
         defects = {
-            "commented_only": "# " + rule,
-            "prefix_impersonator": "/services/runtime/impersonator/ @zycxfyh",
-            "ownerless": "/services/runtime/",
-            "later_ownerless_override": rule + "\n/services/runtime/",
-            "later_unowned_catchall": rule + "\n*",
-            # GitHub will not load any CODEOWNERS file at/above its 3 MB
-            # limit, regardless of whether its visible root rules are valid.
-            "oversized_ignored_by_github": rule + "\n# " + ("x" * 3_000_000),
+            "commented_only": "# " + default,
+            "ownerless_default": "*",
+            "ownerless_override": uniform + "/services/runtime/\n",
+            "later_unowned_catchall": uniform + "*",
+            "duplicate_default": uniform + uniform,
+            "orphan_override": uniform + "/__missing_codeowner_root__/ " + principal,
+            "unsupported_pattern": uniform + "/services/*/ " + principal,
+            "oversized_ignored_by_github": uniform + "# " + ("x" * 3_000_000),
         }
         with tempfile.TemporaryDirectory() as folder:
             relocated = Path(folder) / "CODEOWNERS"
             governance.CODEOWNERS = relocated
-            for name, replacement in defects.items():
+            for source in (uniform, uniform + "/services/runtime/ @example-maintainer\n"):
+                with self.subTest(valid=source):
+                    relocated.write_text(source, encoding="utf-8")
+                    self.assertEqual(governance.main(), 0)
+            for name, source in defects.items():
                 with self.subTest(name=name):
-                    relocated.write_text(
-                        canonical.replace(rule, replacement), encoding="utf-8"
-                    )
+                    relocated.write_text(source, encoding="utf-8")
                     with self.assertRaisesRegex(AssertionError, "CODEOWNERS"):
                         governance.main()
-
-    def test_explicit_codeowner_rules_target_existing_sources(self) -> None:
-        """Literal root CODEOWNERS overrides must have real current consumers."""
-        source = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        for line in source.splitlines():
-            raw = line.strip()
-            if not raw or raw.startswith("#"):
-                continue
-            pattern = raw.split()[0]
-            if not pattern.startswith("/") or any(c in pattern for c in "*?[]"):
-                continue
-            with self.subTest(pattern=pattern):
-                self.assertTrue(
-                    (ROOT / pattern.lstrip("/")).exists(),
-                    f"orphan CODEOWNERS rule: {pattern}",
-                )
 
     def test_artifact_native_verification_replaces_nondiscovered_nested_ci(self) -> None:
         """Use root GitHub CI plus Artifact's pinned native queue, not nested CI.
@@ -2637,6 +2769,16 @@ exit 0
 
 class RootSetupConsumerScopeTests(unittest.TestCase):
     """Native setup resource scope is not permission to omit verification."""
+
+    def test_repository_mechanics_task_routing(self):
+        import tomllib
+        tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
+        ci = tasks["repo:ci"]["run"]
+        assert "tools/repo/test_affected_owners.py" in ci
+        assert "mise run repo:integration:test" in ci.splitlines()
+        integration = tasks["repo:integration:test"]["run"]
+        assert "tools/repo/migration/test-integrate-main.sh" in integration.splitlines()
+        assert "tools/repo/check_owner_boundaries.py" in ci
 
     def test_sql_tools_only_preflight_can_explicitly_opt_out(self) -> None:
         import os

@@ -39,7 +39,11 @@ from ..security import (
 from ..security import (
     _validate_windows_private_secret_file as _validate_windows_private_secret_file,
 )
-from .owner_endpoint_config import harness_profile_configuration_error, owner_endpoints_from_env
+from .owner_endpoint_config import (
+    harness_profile_configuration_error,
+    owner_endpoint_reference_error,
+    owner_endpoints_from_env,
+)
 from .owner_error_decode import extract_owner_tool_error as _extract_owner_tool_error
 
 _LOG = logging.getLogger("ordivon_gateway.upstream")
@@ -65,6 +69,28 @@ def _exception_summary(exc: BaseException, *, limit: int = 4) -> str:
     return "; ".join(rendered) or f"{type(exc).__name__}: {str(exc)[:180]}"
 
 
+async def _collect_owner_tools(client: Client) -> list[dict[str, Any]]:
+    """Return only an exhausted catalog, preserving order and the owner's complete schemas."""
+    catalog: dict[str, dict[str, Any]] = {}
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    for _ in range(256):  # Same finite discovery budget as the Harness MCP client.
+        page = await client.list_tools(cursor=cursor)
+        if page.result_type != "complete":
+            raise ValueError("incomplete tools/list page")
+        for tool in page.tools:
+            if tool.name in catalog:
+                raise ValueError("duplicate tool name in tools/list")
+            catalog[tool.name] = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+        cursor = page.next_cursor
+        if cursor is None:
+            return list(catalog.values())
+        if cursor in seen_cursors:
+            raise ValueError("repeated tools/list cursor")
+        seen_cursors.add(cursor)
+    raise ValueError("tools/list page budget exhausted")
+
+
 class OwnerEndpointAuth(httpx2.Auth):
     """Resolve Owner credentials for each HTTP request, not at pool creation.
 
@@ -88,7 +114,14 @@ class McpOwnerCaller:
         for owner_id, value in owners.items():
             endpoint = OwnerEndpoint(value) if isinstance(value, str) else value
             url = endpoint.url.strip()
-            if not url:
+            if not url and all(
+                ref is None
+                for ref in (
+                    endpoint.bearer_token_file,
+                    endpoint.access_client_id_file,
+                    endpoint.access_client_secret_file,
+                )
+            ):
                 continue
             has_id = endpoint.access_client_id_file is not None
             has_secret = endpoint.access_client_secret_file is not None
@@ -147,6 +180,9 @@ class McpOwnerCaller:
         endpoint = self._owners.get(owner_id)
         if endpoint is None:
             return "owner endpoint is not configured"
+        error = owner_endpoint_reference_error(owner_id, endpoint)
+        if error is not None:
+            return error
         if owner_id == "runtime.harness":
             error = harness_profile_configuration_error(endpoint, self._owners.get("runtime.linux"))
             if error is not None:
@@ -178,11 +214,7 @@ class McpOwnerCaller:
                 endpoint.url, http_client=self._http_client(owner_id, endpoint)
             )
             async with Client(transport, mode=endpoint.mcp_mode, raise_exceptions=False) as client:
-                listed = await client.list_tools()
-                return [
-                    tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-                    for tool in listed.tools
-                ]
+                return await _collect_owner_tools(client)
         except OwnerCallError:
             raise
         except Exception as exc:
@@ -198,7 +230,11 @@ class McpOwnerCaller:
         endpoint = self._owners.get(owner_id)
         configuration_error = self.configuration_error(owner_id)
         if configuration_error is not None:
-            code = "OWNER_NOT_CONFIGURED" if endpoint is None else "OWNER_AUTH_NOT_CONFIGURED"
+            code = (
+                "OWNER_NOT_CONFIGURED"
+                if endpoint is None or not endpoint.url
+                else "OWNER_AUTH_NOT_CONFIGURED"
+            )
             raise OwnerCallError(
                 f"{configuration_error}: {owner_id}",
                 owner_id=owner_id,

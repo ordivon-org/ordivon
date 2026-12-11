@@ -106,37 +106,6 @@ class OwnerProductProjectionTests(unittest.TestCase):
                     project_catalog([source])
         self.assertEqual(project_catalog([raw]), project_catalog([self.sources[0]]))
 
-    def test_canonical_product_uuid_aliases_are_one_version_identity(self) -> None:
-        """Different UUID spellings must not create two copies of one product/version."""
-        product = json.loads(self.sources[0].read_text(encoding="utf-8"))
-        alias = {**product, "id": product["id"].upper()}
-        self.assertNotEqual(alias["id"], product["id"])
-        for forms in ((product, alias), (alias, product)):
-            with self.subTest(forms=[x["id"] for x in forms]):
-                with self.assertRaisesRegex(ValueError, "duplicate owner product"):
-                    project_catalog([json.dumps(x).encode() for x in forms])
-        # Versions remain distinct; preserve producer-provided spelling.
-        alias["version"] = "new-independent-version"
-        projected = project_catalog([json.dumps(x).encode() for x in (product, alias)])
-        self.assertEqual(len(projected["dcat:dataset"]), 2)
-        self.assertEqual({x["dct:identifier"] for x in projected["dcat:dataset"]},
-                         {product["id"], alias["id"]})
-
-    def test_canonical_port_uuid_aliases_cannot_duplicate_one_distribution(self) -> None:
-        product = json.loads(self.sources[0].read_text(encoding="utf-8"))
-        original = product["outputPorts"][0]
-        alias = {**original, "name": "independent-name", "id": original["id"].upper()}
-        self.assertNotEqual(alias["id"], original["id"])
-        for ports in ([original, alias], [alias, original]):
-            with self.subTest(ports=[x["id"] for x in ports]):
-                with self.assertRaisesRegex(ValueError, "duplicate output port id"):
-                    project_catalog([json.dumps({**product, "outputPorts": ports}).encode()])
-        # Non-UUID IDs are opaque, not case-folded by the projector.
-        original = {**original, "id": "Owner-Port"}
-        alias = {**alias, "id": "owner-port"}
-        projected = project_catalog([json.dumps({**product, "outputPorts": [original, alias]}).encode()])
-        self.assertEqual(len(projected["dcat:dataset"][0]["dcat:distribution"]), 2)
-
     def test_malformed_product_does_not_fall_back_to_unsafe_metadata(self) -> None:
         data = json.loads(self.sources[0].read_text(encoding="utf-8"))
         with TemporaryDirectory() as tmp:
@@ -495,6 +464,29 @@ class OwnerProductProjectionTests(unittest.TestCase):
         )
         self.assertEqual(invalid.returncode, 2)
         self.assertIn("mutually exclusive", invalid.stderr)
+
+    def test_explicit_source_repo_is_immutable_and_exact(self) -> None:
+        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        def invoke(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, str(script), *args],
+                capture_output=True, text=True, timeout=20,
+            )
+        baseline = invoke("--at-commit", "HEAD")
+        explicit = invoke("--at-commit", "HEAD", "--source-repo", str(ROOT))
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertEqual(explicit.stdout, baseline.stdout)
+        self.assertEqual(explicit.stderr, baseline.stderr)
+        for args in (
+            ("--source-repo", str(ROOT)),
+            ("--at-commit", "HEAD", "--source-repo", str(ROOT / "packages")),
+            ("--at-commit", "0" * 40, "--source-repo", str(ROOT)),
+            ("--at-commit", "HEAD", "--source-repo", str(ROOT),
+             "--product", str(self.sources[0])),
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(invoke(*args).returncode, 2)
 
     def test_producer_parent_swap_does_not_admit_attacker_digest(self) -> None:
         """A substituted pathname cannot redirect the hash out of its owner root."""

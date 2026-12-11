@@ -215,6 +215,19 @@ def add_current_owner_source_zones(zones: list[dict], owner_manifest: dict,
                           "sourceRef": "zone/registered-source-owner-" + name})
 
 
+def validate_specific_aliases(specific: list[dict]) -> None:
+    if len({v["candidateName"] for v in specific})!=len(specific):
+        raise ValueError("duplicate scoped source display aliases")
+    for v in specific:
+        prefix=v.get("sourcePrefix")
+        if (not isinstance(prefix,str) or not prefix.endswith("/")
+                or prefix.startswith("/") or ".." in prefix.split("/")
+                or chr(92) in prefix):
+            raise ValueError("specific alias requires canonical Git source directory")
+        if v.get("semanticQualification")!="UNQUALIFIED" or v.get("canRenamePhysicalPath") is not False:
+            raise ValueError("source-only aliases cannot qualify meaning or authorize renames")
+
+
 def compile_projection(repo: Path, cut: str) -> dict:
     rows=exact_tree(repo,cut)
     # The bounded source naming seeds are part of the same exact Git cut.
@@ -257,9 +270,6 @@ def compile_projection(repo: Path, cut: str) -> dict:
 
     dense=seed["denseCellAliases"]
     specific=seed["specificPathDisplayAliases"]
-    if len(dense)!=60 or len(seed["sourceRegions"])!=30 or len(specific)!=26:
-        raise ValueError("SourceCut must provide 30 zones, 60 dense and 26 specific alias candidates")
-
     def current_prefix(historical: str) -> str:
         for old,new in sorted(moves.items(),key=lambda pair:len(pair[0]),reverse=True):
             if historical.startswith(old):
@@ -317,16 +327,7 @@ def compile_projection(repo: Path, cut: str) -> dict:
         "show", cut+":tools/repo/owners.toml", repo=repo
     ).decode("utf8"))
     add_current_owner_source_zones(zones, current_owner_manifest, current_paths)
-    if len({v["candidateName"] for v in specific})!=26:
-        raise ValueError("duplicate scoped source display aliases")
-    for v in specific:
-        prefix=v.get("sourcePrefix")
-        if (not isinstance(prefix,str) or not prefix.endswith("/")
-                or prefix.startswith("/") or ".." in prefix.split("/")
-                or chr(92) in prefix):
-            raise ValueError("specific alias requires canonical Git source directory")
-        if v.get("semanticQualification")!="UNQUALIFIED" or v.get("canRenamePhysicalPath") is not False:
-            raise ValueError("source-only aliases cannot qualify meaning or authorize renames")
+    validate_specific_aliases(specific)
     oids=sorted({x["blobOid"] for x in rows if x["objectType"]=="blob"})
     sizes=batch_sizes(repo,oids)
     eligible=[oid for oid in oids if sizes[oid]<=MAX_READ_BYTES]
@@ -388,8 +389,6 @@ def compile_projection(repo: Path, cut: str) -> dict:
     # Independent peer's 12 exact Git blob + literal marker counterexamples
     # constrain naming errors; they do NOT prove actual runtime consumption.
     peer_counterexamples=seed["contentObservedNameCounterexamples"]
-    if len(peer_counterexamples)!=12:
-        raise ValueError("the bounded independent source counterexample set must have 12 entries")
     pathindex={row["path"]:row for row in rows}
     peer_summary=[]
     for witness in peer_counterexamples:
@@ -452,9 +451,9 @@ def compile_projection(repo: Path, cut: str) -> dict:
        "registeredSourceAreas":len([z for z in zones if z["sourceRef"].startswith("zone/")]),
        "allZones":dict(sorted(zones_count.items())),"contentForms":dict(sorted(content_counts.items())),
        "readStandings":dict(sorted(inspected.items())),"maxBlobSize":maxsize,
-       "dense60":dense_summary,
-       "specific26":scoped_summary,
-       "contentObservedCounterexamples12":peer_summary,
+       "denseAliases":dense_summary,
+       "specificAliases":scoped_summary,
+       "contentObservedCounterexamples":peer_summary,
        "scopedNameSyntaxOnly":True,
        "denseGroupOverlap":dict(ambiguity),
        "r2RecursiveCellClaimsFromPriorSurvey":718,

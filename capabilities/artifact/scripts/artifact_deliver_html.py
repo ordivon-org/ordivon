@@ -160,7 +160,7 @@ def deliver(
             conformance = verify_html_conformance(candidate)
             if conformance.get("status") != "PASS":
                 return failure(destination, "Nu Html Checker did not PASS")
-            before = verify_web_local(candidate)
+            before = verify_web_local(candidate, offline_document=True)
             if not accepted_browser(before):
                 return failure(destination, "Chromium/Firefox or axe consumer did not PASS")
             candidate_sha = digest(candidate)
@@ -176,7 +176,7 @@ def deliver(
             if final_sha != candidate_sha:
                 return failure(destination, "delivered bytes differ from accepted bytes")
             # Read the actual delivery path through the real target browsers, not a request consumer ID.
-            delivered_consumer = verify_web_local(destination)
+            delivered_consumer = verify_web_local(destination, offline_document=True)
             if not accepted_browser(delivered_consumer):
                 return failure(destination, "target browsers rejected delivered file")
             browsers = delivered_consumer["verifierOutput"]["browsers"]

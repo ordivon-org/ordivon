@@ -81,6 +81,6 @@
     }
   },
   "kind": "ordivon.capital.capability-dependencies",
-  "principle": "direct dependencies are pinned by the consuming Ordivon Capital domain; cross-domain capabilities use explicit contracts; external standards/implementations/providers remain responsibility owners",
+  "principle": "direct dependency compatibility constraints are owned by Capital; uv.lock is the exact delivery version authority; evidence-bound pins require explicit requalification; cross-domain capabilities use explicit contracts; external providers remain responsibility owners",
   "schemaVersion": 1
 }

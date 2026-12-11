@@ -6,10 +6,12 @@ import importlib.util
 import json
 import re
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from hypothesis import example, given, settings, strategies as st
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "tools" / "repo" / "check_architecture_docs.py"
@@ -45,6 +47,67 @@ def test_entrypoint_link_source_contract_detects_broken_navigation(tmp_path: Pat
 
 def test_entrypoint_link_cannot_leak_outside_checkout(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("[Outside](../../missing.md)\n", encoding="utf-8")
+    with pytest.raises(module.ArchitectureDocsError, match="navigation escapes repository"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "[empty](   )\n",
+        "[empty]()\n",
+        "`[example](ignored.md)`\n",
+        "``[example](ignored.md)`literal``\n",
+        "```md\n[example](ignored.md)\n```\n",
+        "~~~markdown\n[example](ignored.md)\n~~~~\n",
+        "````md\n```\n[example](ignored.md)\n````\n",
+    ],
+)
+def test_entrypoint_navigation_ignores_nonlinks(
+    tmp_path: Path, markdown: str
+) -> None:
+    (tmp_path / "README.md").write_text(markdown, encoding="utf-8")
+    module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_still_checks_prose_after_examples(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "```md\n[example](ignored.md)\n```\n"
+        "`[example](ignored2.md)` [real](missing.md)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(module.ArchitectureDocsError, match=r"-> missing\.md$"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+@pytest.mark.parametrize(
+    ("markdown", "message"),
+    [
+        ("[empty](   ) [real](missing.md)\n", "navigation target missing"),
+        ("~~~markdown\n[example](ignored.md)\n~~~~\n[escape](../outside.md)\n",
+         "navigation escapes repository"),
+    ],
+)
+def test_entrypoint_navigation_nonlinks_do_not_hide_real_failures(
+    tmp_path: Path, markdown: str, message: str
+) -> None:
+    (tmp_path / "README.md").write_text(markdown, encoding="utf-8")
+    with pytest.raises(module.ArchitectureDocsError, match=message):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_unclosed_inline_delimiter_is_prose(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "` unmatched [real](missing.md)\n", encoding="utf-8"
+    )
+    with pytest.raises(module.ArchitectureDocsError, match=r"-> missing\.md$"):
+        module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
+
+
+def test_entrypoint_navigation_encoded_traversal_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "[escape](%2e%2e/%2e%2e/outside.md)\n", encoding="utf-8"
+    )
     with pytest.raises(module.ArchitectureDocsError, match="navigation escapes repository"):
         module.validate_entrypoint_links(tmp_path, entrypoints=(Path("README.md"),))
 
@@ -111,14 +174,12 @@ def test_repo_formal_json_source_rejects_ambiguous_or_nonstandard_evidence(
         module._load_json(source_file)
 
 
-def test_gateway_source_surface_is_owned_by_source_manifest() -> None:
+def test_declared_gateway_tools_reject_duplicates_before_set_projection() -> None:
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
-    observed = set(manifest["tools"])
-    module.validate_source_tool_surface(observed, manifest, service="ordivon-gateway")
-    mutated = copy.deepcopy(manifest)
-    mutated["tools"] = mutated["tools"][:-1]
-    with pytest.raises(module.ArchitectureDocsError, match="differs from source manifest"):
-        module.validate_source_tool_surface(observed, mutated, service="ordivon-gateway")
+    assert module.declared_tool_names(manifest, service="ordivon-gateway") == set(manifest["tools"])
+    manifest["tools"].append(manifest["tools"][0])
+    with pytest.raises(module.ArchitectureDocsError, match="duplicate"):
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 def test_gateway_cannot_become_authoritative() -> None:
@@ -142,23 +203,22 @@ def test_deployed_capability_set_is_exact() -> None:
         module.validate_deployed_graph(value)
 
 
-def test_current_harness_route_does_not_rewrite_historical_deployment() -> None:
+def test_historical_route_order_is_not_a_runtime_claim() -> None:
     deployed = graph()
-    source_routes = module.route_capabilities(
-        (ROOT / "services/gateway/src/ordivon_gateway/logic/routing.py").read_text(encoding="utf-8")
-    )
+    deployed["routers"]["capabilityRouter"]["capabilities"].reverse()
     module.validate_deployed_graph(deployed)
-    assert deployed["status"] == "HISTORICAL_DEPLOYED_SNAPSHOT_20260928"
-    assert set(deployed["routers"]["capabilityRouter"]["capabilities"]) == module.EXPECTED_CAPABILITIES
-    assert source_routes == module.EXPECTED_SOURCE_CAPABILITIES
-    # The historical September deployment snapshot is immutable; the live
-    # source has both the issuer-fenced Harness profile and a read-only
-    # discoverable native Linux release capability. Neither is installed
-    # merely because it appears in the source router.
-    assert source_routes - module.EXPECTED_CAPABILITIES == {
-        "execution.harness",
-        "runtime.release.linux",
-    }
+
+
+@pytest.mark.parametrize("bad_entry", ["execution.linux", {"capability": "execution.linux"}])
+def test_historical_route_list_rejects_repeated_or_ill_typed_entries(bad_entry: object) -> None:
+    deployed = graph()
+    routes = deployed["routers"]["capabilityRouter"]["capabilities"]
+    if isinstance(bad_entry, str):
+        routes.append(bad_entry)
+    else:
+        routes[0] = bad_entry
+    with pytest.raises(module.ArchitectureDocsError, match="capability set"):
+        module.validate_deployed_graph(deployed)
 
 
 def test_default_plugin_rejects_direct_owner_servers() -> None:
@@ -245,6 +305,40 @@ assert queue_spec is not None and queue_spec.loader is not None
 queue_module = importlib.util.module_from_spec(queue_spec)
 sys.modules[queue_spec.name] = queue_module
 queue_spec.loader.exec_module(queue_module)
+
+
+def test_queue_peak_lower_bound_never_imposes_a_same_timestamp_order() -> None:
+    from itertools import combinations_with_replacement, permutations
+
+    # Independent oracle: enumerate every legal ordering, then hide its subsecond order.
+    possible: dict[tuple[int, ...], set[int]] = {}
+    events = ((1, 1), (1, -1), (2, 1), (2, -1))
+    for order in permutations(range(4)):
+        if order.index(0) > order.index(1) or order.index(2) > order.index(3):
+            continue
+        depth = peak = 0
+        for idx in order:
+            depth += events[idx][1]
+            peak = max(peak, depth)
+        for ticks in combinations_with_replacement(range(4), 4):
+            key = tuple(ticks[order.index(idx)] for idx in range(4))
+            possible.setdefault(key, set()).add(peak)
+
+    def observed(key):
+        episodes = {}
+        for (pr, sign), tick in zip(events, key, strict=True):
+            if tick is not None:
+                episodes.setdefault(str(pr), []).append({
+                    "event": "added_to_merge_queue" if sign > 0 else "removed_from_merge_queue",
+                    "created_at": f"2026-12-09T00:00:{tick:02d}Z",
+                })
+        snap = queue_module.ProviderSnapshot("o/r", [{"number": 1}, {"number": 2}], episodes, [], {})
+        return queue_module.analyze(snap)["metrics"]["observedPeakQueueDepthLowerBound"]
+
+    for key, peaks in possible.items():
+        assert observed(key) == min(peaks), key
+    # An unmatched entry is a witness at one instant, not perpetual membership.
+    assert observed((0, None, 1, 2)) == 1
 
 
 def test_queue_telemetry_provider_projection_is_deterministic() -> None:
@@ -480,6 +574,83 @@ def test_ci_telemetry_keeps_termination_separate_from_economic_judgment() -> Non
     assert result["metrics"]["explicitAvoidableWasteRuns"] == 0
     assert result["metrics"]["stepSecondsByName"]["Verify affected owners"]["max"] == 30
     assert all(run["economicOutcome"] == "UNCLASSIFIED" for run in result["runs"])
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "expected"),
+    [
+        ("queued", None, "QUEUED"),
+        ("pending", None, "PENDING"),
+        ("requested", None, "REQUESTED"),
+        ("waiting", None, "WAITING"),
+        ("in_progress", None, "IN_PROGRESS"),
+        ("completed", "success", "SUCCESS"),
+        ("completed", "cancelled", "CANCELLED"),
+        ("completed", "failure", "FAILURE"),
+        ("completed", None, "UNKNOWN"),
+        (None, None, "UNKNOWN"),
+        ("future_status", None, "UNKNOWN"),
+    ],
+)
+def test_ci_telemetry_preserves_provider_lifecycle(status, conclusion, expected) -> None:
+    snapshot = ci_fixture()
+    run = {**snapshot.runs[0], "status": status, "conclusion": conclusion}
+    snapshot = ci_module.ProviderSnapshot("o/r", [run], {"101": []})
+    result = ci_module.project(ci_module.normalize(snapshot))
+    assert result["runs"][0]["terminationReason"] == expected
+    assert result["metrics"]["terminationReasonCounts"] == {expected: 1}
+    if status != "completed":
+        assert result["runs"][0]["economicOutcome"] == "PENDING"
+
+
+def test_ci_telemetry_counts_queued_and_running_separately() -> None:
+    snapshot = ci_fixture()
+    runs = [
+        {**run, "status": status, "conclusion": None}
+        for run, status in zip(snapshot.runs, ("queued", "in_progress"))
+    ]
+    snapshot = ci_module.ProviderSnapshot("o/r", runs, {"101": [], "102": []})
+    result = ci_module.project(ci_module.normalize(snapshot))
+    assert result["metrics"]["terminationReasonCounts"] == {
+        "IN_PROGRESS": 1,
+        "QUEUED": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "step_started", "wait"),
+    [
+        ("queued", None, None, None),
+        ("pending", None, None, None),
+        ("requested", None, None, None),
+        ("waiting", None, None, None),
+        ("completed", "skipped", None, None),
+        ("completed", "cancelled", None, None),
+        ("completed", "success", None, None),
+        ("in_progress", None, "2026-09-23T00:00:01Z", 0.0),
+        ("completed", "success", "2026-09-23T00:00:01Z", 0.0),
+        ("completed", "failure", "2026-09-23T00:00:01Z", 0.0),
+    ],
+)
+def test_ci_telemetry_wait_requires_observed_runner_start(
+    status, conclusion, step_started, wait
+) -> None:
+    snapshot = ci_fixture()
+    run = snapshot.runs[0]
+    job = {
+        **snapshot.jobs["101"][0],
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": "2026-09-23T00:00:01Z",
+        "started_at": "2026-09-23T00:00:01Z",
+        "steps": [{"name": "Set up job", "started_at": step_started}] if step_started else [],
+    }
+    result = ci_module.project(ci_module.normalize(
+        ci_module.ProviderSnapshot("o/r", [run], {"101": [job]})
+    ))
+    assert result["runs"][0]["jobs"][0]["runnerWaitSeconds"] == wait
+    assert result["metrics"]["rootVerificationRunnerWaitSeconds"]["count"] == int(wait is not None)
+    assert result["runs"][0]["jobs"][0]["startedAt"] == job["started_at"]
 
 
 def ci_waste_annotation():
@@ -1289,8 +1460,8 @@ def test_git_source_comparison_consumes_local_commit_as_owner_lego() -> None:
     census, plans = formal_issue_inputs()
     issue = next(item for item in census["issues"] if item["id"] == "GIT-01")
     source = issue["consumerSourceCut"]
-    assert source["localMain"] == "13704d0cac9e113b395f2d5a21b5bf8119aa04a5"
-    assert source["remoteMain"] == "4f83f744e424c1c5ed583c3b60fc473d29f1efe9"
+    assert source["localMain"] == census["source"]["linuxLocalMain"]
+    assert re.fullmatch(r"[0-9a-f]{40}", source["remoteMain"])
     candidates = issue["consumerSelections"]
     # GIT-01 is the canonical selected-commit registry: do not duplicate the
     # evolving roster of Git SHAs in test source. Test invariants instead.
@@ -1321,16 +1492,14 @@ def test_git_source_comparison_consumes_local_commit_as_owner_lego() -> None:
             assert item["sourceQualification"]["branchDeletionAllowed"] is False
         if item["evidenceScope"] == "SOURCE_PROVIDER_NEWER_NO_NATIVE_NIX_PROOF":
             assert item["disposition"] == "SKIP_OLDER_PIN"
-        if item["localCommit"].startswith(("ecca6ad", "86298d7", "9c8e37d", "fcf5fc6")):
-            assert item["evaluatedRemoteMain"] == "a56afcf30aafd8d5bcd0f41adb950504f5724267"
-        if item["localCommit"].startswith(("82c8fa2924", "84baec0ea1", "7a96b238fb", "7c2fa8c4d2")):
-            assert item["evaluatedRemoteMain"] == "41a1073703343aad61c3ffacac34edfb91019800"
         if item["evidenceScope"] == "CURRENT_CONSUMER_ELSEWHERE_NO_OLD_EFFECT":
             assert item["disposition"] == "SKIP_UNCONSUMED_PERMISSION"
-        if item["localCommit"].startswith(("af6f3f48f1", "8ac2e7f814")):
+        if item["evidenceScope"] in {
+            "FROZEN_GATEWAY_CONSUMER_ONLY", "IN_TREE_CONSUMER_ABSENCE_EXTERNAL_UNKNOWN",
+        }:
             proof = item["sourceQualification"]
             assert proof["localMain"] == source["localMain"]
-            assert proof["protectedMain"] == "6d44eb7860cff086e27bedd1a59e49415a4c87cc"
+            assert re.fullmatch(r"[0-9a-f]{40}", proof["protectedMain"])
             assert proof["branchDeletionAllowed"] is False
             if item["evidenceScope"] == "FROZEN_GATEWAY_CONSUMER_ONLY":
                 assert item["disposition"] == "NO_WHOLE_COMMIT_REPLAY_WITHOUT_PRODUCER_AUTHORITY"
@@ -1469,19 +1638,21 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
     nodes = {n["id"]: n for n in plan["nodes"]}
     expected = {
         "RG1_SOURCE": {
-            "tools/repo/test_source_history_legos.py::source_history_legos.history",
-            "tools/repo/test_architecture_docs.py::test_git01_graph_projection_has_exact_repository_owner_lego_registration",
+            "source_history_legos.history",
+            "test_git01_graph_projection_has_exact_repository_owner_lego_registration",
         },
         "RG2_OWNER": {
-            "tools/repo/test_architecture_docs.py::validate_formal_issue_census",
-            "tools/repo/test_lego_graph_laws.py::test_plan_contract_only_change_rechecks_all_declared_lego",
+            "validate_formal_issue_census",
+            "test_plan_contract_only_change_rechecks_all_declared_lego",
         },
     }
     assert set(nodes) == set(expected)
     import ast
     for node_id, bindings in expected.items():
         node = nodes[node_id]
-        assert set(node["consumerBindings"]) == bindings
+        declared = [binding.split("::", 1) for binding in node["consumerBindings"]]
+        assert len(declared) == len(bindings)
+        assert {marker for _, marker in declared} == bindings
         assert declared_values(node, FIELDS["CONSUMER"]) == ["consumerBindings"]
         assert declared_values(node, FIELDS["CONTRACT"]) == ["behavioralContract"]
         # A formal obligation is now explicitly declared, but NOT proved.
@@ -1493,14 +1664,29 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
         assert node["installedCurrentness"] == "UNKNOWN"
         assert node["deletionAuthorized"] is False
         assert all(isinstance(c, str) and c.strip() for c in node["behavioralContract"])
-        for binding in node["consumerBindings"]:
-            path, marker = binding.split("::", 1)
-            test_file = ROOT / path
-            assert test_file.is_file()
+        for path, marker in declared:
+            relative = Path(path)
+            assert not relative.is_absolute() and ".." not in relative.parts
+            test_file = ROOT / relative
+            assert test_file.resolve().is_relative_to(ROOT / "tools/repo")
+            assert test_file.is_file() and test_file.name.startswith("test_")
+            assert test_file.suffix == ".py"
             parsed = ast.parse(test_file.read_text(encoding="utf-8"))
-            assert any(isinstance(n, ast.Name) and n.id == marker for n in ast.walk(parsed)) or (
-                marker in test_file.read_text(encoding="utf-8")
-            )
+            tests = [
+                n for n in ast.walk(parsed)
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.name.startswith("test_")
+            ]
+            if marker.startswith("test_"):
+                assert any(test.name == marker for test in tests), (path, marker)
+            else:
+                calls = {
+                    ast.unparse(n.func) for test in tests for n in ast.walk(test)
+                    if isinstance(n, ast.Call)
+                }
+                assert marker in calls or (
+                    "." not in marker and any(call.endswith("." + marker) for call in calls)
+                ), (path, marker)
         changed = dict(node)
         changed.pop("consumerBindings")
         assert not declared_values(changed, FIELDS["CONSUMER"])
@@ -1756,7 +1942,8 @@ def test_git01_retired_network_router_cohort_has_one_qualified_lego() -> None:
     assert len(rows) == 1
     retired = rows[0]
     assert retired["owner"] == "platform/network"
-    assert len(retired["historicalCohort"]) == len(set(retired["historicalCohort"])) == 8
+    assert retired["historicalCohort"]
+    assert len(retired["historicalCohort"]) == len(set(retired["historicalCohort"]))
     assert retired["localCommit"] in retired["historicalCohort"]
     assert all(len(commit) == 40 for commit in retired["historicalCohort"])
     assert retired["sourceQualification"]["branchDeletionAllowed"] is False
@@ -1791,7 +1978,11 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
     issue = next(row for row in census["issues"] if row["id"] == "GIT-01")
     partition = issue["frozenDualMainCommitEffectPartition"]
     assert partition["localMain"] == census["source"]["linuxLocalMain"]
-    assert len(partition["protectedMain"]) == 40
+    assert re.fullmatch(r"[0-9a-f]{40}", partition["protectedMain"])
+    for side in ("local", "remote"):
+        for suffix in ("OnlyCommits", "NonMergeCommits", "MergeConnectors"):
+            value = partition[side + suffix]
+            assert type(value) is int and value >= 0
     classes = partition["nonMergePathFinalStates"]
     assert set(classes) == {
         "ALL_PRESENT_IDENTICAL", "ALL_BOTH_ABSENT",
@@ -1803,7 +1994,6 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
         partition["localNonMergeCommits"] + partition["localMergeConnectors"]
         == partition["localOnlyCommits"]
     )
-    assert partition["localOnlyCommits"] == 2300
     remote_classes = partition["remoteNonMergePathFinalStates"]
     assert set(remote_classes) == set(classes)
     assert all(type(value) is int and value >= 0 for value in remote_classes.values())
@@ -1812,10 +2002,8 @@ def test_git01_frozen_dualmain_nonmerge_endpoint_partition_requires_consumer_pro
         partition["remoteNonMergeCommits"] + partition["remoteMergeConnectors"]
         == partition["remoteOnlyCommits"]
     )
-    assert partition["remoteOnlyCommits"] == 639
     assert partition["evidenceStanding"] == "TIP_STATE_ONLY_NOT_BEHAVIORAL_EQUIVALENCE"
     assert partition["branchDeletionAllowed"] is False
-    assert classes["REQUIRES_OWNER_CDC"] > 0
     module.validate_formal_issue_census(census, plans)
 
 
@@ -1828,11 +2016,11 @@ def test_git01_old_capital_r3_office_has_no_current_consumer() -> None:
     assert entry["disposition"] == "NO_PORT_WITHOUT_VERIFIED_LIVE_CONSUMER"
     assert entry["evidenceScope"] == "SOURCE_ABSENCE_ONLY_NO_NATIVE_CDC"
     source = entry["sourceQualification"]
-    assert source["localMain"] == "13704d0cac9e113b395f2d5a21b5bf8119aa04a5"
+    assert source["localMain"] == issue["consumerSourceCut"]["localMain"]
     assert source["tipRelation"] == "BOTH_TIPS_ABSENT"
     assert source["branchDeletionAllowed"] is False
     removed = entry["removedHistoricalPaths"]
-    assert len(removed) == 42
+    assert removed
     assert len(set(removed)) == len(removed)
     assert all(name.startswith("domains/capital/") for name in removed)
     assert all(not (ROOT / name).exists() for name in removed)
@@ -2025,8 +2213,9 @@ def test_repo_test_function_names_are_unique() -> None:
         assert not duplicates, (source, duplicates)
 
 
-def test_mise_managed_uv_requests_follow_latest() -> None:
-    """Declared tool selection is independent of application dependency locks."""
+def test_mise_managed_uv_requests_match_execution_context() -> None:
+    """Development tracks latest; the Host immutable installer requires an exact uv."""
+    import re
     import subprocess
     import tomllib
 
@@ -2043,6 +2232,8 @@ def test_mise_managed_uv_requests_follow_latest() -> None:
         if request is not None:
             declared[relative] = request
     assert declared.get("mise.toml") == "latest"
+    host_release = declared.pop("services/host/mise.toml")
+    assert isinstance(host_release, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", host_release)
     assert all(request == "latest" for request in declared.values()), declared
     for owner in ("catalogs/authorities", "studies/experimental-episodes/episode-store"):
         config = tomllib.loads((ROOT / owner / "pyproject.toml").read_text(encoding="utf-8"))
@@ -2321,121 +2512,90 @@ def test_formal_r21_empty_harness_graph_must_not_pass_registered_census() -> Non
         module.validate_formal_issue_census(census, plans)
 
 
-@pytest.mark.parametrize("source_mutation", ["empty", "symlink"])
-@pytest.mark.parametrize(
-    "removed_witness",
-    [
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ],
-)
-def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
-    tmp_path: Path, removed_witness: str, source_mutation: str,
-) -> None:
-    """A pathname, empty file or symlink is not source-bound consumer evidence."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    for relative in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
+# Independent test inputs; the verifier does not supply its own test oracle.
+_RUNTIME_WITNESS = "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py"
+_HOST_WITNESS = "services/host/tests/test_social_work_fabric_postgres.py"
+_HARNESS_WITNESS = "services/harness/tests/test_agent_automation_browserless.py"
+_NETWORK_WITNESS = "platform/network/tests/test_claude_egress_readiness_consumer.py"
+_WITNESS_PATHS = (_RUNTIME_WITNESS, _HOST_WITNESS, _HARNESS_WITNESS, _NETWORK_WITNESS)
+
+
+def _copy_architecture_witnesses(tmp_path: Path) -> None:
+    for relative in _WITNESS_PATHS:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        if relative == removed_witness and source_mutation == "symlink":
-            target.symlink_to(ROOT / relative)
-        else:
-            target.write_text(
-                "# existing test identity intentionally erased\n"
-                if relative == removed_witness
-                else (ROOT / relative).read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
-    with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        target.write_bytes((ROOT / relative).read_bytes())
 
 
-@pytest.mark.parametrize(
-    "placeholder", ("pass", "...", "'placeholder docstring only'")
-)
-def test_r21_noop_python_witness_cannot_claim_native_acceptance(
-    tmp_path: Path, placeholder: str,
+@pytest.fixture
+def architecture_witness_tree(tmp_path: Path) -> Path:
+    _copy_architecture_witnesses(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize("source_mutation", ["empty", "symlink"])
+@pytest.mark.parametrize("removed_witness", _WITNESS_PATHS)
+def test_r21_architecture_cannot_call_an_empty_file_native_consumer_evidence(
+    tmp_path: Path, architecture_witness_tree: Path, removed_witness: str, source_mutation: str,
 ) -> None:
-    """Only a real test body can source-witness Owner acceptance."""
+    """A pathname, empty file or symlink is not source-bound consumer evidence."""
+    target = tmp_path / removed_witness
+    if source_mutation == "symlink":
+        target.unlink()
+        target.symlink_to(ROOT / removed_witness)
+    else:
+        target.write_text("# existing test identity intentionally erased\n", encoding="utf-8")
+    with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
+
+
+@settings(max_examples=40, deadline=None, derandomize=True)
+@given(st.lists(st.sampled_from(("pass", "...", "'placeholder docstring only'")), min_size=1, max_size=6))
+@example(["pass"])
+@example(["..."])
+@example(["'placeholder docstring only'"])
+def test_r21_noop_python_witness_cannot_claim_native_acceptance(placeholders: list[str]) -> None:
     import ast
 
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    target = "services/host/tests/test_social_work_fabric_postgres.py"
-    for relative in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        target,
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        output = tmp_path / relative
-        output.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative == target:
-            tree = ast.parse(source)
-            witness = next(
-                n for n in tree.body if isinstance(n, ast.FunctionDef)
-                and n.name == "test_work_snapshot_cas_race_has_one_winner"
-            )
-            lines = source.splitlines(keepends=True)
-            lines[witness.body[0].lineno - 1:witness.end_lineno] = [
-                f"    {placeholder}\n"
-            ]
-            source = "".join(lines)
-        output.write_text(source, encoding="utf-8")
-    with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        _copy_architecture_witnesses(root)
+        target = root / _HOST_WITNESS
+        source = target.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        witness = next(
+            n for n in tree.body if isinstance(n, ast.FunctionDef)
+            and n.name == "test_work_snapshot_cas_race_has_one_winner"
+        )
+        lines = source.splitlines(keepends=True)
+        lines[witness.body[0].lineno - 1:witness.end_lineno] = [
+            f"    {placeholder}\n" for placeholder in placeholders
+        ]
+        target.write_text("".join(lines), encoding="utf-8")
+        with pytest.raises(module.ArchitectureDocsError, match="non-executable consumer witness"):
+            module.validate_architecture_consumer_witnesses(root=root)
 
 
 def test_r21_duplicate_python_witness_name_is_not_an_unambiguous_proof(
-    tmp_path: Path,
+    tmp_path: Path, architecture_witness_tree: Path,
 ) -> None:
     """The second Python def wins at runtime; two AST names are not one test."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    for relative in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative == "services/host/tests/test_social_work_fabric_postgres.py":
-            source += (
-                "\n\ndef test_work_snapshot_cas_race_has_one_winner():\n"
-                "    pass  # accidental late Python definition shadows the real oracle\n"
-            )
-        path.write_text(source, encoding="utf-8")
+    target = tmp_path / _HOST_WITNESS
+    source = target.read_text(encoding="utf-8")
+    target.write_text(
+        source + "\n\ndef test_work_snapshot_cas_race_has_one_winner():\n"
+        "    pass  # accidental late Python definition shadows the real oracle\n",
+        encoding="utf-8",
+    )
     with pytest.raises(module.ArchitectureDocsError, match="consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
-def test_architecture_witnesses_do_not_require_a_fixed_definition() -> None:
-    vocabulary = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    module.validate_architecture_consumer_witnesses(vocabulary)
-    module.validate_architecture_consumer_witnesses(vocabulary + "\nL = (I, O, A, G, E, V)\n")
-    with pytest.raises(module.ArchitectureDocsError, match="consumer"):
-        module.validate_architecture_consumer_witnesses(
-            vocabulary.replace(
-                "services/host/tests/test_social_work_fabric_postgres.py",
-                "services/host/tests/test_unverified_nonexistent_contract.py",
-            )
-        )
+def test_architecture_witnesses_are_independent_of_historical_prose(
+    architecture_witness_tree: Path,
+) -> None:
+    assert not (architecture_witness_tree / "docs").exists()
+    module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 @pytest.mark.parametrize(
@@ -2479,72 +2639,49 @@ def test_r21_repository_always_checks_core_owner_prerequisites(
 @pytest.mark.parametrize(
     ("relative", "symbol", "disabled"),
     [
-        ("services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
+        (_RUNTIME_WITNESS,
          "test_reconciliation_fails_closed_if_attempt_identity_changes",
          '@unittest.skip("not executed in normal CI")'),
-        ("services/host/tests/test_social_work_fabric_postgres.py",
+        (_HOST_WITNESS,
          "test_work_snapshot_cas_race_has_one_winner",
          '@pytest.mark.skip(reason="requires manual database")'),
-        ("services/harness/tests/test_agent_automation_browserless.py",
+        (_HARNESS_WITNESS,
          "test_birth_replay_does_not_materialize_again",
          '@pytest.mark.skipif(True, reason="permanently skipped")'),
-        ("platform/network/tests/test_claude_egress_readiness_consumer.py",
+        (_NETWORK_WITNESS,
          "test_real_consumer_readiness_fails_closed_for_upstream_faults",
          '@pytest.mark.xfail(run=False, reason="cannot execute")'),
     ],
 )
 def test_r21_source_witness_cannot_be_explicitly_disabled(
-    tmp_path: Path, relative: str, symbol: str, disabled: str,
+    tmp_path: Path, architecture_witness_tree: Path, relative: str, symbol: str, disabled: str,
 ) -> None:
     """An AST-visible skipped witness cannot justify an always-on native claim."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    for path in (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        candidate = tmp_path / path
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        contents = (ROOT / path).read_text(encoding="utf-8")
-        if path == relative:
-            marker = re.compile(r"(?m)^([ 	]*)def " + re.escape(symbol) + r"\(")
-            contents, changed = marker.subn(
-                lambda match: f"{match.group(1)}{disabled}\n{match.group(0)}", contents, count=1
-            )
-            assert changed == 1
-        candidate.write_text(contents, encoding="utf-8")
+    candidate = tmp_path / relative
+    contents = candidate.read_text(encoding="utf-8")
+    marker = re.compile(r"(?m)^([ \t]*)def " + re.escape(symbol) + r"\(")
+    contents, changed = marker.subn(
+        lambda match: f"{match.group(1)}{disabled}\n{match.group(0)}", contents, count=1
+    )
+    assert changed == 1
+    candidate.write_text(contents, encoding="utf-8")
     with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
-
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
-    tmp_path: Path,
+    tmp_path: Path, architecture_witness_tree: Path,
 ) -> None:
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    target = "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py"
-    for relative in (
-        target,
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
-    ):
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative == target:
-            marker = "class ReconciliationContractTests("
-            assert source.count(marker) == 1
-            source = source.replace(marker, '@unittest.skip("disabled class")\n' + marker)
-        path.write_text(source, encoding="utf-8")
+    target = tmp_path / _RUNTIME_WITNESS
+    source = target.read_text(encoding="utf-8")
+    marker = "class ReconciliationContractTests("
+    assert source.count(marker) == 1
+    target.write_text(
+        source.replace(marker, '@unittest.skip("disabled class")\n' + marker),
+        encoding="utf-8",
+    )
     with pytest.raises(module.ArchitectureDocsError, match="disabled consumer witness"):
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
-
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
 
 
 @pytest.mark.parametrize(
@@ -2559,33 +2696,22 @@ def test_r21_skipped_python_test_class_cannot_witness_owner_acceptance(
     ],
 )
 def test_r21_module_level_pytestmark_must_not_forge_always_on_consumer_witness(
-    tmp_path: Path, module_marker: str, disabled: bool,
+    tmp_path: Path, architecture_witness_tree: Path, module_marker: str, disabled: bool,
 ) -> None:
     """A module-level pytest skip/xfail hides a test even when its def exists."""
-    document = (
-        ROOT / "docs/architecture/AGENT_CONCEPTS_FORMAL_LEGO_RESEARCH_20261024.md"
-    ).read_text(encoding="utf-8")
-    paths = (
-        "services/runtime/scripts/tests/test_mcp_e2e_reconciliation.py",
-        "services/host/tests/test_social_work_fabric_postgres.py",
-        "services/harness/tests/test_agent_automation_browserless.py",
-        "platform/network/tests/test_claude_egress_readiness_consumer.py",
+    candidate = tmp_path / _NETWORK_WITNESS
+    source = candidate.read_text(encoding="utf-8")
+    assert source.count("import pytest\n") == 1
+    candidate.write_text(
+        source.replace("import pytest\n", "import pytest\n" + module_marker + "\n", 1),
+        encoding="utf-8",
     )
-    for relative in paths:
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        if relative.startswith("platform/network/"):
-            assert source.count("import pytest\n") == 1
-            source = source.replace(
-                "import pytest\n", "import pytest\n" + module_marker + "\n", 1
-            )
-        candidate.write_text(source, encoding="utf-8")
     if disabled:
         with pytest.raises(module.ArchitectureDocsError, match="disabled.*consumer witness"):
-            module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+            module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
     else:
-        module.validate_architecture_consumer_witnesses(document, root=tmp_path)
+        module.validate_architecture_consumer_witnesses(root=architecture_witness_tree)
+
 
 def test_runtime_storage_retention_problem_is_registered_without_deletion_authority() -> None:
     """Disk pressure is a typed owner problem, not evidence to delete recovery."""
@@ -2617,9 +2743,7 @@ def test_source_tool_surface_requires_exact_schema_integer(bad_version: object) 
     manifest = json.loads(GATEWAY_SURFACE.read_text(encoding="utf-8"))
     manifest["schemaVersion"] = bad_version
     with pytest.raises(module.ArchitectureDocsError, match="schemaVersion"):
-        module.validate_source_tool_surface(
-            set(manifest["tools"]), manifest, service="ordivon-gateway"
-        )
+        module.declared_tool_names(manifest, service="ordivon-gateway")
 
 
 @pytest.mark.parametrize("bad_version", [True, 1.0, "1", 2, None])

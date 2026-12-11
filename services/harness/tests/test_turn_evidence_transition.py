@@ -206,3 +206,68 @@ def test_turn_progress_decision_resets_counters_for_observed_action() -> None:
     assert decision.observation_only_turns == 0
     assert decision.no_progress_turns == 0
     assert decision.gate_reason is None
+
+
+def test_selected_turn_progress_keeps_exact_replay_and_does_not_fall_back(monkeypatch) -> None:
+    import os
+
+    args = (
+        (search("call-1"),), (observed("call-1"),), OBSERVATION_ONLY, set(), {},
+    )
+    kwargs = dict(
+        prior_observation_only_turns=0,
+        prior_no_progress_turns=0,
+        budget=RunBudget(
+            max_model_calls=5, max_tool_calls=5,
+            max_observation_bytes=1024, max_wall_time_ms=10_000,
+            max_no_progress_turns=1,
+        ),
+    )
+    monkeypatch.delenv("ORDIVON_HARNESS_NATIVE_PROGRESS_BIN", raising=False)
+    baseline = _decide_turn_progress(*args, **kwargs)
+    monkeypatch.setenv("ORDIVON_HARNESS_NATIVE_PROGRESS_BIN", "/nonexistent/journal")
+    import pytest
+
+    with pytest.raises(RuntimeError, match="selected native turn progress unavailable"):
+        _decide_turn_progress(*args, **kwargs)
+
+    if binary := os.environ.get("HARNESS_NATIVE_JOURNAL_TEST_BIN"):
+        monkeypatch.setenv("ORDIVON_HARNESS_NATIVE_PROGRESS_BIN", binary)
+        assert _decide_turn_progress(*args, **kwargs) == baseline
+        replay = _decide_turn_progress(
+            (search("call-2", "src/sub"),), (observed("call-2"),),
+            OBSERVATION_ONLY, baseline.evidence.evidence_signatures,
+            baseline.evidence.search_evidence,
+            **{**kwargs, "prior_observation_only_turns": 1},
+        )
+        assert not replay.evidence.new_evidence
+        assert replay.no_progress_turns == 1 and replay.observation_only_turns == 2
+        assert replay.gate_reason == kwargs["budget"].observation_gate_reason(
+            no_progress_turns=1, observation_only_turns=2
+        )
+        assert ("term", "src/sub") not in baseline.evidence.search_evidence
+
+
+
+def test_native_turn_progress_retains_python_exact_large_counters(monkeypatch) -> None:
+    import os
+    import pytest
+
+    binary = os.environ.get("HARNESS_NATIVE_JOURNAL_TEST_BIN")
+    if binary is None:
+        pytest.skip("isolated native Journal executable not configured")
+    huge = 2**80 + 79
+    budget = RunBudget(
+        max_model_calls=5, max_tool_calls=5, max_observation_bytes=1024,
+        max_wall_time_ms=10_000, max_no_progress_turns=huge + 1,
+        max_observation_only_turns=huge + 1,
+    )
+    args = ((), (), OBSERVATION_ONLY, set(), {})
+    kwargs = dict(prior_no_progress_turns=huge, prior_observation_only_turns=huge, budget=budget)
+    monkeypatch.delenv("ORDIVON_HARNESS_NATIVE_PROGRESS_BIN", raising=False)
+    original = _decide_turn_progress(*args, **kwargs)
+    monkeypatch.setenv("ORDIVON_HARNESS_NATIVE_PROGRESS_BIN", binary)
+    resumed = _decide_turn_progress(*args, **kwargs)
+    assert resumed == original
+    assert resumed.no_progress_turns == huge + 1
+    assert str(huge + 1) in resumed.gate_reason

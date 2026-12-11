@@ -10,13 +10,14 @@ description = "Trusted-local Workspace execution, durable Job state, evidence, r
 publish = false
 
 [features]
-default = ["transactional-runtime"]
+default = ["postgres-registry-admission"]
 systemd-supervisor = ["dep:libc"]
 universal-executor = ["dep:libc", "dep:uuid"]
 runtime-contract = ["universal-executor"]
 transactional-runtime = ["runtime-contract", "dep:rusqlite"]
 operator-tools = ["transactional-runtime"]
 postgres-registry-admission = ["runtime-contract", "dep:postgres"]
+quint-model-trace = ["postgres-registry-admission", "dep:quint-connect", "dep:anyhow"]
 
 [[bin]]
 name = "ordivon-runtime-job-fixture"
@@ -64,6 +65,8 @@ required-features = ["operator-tools"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 [dependencies]
+quint-connect = { version = "=0.1.2", optional = true }
+anyhow = { version = "1", optional = true }
 hex.workspace = true
 libc = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }

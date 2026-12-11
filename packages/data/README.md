@@ -106,6 +106,8 @@ For a reproducible discovery view, run:
 
 ```sh
 python3 packages/data/scripts/project_owned_products.py --at-commit HEAD
+# From an existing tool checkout, read another authorized source checkout without materializing a new worktree:
+python3 packages/data/scripts/project_owned_products.py --source-repo /approved/source-checkout --at-commit FULL_COMMIT_OID
 ```
 
 The reader resolves the revision once and consumes regular ODPS blobs from
@@ -205,7 +207,7 @@ Never persist this ephemeral local URI as the canonical cross-host identity.
 - Agent workflow: [AGENTS.md](AGENTS.md), the closest scoped instructions.
 - Native: `mise run data:verify` (Owner CLI and actual study consumers).
 - [Formal contract and implementation/consumer boundary](docs/FORMAL_VERIFICATION.md).
-- Formal: `mise run data:formal:verify` (Lean models and bounded CrossHair/Z3).
+- Formal: `mise run data:formal:verify` (Lean models and source-bound digest equality quotient).
 
 The capability table is a bounded observed/candidate inventory, not a registry
 or a claim that every named tool is installed. Skills are advisory methods,

@@ -354,8 +354,8 @@ differential/CLI tests are bounded consumer evidence, not a universal proof.
 ## Formal Accounting evidence (load only when checking cash invariants)
 
 Use `domains/capital/formal/paper_cash_settlement_r1.smt2` and the
-owner-native `mise run formal:paper` task for three SMT-Presburger
-invariants plus two deliberately satisfiable incorrect-model witnesses.
+owner-native `mise run formal:paper` task, composing existing Lean amount
+proofs with the remaining SMT invariants and wrong-model witnesses.
 The natural specification and proof-level caveats are in
 `domains/capital/formal/README.md`. Model proof != source refinement,
 PostgreSQL persistence, deployment or capital authority. Do not create
@@ -491,8 +491,8 @@ Human guidance is in domains/capital/docs/FINANCE_HUMAN_GUIDE_R1.md.
 For pure mathematical obligations, run the existing Capital task
 \`mise run formal:accounting-reservation\` and inspect the single source
 \`domains/capital/formal/AccountingReservationR1.smt2\`. The Z3 model
-checks 7 universally quantified integer-safe transition properties and
-2 SAT witnesses for unsafe alternatives. This is \`MODEL_PROVED\`,
+checks integer-safe transition properties and unsafe-alternative witnesses
+with the exact result gate in the native task. This is \`MODEL_PROVED\`,
 **not** source, PostgreSQL transaction, or external-provider proof.
 
 For actual refinement evidence, use the existing PostgreSQL Accounting

@@ -36,7 +36,6 @@ impl PgRuntime {
                 .map(|p|p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "inputAuthorities":[],
             "credentialAuthorities":[],
-            "inputIngressAuthorities":[],
             "credentialMaterializationBindings":[],
             "globalExecutionLimit":null,
             "scheduling":{"mode":"resource_aware_persistent_queue","node":crate::resource_scheduling::NodeResources::observe().ok(),"workspaceConcurrency":"access_leases","ownerFairness":"dominant_resource_share","requestsAreHardLimits":false,"defaultRequest":crate::resource_scheduling::ResourceRequest::default(),"memoryReserveFraction":0.05,"pressureTargets":{"cpuSomeAvg10":70,"memoryFullAvg10":5,"ioFullAvg10":40}},
@@ -112,7 +111,7 @@ impl PgRuntime {
             "maxOutputBytes":self.config.executor.max_output_bytes,
             "allowedExecutableRoots":self.config.executor.allowed_executable_roots.iter()
                 .map(|p|p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
-            "inputAuthorities":[],"credentialAuthorities":[],"inputIngressAuthorities":[],
+            "inputAuthorities":[],"credentialAuthorities":[],
             "credentialMaterializationBindings":[],"globalExecutionLimit":null,
             "scheduling":{"mode":"resource_aware_persistent_queue","node":crate::resource_scheduling::NodeResources::observe().ok(),"workspaceConcurrency":"access_leases","ownerFairness":"dominant_resource_share","requestsAreHardLimits":false,"defaultRequest":crate::resource_scheduling::ResourceRequest::default()},
             "structuredReleaseConfigured":false,"targets":[target]

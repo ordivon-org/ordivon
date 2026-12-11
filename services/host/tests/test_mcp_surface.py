@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from ordivon_host_v2 import HostV2
+from ordivon_host_v2.contracts import HostAuthorityWire, HostStatusResponse
 from ordivon_host_v2.mcp_server import build_server
 from ordivon_host_v2.service import REQUIRED_SCHEMA_VERSION
 
@@ -19,6 +20,11 @@ pytestmark = [
     pytest.mark.skipif(not DSN, reason="ORDIVON_HOST_V2_TEST_DSN not set"),
     pytest.mark.usefixtures("host_test_db_ready"),
 ]
+
+
+def _assert_status_authority_scope(status: dict[str, object]) -> None:
+    assert set(status) == HostStatusResponse.__required_keys__
+    assert set(status["authority"]) == HostAuthorityWire.__required_keys__
 
 
 def snapshot(frontier: str) -> dict[str, object]:
@@ -192,6 +198,7 @@ def test_official_mcp_exposes_social_work_surface_and_runs_vertical_slice() -> N
             assert current["snapshot"]["frontier"] == "r2"
 
             status = await call(client, "host.status", {"detail": "integrity"})
+            _assert_status_authority_scope(status)
             assert status["schemaVersion"] == 3
             assert status["authority"]["journalSchema"] == REQUIRED_SCHEMA_VERSION
             assert status["doctor"]["healthy"] is True
@@ -265,6 +272,7 @@ def test_integrity_allows_pruned_noncurrent_history_with_sound_current_work() ->
 
             try:
                 integrity = await call(client, "host.status", {"detail": "integrity"})
+                _assert_status_authority_scope(integrity)
                 checks = {item["name"]: item for item in integrity["doctor"]["checks"]}
                 assert integrity["doctor"]["healthy"] is True
                 assert "work.snapshot_history_contiguous" not in checks
@@ -272,11 +280,13 @@ def test_integrity_allows_pruned_noncurrent_history_with_sound_current_work() ->
                 assert checks["work.current_snapshot_payload_digest"]["status"] == "ok"
                 assert "work.snapshot_history_digest" not in checks
                 history = await call(client, "host.status", {"detail": "history"})
+                _assert_status_authority_scope(history)
                 history_checks = {item["name"]: item for item in history["doctor"]["checks"]}
                 assert history["doctor"]["healthy"] is True
                 assert "work.snapshot_history_contiguous" not in history_checks
                 assert history_checks["work.snapshot_history_digest"]["status"] == "ok"
                 summary = await call(client, "host.status", {"detail": "summary"})
+                _assert_status_authority_scope(summary)
                 assert summary["doctor"] is None
             finally:
                 with psycopg.connect(DSN) as conn:

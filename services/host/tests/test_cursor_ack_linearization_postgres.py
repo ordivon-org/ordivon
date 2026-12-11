@@ -6,8 +6,8 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from attention_fixtures import DSN, make_attention_topic
 from psycopg.rows import dict_row
-from test_attention_single_snapshot_postgres import DSN, _fixture
 
 from ordivon_host_v2.attention_store import AttentionStore
 from ordivon_host_v2.collaboration_inputs import MessageInput, MessageKind
@@ -23,7 +23,7 @@ pytestmark = [
 @pytest.mark.parametrize("domain", ["attention", "topic"])
 def test_concurrent_first_ack_returns_actual_predecessor_and_replays_it(domain, monkeypatch):
     assert DSN
-    actor, topic, sequence, social = _fixture()
+    actor, topic, sequence, social = make_attention_topic()
     topic_data = social.resume_topic(topic)["topic"]
     token = uuid4().hex
     posted = social.post_message(

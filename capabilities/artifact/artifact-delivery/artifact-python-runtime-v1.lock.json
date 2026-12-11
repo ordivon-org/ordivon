@@ -29,7 +29,6 @@
     "uvLockSha256": "sha256:7771969ecd15062d604057b5303fa01c78a0b6469ed679677b7599483a8e8bba"
   },
   "stableRoot": "/root/.local/share/ordivon-workstation/artifact-python-v1",
-  "stablePython": "/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python",
   "materializationPolicy": "artifact-owned-uv-lock-frozen-offline-sync-plus-exact-mise-toolchain-python-binding",
   "nonClaims": [
     "Python package closure readiness includes the pinned Temporal Python SDK used by the Artifact durable adapter; it does not select the Temporal server, Pandoc, veraPDF, Nu Html Checker, Cosign, .NET, browsers or Office targets",

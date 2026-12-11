@@ -33,7 +33,7 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
         with patch.object(M, "run") as probe:
             probe.return_value.returncode = 0
             probe.return_value.stdout = json.dumps({
-                "version": "3.15.99", "executable": str(M.SYSTEM_PYTHON),
+                "version": "3.15.99", "executable": str(M.selected_owner_tool("python", "ARTIFACT_PYTHON")),
             })
             with self.assertRaisesRegex(RuntimeError, "authority drifted"):
                 M.python_status(lock)
@@ -45,8 +45,9 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
                     M.selected_owner_tool('uv', 'ARTIFACT_TEST_NONEXISTENT_OVERRIDE')
                 execute.assert_not_called()
 
-    def test_apply_fence_uses_canonical_monorepo_artifact_owner(self):
-        self.assertEqual(M.MAIN, Path("/root/projects/ordivon/capabilities/artifact"))
+    def test_apply_rejects_unprepared_source_before_mutation(self):
+        with self.assertRaisesRegex(RuntimeError, "prepared protected immutable source"):
+            M.apply()
 
     def test_lock_is_uv_owned_complete_python_package_closure(self):
         lock=json.loads((ROOT/'artifact-delivery/artifact-python-runtime-v1.lock.json').read_text())
@@ -85,9 +86,8 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
         source=(ROOT/'scripts/artifact_python_environment.py').read_text();wrapper=(ROOT/'scripts/artifact_python_wrapper.py').read_text()
         self.assertNotIn('isolated-equipment',source);self.assertNotIn('pacman',source);self.assertNotIn('libxslt.so',source);self.assertIn("'--frozen','--offline'",source);self.assertIn('venvTreeDigest',wrapper)
     def test_artifact_worker_and_tools_share_one_artifact_python_carrier(self):
-        stable='/root/.local/share/ordivon-workstation/artifact-python-v1/current/bin/python'
+        stable=str(Path(M.load_lock()['stableRoot'])/'current/bin/python')
         consumers=[
-            'scripts/artifact_delivery_toolchain_doctor.py',
             'scripts/artifact_agent_surface.py',
             'scripts/artifact_temporal_deploy.py',
             'systemd/ordivon-artifact-temporal-worker.service',
@@ -96,13 +96,19 @@ class ArtifactDeliveryEnvironmentTests(unittest.TestCase):
             text=(ROOT/name).read_text()
             self.assertNotIn('.cache/artifact-delivery-venv',text,name)
             self.assertIn(stable,text,name)
+        from scripts import artifact_delivery_toolchain_doctor as doctor
+        with patch.dict(doctor.os.environ, {}, clear=True):
+            self.assertEqual(doctor.runtime_paths()[0],stable)
         lock=M.load_lock()
         self.assertIn('temporalio',lock['pythonPackages'])
         self.assertIn('nexus-rpc',lock['pythonPackages'])
         self.assertIn('protobuf',lock['pythonPackages'])
         self.assertIn('types-protobuf',lock['pythonPackages'])
     def test_published_stable_python_is_wrapper_not_internal_venv_interpreter(self):
-        lock=M.load_lock();stable=lock['stablePython'];self.assertTrue(stable.endswith('/current/bin/python'));self.assertNotIn('/.venv/',stable)
+        lock=M.load_lock();self.assertNotIn('stablePython',lock)
+        with tempfile.TemporaryDirectory() as tmp:
+            stable=M.status(Path(tmp))['stablePython']
+            self.assertEqual(Path(stable),Path(tmp)/'current/bin/python')
         wrapper=(ROOT/'scripts/artifact_python_wrapper.py').read_text();self.assertIn("'PYTHONDONTWRITEBYTECODE':'1'",wrapper)
     def test_materializer_and_wrapper_share_environment_tree_canonicalization(self):
         with tempfile.TemporaryDirectory() as d:
