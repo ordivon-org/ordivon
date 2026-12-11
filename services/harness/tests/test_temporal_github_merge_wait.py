@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import os
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from temporal_github_merge_wait import (
+    GITHUB_PR_OBSERVE_ACTIVITY, GitHubMergeWaitInput, GitHubMergeWaitWorkflow,
+    observe_github_pr, qualify_observation,
+)
+
+HEAD = "a" * 40
+MERGE = "b" * 40
+INPUT = GitHubMergeWaitInput("ordivon-org/ordivon", 3569, HEAD, 60, 2)
+
+
+def raw(state="OPEN", head=HEAD, **kwargs):
+    return {"number": INPUT.number, "url": f"https://github.com/{INPUT.repository}/pull/{INPUT.number}",
+            "headRefOid": head, "state": state, "mergeCommit": None, **kwargs}
+
+
+class QualifiedObservationTests(unittest.TestCase):
+    def test_exact_identity_and_standing(self):
+        self.assertEqual(qualify_observation(INPUT, raw())["standing"], "OPEN")
+        self.assertEqual(qualify_observation(INPUT, raw("CLOSED"))["standing"], "CLOSED")
+        self.assertEqual(qualify_observation(INPUT, raw("MERGED", "c" * 40))["standing"], "HEAD_CHANGED")
+        merged = raw("MERGED")
+        merged["mergeCommit"] = {"oid": MERGE}
+        self.assertEqual(qualify_observation(INPUT, merged)["mergeCommit"], MERGE)
+        for data in (raw("MERGED"), raw("UNKNOWN"), raw(head="x"), {**raw(), "number": 3572},
+                     {**raw(), "url": "https://github.com/another/repo/pull/3569"}):
+            with self.assertRaises(ValueError):
+                qualify_observation(INPUT, data)
+
+    def test_restrict_scope_and_history(self):
+        for args in (("another/repo", 1, HEAD, 30, 1),
+                     (INPUT.repository, 0, HEAD, 30, 1),
+                     (INPUT.repository, 1, "main", 30, 1),
+                     (INPUT.repository, 1, HEAD, 86400, 1)):
+            with self.assertRaises(ValueError):
+                GitHubMergeWaitInput(*args)
+
+
+@unittest.skipUnless(os.environ.get("ORDIVON_TEMPORAL_TEST_SERVER"), "native dev server not selected")
+class NativeTemporalWaitTests(unittest.TestCase):
+    def test_timer_releases_activity_and_survives_worker_restart(self):
+        from temporalio import activity
+        from temporalio.testing import WorkflowEnvironment
+        from temporalio.worker import Worker, Replayer
+        from temporalio.api.enums.v1 import EventType
+        from temporalio.common import WorkflowIDReusePolicy
+
+        async def scenario():
+            async with await WorkflowEnvironment.start_local(
+                dev_server_existing_path=os.environ["ORDIVON_TEMPORAL_TEST_SERVER"]
+            ) as env:
+                calls = []
+                @activity.defn(name=GITHUB_PR_OBSERVE_ACTIVITY)
+                async def fixture(value: GitHubMergeWaitInput) -> dict:
+                    calls.append(value.head_sha)
+                    data = raw("OPEN" if len(calls) == 1 else "MERGED")
+                    if len(calls) > 1:
+                        data["mergeCommit"] = {"oid": MERGE}
+                    return qualify_observation(value, data)
+
+                def worker(activities, executor=None, queue="exact-wait"):
+                    return Worker(env.client, task_queue=queue, workflows=[GitHubMergeWaitWorkflow],
+                                  activities=activities, activity_executor=executor)
+
+                async with worker([fixture]):
+                    handle = await env.client.start_workflow(
+                        GitHubMergeWaitWorkflow.run, INPUT, id="exact-pr-head",
+                        task_queue="exact-wait", id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                    )
+                    async with asyncio.timeout(10):
+                        while True:
+                            history = await handle.fetch_history()
+                            if any(e.event_type == EventType.EVENT_TYPE_TIMER_STARTED for e in history.events):
+                                break
+                            await asyncio.sleep(.05)
+                    desc = await handle.describe()
+                    assert len(desc.raw_description.pending_activities) == 0
+                    assert calls == [HEAD]
+                    print("TIMER_DURABLE_NO_PENDING_ACTIVITY", flush=True)
+                async with worker([fixture]):
+                    result = await asyncio.wait_for(handle.result(), 15)
+                    assert result["standing"] == "MERGED" and result["mergeCommit"] == MERGE
+                    assert calls == [HEAD, HEAD]
+                    history = await handle.fetch_history()
+                    await Replayer(workflows=[GitHubMergeWaitWorkflow]).replay_workflow(history)
+                    print("RESTART_AND_REPLAY", result, flush=True)
+
+                # Real read-only native GitHub Activity, never a synthetic merge claim.
+                live_head = os.environ.get("ORDIVON_TEST_PR_HEAD")
+                if live_head:
+                    live = GitHubMergeWaitInput(INPUT.repository, 3569, live_head, 26, 2)
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        async with worker([observe_github_pr], pool, "live-read"):
+                            h = await env.client.start_workflow(
+                                GitHubMergeWaitWorkflow.run, live, id="live-read", task_queue="live-read",
+                            )
+                            result = await asyncio.wait_for(h.result(), 40)
+                            assert result["standing"] in {"WAIT_EXPIRED", "MERGED", "CLOSED", "HEAD_CHANGED"}, result
+                            assert result["observations"] >= 1
+                            # With a 26s horizon a second probe cannot be started
+                            # after the first two-second interval.
+                            assert result["observations"] == 1, result
+                            print("LIVE_PROVIDER", result, flush=True)
+        asyncio.run(scenario())
+
+
+if __name__ == "__main__":
+    unittest.main()
