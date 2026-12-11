@@ -882,19 +882,19 @@ def _project_native_module_source(
     }
 
 
-def inspect_owner_source_path(
+def inspect_source_path(
     *, source_revision: str, source_path: str, root: Path = ROOT,
 ) -> dict[str, Any]:
-    """Agent path→owner→declared LEGO lookup; no consumer/proof equivalence."""
-    return inspect_owner_source_paths(
+    """Read native declarations at an exact Git path."""
+    return inspect_source_paths(
         source_revision=source_revision, source_paths=[source_path], root=root,
     )[0]
 
 
-def inspect_owner_source_paths(
+def inspect_source_paths(
     *, source_revision: str, source_paths: list[str], root: Path = ROOT,
 ) -> list[dict[str, Any]]:
-    """Share one immutable source projection for an ordered batch of path queries."""
+    """Read an ordered batch without a planning graph or node registration."""
     if not source_paths:
         raise ArchitectureDocsError("inspect requires at least one source path")
     for source_path in source_paths:
@@ -909,56 +909,31 @@ def inspect_owner_source_paths(
     else:
         import source_history_legos
 
-    graph = project_owner_lego_source_graph(root, source_revision=source_revision)
-    files = source_history_legos.current_tree(root, source_revision)
-    native = source_history_legos.source_owners(root, source_revision)
-    registered = {(owner.root, owner.name): owner for owner in native}
-    regions = source_history_legos.owner_regions(native)
+    if __package__:
+        from .source_content_facets import exact_git_commit
+    else:
+        from source_content_facets import exact_git_commit
+
+    # Keep the exact-commit fence even when the planning graph is absent.
+    import subprocess
+    try:
+        exact_git_commit(root, source_revision)
+        files = source_history_legos.current_tree(
+            root, source_revision, paths=tuple(source_paths),
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ArchitectureDocsError(f"cannot resolve exact Git SourceCut: {exc}") from exc
     return [
         _inspect_projected_source_path(
-            source_revision, source_path, root, graph, files, registered, regions,
+            source_revision, source_path, root, files,
         )
         for source_path in source_paths
     ]
 
 
 def _inspect_projected_source_path(
-    source_revision, source_path, root, graph, files, registered, regions,
+    source_revision, source_path, root, files,
 ) -> dict[str, Any]:
-    selected = []
-    for prefix, name in regions:
-        if source_path.startswith(prefix):
-            row = registered.get((prefix, name))
-            # Repo mechanics is a source-navigation fallback, not a registered
-            # verification Owner. Distinguish this projection before a consumer
-            # or deletion selector interprets it as an authority root.
-            if row is None and (prefix, name) != ("tools/repo/", "tools/repo"):
-                raise ArchitectureDocsError("unregistered source owner projection")
-            selected.append({
-                "name": name,
-                "root": prefix,
-                "registrationStanding": (
-                    "REGISTERED_VERIFICATION_OWNER_AT_SOURCECUT" if row
-                    else "REPO_MECHANICS_FALLBACK_NOT_REGISTERED"
-                ),
-                "verifyTask": row.task if row else "repo:ci",
-                "queueVerifyTask": (
-                    row.queue_task if row
-                    else "repo:ci"
-                ),
-            })
-    anchored = [
-        {
-            "ref": vertex["ref"],
-            "sourceCoverageStanding": vertex["sourceCoverageStanding"],
-            "sourceWitness": [
-                anchor for anchor in vertex["sourceAnchors"]
-                if anchor["path"] == source_path
-            ],
-        }
-        for vertex in graph["vertices"]
-        if any(anchor["path"] == source_path for anchor in vertex["sourceAnchors"])
-    ]
     identity = files.get(source_path)
     mode, kind = (
         identity.split(":")[:2] if identity and identity.count(":") == 2
@@ -976,8 +951,8 @@ def _inspect_projected_source_path(
         git_entry_standing = "UNKNOWN_NONREGULAR_GIT_ENTRY"
 
     return {
-        "kind": "ordivon.owner-source-path-inspection",
-        "truthRole": "IMMUTABLE_GIT_AND_DECLARED_ANCHORS_ONLY",
+        "kind": "ordivon.source-path-inspection",
+        "truthRole": "IMMUTABLE_GIT_AND_NATIVE_SOURCE_DECLARATIONS_ONLY",
         "sourceCut": source_revision,
         "path": source_path,
         "sourceIdentity": identity,
@@ -991,17 +966,12 @@ def _inspect_projected_source_path(
         "sourceMembershipStanding": (
             "TRACKED_SOURCE" if source_path in files else "ABSENT_AT_SOURCECUT"
         ),
-        "ownerPartitions": selected,
-        "declaredLegoAnchors": anchored,
-        "legoDiscoveryStanding": (
-            "DECLARED_ANCHOR_PARTIAL" if anchored else "UNKNOWN_UNINDEXED"
-        ),
         "consumerProofStanding": "UNKNOWN",
-        "unverifiedFacets": graph["excluded"]["unverifiedFacets"],
+        "unverifiedFacets": [
+            "ACTUAL_CONSUMER", "FORMAL_PROOF", "CONFIGURED", "INSTALLED",
+            "EXECUTED", "CURRENTNESS", "DYNAMIC_DEPENDENCIES",
+        ],
         "proofReuseAdmissible": False,
-        "nextOperation": (
-            "inspect-owner-lego" if anchored else "investigate-source-consumers"
-        ),
     }
 
 
@@ -2506,7 +2476,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent-impact", action="store_true",
                         help="compact changed/UNKNOWN source impact for Agent clients; not a proof reuse gate")
     parser.add_argument("--inspect-owner-lego", action="append", help="exact registered plan path#node ID at --source-revision; repeat to inspect a batch")
-    parser.add_argument("--inspect-owner-path", action="append", help="exact source path at --source-revision; repeat to inspect a batch")
+    parser.add_argument("--inspect-source-path", action="append", help="exact source path at --source-revision; repeat to inspect a batch")
     parser.add_argument("--source-revision", help="exact Git commit for immutable graph projection")
     parser.add_argument("--compare-source-revision",
                         help="earlier immutable Git commit to compare against --source-revision")
@@ -2517,15 +2487,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.agent_impact and not (
             args.project_owner_graphs and args.source_revision
             and args.compare_source_revision and not args.inspect_python_node
-            and not args.inspect_owner_lego and not args.inspect_owner_path
+            and not args.inspect_owner_lego and not args.inspect_source_path
         ):
             raise ArchitectureDocsError(
                 "--agent-impact requires --project-owner-graphs and exact --source-revision "
                 "plus --compare-source-revision, without node inspection"
             )
-        if args.source_revision and not (args.project_owner_graphs or args.inspect_python_node or args.inspect_owner_lego or args.inspect_owner_path):
+        if args.source_revision and not (args.project_owner_graphs or args.inspect_python_node or args.inspect_owner_lego or args.inspect_source_path):
             raise ArchitectureDocsError("--source-revision requires graph or node inspection")
-        if sum(bool(x) for x in (args.project_owner_graphs, args.inspect_python_node, args.inspect_owner_lego, args.inspect_owner_path)) > 1:
+        if sum(bool(x) for x in (args.project_owner_graphs, args.inspect_python_node, args.inspect_owner_lego, args.inspect_source_path)) > 1:
             raise ArchitectureDocsError("inspection and projection modes are mutually exclusive")
         if args.inspect_owner_lego and (not args.source_revision or args.compare_source_revision or args.python_target_source):
             raise ArchitectureDocsError("Owner LEGO inspection requires one exact SourceCut and no comparison")
@@ -2535,11 +2505,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ArchitectureDocsError("Python inspect requires node and source together")
         if args.inspect_python_node and not args.source_revision:
             raise ArchitectureDocsError("Python inspect requires exact source revision")
-        if args.inspect_owner_path:
+        if args.inspect_source_path:
             if not args.source_revision or args.compare_source_revision or args.python_target_source:
-                raise ArchitectureDocsError("Owner path inspection requires one exact SourceCut and no comparison")
-            results = inspect_owner_source_paths(
-                source_revision=args.source_revision, source_paths=args.inspect_owner_path,
+                raise ArchitectureDocsError("Source path inspection requires one exact SourceCut and no comparison")
+            results = inspect_source_paths(
+                source_revision=args.source_revision, source_paths=args.inspect_source_path,
             )
             print(json.dumps(results[0] if len(results) == 1 else results, sort_keys=True))
             return 0
