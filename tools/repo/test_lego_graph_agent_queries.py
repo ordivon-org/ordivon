@@ -642,3 +642,45 @@ def test_native_batch_source_paths_matches_single_consumer(monkeypatch, capsys):
     with pytest.raises(module.ArchitectureDocsError, match="at least one"):
         module.inspect_owner_source_paths(source_revision=cut, source_paths=[], root=ROOT)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    ("path", "raw"),
+    [
+        ("package.json", b'{"name":"example","dependencies":[]}'),
+        ("package.json", b'{"name":"example","dependencies":{"bad":true}}'),
+        ("Cargo.toml", b'[package]\nname="example"\ndependencies=[]\n[dependencies]\nbad=1\n'),
+        ("Cargo.toml", b'dependencies=[]\n[package]\nname="example"\n'),
+    ],
+)
+def test_native_module_malformed_dependency_shapes_are_not_empty(tmp_path, path, raw):
+    import subprocess
+
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    oid = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"],
+        input=raw,
+    ).decode().strip()
+    assert module._project_native_module_source(
+        tmp_path, path, "100644:blob:" + oid,
+    ) is None
+
+
+@pytest.mark.parametrize(
+    ("path", "raw"),
+    [
+        ("package.json", b'{"name":"example","dependencies":{}}'),
+        ("Cargo.toml", b'[package]\nname="example"\n[dependencies]\n'),
+    ],
+)
+def test_native_module_explicit_empty_dependencies_remain_empty(tmp_path, path, raw):
+    import subprocess
+
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    oid = subprocess.check_output(
+        ["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"],
+        input=raw,
+    ).decode().strip()
+    value = module._project_native_module_source(tmp_path, path, "100644:blob:" + oid)
+    assert value is not None
+    assert value["declaredDependencies"] == []
