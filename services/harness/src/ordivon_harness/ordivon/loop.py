@@ -874,8 +874,8 @@ class OrdivonAgentLoop:
                             (
                                 f"Runtime Tool {call.name} is unavailable for this turn: "
                                 f"{external_observation_gate_reason}. No physical dispatch "
-                                "occurred. Do not substitute another Runtime Tool name; "
-                                "choose an available Harness cognition action or "
+                                "occurred. Do not retry an unavailable Tool name; "
+                                "choose an actually admitted Tool, available cognition action or "
                                 "submit_run_conclusion instead."
                             )
                             if call.argument_error == "unavailable_tool"
@@ -1032,13 +1032,17 @@ class OrdivonAgentLoop:
                             "role": "user",
                             "content": (
                                 "Harness external observation gate is now closed: "
-                                f"{gate_reason}. External Tools will not be admitted on "
-                                "the next turn. Consume the observations already present "
-                                "and choose a conclusion or an available Harness cognition "
-                                "transition; do not retry unavailable external Tool names."
+                                f"{gate_reason}. Consume observations already present. "
+                                "Only the next exact Tool surface is available; choose an "
+                                "admitted action, a conclusion or an available Harness "
+                                "cognition transition. Do not retry unavailable Tool names."
                             ),
                         }
                     )
+            elif action_progress:
+                # A successfully observed action can discharge a soft observation gate.
+                # Hard budgets are rechecked independently before every projection.
+                external_observation_gate_reason = None
             return None
 
         def restore_projected_cognition_overlay() -> AgentLoopResult | None:
@@ -1296,15 +1300,34 @@ class OrdivonAgentLoop:
                 return stop(RunStopCode.BUDGET_EXHAUSTED)
             sequence = model_calls + 1
             turn_id = f"turn:{harness_run_id.removeprefix('harness-run:')}:{sequence}"
-            if (
-                tool_calls >= self.budget.max_tool_calls
-                and external_observation_gate_reason is None
-            ):
+            tool_budget_exhausted = tool_calls >= self.budget.max_tool_calls
+            if tool_budget_exhausted:
                 external_observation_gate_reason = (
                     "external Tool Call budget is exhausted; choose cognition transition "
                     "or conclusion without further external Tool effects"
                 )
+            # The soft observation-only limit is not an authorization decision.
+            # Retain only existing granted non-observation Tools while useful
+            # action is still possible. The stronger no-progress limit and hard
+            # budget continue to withhold the entire external surface.
+            action_only = (
+                external_observation_gate_reason is not None
+                and not tool_budget_exhausted
+                and self.budget.max_observation_only_turns > 0
+                and observation_only_turns >= self.budget.max_observation_only_turns
+                and (
+                    self.budget.max_no_progress_turns == 0
+                    or no_progress_turns < self.budget.max_no_progress_turns
+                )
+            )
             try:
+                runtime_tool_names = (
+                    tuple(
+                        tool.name for tool in self.tool_bridge.definitions()
+                        if tool.name not in self.observation_only_tool_names
+                    )
+                    if action_only else None
+                )
                 projection = self.turn_projector.project(
                     harness_run_id=harness_run_id,
                     turn_id=turn_id,
@@ -1324,7 +1347,8 @@ class OrdivonAgentLoop:
                         observation_only_turns=observation_only_turns,
                         no_progress_turns=no_progress_turns,
                     ),
-                    admit_runtime_tools=(external_observation_gate_reason is None),
+                    admit_runtime_tools=(external_observation_gate_reason is None or action_only),
+                    runtime_tool_names=runtime_tool_names,
                     transient_working_set_digest=transient_working_set_digest,
                     caller_ingress_messages=tuple(caller_ingress_messages),
                     pre_caller_tool_exchange_messages=tuple(pre_caller_tool_exchange_messages),
@@ -1817,6 +1841,7 @@ class OrdivonAgentLoop:
             if external_observation_gate_reason is not None and any(
                 call.name != WORKING_SET_HISTORY_CONTROL_NAME
                 and call.argument_error != "unavailable_tool"
+                and call.name not in {tool.name for tool in request.tools}
                 for call in result.tool_calls
             ):
                 return stop(
