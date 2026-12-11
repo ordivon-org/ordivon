@@ -218,6 +218,26 @@ class ExecutionObservationMethods:
         if raw_exit_code is not None and type(raw_exit_code) is not int:
             raise GatewayError("Runtime job.observe returned non-integer exitCode")
 
+        # Carry the Owner's native scheduling witness without duplicating its
+        # resource taxonomy. Its subject must be this exact Attempt; otherwise
+        # no consumer can safely use it to decide whether to retry or wait.
+        attempt_id = _owner_optional_disposition(result, "attemptId")
+        scheduling = result.get("scheduling")
+        if scheduling is not None:
+            if not isinstance(scheduling, dict):
+                raise GatewayError("Runtime owner response requires object scheduling")
+            for field in (
+                "allocationObservation",
+                "schedulerIssueObservation",
+                "placementObservation",
+            ):
+                witness = scheduling.get(field)
+                if witness is not None and (
+                    not isinstance(witness, dict)
+                    or attempt_id is None
+                    or witness.get("attemptId") != attempt_id
+                ):
+                    raise GatewayError(f"Runtime owner response {field} mismatched Attempt")
         return ExecutionObservation(
             operation_ref=operation_ref,
             capability=(
@@ -232,6 +252,11 @@ class ExecutionObservationMethods:
             terminal=_required_bool(result, "executionTerminal"),
             delivery_disposition=_owner_optional_disposition(result, "deliveryDisposition"),
             execution_disposition=_owner_optional_disposition(result, "executionDisposition"),
+            attempt_id=attempt_id,
+            attempt_state=_owner_optional_disposition(result, "attemptState"),
+            termination_intent=_owner_optional_disposition(result, "terminationIntent"),
+            execution_reason_code=_owner_optional_disposition(result, "executionReasonCode"),
+            scheduling=scheduling,
             exit_code=raw_exit_code,
             recovery_required=(
                 bool(result["recoveryRequired"])

@@ -270,6 +270,14 @@ class ExecutionResolution(StrictModel):
 class ExecutionObservation(ExecutionReceipt):
     kind: Literal["ordivon.gateway-execution-observation"] = "ordivon.gateway-execution-observation"
     execution_disposition: str | None = None
+    # Exact optional Owner witnesses, not inferred from state or exit code.
+    attempt_id: str | None = None
+    attempt_state: str | None = None
+    termination_intent: str | None = None
+    execution_reason_code: str | None = None
+    # Owner-native scheduling evidence. Gateway does not reclassify blockers
+    # or infer current placement from a historical observation.
+    scheduling: dict[str, Any] | None = None
     exit_code: int | None = None
     recovery_required: bool | None = None
     artifacts_available: bool | None = None
