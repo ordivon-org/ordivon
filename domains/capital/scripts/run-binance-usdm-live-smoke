@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+py=/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python
+# Operational readiness of the declared USD-M egress route. The source-drift
+# binding check is a deployment diagnostic; this one-shot canary needs the route
+# to be up, not the owner's Git tree to be byte-identical.
+/usr/local/libexec/network-v2/finance-ready binance-usdm 30 >/dev/null
+export PYTHONPATH="$repo/src"
+exec "$py" -m ordivon_capital.trading.binance_usdm_execution "$@"
