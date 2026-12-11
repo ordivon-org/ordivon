@@ -84,13 +84,26 @@ def _runtime_admission_error(**overrides):
     }
 
 
-def test_native_temporary_refusal_crosses_real_gateway_mcp_without_redispatch():
+@pytest.mark.parametrize(
+    "overrides, expected_calls",
+    [
+        ({}, 4),
+        ({"commitState": "unknown"}, 1),
+        ({"commitState": "committed"}, 1),
+        ({"retryClass": "reconcile_first"}, 1),
+        ({"code": "AUTHORIZATION_DENIED"}, 1),
+    ],
+)
+def test_native_refusal_crosses_real_gateway_mcp_with_qualified_same_request_bound(
+    overrides,
+    expected_calls,
+):
     # This is an isolated transport reproduction of a real native refusal,
     # not an injected production deployment or a new execution permission.
     import json
     from types import SimpleNamespace
 
-    original = _runtime_admission_error()
+    original = _runtime_admission_error(**overrides)
     decoded = extract_owner_tool_error(
         SimpleNamespace(
             structured_content=None, content=[SimpleNamespace(text=json.dumps({"error": original}))]
@@ -130,12 +143,16 @@ def test_native_temporary_refusal_crosses_real_gateway_mcp_without_redispatch():
             assert result.is_error is True
             assert result.structured_content["error"] == original
             visible = result.content[0].text
-            assert "code=DEPLOYMENT_IN_PROGRESS" in visible
-            assert "commitState=not_started" in visible and "retryAfterMs=1000" in visible
-            assert "resolve-original-request-and-observe-blocker" in visible
+            if expected_calls == 4:
+                assert "code=DEPLOYMENT_IN_PROGRESS" in visible
+                assert "commitState=not_started" in visible and "retryAfterMs=1000" in visible
+                assert "resolve-original-request-and-observe-blocker" in visible
+            else:
+                assert visible == "safe generic"
             assert "PRIVATE_OWNER_DETAIL" not in visible
-            assert len(owner.calls) == 1
+            assert len(owner.calls) == expected_calls
             assert owner.calls[0][2]["clientRequestId"] == "maze-original-request"
+            assert all(call == owner.calls[0] for call in owner.calls)
 
     asyncio.run(run())
 
