@@ -212,3 +212,50 @@ class PortableBundleConsumerTests(unittest.TestCase):
             result = verify_bundle(bundle)
             self.assertEqual(result["status"], "FAIL", result)
             self.assertIn("unsafe", " ".join(result["failures"]))
+
+    def test_exact_existing_bundle_reuses_physical_delivery_without_rewrite(self):
+        self.require_native()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            request = self.producer(root / "producer")
+            bundle = root / "handoff.zip"
+            first = build_bundle(request, bundle)
+            before = bundle.stat()
+            before_digest = sha(bundle.read_bytes())
+            second = build_bundle(request, bundle)
+            after = bundle.stat()
+            self.assertEqual(second["status"], "PASS", second)
+            self.assertTrue(second["profileVerificationComplete"])
+            self.assertEqual(first["bundleSha256"], second["bundleSha256"])
+            self.assertEqual(first["fileCount"], second["fileCount"])
+            self.assertEqual(before_digest, sha(bundle.read_bytes()))
+            self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+            # A valid existing archive is not authorization for a different request.
+            changed = json.loads(request.read_bytes())
+            changed["requestId"] = "different-request"
+            request.write_text(json.dumps(changed))
+            with self.assertRaises((FileExistsError, ValueError)):
+                build_bundle(request, bundle)
+            self.assertEqual(before_digest, sha(bundle.read_bytes()))
+
+    def test_existing_bundle_does_not_hide_source_drift_or_archive_corruption(self):
+        self.require_native()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            request = self.producer(root / "producer")
+            bundle = root / "handoff.zip"
+            build_bundle(request, bundle)
+            source = root / "producer" / "asset.wav"
+            raw = source.read_bytes()
+            before = sha(bundle.read_bytes())
+            source.write_bytes(b"changed current source")
+            with self.assertRaises((ValueError, RuntimeError, FileExistsError)):
+                build_bundle(request, bundle)
+            self.assertEqual(before, sha(bundle.read_bytes()))
+            source.write_bytes(raw)
+            broken = root / "broken.zip"
+            self.modify_zip(bundle, broken, {"subject/asset.wav": b"wrong"})
+            before_broken = sha(broken.read_bytes())
+            with self.assertRaises((ValueError, FileExistsError)):
+                build_bundle(request, broken)
+            self.assertEqual(before_broken, sha(broken.read_bytes()))
