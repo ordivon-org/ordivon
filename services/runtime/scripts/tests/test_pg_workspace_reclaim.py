@@ -274,7 +274,8 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           second_success: bool = False,
                           require_owner_disposition: bool = False,
                           native_age24: bool = False,
-                          disposable: bool = False, release_driven: bool = False):
+                          disposable: bool = False, release_driven: bool = False,
+                          held_claim: bool = False, limit: int = 25):
         import argparse
         from unittest.mock import patch
         import time
@@ -303,7 +304,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             source_repo=self.repo,
             workspace_root=self.workspaces,
             min_age_hours=0 if release_driven else 4,
-            limit=25,
+            limit=limit,
             apply=apply,
             policy_file=policy_path,
             integration_ref=integration_ref,
@@ -382,6 +383,9 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 1 if job_case == "active" else 0,
             )
         }
+        if held_claim:
+            row = job_rows.get(self.workspace.name, (None, None, 0))
+            job_rows[self.workspace.name] = (row[0], row[1], row[2] + 1)
         if second_success:
             job_rows[second.name] = (future_ms - 5 * 3600 * 1000, "succeeded", 0)
         with (
@@ -963,6 +967,15 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["skipped"].get("retention_policy_changed"), 1)
         self.assertTrue(self.workspace.exists())
 
+    def test_held_consumer_does_not_occupy_bounded_close_batch(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, held_claim=True, second_success=True, limit=1,
+        )
+        self.assertEqual(report["closed"], ["ws-z-success"])
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertTrue(self.workspace.exists())
+        self.assertFalse((self.workspaces / "ws-z-success").exists())
+
     def test_real_git_apply_preserves_unmerged_source_before_native_close(self):
         report, client = self.run_operator_plan(allow=True, apply=True)
         self.assertEqual(report["closed"], [self.workspace.name])
@@ -1015,6 +1028,7 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                     base, first, overlay = (Path(temp) / name for name in ("base.env", "first.env", "overlay.env"))
                     base.write_text(
                         f"ORDIVON_PG_DSN={dsn}\nORDIVON_PG_SCHEMA={schema}\n"
+                        f"ORDIVON_PG_STORE_ROOT={temp}\n"
                         f"ORDIVON_PG_SOURCE_SHA256={'b' * 64}\n"
                     )
                     first.write_text(f"ORDIVON_PG_SOURCE_SHA256={'c' * 64}\n")
@@ -1072,6 +1086,33 @@ class NativeReclaimerWriterTests(unittest.TestCase):
                     db.execute("DELETE FROM jobs WHERE job_id='j-foreign'")
                     self.assertEqual(mod._job_projection(effective, ["ws-other"], durable=True),
                                      {"ws-other": (9999, None, 0, 1, 9999)})
+
+                    # Real scoped Claim roots: held without a Job, held after
+                    # terminal history, released in this store, and held in a
+                    # foreign store. Neither history nor the root's name is
+                    # evidence of a current consumer.
+                    for claim_id, store, wid, state in (
+                        ("held-no-job", temp, "ws-held-empty", "held"),
+                        ("held-terminal", temp, "ws-other", "held"),
+                        ("released", temp, "ws-released", "released"),
+                        ("foreign", temp + "/other", "ws-foreign", "held"),
+                    ):
+                        db.execute(
+                            "INSERT INTO workspace_consumer_claims VALUES"
+                            "(%s,'test',%s,%s,%s,'run','repo','rev','digest',%s,1,1)",
+                            (claim_id, claim_id, store, wid, state),
+                        )
+                    scope = ["ws-held-empty", "ws-other", "ws-released", "ws-foreign"]
+                    self.assertEqual(mod._jobs(effective, scope), {
+                        "ws-held-empty": (None, None, 1),
+                        "ws-other": (None, None, 1),
+                    })
+                    self.assertEqual(mod._job_projection(effective, scope, durable=True), {
+                        "ws-held-empty": (None, None, 1, 0, None),
+                        "ws-other": (9999, None, 1, 1, 9999),
+                    })
+                    db.execute("UPDATE workspace_consumer_claims SET state='released' WHERE claim_id='held-no-job'")
+                    self.assertEqual(mod._jobs(effective, ["ws-held-empty"]), {})
 
                     db.execute("UPDATE _stage_control SET promotion_allowed=false WHERE id='source'")
                     with self.assertRaisesRegex(RuntimeError, "qualified writer"):

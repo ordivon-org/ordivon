@@ -292,7 +292,7 @@ def _job_projection(
     environment: dict[str, str], workspace_ids: list[str] | set[str],
     *, durable: bool = False,
 ) -> dict[str, tuple]:
-    """Read a small PG projection; native close rechecks physical authority."""
+    """Read advisory Job and held Claim roots; native close rechecks authority."""
     import psycopg
     from psycopg import sql
     schema = environment["ORDIVON_PG_SCHEMA"]
@@ -355,6 +355,25 @@ def _job_projection(
                     if generation < count or (created is not None and last < created):
                         raise RuntimeError("inconsistent durable Workspace admission generation")
                     result[wid] = (activity, resolution, unresolved, generation, last)
+
+            # Held Claims can exist before the first Job or after the last Job
+            # settles. Exclude them before the bounded candidate batch, rather
+            # than spending every close slot on the same protected carriers.
+            # This is advisory only: NativeClose still checks the current
+            # exact store/Workspace Claim and Job roots under its PG fence.
+            store = Path(environment["ORDIVON_PG_STORE_ROOT"])
+            if not store.is_absolute():
+                raise ValueError("PG store root must be absolute")
+            held = connection.execute(sql.SQL(
+                "SELECT workspace_id, COUNT(*) FROM {}.workspace_consumer_claims "
+                "WHERE store_root=%s AND workspace_id=ANY(%s) AND state='held' "
+                "GROUP BY workspace_id"
+            ).format(sql.Identifier(schema)), (str(store.resolve(strict=True)), sorted(workspace_ids))).fetchall()
+            for wid, count in held:
+                # No-Job Claims have no Job activity or generation to invent.
+                empty = (None, None, 0, 0, None) if durable else (None, None, 0, 0, None, None)
+                row = result.get(wid, empty)
+                result[wid] = (*row[:2], row[2] + count, *row[3:])
     return result
 
 
@@ -554,8 +573,8 @@ def run(args: argparse.Namespace) -> dict:
         # never grants deletion: the Git, output, process and NativeClose gates
         # below remain mandatory. Unknown runner outcomes are still retained.
         info = recent.get(path.name, (None, None, 0))
-        last_ms,resolution,nonterminal = info
-        if nonterminal or (
+        last_ms,resolution,protected = info
+        if protected or (
             last_ms is None and resolution is not None
         ) or (
             last_ms is not None and (
@@ -610,7 +629,7 @@ def run(args: argparse.Namespace) -> dict:
         client_name="ordivon-runtime-pg-reclaim",
         timeout=20.0,
     )
-    for path, head, (last_ms, resolution, nonterminal), retention_ms, unintegrated in candidates[:args.limit]:
+    for path, head, (last_ms, resolution, protected), retention_ms, unintegrated in candidates[:args.limit]:
         close_requested = False
         try:
             workspace = client.call_tool("workspace.get", {"workspaceId":path.name,"schemaVersion":1})
@@ -621,7 +640,7 @@ def run(args: argparse.Namespace) -> dict:
                 or not eligible(
                     now_ms=now,created_ms=workspace.get("createdAtMs"),
                     latest_job_ms=last_ms, latest_resolution=resolution,
-                    unresolved=nonterminal, min_age_ms=retention_ms,
+                    unresolved=protected, min_age_ms=retention_ms,
                 )):
                 skip("runtime_authority_not_eligible");continue
             digest=workspace.get("sourceStateDigest")
@@ -688,7 +707,7 @@ def run(args: argparse.Namespace) -> dict:
                     "lastCreatedMs": row[4] if row else None,
                 }
             elif _jobs(env, [path.name]).get(path.name, (None, None, 0)) != (
-                last_ms, resolution, nonterminal
+                last_ms, resolution, protected
             ):
                 skip("job_activity_changed_at_close");continue
             close_requested = True
