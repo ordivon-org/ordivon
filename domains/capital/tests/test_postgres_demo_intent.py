@@ -138,3 +138,28 @@ def test_actual_pg_cli_stage_and_policy_blocks_provider_post(monkeypatch, tmp_pa
     with pytest.raises(OkxDemoError, match="not admitted"):
         main(["--request", str(file)])
     assert PostgresDemoIntentStore(DSN).inspect("demo:one")["state"] == "STAGED"
+
+
+def test_cli_inspect_existing_unknown_intent_with_read_only_transaction(
+    monkeypatch, tmp_path, capsys,
+):
+    from psycopg.conninfo import make_conninfo
+
+    from ordivon_capital.trading.okx_demo_execution import main
+
+    assert DSN
+    store = PostgresDemoIntentStore(DSN)
+    staged = store.stage(_intent())
+    store.claim_once("demo:one", staged["digest"])
+    # An ACK might already exist at the external provider. Do not try to find it here.
+    read_dsn = make_conninfo(DSN, options="-c default_transaction_read_only=on")
+    monkeypatch.setenv("ORDIVON_CAPITAL_PG_DSN", read_dsn)
+    monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+    request = tmp_path / "inspect.json"
+    request.write_text(json.dumps({
+        "schemaVersion": 1, "operation": "INSPECT_INTENT", "intentId": "demo:one",
+    }))
+    assert main(["--request", str(request)]) == 0
+    observed = json.loads(capsys.readouterr().out)
+    assert observed == store.inspect("demo:one")
+    assert (observed["state"], observed["providerOrderId"]) == ("EFFECT_UNKNOWN", None)
