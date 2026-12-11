@@ -47,6 +47,77 @@ class QualifiedObservationTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("ORDIVON_TEMPORAL_TEST_SERVER"), "native dev server not selected")
 class NativeTemporalWaitTests(unittest.TestCase):
+    def test_native_launcher_returns_before_worker_and_rejects_identity_drift(self):
+        import json
+        import uuid
+
+        from temporalio import activity
+        from temporalio.testing import WorkflowEnvironment
+        from temporalio.worker import Worker
+
+        async def scenario():
+            async with await WorkflowEnvironment.start_local(
+                dev_server_existing_path=os.environ["ORDIVON_TEMPORAL_TEST_SERVER"]
+            ) as env:
+                request_id = str(uuid.uuid7())
+                address = env.client.service_client.config.target_host
+                script = Path(__file__).resolve().parents[1] / "scripts" / "temporal_agent_automation_launch.py"
+
+                async def launch(*extra):
+                    proc = await asyncio.create_subprocess_exec(
+                        sys.executable, str(script),
+                        "--operation", "github-merge-wait",
+                        "--wait-request-id", request_id,
+                        "--pr-number", "3569", "--head-sha", HEAD,
+                        "--wait-timeout-seconds", "60", "--wait-interval-seconds", "2",
+                        "--address", address, "--task-queue", "launcher-wait",
+                        *extra, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    )
+                    try:
+                        out, err = await asyncio.wait_for(proc.communicate(), 15)
+                    except TimeoutError:
+                        proc.kill()
+                        await proc.wait()
+                        raise
+                    return proc.returncode, out.decode(), err.decode()
+
+                # No Worker exists yet. A blocking result wait cannot pass.
+                code, out, err = await launch()
+                assert code == 0, err
+                first = json.loads(out)
+                assert first["disposition"] == "admitted" and first["runId"]
+                code, out, err = await launch()
+                assert code == 0, err
+                again = json.loads(out)
+                assert again["disposition"] == "existing"
+                assert again["runId"] == first["runId"]
+                assert again["workflowId"] == first["workflowId"]
+                for change in (("--head-sha", "c" * 40),
+                               ("--wait-timeout-seconds", "61"),
+                               ("--task-queue", "other-queue")):
+                    code, out, err = await launch(*change)
+                    assert code != 0 and "identity" in err, (code, out, err)
+                calls = []
+
+                @activity.defn(name=GITHUB_PR_OBSERVE_ACTIVITY)
+                async def fixture(value: GitHubMergeWaitInput) -> dict:
+                    calls.append(value)
+                    return qualify_observation(value, raw("CLOSED"))
+
+                async with Worker(env.client, task_queue="launcher-wait",
+                                  workflows=[GitHubMergeWaitWorkflow], activities=[fixture]):
+                    handle = env.client.get_workflow_handle(first["workflowId"], run_id=first["runId"])
+                    result = await asyncio.wait_for(handle.result(), 15)
+                    assert result["standing"] == "CLOSED"
+                    assert calls == [INPUT]
+                code, out, err = await launch()
+                assert code == 0, err
+                final = json.loads(out)
+                assert final["disposition"] == "existing" and final["runId"] == first["runId"]
+                print("NONBLOCKING_NATIVE_LAUNCH exact replay, 3 identity conflicts refused, one Activity", flush=True)
+
+        asyncio.run(scenario())
+
     def test_timer_releases_activity_and_survives_worker_restart(self):
         from temporalio import activity
         from temporalio.testing import WorkflowEnvironment
