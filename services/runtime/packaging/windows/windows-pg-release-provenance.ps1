@@ -10,7 +10,8 @@ function Get-OrdivonWindowsPgReleaseProvenance {
         [Parameter(Mandatory=$true)][string]$LauncherPath,
         [Parameter(Mandatory=$true)][string]$ExpectedRuntimeSha256,
         [Parameter(Mandatory=$true)][string]$ExpectedLauncherSha256,
-        [string]$ExpectedManifestSha256
+        [string]$ExpectedManifestSha256,
+        [string]$PackageRoot
     )
     if ($ExpectedSourceCommit -cnotmatch '^[0-9a-f]{40}$') {
         throw 'Windows PG release source commit must be one exact lowercase Git SHA-1.'
@@ -90,6 +91,72 @@ function Get-OrdivonWindowsPgReleaseProvenance {
             throw ('Windows PG release manifest '+$label+' bytes differ from the selected commitment.')
         }
     }
+    # Complete package proof for the independent staged release consumer.
+    # The older two-image projection remains a separate, narrower contract.
+    if ($PSBoundParameters.ContainsKey('PackageRoot')) {
+        if (-not $PSBoundParameters.ContainsKey('ExpectedManifestSha256')) {
+            throw 'Complete package verification requires a bound manifest digest.'
+        }
+        $root=(Resolve-Path -LiteralPath $PackageRoot -ErrorAction Stop).Path
+        $packageFiles=@(
+            'ordivon-runtime-pg.exe',
+            'ordivon-windows-pg-job-launcher.exe',
+            'ordivon-windows-privileged-broker.exe',
+            'packaging/windows/materialize-ordivon-runtime-service.ps1',
+            'packaging/windows/activate-ordivon-runtime-pg-service.ps1',
+            'packaging/windows/windows-pg-release-provenance.ps1',
+            'scripts/windows-native-runtime-pg-acceptance.ps1'
+        )
+        if ($files.Count -ne $packageFiles.Count) { throw 'Unexpected Windows PG package inventory.' }
+        if ([IO.Path]::GetFullPath($resolved) -ine [IO.Path]::GetFullPath((Join-Path $root 'manifest.json'))) {
+            throw 'Manifest is outside the selected package.'
+        }
+        if ([IO.Path]::GetFullPath($RuntimePath) -ine [IO.Path]::GetFullPath((Join-Path $root $packageFiles[0])) -or
+            [IO.Path]::GetFullPath($LauncherPath) -ine [IO.Path]::GetFullPath((Join-Path $root $packageFiles[1]))) {
+            throw 'Native images must belong to the selected package.'
+        }
+        $rootItem=Get-Item -LiteralPath $root -Force
+        if (-not $rootItem.PSIsContainer -or ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Invalid package directory.'
+        }
+        $directoryEntries=@{
+            ''=@('manifest.json','ordivon-runtime-pg.exe','ordivon-windows-pg-job-launcher.exe','ordivon-windows-privileged-broker.exe','packaging','scripts')
+            'packaging'=@('windows')
+            'packaging/windows'=@('materialize-ordivon-runtime-service.ps1','activate-ordivon-runtime-pg-service.ps1','windows-pg-release-provenance.ps1')
+            'scripts'=@('windows-native-runtime-pg-acceptance.ps1')
+        }
+        foreach ($relative in @('','packaging','packaging/windows','scripts')) {
+            $folder=if ($relative -eq '') {$root} else {Join-Path $root $relative}
+            $directory=Get-Item -LiteralPath $folder -Force
+            if (-not $directory.PSIsContainer -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Unsafe package directory.'
+            }
+            $entries=@(Get-ChildItem -LiteralPath $folder -Force)
+            $expected=$directoryEntries[$relative]
+            if ($entries.Count -ne $expected.Count -or @($entries | Where-Object {$_.Name -cnotin $expected}).Count -ne 0) {
+                throw 'Unexpected Windows PG package directory inventory.'
+            }
+        }
+        foreach ($name in $packageFiles) {
+            $entry=Get-ExactManifestFile $name
+            $file=$root
+            $parts=$name.Split('/')
+            for ($i=0;$i -lt $parts.Count;$i++) {
+                $file=Join-Path $file $parts[$i]
+                $item=Get-Item -LiteralPath $file -Force
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    ($item.PSIsContainer -ne ($i -lt ($parts.Count-1)))) {
+                    throw ('Unsafe package member: '+$name)
+                }
+            }
+            if ([string]$entry.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                ($entry.size -isnot [int] -and $entry.size -isnot [long]) -or
+                $entry.size -lt 0 -or $item.Length -ne [int64]$entry.size -or
+                (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256) {
+                throw ('Package member commitment differs: '+$name)
+            }
+        }
+    }
     [pscustomobject]@{
         truthRole='builder-manifest-claim-bound-to-exact-bytes-not-reproducible-build-proof'
         sourceCommitClaim=[string]$manifest.source.commit
@@ -97,5 +164,71 @@ function Get-OrdivonWindowsPgReleaseProvenance {
         runtimeSourceArchiveSha256=[string]$manifest.source.runtimeSourceArchiveSha256
         cargoLockSha256=[string]$manifest.source.cargoLockSha256
         manifestSha256=$manifestSha
+        completePackageVerified=$PSBoundParameters.ContainsKey('PackageRoot')
+        packageFiles=$(if ($PSBoundParameters.ContainsKey('PackageRoot')) { $packageFiles } else { @() })
     }
+}
+
+
+# Materialize an immutable, complete candidate without touching SCM, PG,
+# credentials or the currently installed service. An operator-owned directory
+# is a precondition; this function neither grants permissions nor authorizes
+# a release effect. Source attestation must be checked by the caller.
+function Stage-OrdivonWindowsPgReleaseCandidate {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$PackageRoot,
+        [Parameter(Mandatory=$true)][string]$CandidateRoot,
+        [Parameter(Mandatory=$true)][string]$ExpectedSourceCommit,
+        [Parameter(Mandatory=$true)][string]$ExpectedManifestSha256,
+        [Parameter(Mandatory=$true)][string]$ExpectedRuntimeSha256,
+        [Parameter(Mandatory=$true)][string]$ExpectedLauncherSha256
+    )
+    $ErrorActionPreference='Stop'
+    $source=(Resolve-Path -LiteralPath $PackageRoot).Path
+    $destination=(Resolve-Path -LiteralPath $CandidateRoot).Path
+    $parent=Get-Item -LiteralPath $destination -Force
+    if (-not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Invalid candidate root.'
+    }
+    $argsForProof=@{
+        PackageRoot=$source;ManifestPath=(Join-Path $source 'manifest.json')
+        ExpectedSourceCommit=$ExpectedSourceCommit;ExpectedManifestSha256=$ExpectedManifestSha256
+        RuntimePath=(Join-Path $source 'ordivon-runtime-pg.exe')
+        LauncherPath=(Join-Path $source 'ordivon-windows-pg-job-launcher.exe')
+        ExpectedRuntimeSha256=$ExpectedRuntimeSha256;ExpectedLauncherSha256=$ExpectedLauncherSha256
+    }
+    $proof=Get-OrdivonWindowsPgReleaseProvenance @argsForProof
+    $target=Join-Path $destination $ExpectedSourceCommit
+    function Get-StagedPackageProof([string]$Path) {
+        $parameters=@{} + $argsForProof
+        $parameters.PackageRoot=$Path
+        $parameters.ManifestPath=Join-Path $Path 'manifest.json'
+        $parameters.RuntimePath=Join-Path $Path 'ordivon-runtime-pg.exe'
+        $parameters.LauncherPath=Join-Path $Path 'ordivon-windows-pg-job-launcher.exe'
+        Get-OrdivonWindowsPgReleaseProvenance @parameters
+    }
+    if (Test-Path -LiteralPath $target) {
+        # Response-loss recovery is read-only. Existing different bytes must
+        # not be replaced or be reported as an equivalent candidate.
+        $existing=Get-StagedPackageProof $target
+        return [pscustomobject]@{candidatePath=$target;manifestSha256=$existing.manifestSha256;
+            sourceCommit=$existing.sourceCommitClaim;completePackageVerified=$true;
+            stagedFiles=(@($existing.packageFiles).Count+1);serviceChanged=$false;replayed=$true}
+    }
+    $scratch=Join-Path $destination ('.staging-'+[Guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $scratch) { throw 'Candidate staging collision.' }
+    $null=[IO.Directory]::CreateDirectory($scratch)
+    # Keep interrupted scratch data for independent reconciliation. It is not a
+    # candidate until the complete proof and same-volume directory move succeed.
+    foreach ($name in (@($proof.packageFiles)+@('manifest.json'))) {
+        $file=Join-Path $scratch $name
+        $null=[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.File]::Copy((Join-Path $source $name),$file,$false)
+    }
+    $staged=Get-StagedPackageProof $scratch
+    [IO.Directory]::Move($scratch,$target)
+    [pscustomobject]@{candidatePath=$target;manifestSha256=$staged.manifestSha256;
+        sourceCommit=$staged.sourceCommitClaim;completePackageVerified=$true;
+        stagedFiles=(@($staged.packageFiles).Count+1);serviceChanged=$false;replayed=$false}
 }
