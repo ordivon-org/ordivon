@@ -282,6 +282,26 @@ def _as_rows(value: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _normalize_usdm_order_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One USD-M order row, from open orders or an exact order-status lookup."""
+    return {
+        'venueOrderId': str(row.get('order_id')) if row.get('order_id') is not None else None,
+        'clientOrderId': row.get('client_order_id'),
+        'instrumentId': row.get('symbol'),
+        'side': row.get('side'),
+        'positionSide': row.get('position_side'),
+        'orderType': row.get('type'),
+        'timeInForce': row.get('time_in_force'),
+        'status': row.get('status'),
+        'reduceOnly': row.get('reduce_only'),
+        'closePosition': row.get('close_position'),
+        'originalQty': _d(row.get('orig_qty', '0'), 'binance_usdm.orig_qty'),
+        'executedQty': _d(row.get('executed_qty', '0'), 'binance_usdm.executed_qty'),
+        'price': _d(row.get('price', '0'), 'binance_usdm.price'),
+        'venueTimestampMs': row.get('update_time') or row.get('time'),
+    }
+
+
 def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(envelope, dict):
         raise PrivateRealityError('Binance USD-M observer envelope must be an object')
@@ -368,22 +388,16 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
 
     open_orders = []
     for row in order_rows:
-        open_orders.append({
-            'venueOrderId': str(row.get('order_id')) if row.get('order_id') is not None else None,
-            'clientOrderId': row.get('client_order_id'),
-            'instrumentId': row.get('symbol'),
-            'side': row.get('side'),
-            'positionSide': row.get('position_side'),
-            'orderType': row.get('type'),
-            'timeInForce': row.get('time_in_force'),
-            'status': row.get('status'),
-            'reduceOnly': row.get('reduce_only'),
-            'closePosition': row.get('close_position'),
-            'originalQty': _d(row.get('orig_qty', '0'), 'binance_usdm.orig_qty'),
-            'executedQty': _d(row.get('executed_qty', '0'), 'binance_usdm.executed_qty'),
-            'price': _d(row.get('price', '0'), 'binance_usdm.price'),
-            'venueTimestampMs': row.get('update_time') or row.get('time'),
-        })
+        open_orders.append(_normalize_usdm_order_row(row))
+
+    exact = envelope.get('exactLookup') if isinstance(envelope.get('exactLookup'), dict) else None
+    order_history: list[dict[str, Any]] = []
+    if exact is not None and exact.get('orderFound') is True:
+        if isinstance(calls.get('query_order'), dict) and calls['query_order'].get('ok') is True:
+            looked_up = _sdk_data(calls.get('query_order'))
+            if isinstance(looked_up, dict):
+                order_history.append(_normalize_usdm_order_row(looked_up))
+
 
     fills = []
     for row in trade_rows:
@@ -421,7 +435,8 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': positions,
         'openOrders': open_orders,
-        'orderHistory': [],
+        'orderHistory': order_history,
+        'exactLookup': exact,
         'fills': fills,
         'coverage': {
             'accountComplete': isinstance(account, dict),

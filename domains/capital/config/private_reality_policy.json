@@ -71,6 +71,9 @@
       "credentialCarrierStanding": "ACTIVE_RUNTIME_INPUT_AUTHORITY",
       "expectedDigestStanding": "CALLER_COMMITMENT_MISSING",
       "normalizer": "src/ordivon_capital/trading/private_reality.py::normalize_binance_usdm_observer",
+      "optionalQueries": [
+        "query_order"
+      ],
       "permissionStanding": "PENDING_FRESH_PROVIDER_VERIFICATION",
       "privateCaptureImplementation": "src/ordivon_capital/trading/binance_usdm_private_capture.py",
       "productEligibilityStanding": "PENDING_PROVIDER_VERIFICATION",

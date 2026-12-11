@@ -98,6 +98,11 @@ def reconcile_fix_intent(
     reality: dict[str, Any],
     exact_lookup: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # A snapshot may carry its own provider-attested, client-order-scoped lookup;
+    # use it unless the caller supplies a different one.
+    if exact_lookup is None and isinstance(reality.get('exactLookup'), dict):
+        exact_lookup = reality['exactLookup']
+
     if intent.get('protocol') != 'FIX.4.4' or intent.get('msgType') != 'D':
         raise ReconciliationError('intent must be FIX 4.4 NewOrderSingle')
     venue=str(intent.get('exDestination') or '').upper()
