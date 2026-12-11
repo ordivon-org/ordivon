@@ -382,6 +382,7 @@ mod native_allocation_scope_tests {
                                             memory_bytes,
                                             pids,
                                             io_intensive: false,
+                                            exclusive_gpu_uuid: None,
                                         };
                                         let memory_free =
                                             (32_u64 * 1024 * 1024).saturating_sub(unspent_memory);
