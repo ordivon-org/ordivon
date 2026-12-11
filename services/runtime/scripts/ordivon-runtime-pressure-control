@@ -392,12 +392,13 @@ def cycle_pg(args: argparse.Namespace) -> dict[str, object]:
                                     "--receipt-root", str(receipt / "reclaim"),
                                     "--lock-file", str(args.reclaim_lock_file),
                                     "--policy-file", str(args.retention_policy_file),
-                                    "--min-age-hours", "4", "--limit", "25"])
+                                    "--min-age-hours", "24", "--native-age24", "--limit", "25"])
                     report = run_json(command, (0, 2))
                     reports.append(report)
                     if (report.get("kind") != "ordivon.pg-native-workspace-reclaim"
                             or report.get("applied") is not True
                             or report.get("requireOwnerDisposition") is not True
+                            or report.get("nativeAge24") is not True
                             or not isinstance(report.get("receipt"), str)
                             or not isinstance(report.get("closed"), list)
                             or report.get("errors") != []):
