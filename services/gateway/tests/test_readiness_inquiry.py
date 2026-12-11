@@ -291,6 +291,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             versioned = {
                 "capability.inquire",
                 "execution.get",  # native Attempt and scheduling evidence
+                "execution.submit",  # native resource budget and access lease
                 "skills.call",
                 "attention.ack",
                 "attention.delta",
@@ -309,7 +310,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
                 for t in tools
                 if t.name not in versioned
             ]
-            assert len(previous) == 29
+            assert len(previous) == 28
             records = [
                 {
                     "name": t["name"],
@@ -326,7 +327,7 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             )
             digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
             assert (
-                digest == "sha256:ebf38fcc4b539e2b0260ac3f289f9e10860980182194dbcdaecdf7006d10ff92"
+                digest == "sha256:dca3b901ea54616d8d7b93c81509a45d4cb20306082fd18aaa91b653ef848a6f"
             )
 
     asyncio.run(scenario())

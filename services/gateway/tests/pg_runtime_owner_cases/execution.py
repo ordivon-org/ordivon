@@ -97,12 +97,14 @@ async def verify_direct_execution(
 ) -> tuple[str, ExecutionReceipt]:
     request_id = "gateway-native-" + secrets.token_hex(6)
     output = "GATEWAY_NATIVE_PG_" + request_id
+    budget = {"scheduling": {"workspaceAccess": {"readOnly": True}}}
     receipt = await gateway.execution_submit(
         capability="execution.linux",
         request_id=request_id,
         workspace_id="ws-gateway-native",
         executable="/usr/bin/printf",
         args=[output],
+        budget=budget,
     )
     assert receipt.native_id.startswith("job-")
     assert receipt.owner_id == "runtime.linux"
@@ -112,8 +114,14 @@ async def verify_direct_execution(
         workspace_id="ws-gateway-native",
         executable="/usr/bin/printf",
         args=[output],
+        budget=budget,
     )
     assert again.native_id == receipt.native_id
+    native = await caller.call_tool(
+        "runtime.linux", "job.get", {"schemaVersion": 1, "jobId": receipt.native_id}
+    )
+    assert native["scheduling"]["request"]["workspaceAccess"]["readOnly"] is True
+    print("NATIVE_PG_GATEWAY_SCOPE_EXACT_REPLAY_PASS")
     resolution = await gateway.execution_resolve(
         capability="execution.linux",
         request_id=request_id,
