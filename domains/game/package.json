@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Game factory source queries and native composition consumer tests",
   "engines": {
-    "node": "26.14.0"
+    "node": "26.15.0"
   },
   "scripts": {
     "bootstrap": "pnpm install --offline --frozen-lockfile",
@@ -23,5 +23,5 @@
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2"
   },
-  "packageManager": "pnpm@12.26.0"
+  "packageManager": "pnpm@12.29.0"
 }
