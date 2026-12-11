@@ -11,7 +11,7 @@ inductive Verdict where
 
 -- Two optional abstract digests. A missing authoritative binding or
 -- observation is not evidence of a mismatch.
-def digestVerdict (declared observed : Option Nat) : Verdict :=
+def digestVerdict {α : Type} [DecidableEq α] (declared observed : Option α) : Verdict :=
   match declared, observed with
   | some expected, some actual =>
     if expected = actual then .verified else .falsified
@@ -62,6 +62,28 @@ theorem falsified_requires_two_different_observed_digests
       by_cases hEqual : d = o
       · simp [digestVerdict, hEqual] at h
       · exact ⟨d, o, rfl, rfl, hEqual⟩
+
+-- Any injective change of representation preserves the three verdicts.
+-- No claim is made that a physical hash function is injective.
+theorem digestVerdict_representation_transport
+    {α β : Type} [DecidableEq α] [DecidableEq β]
+    (f : α → β) (injective : ∀ a b, f a = f b → a = b)
+    (declared observed : Option α) :
+    digestVerdict (declared.map f) (observed.map f) =
+      digestVerdict declared observed := by
+  cases declared with
+  | none => cases observed <;> rfl
+  | some a =>
+    cases observed with
+    | none => rfl
+    | some b =>
+      by_cases h : a = b
+      · subst b
+        simp [digestVerdict]
+      · have hf : f a ≠ f b := fun he => h (injective a b he)
+        simp [digestVerdict, h, hf]
+
+#print axioms digestVerdict_representation_transport
 
 -- Committed metadata observation is a local-only all-or-nothing read.
 -- A promised remote object is not a locally observed blob. Acquisition is
