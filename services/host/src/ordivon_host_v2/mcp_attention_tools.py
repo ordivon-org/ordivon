@@ -13,8 +13,12 @@ from .attention_contracts import (
     SubscriptionResponse,
 )
 from .attention_store import AttentionStore
+from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES
 from .mcp_domain_errors import _project_domain_errors
-from .wire_common import ExactCursorWire
+from .wire_common import (
+    ExactCursorWire,
+    HostCollectionBytes,
+)
 
 
 def register_attention_tools(
@@ -47,7 +51,7 @@ def register_attention_tools(
         afterTargetKind: str | None = None,
         afterTargetRef: str | None = None,
         limit: int = 200,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> SubscriptionListResponse:
         return attention.list_subscriptions(
             actorRef,
@@ -76,14 +80,19 @@ def register_attention_tools(
     @mcp.tool(name="attention.get")
     @_project_domain_errors
     def attention_get(
-        actorRef: str, limit: int = 100, maxBytes: int = 262_144
+        actorRef: str,
+        limit: int = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionDeltaResponse:
         return attention.get(actorRef, limit=limit, max_bytes=maxBytes)
 
     @mcp.tool(name="attention.delta")
     @_project_domain_errors
     def attention_delta(
-        actorRef: str, afterSequence: ExactCursorWire, limit: int = 100, maxBytes: int = 262_144
+        actorRef: str,
+        afterSequence: ExactCursorWire,
+        limit: int = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionDeltaResponse:
         return attention.delta(
             actorRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
@@ -95,7 +104,7 @@ def register_attention_tools(
         actorRef: str,
         afterSequence: ExactCursorWire | None = None,
         limit: int = 100,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionReentryResponse:
         return attention.reentry(
             actorRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes

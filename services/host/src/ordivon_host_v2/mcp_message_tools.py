@@ -11,6 +11,10 @@ from .collaboration_inputs import (
     MessageRelationInput,
     MessageRelationKind,
 )
+from .collection_pagination import (
+    DEFAULT_COLLECTION_MAX_BYTES,
+    DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
+)
 from .mcp_domain_errors import _project_domain_errors
 from .social_contracts import (
     MessageReadResponse,
@@ -20,7 +24,13 @@ from .social_contracts import (
     MessageSearchResponse,
 )
 from .social_store import SocialStore
-from .wire_common import ExactCursorWire, NonnegativeHostInteger, PositivePostgresReadSelector
+from .wire_common import (
+    ExactCursorWire,
+    HostCollectionBytes,
+    HostMessageCollectionBytes,
+    NonnegativeHostInteger,
+    PositivePostgresReadSelector,
+)
 
 
 def register_message_tools(
@@ -79,7 +89,7 @@ def register_message_tools(
         topicRef: str | None = None,
         beforeSequence: PositivePostgresReadSelector | None = None,
         limit: int = 50,
-        maxBytes: int = 524_288,
+        maxBytes: HostMessageCollectionBytes = DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     ) -> MessageSearchResponse:
         return social.search_messages(
             query,
@@ -122,7 +132,7 @@ def register_message_tools(
         | None = None,
         afterChangeSequence: ExactCursorWire = 0,
         limit: int = 100,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> MessageRelationsResponse:
         return social.list_message_relations(
             messageRef,

@@ -4,6 +4,12 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from .collection_pagination import (
+    MAX_COLLECTION_MAX_BYTES,
+    MIN_COLLECTION_MAX_BYTES,
+    MIN_MESSAGE_COLLECTION_MAX_BYTES,
+    MIN_SPACE_MAX_BYTES,
+)
 from .postgres_bounds import HOST_WIRE_INT_MAX, POSTGRES_BIGINT_MAX
 
 AdmissionWire = Literal["committed", "existing"]
@@ -15,3 +21,16 @@ NonnegativeHostInteger = Annotated[int, Field(strict=True, ge=0, le=HOST_WIRE_IN
 # Search ceilings are SQL selectors, not persisted or echoed JCS coordinates.
 PositivePostgresReadSelector = Annotated[int, Field(strict=True, ge=1, le=POSTGRES_BIGINT_MAX)]
 ExactCursorWire = NonnegativeHostInteger
+
+
+# Response budgets share the owner pagination bounds. Publish them in tools/list
+# so clients need not discover legal inputs through failed database operations.
+HostCollectionBytes = Annotated[
+    int, Field(strict=True, ge=MIN_COLLECTION_MAX_BYTES, le=MAX_COLLECTION_MAX_BYTES)
+]
+HostMessageCollectionBytes = Annotated[
+    int, Field(strict=True, ge=MIN_MESSAGE_COLLECTION_MAX_BYTES, le=MAX_COLLECTION_MAX_BYTES)
+]
+HostSpaceBytes = Annotated[
+    int, Field(strict=True, ge=MIN_SPACE_MAX_BYTES, le=MAX_COLLECTION_MAX_BYTES)
+]

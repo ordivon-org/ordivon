@@ -6,8 +6,10 @@ from typing import Annotated, Literal
 from mcp.server import MCPServer
 from pydantic import Field
 
+from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES
 from .mcp_domain_errors import _project_domain_errors
 from .postgres_bounds import HOST_WIRE_INT_MAX
+from .wire_common import HostCollectionBytes
 from .work_contracts import WorkListResponse, WorkResponse
 from .work_inputs import WorkCreateInput, WorkSnapshotInput, WorkState
 from .work_store import WorkStore
@@ -54,7 +56,7 @@ def register_work_tools(
         limit: PositiveWorkListLimit = 50,
         beforeUpdatedAt: str | None = None,
         beforeWorkRef: str | None = None,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> WorkListResponse:
         return work.list_works(
             state=state,

@@ -7,6 +7,10 @@ from uuid import UUID
 from mcp.server import MCPServer
 
 from .collaboration_inputs import TopicInput
+from .collection_pagination import (
+    DEFAULT_COLLECTION_MAX_BYTES,
+    DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
+)
 from .mcp_domain_errors import _project_domain_errors
 from .social_contracts import (
     TopicCursorResponse,
@@ -15,7 +19,12 @@ from .social_contracts import (
     TopicResumeResponse,
 )
 from .social_store import SocialStore
-from .wire_common import ExactCursorWire, NonnegativeHostInteger
+from .wire_common import (
+    ExactCursorWire,
+    HostCollectionBytes,
+    HostMessageCollectionBytes,
+    NonnegativeHostInteger,
+)
 
 
 def register_topic_tools(
@@ -62,7 +71,8 @@ def register_topic_tools(
             expected_state=expectedState,
             expected_high_sequence=expectedHighSequence,
             client_request_id=(
-                request_id("topic-state-set", request) if clientRequestId is None
+                request_id("topic-state-set", request)
+                if clientRequestId is None
                 else request_id("topic-state-intent", [actorRef, str(clientRequestId)])
             ),
         )
@@ -73,7 +83,7 @@ def register_topic_tools(
         spaceRef: str,
         afterTopicRef: str | None = None,
         limit: int = 100,
-        maxBytes: int = 262_144,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
         includeArchived: bool = False,
     ) -> TopicListResponse:
         return social.list_topics(
@@ -108,7 +118,7 @@ def register_topic_tools(
         topicRef: str,
         afterSequence: ExactCursorWire = 0,
         limit: int = 50,
-        maxBytes: int = 524_288,
+        maxBytes: HostMessageCollectionBytes = DEFAULT_MESSAGE_COLLECTION_MAX_BYTES,
     ) -> TopicResumeResponse:
         return social.resume_topic(
             topicRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
