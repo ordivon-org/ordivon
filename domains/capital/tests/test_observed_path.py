@@ -1,6 +1,7 @@
 """Falsifiers for observed-mark path metrics (not broker executions)."""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -61,6 +62,7 @@ class ObservedPathTests(unittest.TestCase):
                  "--input", str(path), "--side", "short", "--delay", "0",
                  "--stop", ".1", "--target", ".4"],
                 capture_output=True, text=True, check=True,
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")},
             )
             data = json.loads(r.stdout)
             self.assertEqual(data["effectBoundary"], "RESEARCH_ONLY")
