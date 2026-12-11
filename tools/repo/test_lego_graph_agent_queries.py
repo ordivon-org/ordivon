@@ -487,6 +487,121 @@ def test_native_batch_lego_inspection_shares_cut_and_preserves_response(monkeypa
     assert json.loads(capsys.readouterr().out) == expected[:2]
 
 
+
+def test_native_module_manifest_query_preserves_declared_identity_and_entrypoints(tmp_path):
+    import subprocess
+
+    cases = (
+        ("packages/composition/pyproject.toml", "python", "ordivon-composition",
+         "ordivon-interface-contract", "jsonschema>=4.26,<5"),
+        ("apps/web/package.json", "node", "@ordivon/web", "typecheck", "fastify"),
+        ("services/runtime/crates/ordivon-runtime-core/Cargo.toml", "cargo",
+         "ordivon-runtime-core", "ordivon-runtime-runner", "serde"),
+    )
+    def git(*args, input=None):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), *args], input=input,
+            env=module._source_git_env(), stderr=subprocess.PIPE,
+        ).decode().strip()
+    git("init", "-q")
+    for path, ecosystem, name, entrypoint, dependency in cases:
+        raw = (ROOT / path).read_bytes()
+        oid = git("hash-object", "-w", "--stdin", input=raw)
+        identity = "100644:blob:" + oid
+        declaration = module._project_native_module_source(tmp_path, path, identity)
+        assert declaration["ecosystem"] == ecosystem
+        assert declaration["name"] == name
+        assert declaration["sourceIdentity"] == identity
+        assert declaration["standing"] == "NATIVE_MANIFEST_DECLARATION_ONLY"
+        assert entrypoint in declaration["declaredEntrypoints"]
+        assert dependency in declaration["declaredDependencies"]
+        if ecosystem == "cargo":
+            assert declaration["version"] == {"workspace": True}
+        for invalid in (None, "120000:blob:" + oid, "160000:commit:" + oid):
+            assert module._project_native_module_source(tmp_path, path, invalid) is None
+        assert module._project_native_module_source(tmp_path, "notes.toml", identity) is None
+
+
+def test_native_module_manifest_existing_consumer_at_disposable_source_cut(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), *args], env=module._source_git_env(),
+            stderr=subprocess.PIPE,
+        ).decode().strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Native module fixture")
+    git("config", "user.email", "fixture@local.invalid")
+    plan_path = "packages/composition/planning/lego-plan-r1.json"
+    plan = json.loads((ROOT / plan_path).read_bytes())
+    paths = {
+        plan_path, "tools/repo/owners.toml",
+        "packages/composition/pyproject.toml", "apps/web/package.json",
+        "services/runtime/crates/ordivon-runtime-core/Cargo.toml",
+        *module.validate_owner_lego_source_evidence(ROOT, plan_path, plan),
+    }
+    for relative in paths:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / relative).read_bytes())
+    (tmp_path / "tools/repo/check_architecture_docs.py").write_text(
+        f"OWNER_LEGO_PLANS = ({plan_path!r},)" + chr(10)
+    )
+    git("add", ".")
+    git("commit", "-qm", "native manifest consumer fixture")
+    cut = git("rev-parse", "HEAD")
+    cases = [
+        ("packages/composition/pyproject.toml", "ordivon-composition"),
+        ("apps/web/package.json", "@ordivon/web"),
+        ("services/runtime/crates/ordivon-runtime-core/Cargo.toml", "ordivon-runtime-core"),
+    ]
+    for path, name in cases:
+        result = module.inspect_owner_source_path(
+            source_revision=cut, source_path=path, root=tmp_path,
+        )
+        assert result["nativeModuleDeclaration"]["name"] == name
+        assert result["sourceCut"] == cut
+        assert result["ownerPartitions"]
+        assert result["consumerProofStanding"] == "UNKNOWN"
+        assert result["proofReuseAdmissible"] is False
+        assert result["nativeModuleDeclaration"]["sourceIdentity"] == result["sourceIdentity"]
+        # Uncommitted package content is not an immutable declaration.
+        (tmp_path / path).write_text("uncommitted invalid data")
+        assert module.inspect_owner_source_path(
+            source_revision=cut, source_path=path, root=tmp_path,
+        ) == result
+    missing = module.inspect_owner_source_path(
+        source_revision=cut, source_path="apps/web/missing/package.json", root=tmp_path,
+    )
+    assert missing["nativeModuleDeclaration"] is None
+    assert missing["consumerProofStanding"] == "UNKNOWN"
+
+
+def test_native_module_projection_preserves_dynamic_python_unknown(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+
+    def project(raw):
+        oid = subprocess.check_output(
+            ["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"],
+            input=raw,
+        ).decode().strip()
+        return module._project_native_module_source(
+            tmp_path, "pyproject.toml", "100644:blob:" + oid,
+        )
+
+    dynamic = project(b'[project]\nname="example"\ndynamic=["version","dependencies"]\n')
+    assert dynamic["version"] is None
+    assert dynamic["declaredDependencies"] is None
+    assert dynamic["dynamicFields"] == ["version", "dependencies"]
+    static = project(b'[project]\nname="example"\nversion="1.0"\n')
+    assert static["declaredDependencies"] == []
+    assert project(b'[project]\nname="example"\ndependencies=[1]\n') is None
+
+
 def test_native_batch_source_paths_matches_single_consumer(monkeypatch, capsys):
     import subprocess
 
