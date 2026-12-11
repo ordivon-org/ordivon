@@ -130,11 +130,11 @@ with tempfile.TemporaryDirectory(prefix="arch-source-", dir=root) as temporary:
             }
         for partition, (package, entries) in source_packages.items():
             package_source = work / (partition + "-source")
-            for relative, mode in entries.items():
+            for relative, file_mode in entries.items():
                 target = package_source / "source" / "services/runtime" / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(git("show", commit + ":services/runtime/" + relative))
-                target.chmod(mode)
+                target.chmod(file_mode)
             package_payload = archive(package_source, ["source"])
             package_bundle = bundle / partition
             package_bundle.mkdir(mode=0o755)
