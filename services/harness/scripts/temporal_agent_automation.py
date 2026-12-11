@@ -18,6 +18,7 @@ from pathlib import Path
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.client import Client
+from temporalio.exceptions import ApplicationError, ChildWorkflowError, WorkflowAlreadyStartedError
 from temporalio.worker import Worker
 
 with workflow.unsafe.imports_passed_through():
@@ -479,22 +480,48 @@ class MaterializeWorkflow:
 class CampaignMaterializeWorkflow:
     @workflow.run
     async def run(self, values: list[MaterializationInput]) -> dict:
+        # Native patch marker keeps already recorded child-start histories replayable.
+        # New campaigns validate the whole fan-out before issuing any child effect.
+        independent = workflow.patched("campaign-independent-children-v1")
+        if independent:
+            if not values or len({value.effect_id for value in values}) != len(values):
+                raise ApplicationError(
+                    "campaign requires a nonempty set of unique child effect identities",
+                    non_retryable=True,
+                )
         if not values:
             raise ValueError("campaign materialization requires at least one child effect")
         seen: set[str] = set()
         handles = []
+        failures: list[BaseException] = []
         for value in values:
             if value.effect_id in seen:
                 raise ValueError("campaign materialization contains duplicate effect identity")
             seen.add(value.effect_id)
-            handle = await workflow.start_child_workflow(
-                MaterializeWorkflow.run,
-                value,
-                id=value.effect_id,
-                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
-            )
+            try:
+                handle = await workflow.start_child_workflow(
+                    MaterializeWorkflow.run,
+                    value,
+                    id=value.effect_id,
+                    id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                )
+            except (ChildWorkflowError, WorkflowAlreadyStartedError) as error:
+                if not independent:
+                    raise
+                # A child admission conflict is not a license to resend it.
+                # Preserve the failure while attempting unrelated child identities.
+                failures.append(error)
+                continue
             handles.append((value, handle))
-        results = await asyncio.gather(*(handle for _, handle in handles))
+        results = await asyncio.gather(
+            *(handle for _, handle in handles), return_exceptions=independent
+        )
+        if independent:
+            failures.extend(result for result in results if isinstance(result, BaseException))
+            if failures:
+                # Parent failure is still failure; only its propagation is delayed
+                # until the admitted siblings have settled. Do not infer domain success.
+                raise failures[0]
         return {
             "requested": len(values),
             "effects": [

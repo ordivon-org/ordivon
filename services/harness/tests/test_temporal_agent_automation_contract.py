@@ -340,6 +340,77 @@ class FailedContinueRetryInputIdentityTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TemporalCampaignParentStandardTests(unittest.TestCase):
+    def test_independent_child_failure_does_not_preempt_siblings(self):
+        # Exercise the actual workflow body with deterministic local stand-ins;
+        # the native Temporal consumer experiment separately checks ParentClosePolicy.
+        import asyncio
+        from types import SimpleNamespace
+
+        tree = ast.parse((ROOT / "scripts/temporal_agent_automation.py").read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef)
+                   and n.name == "CampaignMaterializeWorkflow")
+        run = next(n for n in cls.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "run")
+        run.decorator_list = []
+
+        class ApplicationError(Exception):
+            def __init__(self, message, *, non_retryable):
+                super().__init__(message)
+                self.non_retryable = non_retryable
+
+        class ChildWorkflowError(Exception):
+            pass
+
+        class WorkflowAlreadyStartedError(Exception):
+            pass
+
+        issued = []
+        settled = []
+
+        async def start_child(_run, value, *, id, id_reuse_policy):
+            issued.append(id)
+            if value.agent_id == "conflict":
+                raise WorkflowAlreadyStartedError(id)
+
+            async def result():
+                if value.agent_id == "bad":
+                    raise ChildWorkflowError(id)
+                await asyncio.sleep(0)
+                settled.append(id)
+                return {"agent": value.agent_id}
+            return result()
+
+        ns = {
+            "MaterializationInput": object, "asyncio": asyncio,
+            "workflow": SimpleNamespace(patched=lambda _marker: True, start_child_workflow=start_child),
+            "MaterializeWorkflow": SimpleNamespace(run=object()),
+            "WorkflowIDReusePolicy": SimpleNamespace(REJECT_DUPLICATE=object()),
+            "ApplicationError": ApplicationError, "ChildWorkflowError": ChildWorkflowError,
+            "WorkflowAlreadyStartedError": WorkflowAlreadyStartedError,
+        }
+        exec(compile(ast.Module(body=[run], type_ignores=[]), "<campaign>", "exec"), ns)
+        def v(agent, identity):
+            return SimpleNamespace(agent_id=agent, effect_id=identity)
+
+        for invalid in ([], [v("a", "same"), v("b", "same")]):
+            with self.assertRaises(ApplicationError) as caught:
+                asyncio.run(ns["run"](None, invalid))
+            self.assertTrue(caught.exception.non_retryable)
+        self.assertEqual(issued, [])
+
+        with self.assertRaises(ChildWorkflowError):
+            asyncio.run(ns["run"](None, [v("bad", "bad"), v("good", "good")]))
+        self.assertEqual(issued, ["bad", "good"])
+        self.assertEqual(settled, ["good"])
+
+        with self.assertRaises(WorkflowAlreadyStartedError):
+            asyncio.run(ns["run"](None, [v("conflict", "existing"), v("good", "other")]))
+        self.assertEqual(issued[-2:], ["existing", "other"])
+        self.assertEqual(settled[-1], "other")
+
+        result = asyncio.run(ns["run"](None, [v("a", "a"), v("b", "b")]))
+        self.assertEqual(result["requested"], 2)
+        self.assertEqual([row["agentId"] for row in result["effects"]], ["a", "b"])
+
     def test_campaign_fanout_is_owned_by_temporal_parent_child_workflows(self):
         worker = (ROOT / "scripts/temporal_agent_automation.py").read_text()
         launcher = (ROOT / "scripts/temporal_agent_automation_launch.py").read_text()
