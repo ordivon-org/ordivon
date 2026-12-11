@@ -403,6 +403,23 @@ QUIET_TERMINAL_RESOLUTIONS = frozenset({
 })
 
 
+def _job_candidate_blocker(
+    last_ms: int | None, resolution: str | None, protected: int, quiet_before_ms: int,
+) -> str | None:
+    """Explain the existing advisory gate; never grant native close authority."""
+    if protected:
+        return "job_or_held_claim_protected"
+    if last_ms is None:
+        return "job_activity_inconsistent" if resolution is not None else None
+    if type(last_ms) is not int:
+        return "job_activity_inconsistent"
+    if resolution not in QUIET_TERMINAL_RESOLUTIONS:
+        return "job_terminal_outcome_unknown"
+    if last_ms > quiet_before_ms:
+        return "job_quiet_window_not_elapsed"
+    return None
+
+
 def eligible(
     *,
     now_ms: int,
@@ -574,15 +591,9 @@ def run(args: argparse.Namespace) -> dict:
         # below remain mandatory. Unknown runner outcomes are still retained.
         info = recent.get(path.name, (None, None, 0))
         last_ms,resolution,protected = info
-        if protected or (
-            last_ms is None and resolution is not None
-        ) or (
-            last_ms is not None and (
-                type(last_ms) is not int or last_ms > now - retention_ms
-                or resolution not in QUIET_TERMINAL_RESOLUTIONS
-            )
-        ):
-            skip("job_not_quiet_or_terminal_known");continue
+        blocker = _job_candidate_blocker(last_ms, resolution, protected, now - retention_ms)
+        if blocker is not None:
+            skip(blocker);continue
         unintegrated = _unintegrated_head(repo, head, integration_ref)
         if unintegrated is None:
             skip("git_membership_unknown");continue
