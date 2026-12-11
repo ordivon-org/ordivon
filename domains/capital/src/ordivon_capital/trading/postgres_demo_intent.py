@@ -69,6 +69,21 @@ class DemoIntent:
         }
 
 
+def inspect_existing_demo_intent(dsn: str, intent_id: str) -> dict[str, Any] | None:
+    """Read one existing row under the caller's PG role; never bootstrap or contact a venue."""
+    with psycopg.connect(dsn) as db:
+        db.read_only = True
+        row = db.execute("""
+            SELECT intent_digest, intent_document, state, provider_order_id,
+                   cancel_standing
+            FROM ordivon_capital.demo_order_intents WHERE intent_id=%s
+        """, (intent_id,)).fetchone()
+    if row is None:
+        return None
+    return {"digest": row[0], "intent": row[1], "state": row[2],
+            "providerOrderId": row[3], "cancelStanding": row[4]}
+
+
 class PostgresDemoIntentStore:
     """Small Trading PG authority: immutable order intent and effect-uncertain claim."""
 
@@ -135,16 +150,7 @@ class PostgresDemoIntentStore:
                         "providerOrderId": row[3]}
 
     def inspect(self, intent_id: str) -> dict[str, Any] | None:
-        with self._db() as db:
-            row = db.execute("""
-                SELECT intent_digest, intent_document, state, provider_order_id,
-                       cancel_standing
-                FROM ordivon_capital.demo_order_intents WHERE intent_id=%s
-            """, (intent_id,)).fetchone()
-        if row is None:
-            return None
-        return {"digest": row[0], "intent": row[1], "state": row[2],
-                "providerOrderId": row[3], "cancelStanding": row[4]}
+        return inspect_existing_demo_intent(self._dsn, intent_id)
 
     def claim_once(self, intent_id: str, expected_digest: str) -> dict[str, str]:
         """One committed irreversible effect claim before the physical POST."""

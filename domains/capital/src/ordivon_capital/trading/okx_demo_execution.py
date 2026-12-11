@@ -329,20 +329,21 @@ def main(argv: list[str] | None = None) -> int:
         DemoIntent,
         DemoIntentConflict,
         PostgresDemoIntentStore,
+        inspect_existing_demo_intent,
     )
 
-    def store() -> PostgresDemoIntentStore:
+    def store_dsn() -> str:
         dsn = os.environ.get("ORDIVON_CAPITAL_PG_DSN", "")
         if not dsn:
             raise DemoIntentConflict("existing Capital PostgreSQL DSN required")
-        return PostgresDemoIntentStore(dsn)
+        return dsn
 
     if operation == "STAGE_INTENT":
-        result = store().stage(DemoIntent(**parameters))
+        result = PostgresDemoIntentStore(store_dsn()).stage(DemoIntent(**parameters))
         print(json.dumps(result, sort_keys=True))
         return 0
     if operation == "INSPECT_INTENT":
-        record = store().inspect(str(request.get("intentId") or ""))
+        record = inspect_existing_demo_intent(store_dsn(), str(request.get("intentId") or ""))
         if record is None:
             raise DemoIntentConflict("intent not found")
         print(json.dumps(record, sort_keys=True))
@@ -368,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     if is_write:
         if not intent_id:
             raise DemoIntentConflict("external writes require PG intentId")
-        durable = store()
+        durable = PostgresDemoIntentStore(store_dsn())
         snapshot = durable.inspect(intent_id)
         if snapshot is None:
             raise DemoIntentConflict("precommitted intent not found")
