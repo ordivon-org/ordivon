@@ -17,7 +17,7 @@ from pydantic import (
     with_config,
 )
 
-from ...logic.host_tool_contracts import HostCollectionBytes
+from ...logic.host_tool_contracts import HostCollectionBytes, HostSmallPageLimit
 from ...logic.owner_protocol import OwnerCallError
 from .numeric_wire import HostAdvancableRevision, HostReadBigint
 
@@ -58,13 +58,11 @@ class WorkSnapshotInput(TypedDict):
     ]
 
 
-PositiveWorkListLimit = Annotated[int, Field(strict=True, ge=1, le=200)]
-
 # Preserve the historical open snapshot and integer syntax. Numeric domain
 # checks are composed in numeric_wire; Host still owns the CAS and read horizon.
 # The remaining adapters check the original payload before an upstream effect.
 _SNAPSHOT = TypeAdapter(WorkSnapshotInput)
-_LIST_LIMIT = TypeAdapter(PositiveWorkListLimit)
+_LIST_LIMIT = TypeAdapter(HostSmallPageLimit)
 
 
 def _legacy_work_validation_error(

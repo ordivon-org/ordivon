@@ -126,3 +126,80 @@ def test_gateway_topic_archive_forwarding_uses_existing_owner_tool() -> None:
             assert calls[-1][1]["includeArchived"] is True
 
     asyncio.run(scenario())
+
+
+def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
+    from mcp.server import MCPServer
+    from mcp_types import CallToolResult, TextContent
+
+    from ordivon_gateway.capabilities.host.attention import register_host_attention_tools
+    from ordivon_gateway.capabilities.host.social import register_host_social_tools
+    from ordivon_gateway.capabilities.host.work import register_host_work_tools
+    from ordivon_gateway.logic.owner_protocol import OwnerCallError
+
+    async def scenario():
+        calls = []
+
+        async def owner(tool, args):
+            calls.append((tool, args))
+            return {"acceptedByFixture": True}
+
+        def project_error(error: OwnerCallError):
+            return CallToolResult(
+                is_error=True, content=[TextContent(type="text", text=str(error))]
+            )
+
+        server = MCPServer("pagination-projection-fixture", version="1.0")
+        register_host_social_tools(server, owner)
+        register_host_attention_tools(server, owner)
+        register_host_work_tools(server, owner, project_error)
+        selectors = {
+            "work.list": {},
+            "space.get": {"spaceRef": "space:fixture"},
+            "space.list": {},
+            "space.subject.list": {"spaceRef": "space:fixture"},
+            "space.participation.list": {"spaceRef": "space:fixture"},
+            "topic.list": {"spaceRef": "space:fixture"},
+            "topic.resume": {"topicRef": "topic:fixture"},
+            "message.search": {"query": "fixture"},
+            "message.relation.list": {"messageRef": "message:fixture"},
+            "subscription.list": {"actorRef": "actor:fixture"},
+            "attention.get": {"actorRef": "actor:fixture"},
+            "attention.delta": {"actorRef": "actor:fixture", "afterSequence": 0},
+            "attention.reentry": {"actorRef": "actor:fixture"},
+        }
+        async with Client(server, raise_exceptions=False) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            for name, args in selectors.items():
+                minimum = (
+                    1_048_576
+                    if name == "space.get"
+                    else 131_072
+                    if name in _HOST_MESSAGE_TOOLS
+                    else 16_384
+                )
+                fields = [("maxBytes", minimum, 4_194_304)]
+                if name == "space.get":
+                    fields.extend([("participantLimit", 1, 200), ("topicLimit", 1, 200)])
+                elif name != "work.list":
+                    fields.append(
+                        ("limit", 1, 200 if name in {"space.list", "message.search"} else 500)
+                    )
+                for field, low, high in fields:
+                    spec = tools[name].input_schema["properties"][field]
+                    assert (spec["minimum"], spec["maximum"]) == (low, high), (name, field)
+                    for invalid in (low - 1, high + 1, True, float(low), str(low)):
+                        result = await client.call_tool(name, {**args, field: invalid})
+                        assert result.is_error and not calls, (name, field, invalid, calls)
+                    for valid in (low, high, None):
+                        payload = args if valid is None else {**args, field: valid}
+                        result = await client.call_tool(name, payload)
+                        assert not result.is_error and len(calls) == 1
+                        tool, forwarded = calls.pop()
+                        assert tool == name and type(forwarded[field]) is int
+                        assert forwarded[field] == (spec["default"] if valid is None else valid)
+            # Existing Work-specific typed error envelope remains a tested consumer
+            # contract; its adapter uses the same 200-item bound without an Owner RPC.
+            assert "maximum" not in tools["work.list"].input_schema["properties"]["limit"]
+
+    asyncio.run(scenario())
