@@ -46,4 +46,13 @@ assert s == {"gateway_artifact_config":{"cf_issuer":"https://fixture.invalid"},"
 
 PY
 [[ "$(invocation)" == "$after_invocation" ]]
+# A different running invocation must not inherit the installer witness. The actual decision
+# still belongs to Security; no marked invocation can allow a denied request.
+systemctl restart "$unit"
+out=$("$cli" check --principal "$principal") && exit 1
+[[ "$out" == *PDP_RESTART_NOT_WITNESSED* ]]
+prior=$(sha256sum /etc/credstore.encrypted/ordivon-finance-binance-observer/grant.json)
+"$cli" apply --principal "$principal" >/dev/null
+[[ "$prior" == "$(sha256sum /etc/credstore.encrypted/ordivon-finance-binance-observer/grant.json)" ]]
+/opt/native/snapshot-fixture allow
 echo NATIVE_PROVISION_REPLAY_RETURNS_SAME_BINDING
