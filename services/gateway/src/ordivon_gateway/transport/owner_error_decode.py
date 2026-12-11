@@ -31,11 +31,18 @@ def _validated_runtime_error(error: object) -> dict[str, Any] | None:
         return None
     if type(error.get("retryable")) is not bool:
         return None
-    if error["commitState"] not in {"committed", "not_committed", "unknown"}:
+    if error["commitState"] not in {"not_started", "committed", "not_committed", "unknown"}:
         return None
     if "field" in error and not isinstance(error["field"], str):
         return None
-    fields = ("code", "commitState", "message", "origin", "retryClass", "retryable", "field")
+    if "retryAfterMs" in error and (
+        type(error["retryAfterMs"]) is not int or not 1 <= error["retryAfterMs"] <= 2**64 - 1
+    ):
+        return None
+    fields = (
+        "code", "commitState", "message", "origin", "retryClass", "retryable",
+        "field", "retryAfterMs",
+    )
     return {field: error[field] for field in fields if field in error}
 
 
