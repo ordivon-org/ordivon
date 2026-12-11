@@ -274,7 +274,6 @@
       ],
       "dependsOn": [
         "E03",
-        "G04",
         "G05"
       ],
       "parallelGroup": "edge-serial",
