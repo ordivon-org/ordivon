@@ -85,11 +85,21 @@ impl PgRuntime {
                     Some("jobId"),
                     false,
                 )
-                .with_operation_id(&request.job_id))
+                .with_operation_id(&request.job_id));
             }
         };
         let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
         let terminal = snapshot.resolution.is_some();
+        // The same qualified repeatable-read cut as the Job and Attempt.
+        // Never infer a cause from an exit status, or read another Attempt.
+        let reason: Option<String> = if let Some(resolution) = snapshot.resolution.as_deref() {
+            tx.query_one(
+                "SELECT CASE WHEN count(*)=1 AND count(*) FILTER (WHERE origin='SYSTEM_DERIVED' AND new_state=$3)=1 THEN min(NULLIF(reason_code,'')) END FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type='JOB_TERMINAL'",
+                &[&snapshot.job_id, &snapshot.attempt_id, &resolution],
+            ).map_err(pg_read_error)?.get(0)
+        } else {
+            None
+        };
         let rows=tx.query("SELECT artifact_id,kind,digest,byte_length,truncated,relative_path FROM artifacts WHERE job_id=$1 ORDER BY artifact_id", &[&request.job_id]).map_err(pg_read_error)?;
         // SQL projection is coherent; native stream I/O remains outside the transaction.
         tx.commit().map_err(pg_read_error)?;
@@ -102,7 +112,7 @@ impl PgRuntime {
                 .iter()
                 .any(|row| row.get::<_, String>(1) == "execution_result");
         let delivery = pg_delivery_disposition(snapshot.resolution.as_deref(), result_available);
-        let mut value = json!({"jobId":request.job_id,"operationDigest":operation,"status":snapshot.resolution.clone().unwrap_or(snapshot.attempt_state.clone()),"desiredState":snapshot.desired_state,"attemptId":a.attempt_id,"attemptState":snapshot.attempt_state,"terminationIntent":snapshot.termination_intent,"exitCode":exit,"executionTerminal":terminal,"executionDisposition":snapshot.resolution,"deliveryDisposition":delivery,"effectiveLimits":{"timeoutMs":p.timeout_ms,"stdoutLimitBytes":p.stdout_limit_bytes,"stderrLimitBytes":p.stderr_limit_bytes},"recoveryRequired":needs_recovery_observation(a.state, terminal),"semanticCompletionEvaluated":false,"resultAvailable":result_available,"artifactsAvailable":!artifacts.is_empty(),"artifactInventoryCount":rows.len(),"artifacts":artifacts});
+        let mut value = json!({"jobId":request.job_id,"operationDigest":operation,"status":snapshot.resolution.clone().unwrap_or(snapshot.attempt_state.clone()),"desiredState":snapshot.desired_state,"attemptId":a.attempt_id,"attemptState":snapshot.attempt_state,"terminationIntent":snapshot.termination_intent,"exitCode":exit,"executionTerminal":terminal,"executionDisposition":snapshot.resolution,"executionReasonCode":reason,"deliveryDisposition":delivery,"effectiveLimits":{"timeoutMs":p.timeout_ms,"stdoutLimitBytes":p.stdout_limit_bytes,"stderrLimitBytes":p.stderr_limit_bytes},"recoveryRequired":needs_recovery_observation(a.state, terminal),"semanticCompletionEvaluated":false,"resultAvailable":result_available,"artifactsAvailable":!artifacts.is_empty(),"artifactInventoryCount":rows.len(),"artifacts":artifacts});
         for (kind, limit, offset) in [
             ("stdout", request.stdout_tail_bytes, request.stdout_offset),
             ("stderr", request.stderr_tail_bytes, request.stderr_offset),

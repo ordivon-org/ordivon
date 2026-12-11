@@ -42,7 +42,15 @@ def observe(owner: ObservationOwner):
     ("field", "value"),
     [
         (field, value)
-        for field in ("status", "attemptState", "deliveryDisposition", "executionDisposition")
+        for field in (
+            "status",
+            "attemptState",
+            "deliveryDisposition",
+            "executionDisposition",
+            "attemptId",
+            "terminationIntent",
+            "executionReasonCode",
+        )
         for value in (True, False, 0, [], ["succeeded"], {"status": "committed"}, "", 1.0)
     ]
     + [("status", None), ("attemptState", None)],
@@ -165,3 +173,92 @@ def test_same_snapshot_artifact_inventory_requires_only_one_owner_rpc(
         count if type(count) is int and count >= 0 else len(expected_ids)
     )
     assert caller.calls == ["job.observe"]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "PROCESS_EXIT_NONZERO",
+        "DEADLINE_EXCEEDED",
+        "CANCELLED_BEFORE_DISPATCH",
+        "UNKNOWN_FUTURE_CODE",
+    ],
+)
+def test_observation_preserves_exact_attempt_and_reason_without_extra_owner_rpc(reason):
+    caller = ObservationOwner(
+        {
+            "jobId": "job-r6-type-observe",
+            "status": "failed",
+            "executionTerminal": True,
+            "executionDisposition": "failed",
+            "deliveryDisposition": "committed",
+            "artifactInventoryCount": 0,
+            "attemptId": "exact-attempt",
+            "attemptState": "failed",
+            "terminationIntent": "natural",
+            "executionReasonCode": reason,
+        }
+    )
+    result = observe(caller)
+    assert result.attempt_id == "exact-attempt"
+    assert result.attempt_state == "failed"
+    assert result.termination_intent == "natural"
+    assert result.execution_reason_code == reason
+    assert caller.calls == ["job.observe"]
+
+
+def test_observation_never_invents_terminal_reason_from_exit_code():
+    caller = ObservationOwner(
+        {
+            "jobId": "job-r6-type-observe",
+            "status": "failed",
+            "executionTerminal": True,
+            "exitCode": 1,
+            "artifactInventoryCount": 0,
+        }
+    )
+    result = observe(caller)
+    assert result.execution_reason_code is None
+    assert result.attempt_id is None
+    assert result.termination_intent is None
+    assert caller.calls == ["job.observe"]
+
+
+@pytest.mark.parametrize(
+    "field", ["allocationObservation", "schedulerIssueObservation", "placementObservation"]
+)
+def test_scheduling_owner_witness_preserved_only_for_exact_attempt(field):
+    witness = {"attemptId": "a", "opaqueFutureOwnerField": {"reason": "no inference"}}
+    scheduling = {"state": "pending", field: witness}
+    payload = {
+        "jobId": "job-r6-type-observe",
+        "status": "accepted",
+        "attemptId": "a",
+        "attemptState": "accepted",
+        "executionTerminal": False,
+        "scheduling": scheduling,
+    }
+    owner = ObservationOwner(payload)
+    assert observe(owner).scheduling == scheduling
+    assert owner.calls == ["job.observe"]
+    for bad in ({"attemptId": "b"}, {"attemptId": None}, "not an object", {}):
+        owner = ObservationOwner({**payload, "scheduling": {**scheduling, field: bad}})
+        with pytest.raises(GatewayError, match="mismatched Attempt"):
+            observe(owner)
+        assert owner.calls == ["job.observe"]
+    owner = ObservationOwner({**payload, "attemptId": None})
+    with pytest.raises(GatewayError, match="mismatched Attempt"):
+        observe(owner)
+
+
+def test_unknown_pending_cause_remains_unknown_without_extra_owner_read():
+    payload = {
+        "jobId": "job-r6-type-observe",
+        "status": "accepted",
+        "attemptId": "a",
+        "executionTerminal": False,
+        "scheduling": {"state": "pending", "pendingReason": "cause_unobserved"},
+    }
+    owner = ObservationOwner(payload)
+    assert observe(owner).scheduling == payload["scheduling"]
+    assert owner.calls == ["job.observe"]

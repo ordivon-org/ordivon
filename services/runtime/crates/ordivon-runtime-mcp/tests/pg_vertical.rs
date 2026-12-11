@@ -4689,6 +4689,14 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
     );
     assert_ne!(finished_list["isError"], true, "{finished_list}");
     let listed_attempt = &finished_list["structuredContent"]["jobs"][0];
+    assert_eq!(
+        stopped["structuredContent"]["executionReasonCode"],
+        "PROCESS_EXIT_NONZERO"
+    );
+    assert_eq!(
+        listed_attempt["executionReasonCode"],
+        stopped["structuredContent"]["executionReasonCode"]
+    );
     assert_eq!(listed_attempt["executionTerminal"], true, "{finished_list}");
     assert_eq!(
         listed_attempt["attemptId"], stopped["structuredContent"]["attemptId"],
@@ -5562,6 +5570,11 @@ fn resource_queue_shared_workspace_restart_and_native_write_leases() {
         cancelled["structuredContent"]["executionDisposition"], "cancelled",
         "{cancelled}"
     );
+    assert_eq!(
+        cancelled["structuredContent"]["executionReasonCode"],
+        "CANCELLED_BEFORE_DISPATCH"
+    );
+    assert!(blocked["structuredContent"]["executionReasonCode"].is_null());
     let control = fixture.endpoint.as_mut().unwrap();
     assert!(Command::new("kill")
         .args(["-INT", &control.id().to_string()])
@@ -8779,6 +8792,10 @@ fn pg_job_list_exact_key_does_not_substitute_historical_result() {
         if o["structuredContent"]["executionTerminal"] == true {
             assert_eq!(o["structuredContent"]["executionDisposition"], "succeeded");
             assert_eq!(o["structuredContent"]["stdoutTail"], "R6_CURRENT_NATIVE");
+            assert_eq!(
+                o["structuredContent"]["executionReasonCode"],
+                "PROCESS_EXIT_ZERO"
+            );
             break o["structuredContent"]["attemptId"]
                 .as_str()
                 .unwrap()
