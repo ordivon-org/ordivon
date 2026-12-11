@@ -45,13 +45,13 @@ probe_treasury() {
   budget_open || return 1
   local out
   out=$(curl -q -4 -fsS --noproxy '' --proxy http://127.0.0.1:19291 --connect-timeout 5 --max-time 20 'https://home.treasury.gov/robots.txt')
-  printf '%s' "$out" | grep -qi 'user-agent'
+  printf '%s' "$out" | grep -i 'user-agent' >/dev/null
 }
 probe_fred() {
   budget_open || return 1
   local out
   out=$(curl -q -4 -fsS --noproxy '' --proxy http://127.0.0.1:19292 --connect-timeout 5 --max-time 20 'https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFF&cosd=2026-09-22&coed=2026-09-22')
-  printf '%s' "$out" | grep -q '^observation_date,DFF'
+  printf '%s' "$out" | grep '^observation_date,DFF' >/dev/null
 }
 probe_selected() {
   unit_active "$target" && unit_active "$egress" && budget_open || return 1

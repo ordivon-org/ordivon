@@ -19,12 +19,12 @@ systemd-run --quiet --unit="$DNS_UNIT" --property=Type=simple --property=Restart
   /usr/bin/dnsproxy -l 127.0.0.1 -p 25354 -u 1.1.1.1:53 -u 8.8.8.8:53 \
   --upstream-mode parallel --cache --refuse-any --pending-requests-enabled --timeout 5s
 for _ in $(seq 1 50); do
-  if /usr/bin/dig @127.0.0.1 -p 25354 example.com A +time=1 +tries=1 +short 2>/dev/null | grep -Eq '^[0-9]+\.' && \
-     /usr/bin/dig @127.0.0.1 -p 25354 example.com AAAA +time=1 +tries=1 +short 2>/dev/null | grep -q ':'; then break; fi
+  if /usr/bin/dig @127.0.0.1 -p 25354 example.com A +time=1 +tries=1 +short 2>/dev/null | grep -E '^[0-9]+\.' >/dev/null && \
+     /usr/bin/dig @127.0.0.1 -p 25354 example.com AAAA +time=1 +tries=1 +short 2>/dev/null | grep ':' >/dev/null; then break; fi
   sleep 0.1
 done
-/usr/bin/dig @127.0.0.1 -p 25354 example.com A +time=2 +tries=1 +short | grep -Eq '^[0-9]+\.'
-/usr/bin/dig @127.0.0.1 -p 25354 example.com AAAA +time=2 +tries=1 +short | grep -q ':'
+/usr/bin/dig @127.0.0.1 -p 25354 example.com A +time=2 +tries=1 +short | grep -E '^[0-9]+\.' >/dev/null
+/usr/bin/dig @127.0.0.1 -p 25354 example.com AAAA +time=2 +tries=1 +short | grep ':' >/dev/null
 
 make_cfg(){
   strategy=$1; port=$2; out=$3
@@ -43,7 +43,7 @@ truncate -s 5000000 "$TMP/www/5m.bin"
 ORIGIN_SHA=$(sha256sum "$TMP/www/5m.bin" | awk '{print $1}')
 ORIGIN_PORT=38280
 for p in 38280 38281 38282 38283; do
-  if ! ss -ltnH "sport = :$p" | grep -q .; then ORIGIN_PORT=$p; break; fi
+  if ! ss -ltnH "sport = :$p" | grep . >/dev/null; then ORIGIN_PORT=$p; break; fi
 done
 systemd-run --quiet --unit="$ORIGIN_UNIT" --property=Type=simple --property=Restart=no \
   /usr/bin/python3 -m http.server "$ORIGIN_PORT" --bind 127.0.0.1 --directory "$TMP/www"
@@ -53,13 +53,13 @@ curl --noproxy '*' -fsS "http://127.0.0.1:$ORIGIN_PORT/5m.bin" -o /dev/null
 start_sb(){
   unit=$1; cfg=$2; port=$3
   systemd-run --quiet --unit="$unit" --property=Type=simple --property=Restart=no /usr/bin/sing-box run -c "$cfg"
-  for _ in $(seq 1 50); do ss -ltn | grep -q "127.0.0.1:$port" && break; sleep 0.1; done
-  ss -ltn | grep -q "127.0.0.1:$port"
+  for _ in $(seq 1 50); do ss -ltn | grep "127.0.0.1:$port" >/dev/null && break; sleep 0.1; done
+  ss -ltn | grep "127.0.0.1:$port" >/dev/null
 }
 probe_example(){
   port=$1
   curl --fail --silent --show-error --proxy "http://127.0.0.1:$port" --connect-timeout 5 --max-time 20 \
-    https://example.com/ | grep -qi 'Example Domain'
+    https://example.com/ | grep -i 'Example Domain' >/dev/null
 }
 
 start_sb "$SB_UNIT" "$TMP/dual.json" 28081
