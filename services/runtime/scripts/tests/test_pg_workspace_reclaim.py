@@ -18,6 +18,34 @@ loader.exec_module(mod)
 
 
 class PgWorkspaceReclaimTests(unittest.TestCase):
+    def test_advisory_blocker_distinguishes_wait_from_unknown_and_protection(self):
+        from itertools import product
+
+        resolutions = (None, "succeeded", "failed", "timed_out", "cancelled", "lost", "orphaned", "running")
+        for last, resolution, protected in product((None, True, "invalid", 9, 10, 11), resolutions, (0, 1, 2)):
+            previous_blocked = bool(protected or (
+                last is None and resolution is not None
+            ) or (
+                last is not None and (
+                    type(last) is not int or last > 10
+                    or resolution not in mod.QUIET_TERMINAL_RESOLUTIONS
+                )
+            ))
+            with self.subTest(last=last, resolution=resolution, protected=protected):
+                self.assertEqual(
+                    mod._job_candidate_blocker(last, resolution, protected, 10) is not None,
+                    previous_blocked,
+                )
+        for args, reason in (
+            ((None, None, 1, 10), "job_or_held_claim_protected"),
+            ((None, "succeeded", 0, 10), "job_activity_inconsistent"),
+            ((11, "lost", 0, 10), "job_terminal_outcome_unknown"),
+            ((11, "succeeded", 0, 10), "job_quiet_window_not_elapsed"),
+            ((10, "succeeded", 0, 10), None),
+            ((None, None, 0, 10), None),
+        ):
+            self.assertEqual(mod._job_candidate_blocker(*args), reason)
+
     def test_quiet_candidate_boundary(self):
         # Independent examples of the policy contract; all are only hints,
         # not authorization to close a Workspace.
@@ -608,7 +636,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             ("legacy", {"native_age24": False}, "needs_owner_disposition"),
             ("revoked", {"revoke_during_get": True}, "owner_disposition_revoked"),
             ("active", {"active_at_get": True}, "runtime_authority_not_eligible"),
-            ("unknown", {"job_case": "lost"}, "job_not_quiet_or_terminal_known"),
+            ("unknown", {"job_case": "lost"}, "job_terminal_outcome_unknown"),
             ("ignored", {"ignored_emerges_during_get": True}, "ignored_files_at_close"),
         ):
             with self.subTest(case=case):
