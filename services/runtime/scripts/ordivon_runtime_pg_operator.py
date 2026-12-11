@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -73,14 +74,32 @@ _REQUIRED_NATIVE_RELEASE_BINARIES = frozenset({
 })
 
 
+_WINDOWS_RELEASE_BINARIES = frozenset({
+    "ordivon-runtime-pg.exe", "ordivon-windows-pg-job-launcher.exe",
+    "ordivon-windows-privileged-broker.exe",
+})
+_WINDOWS_OPERATOR = "packaging/windows/activate-ordivon-runtime-pg-service.ps1"
+_WINDOWS_PROVENANCE = "packaging/windows/windows-pg-release-provenance.ps1"
+_WINDOWS_PACKAGE_FILES = _WINDOWS_RELEASE_BINARIES | {
+    _WINDOWS_OPERATOR, _WINDOWS_PROVENANCE,
+    "packaging/windows/materialize-ordivon-runtime-service.ps1",
+    "scripts/windows-native-runtime-pg-acceptance.ps1",
+}
+
+
+def native_windows() -> bool:
+    return os.name == "nt"
+
+
 def require_complete_native_release(args: argparse.Namespace) -> None:
     """One native PG release owns both executable consumers at every entry."""
     binaries = getattr(args, "binaries", None)
+    expected = _WINDOWS_RELEASE_BINARIES if native_windows() else _REQUIRED_NATIVE_RELEASE_BINARIES
     if (
         not isinstance(binaries, list)
-        or len(binaries) != len(_REQUIRED_NATIVE_RELEASE_BINARIES)
+        or len(binaries) != len(expected)
         or not all(isinstance(name, str) for name in binaries)
-        or set(binaries) != _REQUIRED_NATIVE_RELEASE_BINARIES
+        or set(binaries) != expected
     ):
         raise RuntimeError("complete native PG and Runner release binaries required")
 
@@ -960,6 +979,465 @@ def release_cutover_fence(
         yield epoch["source_sha256"] if epoch else None
 
 
+def windows_regular_file(path: Path) -> Path:
+    if not path.is_absolute():
+        raise RuntimeError("Windows operator requires absolute local inputs")
+    # Check actual filesystem topology, including Windows junctions.
+    for part in (path, *path.parents):
+        info = part.lstat()
+        if part.is_symlink() or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise RuntimeError("Windows release input crosses a reparse point")
+    if not path.is_file():
+        raise RuntimeError("Windows release input is not a regular file")
+    return path
+
+
+def windows_read_json(path: Path) -> tuple[dict[str, Any], bytes]:
+    with windows_regular_file(path).open("rb") as stream:
+        raw = stream.read(1_048_577)
+    if len(raw) > 1_048_576:
+        raise RuntimeError("Windows release record exceeds its bounded size")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise RuntimeError("Windows release record must be an object")
+    return value, raw
+
+
+def windows_profile(args: argparse.Namespace) -> dict[str, Any]:
+    # The independently installed operator owns this effect-specific profile,
+    # as it owns its PG DSN. It is not an MCP argument or a Job-supplied flag.
+    raw = os.environ.get("ORDIVON_PG_RELEASE_WINDOWS_PROFILE")
+    if not raw:
+        raise RuntimeError("independent Windows release operator profile unavailable")
+    profile, _ = windows_read_json(Path(raw))
+    strings = {
+        "effectId", "commit", "candidateManifestDigest", "service", "account",
+        "nodeId", "sourceRef", "gh", "ghSha256", "archive", "archiveSha256",
+        "operatorScript", "previousBinary", "previousBinarySha256",
+        "previousLauncher", "previousLauncherSha256", "previousEnvironmentSha256",
+        "previousImagePath", "previousStartMode", "candidateEnvironment",
+        "candidateEnvironmentSha256",
+    }
+    numbers = {"previousPid", "previousStartTicks"}
+    if (
+        set(profile) != strings | numbers | {"schemaVersion"}
+        or type(profile["schemaVersion"]) is not int or profile["schemaVersion"] != 1
+        or any(not isinstance(profile[k], str) or not profile[k] or "\x00" in profile[k]
+               for k in strings)
+        or any(type(profile[k]) is not int or profile[k] <= 0 for k in numbers)
+        or profile["effectId"] != args.effect_id or profile["commit"] != args.commit
+        or profile["candidateManifestDigest"] != args.candidate_manifest_digest
+        or profile["service"] != args.service
+        or not re.fullmatch(r"Ordivon[A-Za-z0-9_.-]{1,80}", args.service)
+        or profile["account"].casefold() != ("NT SERVICE\\" + args.service).casefold()
+        or profile["previousStartMode"] != "Manual"
+        or profile["sourceRef"] != args.require_ref
+        or not re.fullmatch(r"refs/tags/runtime-v[0-9]+\.[0-9]+\.[0-9]+", profile["sourceRef"])
+        or args.confirm_commit != args.commit
+    ):
+        raise RuntimeError("Windows release profile does not match the admitted manual-service contract")
+    for key in ("ghSha256", "archiveSha256", "previousBinarySha256",
+                "previousLauncherSha256", "previousEnvironmentSha256",
+                "candidateEnvironmentSha256"):
+        qualify(profile[key], DIGEST, key)
+    for key in ("gh", "archive", "operatorScript", "previousBinary",
+                "previousLauncher", "candidateEnvironment"):
+        windows_regular_file(Path(profile[key]))
+    windows_regular_file(args.env_file)
+    return profile
+
+
+def windows_package_proof(
+    args: argparse.Namespace, profile: dict[str, Any], *, attest: bool,
+) -> dict[str, Any]:
+    manifest, raw = windows_read_json(args.candidate_manifest)
+    if (
+        digest(raw) != args.candidate_manifest_digest
+        or manifest.get("kind") != "ordivon.windows-pg-release"
+        or manifest.get("schemaVersion") != 1
+        or manifest.get("source", {}).get("commit") != args.commit
+        or manifest.get("build", {}).get("target") != "x86_64-pc-windows-msvc"
+    ):
+        raise RuntimeError("Windows package differs from the admitted candidate")
+    records = manifest.get("files")
+    if not isinstance(records, list) or len(records) != len(_WINDOWS_PACKAGE_FILES):
+        raise RuntimeError("Windows package inventory is incomplete")
+    members = {r["path"]: r for r in records}
+    if set(members) != _WINDOWS_PACKAGE_FILES:
+        raise RuntimeError("Windows package inventory differs")
+    archive = windows_regular_file(Path(profile["archive"]))
+    if DEPLOY["sha256"](archive) != profile["archiveSha256"]:
+        raise RuntimeError("Windows release archive changed")
+    if attest:
+        gh = windows_regular_file(Path(profile["gh"]))
+        if DEPLOY["sha256"](gh) != profile["ghSha256"]:
+            raise RuntimeError("installed attestation verifier changed")
+        # Use the existing signed protected-tag release producer, not an
+        # isolated Actions artifact or an asserted provenance boolean.
+        tag = subprocess.run(
+            [str(windows_regular_file(args.git)), "-C", str(args.source_repo),
+             "rev-parse", "--verify", profile["sourceRef"] + "^{commit}"],
+            check=True, capture_output=True, text=True, timeout=20,
+        ).stdout.strip()
+        if tag != args.commit:
+            raise RuntimeError("Windows release tag differs from exact admitted commit")
+        verified = subprocess.run(
+            [str(gh), "attestation", "verify", str(archive),
+             "--repo", "ordivon-org/ordivon",
+             "--signer-workflow", "ordivon-org/ordivon/.github/workflows/runtime-release.yml",
+             "--source-digest", args.commit, "--source-ref", profile["sourceRef"]],
+            capture_output=True, timeout=120, check=False,
+        )
+        if verified.returncode != 0 or DEPLOY["sha256"](archive) != profile["archiveSha256"]:
+            raise RuntimeError("Windows protected-tag attestation did not verify")
+    with zipfile.ZipFile(archive) as package:
+        names = package.namelist()
+        if len(names) != len(_WINDOWS_PACKAGE_FILES) + 1 or set(names) != _WINDOWS_PACKAGE_FILES | {"manifest.json"}:
+            raise RuntimeError("Windows release archive inventory differs")
+        if package.getinfo("manifest.json").file_size != len(raw) or package.read("manifest.json") != raw:
+            raise RuntimeError("Windows archive manifest differs from admitted bytes")
+        for name, item in members.items():
+            sha = item.get("sha256")
+            size = item.get("size")
+            if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha) or type(size) is not int or size < 1:
+                raise RuntimeError("invalid Windows manifest member commitment")
+            staged = windows_regular_file(args.candidate_dir / name)
+            if staged.stat().st_size != size or DEPLOY["sha256"](staged) != "sha256:" + sha:
+                raise RuntimeError("Windows staged package member differs")
+            if package.getinfo(name).file_size != size:
+                raise RuntimeError("Windows archive member size differs")
+            with package.open(name) as member:
+                if hashlib.file_digest(member, "sha256").hexdigest() != sha:
+                    raise RuntimeError("Windows archive member commitment differs")
+    # The separately installed operator must match the signed source payload.
+    script = windows_regular_file(Path(profile["operatorScript"]))
+    helper = windows_regular_file(script.with_name(Path(_WINDOWS_PROVENANCE).name))
+    for path, name in ((script, _WINDOWS_OPERATOR), (helper, _WINDOWS_PROVENANCE)):
+        if DEPLOY["sha256"](path) != "sha256:" + members[name]["sha256"]:
+            raise RuntimeError("trusted installed SCM operator differs from signed release")
+    staged_manifest = windows_regular_file(args.candidate_dir / "manifest.json")
+    if DEPLOY["sha256"](staged_manifest) != args.candidate_manifest_digest:
+        raise RuntimeError("Windows staged manifest differs")
+    if DEPLOY["sha256"](archive) != profile["archiveSha256"]:
+        raise RuntimeError("Windows archive changed during package verification")
+    return members
+
+
+def windows_powershell() -> str:
+    root = os.environ.get("SystemRoot")
+    if not native_windows() or not root:
+        raise RuntimeError("native Windows operator execution required")
+    return str(windows_regular_file(Path(root) / "System32/WindowsPowerShell/v1.0/powershell.exe"))
+
+
+def windows_scm_update(
+    args: argparse.Namespace, profile: dict[str, Any], members: dict[str, Any],
+    receipt: Path, *, apply: bool, conn: psycopg.Connection | None = None,
+    release_job_id: str | None = None,
+) -> dict[str, Any]:
+    if apply:
+        # Mechanical SCM flags do not grant authority even to a direct
+        # invocation of this helper. Bind the actual live transaction.
+        if conn is None or conn.info.transaction_status != psycopg.pq.TransactionStatus.INTRANS:
+            raise RuntimeError("Windows physical entry requires a live PG cutover transaction")
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (ADMISSION_LOCK,))
+        qualified_operator(conn, args.source_sha256, lock=True)
+        row, bound = inspect_effect(
+            conn, principal=args.principal, client_request_id=args.client_request_id,
+            effect_id=args.effect_id, commit=args.commit,
+            candidate_manifest_digest=args.candidate_manifest_digest, receipt_root=args.receipt_root,
+        )
+        require_windows_effect_platform(row)
+        if row["job_id"] != release_job_id or row["resolution"] is not None or active_executions(conn, row["job_id"]):
+            raise RuntimeError("Windows physical entry lacks the exact drained ReleaseEffect")
+        # A separate PostgreSQL session must observe the committed dispatch,
+        # not merely an uncommitted event inserted by this transaction.
+        with pg_connection(args.pg_dsn, args.pg_schema) as observer:
+            observed, observed_bound = inspect_effect(
+                observer, principal=args.principal, client_request_id=args.client_request_id,
+                effect_id=args.effect_id, commit=args.commit,
+                candidate_manifest_digest=args.candidate_manifest_digest, receipt_root=args.receipt_root,
+            )
+            issued = observer.execute(
+                "SELECT count(*) AS n FROM job_events WHERE job_id=%s AND event_type=%s",
+                (row["job_id"], DISPATCH_EVENT),
+            ).fetchone()["n"]
+            if observed["job_id"] != row["job_id"] or observed_bound != bound or issued != 1:
+                raise RuntimeError("Windows physical entry lacks independently committed dispatch")
+    runtime = args.candidate_dir / "ordivon-runtime-pg.exe"
+    launcher = args.candidate_dir / "ordivon-windows-pg-job-launcher.exe"
+    env = Path(profile["candidateEnvironment"])
+    image = f'"{runtime}" --windows-service --env-file "{env}"'
+    params = {
+        "Direction": "UpdatePg", "LegacyService": args.service, "PgService": args.service,
+        "LegacyImagePath": profile["previousImagePath"], "PgImagePath": image,
+        "LegacyAccount": profile["account"], "PgAccount": profile["account"],
+        "LegacyStartMode": "Manual", "PgStartMode": "Manual",
+        "ExpectedWriterPid": profile["previousPid"],
+        "ExpectedWriterStartTimeUtcTicks": profile["previousStartTicks"],
+        "LegacyBinary": profile["previousBinary"],
+        "ExpectedLegacySha256": profile["previousBinarySha256"][7:],
+        "PreviousPgEnvironment": args.env_file,
+        "ExpectedPreviousEnvironmentSha256": profile["previousEnvironmentSha256"][7:],
+        "PreviousPgLauncher": profile["previousLauncher"],
+        "ExpectedPreviousLauncherSha256": profile["previousLauncherSha256"][7:],
+        "PgBinary": runtime, "ExpectedPgSha256": members[runtime.name]["sha256"],
+        "PgLauncher": launcher, "ExpectedLauncherSha256": members[launcher.name]["sha256"],
+        "PgEnvironment": env,
+        "ExpectedEnvironmentSha256": profile["candidateEnvironmentSha256"][7:],
+        "PackageRoot": args.candidate_dir, "PgReleaseManifest": args.candidate_dir / "manifest.json",
+        "ExpectedReleaseManifestSha256": args.candidate_manifest_digest[7:],
+        "ExpectedSourceCommit": args.commit, "ReceiptDirectory": receipt,
+    }
+    command = [windows_powershell(), "-NoProfile", "-NonInteractive", "-File",
+               str(Path(profile["operatorScript"]))]
+    for key, value in params.items():
+        command.extend(("-" + key, str(value)))
+    # These are mechanical compatibility arguments derived ONLY by the
+    # live PostgreSQL operator after its independent dispatch/drain fence.
+    # They are never loaded from a request or from the operator profile.
+    if apply:
+        command.extend(("-Apply", "-IngressQuiesced", "-OriginalConsumerQualified",
+                        "-OriginalWriterDrained"))
+    result = subprocess.run(command, capture_output=True, check=False, timeout=180)
+    if result.returncode != 0:
+        raise RuntimeError("trusted native SCM operator refused or failed; reconcile physical receipt")
+    observed = json.loads(result.stdout.decode("utf-8-sig"))
+    if not isinstance(observed, dict) or observed.get("fullCutoverAccepted") is not False:
+        raise RuntimeError("SCM physical projection is invalid")
+    if apply:
+        native, _ = windows_read_json(receipt / "scm-observed.json")
+        if native != observed or native.get("scmTransitionObserved") is not True:
+            raise RuntimeError("native SCM response differs from durable physical observation")
+    elif observed.get("effect") is not False:
+        raise RuntimeError("SCM preflight did not prove a read-only preview")
+    return observed
+
+
+def windows_mcp_credentials(env_file: Path) -> tuple[str, str]:
+    env = DEPLOY["load_environment_file"](env_file)
+    bind = env.get("ORDIVON_PG_BIND")
+    token = env.get("ORDIVON_PG_TOKEN")
+    if not token:
+        token = DEPLOY["load_bearer_token"](env)
+    if not bind or len(token) < 32:
+        raise RuntimeError("Windows native PG MCP credential unavailable")
+    return f"http://{bind}/mcp", token
+
+
+def windows_live_readback(
+    args: argparse.Namespace, profile: dict[str, Any], members: dict[str, Any],
+    *, previous: bool,
+) -> dict[str, Any]:
+    runtime = Path(profile["previousBinary"]) if previous else args.candidate_dir / "ordivon-runtime-pg.exe"
+    launcher = Path(profile["previousLauncher"]) if previous else args.candidate_dir / "ordivon-windows-pg-job-launcher.exe"
+    env_file = args.env_file if previous else Path(profile["candidateEnvironment"])
+    runtime_hash = profile["previousBinarySha256"] if previous else "sha256:" + members[runtime.name]["sha256"]
+    launcher_hash = profile["previousLauncherSha256"] if previous else "sha256:" + members[launcher.name]["sha256"]
+    env_hash = profile["previousEnvironmentSha256"] if previous else profile["candidateEnvironmentSha256"]
+    image = profile["previousImagePath"] if previous else f'"{runtime}" --windows-service --env-file "{env_file}"'
+    # Built-in read-only SCM/process observation; no execution-policy override.
+    query = (
+        "$ErrorActionPreference='Stop';$n=$env:ORDIVON_PG_OBSERVE_SERVICE;"
+        "$s=Get-CimInstance Win32_Service -Filter ('Name='+[char]39+$n+[char]39);"
+        "$p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ProcessId);"
+        "$q=Get-Process -Id $s.ProcessId -ErrorAction Stop;"
+        "$g=Get-Service -Name $n -ErrorAction Stop;"
+        "$again=Get-CimInstance Win32_Service -Filter ('Name='+[char]39+$n+[char]39);"
+        "if($s.ProcessId -ne $again.ProcessId -or $s.State -ne $again.State){throw 'SCM drift'};"
+        "[ordered]@{service=$s.Name;state=$s.State;mode=[string]$g.StartType;"
+        "account=$s.StartName;image=$s.PathName;pid=$s.ProcessId;actualImage=$p.ExecutablePath;"
+        "startTicks=$q.StartTime.ToUniversalTime().Ticks}|ConvertTo-Json -Compress"
+    )
+    native = subprocess.run(
+        [windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", query],
+        env={**os.environ, "ORDIVON_PG_OBSERVE_SERVICE": args.service},
+        capture_output=True, check=True, timeout=20,
+    )
+    seen = json.loads(native.stdout.decode("utf-8-sig"))
+    if (
+        seen.get("service") != args.service or seen.get("state") != "Running"
+        or seen.get("mode") != "Manual" or seen.get("account", "").casefold() != profile["account"].casefold()
+        or seen.get("image") != image or not seen.get("actualImage")
+        or os.path.normcase(seen["actualImage"]) != os.path.normcase(str(runtime))
+        or type(seen.get("pid")) is not int or seen["pid"] <= 0
+        or type(seen.get("startTicks")) is not int or seen["startTicks"] <= 0
+        or (previous and (seen["pid"] != profile["previousPid"] or seen["startTicks"] != profile["previousStartTicks"]))
+        or any(DEPLOY["sha256"](windows_regular_file(path)) != expected
+               for path, expected in ((runtime, runtime_hash), (launcher, launcher_hash), (env_file, env_hash)))
+    ):
+        raise RuntimeError("independent live SCM image or configuration differs")
+    endpoint, token = windows_mcp_credentials(env_file)
+    probe = DEPLOY["probe_catalog"](
+        endpoint, token, client_name="ordivon-runtime-pg-windows-operator",
+        expected_tool_count=None if previous else args.expected_tool_count,
+        required_tools=() if previous else tuple(args.required_tools),
+        wait_seconds=args.wait_seconds, require_modern=True, allow_legacy_fallback=False,
+    )
+    described = McpClient(endpoint, token, "ordivon-runtime-pg-windows-provider").call_tool(
+        "runtime.describe", {"schemaVersion": 1},
+    )
+    node = described.get("node", {})
+    targets = described.get("targets", [])
+    if (node.get("native") is not True or node.get("platform") != "windows"
+        or node.get("nodeId") != profile["nodeId"] or len(targets) != 1
+        or targets[0].get("target") != "windows_native" or targets[0].get("available") is not True
+        or targets[0].get("executionProvider", {}).get("contract") != "windows_native_launcher_v1"
+        or targets[0].get("executionProvider", {}).get("executableDigest") != launcher_hash
+        or not isinstance(probe.get("toolCatalogDigest"), str) or not DIGEST.fullmatch(probe["toolCatalogDigest"])
+        or type(probe.get("toolCount")) is not int or probe["toolCount"] < 1
+        or (not previous and probe["toolCount"] != args.expected_tool_count)):
+        raise RuntimeError("authenticated native Windows Runtime consumer differs")
+    # Never report the earlier catalog if the process changed during the probe.
+    again = subprocess.run(
+        [windows_powershell(), "-NoProfile", "-NonInteractive", "-Command", query],
+        env={**os.environ, "ORDIVON_PG_OBSERVE_SERVICE": args.service},
+        capture_output=True, check=True, timeout=20,
+    )
+    if (json.loads(again.stdout.decode("utf-8-sig")) != seen
+        or any(DEPLOY["sha256"](windows_regular_file(path)) != expected
+               for path, expected in ((runtime, runtime_hash), (launcher, launcher_hash), (env_file, env_hash)))):
+        raise RuntimeError("Windows SCM process changed during independent readback")
+    return {**probe, "activeRuntimeImage": {**seen, "digest": runtime_hash, "runnerDigest": launcher_hash}}
+
+
+def windows_effect_request(args: argparse.Namespace, bound: dict[str, Any],
+                           profile: dict[str, Any]) -> dict[str, Any]:
+    # Identity is still the original PG ReleaseEffect. No second dispatch ID.
+    return {
+        "contract": "runtime_release_v1", "effectId": bound["effectId"],
+        "requestDigest": bound["requestDigest"], "commit": bound["commit"],
+        "candidateManifestDigest": bound["candidateManifestDigest"],
+        "expectedToolCount": bound["expectedToolCount"], "platform": "windows_native",
+        "service": args.service, "candidateDir": str(args.candidate_dir),
+        "candidateEnvironment": profile["candidateEnvironment"],
+        "candidateEnvironmentSha256": profile["candidateEnvironmentSha256"],
+        "archiveSha256": profile["archiveSha256"], "sourceRef": profile["sourceRef"],
+        "operatorProfileDigest": digest(canonical_json(profile).encode("utf-8")),
+    }
+
+
+def windows_physical_receipt(args: argparse.Namespace, profile: dict[str, Any],
+                             probe: dict[str, Any]) -> dict[str, str]:
+    receipt = args.receipt_root / f"effect-{args.effect_id}"
+    pre, pre_bytes = windows_read_json(receipt / "scm-preimage.json")
+    native, raw = windows_read_json(receipt / "scm-observed.json")
+    live = probe["activeRuntimeImage"]
+    prior = {
+        "schemaVersion": 1, "kind": "ordivon.windows-pg-same-service-preimage",
+        "service": args.service, "image": profile["previousImagePath"],
+        "account": profile["account"], "mode": "Manual", "pid": profile["previousPid"],
+        "startTimeUtcTicks": profile["previousStartTicks"],
+        "runtimeSha256": profile["previousBinarySha256"][7:],
+        "launcherSha256": profile["previousLauncherSha256"][7:],
+        "environmentSha256": profile["previousEnvironmentSha256"][7:],
+        "candidateImage": live["image"], "candidateManifestSha256": args.candidate_manifest_digest[7:],
+        "sourceCommitClaim": args.commit,
+    }
+    if any(pre.get(k) != v for k, v in prior.items()):
+        raise RuntimeError("SCM preimage differs from exact operator plan")
+    current = {
+        "schemaVersion": 1, "kind": "ordivon.windows-pg-same-service-transition",
+        "service": args.service, "account": live["account"], "image": live["image"],
+        "mode": "Manual", "pid": live["pid"], "originalMode": "Manual",
+        "manifestSha256": args.candidate_manifest_digest[7:],
+        "scmTransitionObserved": True, "fullCutoverAccepted": False,
+        "consumerQualificationEvaluated": False, "ingressReopened": False,
+    }
+    if native != current or live["startTicks"] == profile["previousStartTicks"]:
+        raise RuntimeError("SCM transition does not match independent process witness")
+    return {"windowsScmPreimageDigest": digest(pre_bytes), "windowsScmObservationDigest": digest(raw)}
+
+
+def require_windows_effect_platform(row: dict[str, Any]) -> None:
+    plan = json.loads(row["execution_plan_json"])
+    if plan.get("executionTarget") != "windows_native":
+        raise RuntimeError("committed ReleaseEffect is not Windows-native")
+
+
+def verify_windows_deployed_receipt(
+    args: argparse.Namespace, request: dict[str, Any], result: dict[str, Any],
+) -> None:
+    profile = windows_profile(args)
+    members = windows_package_proof(args, profile, attest=True)
+    if request != windows_effect_request(args, request, profile):
+        raise RuntimeError("Windows release profile differs from committed receipt")
+    live = windows_live_readback(args, profile, members, previous=False)
+    recorded = result.get("probe", {})
+    physical = windows_physical_receipt(args, profile, live)
+    if (
+        result.get("serviceActive") is not True
+        or result.get("installed") != members
+        or live["toolCount"] != args.expected_tool_count
+        or live["toolCatalogDigest"] != recorded.get("toolCatalogDigest")
+        or live["activeRuntimeImage"] != recorded.get("activeRuntimeImage")
+        or any(result.get(k) != v for k, v in physical.items())
+    ):
+        raise RuntimeError("Windows receipt cannot be independently settled")
+
+
+def apply_windows_release(args: argparse.Namespace) -> dict[str, Any]:
+    # Broker coordination and restoration of Automatic/DelayedAutomatic mode
+    # are deliberately not implied by the qualified Manual/no-Broker slice.
+    profile = windows_profile(args)
+    with pg_connection(args.pg_dsn, args.pg_schema) as conn:
+        qualified_operator(conn, args.source_sha256, lock=False)
+        row, bound = inspect_effect(
+            conn, principal=args.principal, client_request_id=args.client_request_id,
+            effect_id=args.effect_id, commit=args.commit,
+            candidate_manifest_digest=args.candidate_manifest_digest, receipt_root=args.receipt_root,
+        )
+        require_windows_effect_platform(row)
+        if bound["expectedToolCount"] != args.expected_tool_count:
+            raise RuntimeError("Windows Tool count differs from committed ReleaseEffect")
+        request = windows_effect_request(args, bound, profile)
+        receipt = args.receipt_root / f"effect-{args.effect_id}"
+        if receipt.exists():
+            final = finalize_receipted_release(conn, args, request)
+            verified_release_consumer(args, final)
+            return final
+        # Every signed/package/preimage check precedes durable dispatch.
+        members = windows_package_proof(args, profile, attest=True)
+        windows_scm_update(args, profile, members, args.receipt_root, apply=False)
+        windows_live_readback(args, profile, members, previous=True)
+        claimed, claimed_bound = dispatch_claim(conn, args)
+        require_windows_effect_platform(claimed)
+        if claimed["job_id"] != row["job_id"] or claimed_bound != bound:
+            raise RuntimeError("Windows dispatch changed the admitted effect identity")
+        receipt.mkdir(parents=True, exist_ok=False)
+        DEPLOY["write_json_atomic"](receipt / "effect-request.json", request)
+        try:
+            with release_cutover_fence(conn, args, row["job_id"]) as source_epoch:
+                if windows_profile(args) != profile or windows_package_proof(args, profile, attest=False) != members:
+                    raise RuntimeError("Windows operator inputs changed after dispatch")
+                windows_live_readback(args, profile, members, previous=True)
+                windows_scm_update(args, profile, members, receipt, apply=True,
+                                   conn=conn, release_job_id=row["job_id"])
+                probe = windows_live_readback(args, profile, members, previous=False)
+                physical = windows_physical_receipt(args, profile, probe)
+                result = {
+                    "schemaVersion": 2, "status": "deployed", "commit": args.commit,
+                    "serviceActive": True, "probe": probe, "installed": members, **physical,
+                    "pgSourceEpoch": source_epoch, "receipt": str(receipt),
+                    "releaseEffect": request, "finishedAtMs": int(time.time() * 1000),
+                }
+                DEPLOY["write_json_atomic"](receipt / "result.json", result)
+        except Exception:
+            # An uncertain SCM response is never a failed terminal Job, a
+            # rollback authorization or a reason to dispatch a second time.
+            # The existing PG dispatch keeps ordinary admission fenced.
+            if not (receipt / "result.json").exists():
+                DEPLOY["write_json_atomic"](receipt / "result.json", {
+                    "schemaVersion": 2, "status": "reconciliation_required",
+                    "commit": args.commit, "releaseEffect": request,
+                    "reconciliationIssue": "WINDOWS_NATIVE_CUTOVER_UNSETTLED",
+                })
+            raise RuntimeError("Windows release requires independent reconciliation") from None
+        final = finalize_receipted_release(conn, args, request)
+        verified_release_consumer(args, final)
+        return {k: v for k, v in final.items() if k != "replayed"}
+
+
 def operator_fenced_install(
     conn: psycopg.Connection,
     args: argparse.Namespace,
@@ -1202,52 +1680,55 @@ def finalize_receipted_release(
     # serialize ONLY the authenticated operator's committed effect outcome.
     status = result.get("status")
     if status == "deployed":
-        # External result.json is not a PostgreSQL commit witness by itself.
-        # Re-observe the installed bytes and live MCP catalog BEFORE turning
-        # accepted release Job into succeeded. This is a read-only physical
-        # check and never repeats installation or systemd mutations.
-        probe = result.get("probe")
-        if (
-            result.get("serviceActive") is not True
-            or not isinstance(probe,dict)
-            or probe.get("toolCount") != args.expected_tool_count
-            or not isinstance(probe.get("toolCatalogDigest"),str)
-            or not DIGEST.fullmatch(probe["toolCatalogDigest"])
-        ):
-            raise RuntimeError("RECONCILIATION_REQUIRED: no qualified deployed MCP receipt")
-        expected = committed_candidate_identity(args, request["candidateManifestDigest"])
-        attested = release_artifact_identity(result.get("installed"))
-        actual = release_artifact_identity([
-            DEPLOY["artifact_description"](
-                args.install_dir / spec["name"], spec,
-            )
-            for spec in DEPLOY["release_artifact_specs"](args)
-        ])
-        if expected != attested or expected != actual:
-            raise RuntimeError("RECONCILIATION_REQUIRED: installed bytes or receipt differ from candidate")
-        manifest_bytes = args.candidate_manifest.read_bytes()
-        if digest(manifest_bytes) != request["candidateManifestDigest"]:
-            raise RuntimeError("RECONCILIATION_REQUIRED: package manifest identity changed")
-        records = DEPLOY["decode_release_record"](manifest_bytes).get("nativePackages")
-        if records is not None:
-            package_plan = result.get("nativePackages")
-            if not isinstance(package_plan, list) or [
-                {key: item[key] for key in ("name", "previous", "candidate")} for item in package_plan
-            ] != records:
-                raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt differs")
-            for item in package_plan:
-                _, version, files = native_archive(item["candidate"], item["name"])
-                if version != item["newVersion"]:
-                    raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt version differs")
-                verify_native_package_install(item["name"], version, files)
-        live=pg_mcp_readiness(args)
-        if (
-            live.get("toolCount") != args.expected_tool_count
-            or live.get("toolCatalogDigest") != probe["toolCatalogDigest"]
-        ):
-            raise RuntimeError("RECONCILIATION_REQUIRED: live PG MCP catalog differs from receipt")
+        if native_windows():
+            verify_windows_deployed_receipt(args, request, result)
+        else:
+            # External result.json is not a PostgreSQL commit witness by itself.
+            # Re-observe the installed bytes and live MCP catalog BEFORE turning
+            # accepted release Job into succeeded. This is a read-only physical
+            # check and never repeats installation or systemd mutations.
+            probe = result.get("probe")
+            if (
+                result.get("serviceActive") is not True
+                or not isinstance(probe,dict)
+                or probe.get("toolCount") != args.expected_tool_count
+                or not isinstance(probe.get("toolCatalogDigest"),str)
+                or not DIGEST.fullmatch(probe["toolCatalogDigest"])
+            ):
+                raise RuntimeError("RECONCILIATION_REQUIRED: no qualified deployed MCP receipt")
+            expected = committed_candidate_identity(args, request["candidateManifestDigest"])
+            attested = release_artifact_identity(result.get("installed"))
+            actual = release_artifact_identity([
+                DEPLOY["artifact_description"](
+                    args.install_dir / spec["name"], spec,
+                )
+                for spec in DEPLOY["release_artifact_specs"](args)
+            ])
+            if expected != attested or expected != actual:
+                raise RuntimeError("RECONCILIATION_REQUIRED: installed bytes or receipt differ from candidate")
+            manifest_bytes = args.candidate_manifest.read_bytes()
+            if digest(manifest_bytes) != request["candidateManifestDigest"]:
+                raise RuntimeError("RECONCILIATION_REQUIRED: package manifest identity changed")
+            records = DEPLOY["decode_release_record"](manifest_bytes).get("nativePackages")
+            if records is not None:
+                package_plan = result.get("nativePackages")
+                if not isinstance(package_plan, list) or [
+                    {key: item[key] for key in ("name", "previous", "candidate")} for item in package_plan
+                ] != records:
+                    raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt differs")
+                for item in package_plan:
+                    _, version, files = native_archive(item["candidate"], item["name"])
+                    if version != item["newVersion"]:
+                        raise RuntimeError("RECONCILIATION_REQUIRED: native package receipt version differs")
+                    verify_native_package_install(item["name"], version, files)
+            live=pg_mcp_readiness(args)
+            if (
+                live.get("toolCount") != args.expected_tool_count
+                or live.get("toolCatalogDigest") != probe["toolCatalogDigest"]
+            ):
+                raise RuntimeError("RECONCILIATION_REQUIRED: live PG MCP catalog differs from receipt")
         terminal = "succeeded"
-    elif status in {"not_committed", "rolled_back"}:
+    elif status in {"not_committed", "rolled_back"} and not native_windows():
         terminal = "failed"
     else:
         raise RuntimeError(
@@ -1267,6 +1748,13 @@ def finalize_receipted_release(
             candidate_manifest_digest=args.candidate_manifest_digest,
             receipt_root=args.receipt_root,
         )
+        if native_windows():
+            require_windows_effect_platform(row)
+            epoch = conn.execute(
+                "SELECT source_sha256 FROM _stage_control WHERE id='epoch'"
+            ).fetchone()
+            if not epoch or result.get("pgSourceEpoch") != epoch["source_sha256"]:
+                raise RuntimeError("Windows physical receipt belongs to a different PG epoch")
         current = DEPLOY["structured_release_result_snapshot"](receipt_dir, request)
         if current is None or current[1] != receipt_bytes:
             raise RuntimeError("RECONCILIATION_REQUIRED: operator receipt changed before settlement")
@@ -1366,14 +1854,18 @@ def verified_release_consumer(
     }.get(status)
     if expected is None or terminal != expected[0]:
         raise RuntimeError("RECONCILIATION_REQUIRED: unqualified release terminal standing")
-    environment = DEPLOY["load_environment_file"](args.env_file)
-    bind = environment.get("ORDIVON_PG_BIND")
-    token = environment.get("ORDIVON_PG_TOKEN")
-    if not bind or not token or len(token) < 32:
-        raise RuntimeError("RECONCILIATION_REQUIRED: native PG MCP credential missing")
+    if native_windows():
+        endpoint, token = windows_mcp_credentials(Path(windows_profile(args)["candidateEnvironment"]))
+    else:
+        environment = DEPLOY["load_environment_file"](args.env_file)
+        bind = environment.get("ORDIVON_PG_BIND")
+        token = environment.get("ORDIVON_PG_TOKEN")
+        if not bind or not token or len(token) < 32:
+            raise RuntimeError("RECONCILIATION_REQUIRED: native PG MCP credential missing")
+        endpoint = f"http://{bind}/mcp"
     try:
         client = McpClient(
-            f"http://{bind}/mcp", token, "ordivon-runtime-pg-operator-standing",
+            endpoint, token, "ordivon-runtime-pg-operator-standing",
             timeout=min(15.0, max(1.0, args.wait_seconds)),
         )
         projection = client.call_tool(
@@ -1452,6 +1944,10 @@ def apply_release(args: argparse.Namespace) -> dict[str, Any]:
     qualify(args.source_sha256,re.compile(r"^[a-f0-9]{64}$"),"sourceSHA")
     if args.expected_tool_count < 1 or args.expected_tool_count > 1000:
         raise RuntimeError("invalid qualified Tool count")
+    if native_windows():
+        if not args.receipt_root.is_absolute() or not args.receipt_root.is_dir() or args.receipt_root.is_symlink():
+            raise RuntimeError("independent Windows receipt root unavailable")
+        return apply_windows_release(args)
     if args.service not in operator_approved_systemd_services():
         raise RuntimeError("systemd service is not independently operator-approved")
     if not args.receipt_root.is_absolute() or not args.install_dir.is_absolute():
@@ -1584,7 +2080,13 @@ def main() -> int:
                 candidate_manifest_digest=args.candidate_manifest_digest,
                 receipt_root=args.receipt_root,
             )
-            physical_preflight(args,bound)
+            if native_windows():
+                profile = windows_profile(args)
+                members = windows_package_proof(args, profile, attest=True)
+                windows_scm_update(args, profile, members, args.receipt_root, apply=False)
+                windows_live_readback(args, profile, members, previous=True)
+            else:
+                physical_preflight(args,bound)
             print(json.dumps({"qualified":True,"effectId":args.effect_id,"commit":args.commit}))
             return 0
     result=apply_release(args)
