@@ -33,21 +33,22 @@ DSM is a diagnostic view of element interactions.
 
 ## Ordivon native source projection
 
-For an Ordivon source-backed DSM, consume the existing Repo query rather than
-copying a dependency list into this Skill. Select the exact reviewed Git
-commit and registered plan/node references from the user's task. Example for
-the existing Composition obligation and impact modules (run from the repo root,
-with SOURCE_CUT set to the selected immutable commit):
+For an Ordivon source-backed DSM, start from the existing Repo query and
+the exact reviewed Git commit. Use native manifests and exact source paths
+from the task; a custom planning node identifier is not required for this
+initial observation. For example, from the repository root:
 
 ```sh
-python3 -B tools/repo/check_architecture_docs.py --source-revision "$SOURCE_CUT" --inspect-owner-lego packages/composition/planning/lego-plan-r1.json#C03 --inspect-owner-lego packages/composition/planning/lego-plan-r1.json#C04
+python3 -B tools/repo/check_architecture_docs.py --source-revision "$SOURCE_CUT" --inspect-owner-path packages/composition/pyproject.toml --inspect-owner-path capabilities/media/pyproject.toml --inspect-owner-path catalogs/authorities/pyproject.toml
 ```
 
-Use the returned source anchors and declared relations as a scoped DSM input;
-keep declared dependencies distinct from observed consumer edges. Unknown or
-unverified facets remain unknown. This read-only query is not proof reuse,
-consumer acceptance, a complete dependency graph, or permission to change
-architecture. Use the existing native graph projection for larger selections.
+Use source identities and native declarations as scoped inputs. Preserve the
+distinction between declared package dependencies and observed interactions;
+native console targets are declarations, not proof of execution. For
+source-level relations, use the language's existing compiler/index or
+source-supported dependency evidence. Unknown facets stay unknown.
+A source-path response alone is not a DSM edge set, proof reuse, consumer
+acceptance, a complete dependency graph, or permission to change architecture.
 
 ## Optional quantitative extensions
 
