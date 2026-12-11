@@ -36,6 +36,36 @@ def test_check_evidence_uses_native_reader_without_ci_telemetry():
     )
 
 
+def test_native_read_timeout_is_not_a_provider_absence(tmp_path, monkeypatch):
+    # Exercise the actual subprocess timeout, not a fake Python transport.
+    import github_workflow_observation as reader
+    from queue_telemetry import Gh
+
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/bin/sh\nexec /usr/bin/sleep 10\n")
+    fake_gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":/usr/bin:/bin")
+    monkeypatch.setattr(reader, "GITHUB_REQUEST_TIMEOUT_SECONDS", 0.2)
+    for call in (
+        lambda: reader.GitHubWorkflowReader("ordivon-org/ordivon").api("repo"),
+        lambda: Gh("ordivon-org/ordivon").paginated_list("repo"),
+    ):
+        with pytest.raises(subprocess.TimeoutExpired):
+            call()
+
+    root = SOURCE.parents[2]
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    result = module.decide_with_optional_formal_source_delta(
+        repo="ordivon-org/ordivon", current_sha=sha, prior_sha=None,
+        check_name="root-verification", include_formal_source_delta=False,
+        git_repo=root,
+    )
+    assert result["disposition"] == "UNKNOWN_CURRENT_CHECK_PROVIDER"
+    assert result["errorType"] == "TimeoutExpired"
+    assert not result["existingCheckReceiptReusable"]
+    assert not result["proofReuseAdmissible"]
+
+
 PREVIOUS = "a" * 40
 CURRENT = "b" * 40
 GOOD = {
