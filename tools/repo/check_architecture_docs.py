@@ -797,10 +797,22 @@ def inspect_owner_source_path(
     *, source_revision: str, source_path: str, root: Path = ROOT,
 ) -> dict[str, Any]:
     """Agent path→owner→declared LEGO lookup; no consumer/proof equivalence."""
-    if (not source_path or source_path.startswith("/") or chr(92) in source_path
-            or chr(0) in source_path
-            or any(part in {"", ".", ".."} for part in source_path.split("/"))):
-        raise ArchitectureDocsError("inspect requires canonical source path")
+    return inspect_owner_source_paths(
+        source_revision=source_revision, source_paths=[source_path], root=root,
+    )[0]
+
+
+def inspect_owner_source_paths(
+    *, source_revision: str, source_paths: list[str], root: Path = ROOT,
+) -> list[dict[str, Any]]:
+    """Share one immutable source projection for an ordered batch of path queries."""
+    if not source_paths:
+        raise ArchitectureDocsError("inspect requires at least one source path")
+    for source_path in source_paths:
+        if (not source_path or source_path.startswith("/") or chr(92) in source_path
+                or chr(0) in source_path
+                or any(part in {"", ".", ".."} for part in source_path.split("/"))):
+            raise ArchitectureDocsError("inspect requires canonical source path")
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
         raise ArchitectureDocsError("inspect requires exact 40-hex SourceCut")
     if __package__:
@@ -812,8 +824,20 @@ def inspect_owner_source_path(
     files = source_history_legos.current_tree(root, source_revision)
     native = source_history_legos.source_owners(root, source_revision)
     registered = {(owner.root, owner.name): owner for owner in native}
+    regions = source_history_legos.owner_regions(native)
+    return [
+        _inspect_projected_source_path(
+            source_revision, source_path, root, graph, files, registered, regions,
+        )
+        for source_path in source_paths
+    ]
+
+
+def _inspect_projected_source_path(
+    source_revision, source_path, root, graph, files, registered, regions,
+) -> dict[str, Any]:
     selected = []
-    for prefix, name in source_history_legos.owner_regions(native):
+    for prefix, name in regions:
         if source_path.startswith(prefix):
             row = registered.get((prefix, name))
             # Repo mechanics is a source-navigation fallback, not a registered
@@ -887,6 +911,7 @@ def inspect_owner_source_path(
             "inspect-owner-lego" if anchored else "investigate-source-consumers"
         ),
     }
+
 
 def project_owner_lego_source_change(
     *, before_revision: str, after_revision: str, root: Path = ROOT,
@@ -2389,7 +2414,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent-impact", action="store_true",
                         help="compact changed/UNKNOWN source impact for Agent clients; not a proof reuse gate")
     parser.add_argument("--inspect-owner-lego", action="append", help="exact registered plan path#node ID at --source-revision; repeat to inspect a batch")
-    parser.add_argument("--inspect-owner-path", help="exact source path at --source-revision")
+    parser.add_argument("--inspect-owner-path", action="append", help="exact source path at --source-revision; repeat to inspect a batch")
     parser.add_argument("--source-revision", help="exact Git commit for immutable graph projection")
     parser.add_argument("--compare-source-revision",
                         help="earlier immutable Git commit to compare against --source-revision")
@@ -2421,10 +2446,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.inspect_owner_path:
             if not args.source_revision or args.compare_source_revision or args.python_target_source:
                 raise ArchitectureDocsError("Owner path inspection requires one exact SourceCut and no comparison")
-            print(json.dumps(inspect_owner_source_path(
-                source_revision=args.source_revision,
-                source_path=args.inspect_owner_path,
-            ), sort_keys=True))
+            results = inspect_owner_source_paths(
+                source_revision=args.source_revision, source_paths=args.inspect_owner_path,
+            )
+            print(json.dumps(results[0] if len(results) == 1 else results, sort_keys=True))
             return 0
         if args.inspect_owner_lego:
             results = inspect_owner_lego_contracts(
