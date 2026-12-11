@@ -2,7 +2,7 @@
 //! Workspace/Claim/Job lifecycle, never with this observation.
 use super::workspace_headroom::filesystem_available_bytes;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::Path;
 
 #[derive(Deserialize)]
