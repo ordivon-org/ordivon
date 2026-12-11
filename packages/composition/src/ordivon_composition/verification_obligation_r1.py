@@ -222,7 +222,7 @@ def _project_validated_obligations(
     return projection
 
 
-def validate_obligation_set(value: dict[str, Any]) -> None:
+def _validated_obligation_index(value: dict[str, Any]) -> dict[str, dict[str, Any]]:
     _validate_schema(value, OBLIGATION_SET_SCHEMA, "verification obligation set")
     obligations = _unique_by(value["obligations"], "gateId", "verification obligation gateId")
 
@@ -250,6 +250,11 @@ def validate_obligation_set(value: dict[str, Any]) -> None:
     del base_set["obligationSetDigest"]
     if canonical_digest(base_set) != set_digest:
         raise CircuitContractError("verification obligation set digest mismatch")
+    return obligations
+
+
+def validate_obligation_set(value: dict[str, Any]) -> None:
+    _validated_obligation_index(value)
 
 
 def resolve_verifier_bindings(
@@ -262,7 +267,7 @@ def resolve_verifier_bindings(
     registry lookup, provider discovery, availability probe, ranking, or verifier execution.
     """
 
-    validate_obligation_set(obligation_set)
+    obligations = _validated_obligation_index(obligation_set)
     _validate_schema(binding_set, BINDING_SET_SCHEMA, "verifier binding set")
 
     if binding_set["circuitRef"] != obligation_set["circuitRef"]:
@@ -270,11 +275,6 @@ def resolve_verifier_bindings(
     if binding_set["obligationSetDigest"] != obligation_set["obligationSetDigest"]:
         raise CircuitContractError("verifier binding set targets a stale/different obligation set")
 
-    obligations = _unique_by(
-        obligation_set["obligations"],
-        "gateId",
-        "verification obligation gateId",
-    )
     bindings = _unique_by(binding_set["bindings"], "gateId", "verifier binding gateId")
 
     unknown = sorted(set(bindings) - set(obligations))
