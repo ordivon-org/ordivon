@@ -8,6 +8,11 @@ tasks:
       - bash -n consumers/discord/ready.sh
       - systemd-analyze verify consumers/discord/systemd/network-v2-discord-egress.service consumers/discord/systemd/network-v2-discord.target
 
+  consumer:discord:materialize:
+    desc: Stage the five installed-consumer files in an explicit non-live DESTDIR without contacting systemd
+    cmds:
+      - bash consumers/materialize-egress-files.sh discord
+
   consumer:discord:verify:
     desc: Verify installed Discord consumer source and real Gateway HTTPS consequence
     deps: [consumer:discord:validate]

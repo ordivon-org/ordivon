@@ -40,8 +40,15 @@ def project(group: str, response: dict) -> dict:
     if not isinstance(response, dict) or response.get("Error"):
         raise ValueError("device state not available")
     allowed = set(FIELDS[group]) | (set(NR_FIELDS) if group == "cellular" else set())
-    return {k: (response[k] if isinstance(response.get(k), (str, int, float, bool)) and response[k] != "" else None)
-            for k in sorted(allowed & SAFE_FIELDS)}
+    fields = {}
+    for key in sorted(allowed & SAFE_FIELDS):
+        value = response.get(key)
+        if isinstance(value, str):
+            value = value if value.strip() else None
+        elif key == "model_name" or not isinstance(value, (int, float)):
+            value = None
+        fields[key] = value
+    return fields
 
 
 def read_group(gateway: str, group: str) -> dict:
@@ -60,8 +67,7 @@ def read_group(gateway: str, group: str) -> dict:
     ]
     proc = subprocess.run(args, capture_output=True, text=True,
                           timeout=9, check=False)
-    if proc.returncode != 0:
-        raise ValueError("curl read failed")
+    proc.check_returncode()
     if len(proc.stdout) > 65536:
         raise ValueError("oversized reply")
     return project(group, json.loads(proc.stdout))
@@ -109,17 +115,28 @@ def observe(gateway: str, *, active: bool, fetch=read_group) -> dict:
     obs = {}
     for group in FIELDS:
         try:
-            obs[group] = {"standing": "OBSERVED", "fields": fetch(gateway, group)}
-        except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as exc:
-            obs[group] = {"standing": "UNKNOWN", "reason": type(exc).__name__}
+            fields = fetch(gateway, group)
+            obs[group] = {"standing": "OBSERVED", "fields": fields} if any(
+                value is not None for value in fields.values()
+            ) else {"standing": "NO_USABLE_FIELDS", "fields": fields}
+        except subprocess.CalledProcessError as exc:
+            # curl's transfer deadline expires before the outer process timeout.
+            obs[group] = {"standing": "READ_TIMEOUT" if exc.returncode == 28 else "READ_FAILED",
+                          "curl_exit": exc.returncode}
+        except subprocess.TimeoutExpired:
+            obs[group] = {"standing": "READ_TIMEOUT"}
+        except (OSError, ValueError) as exc:
+            obs[group] = {"standing": "READ_FAILED", "reason": type(exc).__name__}
     identity = obs["identity"].get("fields", {})
-    model_ok = identity.get("model_name") == "MU5358"
+    model = identity.get("model_name")
+    model_standing = ("MU5358_CONFIRMED" if model == "MU5358" else
+                      "MODEL_MISMATCH" if model is not None else "MODEL_NOT_OBSERVED")
     measures = ({"gateway_ping": ping_gateway(gateway),
                  "dns_A": dig_gateway(gateway, "A"),
                  "dns_AAAA": dig_gateway(gateway, "AAAA")}
                 if active else {"standing": "NOT_RUN"})
     return {"kind": KIND, "observed_at": datetime.now(timezone.utc).isoformat(),
-            "gateway": gateway, "device_identity": "MU5358_CONFIRMED" if model_ok else "UNKNOWN_OR_DIFFERENT",
+            "gateway": gateway, "device_identity": model_standing,
             "device": obs, "local_probes": measures,
             "constraints": {"mutated_device": False, "wan_speed_test": False,
                             "no_passwords_or_device_identifiers": True,

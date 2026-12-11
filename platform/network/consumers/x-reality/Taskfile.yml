@@ -68,7 +68,7 @@ tasks:
       - systemctl start network-v2-x-reality.target
 
   consumer:x-reality:ready:
-    desc: Prove X destination transport by expected unauthenticated HTTP 401 and unknown-domain rejection
+    desc: Prove X destination transport by an unauthenticated HTTP 401 and an independent public HTTPS origin
     cmds:
       - /usr/local/libexec/network-v2/x-reality-ready
 

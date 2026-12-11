@@ -31,7 +31,14 @@ requires one real HTTPS receipt through an existing general-purpose origin;
 it does not check Finance or certify unobserved origins. A failed route
 query is UNKNOWN, not a route absence observation. Qualification and
 transport have one 195 s and 50 s deadline respectively, plus up to 1 s
-to terminate. Neither mode changes the provider or authorizes a restart.
+to terminate. Both modes sample the active states of the Gluetun service, its adapter, legacy
+WireGuard and legacy carrier, in that order. Only one complete pair with the
+other two inactive identifies a mechanism. Exit 41 means no complete pair was
+observed in a quiet configuration; 45 means overlapping, transitional or
+unobserved identity. Neither is evidence that an Internet origin failed.
+These are service-state samples, not continuous proof of socket ownership.
+A fresh invocation can succeed after a transition; neither mode changes the
+provider or authorizes a restart.
 
 **Firewall succession boundary:** Production currently has Docker-managed
 legacy iptables chains and Netavark nftables tables. An nftables `accept`

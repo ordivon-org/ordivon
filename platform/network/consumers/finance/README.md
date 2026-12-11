@@ -4,7 +4,7 @@ Finance owns nine scoped loopback authorities and domain semantics; it no longer
 
 ## Current topology
 
-Provider-bound venue traffic is lowered through the single native Network v2 Gluetun provider adapter at `10.252.246.2:19680`. The carrier runs inside `nv2-browserless-prod` over one Surfshark WireGuard identity. Finance keeps exact inbound+domain+port fencing in its own sing-box process, so sharing the physical carrier does not merge semantic authority.
+Provider-bound venue traffic is lowered through the single native Network v2 Gluetun provider adapter at `10.252.246.2:19680`. The carrier runs inside `nv2-browserless-prod` over one Surfshark WireGuard identity. The [sing-box configuration](config/egress.json) selects the outbound by inbound tag, not destination name or port. Finance uses fixed business samples; open transport does not grant permission to use an account.
 
 The provider-bound authorities remain OKX/Binance REST/WS on `127.0.0.1:19283-19290`. U.S. Treasury (`19291`) and FRED (`19292`) remain explicit `public-direct` lanes; direct is an admitted carrier for those authorities and never a fallback for exchange venues.
 
@@ -31,7 +31,7 @@ Finance readiness with acceptance/egress/finance-lane-witness.py, which
 reuses the Network live Carrier observer. The witness binds the exact
 nine-lane source/installed configuration and running proxy PIDs, checks
 seven shared Carrier routes and two explicit public-direct routes, and
-samples denied hostname, denied port and local TCP direct-fallback canaries.
+checks how an unlisted hostname and another port are routed, and samples local direct fallback on provider-bound lanes. Seeing CONNECT reach the carrier does not prove that the origin accepted it.
 This proves sampled IPv4 HTTPS behavior and local no-fallback, not universal
 DNS/IPv6 noninterference, process memory identity or financial-write authority.
 No new VPN session, monitor or long-running service is introduced.
