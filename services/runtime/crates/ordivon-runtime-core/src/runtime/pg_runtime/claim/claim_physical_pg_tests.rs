@@ -473,27 +473,25 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         let (operation, live, binary, edited_head, edited_digest) = cache_fixture;
         // PG unsettled Job and external physical consumer each block effects.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(
-            rt.detach_incremental_cache(
+        assert!(rt
+            .detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| panic!("held reservation must block before process observation")
             )
-            .is_err()
-        );
+            .is_err());
         admin.execute("UPDATE concurrency_reservations SET state='released' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(
-            rt.detach_incremental_cache(
+        assert!(rt
+            .detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| Err(io("physical consumer still present"))
             )
-            .is_err()
-        );
+            .is_err());
         assert!(live.is_dir());
         // Physical observation callback is a controlled fixture. The native
         // PG, filesystem, immutable markers and rename are real.
@@ -534,12 +532,11 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             fs::read(live.join("new-output")).unwrap(),
             b"new independent generation"
         );
-        assert!(
-            rt.dispose_detached_incremental_cache(operation, |_| Err(io(
+        assert!(rt
+            .dispose_detached_incremental_cache(operation, |_| Err(io(
                 "retained detached consumer"
             )))
-            .is_err()
-        );
+            .is_err());
         assert!(detached.is_dir());
         rt.dispose_detached_incremental_cache(operation, |_| Ok(()))
             .unwrap();
@@ -563,10 +560,9 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         );
         assert_eq!(fs::read(journal.join("result.json")).unwrap(), plan);
         // Completed operation recovery cannot be rebound to another source.
-        assert!(
-            rt.retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
-                .is_err()
-        );
+        assert!(rt
+            .retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
+            .is_err());
         // A new held Job may use the regenerated live cache, but replay of
         // the old already-disposed generation has no new physical effect.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();

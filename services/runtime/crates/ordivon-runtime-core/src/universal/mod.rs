@@ -85,8 +85,8 @@ pub(crate) use types::{
 pub(crate) use workspace::resolve_workspace_cwd;
 pub(crate) use workspace::{
     list_open_workspace_record_inventory, preflight_workspace_write_path, remove_workspace_file,
-    resolve_existing_workspace_path, workspace_cleanup_dependents, workspace_git_common_dir_at,
-    workspace_dirty_paths, workspace_head_and_dirty_at, WorkspaceHeadMode,
+    resolve_existing_workspace_path, workspace_cleanup_dependents, workspace_dirty_paths,
+    workspace_git_common_dir_at, workspace_head_and_dirty_at, WorkspaceHeadMode,
 };
 #[cfg(feature = "operator-tools")]
 pub(crate) use workspace::{workspace_change_projection_at, workspace_head_revision_at};
