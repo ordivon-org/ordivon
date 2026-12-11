@@ -733,15 +733,9 @@ def _inspect_projected_lego(
 
 
 
-def _project_native_json_schema_source(
-    root: Path, source_path: str, source_identity: str | None,
-) -> dict[str, Any] | None:
-    """Bounded native JSON carrier hint from an immutable Git regular blob.
-
-    This reads only declared metadata, not a verified schema, consumer or
-    installed Tool/Plugin. Symlinks and gitlinks are never dereferenced.
-    """
-    if not source_path.endswith(".json") or not source_identity:
+def _read_native_regular_blob(root: Path, source_identity: str | None) -> bytes | None:
+    """Read a bounded regular Git blob, never a symlink or gitlink target."""
+    if not source_identity:
         return None
     mode, kind, oid = (
         source_identity.split(":") if source_identity.count(":") == 2
@@ -769,8 +763,20 @@ def _project_native_json_schema_source(
     length = int(cat_file("-s", oid).strip())
     if length > 65536:
         return None
+    return cat_file("blob", oid)
+
+
+def _project_native_json_schema_source(
+    root: Path, source_path: str, source_identity: str | None,
+) -> dict[str, Any] | None:
+    """Bounded native JSON carrier hint, not verified consumption."""
+    if not source_path.endswith(".json"):
+        return None
+    raw = _read_native_regular_blob(root, source_identity)
+    if raw is None:
+        return None
     try:
-        value = json.loads(cat_file("blob", oid))
+        value = json.loads(raw)
     except (ValueError, UnicodeError):
         return None
     if not isinstance(value, dict):
@@ -792,6 +798,72 @@ def _project_native_json_schema_source(
     ):
         result["declaredMcpServerKeys"] = sorted(servers)
     return result
+
+def _project_native_module_source(
+    root: Path, source_path: str, source_identity: str | None,
+) -> dict[str, Any] | None:
+    """Project selected native package declarations, not a resolved build graph."""
+    filename = source_path.rsplit("/", 1)[-1]
+    ecosystems = {"pyproject.toml": "python", "Cargo.toml": "cargo", "package.json": "node"}
+    ecosystem = ecosystems.get(filename)
+    if ecosystem is None:
+        return None
+    raw = _read_native_regular_blob(root, source_identity)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw) if ecosystem == "node" else tomllib.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    package = data if ecosystem == "node" else data.get(
+        "project" if ecosystem == "python" else "package"
+    )
+    if not isinstance(package, dict) or not isinstance(package.get("name"), str):
+        return None
+    dependencies = package.get("dependencies", []) if ecosystem == "python" else data.get("dependencies", {})
+    dynamic_fields: list[str] = []
+    if ecosystem == "python":
+        dynamic = package.get("dynamic", [])
+        if (
+            not isinstance(dynamic, list)
+            or not all(isinstance(field, str) for field in dynamic)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(dep, str) for dep in dependencies)
+        ):
+            return None
+        dynamic_fields = dynamic
+        scripts = package.get("scripts", {})
+    elif ecosystem == "node":
+        dependencies = list(dependencies) if isinstance(dependencies, dict) else []
+        scripts = data.get("scripts", {})
+    else:
+        dependencies = list(dependencies) if isinstance(dependencies, dict) else []
+        bins = data.get("bin", [])
+        scripts = {
+            x["name"]: x for x in bins
+            if isinstance(x, dict) and isinstance(x.get("name"), str)
+        } if isinstance(bins, list) else {}
+    version = package.get("version")
+    if not isinstance(version, str) and version != {"workspace": True}:
+        version = None
+    if ecosystem == "python" and "version" in dynamic_fields:
+        version = None
+    return {
+        "standing": "NATIVE_MANIFEST_DECLARATION_ONLY",
+        "ecosystem": ecosystem,
+        "sourceIdentity": source_identity,
+        "name": package["name"],
+        "version": version,
+        "declaredDependencies": (
+            None if "dependencies" in dynamic_fields else sorted(dependencies)
+        ),
+        "dynamicFields": dynamic_fields,
+        "dependencyScope": "PRIMARY_DECLARATIONS_ONLY_NOT_RESOLVED_CLOSURE",
+        "declaredEntrypoints": sorted(scripts) if isinstance(scripts, dict) else [],
+    }
+
 
 def inspect_owner_source_path(
     *, source_revision: str, source_path: str, root: Path = ROOT,
@@ -894,6 +966,9 @@ def _inspect_projected_source_path(
         "sourceIdentity": identity,
         "gitEntryStanding": git_entry_standing,
         "nativeContractCarrier": _project_native_json_schema_source(
+            root, source_path, identity
+        ),
+        "nativeModuleDeclaration": _project_native_module_source(
             root, source_path, identity
         ),
         "sourceMembershipStanding": (
