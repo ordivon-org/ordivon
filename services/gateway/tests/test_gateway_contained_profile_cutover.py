@@ -520,3 +520,34 @@ def test_caller_budget_mutation_does_not_change_frozen_retry_payload() -> None:
     assert budget != expected
     assert len(owner.calls) == 2
     assert all(call[2]["execution"]["budget"] == expected for call in owner.calls)
+
+
+@pytest.mark.parametrize("delay", [0, 1001, 2**64 - 1])
+def test_native_backoff_evidence_is_preserved_but_does_not_authorize_wait(delay):
+    wire = {
+        "origin": "runtime_core",
+        "code": "DEPLOYMENT_IN_PROGRESS",
+        "message": "A committed Runtime Release is pending",
+        "commitState": "not_started",
+        "retryClass": "safe_same_request",
+        "retryable": True,
+        "retryAfterMs": delay,
+    }
+    envelope = SimpleNamespace(structured_content={"error": wire}, content=[])
+    decoded = extract_owner_tool_error(
+        envelope, owner_id="runtime.linux", tool_name="workspace.exec"
+    )
+    assert decoded == wire
+
+    class NativeEvidenceOwner(DeploymentFenceOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            self.calls.append((owner_id, tool_name, arguments))
+            raise OwnerCallError(
+                "native fence", owner_id=owner_id, tool_name=tool_name, error=decoded
+            )
+
+    owner = NativeEvidenceOwner(1)
+    with pytest.raises(OwnerCallError):
+        asyncio.run(_submit(GatewayService(owner), "evidence-not-authorization"))
+    assert len(owner.calls) == 1
+    assert not owner.committed

@@ -35,8 +35,10 @@ def _validated_runtime_error(error: object) -> dict[str, Any] | None:
         return None
     if "field" in error and not isinstance(error["field"], str):
         return None
+    # Match native ToolErrorContext's optional u64 backoff. Bool and
+    # malformed values cannot become a mechanical wait instruction.
     if "retryAfterMs" in error and (
-        type(error["retryAfterMs"]) is not int or not 1 <= error["retryAfterMs"] <= 2**64 - 1
+        type(error["retryAfterMs"]) is not int or not 0 <= error["retryAfterMs"] <= 2**64 - 1
     ):
         return None
     fields = (
