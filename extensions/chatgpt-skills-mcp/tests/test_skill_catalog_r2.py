@@ -852,15 +852,14 @@ class SkillCatalogR2IntegrationTests(unittest.TestCase):
         from ordivon_skills.config import load_skills_mcp_config
 
         config = load_skills_mcp_config(config_path)
-        required = [
-            Path("/root/projects/ordivon/.agents/skills"),
-            Path("/root/.agents/skills"),
-            Path("/root/.codex/skills"),
-            Path("/root/.hermes/skills"),
-            Path("/root/.local/share/ordivon/vendor/obra-superpowers-main/skills"),
-        ]
-        if not all(root.is_dir() for root in required):
-            self.skipTest("real Skill roots are not all installed")
+        # Check the directories the loader actually selected. In a clean user
+        # home user-agents is not /root/.agents/skills, even when that exists.
+        required = {"project-ordivon-next", "user-agents", "codex-user", "hermes-user", "obra-superpowers"}
+        roots = {source.source_id: source.root for source in config.sources}
+        self.assertTrue(required <= roots.keys())
+        missing = [name for name in sorted(required) if not roots[name].is_dir()]
+        if missing:
+            self.skipTest("real Skill roots not installed for this run: " + ", ".join(missing))
         catalog = SkillCatalog.scan(config.sources)
         counts = {status.source_id: status.valid for status in catalog.source_statuses}
         # Project-local inventory is intentionally extensible; assert the
