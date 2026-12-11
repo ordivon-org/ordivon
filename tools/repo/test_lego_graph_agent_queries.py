@@ -684,3 +684,32 @@ def test_native_module_explicit_empty_dependencies_remain_empty(tmp_path, path, 
     value = module._project_native_module_source(tmp_path, path, "100644:blob:" + oid)
     assert value is not None
     assert value["declaredDependencies"] == []
+
+
+def test_native_console_script_targets_preserve_object_references(tmp_path):
+    import subprocess
+    import tomllib
+
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+
+    def project(raw, path="pyproject.toml"):
+        oid = subprocess.check_output(
+            ["git", "-C", str(tmp_path), "hash-object", "-w", "--stdin"], input=raw,
+        ).decode().strip()
+        return module._project_native_module_source(tmp_path, path, "100644:blob:" + oid)
+
+    for path in ("packages/composition/pyproject.toml", "capabilities/media/pyproject.toml"):
+        raw = (ROOT / path).read_bytes()
+        expected = tomllib.loads(raw.decode())["project"]["scripts"]
+        row = project(raw, path)
+        assert row["nativeConsoleScriptTargets"] == expected
+        assert row["declaredEntrypoints"] == sorted(expected)
+        assert row["standing"] == "NATIVE_MANIFEST_DECLARATION_ONLY"
+
+    base = b'[project]\nname="example"\nversion="1"\n'
+    assert project(base)["nativeConsoleScriptTargets"] == {}
+    assert project(base + b'dynamic=["scripts"]\n')["nativeConsoleScriptTargets"] is None
+    assert project(base + b'[project.scripts]\nbad=3\n')["nativeConsoleScriptTargets"] is None
+    assert "nativeConsoleScriptTargets" not in project(
+        b'{"name":"example","scripts":{"test":"test"}}', "package.json",
+    )
