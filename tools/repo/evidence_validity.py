@@ -701,6 +701,7 @@ def decide_with_optional_formal_source_delta(
         OSError,
         ValueError,
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         json.JSONDecodeError,
     ) as exc:
         decision = {
@@ -1403,6 +1404,7 @@ def main() -> int:
         OSError,
         ValueError,
         subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
         json.JSONDecodeError,
     ) as exc:
         result = {
