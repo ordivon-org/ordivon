@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 from anc_canonical import JsonValue, canonical_digest
 
@@ -368,12 +369,53 @@ def _search_outcome_evidence(exit_code: JsonValue, status: JsonValue) -> str:
     )
 
 
+def _full_search_stdout(
+    content: dict[str, JsonValue], runtime_job_ref: str | None,
+) -> bool:
+    """A verified stdout window, not proof the search or the user's task is complete."""
+    attempt = content.get("attemptId")
+    start, end, size = (
+        content.get(k) for k in ("stdoutOffset", "stdoutNextOffset", "stdoutAvailableBytes")
+    )
+    if not (
+        runtime_job_ref and content.get("jobId") == runtime_job_ref
+        and isinstance(attempt, str) and attempt and content.get("executionTerminal") is True
+        and type(start) is int and type(end) is int and type(size) is int
+        and start == 0 and end == size and size >= 0 and content.get("stdoutEof") is True
+        and (content.get("stdoutTruncated") is None or content.get("stdoutTruncated") is False)
+    ):
+        return False
+    artifacts = content.get("artifacts")
+    if not isinstance(artifacts, list):
+        return False
+    stdout = [item for item in artifacts if isinstance(item, dict)
+              and item.get("kind") == "stdout" and item.get("attemptId") == attempt]
+    if len(stdout) != 1:
+        return False
+    receipt = stdout[0]
+    dropped = receipt.get("droppedBytes")
+    if not (receipt.get("truncated") is False and type(receipt.get("retainedBytes")) is int
+            and receipt["retainedBytes"] == size
+            and (dropped is None or type(dropped) is int and dropped == 0)):
+        return False
+    value = content.get("stdoutTail", "" if size == 0 else None)
+    if not isinstance(value, str):
+        return False
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return len(data) == size and receipt.get("digest") == "sha256:" + sha256(data).hexdigest()
+
+
 def _search_evidence(
     call: AgentToolCall,
     observation: HarnessToolObservation,
 ) -> tuple[tuple[tuple[str, str], set[str]], ...]:
     content = observation.to_dict()["structuredContent"]
     assert isinstance(content, dict)  # The admitted observation seal is an object.
+    coverage = ({canonical_digest({"kind": "full-retained-search-stdout"})}
+                if _full_search_stdout(content, observation.runtime_job_ref) else set())
     query = call.arguments.get("query")
     raw_queries = call.arguments.get("queries")
     relative_path = call.arguments.get("relativePath", ".")
@@ -399,7 +441,7 @@ def _search_evidence(
                     content.get("executionDisposition"),
                 )
             )
-        return (((query, relative_path), matches),)
+        return (((query, relative_path), matches | coverage),)
     if (
         isinstance(raw_queries, list)
         and raw_queries
@@ -429,7 +471,7 @@ def _search_evidence(
                         result.get("status"),
                     )
                 )
-                units.append(((expected_query, relative_path), matches))
+                units.append(((expected_query, relative_path), matches | coverage))
             if len(units) == len(raw_queries):
                 return tuple(units)
     return (((call.digest, relative_path), {_observation_evidence_signature(observation)}),)
