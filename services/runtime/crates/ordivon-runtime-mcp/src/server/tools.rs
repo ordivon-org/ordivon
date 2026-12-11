@@ -346,7 +346,10 @@ impl RuntimeServer {
         let request = request.bind();
         self.run_core("workspace.open", move || {
             if initial_claim {
-                return Err(ToolError::invalid("initialClaim requires the qualified PostgreSQL Runtime", "initialClaim"));
+                return Err(ToolError::invalid(
+                    "initialClaim requires the qualified PostgreSQL Runtime",
+                    "initialClaim",
+                ));
             }
             runtime.open_workspace(&request).map_err(ToolError::from)
         })

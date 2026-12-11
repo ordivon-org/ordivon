@@ -235,10 +235,9 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     assert!(Path::new(&prepared.workspace_path).is_dir());
     assert!(universal::load_workspace_record(&config, &birth.workspace_id).is_err());
     assert!(rt.open_workspace(&birth).is_err());
-    assert!(
-        rt.open_workspace_with_claim(owner, &birth, "request:wrong-birth", run)
-            .is_err()
-    );
+    assert!(rt
+        .open_workspace_with_claim(owner, &birth, "request:wrong-birth", run)
+        .is_err());
     let opened = rt
         .open_workspace_with_claim(owner, &birth, key, run)
         .expect("recover original opening, commit Claim before publish");
@@ -267,10 +266,9 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         rt.close_workspace(&close).unwrap_err().code,
         RuntimeErrorCode::ConcurrencyLimit
     );
-    assert!(
-        rt.open_workspace_with_claim(owner, &birth, key, run)
-            .is_err()
-    );
+    assert!(rt
+        .open_workspace_with_claim(owner, &birth, key, run)
+        .is_err());
     assert_eq!(
         rt.get_workspace_claim(
             owner,
@@ -337,10 +335,9 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     tx.commit().unwrap();
     assert!(universal::load_workspace_record(&config, &pending.workspace_id).is_err());
     assert!(rt.open_workspace(&pending).is_err());
-    assert!(
-        rt.open_workspace_with_claim(owner, &pending, pending_key, "run:wrong")
-            .is_err()
-    );
+    assert!(rt
+        .open_workspace_with_claim(owner, &pending, pending_key, "run:wrong")
+        .is_err());
     rt.open_workspace_with_claim(owner, &pending, pending_key, run)
         .unwrap();
     let observed = rt
@@ -633,27 +630,25 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         let (operation, live, binary, edited_head, edited_digest) = cache_fixture;
         // PG unsettled Job and external physical consumer each block effects.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(
-            rt.detach_incremental_cache(
+        assert!(rt
+            .detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| panic!("held reservation must block before process observation")
             )
-            .is_err()
-        );
+            .is_err());
         admin.execute("UPDATE concurrency_reservations SET state='released' WHERE reservation_id='cache-res'",&[]).unwrap();
-        assert!(
-            rt.detach_incremental_cache(
+        assert!(rt
+            .detach_incremental_cache(
                 workspace_id,
                 &edited_head,
                 &edited_digest,
                 operation,
                 |_| Err(io("physical consumer still present"))
             )
-            .is_err()
-        );
+            .is_err());
         assert!(live.is_dir());
         // Physical observation callback is a controlled fixture. The native
         // PG, filesystem, immutable markers and rename are real.
@@ -694,12 +689,11 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
             fs::read(live.join("new-output")).unwrap(),
             b"new independent generation"
         );
-        assert!(
-            rt.dispose_detached_incremental_cache(operation, |_| Err(io(
+        assert!(rt
+            .dispose_detached_incremental_cache(operation, |_| Err(io(
                 "retained detached consumer"
             )))
-            .is_err()
-        );
+            .is_err());
         assert!(detached.is_dir());
         rt.dispose_detached_incremental_cache(operation, |_| Ok(()))
             .unwrap();
@@ -723,10 +717,9 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         );
         assert_eq!(fs::read(journal.join("result.json")).unwrap(), plan);
         // Completed operation recovery cannot be rebound to another source.
-        assert!(
-            rt.retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
-                .is_err()
-        );
+        assert!(rt
+            .retire_incremental_cache(workspace_id, &edited_head, "sha256:other", operation)
+            .is_err());
         // A new held Job may use the regenerated live cache, but replay of
         // the old already-disposed generation has no new physical effect.
         admin.execute("UPDATE concurrency_reservations SET state='held_orphaned' WHERE reservation_id='cache-res'",&[]).unwrap();

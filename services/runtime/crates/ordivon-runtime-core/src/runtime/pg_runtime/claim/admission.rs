@@ -1,9 +1,9 @@
 //! Original PG atomic Claim reserve with Workspace lifecycle and exact Source binding.
-use super::contract::{WorkspaceClaimProjection, WorkspaceClaimReserveRequest, validate_key};
+use super::contract::{validate_key, WorkspaceClaimProjection, WorkspaceClaimReserveRequest};
 use super::persistence::query_claim;
 use super::{
-    PgRuntime, RuntimeError, RuntimeErrorCode, RuntimeResult, io, now, universal,
-    workspace_effect_commit,
+    io, now, universal, workspace_effect_commit, PgRuntime, RuntimeError, RuntimeErrorCode,
+    RuntimeResult,
 };
 use uuid::Uuid;
 
