@@ -23,7 +23,9 @@ const HISTORY_SQL: &str = "WITH recent AS MATERIALIZED (
          j.execution_plan_digest,j.workspace_snapshot_json,r.artifact_id,r.digest,a.state,
          j.request_digest,j.operation_digest
     FROM recent j
-    JOIN attempts a ON a.attempt_id=j.current_attempt_id AND a.job_id=j.job_id
+    JOIN attempts a ON a.attempt_id=COALESCE(j.current_attempt_id,
+         (SELECT last.attempt_id FROM attempts last WHERE last.job_id=j.job_id
+          ORDER BY last.attempt_number DESC LIMIT 1)) AND a.job_id=j.job_id
     JOIN artifacts r ON r.job_id=j.job_id AND r.attempt_id=a.attempt_id
    WHERE j.resolution=a.state AND a.state IN ('succeeded','failed','timed_out')
      AND a.finished_at_ms IS NOT NULL AND a.result_digest IS NOT NULL

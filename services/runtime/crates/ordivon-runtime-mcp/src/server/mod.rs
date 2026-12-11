@@ -13,7 +13,7 @@ use ordivon_runtime_core::{
     read_workspace_slice_compact, read_workspace_text_compact, workspace_changes_page,
     workspace_diff_compact, ArtifactContentRequest, ArtifactReadRequest, ArtifactReadResult,
     CompactWorkspaceDiffResult, CompactWorkspaceOpenResult, CredentialAuthority,
-    CredentialBindingRequest, ExecutionBudget, ExecutionProfile, ExecutionProposal,
+    CredentialBindingRequest, ExecutionBudgetProposal, ExecutionProfile, ExecutionProposal,
     ExecutionStepProposal, ExecutionTarget, ForeignReference, GitWorkspaceCreateRequest,
     HostDependencyBinding, InputAuthority, InputBindingRequest, JobCancelRequest, JobObservation,
     JobObserveRequest, JobRunProposal, Runtime, RuntimeCapabilities, RuntimeCapacity,

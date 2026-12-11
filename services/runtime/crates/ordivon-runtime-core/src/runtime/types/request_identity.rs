@@ -2,11 +2,12 @@
 #[cfg(test)]
 use super::JobRunRequest;
 use super::{
-    CredentialBindingRequest, ExecutionBudget, ExecutionProfile, ExecutionStepProposal,
-    ExecutionTarget, ForeignReference, HostDependencyBinding, InputBindingRequest, JobRunProposal,
-    RuntimeError, RuntimeErrorCode, RuntimeExecutionPlan, RuntimeResult, UniversalExecutionStep,
-    WindowsAuthority, WindowsExecutionContextRequest, CREDENTIAL_BOUND_PROPOSAL_IDENTITY_PREFIX,
-    INPUT_BOUND_PROPOSAL_IDENTITY_PREFIX, PROPOSAL_IDENTITY_PREFIX, REQUEST_IDENTITY_PREFIX,
+    CredentialBindingRequest, ExecutionBudget, ExecutionBudgetProposal, ExecutionProfile,
+    ExecutionStepProposal, ExecutionTarget, ForeignReference, HostDependencyBinding,
+    InputBindingRequest, JobRunProposal, RuntimeError, RuntimeErrorCode, RuntimeExecutionPlan,
+    RuntimeResult, UniversalExecutionStep, WindowsAuthority, WindowsExecutionContextRequest,
+    CREDENTIAL_BOUND_PROPOSAL_IDENTITY_PREFIX, INPUT_BOUND_PROPOSAL_IDENTITY_PREFIX,
+    PROPOSAL_IDENTITY_PREFIX, REQUEST_IDENTITY_PREFIX,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -89,7 +90,7 @@ struct ProposalRequestIdentity {
     stderr_limit_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     steps: Vec<ExecutionStepProposal>,
-    budget: ExecutionBudget,
+    budget: ExecutionBudgetProposal,
     execution_profile: ExecutionProfile,
     #[serde(default, skip_serializing_if = "ExecutionTarget::is_default")]
     execution_target: ExecutionTarget,
@@ -277,7 +278,7 @@ pub(crate) fn legacy_request_identity_digest_from_proposal(
         stdout_limit_bytes,
         stderr_limit_bytes,
         steps,
-        budget: proposal.execution.budget.clone(),
+        budget: proposal.execution.budget.legacy_resolved(),
         execution_profile: proposal.execution.execution_profile,
         execution_target: proposal.execution.execution_target,
         windows_authority: identity_windows_authority(
@@ -291,19 +292,49 @@ pub(crate) fn legacy_request_identity_digest_from_proposal(
     .map(Some)
 }
 
-pub(crate) fn proposal_request_identity_digest(proposal: &JobRunProposal) -> RuntimeResult<String> {
-    let bytes = serde_json::to_vec(&proposal_request_identity(proposal)).map_err(|error| {
+fn proposal_identity_bytes(proposal: &JobRunProposal) -> RuntimeResult<Vec<u8>> {
+    serde_json::to_vec(&proposal_request_identity(proposal)).map_err(|error| {
         RuntimeError::new(
             RuntimeErrorCode::InvalidRequest,
             format!("cannot serialize execution proposal identity: {error}"),
             None,
             false,
         )
-    })?;
+    })
+}
+
+pub(crate) fn proposal_request_identity_digest(proposal: &JobRunProposal) -> RuntimeResult<String> {
+    let mut bytes = proposal_identity_bytes(proposal)?;
+    // A scoped request now distinguishes delegated estimation from an explicit
+    // estimate. Separate the new identity domain from pre-change committed
+    // requests; the no-scheduling proposal retains its existing identity.
+    if proposal.execution.budget.scheduling.is_some() {
+        let mut domain = b"runtime-resource-presence-v1\0".to_vec();
+        domain.append(&mut bytes);
+        bytes = domain;
+    }
     Ok(format!(
         "{PROPOSAL_IDENTITY_PREFIX}{}",
         crate::universal::sha256_bytes(&bytes)
     ))
+}
+
+/// Only for a previously committed exact key. The old wire decoder collapsed
+/// missing resources to its concrete default. Never use this identity for
+/// new admission or to rewrite an existing frozen plan.
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) fn legacy_scoped_proposal_request_identity_digest(
+    proposal: &JobRunProposal,
+) -> RuntimeResult<Option<String>> {
+    if proposal.execution.budget.scheduling.is_none() {
+        return Ok(None);
+    }
+    let mut legacy = proposal.clone();
+    legacy.execution.budget = proposal.execution.budget.legacy_resolved().into();
+    Ok(Some(format!(
+        "{PROPOSAL_IDENTITY_PREFIX}{}",
+        crate::universal::sha256_bytes(&proposal_identity_bytes(&legacy)?)
+    )))
 }
 
 pub(crate) fn input_bound_proposal_request_identity_digest(

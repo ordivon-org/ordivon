@@ -90,8 +90,8 @@ impl PgRuntime {
         proposal
             .execution
             .budget
+            .resolved()
             .scheduling
-            .clone()
             .unwrap_or_default()
             .validate()
             .map_err(|e| RuntimeError::invalid(e, "execution.budget.scheduling"))?;
@@ -99,7 +99,13 @@ impl PgRuntime {
         let mut db = self.store()?;
         // Replay before consulting mutable Workspace/executable state or policy.
         if let Some(row) = db.client.query_opt("SELECT job_id,request_digest FROM jobs WHERE principal=$1 AND client_request_id=$2", &[&proposal.principal,&proposal.client_request_id]).map_err(pg_read_error)? {
-            if row.get::<_,String>(1)!=identity { return Err(pg(PgAdmissionError::IdempotencyConflict)); }
+            let committed_identity: String = row.get(1);
+            if committed_identity != identity
+                && super::types::legacy_scoped_proposal_request_identity_digest(proposal)?.as_deref()
+                    != Some(committed_identity.as_str())
+            {
+                return Err(pg(PgAdmissionError::IdempotencyConflict));
+            }
             let committed_job: String = row.get(0);
             let mut first_wait_ms = proposal.wait_ms;
             return observe_committed_job_with_bounded_busy_recovery(
@@ -327,7 +333,7 @@ impl PgRuntime {
             stdout_limit_bytes: stdout,
             stderr_limit_bytes: stderr,
             steps: frozen_steps,
-            budget: e.budget.clone(),
+            budget: e.budget.resolved(),
             execution_profile: e.execution_profile,
             execution_target: e.execution_target,
             windows_authority: e.windows_authority,
@@ -449,7 +455,7 @@ impl PgRuntime {
         plan.budget.scheduling = Some(contract);
         let provider_digest = universal::sha256_file(runner).map_err(io)?;
         #[cfg(not(windows))]
-        let calibration = if e.budget.scheduling.is_none() {
+        let calibration = if e.budget.resources_omitted() {
             self.calibrate_unbounded_memory(&mut db, &plan, &provider_digest)
                 .filter(|c| c.has_evidence())
         } else {

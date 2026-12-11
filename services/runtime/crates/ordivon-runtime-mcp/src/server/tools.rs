@@ -298,7 +298,7 @@ impl RuntimeServer {
                     stdout_limit_bytes: Some(262_144),
                     stderr_limit_bytes: Some(262_144),
                     steps: Vec::new(),
-                    budget: ExecutionBudget::default(),
+                    budget: ExecutionBudgetProposal::default(),
                     execution_profile: ExecutionProfile::TrustedLocal,
                     execution_target: release.execution_target(),
                     windows_authority: release.windows_authority(),
