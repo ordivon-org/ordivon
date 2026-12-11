@@ -19,6 +19,7 @@ def _run_check(tmp_path, case):
     scripts.mkdir()
     check = scripts / "check-capabilities"
     shutil.copy2(ROOT / "scripts/check-capabilities", check)
+    shutil.copy2(ROOT / "scripts/check_capabilities.py", scripts / "check_capabilities.py")
     sync = tmp_path / "mise"
     sync.write_text("#!/bin/sh\nexit 0\n")
     sync.chmod(0o755)
@@ -33,8 +34,9 @@ def _run_check(tmp_path, case):
         lock += '\n[[package]]\nname = "pytest"\nversion = "0.0.0"\n'
     if case != "absent":
         (tmp_path / "uv.lock").write_text(lock)
+    command = [sys.executable, str(scripts / "check_capabilities.py")] if os.name == "nt" else [str(check)]
     return subprocess.run(
-        [str(check)], cwd=tmp_path, capture_output=True, text=True, check=False,
+        command, cwd=tmp_path, capture_output=True, text=True, check=False,
         env={**os.environ, "ORDIVON_CAPITAL_MISE": str(sync),
              "ORDIVON_CAPITAL_PYTHON": sys.executable},
     )
