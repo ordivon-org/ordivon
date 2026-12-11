@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
 def _installed() -> bool:
     pkg = _CLI_PROJECT / "node_modules/@okx_ai/okx-trade-cli/package.json"
     return bool(shutil.which("node") and pkg.is_file()
-                and json.loads(pkg.read_text()).get("version") == "1.5.0")
+                and json.loads(pkg.read_text()).get("version") == "1.5.2")
 
 
 @pytest.mark.skipif(not _installed(), reason="install the pinned official Node CLI first")

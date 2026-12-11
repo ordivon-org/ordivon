@@ -6,6 +6,7 @@ import hashlib
 import importlib.metadata as metadata
 import json
 import struct
+import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -233,7 +234,9 @@ def _footprint() -> tuple[int, int]:
 
 
 async def _main() -> None:
-    if websockets.__version__ != "17.1":
+    if sys.version_info[:3] != (3, 15, 1):
+        raise SystemExit(f"unexpected Python runtime: {sys.version.split()[0]}")
+    if websockets.__version__ != "17.4":
         raise SystemExit(f"unexpected websockets version: {websockets.__version__}")
     protocol = await _protocol_roundtrip()
     required = {
@@ -264,7 +267,7 @@ async def _main() -> None:
         "standing": "PASS_RETAIN_WEBSOCKETS_NARROW_PROTOCOL_OWNER",
         "contract": "contracts/websocket-client-mechanics-v1.json",
         "version": websockets.__version__,
-        "python3147ExecutableQualification": "PASS",
+        "python3151ExecutableQualification": "PASS",
         "requiresPython": dist.metadata.get("Requires-Python"),
         "thirdPartyDependencies": len(dist.requires or []),
         "installedFileCount": files,

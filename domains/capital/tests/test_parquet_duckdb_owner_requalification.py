@@ -51,7 +51,7 @@ def test_r17_cross_engine_falsification_latest_pyarrow_python3151():
     )
     result = json.loads(out)
     assert result["kind"] == "ordivon.capital.research.parquet-owner-requalification-r17"
-    assert result["pyarrow"]["version"] == "26.0.0"
+    assert result["pyarrow"]["version"] == "26.0.1"
     assert result["pyarrow"]["python3151ExecutableQualification"] == "PASS"
     assert result["duckdb"]["version"] == "1.5.5"
     assert result["externalFinancialWriteAttempted"] is False

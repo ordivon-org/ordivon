@@ -36,3 +36,14 @@ $env:ORDIVON_FINANCE_R3_TEST_CAPTURE_DIR = '<private capture directory>'
 ```
 
 The `probe_*.py` programs are explicit native integration experiments and not pytest-collected hermetic unit tests. No provider data is committed or redistributed.
+
+## Dependency refresh — 2026-12-02
+
+The Windows CPython 3.11 target lock is refreshed to arch 9.0.0 and
+vectorbt 1.2.2 and explicitly includes exchange-calendars 4.13.4 because
+the native consumer invokes Capital's XNYS date-grid contract. Independent
+Linux CPython 3.11.15 installation and dependency checks passed. Synthetic
+fixture checks covered native MV/CVaR optimization, vectorbt fee-adjusted
+round trip, GARCH-t fit, and the existing Riskfolio hash-bound capture
+mutation/rejection probe. No synthetic result is market evidence. Windows
+native installation and real provider data qualification remain pending.

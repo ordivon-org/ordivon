@@ -1,1 +1,4 @@
 riskfolio-lib==7.4.1
+
+# Native consumer reuses the Capital XNYS calendar contract.
+exchange-calendars==4.13.4

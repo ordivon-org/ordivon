@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,15 +21,20 @@ def test_websocket_exact_contract_keeps_protocol_and_ordivon_authority_separate(
 
 
 def test_r17_raw_wire_falsification_passes():
+    command = (
+        [sys.executable, str(ROOT / "tools/qualification/websockets_owner_r17.py")]
+        if os.name == "nt"
+        else [str(ROOT / "scripts/run-websockets-owner-requalification-r17")]
+    )
     out = subprocess.check_output(
-        [str(ROOT / "scripts/run-websockets-owner-requalification-r17")],
+        command,
         cwd=ROOT,
         text=True,
     )
     result = json.loads(out)
     assert result["standing"] == "PASS_RETAIN_WEBSOCKETS_NARROW_PROTOCOL_OWNER"
-    assert result["version"] == "17.1"
-    assert result["python3147ExecutableQualification"] == "PASS"
+    assert result["version"] == "17.4"
+    assert result["python3151ExecutableQualification"] == "PASS"
     assert result["thirdPartyDependencies"] == 0
     assert all(result["rawWireFalsification"].values())
     assert result["localBaseline"]["stdlibWebSocketClientAvailable"] is False
