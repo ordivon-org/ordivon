@@ -197,7 +197,6 @@ def test_native_sdk_authorized_host_read_uses_bound_public_identity() -> None:
 
     from ordivon_gateway.capabilities.host.social import register_host_social_tools
     from ordivon_gateway.capabilities.host.work import register_host_work_tools
-    from ordivon_gateway.transport.owner_error_projection import owner_error_result
 
     class TestIngress:
         async def __call__(self, ctx: Any, call_next: Any) -> Any:
@@ -218,7 +217,7 @@ def test_native_sdk_authorized_host_read_uses_bound_public_identity() -> None:
         server = MCPServer("test-qualified-host-bound-action")
         server.middleware.append(TestIngress())
         server.middleware.append(GatewayCapabilityAuthorizationMiddleware(_Authorizer()))
-        register_host_work_tools(server, adapter.call, owner_error_result)
+        register_host_work_tools(server, adapter.call)
         register_host_social_tools(server, adapter.call)
 
         async with Client(server, raise_exceptions=False) as sdk:

@@ -187,3 +187,46 @@ def test_integer_input_comparison_does_not_claim_unsupported_schema():
         )["defaultRelation"]
         == "DIFFERENT"
     )
+
+
+def test_work_snapshot_projection_uses_exact_owner_source():
+    assert _load().work_snapshot_projection_is_current(), (
+        "Run tools/repo/check_host_gateway_mcp_consumer_surface.py --sync-work-snapshot"
+    )
+
+
+def test_release_digest_refresh_preserves_declared_identity(tmp_path):
+    import json
+
+    import pytest
+
+    mod = _load()
+    path = tmp_path / "mcp-surface.json"
+    old = {
+        "packageVersion": "1.2.3",
+        "surfaceEpoch": 5,
+        "tools": ["fixture.get"],
+        "contractDigest": "sha256:" + "a" * 64,
+    }
+    path.write_text(json.dumps(old))
+    identity = {
+        "packageVersion": "1.2.3",
+        "serverVersion": "1.2.3",
+        "tools": ["fixture.get"],
+        "contractDigest": "sha256:" + "b" * 64,
+    }
+    for changed in (
+        {"packageVersion": "1.2.4"},
+        {"serverVersion": "1.2.4"},
+        {"tools": ["fixture.other"]},
+        {"contractDigest": "invalid"},
+    ):
+        before = path.read_bytes()
+        with pytest.raises(ValueError):
+            mod.refresh_release_digest(path, {**identity, **changed})
+        assert path.read_bytes() == before
+    assert mod.refresh_release_digest(path, identity)
+    assert json.loads(path.read_text()) == {**old, "contractDigest": identity["contractDigest"]}
+    before = path.read_bytes()
+    assert not mod.refresh_release_digest(path, identity)
+    assert path.read_bytes() == before

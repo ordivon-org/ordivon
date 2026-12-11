@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -21,6 +22,46 @@ ROOT = Path(__file__).resolve().parents[2]
 # Reuse the two native MCP SDK tool registries for all business tool names;
 # this is the one documented Host-only exception, not a copied tool catalog.
 _HOST_OPERATOR_ONLY = frozenset({"host.pool.stats"})
+
+_WORK_SNAPSHOT_SOURCE = ROOT / "services/host/src/ordivon_host_v2/work_snapshot_wire.py"
+_WORK_SNAPSHOT_PROJECTION = (
+    ROOT
+    / "services/gateway/src/ordivon_gateway/capabilities/host/work_snapshot_wire.py"
+)
+
+
+def sync_work_snapshot_projection() -> None:
+    """Copy the pure Owner wire model, without importing its service or database."""
+    shutil.copyfile(_WORK_SNAPSHOT_SOURCE, _WORK_SNAPSHOT_PROJECTION)
+
+
+def work_snapshot_projection_is_current() -> bool:
+    return _WORK_SNAPSHOT_SOURCE.read_bytes() == _WORK_SNAPSHOT_PROJECTION.read_bytes()
+
+
+def refresh_release_digest(path: Path, identity: dict[str, Any]) -> bool:
+    """Update only derived source digest; never choose a release version or tool set."""
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        manifest["packageVersion"] != identity["packageVersion"]
+        or manifest["packageVersion"] != identity["serverVersion"]
+    ):
+        raise ValueError("native release version differs from declared packageVersion")
+    if manifest["tools"] != identity["tools"]:
+        raise ValueError("native release tool names differ from declared inventory")
+    digest = identity["contractDigest"]
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 71
+        or not digest.startswith("sha256:")
+        or any(c not in "0123456789abcdef" for c in digest[7:])
+    ):
+        raise ValueError("invalid native verifier digest")
+    if manifest["contractDigest"] == digest:
+        return False
+    manifest["contractDigest"] = digest
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return True
 
 
 async def _emit_source(owner: str) -> dict[str, Any]:
@@ -35,6 +76,8 @@ async def _emit_source(owner: str) -> dict[str, Any]:
 
     from mcp import Client
 
+    release = owner.endswith("-release")
+    owner = owner.removesuffix("-release")
     if owner == "host":
         from ordivon_host_v2.mcp_server import build_server
 
@@ -48,6 +91,38 @@ async def _emit_source(owner: str) -> dict[str, Any]:
     # Native MCP SDK tools/list from the original Owner build, no Host PG/RPC.
     async with Client(server, raise_exceptions=True) as client:
         tools = (await client.list_tools()).tools
+        if release:
+            # Reuse the existing native release verifier's exact projection.
+            # The installed verifier stays read-only; this is a source-only command.
+            from importlib.metadata import version
+
+            verifier = (
+                ROOT
+                / "services"
+                / owner
+                / (
+                    "packaging/verify_release.py"
+                    if owner == "host"
+                    else "packaging/windows/verify_release.py"
+                )
+            )
+            spec = importlib.util.spec_from_file_location(
+                "native_release_digest", verifier
+            )
+            if spec is None or spec.loader is None:
+                raise RuntimeError("native release verifier unavailable")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return {
+                "packageVersion": version(
+                    "ordivon-host-v2" if owner == "host" else "ordivon-gateway"
+                ),
+                "serverVersion": client.server_info.version
+                if client.server_info
+                else None,
+                "tools": sorted(tool.name for tool in tools),
+                "contractDigest": module.native_tool_contract_digest(tools),
+            }
     return {
         item.name: item.model_dump(mode="json", by_alias=True, exclude_none=True)
         for item in tools
@@ -69,7 +144,9 @@ def _integer_interval(schema: Any) -> tuple[int | None, int | None, bool] | None
         branches = schema["anyOf"]
         if not isinstance(branches, list) or len(branches) != 2:
             return None
-        integers = [b for b in branches if isinstance(b, dict) and b.get("type") == "integer"]
+        integers = [
+            b for b in branches if isinstance(b, dict) and b.get("type") == "integer"
+        ]
         nulls = [
             b
             for b in branches
@@ -152,6 +229,7 @@ def compare_integer_input(host: Any, gateway: Any) -> dict[str, Any]:
         "hasGatewayOnlyWitness": right,
         "gatewayOnlyWitness": y,
     }
+
 
 def _mentions_integer(schema: Any) -> bool:
     if not isinstance(schema, dict):
@@ -288,7 +366,11 @@ def _child_source(owner: str) -> dict[str, dict[str, Any]]:
             str(
                 ROOT
                 / "services"
-                / ("gateway" if owner == "gateway-dispatch" else owner)
+                / (
+                    "gateway"
+                    if owner == "gateway-dispatch"
+                    else owner.removesuffix("-release")
+                )
             ),
             "python",
             program,
@@ -309,8 +391,51 @@ def _child_source(owner: str) -> dict[str, dict[str, Any]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--emit", choices=["host", "gateway", "gateway-dispatch"])
+    parser.add_argument(
+        "--emit",
+        choices=[
+            "host",
+            "gateway",
+            "gateway-dispatch",
+            "host-release",
+            "gateway-release",
+        ],
+    )
+    parser.add_argument(
+        "--sync-work-snapshot",
+        action="store_true",
+        help="Refresh the generated Gateway snapshot model from Host source",
+    )
+    parser.add_argument(
+        "--sync-release-digest",
+        choices=["host", "gateway"],
+        help="Refresh source manifest digest from locked native SDK; preserve declared version, epoch and tool set",
+    )
+    parser.add_argument(
+        "--check-work-snapshot",
+        action="store_true",
+        help="Check exact source projection without installing Owner dependencies",
+    )
     args = parser.parse_args()
+    if args.sync_release_digest:
+        owner = args.sync_release_digest
+        identity = _child_source(owner + "-release")
+        changed = refresh_release_digest(
+            ROOT / "services" / owner / "mcp-surface.json", identity
+        )
+        print(
+            json.dumps({"owner": owner, "changed": changed, **identity}, sort_keys=True)
+        )
+        return 0
+    if args.sync_work_snapshot:
+        sync_work_snapshot_projection()
+        return 0
+    if args.check_work_snapshot:
+        if not work_snapshot_projection_is_current():
+            print("Work snapshot projection drift: run --sync-work-snapshot")
+            return 3
+        print("Work snapshot projection: exact Owner source")
+        return 0
     if args.emit:
         print(json.dumps(asyncio.run(_emit_source(args.emit)), sort_keys=True))
         return 0

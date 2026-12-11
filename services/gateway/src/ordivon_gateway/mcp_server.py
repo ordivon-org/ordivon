@@ -318,7 +318,7 @@ def build_server(
         capability_authorizer=capability_authorizer,
         require_http_execution_identity=require_http_execution_identity,
     )
-    register_host_tools(server, gateway, _owner_boundary, _owner_error_result)
+    register_host_tools(server, gateway, _owner_boundary)
 
     return server
 

@@ -13,7 +13,6 @@ from mcp import Client
 from mcp.server import MCPServer
 
 from ordivon_gateway.capabilities.host.work import register_host_work_tools
-from ordivon_gateway.transport.owner_error_projection import owner_error_result
 
 
 def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None:
@@ -25,7 +24,7 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
             return {"forwarded": name}
 
         server = MCPServer("gateway-agent-a-host-work-contract")
-        register_host_work_tools(server, fake_host, owner_error_result)
+        register_host_work_tools(server, fake_host)
 
         invalid = (
             (
@@ -105,17 +104,39 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
                 },
             ),
         )
+        invalid += (
+            (
+                "work.create",
+                {
+                    "workRef": "work:fixture",
+                    "workKind": "task",
+                    "actorRef": "actor:fixture",
+                    "initialSnapshot": {"objective": "bad\x00", "frontier": "open"},
+                },
+            ),
+            (
+                "work.snapshot.commit",
+                {
+                    "workRef": "work:fixture",
+                    "expectedRevision": 1,
+                    "actorRef": "actor:fixture",
+                    "snapshot": {"objective": "x", "frontier": "open", "nextActions": ["bad\x00"]},
+                },
+            ),
+        )
         async with Client(server, raise_exceptions=True) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             assert len(tools) == 6
             work_create = tools["work.create"].input_schema
             work_commit = tools["work.snapshot.commit"].input_schema
-            # Preserve open snapshot projection and exact current Owner numeric domains.
+            # The same native Owner model must define both snapshot fields.
             initial = work_create["properties"]["initialSnapshot"]
             committed = work_commit["properties"]["snapshot"]
-            assert initial["type"] == "object" and initial["additionalProperties"] is True
-            assert committed["type"] == "object" and committed["additionalProperties"] is True
-            assert "$ref" not in initial and "$ref" not in committed
+            assert initial["$ref"] == committed["$ref"] == "#/$defs/WorkSnapshotInput"
+            definition = work_create["$defs"]["WorkSnapshotInput"]
+            assert definition == work_commit["$defs"]["WorkSnapshotInput"]
+            assert definition["additionalProperties"] is False
+            assert set(definition["required"]) == {"objective", "frontier"}
             assert tools["work.get"].input_schema["properties"]["revision"]["anyOf"][0] == {
                 "type": "integer",
                 "minimum": 1,
@@ -132,29 +153,7 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
             for name, args in invalid:
                 result = await client.call_tool(name, args)
                 assert result.is_error is True, (name, args, result)
-                # A rejected legacy input has the old public Gateway error
-                # envelope, not a traceback-only MCP SDK validation failure.
-                structured = result.structured_content
-                # A JSON boolean violates the ORIGINAL integer inputSchema.
-                # The native SDK can reject it before our Tool body runs,
-                # so no Server-side owner envelope can be promised there.
-                sdk_rejects_coordinate = (
-                    name == "work.get"
-                    or (
-                        name == "work.snapshot.commit"
-                        and not 1 <= args["expectedRevision"] < (1 << 53) - 1
-                    )
-                    or name == "work.list"
-                )
-                if sdk_rejects_coordinate:
-                    assert structured is None
-                    continue
-                assert isinstance(structured, dict), (name, args, result)
-                assert structured["error"]["code"] == "OWNER_CALL_FAILED"
-                assert structured["error"]["origin"] == "gateway_adapter"
-                assert structured["gatewayOwnerId"] == "host"
-                assert structured["gatewayOwnerTool"] == name
-                assert result.content[0].text == f"owner tool returned error: host/{name}"
+                assert result.structured_content is None
             assert forwarded == []
 
             valid_snapshot = {

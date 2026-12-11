@@ -3,83 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal
 
 from mcp.server import MCPServer
-from mcp_types import CallToolResult
-from pydantic import (
-    AfterValidator,
-    ConfigDict,
-    Field,
-    TypeAdapter,
-    ValidationError,
-    with_config,
-)
 
 from ...logic.host_tool_contracts import HostCollectionBytes, HostSmallPageLimit
-from ...logic.owner_protocol import OwnerCallError
 from .numeric_wire import HostAdvancableRevision, HostPositiveRevision
-
-
-# Match the natural Host's published WorkSnapshotInput wire shape without
-# importing its PostgreSQL-backed service into the Gateway process.
-# The Owner remains authoritative for semantic validation and persistence.
-# The native Host/Gateway MCP SDK tool-schema differential is the source oracle.
-def _validate_host_snapshot_strings(values: list[str]) -> list[str]:
-    # This wire-level check matches the existing Host WorkSnapshotInput validator.
-    # The Host still owns all domain acceptance.
-    if any(not value or value != value.strip() for value in values):
-        raise ValueError("snapshot list entries must be non-empty trimmed text")
-    return values
-
-
-@with_config(ConfigDict(extra="forbid"))
-class WorkSnapshotInput(TypedDict):
-    objective: Annotated[str, Field(min_length=1, max_length=4096)]
-    frontier: Annotated[str, Field(min_length=1, max_length=4096)]
-    established: NotRequired[
-        Annotated[list[str], Field(max_length=128), AfterValidator(_validate_host_snapshot_strings)]
-    ]
-    unresolved: NotRequired[
-        Annotated[list[str], Field(max_length=128), AfterValidator(_validate_host_snapshot_strings)]
-    ]
-    rejected: NotRequired[
-        Annotated[list[str], Field(max_length=128), AfterValidator(_validate_host_snapshot_strings)]
-    ]
-    constraints: NotRequired[
-        Annotated[list[str], Field(max_length=128), AfterValidator(_validate_host_snapshot_strings)]
-    ]
-    nextActions: NotRequired[
-        Annotated[list[str], Field(max_length=128), AfterValidator(_validate_host_snapshot_strings)]
-    ]
-    referenceRefs: NotRequired[
-        Annotated[list[str], Field(max_length=256), AfterValidator(_validate_host_snapshot_strings)]
-    ]
-
-
-# Preserve the historical open snapshot and integer syntax. Numeric domain
-# checks are composed in numeric_wire; Host still owns the CAS and read horizon.
-# The remaining adapters check the original payload before an upstream effect.
-_SNAPSHOT = TypeAdapter(WorkSnapshotInput)
-
-
-def _legacy_work_validation_error(
-    tool: str, project_error: Callable[[OwnerCallError], CallToolResult]
-) -> CallToolResult:
-    """Same public error as an original Host rejection, without an Owner RPC."""
-    return project_error(
-        OwnerCallError(
-            f"owner tool returned error: host/{tool}",
-            owner_id="host",
-            tool_name=tool,
-        )
-    )
+from .work_snapshot_wire import WorkSnapshotInput
 
 
 def register_host_work_tools(
     server: MCPServer,
     _host: Callable[[str, dict[str, Any]], Awaitable[Any]],
-    project_error: Callable[[OwnerCallError], CallToolResult],
 ) -> None:
     @server.tool(name="host.status")
     async def host_status(
@@ -96,24 +31,24 @@ def register_host_work_tools(
 
     @server.tool(name="work.create")
     async def work_create(
-        workRef: str, workKind: str, actorRef: str, initialSnapshot: dict[str, Any]
+        workRef: str, workKind: str, actorRef: str, initialSnapshot: WorkSnapshotInput
     ) -> dict[str, Any]:
-        try:
-            verified_snapshot = _SNAPSHOT.validate_python(initialSnapshot)
-        except ValidationError:
-            return _legacy_work_validation_error("work.create", project_error)
         return await _host(
             "work.create",
             {
                 "workRef": workRef,
                 "workKind": workKind,
                 "actorRef": actorRef,
-                "initialSnapshot": verified_snapshot,
+                "initialSnapshot": initialSnapshot.model_dump(
+                    mode="json", by_alias=True, exclude_unset=True
+                ),
             },
         )
 
     @server.tool(name="work.get")
-    async def work_get(workRef: str, revision: HostPositiveRevision | None = None) -> dict[str, Any]:
+    async def work_get(
+        workRef: str, revision: HostPositiveRevision | None = None
+    ) -> dict[str, Any]:
         return await _host("work.get", {"workRef": workRef, "revision": revision})
 
     @server.tool(name="work.list")
@@ -139,20 +74,16 @@ def register_host_work_tools(
     async def work_snapshot_commit(
         workRef: str,
         expectedRevision: HostAdvancableRevision,
-        snapshot: dict[str, Any],
+        snapshot: WorkSnapshotInput,
         actorRef: str,
         continuityDisposition: Literal["continue", "complete", "abandon"] = "continue",
     ) -> dict[str, Any]:
-        try:
-            verified_snapshot = _SNAPSHOT.validate_python(snapshot)
-        except ValidationError:
-            return _legacy_work_validation_error("work.snapshot.commit", project_error)
         return await _host(
             "work.snapshot.commit",
             {
                 "workRef": workRef,
                 "expectedRevision": expectedRevision,
-                "snapshot": verified_snapshot,
+                "snapshot": snapshot.model_dump(mode="json", by_alias=True, exclude_unset=True),
                 "actorRef": actorRef,
                 "continuityDisposition": continuityDisposition,
             },

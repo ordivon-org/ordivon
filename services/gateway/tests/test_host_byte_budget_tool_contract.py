@@ -130,12 +130,10 @@ def test_gateway_topic_archive_forwarding_uses_existing_owner_tool() -> None:
 
 def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
     from mcp.server import MCPServer
-    from mcp_types import CallToolResult, TextContent
 
     from ordivon_gateway.capabilities.host.attention import register_host_attention_tools
     from ordivon_gateway.capabilities.host.social import register_host_social_tools
     from ordivon_gateway.capabilities.host.work import register_host_work_tools
-    from ordivon_gateway.logic.owner_protocol import OwnerCallError
 
     async def scenario():
         calls = []
@@ -144,15 +142,10 @@ def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
             calls.append((tool, args))
             return {"acceptedByFixture": True}
 
-        def project_error(error: OwnerCallError):
-            return CallToolResult(
-                is_error=True, content=[TextContent(type="text", text=str(error))]
-            )
-
         server = MCPServer("pagination-projection-fixture", version="1.0")
         register_host_social_tools(server, owner)
         register_host_attention_tools(server, owner)
-        register_host_work_tools(server, owner, project_error)
+        register_host_work_tools(server, owner)
         selectors = {
             "work.list": {},
             "space.get": {"spaceRef": "space:fixture"},
