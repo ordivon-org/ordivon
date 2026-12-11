@@ -247,6 +247,19 @@ def test_selected_turn_progress_keeps_exact_replay_and_does_not_fall_back(monkey
         )
         assert ("term", "src/sub") not in baseline.evidence.search_evidence
 
+        # The native transport must also project the sealed observation, not a
+        # mutable in-memory convenience view of the same admitted bytes.
+        changed = observed("call-3")
+        changed.structured_content["matches"][0]["text"] = "unadmitted"
+        changed.structured_content["exitCode"] = 2
+        sealed_replay = _decide_turn_progress(
+            (search("call-3"),), (changed,), OBSERVATION_ONLY,
+            baseline.evidence.evidence_signatures, baseline.evidence.search_evidence,
+            **{**kwargs, "prior_observation_only_turns": 1},
+        )
+        assert not sealed_replay.evidence.new_evidence
+        assert sealed_replay.evidence.search_evidence == baseline.evidence.search_evidence
+
 
 
 def test_native_turn_progress_retains_python_exact_large_counters(monkeypatch) -> None:
@@ -271,3 +284,63 @@ def test_native_turn_progress_retains_python_exact_large_counters(monkeypatch) -
     assert resumed == original
     assert resumed.no_progress_turns == huge + 1
     assert str(huge + 1) in resumed.gate_reason
+
+
+def test_progress_uses_sealed_observation_not_mutable_projection() -> None:
+    call = AgentToolCall("read-1", "read_workspace", {"relativePath": "src/a.py"})
+    item = HarnessToolObservation(
+        tool_call_id=call.tool_call_id, tool_name=call.name, status="observed",
+        structured_content={"content": "original", "digest": "sha256:" + "a" * 64},
+    )
+    original = _advance_turn_evidence((call,), (item,), OBSERVATION_ONLY, set(), {})
+    digest = item.digest
+    item.structured_content["content"] = "changed outside the sealed observation"
+    assert item.digest == digest
+    repeated = _advance_turn_evidence(
+        (call,), (item,), OBSERVATION_ONLY,
+        original.evidence_signatures, original.search_evidence,
+    )
+    assert not repeated.new_evidence
+    assert repeated.evidence_signatures == original.evidence_signatures
+
+
+def test_search_progress_uses_sealed_matches_and_outcome() -> None:
+    call = search("sealed-search")
+    item = observed(call.tool_call_id)
+    first = _advance_turn_evidence((call,), (item,), OBSERVATION_ONLY, set(), {})
+    item.structured_content["matches"][0]["text"] = "unadmitted match"
+    item.structured_content["exitCode"] = 2
+    repeated = _advance_turn_evidence(
+        (call,), (item,), OBSERVATION_ONLY,
+        first.evidence_signatures, first.search_evidence,
+    )
+    assert not repeated.new_evidence
+    assert repeated.search_evidence == first.search_evidence
+    genuine = _advance_turn_evidence(
+        (call,), (observed(call.tool_call_id, exit_code=2),), OBSERVATION_ONLY,
+        first.evidence_signatures, first.search_evidence,
+    )
+    assert genuine.new_evidence
+
+
+def test_batch_search_progress_uses_sealed_query_results() -> None:
+    call = AgentToolCall(
+        "sealed-batch", "search_workspace",
+        {"queries": ["one", "two"], "relativePath": "src"},
+    )
+    item = HarnessToolObservation(
+        tool_call_id=call.tool_call_id, tool_name=call.name, status="observed",
+        structured_content={"queryResults": [
+            {"query": "one", "matches": [{"path": "src/a.py", "text": "one"}], "exitCode": 0},
+            {"query": "two", "matches": [], "exitCode": 1},
+        ]},
+    )
+    original = _advance_turn_evidence((call,), (item,), OBSERVATION_ONLY, set(), {})
+    item.structured_content["queryResults"][0]["matches"].clear()
+    item.structured_content["queryResults"][1]["exitCode"] = 2
+    repeated = _advance_turn_evidence(
+        (call,), (item,), OBSERVATION_ONLY,
+        original.evidence_signatures, original.search_evidence,
+    )
+    assert not repeated.new_evidence
+    assert repeated.search_evidence == original.search_evidence
