@@ -1,0 +1,17 @@
+# Exact SourceCut: ca933187b690857ee03266cd1d7d21204b116e4e
+# Native package epoch retires nonmonotonic historical Git SHA version ordering.
+pkgname=ordivon-runtime-pg-reclaimer
+epoch=1
+pkgver=0.1.2
+pkgrel=1
+pkgdesc='Ordivon deployed native PG Workspace reclaimer'
+arch=('any')
+license=('Apache-2.0')
+depends=('ordivon-runtime-pg-payload' 'python' 'python-psycopg' 'git' 'systemd' 'postgresql')
+options=('!strip' '!debug')
+source=('source.tar.gz')
+sha256sums=('595583a412fae843e89db2653d8543a850ac1daba2ab7ca667393056618f926f')
+package() {
+  install -Dm750 "$srcdir/source/services/runtime/scripts/ordivon-runtime-pg-reclaim" "$pkgdir/usr/local/libexec/ordivon/ordivon-runtime-pg-reclaim"
+  install -Dm644 "$srcdir/source/services/runtime/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
