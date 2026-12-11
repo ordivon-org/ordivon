@@ -114,6 +114,10 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
             self.assertIn("tool_unsettled", source["blockers"])
             self.assertEqual(source["unsettledProviderCallIds"], [])
             self.assertEqual(source["unsettledToolIntentDigests"], [intent.digest])
+            issued = source["issuedToolSources"]
+            self.assertEqual(issued["runRevision"], source["runRevision"])
+            self.assertEqual(issued["issuedIntents"][0]["intentDigest"], intent.digest)
+            self.assertFalse(issued["safeToAcknowledgeNoFutureSpawn"])
             self.assertEqual(source["runtimeClaimStanding"], "unknown")
             self.assertEqual(source["externalDeliveryStanding"], "unknown")
 
