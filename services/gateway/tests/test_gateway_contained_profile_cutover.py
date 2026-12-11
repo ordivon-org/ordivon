@@ -348,13 +348,22 @@ def test_typed_deployment_fence_replays_exact_original_request():
     assert len(owner.committed) == 1
 
 
-@pytest.mark.parametrize("override", [
-    {"commitState": "unknown"}, {"commitState": "committed"},
-    {"commitState": "not_committed"}, {"retryClass": "reconcile_first"},
-    {"retryable": False}, {"origin": "gateway_adapter"},
-    {"code": "AUTHORIZATION_DENIED"}, {"retryAfterMs": True},
-    {"retryAfterMs": 0}, {"retryAfterMs": 1001}, {"retryAfterMs": None},
-])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"commitState": "unknown"},
+        {"commitState": "committed"},
+        {"commitState": "not_committed"},
+        {"retryClass": "reconcile_first"},
+        {"retryable": False},
+        {"origin": "gateway_adapter"},
+        {"code": "AUTHORIZATION_DENIED"},
+        {"retryAfterMs": True},
+        {"retryAfterMs": 0},
+        {"retryAfterMs": 1001},
+        {"retryAfterMs": None},
+    ],
+)
 def test_unqualified_fence_never_retries(override):
     owner = DeploymentFenceOwner(1, override)
     with pytest.raises(OwnerCallError):
@@ -381,6 +390,7 @@ def test_cancellation_during_fence_delay_does_not_submit():
             await task
         assert len(owner.calls) == 1
         assert not owner.committed
+
     asyncio.run(scenario())
 
 
@@ -397,17 +407,27 @@ def test_native_deployment_fence_wire_roundtrip(structured):
     }
     result = SimpleNamespace(
         structured_content={"error": wire} if structured else None,
-        content=[] if structured else [
-            SimpleNamespace(text="Error executing tool workspace.exec: " + json.dumps({"error": wire}))
+        content=[]
+        if structured
+        else [
+            SimpleNamespace(
+                text="Error executing tool workspace.exec: " + json.dumps({"error": wire})
+            )
         ],
     )
-    assert extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec") == wire
+    assert (
+        extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec")
+        == wire
+    )
     assert extract_owner_tool_error(result, owner_id="host", tool_name="workspace.exec") is None
     for invalid in [True, -1, 1.5, "1", None, 2**64]:
         bad = {**wire, "retryAfterMs": invalid}
         result.structured_content = {"error": bad}
         result.content = []
-        assert extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec") is None
+        assert (
+            extract_owner_tool_error(result, owner_id="runtime.linux", tool_name="workspace.exec")
+            is None
+        )
 
     class WireOwner(DeploymentFenceOwner):
         async def call_tool(self, owner_id, tool_name, arguments):
@@ -416,13 +436,17 @@ def test_native_deployment_fence_wire_roundtrip(structured):
                 self.calls.append((owner_id, tool_name, arguments))
                 envelope = SimpleNamespace(
                     structured_content={"error": wire} if structured else None,
-                    content=[] if structured else [SimpleNamespace(text=json.dumps({"error": wire}))],
+                    content=[]
+                    if structured
+                    else [SimpleNamespace(text=json.dumps({"error": wire}))],
                 )
                 raise OwnerCallError(
                     "owner error",
                     owner_id=owner_id,
                     tool_name=tool_name,
-                    error=extract_owner_tool_error(envelope, owner_id=owner_id, tool_name=tool_name),
+                    error=extract_owner_tool_error(
+                        envelope, owner_id=owner_id, tool_name=tool_name
+                    ),
                 )
             return await super().call_tool(owner_id, tool_name, arguments)
 
@@ -434,7 +458,6 @@ def test_native_deployment_fence_wire_roundtrip(structured):
     assert len(owner.committed) == 1
 
 
-
 def test_native_budget_and_lease_survive_qualified_retry_through_mcp() -> None:
     from mcp import Client
 
@@ -443,20 +466,31 @@ def test_native_budget_and_lease_survive_qualified_retry_through_mcp() -> None:
     owner = DeploymentFenceOwner(2)
     budget = {
         "scheduling": {
-            "resources": {"cpuMillis": 400, "memoryBytes": 268435456,
-                          "pids": 16, "ioIntensive": False},
+            "resources": {
+                "cpuMillis": 400,
+                "memoryBytes": 268435456,
+                "pids": 16,
+                "ioIntensive": False,
+            },
             "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
         },
     }
 
     async def scenario():
         async with Client(build_server(GatewayService(owner)), raise_exceptions=True) as client:
-            result = await client.call_tool("execution.submit", {
-                "capability": "execution.linux", "requestId": "bounded-reader-retry",
-                "workspaceId": "ws-original", "executable": "/usr/bin/printf",
-                "args": ["original"], "budget": budget,
-            })
+            result = await client.call_tool(
+                "execution.submit",
+                {
+                    "capability": "execution.linux",
+                    "requestId": "bounded-reader-retry",
+                    "workspaceId": "ws-original",
+                    "executable": "/usr/bin/printf",
+                    "args": ["original"],
+                    "budget": budget,
+                },
+            )
             assert not result.is_error
+
     asyncio.run(scenario())
     assert len(owner.calls) == 3
     assert len(owner.committed) == 1
@@ -465,8 +499,12 @@ def test_native_budget_and_lease_survive_qualified_retry_through_mcp() -> None:
 
 
 def test_caller_budget_mutation_does_not_change_frozen_retry_payload() -> None:
-    budget = {"scheduling": {"resources": {"memoryBytes": 268435456},
-              "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []}}}
+    budget = {
+        "scheduling": {
+            "resources": {"memoryBytes": 268435456},
+            "workspaceAccess": {"readOnly": True, "readPaths": ["services"], "writePaths": []},
+        }
+    }
     expected = json.loads(json.dumps(budget))
 
     class MutatingCaller(DeploymentFenceOwner):

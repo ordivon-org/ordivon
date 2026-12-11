@@ -185,7 +185,9 @@ class ExecutionCommandMethods:
             "stderrTailBytes": 4096,
         }
         try:
-            result = await self._submit_with_pre_admission_retry(route.owner_id, route.owner_tool, payload)
+            result = await self._submit_with_pre_admission_retry(
+                route.owner_id, route.owner_tool, payload
+            )
         except OwnerCallError as denied:
             # Legacy absent-context requests originally meant trusted_local.
             # They must be replayed with their ORIGINAL immutable payload first:
@@ -237,7 +239,9 @@ class ExecutionCommandMethods:
                 **payload,
                 "execution": {**execution, "executionProfile": "contained_local"},
             }
-            result = await self._submit_with_pre_admission_retry(route.owner_id, route.owner_tool, next_payload)
+            result = await self._submit_with_pre_admission_retry(
+                route.owner_id, route.owner_tool, next_payload
+            )
         native_id = _required_str(result, "jobId")
         return ExecutionReceipt(
             operation_ref=_execution_ref(route.owner_id, native_id),
