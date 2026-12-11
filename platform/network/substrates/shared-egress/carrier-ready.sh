@@ -61,21 +61,33 @@ probe_origin() {
 
 check_carrier() {
   local mode=$1 mechanism
+  # Attribute the listener only when precisely one complete service pair was
+  # observed. A successful CONNECT does not identify a backend during overlap.
+  local -a states=()
+  local unit state
+  for unit in "$OWNED" "$OWNED_ADAPTER" "$LEGACY_WG" "$LEGACY_CARRIER"; do
+    if ! state=$(systemctl show --property=ActiveState --value "$unit") || [[ -z $state ]]; then
+      echo "shared carrier identity unobserved: $unit" >&2
+      return 45
+    fi
+    states+=("$state")
+  done
+  case "${states[*]}" in
+    'active active inactive inactive') mechanism=gluetun ;;
+    'inactive inactive active active') mechanism=legacy-wireguard ;;
+    'inactive inactive inactive inactive'|'active inactive inactive inactive'|\
+    'inactive active inactive inactive'|'inactive inactive active inactive'|\
+    'inactive inactive inactive active')
+      echo "no complete active shared carrier: ${states[*]}" >&2; return 41 ;;
+    *) echo "shared carrier identity unresolved (owned/adapter/legacy/carrier): ${states[*]}" >&2; return 45 ;;
+  esac
+
   systemctl is-active --quiet "$TARGET"
   test -e "/run/netns/$NS"
   ip netns exec "$NS" ss -ltn | grep -Fq -- "${PROXY#http://}"
 
   check_default_route 4 42
   check_default_route 6 43
-
-  if systemctl is-active --quiet "$OWNED" && systemctl is-active --quiet "$OWNED_ADAPTER"; then
-    mechanism=gluetun
-  elif systemctl is-active --quiet "$LEGACY_WG" && systemctl is-active --quiet "$LEGACY_CARRIER"; then
-    mechanism=legacy-wireguard
-  else
-    echo "shared provider carrier has no recognized physical realization" >&2
-    exit 41
-  fi
 
   if [[ $mode == transport ]]; then
     transport_ready "$mechanism"
