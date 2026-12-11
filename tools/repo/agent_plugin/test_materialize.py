@@ -104,6 +104,35 @@ class AgentPluginMaterializationTests(unittest.TestCase):
                 MODULE.tree_digest(output),
             )
 
+    def test_skill_receipt_describes_materialized_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plugin = self._plugin(root)
+            skills = self._skills(root)
+            output = root / "release"
+            receipt = root / "receipt.json"
+            original_replace = MODULE.os.replace
+
+            def replace_and_edit_source(source, destination):
+                original_replace(source, destination)
+                (skills / "alpha" / "references" / "one.md").write_text(
+                    "changed source after publication", encoding="utf-8"
+                )
+
+            with patch.object(MODULE.os, "replace", side_effect=replace_and_edit_source):
+                value = MODULE.materialize(plugin, skills, output, receipt)
+
+            self.assertEqual(value["outputTreeDigest"], MODULE.tree_digest(output))
+            for skill in value["skills"]:
+                materialized = output / "skills" / skill["name"]
+                self.assertEqual(skill["packageDigest"], MODULE.tree_digest(materialized))
+                self.assertEqual(skill["fileCount"], len(MODULE.tree_manifest(materialized)))
+            self.assertEqual(
+                (output / "skills" / "alpha" / "references" / "one.md").read_text(),
+                "one\n",
+            )
+            self.assertEqual(json.loads(receipt.read_text()), value)
+
     def test_repeated_materialization_is_byte_stable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
