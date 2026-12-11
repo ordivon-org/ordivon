@@ -71,6 +71,24 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
         self.assertEqual(done["externalDeliveryStanding"], "unknown")
         self.assertEqual(done["runtimeClaimStanding"], "unknown")
         self.assertIsNotNone(done["terminalEventId"])
+        issued = done["issuedToolSources"]
+        self.assertEqual(issued["runRevision"], done["runRevision"])
+        self.assertEqual(issued["contractDigest"], done["contractDigest"])
+        self.assertEqual(issued["toolGrantDigest"], done["toolGrantDigest"])
+        self.assertEqual(issued["issuedIntents"], [])
+        self.assertFalse(issued["safeToAcknowledgeNoFutureSpawn"])
+
+        from unittest.mock import patch
+
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as reopened:
+            observer = EventSourcedRunContinuity.open(
+                reopened, run.harness_run_id, clock_ms=clock
+            )
+            stale = {**issued, "runRevision": done["runRevision"] - 1}
+            with patch.object(observer, "inspect_issued_tool_sources", return_value=stale):
+                with self.assertRaises(HarnessRevisionConflict):
+                    observer.inspect_finalization_source()
+
 
     def test_nonterminal_finalizer_reports_actual_pending_tool_sources(self) -> None:
         """PAUSED/nonterminal is blocked, but its original PG pending Tool
@@ -750,6 +768,13 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
             self.assertIn("unknown_run_stop", assessment["blockers"])
             self.assertIn("tool_unsettled", assessment["blockers"])
             self.assertEqual(assessment["unsettledToolIntentDigests"], [intent.digest])
+            issued = assessment["issuedToolSources"]
+            self.assertEqual(issued["runRevision"], assessment["runRevision"])
+            self.assertEqual(issued["originalRunIssuedCount"], 1)
+            self.assertEqual(issued["issuedIntents"][0]["intentDigest"], intent.digest)
+            self.assertEqual(issued["issuedIntents"][0]["clientRequestId"], intent.client_request_id)
+            self.assertFalse(issued["safeToAcknowledgeNoFutureSpawn"])
+
             self.assertEqual(assessment["runtimeClaimStanding"], "unknown")
             self.assertEqual(assessment["externalDeliveryStanding"], "unknown")
             pending_observation = {"schemaVersion": 1, "kind": "pg.late", "status": "observed"}
@@ -1000,3 +1025,41 @@ class PostgresHarnessFinalizationTests(PostgresHarnessStoreCase):
             )
             self.assertEqual(provider_ids, ())
             self.assertEqual(tool_ids, ())
+
+        from ordivon_harness.independent_result import IndependentRunRecorder
+        from ordivon_harness.ordivon.events import HarnessRunEvent, HarnessTrace
+        from ordivon_harness.ordivon.run_contract import AgentLoopResult, RunStopCode
+
+        unknown = AgentLoopResult(
+            harness_run_id=run.harness_run_id,
+            stop_code=RunStopCode.PROVIDER_STATE_UNKNOWN,
+            trace=HarnessTrace(
+                run.harness_run_id,
+                (HarnessRunEvent(
+                    sequence=1,
+                    kind="run_stopped",
+                    occurred_at_ms=run.created_at_ms + 2,
+                    payload={"reason": "provider outcome unknown after observed Tool"},
+                ),),
+            ),
+            conclusion=None,
+            messages=(), observations=(),
+            model_calls=0, tool_calls=0, observation_bytes=0, usage={},
+        )
+        IndependentRunRecorder(
+            self.store, run, binding, clock_ms=clock
+        ).record_result(
+            unknown,
+            started_at_ms=run.created_at_ms,
+            finished_at_ms=run.created_at_ms + 3,
+        )
+        with PostgresHarnessStore(self.dsn, schema=self.schema) as reopened:
+            source = EventSourcedRunContinuity.open(
+                reopened, run.harness_run_id, clock_ms=clock
+            ).inspect_finalization_source()
+        self.assertEqual(source["unsettledToolIntentDigests"], [])
+        self.assertEqual(source["issuedToolSources"]["originalRunIssuedCount"], 1)
+        self.assertEqual(source["issuedToolSources"]["issuedIntents"][0]["intentDigest"], intent.digest)
+        self.assertEqual(source["issuedToolSources"]["issuedIntents"][0]["clientRequestId"], intent.client_request_id)
+        self.assertFalse(source["issuedToolSources"]["safeToAcknowledgeNoFutureSpawn"])
+        self.assertEqual(source["runtimeClaimStanding"], "unknown")
