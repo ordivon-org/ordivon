@@ -13,7 +13,9 @@ on the matching current owner source and installed as public-binding.json.
 No direct public network connection fallback.
 
 Install exact Git source and the locked nonlive uv environment under a durable,
-root-owned /opt/ordivon/capital-paper release, not a Runtime Workspace. The
+root-owned /opt/ordivon/capital-paper release, not a Runtime Workspace. Include
+the existing tools/nautilus_rc9/paper_service.py adapter in that release; core
+application and market packages do not import the optional native engine. The
 current symlink selects the source/environment; the unit uses DynamicUser,
 read-only system paths, loopback networking, and normal systemd restart.
 The managed interpreter must be accessible to that service identity.

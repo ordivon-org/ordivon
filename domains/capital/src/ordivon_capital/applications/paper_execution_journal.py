@@ -14,8 +14,8 @@ import psycopg
 
 from ordivon_capital.accounting.postgres_ledger import PostgresAccountingLedger
 from ordivon_capital.accounting.substrate import LedgerApplyStatus as S
+from ordivon_capital.applications.paper_hourly_history import latest_complete_close
 from ordivon_capital.markets.market_sensors import qualified_public_bbo
-from ordivon_capital.markets.paper_hourly_history import latest_complete_close
 
 LOT = D("0.01")
 FEE = D("0.01")

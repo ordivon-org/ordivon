@@ -8,6 +8,7 @@ import sys
 from decimal import Decimal as D
 
 import psycopg
+from paper_service import Policy, run
 
 from ordivon_capital.accounting.postgres_ledger import PostgresAccountingLedger
 from ordivon_capital.applications.paper_execution_journal import (
@@ -20,8 +21,7 @@ from ordivon_capital.applications.paper_execution_journal import (
     load_execution,
     minor,
 )
-from ordivon_capital.applications.paper_service import Policy, run
-from ordivon_capital.markets.paper_hourly_history import latest_complete_close
+from ordivon_capital.applications.paper_hourly_history import latest_complete_close
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS
 
 DSN = os.environ["PAPER_TEST_DSN"]

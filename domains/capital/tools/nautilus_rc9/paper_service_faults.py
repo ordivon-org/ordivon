@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import psycopg
+from paper_service import run
 
 from ordivon_capital.accounting.postgres_ledger import PostgresAccountingLedger
 from ordivon_capital.applications.paper_execution_journal import (
@@ -17,7 +18,6 @@ from ordivon_capital.applications.paper_execution_journal import (
     Journal,
     load_execution,
 )
-from ordivon_capital.applications.paper_service import run
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS
 
 NOW = 1800000000000 + 10000

@@ -2,7 +2,7 @@
 
 import pytest
 
-from ordivon_capital.markets.paper_hourly_history import catch_up, latest_complete_close
+from ordivon_capital.applications.paper_hourly_history import catch_up, latest_complete_close
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS, WINDOW, HourlyPaperState
 
 NOW = 1800000000000

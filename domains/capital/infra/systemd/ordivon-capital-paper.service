@@ -12,7 +12,7 @@ WorkingDirectory=/opt/ordivon/capital-paper/current/domains/capital
 Environment=PYTHONPATH=/opt/ordivon/capital-paper/current/domains/capital/src
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=/etc/ordivon-capital-paper/service.conf
-ExecStart=/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python -m ordivon_capital.applications.paper_service --binding /etc/ordivon-capital-paper/public-binding.json
+ExecStart=/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python /opt/ordivon/capital-paper/current/domains/capital/tools/nautilus_rc9/paper_service.py --binding /etc/ordivon-capital-paper/public-binding.json
 Restart=on-failure
 RestartSec=30s
 TimeoutStopSec=90s

@@ -60,8 +60,8 @@ from ordivon_capital.applications.paper_execution_journal import (
     minor,
     require,
 )
+from ordivon_capital.applications.paper_hourly_history import catch_up, latest_complete_close
 from ordivon_capital.markets.crypto_public_streaming import BINANCE_URL
-from ordivon_capital.markets.paper_hourly_history import catch_up, latest_complete_close
 from ordivon_capital.markets.websocket_proxy_lifecycle import NetworkV2ProxyClientConnection
 from ordivon_capital.research.paper_hourly_policy import HourlyPaperState
 
