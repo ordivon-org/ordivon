@@ -911,6 +911,47 @@ class HarnessRuntimeBridgeTests(unittest.TestCase):
             self.assertEqual(retained.receipt.status, HarnessToolStepStatus.OBSERVED)
             store.close()
 
+    def test_normal_observation_chain_rejects_changed_job_identity(self) -> None:
+        class WrongObservedRuntime(FakeRuntime):
+            def call_tool(self, name, arguments):
+                result = super().call_tool(name, arguments)
+                if name == "task.observe":
+                    result["jobId"] = "job:unrelated-observation"
+                return result
+
+        with isolated_harness_schema() as (dsn, schema):
+            runtime = WrongObservedRuntime("direct")
+            runtime.recovery_observations_remaining = 1
+            store, _, _, continuity, bridge = self.initialize(
+                dsn, schema, "normal-observation-identity", runtime
+            )
+            try:
+                state = bound_state()
+                bridge.bind_run_state(
+                    messages=state.messages,
+                    observations=(),
+                    remaining_budget=state.remaining_budget,
+                    requested_model_id=state.requested_model_id,
+                    effective_model_id=None,
+                    active_elapsed_ms=0,
+                )
+                observation = bridge.execute(
+                    tool_turn("normal-observation-identity").tool_calls[0],
+                    step_id="turn-1-tool-normal-observation-identity",
+                )
+                self.assertEqual(observation.status, "unknown")
+                self.assertEqual(observation.runtime_job_ref, runtime.job_id)
+                self.assertEqual(runtime.workspace_exec_count, 1)
+                self.assertEqual(
+                    [name for name, _ in runtime.calls].count("task.observe"), 1
+                )
+                self.assertEqual(
+                    continuity.load_current_tool_step().receipt.status,
+                    HarnessToolStepStatus.UNKNOWN,
+                )
+            finally:
+                store.close()
+
     def test_transport_response_loss_reconciles_without_redispatch(self) -> None:
         with isolated_harness_schema() as (dsn, schema):
             runtime = FakeRuntime("loss")
