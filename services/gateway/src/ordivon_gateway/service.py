@@ -159,6 +159,7 @@ class GatewayService:
         stdout_limit_bytes: int | None = None,
         stderr_limit_bytes: int | None = None,
         authority_references: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
     ) -> ExecutionReceipt:
         return await self._execution_commands.execution_submit(
             capability=capability,
@@ -173,6 +174,7 @@ class GatewayService:
             stdout_limit_bytes=stdout_limit_bytes,
             stderr_limit_bytes=stderr_limit_bytes,
             authority_references=authority_references,
+            budget=budget,
         )
 
     async def execution_resolve(self, *, capability: str, request_id: str) -> ExecutionResolution:
