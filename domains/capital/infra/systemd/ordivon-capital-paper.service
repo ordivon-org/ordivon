@@ -1,0 +1,29 @@
+[Unit]
+Description=Ordivon Capital public-data paper-only Sandbox
+Wants=network-v2-finance.target
+After=network-v2-finance.target postgresql.service
+Requires=postgresql.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/ordivon/capital-paper/current/domains/capital
+Environment=PYTHONPATH=/opt/ordivon/capital-paper/current/domains/capital/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/ordivon-capital-paper/service.conf
+ExecStart=/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python -m ordivon_capital.applications.paper_service --binding /etc/ordivon-capital-paper/public-binding.json
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=90s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
