@@ -485,3 +485,45 @@ def test_native_batch_lego_inspection_shares_cut_and_preserves_response(monkeypa
     assert json.loads(capsys.readouterr().out) == expected[0]
     assert module.main(["--source-revision", revision, "--inspect-owner-lego", refs[0], "--inspect-owner-lego", refs[1]]) == 0
     assert json.loads(capsys.readouterr().out) == expected[:2]
+
+
+def test_native_batch_source_paths_matches_single_consumer(monkeypatch, capsys):
+    import subprocess
+
+    cut = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    paths = [
+        "services/gateway/src/ordivon_gateway/logic/routing.py",
+        "services/host/README.md",
+        "extensions/ordivon-control-plane/plugin.json",
+        "extensions/ordivon-control-plane/mcp.json",
+        "tools/repo/source_history_legos.py",
+        "services/gateway/src/unseen_dynamic_consumer.py",
+    ]
+    paths.append(paths[0])
+    expected = [module.inspect_owner_source_path(source_revision=cut, source_path=p, root=ROOT) for p in paths]
+    original = module.project_owner_lego_source_graph
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "project_owner_lego_source_graph", counted)
+    actual = module.inspect_owner_source_paths(source_revision=cut, source_paths=paths, root=ROOT)
+    assert actual == expected
+    assert len(calls) == 1
+    assert all(r["proofReuseAdmissible"] is False and r["consumerProofStanding"] == "UNKNOWN" for r in actual)
+    calls.clear()
+    args = ["--source-revision", cut]
+    for path in paths:
+        args.extend(["--inspect-owner-path", path])
+    assert module.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+    assert len(calls) == 1
+    calls.clear()
+    with pytest.raises(module.ArchitectureDocsError, match="canonical"):
+        module.inspect_owner_source_paths(source_revision=cut, source_paths=[paths[0], "../invalid"], root=ROOT)
+    assert not calls
+    with pytest.raises(module.ArchitectureDocsError, match="at least one"):
+        module.inspect_owner_source_paths(source_revision=cut, source_paths=[], root=ROOT)
+    assert not calls
