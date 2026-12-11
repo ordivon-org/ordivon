@@ -42,12 +42,11 @@ observe_paths() {
 
   if check_local_relay; then
     reason=HTTPS_RECEIPT_UNVERIFIED
-    if example=$(probe "$EXAMPLE_ORIGIN") && chatgpt=$(probe "$CHATGPT_ORIGIN"); then
+    example=$(probe "$EXAMPLE_ORIGIN") || example=null
+    chatgpt=$(probe "$CHATGPT_ORIGIN") || chatgpt=null
+    if [[ $example != null && $chatgpt != null ]]; then
       relay_https=READY
       reason=BOTH_HTTPS_RECEIPTS
-    else
-      example=null
-      chatgpt=null
     fi
   fi
 

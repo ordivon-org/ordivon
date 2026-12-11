@@ -119,8 +119,9 @@ def test_green_shared_gate_does_not_upgrade_an_unverified_relay(
     report = observe(result)
     assert report["sharedCarrierQualification"] == "READY"
     assert report["linuxRelayHttps"] == "UNKNOWN"
-    assert report["exampleHttp"] is None and report["chatgptHttp"] is None
-    assert calls == ["carrier", "EXAMPLE"]
+    assert report["exampleHttp"] is None
+    assert report["chatgptHttp"] == (None if transfer else 403)
+    assert calls == ["carrier", "EXAMPLE", "CHATGPT"]
 
 
 def test_inactive_local_unit_does_not_trigger_an_https_witness(tmp_path):
@@ -142,4 +143,5 @@ def test_an_example_receipt_cannot_substitute_for_chatgpt(tmp_path):
     report = observe(result)
     assert report["sharedCarrierQualification"] == "READY"
     assert report["linuxRelayHttps"] == "UNKNOWN"
+    assert (report["exampleHttp"], report["chatgptHttp"]) == (200, None)
     assert calls == ["carrier", "EXAMPLE", "CHATGPT"]
