@@ -625,7 +625,7 @@ fn exclusive_gpu_uuid_is_a_node_wide_lease_not_a_workspace_lease() {
 fn gpu_uuid_request_is_canonical_and_omission_preserves_old_json() {
     let old = serde_json::to_value(ResourceRequest::default()).unwrap();
     assert!(old.get("exclusiveGpuUuid").is_none());
-    let mut spec = ResourceScheduling::default();
+    let mut spec: ResourceScheduling = ResourceScheduling::default();
     for bad in [
         "0",
         "GPU-INVALID",
