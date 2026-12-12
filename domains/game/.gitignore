@@ -32,3 +32,6 @@ Thumbs.db
 
 # Godot native composition example
 examples/native-composition/.godot/
+
+# Cargo build outputs
+target/
