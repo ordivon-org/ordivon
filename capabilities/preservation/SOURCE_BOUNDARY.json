@@ -10,8 +10,7 @@
     "config/archivematica-preservation-r10.compose.yml",
     "docs/creative-preservation-*.md",
     "systemd/ordivon-preservation-fixity-r7.service",
-    "systemd/ordivon-preservation-fixity-r7.timer",
-    "planning/lego-plan-r1.json"
+    "systemd/ordivon-preservation-fixity-r7.timer"
   ],
   "excludedCurrentOwner": {
     "creativeLibrary": "Media-facing presentation/read-model; not included"
