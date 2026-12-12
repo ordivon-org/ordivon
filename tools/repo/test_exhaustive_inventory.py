@@ -90,8 +90,8 @@ class FullCoverageTests(unittest.TestCase):
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         formal_tasks = tomllib.loads(
             (ROOT / "tools/formal/mise.toml").read_text())["tasks"]
-        self.assertEqual(root_tasks["formal:verify"]["run"],
-                         "cd tools/formal && mise run verify")
+        self.assertEqual(root_tasks["formal:verify"]["depends"],
+                         ["//tools/formal:verify"])
         # Accept an isolated KANI_HOME shell prologue (Formal toolchain PR)
         # without confusing source task routing with an exact shell string.
         verify_run = formal_tasks["verify"]["run"]

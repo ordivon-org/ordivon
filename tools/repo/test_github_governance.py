@@ -1610,9 +1610,7 @@ exit 0
         self.assertEqual(rows[0].get("queue_verify_task", "capital:verify"), "capital:verify")
 
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        route = root_tasks["capital:verify"]["run"]
-        self.assertIn("cd domains/capital", route)
-        self.assertIn("mise run verify", route)
+        self.assertEqual(root_tasks["capital:verify"]["depends"], ["//domains/capital:verify"])
         capital_mise = tomllib.loads((ROOT / "domains/capital/mise.toml").read_text())
         self.assertEqual(capital_mise["tools"]["python"], "3.15.1")
         verify = capital_mise["tasks"]["verify"]["run"]
@@ -1657,9 +1655,7 @@ exit 0
         self.assertEqual(host[0]["root"], "services/host/")
         self.assertEqual(host[0]["queue_verify_task"], "host:queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root["tasks"]["host:queue"]["run"]
-        self.assertIn("cd services/host", queue)
-        self.assertIn("mise run queue", queue)
+        self.assertEqual(root["tasks"]["host:queue"]["depends"], ["//services/host:queue"])
         host_mise = tomllib.loads((ROOT / "services/host/mise.toml").read_text())
         self.assertIn("tools/host_queue_verify.sh", host_mise["tasks"]["queue"]["run"])
         actual = (ROOT / "services/host/tools/host_queue_verify.sh").read_text()
@@ -1705,9 +1701,9 @@ exit 0
         )
         top = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertNotIn("next:verify", top["tasks"])
-        self.assertIn(
-            "cd catalogs/authorities",
-            top["tasks"]["authority-catalog:verify"]["run"],
+        self.assertEqual(
+            top["tasks"]["authority-catalog:verify"]["depends"],
+            ["//catalogs/authorities:verify"],
         )
         authority_native = tomllib.loads(
             (ROOT / "catalogs/authorities/mise.toml").read_text()
@@ -1722,8 +1718,8 @@ exit 0
             self.assertIn(requirement, checks)
         self.assertIn("verify_reasoning_providers.py",
                       top["tasks"]["capability-catalog:verify"]["run"])
-        self.assertIn("episode-store",
-                      top["tasks"]["experimental-episodes:verify"]["run"])
+        self.assertEqual(top["tasks"]["experimental-episodes:verify"]["depends"],
+                         ["//studies/experimental-episodes/episode-store:verify"])
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = required_ci_steps(workflow)
         scripts = {step.get("name"): step.get("run", "") for step in steps}
@@ -1794,9 +1790,7 @@ exit 0
         self.assertEqual(media[0]["root"], "capabilities/media/")
         self.assertEqual(media[0]["verify_task"], "media:verify")
         top = tomllib.loads((ROOT / "mise.toml").read_text())
-        route = top["tasks"]["media:verify"]["run"]
-        self.assertIn("cd capabilities/media", route)
-        self.assertIn("mise run verify", route)
+        self.assertEqual(top["tasks"]["media:verify"]["depends"], ["//capabilities/media:verify"])
         native = tomllib.loads((ROOT / "capabilities/media/mise.toml").read_text())
         checks = native["tasks"]["verify"]["run"]
         for requirement in (
@@ -1839,9 +1833,7 @@ exit 0
         self.assertEqual(network[0]["root"], "platform/network/")
         self.assertEqual(network[0]["verify_task"], "network:ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root_mise["tasks"]["network:ci"]["run"]
-        self.assertIn("cd platform/network", queue)
-        self.assertIn("mise run ci", queue)
+        self.assertEqual(root_mise["tasks"]["network:ci"]["depends"], ["//platform/network:ci"])
         native = tomllib.loads((ROOT / "platform/network/mise.toml").read_text())
         self.assertEqual(native["tools"]["shellcheck"], root_mise["tools"]["shellcheck"])
         checks = native["tasks"]["ci"]["run"]
@@ -1876,9 +1868,7 @@ exit 0
         self.assertEqual(distribution[0]["root"], "capabilities/distribution/")
         self.assertEqual(distribution[0]["verify_task"], "distribution:verify")
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        wrapper = root_tasks["distribution:verify"]["run"]
-        self.assertIn("cd capabilities/distribution", wrapper)
-        self.assertIn("mise run verify", wrapper)
+        self.assertEqual(root_tasks["distribution:verify"]["depends"], ["//capabilities/distribution:verify"])
         native = tomllib.loads(
             (ROOT / "capabilities/distribution/mise.toml").read_text()
         )["tasks"]["verify"]["run"]
@@ -2788,8 +2778,7 @@ exit 0
         self.assertEqual(artifact[0]["queue_verify_task"], "artifact:queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for task_name, native in (("artifact:queue", "queue"), ("artifact:verify", "verify")):
-            self.assertIn("cd capabilities/artifact", root["tasks"][task_name]["run"])
-            self.assertIn(f"mise run {native}", root["tasks"][task_name]["run"])
+            self.assertEqual(root["tasks"][task_name]["depends"], [f"//capabilities/artifact:{native}"])
         artifact_mise = tomllib.loads(
             (ROOT / "capabilities/artifact/mise.toml").read_text(encoding="utf-8")
         )
@@ -2833,9 +2822,7 @@ exit 0
         self.assertEqual(records[0]["verify_task"], "workstation:ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for outer, inner in (("workstation:ci", "ci"), ("workstation:verify", "verify")):
-            cmd = root_mise["tasks"][outer]["run"]
-            self.assertIn("cd platform/workstation", cmd)
-            self.assertIn(f"mise run {inner}", cmd)
+            self.assertEqual(root_mise["tasks"][outer]["depends"], [f"//platform/workstation:{inner}"])
         native = tomllib.loads((ROOT / "platform/workstation/mise.toml").read_text(encoding="utf-8"))
         self.assertEqual(native["tools"]["python"], "3.15.1")
         self.assertEqual(native["tools"]["pnpm"], "12.16.1")

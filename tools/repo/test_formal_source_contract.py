@@ -85,8 +85,8 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             (FORMAL / "mise.toml").read_text(encoding="utf-8")
         )
         self.assertEqual(
-            root["tasks"]["formal:verify"]["run"],
-            "cd tools/formal && mise run verify",
+            root["tasks"]["formal:verify"]["depends"],
+            ["//tools/formal:verify"],
         )
         _verify_formal_task_behavior(formal_tasks["tasks"]["verify"]["run"])
         ci_script = root["tasks"]["repo:ci"]["run"]
