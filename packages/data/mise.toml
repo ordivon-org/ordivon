@@ -3,11 +3,18 @@ run = """
 set -euo pipefail
 python3 formal/digest_source_refinement.py
 python3 -m unittest discover -s tests -p 'test_*.py' -v
+# Both independent consumers use the same explicitly built distribution.
+distribution_dir=$(mktemp -d)
+trap 'rm -rf -- "$distribution_dir"' EXIT
+uv build --wheel --out-dir "$distribution_dir"
+set -- "$distribution_dir"/*.whl
+test "$#" -eq 1
+test -f "$1"
 # Developer test tools float to compatible releases; verbose output records pytest version.
-uv run --no-project --with . --with pytest --with hypothesis python -I -m pytest -v --hypothesis-show-statistics ../../studies/data-lifecycle/tests tests/properties
+uv run --no-project --with "$1" --with pytest --with hypothesis python -I -m pytest -v --hypothesis-show-statistics ../../studies/data-lifecycle/tests tests/properties
 python3 scripts/inspect_federation.py --verify-local >/dev/null
 # Real Research consumer acceptance, including source corruption counterexamples.
-uv run --no-project --with . python -I -m unittest discover -s ../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1 -p 'test_*.py' -v
+uv run --no-project --with "$1" python -I -m unittest discover -s ../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1 -p 'test_*.py' -v
 """
 
 [tasks."verify:formal"]
@@ -19,3 +26,7 @@ set -euo pipefail
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataMultiVersion.lean)
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataTransportProjection.lean)
 """
+
+[tasks."build:distribution"]
+description = "Build native sdist and wheel; pass --out-dir to select the artifact destination"
+run = "uv build"
