@@ -13,7 +13,9 @@ from .runtime_receipt_validation import _validate_receipt_envelope, _validate_ru
 from .timed_text import iter_cues
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_DIRECTORY = ROOT / "schemas"
+SCHEMA_DIRECTORY = Path(__file__).resolve().parent / "schemas"
+if not SCHEMA_DIRECTORY.is_dir():
+    SCHEMA_DIRECTORY = ROOT / "schemas"
 PRODUCTION_DIRECTORY = ROOT / "productions"
 
 DOCUMENT_SCHEMAS = {
