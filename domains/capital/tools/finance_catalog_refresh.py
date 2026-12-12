@@ -9,7 +9,15 @@ from pathlib import Path
 
 from finance_catalog_model import ROUTES, Source
 from finance_catalog_source import FetchError, fetch_source
-from finance_catalog_state import Partition, Snapshot, begin, due, finish, source_statuses
+from finance_catalog_state import (
+    Partition,
+    Snapshot,
+    begin,
+    catalog_health,
+    due,
+    finish,
+    source_statuses,
+)
 from finance_catalog_store import catalog_path, publish, read_snapshot, writer_lock
 
 
@@ -60,14 +68,13 @@ def tick(path: Path, *, fetch=fetch_source, clock=lambda: datetime.now(UTC)) -> 
 
 if __name__ == "__main__":
     snapshot = tick(catalog_path())
+    sources = source_statuses(snapshot, datetime.now(UTC))
     print(
         json.dumps(
             {
                 "event": "CATALOG_TICK",
-                "sources": [
-                    status.model_dump(mode="json")
-                    for status in source_statuses(snapshot, datetime.now(UTC))
-                ],
+                "health": catalog_health(sources),
+                "sources": [status.model_dump(mode="json") for status in sources],
             }
         ),
         flush=True,

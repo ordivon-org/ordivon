@@ -11,16 +11,20 @@ from typing import Annotated, Literal, get_args
 
 from finance_agent_catalog import finance_list_instruments
 from finance_catalog_ops import finance_catalog_status
+from finance_effect_policy import EffectPolicy, effect_policy
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from ordivon_capital.governance.policy_decision import evaluate_execution_policy  # noqa: E402
 
 server = MCPServer("ordivon-finance")
-server.tool()(finance_list_instruments)
-server.tool()(finance_catalog_status)
+catalog_read = ToolAnnotations(
+    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+server.tool(annotations=catalog_read)(finance_list_instruments)
+server.tool(annotations=catalog_read)(finance_catalog_status)
 Product = Literal["spot", "bstock", "usd_m", "equity_perp", "us_equity", "options", "coin_m"]
 Action = Literal["account_read", "open_orders_read", "open", "close", "buy", "sell", "order_test"]
 SAMPLES = {
@@ -60,54 +64,16 @@ def worker_env(*allowed):
     }
 
 
-def config(name):
-    return json.loads((ROOT / "config" / name).read_text())
-
-
-class Catalog(BaseModel):
+class Catalog(EffectPolicy):
     products: list[Product]
     actions: list[Action]
-    paperStrategy: str
-    paperEffect: Literal["SIMULATED_ONLY"]
-    executionLane: str
-    paperLaneAdmitted: bool
-    providerWriterBound: bool
-    effectVerifier: str
-    executorBindingStanding: str
-    generalOrderAdmission: str
-    standingCapQuote: str
-    nonMatchingValidationAuthorized: bool
-    smokeSymbols: list[str]
-    smokeScope: str
-    smokeMaxQuote: str
 
 
 @server.tool()
 def finance_discover() -> Catalog:
     """Discover supported queries, Paper strategy and current owner policy."""
-    p = config("live_test_account_policy.json")
-    governance = evaluate_execution_policy(ROOT, ROOT / "config/execution_policy.json")
-    smoke = p["canaryModes"]["liveSmokeTest"]
     return Catalog(
-        products=list(SAMPLES),
-        actions=list(get_args(Action)),
-        paperStrategy="finance-eth-spot-hourly-v1",
-        paperEffect="SIMULATED_ONLY",
-        executionLane=governance["currentLane"],
-        paperLaneAdmitted=governance["allowNonLive"],
-        providerWriterBound=governance["providerWriteCapabilityBound"],
-        effectVerifier=governance["externalWriteVerifier"],
-        executorBindingStanding=(
-            "BOUND"
-            if p["venues"]["BINANCE"]["executorCredentialBinding"].startswith("/")
-            else p["venues"]["BINANCE"]["executorCredentialBinding"]
-        ),
-        generalOrderAdmission=p["orderSubmissionAdmission"],
-        standingCapQuote=p["maxTestNotionalQuote"],
-        nonMatchingValidationAuthorized=p["canaryModes"]["nonMatchingValidation"]["authorized"],
-        smokeSymbols=smoke["allowedSymbols"] if smoke["authorized"] else [],
-        smokeScope=smoke["scope"],
-        smokeMaxQuote=smoke["maxNotionalQuote"],
+        products=list(SAMPLES), actions=list(get_args(Action)), **effect_policy(ROOT).model_dump()
     )
 
 
@@ -221,7 +187,7 @@ def finance_reachability(
             "open_orders_read": "openOrdersRead",
             "order_test": "orderTest",
         }[action]
-        if action == "order_test" and not finance_discover().nonMatchingValidationAuthorized:
+        if action == "order_test" and not effect_policy(ROOT).nonMatchingValidationAuthorized:
             out.status, out.reasons = "BLOCKED", ["OWNER_PRECHECK_DISABLED"]
             return out
         obs = row.get(field, {})
@@ -239,7 +205,7 @@ def finance_reachability(
         else:
             out.reasons.append("NO_ACTION_SPECIFIC_PROBE")
         return out
-    policy = finance_discover()
+    policy = effect_policy(ROOT)
     out.status = "BLOCKED"
     if policy.generalOrderAdmission != "ADMITTED":
         out.reasons.append("GENERAL_ORDER_NOT_ADMITTED")
@@ -293,17 +259,24 @@ class Recovery(BaseModel):
 @server.tool()
 def finance_paper_recovery() -> Recovery:
     """Read configured Paper deployment in one PG snapshot. Return both committed cursors and next restart action."""
-    python = os.getenv("ORDIVON_FINANCE_PAPER_PYTHON", str(ROOT / ".venv/bin/python"))
     try:
         completed = subprocess.run(
-            [python, "-m", "ordivon_capital.applications.finance_paper_recovery"],
+            ["/usr/bin/bash", str(ROOT / "scripts/read-finance-paper-recovery")],
             capture_output=True,
             timeout=15,
             check=True,
-            env=worker_env("ORDIVON_CAPITAL_PAPER_PG_DSN", "ORDIVON_FINANCE_STREAM"),
+            env=worker_env(
+                "ORDIVON_FINANCE_PAPER_PYTHON",
+                "ORDIVON_CAPITAL_PAPER_PG_DSN",
+                "ORDIVON_FINANCE_STREAM",
+            ),
         )
         view = Recovery.model_validate_json(completed.stdout)
-        if os.getenv("ORDIVON_FINANCE_PAPER_SERVICE") == "ordivon-capital-paper.service":
+        if (
+            not os.getenv("ORDIVON_CAPITAL_PAPER_PG_DSN")
+            and view.stream == "finance-eth-spot-hourly-v1"
+            and Path("/etc/ordivon-capital-paper/service.conf").is_file()
+        ):
             try:
                 service = subprocess.run(
                     ["systemctl", "is-active", "ordivon-capital-paper.service"],

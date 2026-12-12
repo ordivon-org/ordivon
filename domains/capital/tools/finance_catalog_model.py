@@ -21,6 +21,7 @@ class Route:
     path: str
     rows_key: str | None = "symbols"
     api_key: bool = False
+    required: bool = True
 
     @property
     def url(self) -> str:
@@ -44,9 +45,15 @@ ROUTES: dict[Source, Route] = {
         None,
         True,
     ),
-    "coin_m": Route("binanceCoinmRest", "dapi.binance.com", "/dapi/v1/exchangeInfo"),
+    "coin_m": Route(
+        "binanceCoinmRest", "dapi.binance.com", "/dapi/v1/exchangeInfo", required=False
+    ),
     "options": Route(
-        "binanceOptionsRest", "eapi.binance.com", "/eapi/v1/exchangeInfo", "optionSymbols"
+        "binanceOptionsRest",
+        "eapi.binance.com",
+        "/eapi/v1/exchangeInfo",
+        "optionSymbols",
+        required=False,
     ),
 }
 

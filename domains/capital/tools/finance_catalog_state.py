@@ -68,6 +68,7 @@ class Snapshot(BaseModel):
 
 class SourceStatus(BaseModel):
     source: Source
+    required: bool
     endpoint: str
     state: DataState
     refresh_phase: Phase
@@ -177,6 +178,7 @@ def source_status(source: Source, part: Partition, now: datetime, gate_until=Non
 
     return SourceStatus(
         source=source,
+        required=ROUTES[source].required,
         endpoint=ROUTES[source].url,
         state=data_state,
         refresh_phase=phase,
@@ -196,3 +198,15 @@ def source_statuses(snapshot: Snapshot, now: datetime) -> list[SourceStatus]:
         source_status(s, snapshot.partitions.get(s, Partition()), now, snapshot.provider_gate_until)
         for s in ROUTES
     ]
+
+
+CatalogHealth = Literal["READY", "DEGRADED", "UNAVAILABLE"]
+
+
+def catalog_health(sources: list[SourceStatus]) -> CatalogHealth:
+    required = [s for s in sources if s.required]
+    if not any(s.state == "FRESH" for s in required):
+        return "UNAVAILABLE"
+    if any(s.state != "FRESH" or s.last_problem is not None for s in required):
+        return "DEGRADED"
+    return "READY"

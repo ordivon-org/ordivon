@@ -11,7 +11,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 LoadCredential=binance-market-api-key:ordivon-finance-binance-market-api-key
 StateDirectory=ordivon-finance-catalog
 StateDirectoryMode=0700
-ExecStart=/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python /opt/ordivon/capital-catalog/current/domains/capital/tools/finance_catalog_refresh.py
+ExecStart=/opt/ordivon/capital-catalog/current/.venv/bin/python /opt/ordivon/capital-catalog/current/domains/capital/tools/finance_catalog_refresh.py
 TimeoutStartSec=45s
 NoNewPrivileges=yes
 PrivateTmp=yes

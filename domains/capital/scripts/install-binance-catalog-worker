@@ -21,9 +21,13 @@ if [[ ! -d "$release" ]]; then
         domains/capital/tools/finance_catalog_store.py \
         domains/capital/config/network_v2_public_data.json \
         domains/capital/scripts/check-network-v2-public-data \
+        domains/capital/infra/systemd/binance-catalog-requirements.lock \
         domains/capital/infra/systemd/"${units[0]}" \
         domains/capital/infra/systemd/"${units[1]}" \
         platform/network/consumers/finance/config | tar -x -C "$stage/release"
+    uv venv --no-project --python /usr/bin/python3.14 "$stage/release/.venv"
+    uv pip sync --python "$stage/release/.venv/bin/python" --require-hashes --only-binary :all: \
+        "$stage/release/domains/capital/infra/systemd/binance-catalog-requirements.lock"
     mv -T "$stage/release" "$release"
 fi
 

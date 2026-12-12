@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+capital="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -z "${ORDIVON_CAPITAL_PAPER_PG_DSN:-}" && -r /etc/ordivon-capital-paper/service.conf ]]; then
+    set -a
+    source /etc/ordivon-capital-paper/service.conf
+    set +a
+fi
+export PYTHONPATH="$capital/src"
+exec "${ORDIVON_FINANCE_PAPER_PYTHON:-/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python}" \
+    -m ordivon_capital.applications.finance_paper_recovery

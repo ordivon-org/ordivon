@@ -17,8 +17,10 @@ from finance_catalog_state import (
     Partition,
     Snapshot,
     begin,
+    catalog_health,
     finish,
     source_status,
+    source_statuses,
 )
 from finance_catalog_store import publish, read_snapshot
 
@@ -158,6 +160,7 @@ class CatalogTest(unittest.TestCase):
                 (spot.state, spot.refresh_phase, spot.last_problem), ("FRESH", "BACKOFF", "TIMEOUT")
             )
             self.assertEqual(second.partitions["spot"].data, first.partitions["spot"].data)
+            self.assertEqual(catalog_health(source_statuses(second, next_tick)), "DEGRADED")
             self.assertEqual(page(second, revision=first_page.revision).state, "REVISION_CHANGED")
 
             def recover(source):
