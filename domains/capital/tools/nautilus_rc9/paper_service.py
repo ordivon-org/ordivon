@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
 import os
 import signal
@@ -66,6 +65,7 @@ from ordivon_capital.applications.paper_hourly_history import (
     replay_policy,
 )
 from ordivon_capital.markets.crypto_public_streaming import BINANCE_URL
+from ordivon_capital.markets.paper_network_binding import load_public_binding
 from ordivon_capital.markets.websocket_proxy_lifecycle import NetworkV2ProxyClientConnection
 
 V = Venue("PAPER")
@@ -79,26 +79,10 @@ def log(kind: str, **data) -> None:
 
 
 def load_binding(path: Path) -> dict:
-    d = json.loads(path.read_text())
-    require(d.get("kind") == "ordivon.capital.markets.network-v2-public-data-binding"
-            and d.get("publicReadOnly") is True and d.get("directFallback") is False, "invalid public binding")
-    body = {k: v for k, v in d.items() if k != "bindingDigest"}
-    digest = "sha256:" + hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    require(d["bindingDigest"] == digest, "public binding digest mismatch")
-    for name, host, profile in (
+    return load_public_binding(path, (
         ("binanceSpotRest", "data-api.binance.vision", "finance-binance-spot-public"),
         ("binanceSpotWs", "data-stream.binance.vision", "finance-binance-spot-public-ws"),
-    ):
-        a = d["authorities"][name]
-        require(a["host"] == host and a["profile"] == profile and a["port"] == 443,
-                "unexpected public authority")
-        require(a["proxy"].startswith("http://127.0.0.1:"), "non-loopback authority")
-        require("sha256:" + hashlib.sha256(Path(a["authorityFile"]).read_bytes()).hexdigest() == a["authorityDigest"],
-                "installed public authority changed")
-    transport = d["transportConfig"]
-    require("sha256:" + hashlib.sha256(Path(transport["file"]).read_bytes()).hexdigest() == transport["digest"],
-            "installed Network transport changed")
-    return d
+    ))
 
 
 class BinancePublic:
