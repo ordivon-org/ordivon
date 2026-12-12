@@ -133,6 +133,9 @@ uv run --locked --group reasoning python ../../catalogs/capabilities/scripts/ver
 [tasks."experimental-episodes:verify"]
 depends = ["//studies/experimental-episodes/episode-store:verify"]
 
+[tasks."experimental-episodes:verify:postgres"]
+depends = ["//studies/experimental-episodes/episode-store:verify:postgres"]
+
 [tasks."composition:verify"]
 depends = ["//packages/composition:verify"]
 
