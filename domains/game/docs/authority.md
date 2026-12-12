@@ -12,7 +12,7 @@ owners: [ordivon-game]
 
 For tasks use [the production line](factory-pipeline.md) and ../AGENTS.md. Real game behavior belongs to the chosen native Godot/Bevy process, source provenance to Git and locked dependencies, platform binary build to its native exporter, and repository publication to GitHub required checks.
 
-The existing planning/lego-plan-r1.json records available G01–G11 responsibilities and actual consumer witnesses, not an obligation to refine every LEGO. Existing Game knowledge JSON and TypeScript read-only CLIs are advisory input only. The old product-selection/profile documents and unconsumed prototype-composition query are retired.
+Use the native package scripts, Godot scenes and mise acceptance tasks for available capabilities and consumer evidence. Existing Game knowledge JSON and TypeScript read-only CLIs are advisory input only. The old product-selection/profile documents and unconsumed prototype-composition query are retired.
 
 As of this Game source audit, native product examples do not import the Game knowledge JSON or TypeScript query CLI as gameplay dependencies. Known repository consumers are query scripts and their tests; unrecorded external Agent invocations remain UNKNOWN. A passing retrieval self-test is neither player acceptance nor sufficient evidence to delete data with a possible dynamic consumer.
 

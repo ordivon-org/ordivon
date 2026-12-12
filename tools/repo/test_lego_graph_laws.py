@@ -438,7 +438,6 @@ def test_owner_slice_known_lifecycle_states_remain_well_typed(status: str) -> No
 
 
 DOMAIN_GRAPH_PLANS = (
-    "domains/game/planning/lego-plan-r1.json",
     "capabilities/media/planning/lego-plan-r1.json",
 )
 
@@ -480,7 +479,6 @@ def test_active_domain_owner_dangling_dependency_fails_current_admission(
     (
         "services/runtime/planning/lego-plan-r1.json",
         "services/harness/planning/lego-plan-r1.json",
-        "domains/game/planning/lego-plan-r1.json",
         "capabilities/media/planning/lego-plan-r1.json",
     ),
 )
