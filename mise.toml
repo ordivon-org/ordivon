@@ -119,7 +119,7 @@ tools/repo/migration/check-publication-main.sh "$usage_repo"
 """
 
 [tasks."authority-catalog:verify"]
-run = "cd catalogs/authorities && mise run verify"
+depends = ["//catalogs/authorities:verify"]
 
 [tasks."capability-catalog:verify"]
 run = """
@@ -130,34 +130,16 @@ uv run --locked --group reasoning python ../../catalogs/capabilities/scripts/ver
 """
 
 [tasks."experimental-episodes:verify"]
-run = """
-set -euo pipefail
-cd studies/experimental-episodes/episode-store
-mise install
-mise run verify
-"""
+depends = ["//studies/experimental-episodes/episode-store:verify"]
 
 [tasks."composition:verify"]
-run = """
-set -euo pipefail
-cd packages/composition
-mise install
-mise run verify
-"""
+depends = ["//packages/composition:verify"]
 
 [tasks."data:verify"]
-run = """
-set -euo pipefail
-cd packages/data
-mise run verify
-"""
+depends = ["//packages/data:verify"]
 
 [tasks."data:formal:verify"]
-run = """
-set -euo pipefail
-cd packages/data
-mise run verify:formal
-"""
+depends = ["//packages/data:verify:formal"]
 
 [tasks."control-plugin:verify"]
 run = """
@@ -183,124 +165,49 @@ PY
 """
 
 [tasks."runtime:verify"]
-run = """
-set -euo pipefail
-cd services/runtime
-mise install
-mise run verify
-"""
+depends = ["//services/runtime:verify"]
 
 [tasks."host:verify"]
-run = """
-set -euo pipefail
-cd services/host
-mise install
-mise run verify
-"""
+depends = ["//services/host:verify"]
 
 [tasks."host:queue"]
-run = """
-set -euo pipefail
-cd services/host
-mise install
-mise run queue
-"""
+depends = ["//services/host:queue"]
 
 [tasks."harness:verify"]
-run = """
-set -euo pipefail
-cd services/harness
-mise install
-mise run verify
-"""
+depends = ["//services/harness:verify"]
 
 [tasks."skills:verify"]
-run = """
-set -euo pipefail
-cd extensions/chatgpt-skills-mcp
-mise install
-mise run verify
-"""
+depends = ["//extensions/chatgpt-skills-mcp:verify"]
 
 [tasks."security:verify"]
-run = """
-set -euo pipefail
-cd platform/security
-mise install
-mise run verify
-"""
+depends = ["//platform/security:verify"]
 
 [tasks."workstation:ci"]
-run = """
-set -euo pipefail
-cd platform/workstation
-mise install
-mise run ci
-"""
+depends = ["//platform/workstation:ci"]
 
 [tasks."workstation:verify"]
-run = """
-set -euo pipefail
-cd platform/workstation
-mise install
-mise run verify
-"""
+depends = ["//platform/workstation:verify"]
 
 [tasks."network:ci"]
-run = """
-set -euo pipefail
-cd platform/network
-mise install
-mise run ci
-"""
+depends = ["//platform/network:ci"]
 
 [tasks."artifact:verify"]
-run = """
-set -euo pipefail
-cd capabilities/artifact
-mise install
-mise run verify
-"""
+depends = ["//capabilities/artifact:verify"]
 
 [tasks."artifact:queue"]
-run = """
-set -euo pipefail
-cd capabilities/artifact
-mise install
-mise run queue
-"""
+depends = ["//capabilities/artifact:queue"]
 
 [tasks."distribution:verify"]
-run = """
-set -euo pipefail
-cd capabilities/distribution
-mise install
-mise run verify
-"""
+depends = ["//capabilities/distribution:verify"]
 
 [tasks."media:verify"]
-run = """
-set -euo pipefail
-cd capabilities/media
-mise install
-mise run verify
-"""
+depends = ["//capabilities/media:verify"]
 
 [tasks."game:verify"]
-run = """
-set -euo pipefail
-cd domains/game
-mise install
-mise run verify
-"""
+depends = ["//domains/game:verify"]
 
 [tasks."capital:verify"]
-run = """
-set -euo pipefail
-cd domains/capital
-mise install
-mise run verify
-"""
+depends = ["//domains/capital:verify"]
 
 [tasks."network:verify"]
 run = """
@@ -311,12 +218,7 @@ task all:validate
 
 
 [tasks."harness:queue"]
-run = """
-set -euo pipefail
-cd services/harness
-mise install
-mise run queue
-"""
+depends = ["//services/harness:queue"]
 
 [tasks."gateway:verify"]
 dir = "services/gateway"
@@ -422,12 +324,7 @@ python3 -m unittest discover -s apps/chaoxing-autosign/tests -p "test_*.py"
 """
 
 [tasks."web:verify"]
-run = """
-set -euo pipefail
-cd apps/web
-mise install
-mise run verify
-"""
+depends = ["//apps/web:verify"]
 
 [tasks."preservation:verify"]
 run = """
@@ -437,7 +334,7 @@ uv run --with pyyaml==6.0.3 python capabilities/preservation/scripts/verify_sour
 """
 
 [tasks."formal:verify"]
-run = "cd tools/formal && mise run verify"
+depends = ["//tools/formal:verify"]
 
 # Host owns the model; repo root composes Runtime-owned pinned TLC toolchain.
 [tasks."host:formal:attention-reentry"]
