@@ -139,7 +139,7 @@ prepare() {
     echo "workspace-ready: VPN disabled; refuse owner dependency downloads" >&2
     exit 69
   }
-  /usr/bin/bash "$provider" -- "$@"
+  ORDIVON_DEV_VPN="${ORDIVON_DEV_VPN:-auto}" /usr/bin/bash "$provider" -- "$@"
 }
 # Prefer the native package-manager store. The network/VPN provider is an
 # egress fallback, not a precondition for a cached cold Workspace.
