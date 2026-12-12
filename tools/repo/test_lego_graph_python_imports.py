@@ -382,15 +382,13 @@ def test_upstream_local_import_dependency_change_invalidates_with_stable_target_
     assert same["proofReuseAdmissible"] is False
 
 
-def test_native_python_cli_no_registry_and_rejects_legacy_flags(capsys, monkeypatch):
+def test_native_python_cli_no_registry_and_rejects_legacy_flags(capsys):
     import json
     import subprocess
     cut = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
     source_root = "services/harness/src"
     target = source_root + "/ordivon_harness/ordivon/events.py"
-    def forbidden(*args, **kwargs):
-        pytest.fail("native Python import inspection must not construct a LEGO graph")
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", forbidden)
+    assert not hasattr(module, "project_owner_lego_source_graph")
     args = ["--source-revision", cut, "--python-source-root", source_root, "--python-target-source", target]
     assert module.main(args) == 0
     native = json.loads(capsys.readouterr().out)

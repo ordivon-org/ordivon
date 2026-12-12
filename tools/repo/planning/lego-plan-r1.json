@@ -82,7 +82,7 @@
         "test_architecture_docs.py::test_issue_owner_source_cut_is_explicit",
         "test_architecture_docs.py::test_formal_issue_owner_plan_cannot_escape_source_cut",
         "test_lego_graph_laws.py::test_slice_prerequisite_relation_matches_finite_oracle",
-        "test_lego_graph_laws.py::test_plan_contract_only_change_rechecks_all_declared_lego"
+        "test_architecture_docs.py::test_repository_validation_rechecks_all_registered_plans"
       ],
       "dependencies": [],
       "mustNotOwn": [
@@ -96,16 +96,16 @@
         "A symlink-redirected owner plan, census input or owner manifest is rejected before it can impersonate the source-owned artifact.",
         "The existing repo architecture tests and check_architecture_docs.py pass without a new owner discovery mechanism.",
         "Typed LEGO slice blockers must form a well-founded prerequisite DAG; self-cycles and mutual deadlocks fail the current Owner source-bound graph gate.",
-        "The existing Git SourceCut planning graph delta treats any changed registered planning-carrier bytes as a conservative requalification seed for every declared node on that carrier, including acceptance-only edits invisible in vertex/edge projection; real consumer/currentness proof remains separate."
+        "The existing full repository validation rechecks every registered plan on every invocation, including acceptance-only edits; real consumer/currentness proof remains separate."
       ],
       "nextAction": "Reuse existing native source-bound validator; no duplicate graph, custom DSL, or new proof runtime.",
       "consumerBindings": [
         "tools/repo/test_architecture_docs.py::validate_formal_issue_census",
-        "tools/repo/test_lego_graph_laws.py::test_plan_contract_only_change_rechecks_all_declared_lego"
+        "tools/repo/test_architecture_docs.py::test_repository_validation_rechecks_all_registered_plans"
       ],
       "behavioralContract": [
         "check_architecture_docs.validate_formal_issue_census rejects undeclared or spoofed natural Owner names and owner-local source impersonation within a pinned Git SourceCut.",
-        "The repository source graph delta conservatively invalidates dependent node qualifications when tracked plan-carrier bytes change; this does NOT prove deployed runtime or actual external consumers."
+        "The default repository validation rechecks every registered plan without incremental proof reuse; this does NOT prove deployed runtime or actual external consumers."
       ],
       "inputs": [
         "one exact Git SourceCut and canonical tools/repo/owners.toml plus owner-local plan declarations",
@@ -117,7 +117,7 @@
       ],
       "formalObligations": [
         "Within one immutable SourceCut, a qualified Owner reference must resolve to exactly one declared canonical Owner path boundary; symlink-escaped or spoofed plan inputs fail closed.",
-        "Any changed registered plan or dependency carrier triggers requalification of every dependent declaration; well-founded prerequisites exclude self-cycles and mutual blockers.",
+        "Every invocation revalidates every registered plan, including changed declaration carriers; well-founded prerequisites exclude self-cycles and mutual blockers.",
         "Source-bound validation success never implies actual physical execution permission, installed-source refinement, true consumer/effect equivalence or formal proof reuse."
       ],
       "formalVerificationStanding": "DECLARED_UNPROVED_REQUIRES_INDEPENDENT_FORMAL_CHECK",
