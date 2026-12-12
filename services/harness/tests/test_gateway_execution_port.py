@@ -478,3 +478,88 @@ def test_native_wait_does_not_turn_deadline_or_unsettled_effect_into_success(mon
 def test_native_wait_rejects_invalid_budget(wait):
     with pytest.raises(ValueError, match="observation_wait_ms"):
         GatewayExecutionPort(FakeGateway(), observation_wait_ms=wait)
+
+
+@pytest.mark.parametrize(
+    ("commit", "retry", "retryable"),
+    [
+        ("not_started", "safe_same_request", True),
+        ("not_started", "wait_then_retry", True),
+        ("not_started", "observe_then_reassess", True),
+        ("committed", "reconcile_first", False),
+        ("unknown", "reconcile_first", False),
+        ("not_committed", "never", False),
+    ],
+)
+def test_runtime_recovery_evidence_survives_ambiguous_submit(commit, retry, retryable):
+    class Rejected(FakeGateway):
+        def call_tool(self, name, arguments):
+            if name != "execution.submit":
+                return super().call_tool(name, arguments)
+            self.calls.append((name, dict(arguments)))
+            return True, {
+                "gatewayOwnerId": "runtime.windows",
+                "gatewayOwnerTool": "workspace.exec",
+                "error": {
+                    "origin": "runtime_core",
+                    "code": "NATIVE_REJECTED",
+                    "message": "native outcome detail",
+                    "commitState": commit,
+                    "retryClass": retry,
+                    "retryable": retryable,
+                    "retryAfterMs": 100,
+                },
+            }
+
+    client = Rejected(resolve_state="absent")
+    with pytest.raises(GatewayExecutionAmbiguous) as captured:
+        GatewayExecutionPort(client).execute(request())
+    assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]
+    detail = captured.value.runtime_error
+    assert detail is not None
+    assert (detail.commit_state, detail.retry_class, detail.retryable, detail.retry_after_ms) == (
+        commit, retry, retryable, 100,
+    )
+    assert "native outcome detail" not in str(captured.value)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"gatewayOwnerId": "host"},
+        {"gatewayOwnerTool": "artifact.read"},
+        {"retryClass": "future_retry_class"},
+        {"retryAfterMs": True},
+        {"retryAfterMs": -1},
+        {"commitState": "imagined"},
+    ],
+)
+def test_unqualified_owner_error_never_becomes_recovery_evidence(changed):
+    wire = {
+        "gatewayOwnerId": "runtime.windows",
+        "gatewayOwnerTool": "workspace.exec",
+        "error": {
+            "origin": "runtime_core",
+            "code": "NATIVE_REJECTED",
+            "message": "native outcome detail",
+            "commitState": "unknown",
+            "retryClass": "reconcile_first",
+            "retryable": False,
+        },
+    }
+    for key, value in changed.items():
+        target = wire if key.startswith("gateway") else wire["error"]
+        target[key] = value
+
+    class Rejected(FakeGateway):
+        def call_tool(self, name, arguments):
+            if name == "execution.submit":
+                self.calls.append((name, dict(arguments)))
+                return True, wire
+            return super().call_tool(name, arguments)
+
+    client = Rejected(resolve_state="absent")
+    with pytest.raises(GatewayExecutionAmbiguous) as captured:
+        GatewayExecutionPort(client).execute(request())
+    assert captured.value.runtime_error is None
+    assert [name for name, _ in client.calls] == ["execution.submit", "execution.resolve"]

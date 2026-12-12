@@ -175,3 +175,17 @@ def test_runtime_malformed_backoff_is_not_qualified(delay):
         )
         is None
     )
+
+
+@pytest.mark.parametrize("route", ["runtime.linux", "runtime.windows", "runtime.harness"])
+@pytest.mark.parametrize("text_only", [False, True])
+def test_unrecognized_runtime_retry_class_never_becomes_qualified(route, text_only):
+    error = _runtime(retryClass="future_retry_class")
+    result = (
+        _result(message=json.dumps({"error": error}))
+        if text_only
+        else _result(structured={"error": error})
+    )
+    assert extract_owner_tool_error(
+        result, owner_id=route, tool_name="workspace.exec"
+    ) is None

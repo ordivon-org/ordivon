@@ -6,10 +6,24 @@ import time
 from anc_canonical import JsonValue, validate_json_value
 
 from .mcp_http_client import HarnessMcpClient
+from .runtime_port import HarnessRuntimeErrorDetail
+
+
+_RUNTIME_OWNER_TOOLS = {
+    'execution.submit': ('workspace.exec',),
+    'execution.resolve': ('job.list',),
+    'execution.get': ('job.observe',),
+    'artifact.read': ('artifact.read',),
+}
 
 
 class GatewayExecutionError(RuntimeError):
-    pass
+    def __init__(
+        self, message: str = '', *, runtime_error: HarnessRuntimeErrorDetail | None = None,
+    ) -> None:
+        super().__init__(message)
+        # Diagnostic evidence only. Callers still need the original operation's readback.
+        self.runtime_error = runtime_error
 
 
 class GatewayExecutionAmbiguous(GatewayExecutionError):
@@ -116,13 +130,23 @@ class GatewayExecutionPort:
     def _call(self, name: str, arguments: dict[str, JsonValue]) -> dict[str, JsonValue]:
         is_error, payload = self.client.call_tool(name, arguments)
         if is_error:
-            raise GatewayExecutionError(f'Gateway MCP {name} returned an error result')
+            detail = None
+            if (
+                isinstance(payload, dict)
+                and payload.get('gatewayOwnerId') in ('runtime.linux', 'runtime.windows', 'runtime.harness')
+                and payload.get('gatewayOwnerTool') in _RUNTIME_OWNER_TOOLS.get(name, ())
+            ):
+                detail = HarnessRuntimeErrorDetail.from_owner_wire(payload.get('error'))
+            raise GatewayExecutionError(
+                f'Gateway MCP {name} returned an error result', runtime_error=detail,
+            )
         validate_json_value(payload)
         return payload
 
     def _resolve_after_submit_loss(
         self, request: GatewayExecutionRequest, error: Exception
     ) -> tuple[str, str]:
+        detail = error.runtime_error if isinstance(error, GatewayExecutionError) else None
         try:
             resolution = self._call(
                 'execution.resolve',
@@ -130,12 +154,13 @@ class GatewayExecutionPort:
             )
         except Exception as resolve_error:
             raise GatewayExecutionAmbiguous(
-                f'Gateway submit response lost and resolution failed: {type(resolve_error).__name__}: {resolve_error}'
+                f'Gateway submit response lost and resolution failed: {type(resolve_error).__name__}: {resolve_error}',
+                runtime_error=detail,
             ) from error
         standing = _required_text(resolution.get('resolution'), 'execution resolution')
         if standing != 'found':
             raise GatewayExecutionAmbiguous(
-                f'Gateway submit response lost; resolution is {standing}; redispatch forbidden'
+                f'Gateway submit response lost; resolution is {standing}; redispatch forbidden', runtime_error=detail,
             ) from error
         if (
             _field(resolution, 'request_id', 'requestId') != request.request_id
@@ -144,7 +169,7 @@ class GatewayExecutionPort:
         ):
             raise GatewayExecutionAmbiguous(
                 'Gateway submit response lost; recovered request/capability/workspace identity '
-                'does not match the original execution; redispatch forbidden'
+                'does not match the original execution; redispatch forbidden', runtime_error=detail,
             ) from error
         operation_ref = _required_text(
             _field(resolution, 'operation_ref', 'operationRef'), 'operationRef'
