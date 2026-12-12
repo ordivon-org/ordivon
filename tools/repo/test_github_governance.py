@@ -1655,9 +1655,7 @@ exit 0
         self.assertEqual(host[0]["root"], "services/host/")
         self.assertEqual(host[0]["queue_verify_task"], "host:queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root["tasks"]["host:queue"]["run"]
-        self.assertIn("cd services/host", queue)
-        self.assertIn("mise run queue", queue)
+        self.assertEqual(root["tasks"]["host:queue"]["depends"], ["//services/host:queue"])
         host_mise = tomllib.loads((ROOT / "services/host/mise.toml").read_text())
         self.assertIn("tools/host_queue_verify.sh", host_mise["tasks"]["queue"]["run"])
         actual = (ROOT / "services/host/tools/host_queue_verify.sh").read_text()
@@ -2780,8 +2778,7 @@ exit 0
         self.assertEqual(artifact[0]["queue_verify_task"], "artifact:queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for task_name, native in (("artifact:queue", "queue"), ("artifact:verify", "verify")):
-            self.assertIn("cd capabilities/artifact", root["tasks"][task_name]["run"])
-            self.assertIn(f"mise run {native}", root["tasks"][task_name]["run"])
+            self.assertEqual(root["tasks"][task_name]["depends"], [f"//capabilities/artifact:{native}"])
         artifact_mise = tomllib.loads(
             (ROOT / "capabilities/artifact/mise.toml").read_text(encoding="utf-8")
         )
