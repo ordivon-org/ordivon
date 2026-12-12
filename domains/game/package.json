@@ -10,9 +10,9 @@
   "scripts": {
     "bootstrap": "pnpm install --offline --frozen-lockfile",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts",
+    "test": "cargo test --locked --manifest-path native-knowledge/Cargo.toml && cargo build --locked --manifest-path native-knowledge/Cargo.toml && node --test test/*.test.ts",
     "check": "pnpm typecheck && pnpm test",
-    "knowledge:external": "node scripts/external-knowledge-query.ts",
+    "knowledge:external": "cargo run --locked --quiet --manifest-path native-knowledge/Cargo.toml --",
     "knowledge:mechanisms": "node scripts/mechanism-experience-query.ts",
     "knowledge:relationships": "node scripts/mechanism-relationship-query.ts",
     "knowledge:counterexamples": "node scripts/design-counterexample-query.ts",

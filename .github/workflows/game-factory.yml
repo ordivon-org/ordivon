@@ -29,6 +29,7 @@ on:
       - "domains/game/formal/**"
       - "domains/game/test/**"
       - "domains/game/src/**"
+      - "domains/game/native-knowledge/**"
       - "domains/game/package.json"
       - "domains/game/pnpm-lock.yaml"
       - "pnpm-lock.yaml"

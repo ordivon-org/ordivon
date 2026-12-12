@@ -24,7 +24,9 @@ managed_paths:
   - src/knowledge-file.ts
   - src/counterexample-projection.ts
   - scripts/cli-argument.ts
-  - scripts/external-knowledge-query.ts
+  - native-knowledge/Cargo.toml
+  - native-knowledge/Cargo.lock
+  - native-knowledge/src/main.rs
   - scripts/mechanism-experience-query.ts
   - scripts/mechanism-relationship-query.ts
   - scripts/design-counterexample-query.ts

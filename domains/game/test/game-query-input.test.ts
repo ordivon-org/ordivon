@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { boundedQueryLimit, normalizeQueryFilter } from "../src/query-input.ts";
-import { queryExternalKnowledge, type ExternalKnowledgeQuery } from "../scripts/external-knowledge-query.ts";
+import { queryExternalKnowledge, type ExternalKnowledgeQuery } from "./native-external-knowledge.ts";
 import { queryMechanismExperiences } from "../scripts/mechanism-experience-query.ts";
 import { queryDesignCounterexamples } from "../scripts/design-counterexample-query.ts";
 import { queryCounterexampleSynthesis } from "../scripts/counterexample-synthesis-query.ts";
