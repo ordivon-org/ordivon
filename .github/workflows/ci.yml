@@ -709,7 +709,7 @@ jobs:
       paper_postgres:
         # Native GitHub service admission: only these explicit DSN consumers
         # need this ephemeral service. Empty image means no container.
-        image: ${{ (contains(matrix.tasks, 'capital:verify') || contains(matrix.tasks, 'harness:queue')) && 'postgres:18.7' || '' }}
+        image: ${{ (contains(matrix.tasks, 'capital:verify') || contains(matrix.tasks, 'harness:queue') || contains(matrix.tasks, 'experimental-episodes:verify:postgres')) && 'postgres:18.7' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: ordivon_paper
@@ -848,7 +848,7 @@ jobs:
             python3 "$witness"
             # A missing service port cannot fall back to libpq's default port.
             case "$task" in
-              capital:verify|harness:queue)
+              capital:verify|harness:queue|experimental-episodes:verify:postgres)
                 if ! [[ "${PAPER_PG_PORT:-}" =~ ^[1-9][0-9]{0,4}$ ]] ||
                    (( PAPER_PG_PORT > 65535 )); then
                   echo "ERROR: selected Owner requires its native CI PostgreSQL service port" >&2
@@ -879,6 +879,15 @@ jobs:
               # The DSN makes the PG consumers actual tests, not skipped tests.
               HARNESS_PG_TEST_DSN="dbname=ordivon_paper user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
               mise run "$task" </dev/null
+            elif [[ "$task" == "experimental-episodes:verify:postgres" ]]; then
+              # A separate database in this job's ephemeral service; no production DSN.
+              PGHOST=127.0.0.1 PGPORT="$PAPER_PG_PORT" PGUSER=postgres \
+                PGPASSWORD=${{ github.run_id }} PGCONNECT_TIMEOUT=10 \
+                createdb --maintenance-db=ordivon_paper ordivon_episode_test
+              ORDIVON_EXPERIMENTAL_SQLALCHEMY_URL="postgresql+psycopg://postgres:${{ github.run_id }}@127.0.0.1:$PAPER_PG_PORT/ordivon_episode_test" \
+                mise --cd studies/experimental-episodes/episode-store exec -- uv run --locked --no-editable alembic upgrade head </dev/null
+              ORDIVON_EPISODE_PG_TEST_DSN="dbname=ordivon_episode_test user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
+                mise run "$task" </dev/null
             else
               mise run "$task" </dev/null
             fi

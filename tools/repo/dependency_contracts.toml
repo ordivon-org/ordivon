@@ -13,6 +13,62 @@ scan_mode = "active-source-and-manifest-dependency-seams"
 # They do not transfer truth ownership and do not authorize arbitrary access to the target owner.
 
 [[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/pyproject.toml"
+allowed_fragment = "../../../packages/composition"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/pyproject.toml"
+
+[[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/analysis.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/src/ordivon_composition/__init__.py"
+
+[[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/ingest.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/src/ordivon_composition/__init__.py"
+
+[[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/r5c_backfill.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/src/ordivon_composition/__init__.py"
+
+[[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/r5c_projection.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/src/ordivon_composition/__init__.py"
+
+[[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/src/ordivon_composition/__init__.py"
+
+[[seams]]
+from_owner = "experimental-episodes"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/tests/test_data_product_contract.py"
+allowed_fragment = "ordivon_composition.cross_domain_binding_r3"
+kind = "PUBLIC_PACKAGE_DEPENDENCY"
+contract_ref = "packages/composition/src/ordivon_composition/cross_domain_binding_r3.py"
+
+[[seams]]
 from_owner = "harness"
 to_owner = "security"
 source_glob = "services/harness/scripts/agent_automation_release.py"

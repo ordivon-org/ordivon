@@ -2958,16 +2958,17 @@ class ParallelRootVerificationTests(unittest.TestCase):
                       runner["run"])
         self.assertIn("paper_postgres", owners["services"])
         image = owners["services"]["paper_postgres"]["image"]
-        # Native matrix predicate is intentionally restricted to the two
-        # branches which consume the dynamically assigned service port.
+        # Native matrix predicate is restricted to the branches consuming
+        # the dynamically assigned service port.
         condition, image_value = image.split(" && ", 1)
         self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'capital:verify') || "
-                         "contains(matrix.tasks, 'harness:queue'))")
+                         "contains(matrix.tasks, 'harness:queue') || "
+                         "contains(matrix.tasks, 'experimental-episodes:verify:postgres'))")
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
         self.assertEqual(runner["env"]["PAPER_PG_PORT"],
                          "$" + "{{ job.services.paper_postgres.ports['5432'] }}")
-        self.assertEqual(runner["run"].count("port=$PAPER_PG_PORT"), 4)
+        self.assertEqual(runner["run"].count("port=$PAPER_PG_PORT"), 5)
         self.assertNotIn("services", preflight)
         mechanics = jobs["repo-mechanics"]
         self.assertNotIn("needs", mechanics)
@@ -3019,9 +3020,22 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 '  [[ "$ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG" == 1 ]]\n'
                 'elif [[ "$*" == "run harness:queue" ]]; then\n'
                 '  [[ "$HARNESS_PG_TEST_DSN" == *" port=45432 "* ]]\n'
+                 'elif [[ "$*" == "--cd studies/experimental-episodes/episode-store exec -- uv run --locked --no-editable alembic upgrade head" ]]; then\n'
+                '  [[ "$ORDIVON_EXPERIMENTAL_SQLALCHEMY_URL" == "postgresql+psycopg://postgres:12345@127.0.0.1:45432/ordivon_episode_test" ]]\n'
+                'elif [[ "$*" == "run experimental-episodes:verify:postgres" ]]; then\n'
+                '  [[ "$ORDIVON_EPISODE_PG_TEST_DSN" == "dbname=ordivon_episode_test user=postgres password=12345 host=127.0.0.1 port=45432 connect_timeout=10" ]]\n'
                 'fi\n'
                 'printf "%s\n" "$*" >> "$TRACE"\n')
             mock.chmod(0o755)
+            createdb = binary / "createdb"
+            createdb.write_text(
+                '#!/usr/bin/env bash\n'
+                'set -euo pipefail\n'
+                '[[ "$PGHOST" == 127.0.0.1 && "$PGPORT" == 45432 && "$PGUSER" == postgres ]]\n'
+                '[[ "$PGPASSWORD" == 12345 && "$PGCONNECT_TIMEOUT" == 10 ]]\n'
+                '[[ "$*" == "--maintenance-db=ordivon_paper ordivon_episode_test" ]]\n'
+                'printf "createdb %s\n" "$*" >> "$TRACE"\n')
+            createdb.chmod(0o755)
             trace = folder / "trace"
             env = dict(os.environ, PATH=str(binary)+os.pathsep+os.environ["PATH"],
                        RUNNER_TEMP=str(folder), NATIVE_MISE=native, TRACE=str(trace),
@@ -3036,7 +3050,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
-            for task in ("capital:verify", "harness:queue"):
+            for task in ("capital:verify", "harness:queue", "experimental-episodes:verify:postgres"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -3047,6 +3061,12 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 expected = ["run " + task]
                 if task == "capital:verify":
                     expected.append("--cd domains/capital run verify:nonlive:nautilus")
+                elif task == "experimental-episodes:verify:postgres":
+                    expected = [
+                        "createdb --maintenance-db=ordivon_paper ordivon_episode_test",
+                        "--cd studies/experimental-episodes/episode-store exec -- uv run --locked --no-editable alembic upgrade head",
+                        "run experimental-episodes:verify:postgres",
+                    ]
                 self.assertEqual(calls, expected)
             result, calls = run("runtime:verify", "")
             self.assertEqual(result.returncode, 0, result.stderr)

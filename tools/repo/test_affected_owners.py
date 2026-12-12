@@ -50,6 +50,7 @@ class AffectedOwnersTests(unittest.TestCase):
     def test_existing_consumer_task_contract_matrix(self) -> None:
         for path, task, queue in (
             ("catalogs/authorities/README.md", "authority-catalog:verify", "authority-catalog:verify"),
+            ("studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/ingest.py", "experimental-episodes:verify", "experimental-episodes:verify:postgres"),
             ("services/host/README.md", "host:verify", "host:queue"),
             ("services/harness/README.md", "harness:verify", "harness:queue"),
             ("services/gateway/src/ordivon_gateway/service.py", "gateway:verify", "gateway:verify"),

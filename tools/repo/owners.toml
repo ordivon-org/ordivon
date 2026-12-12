@@ -110,6 +110,12 @@ name = "chaoxing-autosign"
 root = "apps/chaoxing-autosign/"
 verify_task = "chaoxing:verify"
 
+[[owners]]
+name = "experimental-episodes"
+root = "studies/experimental-episodes/episode-store/"
+verify_task = "experimental-episodes:verify"
+queue_verify_task = "experimental-episodes:verify:postgres"
+
 # All project Skills are advisory source content.
 [[source_regions]]
 name = "agent-method-content"
