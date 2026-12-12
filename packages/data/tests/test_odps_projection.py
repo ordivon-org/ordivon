@@ -15,7 +15,6 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[3]
 import sys
 
-sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data.catalog import inspect_catalog
 from ordivon_data.git_sources import committed_owner_products, tracked_owner_products

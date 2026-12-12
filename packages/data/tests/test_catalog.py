@@ -13,7 +13,6 @@ from unittest.mock import patch
 
 DATA_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = DATA_ROOT.parents[1]
-sys.path.insert(0, str(DATA_ROOT / "src"))
 
 from ordivon_data.catalog import inspect_catalog, inspect_distribution
 
