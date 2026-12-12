@@ -71,8 +71,10 @@ def test_native_owner_source_projection_is_scoped_and_deterministic() -> None:
     assert len(names) == len(first["vertices"])
     assert any("NODE_DEPENDENCIES" in row["declaredBy"] for row in first["relations"])
     assert all("#" in row["ref"] for row in first["vertices"])
-    # The CLI is the existing checker; no persistent graph DB or second registry.
-    assert module.main(["--project-owner-graphs"]) == 0
+    # The old public projection interface is retired.
+    with pytest.raises(SystemExit) as exc:
+        module.main(["--project-owner-graphs"])
+    assert exc.value.code == 2
 
 
 def test_native_git_sourcecut_graph_ignores_mutable_worktree_plan(
@@ -370,10 +372,12 @@ def test_exact_graph_read_ignores_foreign_git_directory(
     subprocess.run(["git", "init", "-q", str(foreign)], check=True)
     monkeypatch.setenv("GIT_DIR", str(foreign / ".git"))
     assert module.project_owner_lego_source_graph(ROOT, source_revision=source) == expected
-    node_ref = expected["vertices"][0]["ref"]
-    assert module.inspect_owner_lego_contract(
-        root=ROOT, source_revision=source, node_ref=node_ref,
-    )
+    path = "packages/composition/pyproject.toml"
+    native = module.inspect_source_path(root=ROOT, source_revision=source, source_path=path)
+    assert native["nativeModuleDeclaration"]["name"] == "ordivon-composition"
+    assert native["sourceIdentity"].startswith("100644:blob:")
+    monkeypatch.delenv("GIT_DIR")
+    assert module.inspect_source_path(root=ROOT, source_revision=source, source_path=path) == native
 
 
 def test_extracted_owner_graph_contract_source_membership(tmp_path: Path) -> None:

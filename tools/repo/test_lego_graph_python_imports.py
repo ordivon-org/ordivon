@@ -9,7 +9,7 @@ from tools.repo import check_architecture_docs as module
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_git_qualified_harness_h01_syntax_importers_are_real_source_edges(
+def test_git_qualified_harness_syntax_importers_are_real_source_edges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import subprocess
@@ -20,9 +20,9 @@ def test_git_qualified_harness_h01_syntax_importers_are_real_source_edges(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
     ).strip()
     target = "services/harness/src/ordivon_harness/ordivon/events.py"
-    result = module.project_node_python_import_syntax(
+    result = module.project_python_import_syntax(
         source_revision=rev,
-        node_ref="services/harness/planning/lego-plan-r1.json#H01",
+        source_root="services/harness/src",
         target_source=target,
     )
     assert result["targetGitBlobIdentity"] == current_tree(ROOT, rev)[target]
@@ -58,9 +58,9 @@ def test_git_qualified_harness_h01_syntax_importers_are_real_source_edges(
         entry["targetDefinitionStanding"] == "SOURCE_TOP_LEVEL_DEFINED"
         for entry in contract["importSyntax"]
     )
-    contract_projection = module.project_node_python_import_syntax(
+    contract_projection = module.project_python_import_syntax(
         source_revision=rev,
-        node_ref=result["declaredNodeRef"],
+        source_root="services/harness/src",
         target_source=contract_path,
     )
     assert contract_projection["targetGitBlobIdentity"] == current_tree(ROOT, rev)[contract_path]
@@ -86,9 +86,9 @@ def test_git_qualified_harness_h01_syntax_importers_are_real_source_edges(
     def reject_worktree(*_args, **_kwargs):
         raise AssertionError("source importer scan attempted mutable worktree read")
     monkeypatch.setattr(module, "_source_bound_file", reject_worktree)
-    assert module.project_node_python_import_syntax(
+    assert module.project_python_import_syntax(
         source_revision=rev,
-        node_ref=result["declaredNodeRef"],
+        source_root="services/harness/src",
         target_source=target,
     ) == result
 
@@ -128,20 +128,8 @@ def test_ast_imports_reject_comments_strings_dynamic_and_unresolved_symbols(
         "commit", "-qm", "source")
     rev = git("rev-parse", "HEAD")
     target = "services/harness/src/pkg/target.py"
-    plan_ref = "services/harness/planning/lego-plan-r1.json#H01"
-    blob = current_tree(root, rev)[target]
-    def fixture_graph(_root, *, source_revision):
-        assert source_revision == rev
-        return {
-            "vertices": [
-                {"ref": plan_ref, "sourceAnchors": [
-                    {"path": target, "sourceIdentity": blob}
-                ]}
-            ],
-        }
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", fixture_graph)
-    result = module.project_node_python_import_syntax(
-        source_revision=rev, node_ref=plan_ref, target_source=target, root=root,
+    result = module.project_python_import_syntax(
+        source_revision=rev, source_root="services/harness/src", target_source=target, root=root,
     )
     got = {row["sourcePath"].rsplit("/", 1)[1]: row for row in result["candidateImporters"]}
     assert set(got) == {"__init__.py", "consumer.py", "dead.py", "missing.py"}
@@ -150,10 +138,10 @@ def test_ast_imports_reject_comments_strings_dynamic_and_unresolved_symbols(
     # Dead imports are still only *syntax*, never EXECUTED consumers.
     assert got["dead.py"]["qualification"] == "PYTHON_AST_IMPORT_SYNTAX_ONLY_NOT_EXECUTION"
     assert result["scanBoundary"]["dynamicImportsResolved"] is False
-    with pytest.raises(module.ArchitectureDocsError, match="not node-anchored"):
-        module.project_node_python_import_syntax(
-            source_revision=rev, node_ref=plan_ref,
-            target_source="services/harness/src/pkg/consumer.py", root=root,
+    with pytest.raises(module.ArchitectureDocsError, match="not a tracked regular"):
+        module.project_python_import_syntax(
+            source_revision=rev, source_root="services/harness/src",
+            target_source="services/harness/src/pkg/nonexistent.py", root=root,
         )
 
 
@@ -185,17 +173,9 @@ def test_exact_git_python_importer_evidence_ignores_mutable_git_replace(
     cut = git("rev-parse", "HEAD")
     source_path = "services/harness/src/pkg/target.py"
     consumer_path = "services/harness/src/pkg/consumer.py"
-    ref = "services/harness/planning/lego-plan-r1.json#H01"
     original_blob = current_tree(root, cut)[consumer_path].split(":")[-1]
-    monkeypatch.setattr(
-        module, "project_owner_lego_source_graph",
-        lambda _root, *, source_revision: {"vertices": [{
-            "ref": ref, "sourceAnchors": [{"path": source_path,
-            "sourceIdentity": current_tree(root, source_revision)[source_path]}],
-        }]},
-    )
-    initial = module.project_node_python_import_syntax(
-        source_revision=cut, node_ref=ref, target_source=source_path, root=root,
+    initial = module.project_python_import_syntax(
+        source_revision=cut, source_root="services/harness/src", target_source=source_path, root=root,
     )
     assert [row["sourcePath"] for row in initial["candidateImporters"]] == [consumer_path]
     replacement = git("hash-object", "-w", "--stdin",
@@ -205,8 +185,8 @@ def test_exact_git_python_importer_evidence_ignores_mutable_git_replace(
     assert git("cat-file", "blob", original_blob) != (
         "from .target import Real"
     )
-    after = module.project_node_python_import_syntax(
-        source_revision=cut, node_ref=ref, target_source=source_path, root=root,
+    after = module.project_python_import_syntax(
+        source_revision=cut, source_root="services/harness/src", target_source=source_path, root=root,
     )
     assert after == initial
 
@@ -250,21 +230,12 @@ def test_python_import_delta_real_git_separates_source_and_relation_changes(
     unrelated.write_text("answer = 3\n", encoding="utf-8")
     unrelated_changed = record("unrelated source changed")
     target_rel = "services/harness/src/pkg/target.py"
-    ref = "services/harness/planning/lego-plan-r1.json#H01"
 
-    def source_graph(_root: Path, *, source_revision: str):
-        blob = current_tree(root, source_revision)[target_rel]
-        return {"vertices": [
-            {"ref": ref, "sourceAnchors": [
-                {"path": target_rel, "sourceIdentity": blob},
-            ]},
-        ]}
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", source_graph)
 
     def change(before: str, after: str) -> dict:
-        return module.project_node_python_import_delta(
+        return module.project_python_import_delta(
             before_revision=before, after_revision=after,
-            node_ref=ref, target_source=target_rel, root=root,
+            source_root="services/harness/src", target_source=target_rel, root=root,
         )
 
     body = change(base, body_changed)
@@ -326,33 +297,22 @@ def test_python_import_delta_lost_target_is_unknown_not_no_consumer(
         "commit", "-qm", "target removed")
     after = git("rev-parse", "HEAD")
     path = "services/harness/src/pkg/target.py"
-    node = "services/harness/planning/lego-plan-r1.json#H01"
-    def projected(_root: Path, *, source_revision: str):
-        old = source_revision == before
-        return {"vertices": [{
-            "ref": node,
-            "sourceAnchors": (
-                [{"path": path, "sourceIdentity": current_tree(root, before)[path]}]
-                if old else []
-            ),
-        }]}
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", projected)
-    result = module.project_node_python_import_delta(
+    result = module.project_python_import_delta(
         before_revision=before, after_revision=after,
-        node_ref=node, target_source=path, root=root,
+        source_root="services/harness/src", target_source=path, root=root,
     )
     assert result["sourceRelationStanding"] == "UNKNOWN"
     assert result["unresolvedCut"] == "after"
     assert result["proofReuseAdmissible"] is False
 
 
-def test_real_harness_h01_upstream_static_readset_is_git_qualified() -> None:
+def test_real_harness_upstream_static_readset_is_git_qualified() -> None:
     import subprocess
     from tools.repo.source_history_legos import current_tree
     sha = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
-    result = module.project_node_python_import_syntax(
+    result = module.project_python_import_syntax(
         source_revision=sha,
-        node_ref="services/harness/planning/lego-plan-r1.json#H01",
+        source_root="services/harness/src",
         target_source="services/harness/src/ordivon_harness/ordivon/events.py",
     )
     tree = current_tree(ROOT, sha)
@@ -397,18 +357,11 @@ def test_upstream_local_import_dependency_change_invalidates_with_stable_target_
     upstream_changed = commit("same event source upstream implementation changes")
     (pkg / "__init__.py").write_text("from .canonical import pack\n# init source changes\n", encoding="utf-8")
     init_changed = commit("parent init bytes change")
-    ref = "services/harness/planning/lego-plan-r1.json#H01"
     target = "services/harness/src/pkg/events.py"
-    def graph(_root: Path, *, source_revision: str):
-        return {"vertices": [{"ref": ref, "sourceAnchors": [{
-            "path": target,
-            "sourceIdentity": current_tree(root, source_revision)[target],
-        }]}]}
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", graph)
     def inspect(old: str, new: str) -> dict:
-        return module.project_node_python_import_delta(
+        return module.project_python_import_delta(
             before_revision=old, after_revision=new,
-            node_ref=ref, target_source=target, root=root,
+            source_root="services/harness/src", target_source=target, root=root,
         )
     impacted = inspect(before, upstream_changed)
     assert impacted["targetBlobChanged"] is False
@@ -427,3 +380,26 @@ def test_upstream_local_import_dependency_change_invalidates_with_stable_target_
     assert same["sourceRelationStanding"] == "NO_DECLARED_SOURCE_RELATION_CHANGE"
     assert same["changedUpstreamLocalSourceFiles"] == []
     assert same["proofReuseAdmissible"] is False
+
+
+def test_native_python_cli_no_registry_and_rejects_legacy_flags(capsys, monkeypatch):
+    import json
+    import subprocess
+    cut = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    source_root = "services/harness/src"
+    target = source_root + "/ordivon_harness/ordivon/events.py"
+    def forbidden(*args, **kwargs):
+        pytest.fail("native Python import inspection must not construct a LEGO graph")
+    monkeypatch.setattr(module, "project_owner_lego_source_graph", forbidden)
+    args = ["--source-revision", cut, "--python-source-root", source_root, "--python-target-source", target]
+    assert module.main(args) == 0
+    native = json.loads(capsys.readouterr().out)
+    assert native == module.project_python_import_syntax(source_revision=cut, source_root=source_root, target_source=target)
+    assert native["sourceRoot"] == source_root
+    assert "declaredNodeRef" not in native
+    for flag in ("--inspect-owner-lego", "--inspect-python-node", "--project-owner-graphs", "--agent-impact"):
+        with pytest.raises(SystemExit) as exc:
+            module.main([flag])
+        assert exc.value.code == 2
+    with pytest.raises(module.ArchitectureDocsError, match="within explicit src root"):
+        module.project_python_import_syntax(source_revision=cut, source_root="services/host/src", target_source=target)
