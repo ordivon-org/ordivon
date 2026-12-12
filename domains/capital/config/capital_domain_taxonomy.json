@@ -54,7 +54,8 @@
       "private_reality.py",
       "okx_demo_execution.py",
       "postgres_demo_intent.py",
-      "okx_official_cli.py"
+      "okx_official_cli.py",
+      "credential_authority.py"
     ],
     "portfolio": [
       "portfolio_counterfactuals.py",

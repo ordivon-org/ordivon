@@ -194,7 +194,9 @@ def run(
         "instrumentId": instrument_id,
         "standing": standing_from_events(events),
         "events": events,
-        "credentialFundSafetyAttested": False,
+        # This path runs in the engine environment and does not attest the key;
+        # no permission limit is applied here either way.
+        "credentialAuthorityObserved": False,
         "externalFinancialWriteAttempted": True,
         "orderSubmissionAttempted": "client_order_id=" in "|".join(events),
     }
@@ -223,18 +225,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--proxy-url", default="http://127.0.0.1:19287")
     parser.add_argument("--confirm-live", action="store_true")
-    parser.add_argument("--accept-mixed-credential-risk", action="store_true",
-                        help="this engine path cannot attest the key grants; accept the risk")
     args = parser.parse_args(argv)
 
     policy_path = _policy_root() / "config/live_test_account_policy.json"
     canary = load_canary_policy(policy_path)
     if not args.confirm_live:
         raise SystemExit("refusing to write without --confirm-live")
-    if not args.accept_mixed_credential_risk:
-        raise SystemExit(
-            "the engine path cannot attest key grants; pass --accept-mixed-credential-risk"
-        )
 
     if args.symbol not in set(canary.get("allowedSymbols") or []):
         raise SystemExit(f"symbol not authorized for the smoke test: {args.symbol}")

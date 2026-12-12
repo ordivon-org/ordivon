@@ -3,7 +3,6 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 python3 - "$repo/config/live_test_account_policy.json" <<'PY'
 import json,sys
-from decimal import Decimal
 x=json.load(open(sys.argv[1]))
 assert x['ownerUseMandate']=='AUTHORIZED_NON_PRODUCTION_LIVE_ENDPOINT_QUALIFICATION'
 assert x['accountQualificationStanding']=='PENDING_FRESH_PRIVATE_ACCOUNT_VERIFICATION'
@@ -13,7 +12,9 @@ assert x['productionTradingAuthorized'] is False
 assert x['withdrawalAuthorized'] is False
 assert x['transferAuthorized'] is False
 assert x['orderSubmissionAllowed'] is False
-assert Decimal(x['maxTestNotionalQuote']) <= Decimal('1')
+# Permission is facts plus policy, not a role contract or an invented cap.
+assert 'credentialRoleContract' not in x
+assert 'maxTestNotionalQuote' not in x
 b=x['venues']['BINANCE']
 assert b['endpointClass']=='LIVE' and b['role']=='TEST_ACCOUNT_BY_OWNER_POLICY'
 assert b['executorCredentialBinding']=='UNBOUND_NOT_ADMITTED'
@@ -33,7 +34,7 @@ print(json.dumps({
   'liveEndpointUseAllowed':True,
   'productionTradingAuthorized':False,
   'orderSubmissionAllowed':False,
-  'maxTestNotionalQuote':x['maxTestNotionalQuote'],
+  'automatedNotionalCapPresent':False,
   'withdrawalAuthorized':False,
   'transferAuthorized':False,
   'okxProviderBindingStanding':o['qualificationStanding'],

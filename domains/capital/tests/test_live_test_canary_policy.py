@@ -11,9 +11,11 @@ def test_nonmatching_canary_is_separate_from_real_order():
     assert x['canaryModes']['realMatchingEngineOrder']['authorized'] is False
     assert x['canaryModes']['realMatchingEngineOrder']['requiresOwnerCapitalEnvelopeChange'] is True
 
-def test_binance_public_minimum_exceeds_current_cap():
+def test_no_invented_automated_cap_remains_in_the_policy():
     x=json.loads((ROOT/'config/live_test_account_policy.json').read_text())
-    cap=Decimal(x['maxTestNotionalQuote'])
+    assert 'maxTestNotionalQuote' not in x
+    # Venue minima stay as recorded evidence, not as an admission threshold.
     for symbol in ('BTCUSDT','ETHUSDT'):
-        assert Decimal(x['knownPublicConstraints']['BINANCE'][symbol]['minNotional']) > cap
+        assert Decimal(x['knownPublicConstraints']['BINANCE'][symbol]['minNotional']) > 0
+    assert x['canaryModes']['realMatchingEngineOrder']['authorized'] is False
     assert x['orderSubmissionAllowed'] is False

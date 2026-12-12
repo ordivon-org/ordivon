@@ -15,7 +15,7 @@ def test_binance_observer_normalizes_without_inventing_execution_authority():
       'extensions':{
         'externalFinancialWriteAttempted':False,
         'credentialRestrictions':{
-          'safe':True,
+          'standing':'ATTESTED',
           'observed':{'enableReading':True,'enableSpotAndMarginTrading':False,'enableWithdrawals':False},
         },
       },
@@ -27,7 +27,7 @@ def test_binance_observer_normalizes_without_inventing_execution_authority():
       }
     }
     x=normalize_binance_observer(env)
-    assert x['permissionStanding']=='READ_ONLY_VERIFIED'
+    assert x['permissionStanding']=='READ_ATTESTED'
     assert x['balances']==[{'asset':'USDT','available':'10','locked':'2','total':'12'}]
     assert x['openOrders'][0]['clientOrderId']=='c1'
     assert x['orderHistory'][0]['venueOrderId']=='2'
@@ -35,8 +35,8 @@ def test_binance_observer_normalizes_without_inventing_execution_authority():
     assert x['externalFinancialWriteAttempted'] is False
 
 
-def test_binance_trade_permission_fails_closed():
-    env={'status':'failed','extensions':{'externalFinancialWriteAttempted':False,'credentialRestrictions':{'safe':False,'observed':{'enableReading':True,'enableSpotAndMarginTrading':True,'enableWithdrawals':False}}},'calls':{'account_get_account':call({'balances':[]})}}
+def test_a_record_without_attestation_standing_does_not_upgrade():
+    env={'status':'failed','extensions':{'externalFinancialWriteAttempted':False,'credentialRestrictions':{'observed':{'enableReading':True,'enableWithdrawals':False}}},'calls':{'account_get_account':call({'balances':[]})}}
     assert normalize_binance_observer(env)['permissionStanding']=='NOT_VERIFIED'
 
 
@@ -65,7 +65,7 @@ def test_binance_usdm_observer_preserves_provider_risk_truth_without_execution_a
     env={
       'standing':'READ_ONLY_PRIVATE_REALITY_CAPTURED',
       'externalFinancialWriteAttempted':False,
-      'permissionGate':{'safe':True},
+      'credentialRestrictions':{'standing':'ATTESTED','observed':{'enableReading':True,'enableWithdrawals':False}},
       'calls':{
         'account_information_v3':{'ok':True,'data':{
           'total_initial_margin':'10','total_maint_margin':'4','total_wallet_balance':'100',
@@ -91,7 +91,7 @@ def test_binance_usdm_observer_preserves_provider_risk_truth_without_execution_a
       }
     }
     x=normalize_binance_usdm_observer(env)
-    assert x['permissionStanding']=='READ_ONLY_VERIFIED'
+    assert x['permissionStanding']=='READ_ATTESTED'
     assert x['product']=='USDⓈ-M_FUTURES'
     assert x['balances'][0]['total']=='100'
     assert x['positions'][0]['liquidationPx']=='1200'
@@ -107,7 +107,6 @@ def test_binance_usdm_observer_never_upgrades_unverified_permission():
     env={
       'standing':'PERMISSION_NOT_READ_ONLY',
       'externalFinancialWriteAttempted':False,
-      'permissionGate':{'safe':False},
       'calls':{}
     }
     x=normalize_binance_usdm_observer(env)

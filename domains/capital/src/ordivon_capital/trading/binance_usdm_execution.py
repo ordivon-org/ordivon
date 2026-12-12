@@ -436,7 +436,9 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
     import os
 
-    from ordivon_capital.trading.binance_key_permission import probe_key_permission
+    from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
+
+    from .credential_authority import authority_facts
 
     root = Path(__file__).resolve().parents[3]
     parser = argparse.ArgumentParser(description="One bounded live Binance order, then cancel")
@@ -447,8 +449,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--confirm-live", action="store_true",
                         help="acknowledge that this sends a real order to the live venue")
-    parser.add_argument("--accept-mixed-credential-risk", action="store_true",
-                        help="proceed although the key can also move funds")
     parser.add_argument("--verify-receipt", type=Path,
                         help="independent after-run verification of a smoke receipt")
     args = parser.parse_args(argv)
@@ -469,13 +469,6 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("refusing to write without --confirm-live")
     if args.symbol not in set(canary.get("allowedSymbols") or []):
         raise SystemExit(f"symbol not authorized for the smoke test: {args.symbol}")
-    permission = probe_key_permission(bound, proxy_port=19290)
-
-    if permission.get("fundSafe") is not True and not args.accept_mixed_credential_risk:
-        raise SystemExit(
-            "credential can move funds (permitsUniversalTransfer/withdrawals); "
-            "remove that grant or pass --accept-mixed-credential-risk"
-        )
     client = open_client(bound)
     receipt = smoke(
         client,
@@ -484,12 +477,10 @@ def main(argv: list[str] | None = None) -> int:
         price_distance_fraction=args.price_distance or canary.get("priceDistanceFraction") or "0.02",
         settle_seconds=int(canary.get("settleSeconds") or 1),
     )
-    receipt["credential"] = {
-        "class": permission.get("class"),
-        "fundSafe": permission.get("fundSafe"),
-        "mixedCredentialRiskAccepted": permission.get("fundSafe") is not True
-        and args.accept_mixed_credential_risk,
-    }
+    # Authority is recorded, not gated: this module owns no permission limit.
+    receipt["authority"] = authority_facts(
+        probe_or_unavailable(bound, proxy_port=19290)
+    )
     rendered = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,5 @@
 import json
 import subprocess
-from decimal import Decimal
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -13,7 +12,8 @@ def test_live_accounts_may_be_test_accounts_without_becoming_demo():
     assert x['liveEndpointUseAllowed'] is True
     assert x['productionTradingAuthorized'] is False
     assert x['orderSubmissionAllowed'] is False
-    assert Decimal(x['maxTestNotionalQuote']) <= Decimal('1')
+    assert 'maxTestNotionalQuote' not in x
+    assert 'credentialRoleContract' not in x
     for venue in ('OKX','BINANCE'):
         assert x['venues'][venue]['endpointClass']=='LIVE'
         assert x['venues'][venue]['role']=='TEST_ACCOUNT_BY_OWNER_POLICY'
@@ -30,7 +30,7 @@ def test_live_accounts_may_be_test_accounts_without_becoming_demo():
 def test_low_balance_claim_does_not_bypass_current_qualification():
     x=json.loads((ROOT/'config/live_test_account_policy.json').read_text())
     assert any('authoritative account balance' in g for g in x['requiredCurrentQualificationFacts'])
-    assert any('withdraw permission absent' in g for g in x['requiredCurrentQualificationFacts'])
+    assert any('off-venue egress' in g for g in x['requiredCurrentQualificationFacts'])
     assert any('reconciliation read path healthy' in g for g in x['requiredCurrentQualificationFacts'])
 
 def test_bound_provider_capability_does_not_bypass_order_admission():
