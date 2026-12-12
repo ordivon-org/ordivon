@@ -186,6 +186,4 @@ def test_unrecognized_runtime_retry_class_never_becomes_qualified(route, text_on
         if text_only
         else _result(structured={"error": error})
     )
-    assert extract_owner_tool_error(
-        result, owner_id=route, tool_name="workspace.exec"
-    ) is None
+    assert extract_owner_tool_error(result, owner_id=route, tool_name="workspace.exec") is None

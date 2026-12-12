@@ -34,7 +34,11 @@ def _validated_runtime_error(error: object) -> dict[str, Any] | None:
     if error["commitState"] not in {"not_started", "committed", "not_committed", "unknown"}:
         return None
     if error["retryClass"] not in {
-        "never", "safe_same_request", "reconcile_first", "observe_then_reassess", "wait_then_retry",
+        "never",
+        "safe_same_request",
+        "reconcile_first",
+        "observe_then_reassess",
+        "wait_then_retry",
     }:
         return None
     if "field" in error and not isinstance(error["field"], str):
