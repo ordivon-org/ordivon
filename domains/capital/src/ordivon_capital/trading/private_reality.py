@@ -296,7 +296,7 @@ def _normalize_usdm_order_row(row: dict[str, Any]) -> dict[str, Any]:
         'reduceOnly': row.get('reduce_only'),
         'closePosition': row.get('close_position'),
         'originalQty': _d(row.get('orig_qty', '0'), 'binance_usdm.orig_qty'),
-        'executedQty': _d(row.get('executed_qty', '0'), 'binance_usdm.executed_qty'),
+        'executedQty': _d(row['executed_qty'], 'binance_usdm.executed_qty') if row.get('executed_qty') is not None else None,
         'price': _d(row.get('price', '0'), 'binance_usdm.price'),
         'venueTimestampMs': row.get('update_time') or row.get('time'),
     }
@@ -443,7 +443,10 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
             'balancesComplete': _sdk_data(calls.get('futures_account_balance_v3')) is not None,
             'positionsComplete': _sdk_data(calls.get('position_information_v3')) is not None,
             'openOrdersComplete': _sdk_data(calls.get('current_all_open_orders')) is not None,
-            'fillsComplete': _sdk_data(calls.get('account_trade_list')) is not None,
+            'fillsComplete': (exact is not None and exact.get('fillsComplete') is True
+                              and _sdk_data(calls.get('account_trade_list')) is not None
+                              and bool(order_history)
+                              and order_history[0]['venueOrderId']==exact.get('venueOrderId')),
             'leverageBracketComplete': bracket_data is not None,
             'adlComplete': adl_data is not None,
         },

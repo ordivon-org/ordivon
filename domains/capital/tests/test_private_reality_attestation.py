@@ -236,7 +236,7 @@ def test_exact_lookup_order_is_visible_to_reconciliation():
     assert snap["exactLookup"]["orderFound"] is True
 
 
-def test_exact_lookup_proves_no_effect():
+def test_negative_lookup_cannot_prove_no_effect():
     envelope = _usdm_envelope(
         exact={
             "venue": "BINANCE",
@@ -249,8 +249,8 @@ def test_exact_lookup_proves_no_effect():
     )
     snap = normalize_binance_usdm_observer(envelope)
     result = reconcile_fix_intent(intent=_intent(), reality=snap)
-    assert result["standing"] == "PROVEN_NO_EFFECT"
-    assert result["reservationResolution"] == "VOID_PENDING_TRANSFER"
+    assert result["standing"] == "UNKNOWN"
+    assert result["reservationResolution"] == "NO_MUTATION"
 
 
 def test_exact_lookup_reaches_positive_execution_with_fills():
@@ -262,6 +262,7 @@ def test_exact_lookup_reaches_positive_execution_with_fills():
             "querySucceeded": True,
             "orderFound": True,
             "fillFound": True,
+            "fillsComplete":True,
             "venueOrderId": "42",
         },
         order=_ORDER_ROW,

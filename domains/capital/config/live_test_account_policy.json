@@ -28,19 +28,6 @@
       "authorized": false,
       "reason": "standing automated cap is 1 quote unit and matching-engine orders have no general admission",
       "requiresOwnerCapitalEnvelopeChange": true
-    },
-    "liveSmokeTest": {
-      "authorized": true,
-      "scope": "ONE_POST_ONLY_LIMIT_THEN_CANCEL",
-      "maxNotionalQuote": "6",
-      "allowedSymbols": [
-        "DOGEUSDT"
-      ],
-      "priceDistanceFraction": "0.02",
-      "settleSeconds": 1,
-      "financialEffectExpected": "POSSIBLE_IF_FILLED_BEFORE_CANCEL",
-      "ownerDecision": "2026-12-11 single-key live path smoke; standing automated cap unchanged",
-      "notGeneralOrderAdmission": true
     }
   },
   "economicIntent": "NON_PRODUCTION_QUALIFICATION_ONLY",
@@ -77,7 +64,6 @@
     "any ambiguous dispatch maps to NO_MUTATION and must reconcile before retry",
     "non-matching validation canaries do not imply authorization for a real matching-engine order",
     "an executor credential may be bound for capability/currentness qualification while orderSubmissionAdmission is NOT_ADMITTED, but it must not be passed to an order-submitting runner until effect admission is separately granted",
-    "canaryModes.liveSmokeTest is one bounded owner-authorized path test (post-only limit, then cancel); it is not order submission admission and does not raise the standing automated cap",
     "venue minima are read from the venue at order time; recorded minima are evidence, never authority"
   ],
   "schemaVersion": 2,

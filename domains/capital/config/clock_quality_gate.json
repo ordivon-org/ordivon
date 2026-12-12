@@ -8,9 +8,10 @@
   "kind": "ordivon.capital.governance.clock-quality-gate",
   "latestEvidence": "evidence/clock-quality-audit-20260914-postrepair.json",
   "privateExecutionMaxAbsOffsetMs": 1000,
+  "maxClockEvidenceAgeSeconds": 60,
   "publicShadowUsesMonotonicIntervals": true,
   "schemaVersion": 2,
-  "standing": "PASS_PRIVATE_EXECUTION_CLOCK_QUALITY",
+  "standing": "FRESH_SESSION_EVIDENCE_REQUIRED",
   "systemClockAuthority": "WINDOWS_W32TIME_VIA_HYPERV_PTP_TO_WSL",
   "wslHostPtpSyncService": "ordivon-wsl-host-clock-sync.service",
   "wslIndependentNtpDaemonAllowed": false

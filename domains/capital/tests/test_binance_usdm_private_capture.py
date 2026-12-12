@@ -48,7 +48,7 @@ def test_qualification_summary_omits_account_values_and_order_trade_details():
     out = qualification_summary(result)
     rendered = str(out)
     assert "SECRETISH" not in rendered
-    assert out["sndkPositionPresent"] is True
+    assert out["positionPresent"] is True
     assert out["positionRowCount"] == 1
     assert out["openOrderCount"] == 1
     assert out["tradeRowCount"] == 1
@@ -98,12 +98,12 @@ def test_cli_prefers_systemd_bound_credentials(monkeypatch, capsys):
     assert m.main() == 3
     assert observed[-1] == Path("/synthetic/operator-bound")
 
-    monkeypatch.setattr(sys, "argv", ["capture", "--credential-dir", "/synthetic/explicit"])
+    monkeypatch.setattr(sys, "argv", ["capture", "--credential-dir", "/synthetic/explicit","--symbol","TEST"])
     assert m.main() == 3
     assert observed[-1] == Path("/synthetic/explicit")
 
     monkeypatch.delenv("CREDENTIALS_DIRECTORY")
-    monkeypatch.setattr(sys, "argv", ["capture"])
+    monkeypatch.setattr(sys, "argv", ["capture","--symbol","TEST"])
     assert m.main() == 3
     assert observed[-1] == Path("/run/ordivon/inputs/binance-observer")
     assert "calls" not in capsys.readouterr().out
@@ -265,7 +265,7 @@ def test_exact_lookup_reports_authoritative_absence(monkeypatch, tmp_path):
         "authoritative": True,
         "querySucceeded": True,
         "orderFound": False,
-        "fillFound": False,
+        "fillFound": None,
     }
     assert "query_order" not in result["calls"]
 
@@ -324,3 +324,20 @@ def test_exact_lookup_returns_the_filled_order_and_its_fill(monkeypatch, tmp_pat
     assert result["calls"]["query_order"]["data"] is order
 
 
+
+
+def test_trade_coverage_requires_all_pages_and_exact_sum(monkeypatch):
+    from ordivon_capital.trading import binance_usdm_private_capture as module
+    from types import SimpleNamespace
+    client=SimpleNamespace(account_trade_list=None)
+    calls=[]
+    def page(name, fn, **kwargs):
+        calls.append(kwargs)
+        return {"data":[{"symbol":"QQQUSDT","order_id":9,"id":i,"qty":"0.01"} for i in (range(1000) if "order_id" in kwargs else [1000])]}
+    monkeypatch.setattr(module,"_call",page)
+    order={"order_id":9,"executed_qty":"10.01"}
+    assert len(module._order_trades(client,"QQQUSDT",order))==1001
+    assert calls[0]["order_id"]==9 and calls[1]["from_id"]==1000 and "order_id" not in calls[1]
+    assert module._order_trades(client,"QQQUSDT",dict(order,executed_qty="10.02")) is None
+    monkeypatch.setattr(module,"_call",lambda *a,**kw: {"ok":False})
+    assert module._order_trades(client,"QQQUSDT",order) is None
