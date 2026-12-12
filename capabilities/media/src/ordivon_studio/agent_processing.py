@@ -46,10 +46,6 @@ def required_source_paths(kind: str) -> set[str]:
     return {"src/ordivon_studio/strict_json.py", *_SOURCE_DEPENDENCIES.get(kind, ())}
 
 
-def _byte_digest(raw: bytes) -> str:
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
-
-
 def _source_closure(root: Path, kind: str, profile_path: str, profile_digest: str,
                     adapter_path: str | None, adapter_digest: str | None) -> tuple[list[dict[str, str | None]], str | None]:
     if adapter_path is None:
@@ -58,7 +54,7 @@ def _source_closure(root: Path, kind: str, profile_path: str, profile_digest: st
     for relative in required_source_paths(kind):
         path = root / relative
         try:
-            entries[relative] = _byte_digest(path.read_bytes()) if path.is_file() else None
+            entries[relative] = ("sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()) if path.is_file() else None
         except OSError:
             entries[relative] = None
     files = [{"path": path, "digest": value} for path, value in sorted(entries.items())]
@@ -93,7 +89,7 @@ def processing_profiles(root: Path) -> dict[str, Any]:
             else None
         )
         profile_path = path.relative_to(root).as_posix()
-        profile_digest = _byte_digest(raw)
+        profile_digest = "sha256:" + hashlib.sha256(raw).hexdigest()
         adapter_relative = adapter_path.relative_to(root).as_posix() if adapter_path else None
         source_dependencies, source_closure_digest = _source_closure(
             root, value["kind"], profile_path, profile_digest, adapter_relative, adapter_digest,
