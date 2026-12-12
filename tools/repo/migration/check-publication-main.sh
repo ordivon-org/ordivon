@@ -8,6 +8,8 @@ source "$script_dir/primary-git-context.sh"
 qualify_primary_git_context "$repo"
 export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1
 "$script_dir/check-primary-main.sh" "$repo" >/dev/null
+# Explicit observation boundary: a clean Git checkout is not test or release evidence.
+printf 'publicationScope=GIT_OBSERVATION_ONLY\nprimaryCheckoutStanding=PASS\ntestStanding=NOT_EVALUATED\nreleaseStanding=NOT_EVALUATED\n'
 local_head="$(git -C "$repo" rev-parse refs/heads/main)"
 tracking="$(git -C "$repo" rev-parse --verify refs/remotes/origin/main 2>/dev/null)" || {
   echo "publication=TRACKING_REF_MISSING" >&2; exit 23;
