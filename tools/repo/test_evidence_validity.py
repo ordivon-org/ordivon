@@ -836,6 +836,7 @@ contract_ref = "fixture/harness.py"
     for index in range(65):
         write(f"fixture/runtime/member_{index:02d}.rs", f"// member {index}\n")
     late = repo / "fixture/runtime/member_64.rs"
+    reader = write("tools/repo/source_content_facets.py", "# native Git reader\n")
     write("fixture/harness.py", "# witness\n")
     git("add", ".")
     git("commit", "-qm", "qualified source fixture")
@@ -851,6 +852,13 @@ contract_ref = "fixture/harness.py"
                 qualify_selector_source(repo, cut, scope=scope)
 
     all_clean()
+    reader_bytes = reader.read_bytes()
+    reader.write_bytes(reader_bytes + b"# dirty reader")
+    for scope in ("projection", "evidence"):
+        with pytest.raises(ValueError, match="differs from exact Git SourceCut: .*source_content_facets"):
+            qualify_selector_source(repo, cut, scope=scope)
+    qualify_selector_source(repo, cut, scope="ci")  # Does not execute this reader.
+    reader.write_bytes(reader_bytes)
     original = rust.read_bytes()
     rust.write_bytes(original + b"changed")
     all_reject("differs from exact Git SourceCut")

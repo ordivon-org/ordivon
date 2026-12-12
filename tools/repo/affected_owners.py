@@ -184,10 +184,12 @@ def owners_for_paths(
     if any(path in CROSS_CUTTING_PATHS for path in normalized):
         return owners
     # Repo mechanics (repo:ci) runs unconditionally before owner-task
-    # selection. Only source-history also has an observed native Owner
-    # consumer: Composition select-impact executes this exact producer.
+    # selection. Composition select-impact executes the source-history
+    # producer, including its native Git source reader.
     # Do not expand unrelated repo producer edits to all 18 domain queues.
-    history_consumer_changed = "tools/repo/source_history_legos.py" in normalized
+    history_consumer_changed = not {
+        "tools/repo/source_history_legos.py", "tools/repo/source_content_facets.py",
+    }.isdisjoint(normalized)
     # Existing extensions/chatgpt-skills-mcp consumers discover and read actual project
     # Skills under .agents/skills, outside the extensions/chatgpt-skills-mcp code root.
     project_skill_consumer_changed = any(
