@@ -36,9 +36,9 @@ Run from `capabilities/media`. Use `processing/bin/` for exact profile checks an
 own media parsing/encoding, loudness computation, subtitle conversion and timeline
 interchange; these shell adapters must not reimplement those semantics.
 
-OpenTimelineIO and ttconv use existing version-pinned wrappers
-(`processing/bin/otiotool-pinned.sh` and `processing/bin/ttconv-pinned.sh`)
-via `mise` and `uv tool run` when the selected adapter executes. The ttconv
+OpenTimelineIO uses the version-pinned `processing/bin/otiotool-pinned.sh` wrapper.
+Timed text uses the native owner mise task `timed-text:convert` (uv tool run,
+ttconv 1.2.3). The ttconv
 command is named `tt`: absence of a global `otiotool`, `tt`, or `ttconv`
 command does not prove the pinned adapter unavailable. Native readiness is
 established by the actual Runtime Job and tool receipt, not by discovery.
@@ -95,7 +95,7 @@ closure. The discovery row exposes `sourceDependencies` and a relocatable
 `{"schemaVersion":1,"files":[...]}`, with path/digest rows sorted by relative
 path, keys sorted and compact separators. AV/audio bind profile and entry
 adapter; OTIO additionally binds owner mise.toml and .python-version; TTML
-also binds the called ttconv wrapper. Missing source members yield an
+binds the native ttconv task through mise.toml. Missing source members yield an
 unavailable closure, not an installed-tool verdict.
 
 Pass `expectedSourceClosureDigest` from discovery to reject a stale wrapper or

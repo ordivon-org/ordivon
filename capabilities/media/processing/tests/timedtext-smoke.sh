@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ordivon-media-timedtext-smoke.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-ttconv="$root/processing/bin/ttconv-pinned.sh"
+ttconv=(/usr/bin/mise -C "$root" run --quiet timed-text:convert --)
 probe="$root/processing/bin/probe-timed-text.sh"
 
 cat > "$work/good.vtt" <<'EOF'
@@ -20,7 +20,7 @@ two
 Second cue.
 EOF
 
-"$ttconv" convert -i "$work/good.vtt" -o "$work/good.ttml" --otype TTML \
+"${ttconv[@]}" convert -i "$work/good.vtt" -o "$work/good.ttml" --otype TTML \
   --config '{"general":{"progress_bar":false,"log_level":"WARN","document_lang":"en"},"imsc_writer":{"time_format":"clock_time"}}'
 
 cat > "$work/profile.json" <<'EOF'
@@ -40,8 +40,8 @@ EOF
 bash "$probe" "$work/good.ttml" "$work/profile.json" "$work/good-evidence" >/dev/null
 jq -e '.mechanicalDelivery.ok == true and .normalizedFacts.cueCount == 2 and .normalizedFacts.maxEndSeconds == 5' "$work/good-evidence/evidence.json" >/dev/null
 
-"$ttconv" convert -i "$work/good.vtt" -o "$work/direct.srt" --otype SRT --config '{"general":{"progress_bar":false,"log_level":"WARN"}}'
-"$ttconv" convert -i "$work/good.ttml" -o "$work/via-ttml.srt" --otype SRT --config '{"general":{"progress_bar":false,"log_level":"WARN"}}'
+"${ttconv[@]}" convert -i "$work/good.vtt" -o "$work/direct.srt" --otype SRT --config '{"general":{"progress_bar":false,"log_level":"WARN"}}'
+"${ttconv[@]}" convert -i "$work/good.ttml" -o "$work/via-ttml.srt" --otype SRT --config '{"general":{"progress_bar":false,"log_level":"WARN"}}'
 diff -u "$work/direct.srt" "$work/via-ttml.srt"
 
 cat > "$work/bad-interval.vtt" <<'EOF'

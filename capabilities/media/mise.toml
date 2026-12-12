@@ -6,6 +6,9 @@ uv = "latest"
 pnpm = "12.26.0"
 shellcheck = "0.11.0"
 
+[tasks."timed-text:convert"]
+run = "uv tool run --from ttconv==1.2.3 tt"
+
 [tasks.verify]
 run = """
 set -euo pipefail
