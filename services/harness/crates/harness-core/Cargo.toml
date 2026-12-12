@@ -8,7 +8,7 @@ publish = false
 description = "Rust semantic core for the Ordivon Harness migration"
 
 [dependencies]
-hex = "0.4"
+hex = "0.4.3"
 serde_json.workspace = true
 num-bigint.workspace = true
-sha2 = "0.11.1"
+sha2 = "0.11.3"

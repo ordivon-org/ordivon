@@ -13,5 +13,5 @@ serde.workspace = true
 ordivon-harness-core = { path = "../harness-core" }
 postgres.workspace = true
 # Mature offline Draft 2020-12 meta-schema validation; no HTTP/file retrievers.
-jsonschema = { version = "0.65.0", default-features = false, features = ["arbitrary-precision"] }
+jsonschema = { version = "0.66.0", default-features = false, features = ["arbitrary-precision"] }
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
