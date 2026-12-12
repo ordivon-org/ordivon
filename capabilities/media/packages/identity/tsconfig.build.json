@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "declaration": true,
+    "rootDir": "dist",
+    "outDir": "dist",
+    "types": [],
+    "strict": true
+  },
+  "files": [
+    "dist/tokens.ts"
+  ]
+}

@@ -5,11 +5,18 @@
   "type": "module",
   "exports": {
     "./tokens.css": "./dist/tokens.css",
-    "./tokens": "./dist/tokens.ts"
+    "./tokens": {
+      "types": "./dist/tokens.d.ts",
+      "default": "./dist/tokens.js"
+    }
   },
   "scripts": {
-    "build": "node --experimental-strip-types scripts/build-tokens.ts",
-    "test": "node --test scripts/build-tokens.test.mjs"
+    "build": "node --experimental-strip-types scripts/build-tokens.ts && tsc -p tsconfig.build.json",
+    "test": "node --test scripts/build-tokens.test.mjs",
+    "prepack": "pnpm run build"
   },
-  "files": ["dist", "tokens"]
+  "files": [
+    "dist",
+    "tokens"
+  ]
 }
