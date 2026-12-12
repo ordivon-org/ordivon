@@ -1095,7 +1095,7 @@ def test_existing_nonpass_never_needs_older_provider_lookup():
 
 def test_formal_source_delta_unchanged_despite_unrelated_source_change(monkeypatch):
     declaration = "SOURCE_FILES = ('tools/formal/verify.py', 'a/source.lean')"
-    monkeypatch.setattr(module, "git_native", lambda repo, *args: declaration)
+    monkeypatch.setattr(module, "git_native", lambda repo, *args: "" if "ls-tree" in args else declaration)
     tree = {
         "tools/formal/verify.py": "100644:blob:" + "1" * 40,
         "a/source.lean": "100644:blob:" + "2" * 40,
@@ -1120,7 +1120,7 @@ def test_formal_source_delta_exact_change_and_declaration_change(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: old_declaration if PREVIOUS in args[2] else new_declaration,
+        lambda repo, *args: "" if "ls-tree" in args else old_declaration if PREVIOUS in args[2] else new_declaration,
     )
 
     def tree(repo, sha, *, paths=None):
@@ -1254,7 +1254,7 @@ def test_formal_declaration_refuses_arbitrary_dynamic_code(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: "SOURCE_FILES = tuple(__import__('os').listdir('/'))",
+        lambda repo, *args: "" if "ls-tree" in args else "SOURCE_FILES = tuple(__import__('os').listdir('/'))",
     )
     with pytest.raises(ValueError, match="literal"):
         module._formal_declared_files(Path("/unused"), PREVIOUS)
@@ -1264,7 +1264,7 @@ def test_formal_readset_refuses_nonregular_git_object(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: "SOURCE_FILES = ('tools/formal/verify.py',)",
+        lambda repo, *args: "" if "ls-tree" in args else "SOURCE_FILES = ('tools/formal/verify.py',)",
     )
     monkeypatch.setattr(
         module,
@@ -1322,7 +1322,7 @@ def test_newly_declared_formal_file_is_affected_not_unqualified(monkeypatch):
     monkeypatch.setattr(
         module,
         "git_native",
-        lambda repo, *args: old if PREVIOUS in args[2] else new,
+        lambda repo, *args: "" if "ls-tree" in args else old if PREVIOUS in args[2] else new,
     )
     monkeypatch.setattr(
         module,
@@ -2266,12 +2266,13 @@ def test_historical_formal_declaration_uses_original_git_blob_not_replace_overla
 
     def original_git(repo, *args):
         calls.append(args)
-        return "SOURCE_FILES = ('tools/formal/verify.py',)"
+        return "" if "ls-tree" in args else "SOURCE_FILES = ('tools/formal/verify.py',)"
 
     monkeypatch.setattr(module, "git_native", original_git)
     files = module._formal_declared_files(Path("/repo"), PREVIOUS)
     assert files == ("tools/formal/verify.py",)
     assert calls == [
+        ("--no-replace-objects", "ls-tree", PREVIOUS, "--", module.FORMAL_SCOPE),
         ("--no-replace-objects", "show", PREVIOUS + ":tools/formal/verify.py")
     ]
 
@@ -3060,3 +3061,41 @@ def test_exact_formal_member_projection_reuses_same_cut_and_preserves_modes(tmp_
     git("commit", "-qm", "nonregular declared input")
     with pytest.raises(ValueError, match="non-regular"):
         module.compare_formal_execution_inputs_to_candidate(repo=repo, execution_sha=new, candidate_sha=git("rev-parse", "HEAD"))
+
+
+def test_formal_scope_is_read_at_each_exact_git_cut(tmp_path):
+    import json
+    repo = tmp_path
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Scope fixture")
+    git("config", "user.email", "scope@example.invalid")
+    verifier = "tools/formal/verify.py"
+    scope = "tools/formal/source-files.json"
+    (repo / verifier).parent.mkdir(parents=True)
+    (repo / verifier).write_text("SOURCE_FILES = ('tools/formal/verify.py', 'first.lean')")
+    (repo / "first.lean").write_text("first")
+    git("add", ".")
+    git("commit", "-qm", "original cut")
+    old = git("rev-parse", "HEAD")
+    (repo / verifier).write_text("# current consumer need not be valid Python to read its declared data")
+    def commit_scope(rows):
+        (repo / scope).write_text(json.dumps(rows))
+        git("add", ".")
+        git("commit", "-qm", "change reviewed scope")
+        return git("rev-parse", "HEAD")
+    current = commit_scope([verifier, scope, "first.lean"])
+    (repo / "second.lean").write_text("second")
+    later = commit_scope([verifier, scope, "second.lean"])
+    (repo / scope).write_text("dirty worktree must not change historical membership")
+    assert module._formal_declared_files(repo, old) == (verifier, "first.lean")
+    assert set(module._formal_declared_files(repo, current)) == {verifier, scope, "first.lean"}
+    assert set(module._formal_declared_files(repo, later)) == {verifier, scope, "second.lean"}
+    change = module.declared_formal_source_delta(repo=repo, prior_sha=current, current_sha=later)
+    assert set(change["changedDeclaredPaths"]) == {"first.lean", "second.lean", scope}
+    assert not change["proofReuseAdmissible"]
+    malformed = commit_scope([verifier, scope, scope])
+    with pytest.raises(ValueError):
+        module._formal_declared_files(repo, malformed)

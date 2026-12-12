@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import convergence_plan
+from affected_owners import FORMAL_SCOPE, parse_formal_scope
 from evidence_check_decision import _decision, _standing
 from evidence_formal_archive import (
     ARCHIVE_PROVENANCE,
@@ -135,7 +136,17 @@ def decide(
 
 
 def _formal_declared_files(repo: Path, sha: str) -> tuple[str, ...]:
-    """Parse the historical native Formal SOURCE_FILES, never execute it."""
+    """Read the declaration from the inspected tree, never from a receipt or working copy."""
+    entry = git_native(repo, "--no-replace-objects", "ls-tree", sha, "--", FORMAL_SCOPE).strip()
+    if entry:
+        if re.fullmatch(r"100(?:644|755) blob (?:[0-9a-f]{40}|[0-9a-f]{64})\t"
+                        + re.escape(FORMAL_SCOPE), entry) is None:
+            raise ValueError("nonregular historical Formal source scope")
+        return parse_formal_scope(git_native(
+            repo, "--no-replace-objects", "show", f"{sha}:{FORMAL_SCOPE}"
+        ))
+    # Immutable pre-migration cuts used a literal tuple. Computed declarations,
+    # including a migrated verifier with its manifest removed, still fail closed.
     code = git_native(
         repo, "--no-replace-objects", "show", f"{sha}:tools/formal/verify.py"
     )
@@ -207,7 +218,7 @@ def declared_formal_source_delta(
 ) -> dict[str, Any]:
     """Evidence about SOURCE_FILES Git members, NOT proof/toolchain reuse.
 
-    Reuse the existing Formal producer's literal declaration at BOTH
+    Read the relevant native Formal declaration at BOTH
     cuts, and the native immutable Git source-history membership query.
     Dynamic tool/loader, environment and consumer closure stay UNKNOWN.
     """
@@ -218,7 +229,7 @@ def declared_formal_source_delta(
     return {
         "schemaVersion": 1,
         "kind": "ordivon.formal-declared-git-readset-delta",
-        "producer": "tools/formal/verify.py::SOURCE_FILES",
+        "producer": "tools/formal/verify.py",
         "sourceCuts": {"prior": prior_sha, "current": current_sha},
         "standing": (
             "UNCHANGED_DECLARED_SOURCE_INPUTS"

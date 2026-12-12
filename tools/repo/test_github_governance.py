@@ -11,9 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.formal.verify import SOURCE_FILES as _FORMAL_SOURCE_FILES
-
 ROOT = Path(__file__).resolve().parents[2]
+_FORMAL_SOURCE_FILES = json.loads((ROOT / "tools/formal/source-files.json").read_text())
 SCRIPT = ROOT / "tools/repo/check_github_governance.py"
 DEPENDABOT = ROOT / ".github/dependabot.yml"
 
@@ -1010,6 +1009,13 @@ exit 0
             forged_blob = copy.deepcopy(full_report)
             forged_blob["sourceBlobs"]["tools/formal/Proof.qnt"] = "0" * 40
             invalid_receipts["fake-proof-source-blob"] = json.dumps(forged_blob)
+            unexpected_source = copy.deepcopy(full_report)
+            extra = ".github/workflows/ci.yml"
+            self.assertNotIn(extra, unexpected_source["sourceBlobs"])
+            unexpected_source["sourceBlobs"][extra] = subprocess.check_output(
+                ["git", "--no-replace-objects", "rev-parse", "HEAD:" + extra], cwd=ROOT, text=True,
+            ).strip()
+            invalid_receipts["exact-but-out-of-scope-blob"] = json.dumps(unexpected_source)
             invalid_receipts["duplicate-JSON-kind"] = (
                 '{"kind":"incorrect",' + json.dumps(full_report)[1:]
             )
@@ -1211,6 +1217,8 @@ exit 0
                          repo / ".github/workflows/ci.yml")
             shutil.copy2(ROOT / "tools/repo/ci_mise_source_witness.py",
                          fixture_registry / "ci_mise_source_witness.py")
+            shutil.copyfile(ROOT / "tools/formal/source-files.json",
+                            repo / "tools/formal/source-files.json")
             # The real verifier consumes a declared source readset; the disposable
             # Git fixture must contain the same declared source universe.
             for rel in _FORMAL_SOURCE_FILES:
@@ -1483,7 +1491,7 @@ exit 0
             "tools/repo/convergence_plan.py",
             "tools/repo/affected_owners.py",
             "tools/repo/pg_issuer_consumer.py",
-            "tools/formal/verify.py",
+            "tools/formal/verify.py", "tools/formal/source-files.json",
             "docs/architecture/structure-r2-transition-r1.json",
             "tools/repo/owners.toml",
             "tools/repo/dependency_contracts.toml",
@@ -1563,7 +1571,7 @@ exit 0
             self.assertEqual(invoke().returncode, 0)
             for relative in (
                 "tools/repo/pg_issuer_consumer.py",
-                "tools/formal/verify.py",
+                "tools/formal/verify.py", "tools/formal/source-files.json",
                 "docs/architecture/structure-r2-transition-r1.json",
             ):
                 with self.subTest(event="merge_group", source=relative):
