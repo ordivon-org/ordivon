@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections import Counter
 
 import psycopg
 import pytest
@@ -15,6 +16,47 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+class _NativeQualification:
+    """Compare native discovery, selection, and completed call identities."""
+
+    def __init__(self) -> None:
+        self.discovered: Counter[str] = Counter()
+
+    def pytest_itemcollected(self, item: pytest.Item) -> None:
+        self.discovered[item.nodeid] += 1
+
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        if exitstatus != pytest.ExitCode.OK:
+            return
+        terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+        stats = terminal.stats if terminal is not None else {}
+        selected = Counter(item.nodeid for item in session.items)
+        completed = Counter(
+            report.nodeid
+            for report in stats.get("passed", ())
+            if report.when == "call" and not hasattr(report, "wasxfail")
+        )
+        incomplete = sum(
+            len(stats.get(kind, ()))
+            for kind in ("skipped", "deselected", "xfailed", "xpassed")
+        )
+        inventory_mismatch = (
+            self.discovered != selected
+            or selected != completed
+            or any(count != 1 for count in selected.values())
+        )
+        if not selected or inventory_mismatch or incomplete:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED
+            if terminal is not None:
+                terminal.write_line(
+                    "EPISODE_COMPLETE_SUITE_INCOMPLETE: "
+                    f"discovered={sum(self.discovered.values())} "
+                    f"selected={sum(selected.values())} "
+                    f"completed={sum(completed.values())} "
+                    f"inventory_mismatch={inventory_mismatch} incomplete={incomplete}"
+                )
+
+
 def pytest_configure(config: pytest.Config) -> None:
     if not config.getoption("--episode-require-complete-suite"):
         return
@@ -24,27 +66,9 @@ def pytest_configure(config: pytest.Config) -> None:
         )
     if not shutil.which("7z"):
         raise pytest.UsageError("Episode qualification requires native 7z")
-
-
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    if not session.config.getoption("--episode-require-complete-suite"):
-        return
-    if exitstatus != pytest.ExitCode.OK:
-        return
-    terminal = session.config.pluginmanager.get_plugin("terminalreporter")
-    stats = terminal.stats if terminal is not None else {}
-    passed = len(stats.get("passed", ()))
-    incomplete = sum(
-        len(stats.get(kind, ()))
-        for kind in ("skipped", "deselected", "xfailed", "xpassed")
+    config.pluginmanager.register(
+        _NativeQualification(), "episode-native-qualification"
     )
-    if not session.testscollected or passed != session.testscollected or incomplete:
-        session.exitstatus = pytest.ExitCode.TESTS_FAILED
-        if terminal is not None:
-            terminal.write_line(
-                "EPISODE_COMPLETE_SUITE_INCOMPLETE: "
-                f"selected={session.testscollected} passed={passed} incomplete={incomplete}"
-            )
 
 
 @pytest.fixture
