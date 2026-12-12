@@ -28,6 +28,9 @@ class PerpetualPaperReadback(BaseModel):
     execution_cursor: tuple[int, str] | None = None
     policy_cursor: tuple[int, str] | None = None
     target: int | None = None
+    target_lots: int | None = None
+    canceled_lots: int | None = None
+    resume: Literal["MATCH_FROZEN_PAPER_INTENT", "CHECK_FUNDING_THEN_SYNC_BARS"] | None = None
     lots: int | None = None
     cash_minor: int | None = None
     average_entry: str | None = None

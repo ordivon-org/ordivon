@@ -79,7 +79,7 @@ def match(config: RunConfig, plan: Plan) -> dict:
         def on_quote(self, quote):
             if not self.sent and quote.ts_event > origin:
                 self.sent = True
-                qty = Quantity.from_str(format(number(config.lot), f".{q}f"))
+                qty = Quantity.from_str(format(number(expected["quantity"]), f".{q}f"))
                 self.submit_order(self.order_factory.market(instrument_id, side, qty))
 
         def on_order_filled(self, event):

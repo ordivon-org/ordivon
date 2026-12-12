@@ -9,9 +9,9 @@ fi
 if [[ $# -gt 0 ]]; then
     [[ $# = 1 && "$1" =~ ^[A-Z0-9]+USDT$ ]]
     paper=/opt/ordivon/capital-equity-perp-paper/current
-    export PYTHONPATH="$paper/domains/capital/src"
-    exec "$paper/.venv/bin/python" "$paper/domains/capital/tools/nautilus_rc9/equity_perp_paper_service.py" \
-        --config "$paper/domains/capital/config/equity_perp_paper/$1.json" --readback
+    export PYTHONPATH="$capital/src"
+    exec "$paper/.venv/bin/python" "$capital/tools/nautilus_rc9/equity_perp_paper_service.py" \
+        --config "$capital/config/equity_perp_paper/$1.json" --readback
 fi
 export PYTHONPATH="$capital/src"
 exec "${ORDIVON_FINANCE_PAPER_PYTHON:-/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python}" \

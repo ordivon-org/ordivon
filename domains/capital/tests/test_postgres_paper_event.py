@@ -87,3 +87,21 @@ def test_two_consumers_cannot_fork_same_predecessor():
         assert results.count("GAP") == 1
         assert ledger.paper_event_cursor(stream)[0] == 2
         assert balance(ledger, stream) == 990
+
+
+def test_old_session_cannot_commit_after_owner_handoff():
+    import psycopg
+    from ordivon_capital.applications.paper_execution_journal import Journal, lock_key
+    stream=str(uuid4())
+    key=lock_key(stream)
+    with PostgresAccountingLedger(DSN,paper_events=True) as ledger, psycopg.connect(DSN,autocommit=True) as first, psycopg.connect(DSN,autocommit=True) as second:
+        assert first.execute("SELECT pg_try_advisory_lock(%s)",(key,)).fetchone()[0]
+        old=Journal(DSN,stream,ledger,owner=(first,key))
+        old.append("seed",{"kind":"seed"},100)
+        assert first.execute("SELECT pg_advisory_unlock(%s)",(key,)).fetchone()[0]
+        assert second.execute("SELECT pg_try_advisory_lock(%s)",(key,)).fetchone()[0]
+        new=Journal(DSN,stream,ledger,owner=(second,key))
+        with pytest.raises(RuntimeError,match="owner lost"):
+            old.append("late",{"kind":"fill"},-99)
+        new.append("next",{"kind":"fill"},-5)
+        assert new.balance()==95 and new.cursor==(2,"next")

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlencode
 
-from ordivon_capital.applications.equity_perp_paper_product import (
+from ordivon_capital.markets.equity_perp_product import (
     Book,
     Funding,
     Rules,
@@ -44,6 +44,10 @@ class Mark:
             and number(self.price) > 0,
             "invalid Binance mark or funding schedule",
         )
+
+
+class StaleQuote(ValueError):
+    """A fresh venue quote is required before evaluating any new intent."""
 
 
 class BinancePerpPublic:
@@ -96,11 +100,9 @@ class BinancePerpPublic:
 
     def book(self) -> Book:
         row = self._get("/fapi/v1/ticker/bookTicker", symbol=self.symbol)
-        require(
-            row["symbol"] == self.symbol
-            and 0 <= time.time_ns() // 1_000_000 - row["time"] <= 15_000,
-            "stale or foreign Binance book",
-        )
+        require(row["symbol"] == self.symbol, "foreign Binance book")
+        if not 0 <= time.time_ns() // 1_000_000 - row["time"] <= 15_000:
+            raise StaleQuote("stale Binance book")
         return Book(row["time"], row["bidPrice"], row["askPrice"], row["bidQty"], row["askQty"])
 
     def bars(self, start, end, limit) -> list:

@@ -54,8 +54,8 @@ def _history_require(condition, reason):
         raise RuntimeError(reason)
 
 
-def replay_policy(rows) -> HourlyPaperState:
-    current = HourlyPaperState()
+def replay_policy(rows, *, signed=False) -> HourlyPaperState:
+    current = HourlyPaperState(signed=signed)
     # Independent replay of policy history: no execution occurs while catching up.
     for _seq, identity, _pred, raw, delta in rows:
         doc = json.loads(raw)

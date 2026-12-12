@@ -1,4 +1,4 @@
-"""Exact, long-only, one-times linear USD-M Paper product rules."""
+"""Exact, signed, one-times linear USD-M Paper product rules."""
 
 from __future__ import annotations
 
@@ -9,21 +9,12 @@ from decimal import ROUND_HALF_EVEN
 from decimal import Decimal as D
 from pathlib import Path
 
+from ordivon_capital.markets.equity_perp_product import Book, Rules, number, require
+
 SCALE = 10**8
 SEED = 10000 * SCALE
 SIGNAL = "hourly-existing-v1"
-
-
-def require(ok: bool, message: str) -> None:
-    if not ok:
-        raise ValueError(message)
-
-
-def number(raw: str) -> D:
-    require(isinstance(raw, str), "expected an exact decimal string")
-    value = D(raw)
-    require(value.is_finite(), "non-finite price or quantity")
-    return value
+DIRECTIONAL = "hourly-directional-v2"
 
 
 def minor(value: D) -> int:
@@ -56,16 +47,27 @@ class RunConfig:
     signal: str
     maker_fee: str | None = None
     fees_observed_at_ms: int | None = None
+    clip_lots: int = 1
+
+    @property
+    def signed(self):
+        return self.signal == DIRECTIONAL
 
     def __post_init__(self):
         require(bool(re.fullmatch(r"[A-Z0-9]+USDT", self.symbol)), "unsupported Paper symbol")
         require(
-            self.stream == f"finance-{self.symbol.lower()}-usd-m-hourly-v1",
+            self.stream == f"finance-{self.symbol.lower()}-usd-m-hourly-v{2 if self.signed else 1}",
             "invalid Paper stream identity",
         )
         require(D(0) < number(self.lot) <= D(1), "invalid lot")
         self.fee_schedule
-        require(self.signal == SIGNAL, "unsupported strategy")
+        require(self.signal in (SIGNAL, DIRECTIONAL), "unsupported strategy")
+        require(
+            type(self.clip_lots) is int
+            and 0 < self.clip_lots
+            and (self.signed or self.clip_lots == 1),
+            "invalid clip size",
+        )
 
     @property
     def fee_schedule(self) -> FeeSchedule:
@@ -85,87 +87,11 @@ class RunConfig:
 
     @property
     def stream_contract(self):
-        return self.symbol, self.stream, self.lot, self.signal
+        return self.symbol, self.stream, self.lot, self.signal, self.clip_lots
 
     @classmethod
     def load(cls, path: Path) -> RunConfig:
         return cls(**json.loads(path.read_text()))
-
-
-@dataclass(frozen=True)
-class Rules:
-    symbol: str
-    base: str
-    price_tick: str
-    size_step: str
-    market_step: str
-    min_qty: str
-    max_qty: str
-    min_notional: str
-
-    def __post_init__(self):
-        require(
-            all(
-                number(x) > 0
-                for x in (
-                    self.price_tick,
-                    self.size_step,
-                    self.market_step,
-                    self.min_qty,
-                    self.max_qty,
-                    self.min_notional,
-                )
-            ),
-            "missing positive venue filter",
-        )
-        require(self.symbol == self.base + "USDT", "unexpected contract denomination")
-
-    @classmethod
-    def from_symbol(cls, row: dict) -> Rules:
-        require(
-            row["status"] == "TRADING"
-            and row["contractType"] == "TRADIFI_PERPETUAL"
-            and row["underlyingType"] == "EQUITY"
-            and row["quoteAsset"] == row["marginAsset"] == "USDT",
-            "not a traded linear equity perpetual",
-        )
-        filters = {f["filterType"]: f for f in row["filters"]}
-        market = filters["MARKET_LOT_SIZE"]
-        return cls(
-            row["symbol"],
-            row["baseAsset"],
-            filters["PRICE_FILTER"]["tickSize"],
-            filters["LOT_SIZE"]["stepSize"],
-            market["stepSize"],
-            market["minQty"],
-            market["maxQty"],
-            filters["MIN_NOTIONAL"]["notional"],
-        )
-
-
-@dataclass(frozen=True)
-class Book:
-    ts: int
-    bid: str
-    ask: str
-    bid_qty: str
-    ask_qty: str
-
-    def __post_init__(self):
-        require(type(self.ts) is int and self.ts > 0, "invalid quote timestamp")
-        require(D(0) < number(self.bid) <= number(self.ask), "invalid BBO")
-        require(number(self.bid_qty) > 0 and number(self.ask_qty) > 0, "invalid BBO size")
-
-
-@dataclass(frozen=True)
-class Funding:
-    ts: int
-    rate: str
-    mark: str
-
-    def __post_init__(self):
-        require(type(self.ts) is int and self.ts > 0, "invalid funding timestamp")
-        require(number(self.mark) > 0 and abs(number(self.rate)) < 1, "invalid funding settlement")
 
 
 @dataclass(frozen=True)
@@ -176,10 +102,32 @@ class Plan:
     book: Book
     mark: str
     rules: Rules
+    position_side: int = 1
+    requested_lots: int = 1
+
+    @classmethod
+    def towards(
+        cls,
+        config: RunConfig,
+        lots: int,
+        close: int,
+        target: int,
+        book: Book,
+        mark: str,
+        rules: Rules,
+    ) -> Plan:
+        destination = target * config.clip_lots
+        require(destination != lots, "already at target")
+        side = 1 if destination > lots else -1
+        leg = side if not lots else (1 if lots > 0 else -1)
+        needed = abs(lots) if lots * destination < 0 else abs(destination - lots)
+        return cls(close, target, side, book, mark, rules, leg, min(needed, config.clip_lots))
 
     def __post_init__(self):
         require(type(self.side) is int and self.side in (-1, 1), "invalid fill side")
-        require(type(self.target) is int and self.target in (0, 1, 2), "invalid strategy target")
+        require(
+            type(self.target) is int and self.target in (-2, 0, 1, 2), "invalid strategy target"
+        )
         require(number(self.mark) > 0, "invalid mark price")
 
     @classmethod
@@ -187,13 +135,25 @@ class Plan:
         return cls(**{**doc, "book": Book(**doc["book"]), "rules": Rules(**doc["rules"])})
 
     def expected_fill(self, config: RunConfig) -> dict:
-        qty = number(config.lot)
+        require(type(self.position_side) is int and self.position_side in (-1, 1), "invalid leg")
+        require(
+            type(self.requested_lots) is int and 0 < self.requested_lots <= config.clip_lots,
+            "invalid clip",
+        )
+        require(
+            (self.target in (-2, 0, 2))
+            if config.signed
+            else (self.position_side == 1 and self.target >= 0),
+            "unsupported strategy side",
+        )
+        unit = number(config.lot)
+        qty = unit * self.requested_lots
         price = number(self.book.ask if self.side == 1 else self.book.bid)
         depth = number(self.book.ask_qty if self.side == 1 else self.book.bid_qty)
         r = self.rules
         require(r.symbol == config.symbol, "foreign Paper instrument")
         require(
-            number(r.min_qty) <= qty <= min(number(r.max_qty), depth),
+            number(r.min_qty) <= qty <= number(r.max_qty),
             "quantity or visible depth unavailable",
         )
         require(
@@ -204,12 +164,24 @@ class Plan:
             all(number(p) % number(r.price_tick) == 0 for p in (self.book.bid, self.book.ask)),
             "invalid venue price tick",
         )
-        if self.side == 1:
+        if self.side == self.position_side:
             require(
                 qty * min(price, number(self.mark)) >= number(r.min_notional),
                 "below venue opening minimum",
             )
+        lots = min(self.requested_lots, int(depth // unit))
+        require(
+            lots > 0 and (config.signed or lots == self.requested_lots),
+            "quantity or visible depth unavailable",
+        )
+        if config.signed:
+            require(
+                unit == number(r.size_step) == number(r.market_step),
+                "Paper unit must match venue step",
+            )
+        qty = lots * unit
         return {
+            **({"canceled_lots": self.requested_lots - lots} if config.signed else {}),
             "price": str(price),
             "quantity": str(qty),
             "side": self.side,

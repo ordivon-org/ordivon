@@ -6,10 +6,10 @@ from ordivon_capital.applications.paper_hourly_history import catch_up, replay_p
 
 
 class SignalHistory:
-    def __init__(self, journal):
+    def __init__(self, journal, *, signed=False):
         self.journal = journal
         rows = journal.rows()
-        self.state = replay_policy(rows)
+        self.state = replay_policy(rows, signed=signed)
         self.targets = {}
         for _, _, _, raw, _ in rows:
             document = json.loads(raw)

@@ -16,15 +16,12 @@ from equity_perp_paper_service import Session
 from ordivon_capital.applications.equity_perp_paper_ledger import readback
 from ordivon_capital.applications.equity_perp_paper_product import (
     SEED,
-    Book,
-    Funding,
-    Rules,
     RunConfig,
     minor,
-    number,
 )
 from ordivon_capital.applications.paper_execution_journal import lock_key
 from ordivon_capital.markets.equity_perp_paper_feed import Mark
+from ordivon_capital.markets.equity_perp_product import Book, Funding, Rules, number
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS
 
 NOW = 1_800_000_010_000
@@ -37,12 +34,15 @@ class Fixture:
     stage = 0
     history_available = True
 
-    def __init__(self, symbol, nonce):
+    def __init__(self, symbol, nonce, signed=False):
+        self.signed = signed
         self.symbol, self.nonce = symbol, nonce
 
     def mark(self):
         t = [NOW, FIRST + 5_000, SECOND + 5_000, NOW + HOUR_MS][self.stage]
         due = [FIRST, SECOND, THIRD, THIRD][self.stage]
+        if self.signed:
+            return Mark(t, "630" if self.stage == 3 else "600", due)
         return Mark(t, "90" if self.stage == 3 else "100", due)
 
     def rules(self):
@@ -52,6 +52,14 @@ class Fixture:
 
     def book(self):
         self.nonce += 1
+        if self.signed:
+            return Book(
+                self.mark().time + self.nonce,
+                "629.99" if self.stage == 3 else "600.00",
+                "630.00" if self.stage == 3 else "600.01",
+                "0.01" if self.nonce == 1 else "5.00",
+                "5.00",
+            )
         return Book(
             self.mark().time + self.nonce,
             "90.00" if self.stage == 3 else "99.99",
@@ -61,13 +69,20 @@ class Fixture:
         )
 
     def bars(self, start, end, limit):
+        def price(t):
+            if self.signed:
+                return str(
+                    630 if t >= NOW // HOUR_MS * HOUR_MS else 599 + NOW // HOUR_MS - t // HOUR_MS
+                )
+            return "90" if t >= NOW // HOUR_MS * HOUR_MS else str(100 + (t // HOUR_MS) % 1000)
+
         return [
             [
                 t,
                 "0",
                 "0",
                 "0",
-                "90" if t >= NOW // HOUR_MS * HOUR_MS else str(100 + (t // HOUR_MS) % 1000),
+                price(t),
                 "0",
                 t + HOUR_MS - 1,
             ]
@@ -75,7 +90,8 @@ class Fixture:
         ][:limit]
 
     def funding(self, start, end):
-        rates = (Funding(FIRST + 2, "0.001", "100"), Funding(SECOND + 1, "-0.0005", "100"))
+        price = "600" if self.signed else "100"
+        rates = (Funding(FIRST + 2, "0.001", price), Funding(SECOND + 1, "-0.0005", price))
         return [row for row in rates if self.history_available and start <= row.ts <= end]
 
 
@@ -84,7 +100,7 @@ def die(*_):
 
 
 def child(dsn, config, mode):
-    fixture = Fixture(config.symbol, 0 if mode == "intent" else 50)
+    fixture = Fixture(config.symbol, 0 if mode == "intent" else 50, config.signed)
     if mode in {"resume", "verify"}:
         fixture.stage = 1 if mode == "resume" else 3
     with psycopg.connect(dsn, autocommit=True) as lock:
@@ -98,7 +114,7 @@ def child(dsn, config, mode):
             raise AssertionError("expected crash before native fill")
         if mode == "funding":
             session.tick()
-            assert session.state.lots == 2
+            assert session.state.lots == (-1 - config.clip_lots if config.signed else 2)
             fixture.stage, fixture.history_available = 1, False
             assert session.tick()["phase"] == "FUNDING_WAIT"
             fixture.history_available = True
@@ -147,16 +163,31 @@ def main():
         states[mode] = readback(dsn, config)
     assert states["intent"]["pending"] and states["intent"]["fills"] == 0
     cut = states["funding"]
-    assert cut["lots"] == 2 and cut["settled_rates"] == 1 and cut["funding_minor"] == -5_000_000
+    lots = -1 - config.clip_lots if config.signed else 2
+    quantity = number(config.lot) * 2 * config.clip_lots
+    entry, exit_price = (600, 630) if config.signed else (100, 90)
+    first = -minor(lots * number(config.lot) * entry * number("0.001"))
+    assert cut["lots"] == lots and cut["settled_rates"] == 1 and cut["funding_minor"] == first
+    assert cut["canceled_lots"] == config.clip_lots - 1
     final = states["resume"]
     assert final == states["verify"]
-    assert final["status"] == "VERIFIED" and final["fills"] == 4 and final["lots"] == 0
+    assert final["status"] == "VERIFIED" and final["lots"] == 0
+    opening = [1, config.clip_lots]
+    if config.clip_lots > 1:
+        opening.append(config.clip_lots - 1)
+    closing = [config.clip_lots] * 2
+    assert final["fills"] == len(opening) + len(closing)
+    assert final["canceled_lots"] == config.clip_lots - 1 and not final["pending"]
     expected_fees = sum(
-        2 * minor(number(config.lot) * number(price) * number(config.taker_fee))
-        for price in ("100", "90")
+        minor(number(config.lot) * n * price * number(config.taker_fee))
+        for price, clips in ((entry, opening), (exit_price, closing))
+        for n in clips
     )
-    assert final["fees_minor"] == expected_fees and final["funding_minor"] == -2_500_000
-    assert final["settled_rates"] == 2 and final["realized_minor"] == -500_000_000
+    second = minor(quantity * entry * number("0.0005")) * (-1 if config.signed else 1)
+    assert final["fees_minor"] == expected_fees and final["funding_minor"] == first + second
+    assert final["settled_rates"] == 2 and final["realized_minor"] == minor(
+        quantity * (30 if config.signed else 10) * -1
+    )
     assert (
         final["cash_minor"]
         == SEED + final["realized_minor"] + final["funding_minor"] - expected_fees

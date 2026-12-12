@@ -440,3 +440,54 @@ def test_pg_partial_post_readback_refines_history_including_status():
         assert reconcile_durable_history(
             history=history, pending=forged, resolution=terminal
         ).standing is LedgerReconciliationStanding.CONTRADICTION_NO_REPAIR
+
+
+def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget():
+    from uuid import uuid4
+    from dataclasses import replace
+    from ordivon_capital.applications.paper_order_reservation import PaperOrder,PaperReservations
+    account="paper-"+uuid4().hex
+    order=PaperOrder(account,"qqq-1","QQQUSDT","SELL","SHORT","0.04",2500000000)
+    ns=order.namespace
+    fund=AccountingAccount(stable_accounting_id("test-fund",account))
+    with PostgresAccountingLedger(DSN) as db:
+        for a in (fund,ns.account(CapitalAccountRole.AVAILABLE),ns.account(CapitalAccountRole.ENCUMBRANCE)):
+            assert db.create_account(a)==LedgerApplyStatus.CREATED
+        db.apply_immediate_transfer(transfer_id=stable_accounting_id("seed",account),
+            debit_account_id=fund.account_id,credit_account_id=ns.available_account_id,amount=3000000000)
+        store=PaperReservations(db)
+        assert store.stage(order)=="STAGED"
+        with pytest.raises(ValueError):
+            store.stage(replace(order,side="BUY"))
+        second=replace(order,client_id="spy-1",symbol="SPYUSDT")
+        with pytest.raises(ValueError,match="EXCEEDS_CREDITS"):
+            store.stage(second)
+        assert store.inspect(second) is None
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            assert sum(pool.map(store.claim_once,[order]*4))==1
+    with PostgresAccountingLedger(DSN) as db:
+        store=PaperReservations(db)
+        assert store.stage(order)=="EFFECT_UNKNOWN" and not store.claim_once(order)
+        row=dict(clientOrderId=order.client_id,venueOrderId="42",instrumentId=order.symbol,side="SELL",positionSide="SHORT")
+        reality=dict(accountRef=account,venue="BINANCE",readAuthorityStanding="READ_ATTESTED",
+            externalFinancialWriteAttempted=False,orderHistory=[],fills=[],coverage={"fillsComplete":False})
+        assert store.resolve(order,reality)=="EFFECT_UNKNOWN"
+        reality["orderHistory"]=[dict(row,status="CANCELED",originalQty="0.04",executedQty="0.01")]
+        reality["fills"]=[dict(row,venueTradeId="7",qty="0.01",price="600.00")]
+        assert store.resolve(order,reality)=="EFFECT_UNKNOWN"
+        reality["coverage"]["fillsComplete"]=True
+        assert store.resolve(order,dict(reality,accountRef="foreign"))=="EFFECT_UNKNOWN"
+        assert db.account(ns.available_account_id).debits_pending==2500000000
+        assert store.resolve(order,reality)=="POSTED"
+        assert store.resolve(order,reality)=="POSTED"
+        assert db.account(ns.available_account_id).debits_pending==0
+        assert db.account(ns.available_account_id).debits_posted==600000000
+        reality["fills"][0]["price"]="610"
+        with pytest.raises(ValueError,match="conflict"):
+            store.resolve(order,reality)
+        smaller=replace(second,cap_minor=2400000000)
+        assert store.stage(smaller)=="STAGED"
+        assert store.claim_once(smaller)
+        reality.update(orderHistory=[dict(row,clientOrderId="spy-1",venueOrderId="51",instrumentId="SPYUSDT",status="EXPIRED",originalQty="0.04",executedQty="0")],fills=[])
+        assert store.resolve(smaller,reality)=="VOIDED"
+        assert db.account(ns.available_account_id).debits_pending==0

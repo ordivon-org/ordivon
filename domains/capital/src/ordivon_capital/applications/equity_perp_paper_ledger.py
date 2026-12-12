@@ -12,12 +12,9 @@ from ordivon_capital.accounting.postgres_ledger import PostgresAccountingLedger
 from ordivon_capital.applications.equity_perp_paper_product import (
     SEED,
     FeeSchedule,
-    Funding,
     Plan,
     RunConfig,
     minor,
-    number,
-    require,
 )
 from ordivon_capital.applications.paper_execution_journal import (
     Journal,
@@ -25,6 +22,7 @@ from ordivon_capital.applications.paper_execution_journal import (
     verified_rows,
 )
 from ordivon_capital.applications.paper_hourly_history import latest_complete_close, replay_policy
+from ordivon_capital.markets.equity_perp_product import Funding, number, require
 
 FUNDING_TIME_TOLERANCE_MS = 60_000
 
@@ -49,6 +47,7 @@ class State:
     settled_rates: int = 0
     last_rate: int = 0
     pending: Plan | None = None
+    canceled_lots: int = 0
     fee_schedule: FeeSchedule | None = None
 
     def active_config(self, config: RunConfig) -> RunConfig:
@@ -95,15 +94,15 @@ def settle_trade(state: State, config: RunConfig, fill: dict) -> tuple[State, in
     require(plan is not None and fill == plan.expected_fill(config), "native fill mismatch")
     qty, price = number(fill["quantity"]), number(fill["price"])
     fee = fill["fee_minor"]
-    lots = state.lots + plan.side
-    realized = minor((price - state.entry) * qty) if plan.side == -1 else 0
-    entry = (
-        (state.entry * state.lots + price) / lots
-        if plan.side == 1
-        else state.entry
-        if lots
-        else D(0)
-    )
+    count = plan.requested_lots - fill.get("canceled_lots", 0)
+    lots = state.lots + plan.side * count
+    if plan.side == plan.position_side:
+        entry = (state.entry * abs(state.lots) + price * count) / abs(lots)
+        realized = 0
+    else:
+        require(count <= abs(state.lots), "reversal must flatten first")
+        realized = minor(plan.position_side * (price - state.entry) * qty)
+        entry = state.entry if lots else D(0)
     delta = realized - fee
     return replace(
         state,
@@ -111,6 +110,7 @@ def settle_trade(state: State, config: RunConfig, fill: dict) -> tuple[State, in
         lots=lots,
         entry=entry,
         pending=None,
+        canceled_lots=state.canceled_lots + fill.get("canceled_lots", 0),
         fees=state.fees + fee,
         realized=state.realized + realized,
         fills=(*state.fills, Position(plan.book.ts, lots)),
@@ -144,16 +144,20 @@ def transition(config: RunConfig, state: State, event: str, doc: dict) -> tuple[
             "intent outside settled strategy interval",
         )
         require(
-            state.lots != plan.target and plan.side == (1 if plan.target > state.lots else -1),
+            plan
+            == Plan.towards(
+                config, state.lots, plan.close, plan.target, plan.book, plan.mark, plan.rules
+            ),
             "intent moves away from target",
         )
         fill = plan.expected_fill(config)
-        if plan.side == 1:
+        if plan.side == plan.position_side:
             qty, mark = number(config.lot), number(plan.mark)
             # One-times margin, marked unrealized P&L, and sufficient cash for the new fee.
             equity = state.cash + minor((mark - state.entry) * qty * state.lots)
             require(
-                equity >= minor(mark * qty * (state.lots + 1)) + fill["fee_minor"],
+                equity
+                >= minor(mark * qty * (abs(state.lots) + plan.requested_lots)) + fill["fee_minor"],
                 "insufficient virtual margin",
             )
         return replace(state, pending=plan), 0
@@ -266,7 +270,7 @@ def readback(dsn: str, config: RunConfig) -> dict:
         if e is None:
             return {"stream": config.stream, "status": "UNINITIALIZED"}
         signals = verified_rows(db, policy_key, p)
-        policy = replay_policy(signals)
+        policy = replay_policy(signals, signed=config.signed)
         targets = {
             row["close_ms"]: row["state"]["target"]
             for _, _, _, raw, _ in signals
@@ -283,5 +287,10 @@ def readback(dsn: str, config: RunConfig) -> dict:
             "execution_cursor": e,
             "policy_cursor": p,
             "target": policy.target,
+            "target_lots": policy.target * config.clip_lots,
+            "canceled_lots": state.canceled_lots,
+            "resume": "MATCH_FROZEN_PAPER_INTENT"
+            if state.pending
+            else "CHECK_FUNDING_THEN_SYNC_BARS",
             **state.recovery(),
         }

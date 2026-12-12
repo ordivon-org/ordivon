@@ -24,7 +24,7 @@ from ordivon_capital.applications.equity_perp_paper_product import Plan, RunConf
 from ordivon_capital.applications.equity_perp_paper_signal import SignalHistory
 from ordivon_capital.applications.paper_execution_journal import Journal, lock_key
 from ordivon_capital.applications.paper_hourly_history import latest_complete_close
-from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic
+from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic, StaleQuote
 
 
 def report(config, event, **fields):
@@ -33,10 +33,15 @@ def report(config, event, **fields):
 
 class Session:
     def __init__(self, dsn, config, source, lock, matcher=match):
-        self.config, self.source, self.lock, self.matcher = config, source, lock, matcher
+        self.config, self.source, self.matcher = config, source, matcher
         self.ledger = PostgresAccountingLedger(dsn, paper_events=True)
-        self.signal = SignalHistory(Journal(dsn, config.stream + ":policy", self.ledger))
-        self.execution = Execution(Journal(dsn, config.stream + ":execution", self.ledger), config)
+        owner = (lock, lock_key(config.stream))
+        self.signal = SignalHistory(
+            Journal(dsn, config.stream + ":policy", self.ledger, owner=owner), signed=config.signed
+        )
+        self.execution = Execution(
+            Journal(dsn, config.stream + ":execution", self.ledger, owner=owner), config
+        )
         bootstrap = {}
         if self.execution.journal.cursor is None:
             mark = source.mark()
@@ -66,7 +71,6 @@ class Session:
         report(config, "PERP_PAPER_RECOVERED", **self.state.recovery())
 
     def commit(self, identity, document):
-        require(self.lock.execute("SELECT 1").fetchone() == (1,), "Paper stream owner lost")
         self.state = self.execution.commit(self.state, identity, document)
 
     def fill(self):
@@ -134,7 +138,14 @@ class Session:
         if now - self.rules_checked >= 60:
             self.rules = self.source.rules()
             self.rules_checked = now
-        book = self.source.book()
+        try:
+            book = self.source.book()
+        except StaleQuote:
+            return {
+                "phase": "WAITING_FOR_FRESH_BOOK",
+                "target": signal.state.target,
+                "policy_close": signal.state.last_close_ms,
+            }
         if book.ts >= self.state.funding_due:
             return {"phase": "FUNDING_WAIT", "mark": mark.price}
         if latest_complete_close(book.ts) != signal.state.last_close_ms:
@@ -150,9 +161,18 @@ class Session:
             "ask": book.ask,
             "policy_close": signal.state.last_close_ms,
         }
-        if self.state.lots != target and book.ts > max(self.state.last_fill, self.state.origin):
-            side = 1 if target > self.state.lots else -1
-            plan = Plan(signal.state.last_close_ms, target, side, book, mark.price, self.rules)
+        if self.state.lots != target * self.config.clip_lots and book.ts > max(
+            self.state.last_fill, self.state.origin
+        ):
+            plan = Plan.towards(
+                self.config,
+                self.state.lots,
+                signal.state.last_close_ms,
+                target,
+                book,
+                mark.price,
+                self.rules,
+            )
             try:
                 plan.expected_fill(self.state.active_config(self.config))
             except ValueError as exc:
@@ -197,6 +217,7 @@ def main():
     if args.readback:
         print(json.dumps(readback(dsn, config), ensure_ascii=False))
         return
+    require(config.signed, "legacy Paper streams are recovery-only")
     cfg = psycopg.conninfo.conninfo_to_dict(dsn)
     require(
         cfg.get("host") == "127.0.0.1"

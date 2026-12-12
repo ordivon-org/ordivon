@@ -348,6 +348,7 @@ class PostgresAccountingLedger:
     def commit_paper_event(
         self, *, stream_id: str, event_id: str, predecessor: str | None,
         document: dict, cash_delta_minor: int,
+        owner: tuple[psycopg.Connection, int] | None = None,
     ) -> tuple[LedgerApplyStatus, int]:
         """Atomically commit a paper event, its virtual cash effect and its cursor.
 
@@ -424,7 +425,23 @@ class PostgresAccountingLedger:
             )
             return LedgerApplyStatus.CREATED, seq
 
-        return self._atomic(commit)
+        if owner is None:
+            return self._atomic(commit)
+        # Check and append in the very same session that owns the advisory lock.
+        db,key=owner
+        if not db.autocommit or db.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            raise RuntimeError("Paper ownership requires an idle autocommit session")
+        with db.transaction():
+            db.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            held=db.execute("""
+                SELECT 1 FROM pg_locks
+                 WHERE locktype='advisory' AND objsubid=1 AND granted
+                   AND mode='ExclusiveLock' AND pid=pg_backend_pid()
+                   AND classid=%s AND objid=%s
+            """,((key>>32)&0xffffffff,key&0xffffffff)).fetchone()
+            if not held:
+                raise RuntimeError("Paper stream owner lost")
+            return commit(db)
 
     def apply_immediate_transfer(
         self, *, transfer_id: int, debit_account_id: int,
@@ -437,13 +454,19 @@ class PostgresAccountingLedger:
         )
 
     def apply_instruction(self, instruction: AccountingInstruction) -> LedgerApplyStatus:
+        return self._atomic(lambda db: self.apply_instruction_in_transaction(db, instruction))
+
+    @staticmethod
+    def apply_instruction_in_transaction(
+        db: psycopg.Connection, instruction: AccountingInstruction
+    ) -> LedgerApplyStatus:
         kind = {
             AccountingOperation.PENDING: "PENDING",
             AccountingOperation.POST_PENDING_TRANSFER: "POST",
             AccountingOperation.VOID_PENDING_TRANSFER: "VOID",
         }[instruction.operation]
-        return self._apply(
-            transfer_id=instruction.transfer_id,
+        return PostgresAccountingLedger._apply_in_transaction(
+            db, transfer_id=instruction.transfer_id,
             debit_account_id=instruction.debit_account_id,
             credit_account_id=instruction.credit_account_id,
             amount=instruction.amount,

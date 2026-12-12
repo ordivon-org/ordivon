@@ -114,7 +114,8 @@ def verified_balance(wallet, counter):
 
 
 class Journal:
-    def __init__(self, dsn: str, stream: str, ledger: PostgresAccountingLedger):
+    def __init__(self, dsn: str, stream: str, ledger: PostgresAccountingLedger, *, owner=None):
+        self.owner=owner
         self.dsn, self.stream, self.ledger = dsn, stream, ledger
         self.cursor = ledger.paper_event_cursor(stream)
 
@@ -125,7 +126,7 @@ class Journal:
     def append(self, identity: str, doc: dict, delta: int = 0) -> None:
         status, seq = self.ledger.commit_paper_event(
             stream_id=self.stream, event_id=identity, predecessor=self.cursor[1] if self.cursor else None,
-            document=doc, cash_delta_minor=delta,
+            document=doc, cash_delta_minor=delta, owner=self.owner,
         )
         require(status == S.CREATED, "event commit did not create a new receipt")
         self.cursor = (seq, identity)
