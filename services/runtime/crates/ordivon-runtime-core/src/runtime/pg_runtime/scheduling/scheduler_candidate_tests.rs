@@ -135,6 +135,13 @@ fn native_allocation_missing_unit_reserves_full_budget_but_malformed_is_unknown(
     assert_eq!(error.code, RuntimeErrorCode::ToolFailed);
     fs::write(group.join("memory.current"), "128\n").unwrap();
     assert_eq!(
+        unspent_native_allocation(&group, &request)
+            .expect_err("missing memory.stat is UNKNOWN")
+            .code,
+        RuntimeErrorCode::ToolFailed
+    );
+    fs::write(group.join("memory.stat"), "anon 128\nshmem 0\n").unwrap();
+    assert_eq!(
         unspent_native_allocation(&group, &request).unwrap(),
         (896, 13)
     );
@@ -618,7 +625,7 @@ fn exclusive_gpu_uuid_is_a_node_wide_lease_not_a_workspace_lease() {
 fn gpu_uuid_request_is_canonical_and_omission_preserves_old_json() {
     let old = serde_json::to_value(ResourceRequest::default()).unwrap();
     assert!(old.get("exclusiveGpuUuid").is_none());
-    let mut spec = ResourceScheduling::default();
+    let mut spec: ResourceScheduling = ResourceScheduling::default();
     for bad in [
         "0",
         "GPU-INVALID",

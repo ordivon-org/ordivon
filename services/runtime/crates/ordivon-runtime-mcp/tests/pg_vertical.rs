@@ -5476,6 +5476,159 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
 }
 
 #[test]
+#[ignore = "real PostgreSQL/systemd scoped resource proposal admission"]
+fn scoped_omitted_resource_estimate_calibrates_without_changing_explicit_estimate() {
+    let mut fixture = Fixture::new();
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":"ws-scoped-estimate","sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let execute = |id: &str, budget: Value, executable: &str, args: Vec<&str>| {
+        let submitted = call(
+            &endpoint,
+            "workspace.exec",
+            json!({"clientRequestId":id,"execution":{"workspaceId":"ws-scoped-estimate",
+                "executable":executable,"args":args,"cwdRelative":".","timeoutMs":30000,
+                "budget":budget},"waitMs":3000}),
+        );
+        if submitted["isError"] == true {
+            return submitted;
+        }
+        let mut current = submitted["structuredContent"].clone();
+        let job = current["jobId"].as_str().unwrap().to_owned();
+        let deadline = Instant::now() + Duration::from_secs(35);
+        while current["executionTerminal"] != true {
+            assert!(
+                Instant::now() < deadline,
+                "terminal evidence missing: {current}"
+            );
+            current = call(&endpoint, "job.observe", json!({"jobId":job,"waitMs":1000}))
+                ["structuredContent"]
+                .clone();
+        }
+        current
+    };
+    // The exact real read set is an absent path in the empty Git fixture.
+    // Absence is committed by the existing native readset digest.
+    let access = json!({"readOnly":true,"readPaths":["README.md"]});
+    let cap = json!({"memoryMaxBytes":67108864,"scheduling":{"workspaceAccess":access.clone()}});
+    let capped = execute("scoped-cap", cap, "/usr/bin/true", vec![]);
+    assert_eq!(capped["executionDisposition"], "succeeded", "{capped}");
+    assert_eq!(
+        capped["scheduling"]["request"]["resources"]["memoryBytes"],
+        67108864
+    );
+    let budget = json!({"scheduling":{"workspaceAccess":access.clone()}});
+    let explicit = json!({"scheduling":{"workspaceAccess":access,"resources":{
+        "cpuMillis":100,"memoryBytes":134217728,"pids":16}}});
+    // Small, harmless actual memory workload. Identical physical plan across
+    // independent request keys, so previous resource receipt is applicable.
+    let args = vec![
+        "-c",
+        "x=bytearray(160*1024*1024); x[::4096]=bytes([1])*(len(x)//4096); print(len(x))",
+    ];
+    let first = execute(
+        "scoped-calibration-a",
+        budget.clone(),
+        "/usr/bin/python3",
+        args.clone(),
+    );
+    assert_eq!(first["executionDisposition"], "succeeded", "{first}");
+    assert_eq!(
+        first["scheduling"]["request"]["resources"]["memoryBytes"],
+        134217728
+    );
+    let first_id = first["jobId"].as_str().unwrap();
+    let settled: bool = fixture
+        .db
+        .query_one(
+            "SELECT current_attempt_id IS NULL FROM jobs WHERE job_id=$1",
+            &[&first_id],
+        )
+        .unwrap()
+        .get(0);
+    assert!(
+        settled,
+        "native settlement must release current Attempt identity"
+    );
+    let bundle: String = fixture
+        .db
+        .query_one(
+            "SELECT bundle_path FROM attempts WHERE job_id=$1 AND state='succeeded'",
+            &[&first_id],
+        )
+        .unwrap()
+        .get(0);
+    let receipt: Value = serde_json::from_slice(
+        &fs::read(PathBuf::from(&bundle).join("resource-receipt.json")).unwrap(),
+    )
+    .unwrap();
+    let peak = receipt["memory"]["peakBytes"].as_u64().unwrap();
+    println!("FIRST_NATIVE_PEAK={peak}");
+    assert!(
+        peak > 134217728,
+        "physical memory stimulus was insufficient: {receipt}"
+    );
+    let second = execute(
+        "scoped-calibration-b",
+        budget.clone(),
+        "/usr/bin/python3",
+        args.clone(),
+    );
+    assert_eq!(second["executionDisposition"], "succeeded", "{second}");
+    let calibrated = second["scheduling"]["request"]["resources"]["memoryBytes"]
+        .as_u64()
+        .unwrap();
+    assert!(calibrated >= (peak * 5).div_ceil(4), "{second}");
+    let second_id = second["jobId"].as_str().unwrap();
+    let raw: String = fixture
+        .db
+        .query_one(
+            "SELECT workspace_snapshot_json FROM jobs WHERE job_id=$1",
+            &[&second_id],
+        )
+        .unwrap()
+        .get(0);
+    let snapshot: Value = serde_json::from_str(&raw).unwrap();
+    let proof = &snapshot["resourceCalibration"];
+    assert_eq!(proof["memoryBytes"], calibrated);
+    assert_eq!(proof["samples"][0]["jobId"], first_id);
+    println!("CALIBRATION_SOURCE_JOB={first_id}");
+    let replay = execute(
+        "scoped-calibration-b",
+        budget,
+        "/usr/bin/python3",
+        args.clone(),
+    );
+    assert_eq!(replay["jobId"], second["jobId"]);
+    assert_eq!(
+        replay["scheduling"]["request"]["resources"]["memoryBytes"],
+        calibrated
+    );
+    let conflict = execute(
+        "scoped-calibration-b",
+        explicit.clone(),
+        "/usr/bin/python3",
+        args.clone(),
+    );
+    assert_eq!(conflict["isError"], true, "{conflict}");
+    let explicit_job = execute("scoped-explicit", explicit, "/usr/bin/python3", args);
+    assert_eq!(
+        explicit_job["executionDisposition"], "succeeded",
+        "{explicit_job}"
+    );
+    assert_eq!(
+        explicit_job["scheduling"]["request"]["resources"]["memoryBytes"],
+        134217728
+    );
+    println!("SCOPED_RESOURCE_ACCEPTANCE capped=67108864 default=134217728 calibrated={calibrated} explicit=134217728");
+}
+
+#[test]
 #[ignore = "real PostgreSQL/systemd resource queue and mount contract"]
 fn resource_queue_shared_workspace_restart_and_native_write_leases() {
     let mut fixture = Fixture::new();

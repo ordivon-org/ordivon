@@ -145,7 +145,7 @@ pub use node_capability::{
 };
 
 mod execution_plan;
-pub use execution_plan::{ExecutionBudget, ExecutionStepProposal};
+pub use execution_plan::{ExecutionBudget, ExecutionBudgetProposal, ExecutionStepProposal};
 pub(crate) use execution_plan::{
     RuntimeExecutionPlan, RuntimeExecutionStep, SubmitRequest, UniversalExecutionStep,
 };
@@ -154,6 +154,8 @@ mod release_identity;
 pub use release_identity::{runtime_release_effect_id, runtime_release_request_identity_digest};
 
 mod request_identity;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use request_identity::legacy_scoped_proposal_request_identity_digest;
 #[cfg(test)]
 pub(crate) use request_identity::operation_request_identity_digest;
 pub(crate) use request_identity::{

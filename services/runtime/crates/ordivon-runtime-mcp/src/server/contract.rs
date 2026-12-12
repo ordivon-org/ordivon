@@ -485,8 +485,8 @@ pub struct WorkspaceExecBoundExecution {
     pub stderr_limit_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<ExecutionStepProposal>,
-    #[serde(default, skip_serializing_if = "ExecutionBudget::is_empty")]
-    pub budget: ExecutionBudget,
+    #[serde(default, skip_serializing_if = "ExecutionBudgetProposal::is_empty")]
+    pub budget: ExecutionBudgetProposal,
     #[serde(default)]
     pub execution_target: ExecutionTarget,
     #[serde(default)]
@@ -569,8 +569,8 @@ pub struct WorkspaceExecPlanInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1))]
     pub stderr_limit_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "ExecutionBudget::is_empty")]
-    pub budget: ExecutionBudget,
+    #[serde(default, skip_serializing_if = "ExecutionBudgetProposal::is_empty")]
+    pub budget: ExecutionBudgetProposal,
     #[serde(default)]
     pub execution_profile: ExecutionProfile,
     #[serde(default)]

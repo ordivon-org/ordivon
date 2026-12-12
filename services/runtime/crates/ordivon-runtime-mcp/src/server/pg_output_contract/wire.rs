@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn exact_scheduler_issue_observation_remains_optional_and_typed() {
-        let request = serde_json::to_value(ResourceScheduling::default()).unwrap();
+        let request = serde_json::to_value(ResourceScheduling::<ordivon_runtime_core::resource_scheduling::ResourceRequest>::default()).unwrap();
         let valid = json!({
             "state": "pending", "request": request,
             "schedulerIssueObservation": {
@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn explicit_placement_observation_preserves_typed_reason() {
-        let request = serde_json::to_value(ResourceScheduling::default()).unwrap();
+        let request = serde_json::to_value(ResourceScheduling::<ordivon_runtime_core::resource_scheduling::ResourceRequest>::default()).unwrap();
         let valid = json!({"state":"pending","request":request,"placementObservation":{
             "attemptId":"a","startedAtMs":1,"finishedAtMs":2,
             "outcome":{"kind":"blocked","blocker":{"kind":"capacity","detail":{"kind":"fit","detail":{"kind":"memory","request":100,"free":90}}}}
@@ -107,7 +107,7 @@ mod tests {
     }
     #[test]
     fn exact_pg_allocation_observation_remains_optional_and_typed() {
-        let request = serde_json::to_value(ResourceScheduling::default()).unwrap();
+        let request = serde_json::to_value(ResourceScheduling::<ordivon_runtime_core::resource_scheduling::ResourceRequest>::default()).unwrap();
         let old = json!({"state": "released", "request": request});
         let typed: PgJobSchedulingReadback = serde_json::from_value(old.clone()).unwrap();
         assert_eq!(serde_json::to_value(typed).unwrap(), old);

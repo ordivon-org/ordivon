@@ -50,5 +50,5 @@ pub struct PlacementObservation {
     pub finished_at_ms: i64,
     pub outcome: PlacementOutcome,
 }
-pub use request::{ResourceRequest, ResourceScheduling};
+pub use request::{ResourceRequest, ResourceScheduling, ResourceSchedulingProposal};
 pub use workspace_access::WorkspaceAccess;

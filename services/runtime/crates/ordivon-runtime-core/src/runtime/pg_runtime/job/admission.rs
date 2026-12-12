@@ -90,8 +90,8 @@ impl PgRuntime {
         proposal
             .execution
             .budget
+            .resolved()
             .scheduling
-            .clone()
             .unwrap_or_default()
             .validate()
             .map_err(|e| RuntimeError::invalid(e, "execution.budget.scheduling"))?;
@@ -99,7 +99,13 @@ impl PgRuntime {
         let mut db = self.store()?;
         // Replay before consulting mutable Workspace/executable state or policy.
         if let Some(row) = db.client.query_opt("SELECT job_id,request_digest FROM jobs WHERE principal=$1 AND client_request_id=$2", &[&proposal.principal,&proposal.client_request_id]).map_err(pg_read_error)? {
-            if row.get::<_,String>(1)!=identity { return Err(pg(PgAdmissionError::IdempotencyConflict)); }
+            let committed_identity: String = row.get(1);
+            if committed_identity != identity
+                && super::types::legacy_scoped_proposal_request_identity_digest(proposal)?.as_deref()
+                    != Some(committed_identity.as_str())
+            {
+                return Err(pg(PgAdmissionError::IdempotencyConflict));
+            }
             let committed_job: String = row.get(0);
             let mut first_wait_ms = proposal.wait_ms;
             return observe_committed_job_with_bounded_busy_recovery(
@@ -353,7 +359,7 @@ impl PgRuntime {
             stdout_limit_bytes: stdout,
             stderr_limit_bytes: stderr,
             steps: frozen_steps,
-            budget: e.budget.clone(),
+            budget: e.budget.resolved(),
             execution_profile: e.execution_profile,
             execution_target: e.execution_target,
             windows_authority: e.windows_authority,
@@ -475,13 +481,23 @@ impl PgRuntime {
         plan.budget.scheduling = Some(contract);
         let provider_digest = universal::sha256_file(runner).map_err(io)?;
         #[cfg(not(windows))]
-        if e.budget.scheduling.is_none() {
-            if let Some(memory) = self.calibrate_unbounded_memory(&mut db, &plan, &provider_digest)
-            {
-                if let Some(spec) = plan.budget.scheduling.as_mut() {
-                    spec.resources.memory_bytes = memory;
-                }
+        let calibration = if e.budget.resources_omitted() {
+            self.calibrate_unbounded_memory(&mut db, &plan, &provider_digest)
+                .filter(|c| c.has_evidence())
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        if let Some(calibration) = &calibration {
+            if let Some(spec) = plan.budget.scheduling.as_mut() {
+                spec.resources.memory_bytes = calibration.memory_bytes;
             }
+        }
+        let mut workspace_snapshot = json!({"workspace":record,"executionProvider":{"contract":if cfg!(windows) {"windows_native_launcher_v1"} else {"local_linux_runner_v1"},"executableDigest":provider_digest}});
+        #[cfg(not(windows))]
+        if let Some(calibration) = calibration {
+            workspace_snapshot["resourceCalibration"] =
+                serde_json::to_value(calibration).map_err(io)?;
         }
         let plan_json = encode(&plan)?;
         let plan_digest = universal::sha256_bytes(plan_json.as_bytes());
@@ -489,6 +505,20 @@ impl PgRuntime {
         // provider. The proposal identity remains stable for exact replay.
         // Use the existing canonical Job identity contract rather than a
         // PostgreSQL-specific digest scheme.
+        #[cfg(not(windows))]
+        let operation_digest = super::resource_history::resource_operation_digest(
+            &identity,
+            &plan_digest,
+            &provider_digest,
+            &workspace_snapshot,
+        )
+        .ok_or_else(|| {
+            RuntimeError::invalid(
+                "invalid resource calibration commitment",
+                "resourceCalibration",
+            )
+        })?;
+        #[cfg(windows)]
         let operation_digest = JobIdentityContract::operation_digest(
             &identity,
             &plan_digest,
@@ -516,9 +546,7 @@ impl PgRuntime {
             request_digest: identity,
             operation_digest,
             workspace_id: e.workspace_id.clone(),
-            workspace_snapshot_json: encode(
-                &json!({"workspace":record,"executionProvider":{"contract":if cfg!(windows) {"windows_native_launcher_v1"} else {"local_linux_runner_v1"},"executableDigest":provider_digest}}),
-            )?,
+            workspace_snapshot_json: encode(&workspace_snapshot)?,
             execution_plan_digest: plan_digest,
             execution_plan_json: plan_json,
             launch_token_digest: universal::sha256_bytes(token.as_bytes()),
