@@ -306,7 +306,7 @@ def test_native_batch_source_paths_matches_single_consumer(monkeypatch, capsys):
     def forbidden(*args, **kwargs):
         pytest.fail("native source query must not construct a LEGO graph")
 
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", forbidden)
+    assert not hasattr(module, "project_owner_lego_source_graph")
     from tools.repo import source_history_legos
     monkeypatch.setattr(source_history_legos, "source_owners", forbidden)
     actual = module.inspect_source_paths(source_revision=cut, source_paths=paths, root=ROOT)

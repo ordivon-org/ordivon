@@ -1643,7 +1643,7 @@ def test_repository_mechanics_contract_consumer_bindings_are_real_and_formal_rem
         },
         "RG2_OWNER": {
             "validate_formal_issue_census",
-            "test_plan_contract_only_change_rechecks_all_declared_lego",
+            "test_repository_validation_rechecks_all_registered_plans",
         },
     }
     assert set(nodes) == set(expected)
@@ -3119,3 +3119,56 @@ def test_runtime_tla_toolchain_selection_is_single_authority() -> None:
         (ROOT / "packages/composition/mise.toml").read_text(encoding="utf-8")
     )["tasks"]["formal:verify"]["run"]
     assert '"$runtime_root/formal/toolchain.lock.json"' in composition
+
+
+def test_repository_validation_rechecks_all_registered_plans(monkeypatch):
+    """The real default checker revalidates all current declarations on every run."""
+    import copy
+
+    original_load = module._load_json
+    original_graph = module.validate_owner_lego_graph
+    original_dependencies = module.validate_owner_lego_dependencies
+    original_evidence = module.validate_owner_lego_source_evidence
+    paths = set(module.OWNER_LEGO_PLANS)
+    changed_path = "tools/repo/planning/lego-plan-r1.json"
+    observations = {"graph": [], "dependencies": [], "evidence": []}
+    observed = {}
+    amended = False
+
+    def load(path, **kwargs):
+        value = original_load(path, **kwargs)
+        relative = path.relative_to(ROOT).as_posix()
+        if relative in paths:
+            value = copy.deepcopy(value)
+            if amended and relative == changed_path:
+                value["nodes"][0]["acceptance"].append("Recheck all registered declarations.")
+            observed[id(value)] = (relative, value)
+        return value
+
+    def graph(plan):
+        if id(plan) in observed:
+            observations["graph"].append(observed[id(plan)][0])
+        return original_graph(plan)
+
+    def dependencies(plan, owner):
+        if id(plan) in observed:
+            observations["dependencies"].append(observed[id(plan)][0])
+        return original_dependencies(plan, owner)
+
+    def evidence(root, relative, plan):
+        observations["evidence"].append(relative)
+        if amended and relative == changed_path:
+            assert "Recheck all registered declarations." in plan["nodes"][0]["acceptance"]
+        return original_evidence(root, relative, plan)
+
+    monkeypatch.setattr(module, "_load_json", load)
+    monkeypatch.setattr(module, "validate_owner_lego_graph", graph)
+    monkeypatch.setattr(module, "validate_owner_lego_dependencies", dependencies)
+    monkeypatch.setattr(module, "validate_owner_lego_source_evidence", evidence)
+    for amended in (False, True):
+        observed.clear()
+        for values in observations.values():
+            values.clear()
+        module.validate_repository(ROOT)
+        for values in observations.values():
+            assert set(values) == paths

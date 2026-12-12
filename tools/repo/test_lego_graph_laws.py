@@ -46,7 +46,6 @@ def test_network_unconsumed_future_profile_slice_is_retired_without_removing_act
     module.validate_owner_lego_graph(plan)
 
 
-
 def test_network_recursive_consumer_contracts_remain_source_bound_not_installed_truth() -> None:
     # Three independent consumer-facing seams discovered inside the historical
     # N02 data-plane / N05 profile coarse nodes. A source witness is not live truth.
@@ -68,15 +67,6 @@ def test_network_recursive_consumer_contracts_remain_source_bound_not_installed_
         assert (ROOT / "platform/network" / real_source).is_file()
         assert any(edge["from"] == parent and edge["to"] == identity and
                    edge["type"] == relation for edge in plan["edges"])
-    view = module.project_owner_lego_source_graph(ROOT)
-    for identity in expected:
-        ref = f"{relative}#{identity}"
-        vertex = next(item for item in view["vertices"] if item["ref"] == ref)
-        assert vertex["sourceAnchors"]
-        assert vertex["sourceCoverageStanding"] == "DECLARED_SOURCE_MEMBERSHIP_PARTIAL"
-        assert not vertex["unresolvedSourceEvidence"]
-    assert "ACTUAL_CONSUMER" in view["excluded"]["unverifiedFacets"]
-
 
 
 def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_bound() -> None:
@@ -113,18 +103,10 @@ def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_b
         assert any(path.endswith(test_basename) for path in node["evidence"])
         assert any(e["from"] == "G00" and e["to"] == identity and e["type"] == "COMPOSITION"
                    for e in plan["edges"])
-    view = module.project_owner_lego_source_graph(ROOT)
-    for identity in identities:
-        vertex = next(v for v in view["vertices"] if v["ref"] == f"{relative}#{identity}")
-        assert vertex["sourceAnchors"] and not vertex["unresolvedSourceEvidence"]
-        assert vertex["sourceCoverageStanding"] == "DECLARED_SOURCE_MEMBERSHIP_PARTIAL"
-    assert "ACTUAL_CONSUMER" in view["excluded"]["unverifiedFacets"]
-    assert "FORMAL_PROOF" in view["excluded"]["unverifiedFacets"]
     broken = copy.deepcopy(plan)
     broken["edges"].append({"from": "G06", "to": "MISSING_PROVIDER", "type": "CONTROL"})
     with pytest.raises(module.ArchitectureDocsError, match="unknown LEGO edge endpoint"):
         module.validate_owner_lego_graph(broken)
-
 
 
 def test_preservation_recursive_profile_bindings_are_source_only_and_fail_closed() -> None:
@@ -148,12 +130,6 @@ def test_preservation_recursive_profile_bindings_are_source_only_and_fail_closed
                           .read_text(encoding="utf-8"))
     assert "planning/lego-plan-r1.json" in boundary["includedPaths"]
     assert "planning/**" not in boundary["includedPaths"]
-    graph = module.project_owner_lego_source_graph(ROOT)
-    for identity in ("PV00", "PV01", "PV02", "PV03"):
-        vertex = next(v for v in graph["vertices"] if v["ref"] == f"{relative}#{identity}")
-        assert vertex["sourceAnchors"] and not vertex["unresolvedSourceEvidence"]
-        assert vertex["sourceCoverageStanding"] == "DECLARED_SOURCE_MEMBERSHIP_PARTIAL"
-    assert "ACTUAL_CONSUMER" in graph["excluded"]["unverifiedFacets"]
     wrong = copy.deepcopy(document)
     wrong["edges"].append({
         "from": "PV03", "to": "PV_NONEXISTENT", "type": "DEPENDENCY",
@@ -641,71 +617,6 @@ def test_non_r1_owner_carriers_have_typed_source_envelopes(
 
 def test_actual_repository_owner_plan_inventory_is_source_closed() -> None:
     module.validate_owner_plan_inventory(ROOT)
-
-
-def test_plan_contract_only_change_rechecks_all_declared_lego(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A changed acceptance contract must not disappear from source impact.
-
-    Existing vertex projection omits slices, acceptance and nextAction.
-    If one Git plan changes only there, all of that plan's contracts require
-    requalification even when no vertex or typed edge appears changed.
-    """
-    import hashlib
-    import subprocess
-
-    root = tmp_path
-    plan_path = "tools/repo/planning/lego-plan-r1.json"
-    target = root / plan_path
-    target.parent.mkdir(parents=True)
-    target.write_text('{"acceptance":"old"}\n', encoding="utf-8")
-
-    def git(*args: str) -> str:
-        return subprocess.check_output(
-            ["git", "-C", str(root), *args], text=True,
-        ).strip()
-
-    git("init", "-q")
-    git("add", ".")
-    git("-c", "user.name=GraphTest", "-c",
-        "user.email=test@example.invalid", "commit", "-qm", "before")
-    before = git("rev-parse", "HEAD")
-    target.write_text('{"acceptance":"stronger"}\n', encoding="utf-8")
-    git("add", ".")
-    git("-c", "user.name=GraphTest", "-c",
-        "user.email=test@example.invalid", "commit", "-qm", "after")
-    after = git("rev-parse", "HEAD")
-
-    refs = [f"{plan_path}#{node}" for node in ("RG1_SOURCE", "RG2_OWNER")]
-    def projected(_root: Path, *, source_revision: str) -> dict:
-        assert _root == root
-        plan_bytes = subprocess.check_output([
-            "git", "--no-replace-objects", "-C", str(root), "show",
-            f"{source_revision}:{plan_path}",
-        ])
-        return {
-            "sourceCut": source_revision,
-            "sourcePlans": [{"path": plan_path,
-                             "sha256": "sha256:" + hashlib.sha256(plan_bytes).hexdigest()}],
-            "vertices": [{"ref": ref, "declaredKind": "contract",
-                           "declaredEvidence": [], "sourceAnchors": []}
-                          for ref in refs],
-            "relations": [],
-        }
-
-    monkeypatch.setattr(module, "project_owner_lego_source_graph", projected)
-    delta = module.project_owner_lego_source_change(
-        before_revision=before, after_revision=after, root=root,
-    )
-    assert delta["changedGitPaths"] == [plan_path]
-    assert delta["sourcePlanChangedPaths"] == [plan_path]
-    assert delta["directChangedRefs"] == refs
-    assert {row["ref"]: row["sourceImpactStanding"]
-            for row in delta["standingByDeclaredNode"]} == {
-                ref: "RECHECK_REQUIRED" for ref in refs
-            }
-    assert delta["proofReuseAdmissible"] is False
 
 
 @pytest.mark.parametrize("surface", ["node", "slice"])
