@@ -80,6 +80,7 @@ uv run --with check-jsonschema==0.38.0 check-jsonschema --schemafile catalogs/ca
 python3 catalogs/capabilities/scripts/check_external_candidate_references.py catalogs/capabilities/evidence/worktrunk-candidate-20261106.json
 uv run --with pyyaml==6.0.3 python -m unittest tools/repo/test_formal_source_contract.py tools/repo/test_dependency_update_ownership.py
 python3 -m unittest tools/repo/test_workspace_ready.py
+python3 -m unittest discover -s tools/repo -p 'test_pr_queue_observation.py'
 mise run repo:sql:verify
 mise run chaoxing:verify
 python3 tools/repo/test_affected_owners.py

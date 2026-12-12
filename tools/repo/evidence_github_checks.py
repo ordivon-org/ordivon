@@ -322,6 +322,17 @@ def _select_check(
 
 
 
+def observe_check_once(
+    gh: GitHubWorkflowReader, repo: str, sha: str, check_name: str,
+    *, workflow_run_id: int | None = None,
+) -> dict[str, Any] | None:
+    """Acquire exactly one native Check Run cut; expose drift without retry."""
+    return _select_check(
+        _provider_checks(gh, repo, sha), sha=sha, check_name=check_name,
+        gh=gh, repo=repo, workflow_run_id=workflow_run_id,
+    )
+
+
 def observe_check(
     gh: GitHubWorkflowReader, repo: str, sha: str, check_name: str,
     *, workflow_run_id: int | None = None,
@@ -330,11 +341,7 @@ def observe_check(
     first_drift: ObservationDrift | None = None
     for _ in range(2):
         try:
-            result = _select_check(
-                _provider_checks(gh, repo, sha),
-                sha=sha, check_name=check_name, gh=gh, repo=repo,
-                workflow_run_id=workflow_run_id,
-            )
+            result = observe_check_once(gh, repo, sha, check_name, workflow_run_id=workflow_run_id)
             if first_drift is not None and first_drift.attempt_floor is not None:
                 suite_id, run_id, minimum_attempt = first_drift.attempt_floor
                 if (
