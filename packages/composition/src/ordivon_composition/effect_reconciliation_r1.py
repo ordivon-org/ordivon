@@ -205,6 +205,54 @@ def qualify_execution_effect_frontier(
     return result
 
 
+def compare_execution_effect_navigation(
+    *,
+    previous_observation: dict[str, Any],
+    observation: dict[str, Any],
+    expected_operation_ref: str,
+    proof_graph: dict[str, Any],
+    goal_alternatives: list[list[str]],
+) -> dict[str, Any]:
+    """Compare navigation for one exact operation and frozen caller-declared goal.
+
+    This quotient describes the recommended read and obligation frontier only.
+    Equality does not imply identical physical effects, owner evidence, or
+    acceptance. A changed frontier is likewise not proof of goal progress.
+    """
+    inputs = {
+        "expected_operation_ref": expected_operation_ref,
+        "proof_graph": proof_graph,
+        "goal_alternatives": goal_alternatives,
+    }
+    previous = qualify_execution_effect_frontier(observation=previous_observation, **inputs)
+    current = qualify_execution_effect_frontier(observation=observation, **inputs)
+
+    def navigation(result: dict[str, Any]) -> tuple:
+        # Navigation equivalence is over dependency closures and outstanding
+        # references, not the syntactic representative or redundant alternatives.
+        rows = result["goalNavigation"]["alternatives"]
+        closures = sorted(
+            (
+                tuple(row["dependencyRefs"]),
+                tuple(row["unresolvedObligationRefs"]),
+                tuple(row["unresolvedCauseRefs"]),
+            )
+            for row in rows
+        )
+        return result["recommendedNextRead"], tuple(closures)
+
+    unchanged = navigation(previous) == navigation(current)
+    current["navigationComparison"] = {
+        "standing": "UNCHANGED_NAVIGATION" if unchanged else "CHANGED_NAVIGATION",
+        "previousRecommendedRead": previous["recommendedNextRead"],
+        "goalProgressEstablished": False,
+        "domainAcceptanceEstablished": False,
+        "effectAuthorityGranted": False,
+        "truthRole": "same-operation-frozen-caller-declared-navigation-only",
+    }
+    return current
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read-only external-effect frontier")
     parser.add_argument("gateway_observation", type=Path)
@@ -213,7 +261,10 @@ def main() -> int:
     parser.add_argument(
         "--goal-alternatives", type=Path, help="JSON object with alternatives array"
     )
+    parser.add_argument("--previous-observation", type=Path)
     args = parser.parse_args()
+    if args.previous_observation is not None and args.goal_alternatives is None:
+        parser.error("--previous-observation requires --goal-alternatives")
     try:
         goals = None
         if args.goal_alternatives:
@@ -221,12 +272,23 @@ def main() -> int:
             if set(goal_document) != {"alternatives"} or goal_document["alternatives"] is None:
                 raise CircuitContractError("goal document requires exactly alternatives")
             goals = goal_document["alternatives"]
-        result = qualify_execution_effect_frontier(
-            observation=_load_json(args.gateway_observation),
-            expected_operation_ref=args.expected_operation_ref,
-            proof_graph=_load_json(args.proof_graph),
-            goal_alternatives=goals,
-        )
+        observation = _load_json(args.gateway_observation)
+        proof_graph = _load_json(args.proof_graph)
+        if args.previous_observation is not None:
+            result = compare_execution_effect_navigation(
+                previous_observation=_load_json(args.previous_observation),
+                observation=observation,
+                expected_operation_ref=args.expected_operation_ref,
+                proof_graph=proof_graph,
+                goal_alternatives=goals,
+            )
+        else:
+            result = qualify_execution_effect_frontier(
+                observation=observation,
+                expected_operation_ref=args.expected_operation_ref,
+                proof_graph=proof_graph,
+                goal_alternatives=goals,
+            )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"effect reconciliation refused: {exc}") from exc
     print(json.dumps(result, indent=2, sort_keys=True))

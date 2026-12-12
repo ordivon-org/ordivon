@@ -123,3 +123,42 @@ def test_exhaustive_finite_graph_antichain_matches_independent_set_oracle():
         assert actual == expected
         assert observed["goalNavigation"]["proofAcceptanceEstablished"] is False
         assert observed["automaticRetryAdmissible"] is False
+
+
+def test_frozen_goal_navigation_comparison_distinguishes_navigation_from_effect():
+    from ordivon_composition.effect_reconciliation_r1 import compare_execution_effect_navigation
+
+    old = gateway_observation()
+    new = dict(
+        old,
+        terminal=True,
+        state="succeeded",
+        delivery_disposition="committed",
+        recovery_required=False,
+        execution_disposition="succeeded",
+        exit_code=0,
+    )
+    inputs = dict(
+        expected_operation_ref=OP,
+        proof_graph=graph(),
+        goal_alternatives=[["proof:consumer"], ["proof:media"]],
+    )
+    same = compare_execution_effect_navigation(
+        previous_observation=old, observation=dict(old, exit_code=7), **inputs
+    )
+    assert same["navigationComparison"]["standing"] == "UNCHANGED_NAVIGATION"
+    changed = compare_execution_effect_navigation(
+        previous_observation=old, observation=new, **inputs
+    )
+    assert changed["navigationComparison"]["standing"] == "CHANGED_NAVIGATION"
+    assert changed["recommendedNextRead"] == "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
+    for result in (same, changed):
+        assert result["navigationComparison"]["goalProgressEstablished"] is False
+        assert result["navigationComparison"]["domainAcceptanceEstablished"] is False
+        assert result["navigationComparison"]["effectAuthorityGranted"] is False
+        assert result["providerEffectEstablished"] is False
+        assert result["automaticRetryAdmissible"] is False
+    with pytest.raises(CircuitContractError):
+        compare_execution_effect_navigation(
+            previous_observation=dict(old, operation_ref=OP + "-other"), observation=new, **inputs
+        )
