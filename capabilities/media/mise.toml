@@ -10,6 +10,11 @@ shellcheck = "0.11.0"
 depends = ["verify:installed-models"]
 run = """
 set -euo pipefail
+# mise run can retain ambient system directories ahead of the scoped tools.
+# Use the manager's native path projection for pnpm and its subprocesses.
+tool_path="$(mise env --paths | paste -sd: -)"
+test -n "$tool_path"
+export PATH="$tool_path:$PATH"
 pnpm install --frozen-lockfile
 pnpm bootstrap:python
 .venv/bin/ruff check .
@@ -34,7 +39,7 @@ root="$PWD"
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 export UV_PROJECT_ENVIRONMENT="$temp/venv"
-uv sync --locked --no-install-project
+uv sync --locked --no-install-project --python "$(mise which python)"
 uv build --out-dir "$temp/dist"
 uv pip install --python "$temp/venv/bin/python" --no-deps "$temp"/dist/*.whl
 cd "$temp"
