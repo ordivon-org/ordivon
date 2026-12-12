@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 ordivon-project-owned-products = "ordivon_data.projection_cli:main"
+ordivon-inspect-federation = "ordivon_data.inspection_cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9.1.1,<10", "hypothesis>=6,<7"]

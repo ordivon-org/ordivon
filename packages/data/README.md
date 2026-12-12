@@ -61,13 +61,13 @@ source registry, scheduler, or opaque custom verification scheme.
 ## Executable read-only seam
 
 ```sh
-python3 packages/data/scripts/inspect_federation.py
-python3 packages/data/scripts/inspect_federation.py --verify-local
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD"
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD" --verify-local
 # Optional artifact-integrity admission gate: rejects UNKNOWN and zero observations.
 # The frozen historical catalog currently cannot pass this gate without corrected source-owned URIs.
-python3 packages/data/scripts/inspect_federation.py --verify-local --require-verified
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD" --verify-local --require-verified
 # Read a specific externally owned path only after confirming it and its owner:
-python3 packages/data/scripts/inspect_federation.py --verify-local --allow-root /absolute/approved/data/root
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD" --verify-local --allow-root /absolute/approved/data/root
 mise run data:verify
 ```
 
@@ -130,7 +130,7 @@ that all three current products are accessible, installed, or publishable.
 
 ```sh
 uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" > /tmp/owner-products.jsonld
-python3 packages/data/scripts/inspect_federation.py --catalog /tmp/owner-products.jsonld --verify-local
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD" --catalog /tmp/owner-products.jsonld --verify-local
 # To project a specific external owner's qualified ODPS 1.1 document:
 uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" --product /approved/path/odps.json
 ```
@@ -166,7 +166,7 @@ uv run --project packages/data --locked ordivon-project-owned-products --repo-ro
     episode-corpus-manifest-json corpusManifestRelativePath corpusManifestSha256 "$repo" \
   > /tmp/ordivon-qualified-products.jsonld
 
-python3 packages/data/scripts/inspect_federation.py \
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD" \
   --catalog /tmp/ordivon-qualified-products.jsonld --verify-local
 ```
 
@@ -181,7 +181,7 @@ version-bound port-specific gate; the full catalog still reports
 `NOT_ESTABLISHED` when another port is unbound:
 
 ```sh
-python3 packages/data/scripts/inspect_federation.py \
+uv run --project packages/data --locked ordivon-inspect-federation --repo-root "$PWD" \
   --catalog /tmp/ordivon-qualified-products.jsonld \
   --verify-local \
   --require-port 4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b 1.0.0 \

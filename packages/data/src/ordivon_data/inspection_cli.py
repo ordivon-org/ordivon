@@ -8,20 +8,17 @@ import json
 import sys
 from pathlib import Path
 
-DATA_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = DATA_ROOT.parents[1]
-sys.path.insert(0, str(DATA_ROOT / "src"))
 
 from ordivon_data.catalog import inspect_catalog
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", required=True, type=Path, help="Existing checkout for the default catalog and allowed checkout root")
     parser.add_argument(
         "--catalog",
         type=Path,
-        default=REPO_ROOT
-        / "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld",
+        default=None,
         help="Existing compact DCAT 3 JSON-LD catalog projection",
     )
     parser.add_argument(
@@ -53,6 +50,8 @@ def main() -> int:
         ),
     )
     args = parser.parse_args()
+    if args.catalog is None:
+        args.catalog = args.repo_root / "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld"
     if (args.require_verified or args.require_port) and not args.verify_local:
         parser.error("integrity admission requires --verify-local")
     if args.require_verified and args.require_port:
@@ -63,7 +62,7 @@ def main() -> int:
         result = inspect_catalog(
             args.catalog,
             verify_local=args.verify_local,
-            allowed_roots=(REPO_ROOT, *args.allow_root),
+            allowed_roots=(args.repo_root, *args.allow_root),
         )
     except (OSError, TypeError, ValueError, json.JSONDecodeError) as error:
         print(f"catalog inspection failed: {error}", file=sys.stderr)

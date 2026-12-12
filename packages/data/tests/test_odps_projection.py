@@ -758,10 +758,9 @@ class OwnerProductProjectionTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             catalog = Path(temp) / "qualified.jsonld"
             catalog.write_text(json.dumps(projected), encoding="utf-8")
-            script = ROOT / "packages/data/scripts/inspect_federation.py"
+            command = [sys.executable, "-I", "-m", "ordivon_data.inspection_cli", "--repo-root", str(ROOT)]
             base = [
-                sys.executable,
-                str(script),
+                *command,
                 "--catalog",
                 str(catalog),
                 "--verify-local",
@@ -813,8 +812,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             def invoke_contaminated(*args: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
                     [
-                        sys.executable,
-                        str(script),
+                        *command,
                         "--catalog",
                         str(contaminated_path),
                         "--verify-local",
@@ -848,8 +846,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             selected_bad_path.write_text(json.dumps(selected_bad), encoding="utf-8")
             selected_bad_result = subprocess.run(
                 [
-                    sys.executable,
-                    str(script),
+                    *command,
                     "--catalog",
                     str(selected_bad_path),
                     "--verify-local",
@@ -905,8 +902,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             self.assertEqual(conflicting.returncode, 2)
             unverified = subprocess.run(
                 [
-                    sys.executable,
-                    str(script),
+                    *command,
                     "--catalog",
                     str(catalog),
                     "--require-port",
