@@ -7,5 +7,9 @@
     "./tokens.css": "./dist/tokens.css",
     "./tokens": "./dist/tokens.ts"
   },
+  "scripts": {
+    "build": "node --experimental-strip-types scripts/build-tokens.ts",
+    "test": "node --test scripts/build-tokens.test.mjs"
+  },
   "files": ["dist", "tokens"]
 }
