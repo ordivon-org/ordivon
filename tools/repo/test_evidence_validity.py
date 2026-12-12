@@ -3195,3 +3195,93 @@ def test_comparison_admits_each_inventory_only_at_its_own_cut(monkeypatch):
     assert _compare_tool_snapshots(monkeypatch, previous, current)["standing"] == "MATCHED_SCOPED_TOOL_OBSERVATIONS"
     del now["leanchecker"]
     assert _compare_tool_snapshots(monkeypatch, previous, current)["standing"] == "UNKNOWN_TOOL_INPUT_OBSERVATION"
+
+@pytest.mark.parametrize("manifest", [False, True], ids=["legacy-literal", "current-data"])
+def test_cli_names_only_missing_native_formal_bytes(tmp_path, monkeypatch, manifest):
+    import json
+    import os
+    server, client = tmp_path / "server", tmp_path / "client"
+    server.mkdir()
+
+    def git(repo, *args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+    git(server, "init", "-q")
+    git(server, "config", "uploadpack.allowFilter", "true")
+    git(server, "config", "uploadpack.allowAnySHA1InWant", "true")
+    verify, scope, workflow = "tools/formal/verify.py", module.FORMAL_SCOPE, module.WORKFLOW
+    files = [verify, "proof.lean"] + ([scope] if manifest else [])
+    (server / verify).parent.mkdir(parents=True)
+    (server / verify).write_text("SOURCE_FILES = " + repr(tuple(files)))
+    (server / "proof.lean").write_text("do not download this member")
+    (server / workflow).parent.mkdir(parents=True)
+    (server / workflow).write_bytes((SOURCE.parents[2] / workflow).read_bytes())
+    if manifest:
+        (server / scope).write_text(json.dumps(files))
+    git(server, "add", ".")
+    git(server, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "subject")
+    cut = git(server, "rev-parse", "HEAD")
+    git(server, "clone", "-q", "--no-checkout", "--filter=blob:none", server.as_uri(), str(client))
+    # The caller has not authorized any Git transport during observation.
+    git(client, "remote", "set-url", "origin", (tmp_path / "no-such-origin").as_uri())
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/bin/sh\nexit 1\n")
+    fake_gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    report = tmp_path / "report.json"
+    _, payload = _synthetic_formal_report()
+    oids = {p:git(server, "rev-parse", cut + ":" + p) for p in files}
+    entry = next(iter(payload["toolBinaries"].values()))
+    payload.update(sourceCut=cut, sourceBlobs=oids,
+                   toolBinaries={n:entry for n in module._cut_tool_inventory(server, cut)})
+    report.write_text(json.dumps(payload))
+    def inspect():
+        raw = subprocess.check_output(
+            [sys.executable, str(SOURCE), "--current-sha", cut, "--prior-sha", cut,
+             "--formal-source-delta", "--historical-formal-report", str(report)], cwd=client)
+        return json.loads(raw)
+    before = git(client, "for-each-ref", "--format=%(refname) %(objectname)")
+    for path in [scope if manifest else verify, workflow]:
+        result = inspect()
+        row = result["historicalFormalReceipt"]
+        oid = git(server, "rev-parse", cut + ":" + path)
+        assert row["standing"] == "UNKNOWN_FORMAL_RECEIPT_CONTENT" and not row["proofReuseAdmissible"]
+        assert row.get("missingGitInput") is not None, row
+        detail = row["missingGitInput"]
+        assert (detail["sourceCut"], detail["path"], detail["blobOid"]) == (cut, path, oid)
+        # The caller's Git fixture is not the hosted repository; do not expose
+        # its potentially private OID in an outbound command or choose a remote.
+        assert "prepareArgv" not in detail
+        assert detail["nextOperation"] == "materialize-exact-blob-from-separately-verified-source"
+        if path != workflow:
+            assert result["formalDeclaredSourceDelta"]["missingGitInput"] == detail
+        else:
+            assert result["formalDeclaredSourceDelta"]["standing"] == "UNCHANGED_DECLARED_SOURCE_INPUTS"
+        git(client, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+            "--refmap=", server.as_uri(), oid)
+    row = inspect()["historicalFormalReceipt"]
+    assert row["standing"] == "CONTENT_MATCHES_DECLARED_GIT_SOURCE" and "missingGitInput" not in row
+    assert not row["proofReuseAdmissible"] and not (client / ".git/FETCH_HEAD").exists()
+    assert git(client, "for-each-ref", "--format=%(refname) %(objectname)") == before
+    # A wrong receipt or wrong source member is not fixed by a download.
+    payload["sourceBlobs"]["proof.lean"] = "a" * 40
+    report.write_text(json.dumps(payload))
+    row = inspect()["historicalFormalReceipt"]
+    assert row["standing"] == "UNKNOWN_FORMAL_RECEIPT_CONTENT" and "missingGitInput" not in row
+
+
+    # No byte preparation can produce a regular member absent from this cut.
+    if manifest:
+        (server / scope).unlink()
+        (server / scope).symlink_to("verify.py")
+    else:
+        (server / verify).unlink()
+    git(server, "add", "-A")
+    git(server, "-c", "user.name=Test", "-c", "user.email=t@example.invalid", "commit", "-qm", "bad source")
+    cut = git(server, "rev-parse", "HEAD")
+    git(client, "fetch", "--filter=blob:none", "--no-write-fetch-head", server.as_uri(), cut)
+    payload["sourceCut"] = cut
+    report.write_text(json.dumps(payload))
+    for name in ("formalDeclaredSourceDelta", "historicalFormalReceipt"):
+        row = inspect()[name]
+        assert row["standing"].startswith("UNKNOWN") and "missingGitInput" not in row

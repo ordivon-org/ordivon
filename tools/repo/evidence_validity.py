@@ -43,6 +43,7 @@ from formal_github_origin import (
 )
 from github_workflow_observation import GitHubWorkflowReader
 from selector_source_contract import qualify_selector_source
+from source_content_facets import _local_git
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -138,6 +139,36 @@ def decide(
     return result
 
 
+class MissingFormalGitBlob(ValueError):
+    def __init__(self, cut: str, path: str, oid: str):
+        super().__init__("Exact regular Git member has no locally readable blob")
+        self.input = {
+            "reason": "EXACT_GIT_MEMBER_BLOB_MISSING_LOCALLY",
+            "sourceCut": cut, "path": path, "blobOid": oid,
+            "nextOperation": "materialize-exact-blob-from-separately-verified-source",
+        }
+
+
+def _formal_git_content(repo: Path, cut: str, path: str, *args: str) -> str:
+    try:
+        return git_native(repo, "--no-replace-objects", *args)
+    except subprocess.CalledProcessError as exc:
+        # Diagnose only the failed read. A bad declaration, symlink, missing
+        # member, unavailable tree or corrupt store is not a request to fetch.
+        try:
+            member = current_tree(repo, cut, paths=(path,)).get(path) or ""
+            match = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", member)
+            if match:
+                oid = match[1]
+                reply = _local_git(repo, "cat-file", "--batch-check", data=(oid + "\n").encode("ascii"))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+        else:
+            if match and reply == (oid + " missing\n").encode("ascii"):
+                raise MissingFormalGitBlob(cut, path, oid) from exc
+        raise
+
+
 def _formal_declared_files(repo: Path, sha: str) -> tuple[str, ...]:
     """Read the declaration from the inspected tree, never from a receipt or working copy."""
     entry = git_native(repo, "--no-replace-objects", "ls-tree", sha, "--", FORMAL_SCOPE).strip()
@@ -145,13 +176,13 @@ def _formal_declared_files(repo: Path, sha: str) -> tuple[str, ...]:
         if re.fullmatch(r"100(?:644|755) blob (?:[0-9a-f]{40}|[0-9a-f]{64})\t"
                         + re.escape(FORMAL_SCOPE), entry) is None:
             raise ValueError("nonregular historical Formal source scope")
-        return parse_formal_scope(git_native(
-            repo, "--no-replace-objects", "show", f"{sha}:{FORMAL_SCOPE}"
+        return parse_formal_scope(_formal_git_content(
+            repo, sha, FORMAL_SCOPE, "show", f"{sha}:{FORMAL_SCOPE}"
         ))
     # Immutable pre-migration cuts used a literal tuple. Computed declarations,
     # including a migrated verifier with its manifest removed, still fail closed.
-    code = git_native(
-        repo, "--no-replace-objects", "show", f"{sha}:tools/formal/verify.py"
+    code = _formal_git_content(
+        repo, sha, "tools/formal/verify.py", "show", f"{sha}:tools/formal/verify.py"
     )
     source = ast.parse(code, filename=f"{sha}:tools/formal/verify.py")
     declarations = [
@@ -256,7 +287,7 @@ def declared_formal_source_delta(
 def _cut_tool_inventory(repo: Path, cut: str) -> frozenset[str]:
     """Read the executable receipt validator's literal; never run historical code."""
     blob = regular_git_blob(repo, cut, WORKFLOW)
-    workflow = git_native(repo, "--no-replace-objects", "cat-file", "blob", blob)
+    workflow = _formal_git_content(repo, cut, WORKFLOW, "cat-file", "blob", blob)
     pattern = r"""(?ms)^(?P<indent> *)python3 - "\$receipt" <<'PY'\n(?P<body>.*?)^(?P=indent)PY[ ]*$"""
     try:
         import yaml  # Optional archive inspection; shared with the existing GitHub CI tooling.
@@ -814,6 +845,7 @@ def decide_with_optional_formal_source_delta(
             "declaredSourceReadsetComparisonComplete": False,
             "proofReuseAdmissible": False,
             "errorType": type(exc).__name__,
+            **({"missingGitInput": exc.input} if isinstance(exc, MissingFormalGitBlob) else {}),
         }
     return decision
 
@@ -1406,6 +1438,7 @@ def main() -> int:
                     "standing": "UNKNOWN_FORMAL_RECEIPT_CONTENT",
                     "proofReuseAdmissible": False,
                     "errorType": type(exc).__name__,
+                    **({"missingGitInput": exc.input} if isinstance(exc, MissingFormalGitBlob) else {}),
                     "receiptQualification": (
                         exc.reason if isinstance(exc, CheckObservationError)
                         else "UNKNOWN_ARCHIVE_OR_SOURCE_BINDING"
