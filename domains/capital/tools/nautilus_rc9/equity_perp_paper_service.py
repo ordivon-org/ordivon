@@ -45,6 +45,22 @@ class Session:
         if self.state.pending is not None:
             self.fill()
             report(config, "PERP_PENDING_RECOVERED", **self.state.recovery())
+        if self.state.fee_schedule != config.fee_schedule:
+            schedule = config.fee_schedule
+            require(
+                schedule.observed_at_ms is not None
+                and schedule.observed_at_ms <= time.time_ns() // 1_000_000,
+                "new Paper fee schedule requires completed provider evidence",
+            )
+            self.commit(
+                f"fee-schedule:{schedule.observed_at_ms}",
+                {
+                    "kind": "fee_schedule",
+                    "schedule": asdict(schedule),
+                    "source": "BINANCE_USDM_COMMISSION_RATE",
+                },
+            )
+            report(config, "PERP_PAPER_FEE_SCHEDULE", **asdict(schedule))
         self.rules = None
         self.rules_checked = float("-inf")
         report(config, "PERP_PAPER_RECOVERED", **self.state.recovery())
@@ -54,7 +70,7 @@ class Session:
         self.state = self.execution.commit(self.state, identity, document)
 
     def fill(self):
-        observed = self.matcher(self.config, self.state.pending)
+        observed = self.matcher(self.state.active_config(self.config), self.state.pending)
         self.commit(
             f"fill:intent:{len(self.state.fills) + 1}", {"kind": "fill", "observed": observed}
         )
@@ -138,7 +154,7 @@ class Session:
             side = 1 if target > self.state.lots else -1
             plan = Plan(signal.state.last_close_ms, target, side, book, mark.price, self.rules)
             try:
-                plan.expected_fill(self.config)
+                plan.expected_fill(self.state.active_config(self.config))
             except ValueError as exc:
                 return {**fields, "phase": "ORDER_DEFERRED", "reason": str(exc)}
             self.commit(

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import ROUND_HALF_EVEN
 from decimal import Decimal as D
 from pathlib import Path
@@ -31,12 +31,31 @@ def minor(value: D) -> int:
 
 
 @dataclass(frozen=True)
+class FeeSchedule:
+    maker: str
+    taker: str
+    observed_at_ms: int | None = None
+
+    def __post_init__(self):
+        require(abs(number(self.maker)) <= D(".01"), "invalid Paper maker fee")
+        require(D(0) <= number(self.taker) <= D(".01"), "invalid Paper taker fee")
+        require(
+            self.observed_at_ms is None
+            or type(self.observed_at_ms) is int
+            and self.observed_at_ms > 0,
+            "invalid commission observation timestamp",
+        )
+
+
+@dataclass(frozen=True)
 class RunConfig:
     symbol: str
     stream: str
     lot: str
     taker_fee: str
     signal: str
+    maker_fee: str | None = None
+    fees_observed_at_ms: int | None = None
 
     def __post_init__(self):
         require(bool(re.fullmatch(r"[A-Z0-9]+USDT", self.symbol)), "unsupported Paper symbol")
@@ -45,8 +64,28 @@ class RunConfig:
             "invalid Paper stream identity",
         )
         require(D(0) < number(self.lot) <= D(1), "invalid lot")
-        require(D(0) <= number(self.taker_fee) <= D(".01"), "invalid assumed Paper taker fee")
+        self.fee_schedule
         require(self.signal == SIGNAL, "unsupported strategy")
+
+    @property
+    def fee_schedule(self) -> FeeSchedule:
+        return FeeSchedule(
+            self.taker_fee if self.maker_fee is None else self.maker_fee,
+            self.taker_fee,
+            self.fees_observed_at_ms,
+        )
+
+    def with_fees(self, fees: FeeSchedule) -> RunConfig:
+        return replace(
+            self,
+            maker_fee=fees.maker,
+            taker_fee=fees.taker,
+            fees_observed_at_ms=fees.observed_at_ms,
+        )
+
+    @property
+    def stream_contract(self):
+        return self.symbol, self.stream, self.lot, self.signal
 
     @classmethod
     def load(cls, path: Path) -> RunConfig:

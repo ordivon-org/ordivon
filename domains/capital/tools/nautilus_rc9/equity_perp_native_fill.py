@@ -13,6 +13,7 @@ from nautilus_trader.model import (
     CryptoPerpetual,
     Currency,
     InstrumentId,
+    LiquiditySide,
     Money,
     OmsType,
     OrderBookDelta,
@@ -91,7 +92,7 @@ def match(config: RunConfig, plan: Plan) -> dict:
             logging=LoggerConfig(stdout_level=LogLevel.ERROR),
         )
     )
-    rate = number(config.taker_fee)
+    fees = config.fee_schedule
     try:
         engine.add_venue(
             venue,
@@ -101,7 +102,7 @@ def match(config: RunConfig, plan: Plan) -> dict:
             base_currency=usd,
             default_leverage=Decimal(1),
             book_type=BookType.L2_MBP,
-            fee_model=MakerTakerFeeModel(rate, rate),
+            fee_model=MakerTakerFeeModel(number(fees.maker), number(fees.taker)),
         )
         engine.add_instrument(instrument)
         engine.add_strategy(SimulatedOrder())
@@ -144,6 +145,7 @@ def match(config: RunConfig, plan: Plan) -> dict:
         require(
             fill.instrument_id == instrument_id
             and fill.order_side == side
+            and fill.liquidity_side == LiquiditySide.TAKER
             and Decimal(str(fill.last_qty)) == number(expected["quantity"])
             and Decimal(str(fill.last_px)) == number(expected["price"])
             and fill.commission.currency == usd

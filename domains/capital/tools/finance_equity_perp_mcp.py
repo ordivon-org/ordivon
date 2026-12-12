@@ -32,6 +32,9 @@ class PerpetualPaperReadback(BaseModel):
     cash_minor: int | None = None
     average_entry: str | None = None
     fees_minor: int | None = None
+    maker_fee: str | None = None
+    taker_fee: str | None = None
+    fees_observed_at_ms: int | None = None
     funding_minor: int | None = None
     realized_minor: int | None = None
     fills: int | None = None

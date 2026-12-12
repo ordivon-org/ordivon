@@ -11,6 +11,7 @@ import psycopg
 from ordivon_capital.accounting.postgres_ledger import PostgresAccountingLedger
 from ordivon_capital.applications.equity_perp_paper_product import (
     SEED,
+    FeeSchedule,
     Funding,
     Plan,
     RunConfig,
@@ -48,6 +49,10 @@ class State:
     settled_rates: int = 0
     last_rate: int = 0
     pending: Plan | None = None
+    fee_schedule: FeeSchedule | None = None
+
+    def active_config(self, config: RunConfig) -> RunConfig:
+        return config.with_fees(self.fee_schedule) if self.fee_schedule else config
 
     @property
     def last_fill(self) -> int:
@@ -66,6 +71,9 @@ class State:
             "last_funding_ms": self.last_rate or None,
             "next_funding_ms": self.funding_due,
             "pending": self.pending is not None,
+            "maker_fee": self.fee_schedule.maker if self.fee_schedule else None,
+            "taker_fee": self.fee_schedule.taker if self.fee_schedule else None,
+            "fees_observed_at_ms": self.fee_schedule.observed_at_ms if self.fee_schedule else None,
         }
 
 
@@ -111,6 +119,19 @@ def settle_trade(state: State, config: RunConfig, fill: dict) -> tuple[State, in
 
 def transition(config: RunConfig, state: State, event: str, doc: dict) -> tuple[State, int]:
     kind = doc["kind"]
+    if kind == "fee_schedule":
+        schedule = FeeSchedule(**doc["schedule"])
+        previous = state.fee_schedule or config.fee_schedule
+        require(
+            state.pending is None
+            and schedule.observed_at_ms is not None
+            and event == f"fee-schedule:{schedule.observed_at_ms}"
+            and schedule.observed_at_ms > (previous.observed_at_ms or 0)
+            and doc["source"] == "BINANCE_USDM_COMMISSION_RATE",
+            "unverified or retrograde Paper commission schedule",
+        )
+        return replace(state, fee_schedule=schedule), 0
+    config = state.active_config(config)
     if kind == "intent":
         plan = Plan.parse(doc["plan"])
         require(
@@ -188,13 +209,16 @@ def transition(config: RunConfig, state: State, event: str, doc: dict) -> tuple[
 def replay(config: RunConfig, rows: list, cash: int, signal_targets: dict[int, int]) -> State:
     require(bool(rows), "missing Paper seed")
     first = json.loads(rows[0][3])
+    seed_config = RunConfig(**first["config"])
+    require(config.stream_contract == seed_config.stream_contract, "Paper run identity changed")
+    expected_seed = seed(seed_config, first["origin"], first["funding_due"])
+    # Legacy seed records omit the optional fee metadata fields.
+    expected_seed["config"] = first["config"]
     require(
-        rows[0][1] == "seed"
-        and rows[0][4] == SEED
-        and first == seed(config, first["origin"], first["funding_due"]),
+        rows[0][1] == "seed" and rows[0][4] == SEED and first == expected_seed,
         "invalid Paper config/seed",
     )
-    state = State(first["origin"], first["funding_due"])
+    state = State(first["origin"], first["funding_due"], fee_schedule=seed_config.fee_schedule)
     for _, event, _, body, stored_delta in rows[1:]:
         doc = json.loads(body)
         if doc["kind"] == "intent":

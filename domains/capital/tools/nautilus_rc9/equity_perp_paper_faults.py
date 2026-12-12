@@ -14,7 +14,15 @@ import psycopg
 from equity_perp_paper_service import Session
 
 from ordivon_capital.applications.equity_perp_paper_ledger import readback
-from ordivon_capital.applications.equity_perp_paper_product import Book, Funding, Rules, RunConfig
+from ordivon_capital.applications.equity_perp_paper_product import (
+    SEED,
+    Book,
+    Funding,
+    Rules,
+    RunConfig,
+    minor,
+    number,
+)
 from ordivon_capital.applications.paper_execution_journal import lock_key
 from ordivon_capital.markets.equity_perp_paper_feed import Mark
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS
@@ -143,9 +151,16 @@ def main():
     final = states["resume"]
     assert final == states["verify"]
     assert final["status"] == "VERIFIED" and final["fills"] == 4 and final["lots"] == 0
-    assert final["fees_minor"] == 4_750_000 and final["funding_minor"] == -2_500_000
+    expected_fees = sum(
+        2 * minor(number(config.lot) * number(price) * number(config.taker_fee))
+        for price in ("100", "90")
+    )
+    assert final["fees_minor"] == expected_fees and final["funding_minor"] == -2_500_000
     assert final["settled_rates"] == 2 and final["realized_minor"] == -500_000_000
-    assert final["cash_minor"] == 999_492_750_000
+    assert (
+        final["cash_minor"]
+        == SEED + final["realized_minor"] + final["funding_minor"] - expected_fees
+    )
     print("PERP_PAPER_FAULT_PASS", json.dumps(states, sort_keys=True), flush=True)
 
 
