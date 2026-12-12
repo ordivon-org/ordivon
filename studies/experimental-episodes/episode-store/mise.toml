@@ -2,15 +2,25 @@
 python = "3.15.1"
 uv = "latest"
 
-[tasks.verify]
+[tasks."verify:prepare"]
+description = "Materialize the locked non-editable package and check source quality"
 run = """
 set -euo pipefail
 uv lock --check
 uv sync --locked --no-editable
 uv run --locked --no-sync ruff check .
 uv run --locked --no-sync ruff format --check .
-uv run --locked --no-sync python -m pytest
 """
+
+[tasks.verify]
+description = "Local verification; database and archive tests may be skipped"
+depends = ["verify:prepare"]
+run = "uv run --locked --no-sync python -m pytest"
+
+[tasks."verify:postgres"]
+description = "Complete isolated PostgreSQL qualification; rejects skips and incomplete execution"
+depends = ["verify:prepare"]
+run = "uv run --locked --no-sync python -m pytest --episode-require-complete-suite --strict-config --strict-markers"
 
 [tasks."build:distribution"]
 description = "Build native sdist and wheel; pass --out-dir to select the artifact destination"
