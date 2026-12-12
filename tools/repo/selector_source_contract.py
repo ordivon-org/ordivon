@@ -22,7 +22,7 @@ SELECTOR_INPUTS = (
     "tools/repo/pg_issuer_consumer.py",
     "tools/repo/owners.toml",
     "tools/repo/dependency_contracts.toml",
-    "tools/formal/verify.py",
+    "tools/formal/verify.py", "tools/formal/source-files.json",
     "docs/architecture/structure-r2-transition-r1.json",
     "mise.toml",
 )
