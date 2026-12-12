@@ -23,7 +23,7 @@ Native integration: `mise run data:verify`.
 observations cannot pass if any requested verdict is UNKNOWN or FALSIFIED.
 Its *input list is assumed already selected by exact product/version/port
 identity*; the theorem does not prove that Python's lookup is correct.
-The implementation is `scripts/inspect_federation.py --require-port`,
+The implementation is `ordivon-inspect-federation --repo-root <checkout> --require-port`,
 with a real CLI counterexample in `tests/test_odps_projection.py`:
 the selected manifest is VERIFIED, an unrelated Parquet port is FALSIFIED,
 selected exit is 0, both findings remain visible, while whole-catalog and
@@ -223,7 +223,7 @@ tests and require domain/Persistence/consumer GC evidence before auto-delete.
   assumption under the current contract; reuse the existing
   `IOContract` and sequential refinement lemmas. Passing a file hash
   does not discharge domain semantics or a reader's compatibility guarantee.
-- **Explicit integrity gate:** `scripts/inspect_federation.py` now separates
+- **Explicit integrity gate:** `ordivon-inspect-federation` now separates
   `InspectionCompleted` (ordinary read-only inspection) from
   `AllDistributionsVerified` (`--require-verified`). A catalog with only
   UNKNOWN or no distributions cannot satisfy the latter. This is artifact
