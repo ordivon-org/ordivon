@@ -107,6 +107,12 @@ def native_provider_protocol(monkeypatch, source_id):
 
 @pytest.fixture(autouse=True)
 def source_id(monkeypatch):
+    actual_policy = module._cut_tool_inventory
+    def fixture_policy(repo, cut):
+        if cut in (PREVIOUS, CURRENT):
+            return frozenset(_synthetic_formal_report()[1]["toolBinaries"])
+        return actual_policy(repo, cut)
+    monkeypatch.setattr(module, "_cut_tool_inventory", fixture_policy)
     # Unit tests assert provider and decision logic. One external read-only
     # smoke uses actual Git objects and live GitHub metadata separately.
     monkeypatch.setattr(module, "_exact_commit", lambda sha, **kwargs: sha)
@@ -1529,6 +1535,7 @@ def original_event_git(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((SOURCE.parents[2] / relative).read_bytes())
     names, report = _synthetic_formal_report()
+    report["toolBinaries"]["leanchecker"] = dict(report["toolBinaries"]["lean"], path="/opt/verified/leanchecker")
     for relative in names:
         target = repo / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2059,6 +2066,7 @@ def test_real_pr_merge_formal_artifact_needs_both_exact_git_parents(monkeypatch)
                 ],
             }
 
+    monkeypatch.setattr(module, "_cut_tool_inventory", lambda repo, cut: frozenset(report["toolBinaries"]))
     monkeypatch.setattr(module, "_formal_declared_files", lambda repo, sha: names)
     monkeypatch.setattr(
         module,
@@ -2655,6 +2663,7 @@ def _tool_snap_pair():
         "archiveQualification": "EXACT_ARTIFACT_ID_SHA256_AND_SIZE",
         "originalWorkflowRunAttempt": 1,
         "githubArtifactArchiveDigest": "sha256:" + "e" * 64,
+            "sourceCut": PREVIOUS,
             "originalObservedToolInputs": copy.deepcopy(base),
         },
         {
@@ -3107,3 +3116,82 @@ def test_formal_scope_is_read_at_each_exact_git_cut(tmp_path):
     malformed = commit_scope([verifier, scope, scope])
     with pytest.raises(ValueError):
         module._formal_declared_files(repo, malformed)
+
+
+def test_tool_inventory_comes_from_the_exact_consumer_cut(tmp_path):
+    names, receipt = _synthetic_formal_report()
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    workflow.parent.mkdir(parents=True)
+    for x in names:
+        path = tmp_path / x
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("SOURCE_FILES = " + repr(tuple(names)) if x.endswith("verify.py") else "proof")
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+    git("init", "-q"); git("config", "user.name", "Tool contract"); git("config", "user.email", "ci@example.invalid")
+    def commit_policy(tools):
+        # Keep the actual pinned job, shell, guard, producer and consuming
+        # expression. Only its independently reviewed literal evolves.
+        template = (SOURCE.parents[2] / ".github/workflows/ci.yml").read_text()
+        value = "{" + ", ".join(map(repr, sorted(tools))) + "}"
+        body, count = re.subn(r"(?m)^( +REQUIRED_TOOLS = )[^\n]+", lambda m: m[1] + value, template)
+        assert count == 1
+        workflow.write_text(body)
+        git("add", "."); git("commit", "-qm", "Scoped tool requirement")
+        return git("rev-parse", "HEAD")
+    eight = dict(receipt["toolBinaries"])
+    nine = dict(eight, leanchecker={**eight["lean"], "path": "/opt/verified/leanchecker"})
+    old, new = commit_policy(eight), commit_policy(nine)
+    workflow.write_text("not an authority: dirty current workflow")
+    for cut, valid, invalid in ((old, eight, nine), (new, nine, eight)):
+        payload = dict(receipt, sourceCut=cut, sourceBlobs={n:git("rev-parse", cut + ":" + n) for n in names})
+        positive = module.inspect_historical_formal_report(
+            repo=tmp_path, source_sha=cut, report=dict(payload, toolBinaries=valid))
+        assert positive["reportedToolEntrypoints"] == len(valid)
+        assert positive["proofReuseAdmissible"] is False
+        with pytest.raises(ValueError, match="tool inventory mismatch"):
+            module.inspect_historical_formal_report(repo=tmp_path, source_sha=cut,
+                                                   report=dict(payload, toolBinaries=invalid))
+
+
+def test_bystander_job_cannot_declare_the_archived_preflight_contract(tmp_path):
+    template = (SOURCE.parents[2] / ".github/workflows/ci.yml").read_text()
+    fake = ("  root-preflight:\n    name: repo-preflight\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - name: Verify changed core Formal source\n"
+            "        shell: bash\n        run: echo no-native-check\n  bystander:\n")
+    assert template.count("\n  root-preflight:\n") == 1
+    scope = tmp_path / ".github/workflows/ci.yml"
+    scope.parent.mkdir(parents=True)
+    scope.write_text(template.replace("\n  root-preflight:\n", "\n" + fake, 1))
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+    git("init", "-q"); git("config", "user.name", "Scope test"); git("config", "user.email", "ci@example.invalid")
+    git("add", "."); git("commit", "-qm", "Irrelevant receipt script")
+    with pytest.raises(ValueError, match="validator"):
+        module._cut_tool_inventory(tmp_path, git("rev-parse", "HEAD"))
+    assert template.count("set(tools) == REQUIRED_TOOLS") == 1
+    scope.write_text(template.replace("set(tools) == REQUIRED_TOOLS", "isinstance(tools, dict)"))
+    git("add", "."); git("commit", "-qm", "Unconsumed declaration")
+    with pytest.raises(ValueError, match="validator"):
+        module._cut_tool_inventory(tmp_path, git("rev-parse", "HEAD"))
+
+
+
+def test_comparison_admits_each_inventory_only_at_its_own_cut(monkeypatch):
+    previous, current = _tool_snap_pair()
+    old = previous["originalObservedToolInputs"]["toolBinaries"]
+    now = current["tools"]["toolBinaries"]
+    now["leanchecker"] = {**now["lean"], "path": "/ci/tools/leanchecker"}
+    eight, nine = frozenset(old), frozenset(now)
+    monkeypatch.setattr(module, "_cut_tool_inventory", lambda repo, sha: nine if sha == CURRENT else eight)
+    added = _compare_tool_snapshots(monkeypatch, previous, current)
+    assert added["standing"] == "CHANGED_DECLARED_TOOL_INVENTORY"
+    assert added["addedToolEntrypoints"] == ["leanchecker"] and not added["removedToolEntrypoints"]
+    assert not added["proofReuseAdmissible"]
+    old["leanchecker"] = dict(now["leanchecker"])
+    rejected = _compare_tool_snapshots(monkeypatch, previous, current)
+    assert rejected["reason"] == "OBSERVED_INVENTORY_DIFFERS_FROM_ITS_DECLARATION"
+    monkeypatch.setattr(module, "_cut_tool_inventory", lambda repo, sha: nine)
+    assert _compare_tool_snapshots(monkeypatch, previous, current)["standing"] == "MATCHED_SCOPED_TOOL_OBSERVATIONS"
+    del now["leanchecker"]
+    assert _compare_tool_snapshots(monkeypatch, previous, current)["standing"] == "UNKNOWN_TOOL_INPUT_OBSERVATION"

@@ -13,6 +13,7 @@ import ast
 import json
 import re
 import subprocess
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,8 @@ from formal_github_origin import (
 )
 from formal_github_origin import (
     ORIGIN_QUALIFICATION,
+    WORKFLOW,
+    regular_git_blob,
     artifact_identity,
     git_witness,
     qualify_origin,
@@ -250,8 +253,50 @@ def declared_formal_source_delta(
     }
 
 
+def _cut_tool_inventory(repo: Path, cut: str) -> frozenset[str]:
+    """Read the executable receipt validator's literal; never run historical code."""
+    blob = regular_git_blob(repo, cut, WORKFLOW)
+    workflow = git_native(repo, "--no-replace-objects", "cat-file", "blob", blob)
+    pattern = r"""(?ms)^(?P<indent> *)python3 - "\$receipt" <<'PY'\n(?P<body>.*?)^(?P=indent)PY[ ]*$"""
+    try:
+        import yaml  # Optional archive inspection; shared with the existing GitHub CI tooling.
+    except ModuleNotFoundError as exc:
+        raise ValueError("historical Formal report workflow validator requires PyYAML") from exc
+    try:
+        lane = yaml.safe_load(workflow)["jobs"]["root-preflight"]
+        steps = [step for step in lane["steps"] if step.get("name") == "Verify changed core Formal source"]
+        if (lane.get("name") != "repo-preflight" or len(steps) != 1 or steps[0].get("shell") != "bash"
+                or steps[0].get("if") != "steps.affected.outputs.formal == 'true'"
+                or not isinstance(steps[0].get("run"), str)):
+            raise ValueError("historical Formal report workflow validator step is unsupported")
+    except (yaml.YAMLError, AttributeError, TypeError, KeyError) as exc:
+        raise ValueError("historical Formal report workflow validator structure is unsupported") from exc
+    blocks = list(re.finditer(pattern, steps[0]["run"]))
+    if len(blocks) != 1:
+        raise ValueError("historical Formal report workflow validator is not uniquely identifiable")
+    try:
+        body = ast.parse(textwrap.dedent(blocks[0]["body"])).body
+    except SyntaxError as exc:
+        raise ValueError("historical Formal report validator source is unsupported") from exc
+    consumers = [n for n in body if isinstance(n, ast.FunctionDef) and n.name == "qualified_report"]
+    if (len(consumers) != 1 or not any(isinstance(n, ast.Compare) and
+            ast.unparse(n) == "set(tools) == REQUIRED_TOOLS" for n in ast.walk(consumers[0]))):
+        raise ValueError("historical Formal report validator has no native tool inventory check")
+    nodes = [n.value for n in body
+             if isinstance(n, ast.Assign) and len(n.targets) == 1
+             and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "REQUIRED_TOOLS"]
+    if len(nodes) != 1 or not isinstance(nodes[0], ast.Set):
+        raise ValueError("historical Formal report lacks a literal tool inventory")
+    members = [n.value for n in nodes[0].elts if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    if (len(members) != len(nodes[0].elts) or len(set(members)) != len(members)
+            or not {"z3", "alloy"} <= set(members)
+            or not all(re.fullmatch(r"[a-z0-9-]+", name) for name in members)):
+        raise ValueError("historical Formal report tool inventory unsupported")
+    return frozenset(members)
+
+
 def inspect_historical_formal_report(
-    *, repo: Path, source_sha: str, report: dict[str, Any]
+    *, repo: Path, source_sha: str, report: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind local historical report contents to immutable Git inputs only.
 
@@ -303,16 +348,9 @@ def inspect_historical_formal_report(
     ):
         raise ValueError("historical Formal report probe inventory invalid")
     tools = report.get("toolBinaries")
-    if not isinstance(tools, dict) or set(tools) != {
-        "lean",
-        "z3",
-        "cvc5",
-        "verus",
-        "dafny",
-        "kani",
-        "quint",
-        "alloy",
-    }:
+    # Do not let a submitted report choose its own required membership.
+    expected_tools = _cut_tool_inventory(repo, source_sha)
+    if not isinstance(tools, dict) or set(tools) != expected_tools:
         raise ValueError("historical Formal report tool inventory mismatch")
     for record in tools.values():
         if (
@@ -643,6 +681,11 @@ def fetch_original_formal_report(
     result = inspect_historical_formal_report(
         repo=Path.cwd(), source_sha=execution_sha, report=payload,
     )
+    if origin is not None and origin["workflowSha"] != execution_sha:
+        # An independently attested workflow from a different cut must agree
+        # as well; a mismatched policy is not a path around the source contract.
+        if _cut_tool_inventory(Path.cwd(), origin["workflowSha"]) != set(payload["toolBinaries"]):
+            raise ValueError("historical Formal report original workflow tool inventory mismatch")
     original_run()
     result["originalCheckRunId"] = check["checkRunId"]
     result["originalWorkflowRunId"] = run_id
@@ -879,11 +922,21 @@ def compare_original_formal_tool_inputs(
         return result
     changed: list[str] = []
     changed_fields: dict[str, list[str]] = {}
+    try:
+        prior_tools = _cut_tool_inventory(Path.cwd(), historical_receipt["sourceCut"])
+        current_tools = _cut_tool_inventory(Path.cwd(), target_source_cut)
+    except (KeyError, ValueError, OSError, SyntaxError, subprocess.CalledProcessError):
+        return {**result, "reason": "ORIGINAL_OR_CURRENT_TOOL_POLICY_NOT_QUALIFIED"}
+    prev, now = old.get("toolBinaries"), new.get("toolBinaries")
+    if (not isinstance(prev, dict) or set(prev) != prior_tools
+            or not isinstance(now, dict) or set(now) != current_tools):
+        return {**result, "reason": "OBSERVED_INVENTORY_DIFFERS_FROM_ITS_DECLARATION"}
+    if prior_tools != current_tools:
+        return {**result, "standing": "CHANGED_DECLARED_TOOL_INVENTORY",
+                "addedToolEntrypoints": sorted(current_tools - prior_tools),
+                "removedToolEntrypoints": sorted(prior_tools - current_tools)}
     for family, members in (
-        (
-            "toolBinaries",
-            {"lean", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy"},
-        ),
+        ("toolBinaries", current_tools),
         ("toolResources", {"alloyAppJar", "alloyJvm"}),
     ):
         prev, now = old.get(family), new.get(family)
