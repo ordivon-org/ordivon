@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import os
+import re
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -221,39 +221,27 @@ def owners_for_paths(
     return tuple(selected)
 
 
-def _formal_source_files() -> frozenset[str]:
-    """Read the Formal producer's literal SOURCE_FILES, without importing or executing it.
+FORMAL_SCOPE = "tools/formal/source-files.json"
 
-    There is one declaration of qualified proof inputs. The selector fails
-    closed if this declaration stops being a static literal tuple.
-    """
-    source = MANIFEST_PATH.resolve().parents[2] / "tools/formal/verify.py"
-    tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
-    values = [
-        statement.value
-        for statement in tree.body
-        if isinstance(statement, ast.Assign)
-        and any(
-            isinstance(target, ast.Name) and target.id == "SOURCE_FILES"
-            for target in statement.targets
-        )
-    ]
-    if len(values) != 1:
-        raise ValueError("Formal verifier must own exactly one literal SOURCE_FILES declaration")
-    paths = ast.literal_eval(values[0])
-    if (
-        not isinstance(paths, tuple)
-        or not paths
-        or not all(isinstance(path, str) and path and path == _normalize(path)
-                   for path in paths)
-        or len(set(paths)) != len(paths)
-    ):
-        raise ValueError("Formal SOURCE_FILES must be unique canonical relative paths")
-    return frozenset(paths)
+
+def parse_formal_scope(text: str) -> tuple[str, ...]:
+    rows = json.loads(text)
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 1000
+            or any(not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", p)
+                   or any(part in {"", ".", ".."} for part in p.split("/")) for p in rows)
+            or len(set(rows)) != len(rows)
+            or not {"tools/formal/verify.py", "tools/formal/source-files.json"} <= set(rows)):
+        raise ValueError("invalid or incomplete Formal source scope")
+    return tuple(rows)
+
+
+def _formal_source_files() -> frozenset[str]:
+    source = MANIFEST_PATH.resolve().parents[2] / FORMAL_SCOPE
+    return frozenset(parse_formal_scope(source.read_text(encoding="utf-8")))
 
 
 def requires_core_formal_verification(paths: Iterable[str]) -> bool:
-    """Select existing Formal gate from its producer-owned exact SOURCE_FILES.
+    """Select the Formal gate from the reviewed input declaration.
 
     Broad tools/formal edits retain their existing gate. All other paths are
     admitted only when present in the authoritative source readset; no second
