@@ -35,7 +35,14 @@ def _validate_host_snapshot_strings(values: list[str]) -> list[str]:
 
 
 @with_config(ConfigDict(extra="forbid"))
+class WorkGoalContinuation(TypedDict):
+    obligationSetDigest: Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
+    remainingRounds: Annotated[int, Field(strict=True, ge=0, le=1_000_000)]
+
+
+@with_config(ConfigDict(extra="forbid"))
 class WorkSnapshotInput(TypedDict):
+    goalContinuation: NotRequired[WorkGoalContinuation | None]
     objective: Annotated[str, Field(min_length=1, max_length=4096)]
     frontier: Annotated[str, Field(min_length=1, max_length=4096)]
     established: NotRequired[

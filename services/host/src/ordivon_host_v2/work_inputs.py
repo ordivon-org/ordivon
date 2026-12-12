@@ -23,6 +23,19 @@ class WorkRelationKind(StrEnum):
     RELATES_TO = "relates_to"
 
 
+class WorkGoalContinuation(BaseModel):
+    """Opt-in frozen goal and finite coordination-round budget, not effect authority."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    obligation_set_digest: str = Field(
+        alias="obligationSetDigest", pattern=r"^sha256:[0-9a-f]{64}$"
+    )
+    remaining_rounds: int = Field(
+        alias="remainingRounds", strict=True, ge=0, le=1_000_000
+    )
+
+
 class WorkSnapshotInput(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -34,6 +47,9 @@ class WorkSnapshotInput(BaseModel):
     constraints: list[str] = Field(default_factory=list, max_length=128)
     next_actions: list[str] = Field(default_factory=list, max_length=128, alias="nextActions")
     reference_refs: list[str] = Field(default_factory=list, max_length=256, alias="referenceRefs")
+    goal_continuation: WorkGoalContinuation | None = Field(
+        default=None, alias="goalContinuation", exclude_if=lambda value: value is None
+    )
 
     @field_validator("objective", "frontier")
     @classmethod
@@ -60,7 +76,7 @@ class WorkSnapshotInput(BaseModel):
         return values
 
     def canonical_payload(self) -> dict[str, Any]:
-        return {
+        payload = {
             "objective": self.objective,
             "frontier": self.frontier,
             "established": list(self.established),
@@ -70,6 +86,40 @@ class WorkSnapshotInput(BaseModel):
             "nextActions": list(self.next_actions),
             "referenceRefs": list(self.reference_refs),
         }
+        if self.goal_continuation is not None:
+            payload["goalContinuation"] = self.goal_continuation.model_dump(
+                mode="json", by_alias=True
+            )
+        return payload
+
+
+def validate_goal_continuation(
+    predecessor: dict[str, Any], successor: WorkSnapshotInput, state: WorkState
+) -> None:
+    """Enforce only Host coordination continuity; evidence remains owner-verified.
+
+    A legacy Work may opt in at an open revision. Once opted in, the exact
+    objective and obligation set are frozen and each new non-abandoning
+    revision spends one round. A zero budget permits abandonment, not another
+    open or completed revision. Idempotent replays are handled by WorkStore.
+    """
+    previous = predecessor.get("goalContinuation")
+    current = successor.goal_continuation
+    if previous is None:
+        return
+    frozen = WorkGoalContinuation.model_validate(previous)
+    if current is None:
+        raise ValueError("frozen goal continuation cannot be removed")
+    if (
+        successor.objective != predecessor["objective"]
+        or current.obligation_set_digest != frozen.obligation_set_digest
+    ):
+        raise ValueError("frozen objective or obligation set changed")
+    expected = max(0, frozen.remaining_rounds - 1)
+    if frozen.remaining_rounds == 0 and state is not WorkState.ABANDONED:
+        raise ValueError("goal coordination budget exhausted")
+    if current.remaining_rounds != expected:
+        raise ValueError("goal coordination round must consume exactly one remaining slot")
 
 
 class WorkCreateInput(BaseModel):

@@ -23,6 +23,7 @@ from .work_inputs import (
     WorkRelationInput,
     WorkSnapshotInput,
     WorkState,
+    validate_goal_continuation,
 )
 from .work_queries import WorkReadQueries, read_work_in_tx
 from .work_receipt_roots import claim_work_receipt
@@ -239,6 +240,11 @@ class WorkStore(HostPostgresConnections):
                 raise WorkSnapshotPreconditionFailed(
                     work_ref, expected_revision, current_revision, current["state"], request_digest
                 )
+            predecessor = read_work_in_tx(conn, work_ref, expected_revision)
+            try:
+                validate_goal_continuation(predecessor["snapshot"], snapshot, state)
+            except ValueError as error:
+                raise InvalidArgumentError(str(error)) from error
             updated = conn.execute(
                 "UPDATE works SET state=%s,current_revision=%s,current_snapshot_digest=%s,updated_at=clock_timestamp() "
                 "WHERE work_ref=%s AND current_revision=%s AND state='open' RETURNING work_ref",
