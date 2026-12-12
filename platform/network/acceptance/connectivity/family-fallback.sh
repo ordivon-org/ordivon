@@ -7,8 +7,11 @@ U6=network-v2-family-http6-$SUFFIX.service
 S4=network-v2-family-pref4-$SUFFIX.service
 S6=network-v2-family-pref6-$SUFFIX.service
 cleanup(){
-  systemctl stop "$S4" "$S6" "$U4" "$U6" >/dev/null 2>&1 || true
-  systemctl reset-failed "$S4" "$S6" "$U4" "$U6" >/dev/null 2>&1 || true
+  local unit
+  for unit in "$S4" "$S6" "$U4" "$U6"; do
+    systemctl stop "$unit" >/dev/null 2>&1 || true
+    systemctl reset-failed "$unit" >/dev/null 2>&1 || true
+  done
   rm -rf "$TMP"
 }
 trap cleanup EXIT

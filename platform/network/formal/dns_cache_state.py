@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Z3 inductive DNS cache/parallel-upstream safety model and native-source admission.
 
-Scope: one cacheable A record key, two independent upstream liveness bits,
-integer TTL, and one continuously running dnsproxy process. Models bounded
+Scope: A and AAAA cacheable keys composed from a one-key transition,
+two shared upstream liveness bits, integer TTL, and one continuously
+running dnsproxy process. Models bounded
 semantic transitions at unbounded logical time; Z3 checks an *arbitrary*
 inductive step (not a hand-picked finite trace). Upstream response validity,
 scheduler fairness, network transport, dnsproxy implementation refinement and
@@ -60,6 +61,7 @@ def assert_source_admission() -> None:
     if not all(x in fixture for x in ('--upstream-mode parallel', '--cache', 'systemctl stop "$UP"',
                                        'all_upstreams_down_uncached_servfail=PASS',
                                        'cache_expiry_fail_closed=PASS',
+                                       'a_aaaa_cache_keys_independent=PASS',
                                        'dns_upstream_recovery_without_dnsproxy_restart=PASS',
                                        'proxy_pid_after', 'proxy_pid_before')):
         raise ContractViolation("native fault acceptance missing source-side witness")
@@ -147,6 +149,31 @@ def prove(name: str, assumptions: list[z3.BoolRef], bad: z3.BoolRef,
         print(f"REFUTATION={name}:SAT")
 
 
+def prove_independent_record_families() -> None:
+    # The two keys share upstream state and elapsed time but have separate
+    # remaining TTLs. Reuse the one-key transition rather than copy its rules.
+    for family in ("A", "AAAA"):
+        selected = state(f"{family}_selected")
+        other = state(f"{family}_other")
+        paused = state(f"{family}_selected_after_elapsed")
+        other_paused = state(f"{family}_other_after_elapsed")
+        response = state(f"{family}_response")
+        elapsed = z3.Int(f"{family}_elapsed")
+        premises = [
+            wellformed(selected), wellformed(other),
+            z3.Not(selected.up0), z3.Not(selected.up1),
+            other.up0 == selected.up0, other.up1 == selected.up1,
+            tick(selected, paused, elapsed), tick(other, other_paused, elapsed),
+            paused.ttl == 0, other_paused.ttl > 0,
+        ]
+        prove(f"{family}_cannot_borrow_other_cache_entry",
+              [*premises, query(paused, response, z3.BoolVal(True))],
+              response.response == ANSWER)
+        prove(f"{family}_cross_family_cache_mutant",
+              [*premises, query(other_paused, response, z3.BoolVal(True))],
+              response.response == ANSWER, expected=z3.sat)
+
+
 def main() -> None:
     assert_source_admission()
     s, t = state("s"), state("t")
@@ -199,6 +226,8 @@ def main() -> None:
            query(s, t, z3.BoolVal(True), mutant_stale=True)],
           t.response == ANSWER, expected=z3.sat)
 
+    prove_independent_record_families()
+
     print(json.dumps({
         "kind": "ordivon.network.dns-cache-upstream-formal",
         "standing": "PROVED_WITHIN_ABSTRACTION",
@@ -210,13 +239,14 @@ def main() -> None:
             "all-upstream-outage-expired-cache-no-serve",
             "valid-cache-partial-failure-allowed",
             "single-upstream-survival",
+            "expired-A-or-AAAA-cannot-borrow-other-family-valid-cache",
             "post-recovery-new-query-no-proxy-restart",
         ],
-        "mutation": "stale-response SAT counterexample",
+        "mutation": "stale-response and cross-family-cache SAT counterexamples",
         "sourceBound": ["network-v2-dnsproxy.service", "acceptance/dns/upstream-resilience.sh"],
         "assumptions": [
             "two independent upstream liveness booleans",
-            "one cacheable known A query with TTL=2 in acceptance fixture",
+            "two cacheable A and AAAA keys with independent TTLs, bounded by the fixture TTL=2",
             "upstream replies truthful when reachable",
             "request executes fairly after recovery",
             "cache-optimistic disabled; no stale-cache serving",

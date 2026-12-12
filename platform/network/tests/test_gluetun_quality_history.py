@@ -1,4 +1,5 @@
 """Consumer-probe backed VPN history and no-false-standby counterexamples."""
+import json
 from datetime import datetime,timedelta,timezone
 import importlib.util
 from pathlib import Path
@@ -37,17 +38,30 @@ def evidence(segment,now=t()):
 
 def test_endpoint_catalog_and_stable_session_requires_dwell():
     raw='{"surfshark":{"servers":[{"vpn":"wireguard","ips":["192.0.2.1"],"country":"Japan"},{"vpn":"wireguard","ips":["192.0.2.2"],"country":"Mexico"}]}}'
-    m=history.endpoint_countries(raw)
-    assert history.endpoint_hostnames(raw).get("192.0.2.1")==""  # fixture does not claim a hostname
-    assert m["192.0.2.1"]=="Japan"
+    countries, hosts = history.endpoint_identities(raw)
+    assert hosts["192.0.2.1"] == ""  # fixture does not claim a hostname
+    assert countries["192.0.2.1"] == "Japan"
     rawlog=("\n".join([
      "2026-11-13T12:00:00Z INFO [wireguard] Connecting to 192.0.2.1:51820",
      "2026-11-13T12:01:00Z INFO [wireguard] Connecting to 192.0.2.2:51820",
      "2026-11-13T14:00:00Z INFO [wireguard] Connecting to 192.0.2.1:51820",
     ]))
-    result=history.segments(rawlog,m,t())
+    result = history.segments(rawlog, countries, t())
     assert len(result)==2 and result[0].country=="Mexico"
     assert result[0].minutes==119.0
+
+def test_catalog_country_and_hostname_conflicts_are_independent():
+    items = [
+        {"vpn": "wireguard", "ips": ["192.0.2.1"], "country": "Japan", "hostname": "a.example"},
+        {"vpn": "wireguard", "ips": ["192.0.2.1"], "country": "Japan", "hostname": "b.example"},
+        {"vpn": "wireguard", "ips": ["192.0.2.2"], "country": "Japan", "hostname": "a.example"},
+        {"vpn": "wireguard", "ips": ["192.0.2.2"], "country": "Malaysia", "hostname": "a.example"},
+        {"vpn": "openvpn", "ips": ["192.0.2.3"], "country": "Malaysia", "hostname": "c.example"},
+    ]
+    countries, hosts = history.endpoint_identities(json.dumps({"surfshark": {"servers": items}}))
+    assert countries == {"192.0.2.1": "Japan", "192.0.2.2": None}
+    assert hosts == {"192.0.2.1": None, "192.0.2.2": "a.example"}
+
 
 def test_history_does_not_promote_hot_backup():
     e=evidence(seg(),t())
