@@ -6,8 +6,12 @@ uv = "latest"
 run = """
 set -euo pipefail
 uv lock --check
-uv sync --locked
+uv sync --locked --no-editable
 uv run --locked --no-sync ruff check .
 uv run --locked --no-sync ruff format --check .
 uv run --locked --no-sync python -m pytest
 """
+
+[tasks."build:distribution"]
+description = "Build native sdist and wheel; pass --out-dir to select the artifact destination"
+run = "uv build"
