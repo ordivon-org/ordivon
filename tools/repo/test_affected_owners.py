@@ -156,6 +156,7 @@ class AffectedOwnersTests(unittest.TestCase):
         # The root repo:ci always checks the repository source tools.
         # Composition additionally *executes* the source-history producer.
         source = "tools/repo/source_history_legos.py"
+        self.assertEqual(self.names("tools/repo/source_content_facets.py"), ["composition"])
         self.assertEqual(self.names(source), ["composition"])
         self.assertEqual(self.queue_tasks(source), ["composition:verify"])
         self.assertEqual(

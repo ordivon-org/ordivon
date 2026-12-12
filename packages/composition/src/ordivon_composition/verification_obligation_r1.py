@@ -529,6 +529,7 @@ def _requalify_git_source_delta(repo: Path, delta: dict[str, Any]) -> dict[str, 
             relatives = (
                 "tools/repo/source_history_legos.py",
                 "tools/repo/affected_owners.py",
+                "tools/repo/source_content_facets.py",
             )
             tree_entry = subprocess.run(
                 [
