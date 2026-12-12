@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Empty, Queue
@@ -28,24 +27,6 @@ from ordivon_experimental_episode_store.ingest import (
     ingest_file,
     read_committed_ingest_source,
 )
-
-
-@pytest.fixture
-def pg_dsn() -> str:
-    dsn = os.environ.get("ORDIVON_EPISODE_PG_TEST_DSN")
-    if not dsn:
-        pytest.skip("separate disposable Episode PostgreSQL test DSN is required")
-    with psycopg.connect(dsn) as conn:
-        dbname = conn.execute("SELECT current_database()").fetchone()[0]
-        if dbname != "ordivon_episode_test":
-            raise ValueError(
-                "PG tests require a dedicated disposable ordivon_episode_test DB"
-            )
-        assert (
-            conn.execute("SELECT to_regclass('projection_ingests')").fetchone()[0]
-            is not None
-        ), "Alembic migration required"
-    return dsn
 
 
 def input_file(tmp_path: Path, name: str) -> Path:

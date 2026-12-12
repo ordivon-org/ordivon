@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -26,31 +24,8 @@ from ordivon_experimental_episode_store.aip_readback import (
 )
 from ordivon_experimental_episode_store.ingest import EpisodeStoreError
 
-
-@pytest.fixture
-def pg_dsn() -> str:
-    dsn = os.environ.get("ORDIVON_EPISODE_PG_TEST_DSN")
-    if not dsn:
-        pytest.skip("disposable Episode PostgreSQL test DSN is required")
-    with psycopg.connect(dsn) as conn:
-        if (
-            conn.execute("SELECT current_database()").fetchone()[0]
-            != "ordivon_episode_test"
-        ):
-            raise ValueError("only disposable ordivon_episode_test is allowed")
-    return dsn
-
-
 UUID = "00000000-0000-4000-8000-000000000001"
 SOURCE_ENTRY = f"synthetic-aip-{UUID}/data/objects/episode-source.jsonl"
-
-
-@pytest.fixture
-def native_7z() -> str:
-    executable = shutil.which("7z")
-    if executable is None:
-        pytest.skip("upstream 7z is required for native archive acceptance")
-    return executable
 
 
 def synthetic_archive(
