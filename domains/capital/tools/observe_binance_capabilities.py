@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import runpy
 from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal
@@ -34,7 +35,7 @@ def rule(row):
     return None
 
 
-def usdm(bound, precheck):
+def usdm(bound, precheck, symbols):
     from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
     from ordivon_capital.trading.binance_usdm_private_capture import _open_observer
 
@@ -42,9 +43,9 @@ def usdm(bound, precheck):
     permission = probe_or_unavailable(bound, proxy_host="127.0.0.1")
     signed, account = observe(lambda: c.account_information_v3(recv_window=5000))
     _, info = observe(c.exchange_information)
-    _, mode = observe(lambda: c.get_current_position_mode(recv_window=5000))
-    out = {}
-    for sym in ("DOGEUSDT", "SNDKUSDT"):
+    _, mode = observe(lambda: c.futures_account_configuration(recv_window=5000))
+    out = {"ACCOUNT": {"accountRead": signed}}
+    for sym in symbols:
         rec = next((r for r in (info or {}).get("symbols", []) if r["symbol"] == sym), {})
         position_read, rows = observe(
             lambda: c.position_information_v3(symbol=sym, recv_window=5000)
@@ -52,14 +53,37 @@ def usdm(bound, precheck):
         position = (
             any(Decimal(r["position_amt"]) != 0 for r in rows) if isinstance(rows, list) else None
         )
+        orders, open_rows = observe(lambda: c.current_all_open_orders(symbol=sym, recv_window=5000))
+        algo, algo_rows = observe(
+            lambda: c.current_all_algo_open_orders(symbol=sym, recv_window=5000)
+        )
+        trades, _ = observe(lambda: c.account_trade_list(symbol=sym, limit=10, recv_window=5000))
+        income, _ = observe(lambda: c.get_income_history(symbol=sym, limit=10, recv_window=5000))
+        available = (account or {}).get("available_balance")
+        legs = None
+        if isinstance(rows, list):
+            legs = sorted({r["position_side"] for r in rows if Decimal(r["position_amt"]) != 0})
         stage = {
             "accountRead": signed,
             "positionRead": position_read,
+            "recentTradesRead": trades,
+            "recentIncomeRead": income,
+            "openOrdersRead": orders,
+            "algoOrdersRead": algo,
+            "openOrderCount": len(open_rows) if isinstance(open_rows, list) else None,
+            "algoOrderCount": len(algo_rows) if isinstance(algo_rows, list) else None,
+            "positionSides": legs,
+            "hedgeMode": (mode or {}).get("dual_side_position"),
+            "multiAsset": (mode or {}).get("multi_assets_margin"),
+            "positiveMargin": Decimal(available) > 0 if available is not None else None,
+            "credentialClass": permission.get("class"),
+            "underlyingType": rec.get("underlying_type"),
+            "contractType": rec.get("contract_type"),
             "hasPosition": position,
             "minimum": rule(rec),
             "marketStatus": rec.get("status"),
             "tradeGrant": permission.get("observed", {}).get("enableFutures"),
-            "accountCanTrade": (account or {}).get("can_trade"),
+            "accountCanTrade": (mode or {}).get("can_trade"),
         }
         if (
             precheck
@@ -100,7 +124,7 @@ def usdm(bound, precheck):
     return out
 
 
-def spot(bound, precheck):
+def spot(bound, precheck, symbols):
     from binance_common.utils import send_request
     from binance_sdk_spot.spot import ConfigurationRestAPI, Spot
 
@@ -117,7 +141,7 @@ def spot(bound, precheck):
     c._session.trust_env = False
     signed, account = observe(lambda: c.get_account(omit_zero_balances=True))
     out = {}
-    for sym in ("BTCUSDT", "KORUBUSDT"):
+    for sym in symbols:
         _, info = observe(lambda: c.exchange_info(symbol=sym))
         rows = (info or {}).get("symbols", [])
         rec = rows[0] if rows else {}
@@ -155,7 +179,7 @@ def spot(bound, precheck):
             signer=c._signer,
         )
     )
-    out["ACCOUNT"] = {"openOrdersRead": read}
+    out["ACCOUNT"] = {"openOrdersRead": read, "accountRead": signed}
     return out
 
 
@@ -163,7 +187,15 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("product", choices=["spot", "usdm"])
     p.add_argument("--test-one-usdt", action="store_true")
+    p.add_argument("--symbol", action="append", default=[])
     args = p.parse_args()
+    symbols = list(dict.fromkeys(args.symbol))
+    if len(symbols) > 8 or any(
+        not re.fullmatch("[A-Z0-9]{2,40}", s) or s == "ACCOUNT" for s in symbols
+    ):
+        p.error("expected at most eight uppercase venue symbols")
+    if args.test_one_usdt and not symbols:
+        symbols = ["DOGEUSDT" if args.product == "usdm" else "BTCUSDT"]
     capital = Path(__file__).resolve().parents[1]
     policy = json.loads((capital / "config/live_test_account_policy.json").read_text())
     if args.test_one_usdt and (
@@ -179,5 +211,6 @@ if __name__ == "__main__":
             name, cfg["authorities"][name], cfg, binding["NETWORK"] / "consumers/finance/config"
         )
     bound = Path(policy["venues"]["BINANCE"]["observerCredential"])
-    data = (spot if args.product == "spot" else usdm)(bound, args.test_one_usdt)
-    print(json.dumps({"observedAt": datetime.now(UTC).isoformat(), "instruments": data}))
+    observed = datetime.now(UTC).isoformat()
+    data = (spot if args.product == "spot" else usdm)(bound, args.test_one_usdt, symbols)
+    print(json.dumps({"observedAt": observed, "instruments": data}))

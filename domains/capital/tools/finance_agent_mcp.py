@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -28,19 +29,43 @@ server.tool(annotations=catalog_read)(finance_list_instruments)
 server.tool(annotations=catalog_read)(finance_catalog_status)
 server.tool(annotations=catalog_read)(finance_equity_perp_paper_recovery)
 Product = Literal["spot", "bstock", "usd_m", "equity_perp", "us_equity", "options", "coin_m"]
-Action = Literal["account_read", "open_orders_read", "open", "close", "buy", "sell", "order_test"]
-SAMPLES = {
-    "spot": ("spot", "BTCUSDT"),
-    "bstock": ("spot", "KORUBUSDT"),
-    "usd_m": ("usdm", "DOGEUSDT"),
-    "equity_perp": ("usdm", "SNDKUSDT"),
-    "us_equity": ("spot", "ACCOUNT"),
-    "options": (None, None),
-    "coin_m": (None, None),
+Action = Literal[
+    "account_read",
+    "open_orders_read",
+    "recent_trades_read",
+    "recent_income_read",
+    "algo_orders_read",
+    "position_read",
+    "open",
+    "close",
+    "buy",
+    "sell",
+    "open_long",
+    "open_short",
+    "close_long",
+    "close_short",
+    "cancel_order",
+    "cancel_algo",
+    "order_test",
+]
+Symbol = Annotated[str, Field(pattern=r"^[A-Z0-9]{2,40}$")]
+FAMILIES = {
+    "spot": "spot",
+    "bstock": "spot",
+    "us_equity": "spot",
+    "usd_m": "usdm",
+    "equity_perp": "usdm",
 }
 
 
 Reason = Literal[
+    "SYMBOL_REQUIRED",
+    "SYMBOL_PRODUCT_MISMATCH",
+    "NO_FREE_MARGIN",
+    "ACCOUNT_TRADE_DISABLED",
+    "NON_COMPLIANT_CREDENTIAL",
+    "INSTRUMENT_NOT_TRADING",
+    "POSITION_SIDE_REQUIRED",
     "NO_REGISTERED_PRODUCT_ROUTE",
     "STALE_OBSERVATION",
     "NO_USABLE_OBSERVATION",
@@ -52,7 +77,10 @@ Reason = Literal[
     "GENERAL_ORDER_NOT_ADMITTED",
     "PROVIDER_WRITER_UNBOUND",
     "EFFECT_VERIFIER_UNAVAILABLE",
-    "GENERAL_EXTERNAL_WRITER_UNIMPLEMENTED",
+    "WRITE_AUTHORITY_UNVERIFIED",
+    "CLOCK_RECHECK_REQUIRED",
+    "NO_OBSERVED_OPEN_ORDER",
+    "TRADE_GRANT_DISABLED",
     "ABOVE_STANDING_OWNER_CAP",
     "BELOW_VENUE_MINIMUM",
     "NO_POSITION_OR_FREE_BASE_TO_CLOSE",
@@ -66,19 +94,43 @@ def worker_env(*allowed):
     }
 
 
+class PaperRun(BaseModel):
+    symbol: str
+    stream: str
+    signal: str
+    unit: Decimal
+    clipLots: int
+    mode: Literal["TECHNICAL_PAPER", "RECOVERY_ONLY"]
+
+
 class Catalog(EffectPolicy):
     products: list[Product]
     actions: list[Action]
-    paperEquityPerpetuals: list[str]
+    paperEquityPerpetuals: list[PaperRun]
 
 
 @server.tool()
 def finance_discover() -> Catalog:
     """Discover supported queries, Paper strategy and current owner policy."""
+    from ordivon_capital.applications.equity_perp_paper_product import RunConfig
+
+    runs = []
+    for sym in registered_equity_perpetuals():
+        cfg = RunConfig.load(ROOT / "config/equity_perp_paper" / (sym + ".json"))
+        runs.append(
+            PaperRun(
+                symbol=sym,
+                stream=cfg.stream,
+                signal=cfg.signal,
+                unit=Decimal(cfg.lot),
+                clipLots=cfg.clip_lots,
+                mode="TECHNICAL_PAPER" if cfg.signed else "RECOVERY_ONLY",
+            )
+        )
     return Catalog(
-        products=list(SAMPLES),
+        products=list(get_args(Product)),
         actions=list(get_args(Action)),
-        paperEquityPerpetuals=registered_equity_perpetuals(),
+        paperEquityPerpetuals=runs,
         **effect_policy(ROOT).model_dump(),
     )
 
@@ -95,15 +147,24 @@ recent_reads = {}
 
 
 @server.tool()
-def finance_observe_account(family: Literal["spot", "usdm"]) -> Observation:
+def finance_observe_account(
+    family: Literal["spot", "usdm"],
+    symbols: Annotated[list[Symbol], Field(max_length=8)] | None = None,
+) -> Observation:
     """Refresh signed Binance reads through the bound local observer. No order endpoint or raw balances."""
+    requested = list(dict.fromkeys(symbols or []))
+    if len(requested) > 8 or any(
+        not re.fullmatch("[A-Z0-9]{2,40}", x) or x == "ACCOUNT" for x in requested
+    ):
+        raise ValueError("invalid instrument selection")
+    args = [arg for symbol in requested for arg in ("--symbol", symbol)]
     python = {
         "spot": "/root/external/binance-sdk-spot/.venv/bin/python",
         "usdm": "/root/external/binance-sdk-usdm/17.4.0/.venv/bin/python",
     }[family]
     try:
         proc = subprocess.run(
-            [python, str(ROOT / "tools/observe_binance_capabilities.py"), family],
+            [python, str(ROOT / "tools/observe_binance_capabilities.py"), family, *args],
             capture_output=True,
             check=True,
             timeout=45,
@@ -139,6 +200,14 @@ class Reachability(BaseModel):
     minimumQuote: str | None = None
     providerTradeFlag: bool | None = None
     hasInventoryOrPosition: bool | None = None
+    accountCanTrade: bool | None = None
+    positiveMargin: bool | None = None
+    hedgeMode: bool | None = None
+    multiAsset: bool | None = None
+    credentialClass: str | None = None
+    positionSides: list[str] | None = None
+    openOrderCount: int | None = None
+    algoOrderCount: int | None = None
 
 
 @server.tool()
@@ -146,9 +215,16 @@ def finance_reachability(
     product: Product,
     action: Action,
     quote_budget: Annotated[Decimal, Field(gt=0, max_digits=24, decimal_places=12)] = Decimal("1"),
+    symbol: Symbol | None = None,
 ) -> Reachability:
-    """Assess a reference instrument for a quote-notional budget (USDT for spot/USD-M). Never submits or refreshes orders."""
-    family, symbol = SAMPLES[product]
+    """Assess one venue symbol from its own signed observation. No submission."""
+    family = FAMILIES.get(product)
+    if symbol == "ACCOUNT":
+        raise ValueError("reserved account key")
+    if symbol is None and (
+        action == "account_read" or product == "us_equity" and action == "open_orders_read"
+    ):
+        symbol = "ACCOUNT"
     out = Reachability(
         product=product,
         action=action,
@@ -158,6 +234,22 @@ def finance_reachability(
         reasons=[],
     )
     if not family:
+        out.status, out.reasons = "UNSUPPORTED", ["NO_REGISTERED_PRODUCT_ROUTE"]
+        return out
+    if not symbol:
+        out.reasons.append("SYMBOL_REQUIRED")
+        return out
+    if family == "spot" and action in (
+        "cancel_algo",
+        "open_long",
+        "close_long",
+        "open_short",
+        "close_short",
+        "recent_trades_read",
+        "recent_income_read",
+        "algo_orders_read",
+        "position_read",
+    ):
         out.status, out.reasons = "UNSUPPORTED", ["NO_REGISTERED_PRODUCT_ROUTE"]
         return out
     if action == "order_test" and quote_budget != 1:
@@ -181,17 +273,58 @@ def finance_reachability(
                 out.testedNotional = previous.get("quoteNotional")
     except OSError, KeyError, TypeError, ValueError:
         out.reasons.append("NO_USABLE_OBSERVATION")
+    if symbol != "ACCOUNT" and row:
+        catalog = finance_list_instruments(
+            market="usd_m" if family == "usdm" else "spot", symbol=symbol, limit=1
+        )
+        instrument = next((x for x in catalog.instruments if x.symbol == symbol), None)
+        if instrument is None:
+            out.reasons.append("NO_USABLE_OBSERVATION")
+            row = {}
+        elif (
+            (
+                product == "equity_perp"
+                and (instrument.underlying_type != "EQUITY" or instrument.form != "perpetual")
+            )
+            or (product == "bstock" and not instrument.tokenized)
+            or product == "us_equity"
+        ):
+            out.status, out.reasons = "UNSUPPORTED", ["SYMBOL_PRODUCT_MISMATCH"]
+            return out
+    for field in (
+        "hedgeMode",
+        "multiAsset",
+        "positiveMargin",
+        "accountCanTrade",
+        "credentialClass",
+        "positionSides",
+        "openOrderCount",
+        "algoOrderCount",
+    ):
+        setattr(out, field, row.get(field))
     out.minimumQuote = row.get("minimum")
     out.marketStatus = row.get("marketStatus")
     out.providerTradeFlag = (
         row.get("tradeGrant") if family == "usdm" else row.get("accountCanTrade")
     )
     out.hasInventoryOrPosition = row.get("hasPosition", row.get("hasBaseInventory"))
-    if action in ("account_read", "open_orders_read", "order_test"):
+    if action in (
+        "account_read",
+        "open_orders_read",
+        "order_test",
+        "position_read",
+        "recent_trades_read",
+        "recent_income_read",
+        "algo_orders_read",
+    ):
         field = {
             "account_read": "accountRead",
             "open_orders_read": "openOrdersRead",
             "order_test": "orderTest",
+            "position_read": "positionRead",
+            "algo_orders_read": "algoOrdersRead",
+            "recent_trades_read": "recentTradesRead",
+            "recent_income_read": "recentIncomeRead",
         }[action]
         if action == "order_test" and not effect_policy(ROOT).nonMatchingValidationAuthorized:
             out.status, out.reasons = "BLOCKED", ["OWNER_PRECHECK_DISABLED"]
@@ -212,27 +345,51 @@ def finance_reachability(
             out.reasons.append("NO_ACTION_SPECIFIC_PROBE")
         return out
     policy = effect_policy(ROOT)
-    out.status = "BLOCKED"
+    canceling = action in ("cancel_order", "cancel_algo")
+    if policy.sessionClock != "FRESH":
+        out.reasons.append("CLOCK_RECHECK_REQUIRED")
+    if canceling:
+        count = out.openOrderCount if action == "cancel_order" else out.algoOrderCount
+        if count == 0:
+            out.reasons.append("NO_OBSERVED_OPEN_ORDER")
     if policy.generalOrderAdmission != "ADMITTED":
         out.reasons.append("GENERAL_ORDER_NOT_ADMITTED")
     if not policy.providerWriterBound:
         out.reasons.append("PROVIDER_WRITER_UNBOUND")
     if policy.effectVerifier != "IMPLEMENTED_BOUND_CURRENT":
         out.reasons.append("EFFECT_VERIFIER_UNAVAILABLE")
-    out.reasons.append("GENERAL_EXTERNAL_WRITER_UNIMPLEMENTED")
-    if quote_budget > Decimal(policy.standingCapQuote):
+    if out.providerTradeFlag is False and family == "usdm":
+        out.reasons.append("TRADE_GRANT_DISABLED")
+    opening = action in ("open", "open_long", "open_short")
+    closing = action in ("close", "close_long", "close_short")
+    if row.get("credentialClass") == "MIXED_NON_COMPLIANT":
+        out.reasons.append("NON_COMPLIANT_CREDENTIAL")
+    if out.accountCanTrade is False:
+        out.reasons.append("ACCOUNT_TRADE_DISABLED")
+    if opening and out.positiveMargin is False:
+        out.reasons.append("NO_FREE_MARGIN")
+    if out.marketStatus and out.marketStatus != "TRADING":
+        out.reasons.append("INSTRUMENT_NOT_TRADING")
+    if out.hedgeMode and action in ("open", "close", "buy", "sell"):
+        out.reasons.append("POSITION_SIDE_REQUIRED")
+    if out.hedgeMode and out.positionSides is not None and action in ("close_long", "close_short"):
+        out.hasInventoryOrPosition = action.split("_")[1].upper() in out.positionSides
+    if not closing and not canceling and quote_budget > Decimal(policy.standingCapQuote):
         out.reasons.append("ABOVE_STANDING_OWNER_CAP")
     spot_product = family == "spot" and product != "us_equity"
     if (
-        out.minimumQuote
-        and (spot_product or action == "open")
+        not canceling
+        and out.minimumQuote
+        and (spot_product or opening)
         and quote_budget < Decimal(out.minimumQuote)
     ):
         out.reasons.append("BELOW_VENUE_MINIMUM")
-    if (
-        action == "close" or (action == "sell" and spot_product)
-    ) and out.hasInventoryOrPosition is False:
+    if (closing or (action == "sell" and spot_product)) and out.hasInventoryOrPosition is False:
         out.reasons.append("NO_POSITION_OR_FREE_BASE_TO_CLOSE")
+    if any(reason not in {"NO_USABLE_OBSERVATION", "STALE_OBSERVATION"} for reason in out.reasons):
+        out.status = "BLOCKED"
+    elif not out.reasons:
+        out.reasons.append("WRITE_AUTHORITY_UNVERIFIED")
     return out
 
 

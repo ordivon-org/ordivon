@@ -5,6 +5,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import finance_agent_mcp as finance
@@ -18,6 +19,12 @@ class FinanceReachabilityTest(unittest.TestCase):
         env = patch.dict(os.environ, ORDIVON_FINANCE_OBSERVATIONS=str(self.path))
         env.start()
         self.addCleanup(env.stop)
+        item = SimpleNamespace(symbol="QQQUSDT", underlying_type="EQUITY", form="perpetual")
+        catalog = patch.object(
+            finance, "finance_list_instruments", return_value=SimpleNamespace(instruments=[item])
+        )
+        catalog.start()
+        self.addCleanup(catalog.stop)
         self.observation(0)
 
     def observation(self, age):
@@ -25,40 +32,73 @@ class FinanceReachabilityTest(unittest.TestCase):
         row = {
             "accountRead": {"result": "OK"},
             "minimum": "5",
+            "openOrderCount": 0,
+            "algoOrderCount": 1,
             "hasPosition": False,
+            "positiveMargin": False,
+            "hedgeMode": True,
+            "positionSides": [],
             "orderTest": {"result": "ERROR", "code": -4164, "quoteNotional": "0.99"},
         }
         self.path.write_text(
-            json.dumps({"usdm": {"observedAt": at.isoformat(), "instruments": {"DOGEUSDT": row}}})
+            json.dumps({"usdm": {"observedAt": at.isoformat(), "instruments": {"QQQUSDT": row}}})
         )
 
-    def test_all_reference_products_and_normal_writes(self):
-        for product in finance.SAMPLES:
-            for action in ("open", "close", "buy", "sell"):
-                for budget in map(Decimal, ("0.01", "1", "5", "6", "100")):
-                    with self.subTest(product=product, action=action, budget=budget):
-                        status = finance.finance_reachability(product, action, budget).status
-                        self.assertIn(status, {"BLOCKED", "UNSUPPORTED"})
+    def test_discover_distinguishes_history_from_paper_candidates(self):
+        runs = finance.finance_discover().paperEquityPerpetuals
+        self.assertTrue(
+            {"QQQUSDT", "SPYUSDT", "UVXYUSDT"}
+            <= {x.symbol for x in runs if x.mode == "TECHNICAL_PAPER"}
+        )
+
+    def test_symbol_and_leg_scoping(self):
+        self.assertEqual(
+            finance.finance_reachability("equity_perp", "open").reasons, ["SYMBOL_REQUIRED"]
+        )
+        wrong = finance.finance_reachability("equity_perp", "account_read", symbol="SPYUSDT")
+        self.assertEqual(wrong.status, "UNKNOWN")
+        for side in ("long", "short"):
+            opening = finance.finance_reachability("equity_perp", "open_" + side, symbol="QQQUSDT")
+            closing = finance.finance_reachability("equity_perp", "close_" + side, symbol="QQQUSDT")
+            self.assertIn("NO_FREE_MARGIN", opening.reasons)
+            self.assertNotIn("NO_FREE_MARGIN", closing.reasons)
+            self.assertNotIn("BELOW_VENUE_MINIMUM", closing.reasons)
+            self.assertIn("NO_POSITION_OR_FREE_BASE_TO_CLOSE", closing.reasons)
+
+    def test_cancel_is_scoped_to_order_kind_and_never_requires_opening_margin(self):
+        for action in ("cancel_order", "cancel_algo"):
+            out = finance.finance_reachability("equity_perp", action, symbol="QQQUSDT")
+            self.assertEqual("NO_OBSERVED_OPEN_ORDER" in out.reasons, action == "cancel_order")
+            self.assertNotIn("NO_FREE_MARGIN", out.reasons)
+            self.assertNotIn("BELOW_VENUE_MINIMUM", out.reasons)
+            self.assertEqual(out.status, "BLOCKED")
 
     def test_independent_read_close_and_order_test(self):
-        query = lambda action: finance.finance_reachability("usd_m", action)
+        query = lambda action: finance.finance_reachability("usd_m", action, symbol="QQQUSDT")
         self.assertEqual(query("account_read").status, "OBSERVED_OK")
         self.assertIn("BELOW_VENUE_MINIMUM", query("open").reasons)
         self.assertIn("NO_POSITION_OR_FREE_BASE_TO_CLOSE", query("close").reasons)
         self.assertNotIn("BELOW_VENUE_MINIMUM", query("close").reasons)
         self.assertEqual(query("order_test").providerCode, -4164)
         self.assertEqual(
-            finance.finance_reachability("usd_m", "order_test", Decimal(5)).status, "UNKNOWN"
+            finance.finance_reachability(
+                "usd_m", "order_test", Decimal(5), symbol="QQQUSDT"
+            ).status,
+            "UNKNOWN",
         )
 
     def test_absent_stale_future_observations_are_not_current(self):
         for age in (901, -60):
             self.observation(age)
             self.assertEqual(
-                finance.finance_reachability("usd_m", "account_read").status, "UNKNOWN"
+                finance.finance_reachability("usd_m", "account_read", symbol="QQQUSDT").status,
+                "UNKNOWN",
             )
         self.path.unlink()
-        self.assertEqual(finance.finance_reachability("usd_m", "account_read").status, "UNKNOWN")
+        self.assertEqual(
+            finance.finance_reachability("usd_m", "account_read", symbol="QQQUSDT").status,
+            "UNKNOWN",
+        )
 
 
 if __name__ == "__main__":
