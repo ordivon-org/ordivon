@@ -61,7 +61,7 @@ tools/repo/test-check-archived-source-boundary.sh
 run = """
 set -euo pipefail
 python3 -m unittest tools/repo/test_sql_dialects.py
-uv run --with pglast==8.6 python tools/repo/check_sql_dialects.py
+uv run --with pglast==8.6 python tools/repo/check_sql_dialects.py --sqlite-executable "$(mise which sqlite3)"
 """
 
 [tasks."repo:ci"]
