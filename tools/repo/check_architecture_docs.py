@@ -201,24 +201,6 @@ FORMAL_ISSUE_REPRESENTATION_TYPES = frozenset({
 # Finite R2.1 relation types already consumed by the natural Owners.
 # graphlib, not this vocabulary, owns dependency DAG math.
 
-OWNER_LEGO_PLANS = (
-    "apps/web/planning/lego-plan-r1.json",
-    "catalogs/authorities/planning/lego-plan-r1.json",
-    "domains/capital/planning/lego-plan-r1.json",
-    "packages/composition/planning/lego-plan-r1.json",
-    "services/runtime/planning/lego-plan-r1.json",
-    "services/host/planning/lego-plan-r1.json",
-    "services/harness/planning/lego-plan-r1.json",
-    "platform/network/planning/lego-plan-r1.json",
-    "extensions/chatgpt-skills-mcp/planning/lego-plan-r1.json",
-    "platform/security/planning/lego-plan-r1.json",
-    "domains/game/planning/lego-plan-r1.json",
-    "capabilities/media/planning/lego-plan-r1.json",
-    "tools/repo/planning/lego-plan-r1.json",
-    "services/gateway/planning/lego-plan-r1.json",
-    "capabilities/preservation/planning/lego-plan-r1.json",
-)
-
 # Other already-consumed Owner versions and named carriers do not share the R1
 # node/edge/slice graph schema. Register their physical source declarations,
 # not a fabricated universal LEGO schema or duplicate Owner implementation.
@@ -233,24 +215,49 @@ OWNER_LEGO_PLAN_PROJECTIONS: dict[str, tuple[int, ProjectionTruthRole]] = {
 }
 
 
-def validate_owner_plan_inventory(root: Path) -> None:
-    """Close current two-level Owner plan paths without conflating schema versions.
+def validate_owner_plan_inventory(root: Path) -> tuple[str, ...]:
+    """Validate committed native paths against the checkout and actual verification roots.
 
-    This is source-layout currentness, not a universal LEGO registry or an R2
-    semantics proof. R1 graph laws remain scoped to OWNER_LEGO_PLANS; declaring
-    an R2/R3 carrier cannot silently bypass source declaration admission.
+    Ordinary R1 carriers need no separate path registration. Missing tracked
+    files, uncommitted additions, unrecognized roots and unknown projection
+    variants fail closed. Every discovered R1 carrier is still fully checked.
     """
-    observed = {
-        path.relative_to(root).as_posix()
-        for path in root.glob("*/*/planning/lego-plan-*.json")
-    }
-    registered = set(OWNER_LEGO_PLANS) | set(OWNER_LEGO_PLAN_PROJECTIONS)
-    if observed != registered:
+    import subprocess
+    if __package__:
+        from .source_content_facets import git, exact_git_commit
+        from .source_history_legos import current_tree
+    else:
+        from source_content_facets import git, exact_git_commit
+        from source_history_legos import current_tree
+
+    try:
+        if Path(git("rev-parse", "--show-toplevel", repo=root).decode().strip()).resolve() != root.resolve():
+            raise ValueError("expected explicit repository root")
+        cut = exact_git_commit(root, git("rev-parse", "--verify", "HEAD", repo=root).decode().strip())
+        tree = current_tree(root, cut)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        raise ArchitectureDocsError("cannot read committed plan inventory") from exc
+    tracked = {p for p in tree if re.fullmatch(r"[^/]+/[^/]+/planning/lego-plan-[^/]+[.]json", p)}
+    observed = {p.relative_to(root).as_posix() for p in root.glob("*/*/planning/lego-plan-*.json")}
+    if tracked != observed:
         raise ArchitectureDocsError(
-            "Owner LEGO plan inventory drift: "
-            f"unregistered={sorted(observed - registered)}, "
-            f"missing={sorted(registered - observed)}"
+            f"Owner LEGO plan inventory drift: unregistered={sorted(observed - tracked)}, "
+            f"missing={sorted(tracked - observed)}"
         )
+    manifest = tomllib.loads(_source_bound_file(root, "tools/repo/owners.toml", "owner manifest").read_text(encoding="utf-8"))
+    roots = {row["root"].removesuffix("/") for row in manifest["owners"]} | {"tools/repo"}
+    ordinary = {p for p in tracked if p.endswith("/lego-plan-r1.json") and p.split("/planning/", 1)[0] in roots}
+    exceptional = set(OWNER_LEGO_PLAN_PROJECTIONS)
+    invalid = tracked - ordinary - exceptional
+    missing = exceptional - tracked
+    if invalid or missing:
+        raise ArchitectureDocsError(
+            f"Owner LEGO plan inventory drift: unregistered={sorted(invalid)}, missing={sorted(missing)}"
+        )
+    for path in sorted(tracked):
+        if not tree[path].startswith(("100644:blob:", "100755:blob:")):
+            raise ArchitectureDocsError(f"registered Owner LEGO plan escapes SourceCut: {path}")
+    return tuple(sorted(ordinary))
 
 
 def validate_host_r3_semantic_alignment(root: Path, projection: dict[str, Any]) -> None:
@@ -1906,13 +1913,13 @@ def validate_repository(root: Path = ROOT) -> None:
     # A new owner-local plan must not silently bypass the existing formal
     # checks simply because no historical issue census or hand-picked test
     # references it. This only covers the declared two-level source layout.
-    validate_owner_plan_inventory(root)
+    ordinary_plans = validate_owner_plan_inventory(root)
     validate_owner_plan_projection_carriers(root)
 
     # Two independent mature graph obligations apply to every registered Owner,
     # whether or not a time-scoped issue census happens to mention its plan.
     # Only DEPENDENCY is a prerequisite; STATE/OBSERVATION feedback may cycle.
-    for relative in OWNER_LEGO_PLANS:
+    for relative in ordinary_plans:
         plan = _load_json(_source_bound_file(root, relative, "registered Owner LEGO plan"))
         validate_owner_lego_graph(plan)
         validate_owner_lego_dependencies(plan, relative.split("/planning/", 1)[0])

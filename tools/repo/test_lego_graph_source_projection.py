@@ -10,13 +10,13 @@ from tools.repo import check_architecture_docs as module
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("relative", module.OWNER_LEGO_PLANS)
+@pytest.mark.parametrize("relative", module.validate_owner_plan_inventory(ROOT))
 def test_owner_project_source_evidence_is_current_source_bound(relative: str) -> None:
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     module.validate_owner_lego_source_evidence(ROOT, relative, plan)
 
 
-@pytest.mark.parametrize("relative", module.OWNER_LEGO_PLANS)
+@pytest.mark.parametrize("relative", module.validate_owner_plan_inventory(ROOT))
 def test_owner_project_source_evidence_rejects_retired_paths(relative: str) -> None:
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     plan["project"]["sourceEvidence"][0] = "docs/RETIRED_NONEXISTENT_LEGO_PROOF.md"

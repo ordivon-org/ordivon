@@ -3129,7 +3129,7 @@ def test_repository_validation_rechecks_all_registered_plans(monkeypatch):
     original_graph = module.validate_owner_lego_graph
     original_dependencies = module.validate_owner_lego_dependencies
     original_evidence = module.validate_owner_lego_source_evidence
-    paths = set(module.OWNER_LEGO_PLANS)
+    paths = set(module.validate_owner_plan_inventory(ROOT))
     changed_path = "tools/repo/planning/lego-plan-r1.json"
     observations = {"graph": [], "dependencies": [], "evidence": []}
     observed = {}

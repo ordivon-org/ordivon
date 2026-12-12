@@ -448,7 +448,7 @@ def test_active_domain_owner_plans_are_covered_by_current_repository_graph_admis
     relative: str,
 ) -> None:
     """Mature Owner Graph maths must guard Game/Media without domain-specific solvers."""
-    assert relative in module.OWNER_LEGO_PLANS
+    assert relative in module.validate_owner_plan_inventory(ROOT)
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     module.validate_owner_lego_graph(plan)
     module.validate_owner_lego_dependencies(plan, relative.split("/planning/", 1)[0])
@@ -528,54 +528,90 @@ def test_repo_mechanics_owner_plan_is_always_structurally_admitted() -> None:
     ):
         module.validate_repository(ROOT)
 
-def test_current_owner_plan_inventory_is_closed_without_another_registry(
-    tmp_path: Path,
-) -> None:
-    """New plan declarations cannot silently evade registered Owner graph laws."""
-    for relative in (*module.OWNER_LEGO_PLANS, *module.OWNER_LEGO_PLAN_PROJECTIONS):
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text("{}")
-    module.validate_owner_plan_inventory(tmp_path)
+def _record_plan_fixture(root: Path) -> None:
+    import subprocess
 
+    def git(*args):
+        subprocess.run(["git", "-C", str(root), *args], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    if not (root / ".git").exists():
+        git("init", "-q")
+        git("config", "user.name", "Plan inventory fixture")
+        git("config", "user.email", "fixture@local.invalid")
+    git("add", "-A")
+    git("commit", "-qm", "fixture source")
+
+
+def _plan_inventory_fixture(root: Path) -> tuple[str, ...]:
+    ordinary = module.validate_owner_plan_inventory(ROOT)
+    for relative in (*ordinary, *module.OWNER_LEGO_PLAN_PROJECTIONS, "tools/repo/owners.toml"):
+        candidate = root / relative
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_bytes((ROOT / relative).read_bytes())
+    _record_plan_fixture(root)
+    return ordinary
+
+
+def test_current_owner_plan_inventory_is_closed_without_another_registry(tmp_path: Path) -> None:
+    ordinary = _plan_inventory_fixture(tmp_path)
+    assert module.validate_owner_plan_inventory(tmp_path) == ordinary
     forged = tmp_path / "domains/new-unregistered-owner/planning/lego-plan-r1.json"
     forged.parent.mkdir(parents=True)
     forged.write_text("{}")
     with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
         module.validate_owner_plan_inventory(tmp_path)
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
     forged.unlink()
-
-    missing = tmp_path / module.OWNER_LEGO_PLANS[0]
+    _record_plan_fixture(tmp_path)
+    missing = tmp_path / ordinary[0]
     missing.unlink()
     with pytest.raises(module.ArchitectureDocsError, match="missing="):
         module.validate_owner_plan_inventory(tmp_path)
+    missing.write_bytes((ROOT / ordinary[0]).read_bytes())
+    # A committed R1 declaration in an existing verification root requires no
+    # second registry entry. The real repository checker still validates it.
+    added = "packages/data/planning/lego-plan-r1.json"
+    target = tmp_path / added
+    assert not target.exists()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("{}")
+    with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
+        module.validate_owner_plan_inventory(tmp_path)
+    _record_plan_fixture(tmp_path)
+    assert set(module.validate_owner_plan_inventory(tmp_path)) == set(ordinary) | {added}
+    with pytest.raises(module.ArchitectureDocsError):
+        module.validate_owner_lego_graph(json.loads(target.read_text()))
+    assert module.validate_owner_plan_inventory(tmp_path) != ()
+    nested = tmp_path / "packages/data"
+    with pytest.raises(module.ArchitectureDocsError, match="cannot read committed plan inventory"):
+        module.validate_owner_plan_inventory(nested)
+
+    target.unlink()
+    target.symlink_to(tmp_path / ordinary[0])
+    _record_plan_fixture(tmp_path)
+    with pytest.raises(module.ArchitectureDocsError, match="escapes SourceCut"):
+        module.validate_owner_plan_inventory(tmp_path)
+
 
 
 def test_owner_r2_r3_plan_carriers_are_not_invisible_to_inventory(tmp_path: Path) -> None:
-    """A newly authored R2/R3 source carrier cannot bypass R1-only glob checks."""
-    for relative in module.OWNER_LEGO_PLANS:
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text("{}", encoding="utf-8")
-    for relative in getattr(module, "OWNER_LEGO_PLAN_PROJECTIONS", ()):
-        candidate = tmp_path / relative
-        candidate.parent.mkdir(parents=True, exist_ok=True)
-        candidate.write_text("{}", encoding="utf-8")
-
-    undeclared = tmp_path / "domains/research/planning/lego-plan-r2.json"
-    undeclared.parent.mkdir(parents=True)
-    undeclared.write_text("{}", encoding="utf-8")
+    _plan_inventory_fixture(tmp_path)
+    undeclared = tmp_path / "domains/game/planning/lego-plan-r2.json"
+    undeclared.write_text("{}")
+    _record_plan_fixture(tmp_path)
     with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
         module.validate_owner_plan_inventory(tmp_path)
     undeclared.unlink()
-
-    # Once a source carrier is registered, its silent deletion must also fail.
+    _record_plan_fixture(tmp_path)
     for relative in module.OWNER_LEGO_PLAN_PROJECTIONS:
         missing = tmp_path / relative
         missing.unlink()
         with pytest.raises(module.ArchitectureDocsError, match="missing="):
             module.validate_owner_plan_inventory(tmp_path)
-        missing.write_text("{}", encoding="utf-8")
+        missing.write_bytes((ROOT / relative).read_bytes())
 
 
 @pytest.mark.parametrize(
