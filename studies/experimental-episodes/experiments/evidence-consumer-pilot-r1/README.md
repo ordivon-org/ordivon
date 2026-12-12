@@ -64,7 +64,7 @@ run.
 
 Run from the repository root:
 
-    uv run --no-project --with ./packages/data python -I studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/deliver_research.py --output /tmp/episode-research-decision.json
+    uv run --project packages/data --locked --no-editable --reinstall-package ordivon-data python -I studies/experimental-episodes/experiments/evidence-consumer-pilot-r1/deliver_research.py --output /tmp/episode-research-decision.json
 
 The Research Owner delegates its required manifest to Data's existing
 producer-origin binding and physical byte verifier, reopens exact bytes
