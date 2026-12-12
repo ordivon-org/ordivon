@@ -3,7 +3,7 @@
 
   inputs = {
     nixpkgs.url = "git+https://github.com/NixOS/nixpkgs?ref=nixos-26.05&shallow=1";
-    home-manager.url = "git+https://github.com/nix-community/home-manager?ref=release-26.05&shallow=1";
+    home-manager.url = "git+https://github.com/nix-community/home-manager?ref=release-26.11&shallow=1";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
   };
 
