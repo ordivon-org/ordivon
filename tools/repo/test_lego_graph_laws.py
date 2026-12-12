@@ -438,7 +438,7 @@ def test_owner_slice_known_lifecycle_states_remain_well_typed(status: str) -> No
 
 
 DOMAIN_GRAPH_PLANS = (
-    "capabilities/media/planning/lego-plan-r1.json",
+    "packages/composition/planning/lego-plan-r1.json",
 )
 
 
@@ -446,7 +446,7 @@ DOMAIN_GRAPH_PLANS = (
 def test_active_domain_owner_plans_are_covered_by_current_repository_graph_admission(
     relative: str,
 ) -> None:
-    """Mature Owner Graph maths must guard Game/Media without domain-specific solvers."""
+    """Mature graph laws must guard remaining ordinary declaration carriers without domain-specific solvers."""
     assert relative in module.validate_owner_plan_inventory(ROOT)
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     module.validate_owner_lego_graph(plan)
@@ -479,7 +479,7 @@ def test_active_domain_owner_dangling_dependency_fails_current_admission(
     (
         "services/runtime/planning/lego-plan-r1.json",
         "services/harness/planning/lego-plan-r1.json",
-        "capabilities/media/planning/lego-plan-r1.json",
+        "packages/composition/planning/lego-plan-r1.json",
     ),
 )
 def test_repository_owner_graph_source_bound_before_loading(

@@ -76,7 +76,7 @@ Four built-in Processing families use mature FFmpeg/FFprobe, ASWF OpenTimelineIO
 - [Diátaxis](https://diataxis.fr/): separate how-to, reference and explanation by reader need, not duplicate actual tool contracts.
 - [FFprobe documentation](https://ffmpeg.org/ffprobe.html): native observable stream and container facts.
 - [OpenTimelineIO documentation](https://opentimelineio.readthedocs.io/en/latest/): editorial interchange and references to external AV, not video/audio embedding.
-- [Current R2.1 LEGO graph](../planning/lego-plan-r1.json): contracts and evidence standing; source-level table rows alone are not refinement proofs.
+- Current source contracts: [action schemas](../src/ordivon_studio/agent_surface_contracts.py), [native tests](../tests), [formal models](../formal), and the selected Production; source-level table rows alone are not refinement proofs.
 
 ## Native Color / loaded media: current observed operation
 
