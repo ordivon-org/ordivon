@@ -47,6 +47,7 @@ updates:
     directories:
       - "/services/harness"
       - "/services/runtime"
+      - "/domains/game"
     schedule:
       interval: weekly
     groups:
