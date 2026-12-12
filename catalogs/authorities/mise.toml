@@ -10,9 +10,9 @@ export UV_PYTHON="$(mise which python)"
 export PYTHONPATH="$repo_root"
 uv lock --check
 uv sync --locked --all-groups --reinstall-package ordivon-composition
-uv run --locked --all-groups python -m pytest -q tests
-uv run --locked --all-groups ruff check scripts tests
-uv run --locked --all-groups ruff format --check scripts tests
-uv run --locked --all-groups python scripts/check_authority_catalog_r1.py
-uv run --locked --all-groups bandit -r scripts -q -s B404,B603
+uv run --locked --all-groups --no-sync python -m pytest -q tests
+uv run --locked --all-groups --no-sync ruff check scripts tests
+uv run --locked --all-groups --no-sync ruff format --check scripts tests
+uv run --locked --all-groups --no-sync python scripts/check_authority_catalog_r1.py
+uv run --locked --all-groups --no-sync bandit -r scripts -q -s B404,B603
 """

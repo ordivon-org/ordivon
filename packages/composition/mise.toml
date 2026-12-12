@@ -11,13 +11,13 @@ set -euo pipefail
 export UV_PYTHON="$(mise which python)"
 uv lock --check
 uv sync --locked
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts
+uv run --locked --no-sync ruff check src tests scripts
+uv run --locked --no-sync ruff format --check src tests scripts
 # Required owner tests must not inherit a caller's selection or plugin policy.
 unset PYTEST_ADDOPTS PYTEST_PLUGINS
 export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
-uv run --locked python -m pytest -p hypothesis.extra.pytestplugin -o addopts='' -q --strict-markers --strict-config tests
-uv run --locked ordivon-standard-native-acceptance
+uv run --locked --no-sync python -m pytest -p hypothesis.extra.pytestplugin -o addopts='' -q --strict-markers --strict-config tests
+uv run --locked --no-sync ordivon-standard-native-acceptance
 mise run formal:verify
 mise run formal:effect:verify
 """
