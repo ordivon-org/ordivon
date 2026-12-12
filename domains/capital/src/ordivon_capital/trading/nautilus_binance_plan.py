@@ -81,12 +81,11 @@ def order_terms(
     ) * tick
     if price <= 0:
         raise QualificationError("computed limit price is not positive")
-    needed = minimum * Decimal("1.02")
-    if needed > cap:
+    if minimum > cap:
         raise QualificationError(
             f"notional cap cannot cover the venue minimum: cap={cap} minNotional={minimum}"
         )
-    quantity = (needed / price / step).to_integral_value(rounding=ROUND_CEILING) * step
+    quantity = (minimum / price / step).to_integral_value(rounding=ROUND_CEILING) * step
     notional = quantity * price
     if notional < minimum or notional > cap:
         raise QualificationError(f"computed notional {notional} is outside [min, cap]")
@@ -97,13 +96,11 @@ def order_terms(
     }
 
 
-def _instrument_min_notional(instrument: Any, fallback: Any) -> tuple[Decimal, str]:
-    value = getattr(instrument, "min_notional", None)
-    if value is not None:
-        candidate = getattr(value, "as_double", lambda: value)()
-        if candidate:
-            return _dec(candidate, name="instrument.min_notional"), "INSTRUMENT"
-    return _dec(fallback, name="policy.min_notional"), "POLICY_EVIDENCE"
+def instrument_min_notional(instrument: Any) -> Decimal:
+    value = instrument.min_notional
+    if value is None:
+        raise QualificationError("current Binance instrument has no minimum notional")
+    return _dec(value.as_decimal(), name="instrument.min_notional")
 
 
 def standing_from_events(events: list[str]) -> str:

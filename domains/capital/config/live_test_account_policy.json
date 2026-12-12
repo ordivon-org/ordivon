@@ -26,7 +26,7 @@
     },
     "realMatchingEngineOrder": {
       "authorized": false,
-      "reason": "standing automated cap is 1 quote unit; observed venue minima on 2026-12-11 are BTCUSDT=50 and ETHUSDT=20 USDT, so an automated matching-engine order remains out of reach",
+      "reason": "standing automated cap is 1 quote unit and matching-engine orders have no general admission",
       "requiresOwnerCapitalEnvelopeChange": true
     },
     "liveSmokeTest": {
@@ -46,20 +46,6 @@
   "economicIntent": "NON_PRODUCTION_QUALIFICATION_ONLY",
 
   "kind": "ordivon.capital.governance.live-test-account-policy",
-  "knownPublicConstraints": {
-    "BINANCE": {
-      "BTCUSDT": {
-        "minNotional": "50.00000000"
-      },
-      "ETHUSDT": {
-        "minNotional": "20.00000000"
-      },
-      "DOGEUSDT": {
-        "minNotional": "5.00000000"
-      }
-    },
-    "evidence": "exchangeInfo observation 2026-12-11; evidence/crypto-vpn-public-data-qualification-20260913.json is superseded for venue minima"
-  },
   "liveEndpointUseAllowed": true,
   "maxTestNotionalQuote": "1",
   "orderSubmissionAdmission": "NOT_ADMITTED",

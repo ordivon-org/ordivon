@@ -15,8 +15,8 @@ from typing import Any
 
 from ordivon_capital.trading.nautilus_binance_plan import (
     QualificationError,
-    _instrument_min_notional,
     client_plan,
+    instrument_min_notional,
     load_canary_policy,
     order_terms,
     standing_from_events,
@@ -28,7 +28,6 @@ def _strategy_class(
     instrument_id: str,
     price_distance_fraction: Any,
     max_notional: Any,
-    fallback_min_notional: Any,
     events: list[str],
 ) -> type:
     """Build the probe strategy; imported lazily so the repo env needs no engine.
@@ -58,19 +57,22 @@ def _strategy_class(
             mark = getattr(event, "value", None)
             if mark is None:
                 return
-            minimum, source = _instrument_min_notional(instrument, fallback_min_notional)
-            terms = order_terms(
-                mark_price=mark,
-                max_notional=max_notional,
-                price_distance_fraction=price_distance_fraction,
-                tick_size=instrument.price_increment,
-                step_size=instrument.size_increment,
-                min_notional=minimum,
-            )
             submitted["value"] = True
+            try:
+                terms = order_terms(
+                    mark_price=mark,
+                    max_notional=max_notional,
+                    price_distance_fraction=price_distance_fraction,
+                    tick_size=instrument.price_increment,
+                    step_size=instrument.size_increment,
+                    min_notional=instrument_min_notional(instrument),
+                )
+            except QualificationError as exc:
+                events.extend((f"planning_refused={exc}", "terminal"))
+                return
             events.append(
                 f"terms mark={mark} price={terms['price']} qty={terms['quantity']} "
-                f"notional={terms['notional']} minSource={source}"
+                f"notional={terms['notional']} minSource=INSTRUMENT"
             )
             try:
                 order = self.order_factory.limit(
@@ -104,7 +106,6 @@ def run(
     symbol: str,
     max_notional: Any,
     price_distance_fraction: Any,
-    fallback_min_notional: Any,
     credential_dir: Path,
     proxy_url: str,
     timeout_seconds: int = 30,
@@ -156,7 +157,6 @@ def run(
         instrument_id=instrument_id,
         price_distance_fraction=price_distance_fraction,
         max_notional=max_notional,
-        fallback_min_notional=fallback_min_notional,
         events=events,
     )(
         config=StrategyConfig(strategy_id=StrategyId("PROBE-001"), oms_type=OmsType.HEDGING)
@@ -238,14 +238,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.symbol not in set(canary.get("allowedSymbols") or []):
         raise SystemExit(f"symbol not authorized for the smoke test: {args.symbol}")
-    recorded = (
-        (json.loads(policy_path.read_text()).get("knownPublicConstraints") or {})
-        .get("BINANCE", {})
-        .get(args.symbol, {})
-        .get("minNotional")
-    )
-    if recorded is None:
-        raise SystemExit(f"no recorded venue minimum for {args.symbol}")
     bound = args.credential_dir or Path(
         os.environ.get("CREDENTIALS_DIRECTORY", "/run/ordivon/inputs/binance-observer")
     )
@@ -253,7 +245,6 @@ def main(argv: list[str] | None = None) -> int:
         symbol=args.symbol,
         max_notional=args.max_notional or canary.get("maxNotionalQuote") or "6",
         price_distance_fraction=canary.get("priceDistanceFraction") or "0.02",
-        fallback_min_notional=recorded,
         credential_dir=bound,
         proxy_url=args.proxy_url,
         timeout_seconds=int(canary.get("settleSeconds") or 1) + 30,

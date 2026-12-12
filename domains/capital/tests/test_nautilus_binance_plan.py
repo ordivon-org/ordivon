@@ -1,10 +1,12 @@
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from ordivon_capital.trading.nautilus_binance_plan import (
     QualificationError,
     client_plan,
+    instrument_min_notional,
     load_canary_policy,
     order_terms,
     standing_from_events,
@@ -27,15 +29,23 @@ def test_client_plan_is_live_usd_m_without_secrets_or_retries():
 def test_order_terms_round_to_venue_increments():
     terms = order_terms(
         mark_price="0.04743000",
-        max_notional="6",
+        max_notional="5.03",
         price_distance_fraction="0.02",
         tick_size="0.000010",
         step_size="1",
         min_notional="5",
     )
     assert terms["price"] == "0.046480"
-    assert Decimal(terms["quantity"]) == Decimal("110")
-    assert Decimal("5") <= Decimal(terms["notional"]) <= Decimal("6")
+    assert Decimal(terms["quantity"]) == Decimal("108")
+    assert Decimal(terms["notional"]) == Decimal("5.01984")
+
+
+def test_minimum_requires_current_instrument_metadata():
+    instrument = SimpleNamespace(min_notional=SimpleNamespace(as_decimal=lambda: Decimal("1.1")))
+    assert instrument_min_notional(instrument) == Decimal("1.1")
+    instrument.min_notional = None
+    with pytest.raises(QualificationError, match="current Binance instrument"):
+        instrument_min_notional(instrument)
 
 
 def test_order_terms_refuse_a_cap_below_the_minimum():

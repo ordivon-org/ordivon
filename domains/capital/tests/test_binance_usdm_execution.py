@@ -99,10 +99,10 @@ def test_rules_come_from_the_venue_filters():
 
 
 def test_intent_rounds_to_tick_and_step_and_clears_minimum():
-    intent = build_intent(rules=rules(), mark_price="0.05000000", max_notional="6")
+    intent = build_intent(rules=rules(), mark_price="0.05000000", max_notional="5.05")
     assert intent.price == Decimal("0.04900000")
-    assert intent.quantity == Decimal("105")
-    assert Decimal("5") <= intent.notional <= Decimal("6")
+    assert intent.quantity == Decimal("103")
+    assert intent.notional == Decimal("5.047")
     assert intent.position_side == "LONG"
 
 

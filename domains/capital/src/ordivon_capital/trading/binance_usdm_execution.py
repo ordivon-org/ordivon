@@ -125,13 +125,12 @@ def build_intent(
     price = _round_down(mark * (Decimal("1") - distance), rules.tick_size)
     if price <= 0:
         raise ExecutionError("computed limit price is not positive")
-    needed = max(rules.min_notional, Decimal("0")) * Decimal("1.02")
-    if needed > cap:
+    if rules.min_notional > cap:
         raise ExecutionError(
             "notional cap cannot cover the venue minimum: "
             f"cap={cap} minNotional={rules.min_notional}"
         )
-    quantity = _round_up(needed / price, rules.step_size)
+    quantity = _round_up(rules.min_notional / price, rules.step_size)
     notional = quantity * price
     if notional > cap:
         raise ExecutionError(f"computed notional {notional} exceeds cap {cap}")
