@@ -302,5 +302,5 @@ description = "Check Finance capability decisions using the MCP host interpreter
 run = '"${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" -m unittest discover -s tools -p "test_finance_agent_*.py"'
 
 [tasks."finance:agent:catalog:refresh"]
-description = "Refresh the read-only Binance instrument catalog"
-run = '"${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" tools/finance_agent_catalog.py'
+description = "Dispatch the catalog maintenance tick (normally scheduled by systemd)"
+run = '"${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" tools/finance_catalog_refresh.py'

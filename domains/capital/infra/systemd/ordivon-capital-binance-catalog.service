@@ -1,0 +1,24 @@
+[Unit]
+Description=Ordivon Binance instrument catalog refresh
+Wants=network-v2-finance.target
+After=network-v2-finance.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/ordivon/capital-catalog/current/domains/capital
+Environment=PYTHONDONTWRITEBYTECODE=1
+LoadCredential=binance-market-api-key:ordivon-finance-binance-market-api-key
+StateDirectory=ordivon-finance-catalog
+StateDirectoryMode=0700
+ExecStart=/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python /opt/ordivon/capital-catalog/current/domains/capital/tools/finance_catalog_refresh.py
+TimeoutStartSec=45s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077

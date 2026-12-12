@@ -9,7 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal, get_args
 
-from finance_agent_catalog import finance_list_instruments, finance_refresh_catalog
+from finance_agent_catalog import finance_list_instruments
+from finance_catalog_ops import finance_catalog_status
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
@@ -19,7 +20,7 @@ from ordivon_capital.governance.policy_decision import evaluate_execution_policy
 
 server = MCPServer("ordivon-finance")
 server.tool()(finance_list_instruments)
-server.tool()(finance_refresh_catalog)
+server.tool()(finance_catalog_status)
 Product = Literal["spot", "bstock", "usd_m", "equity_perp", "us_equity", "options", "coin_m"]
 Action = Literal["account_read", "open_orders_read", "open", "close", "buy", "sell", "order_test"]
 SAMPLES = {

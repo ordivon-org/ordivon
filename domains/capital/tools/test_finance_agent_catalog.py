@@ -3,15 +3,24 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
-from finance_agent_catalog import (
+from finance_agent_catalog import finance_list_instruments, page
+from finance_catalog_model import normalize_source
+from finance_catalog_refresh import tick
+from finance_catalog_source import FetchError, retry_after_seconds
+from finance_catalog_state import (
+    LEASE_SECONDS,
+    REFRESH_SECONDS,
     TTL_SECONDS,
-    FetchError,
+    Admission,
+    Partition,
     Snapshot,
-    normalize_source,
-    page,
-    refresh,
+    begin,
+    finish,
+    source_status,
 )
+from finance_catalog_store import publish, read_snapshot
 
 SPOT = {
     "symbols": [
@@ -75,13 +84,18 @@ PAYLOADS = {"spot": SPOT, "usd_m": USDM, "us_equity": EQUITY, "tokenized_assets"
 def fixture(source):
     if source not in PAYLOADS:
         raise FetchError("NO_ROUTE")
-    return PAYLOADS[source]
+    return normalize_source(source, PAYLOADS[source], datetime.now(UTC)), Admission(
+        route="VERIFIED"
+    )
 
 
 class CatalogTest(unittest.TestCase):
     def test_cross_market_collision_and_exact_exchange_filters(self):
         snap = Snapshot(
-            partitions={s: normalize_source(s, p, datetime.now(UTC)) for s, p in PAYLOADS.items()}
+            partitions={
+                s: Partition(data=normalize_source(s, p, datetime.now(UTC)))
+                for s, p in PAYLOADS.items()
+            }
         )
         assets = page(snap, symbol="ethusdt").instruments
         self.assertEqual(
@@ -105,42 +119,120 @@ class CatalogTest(unittest.TestCase):
         now = datetime.now(UTC)
         snap = Snapshot(
             partitions={
-                "spot": normalize_source("spot", SPOT, now),
-                "tokenized_assets": normalize_source(
-                    "tokenized_assets", TOKENS, now - timedelta(seconds=TTL_SECONDS + 1)
+                "spot": Partition(data=normalize_source("spot", SPOT, now)),
+                "tokenized_assets": Partition(
+                    data=normalize_source(
+                        "tokenized_assets", TOKENS, now - timedelta(seconds=TTL_SECONDS + 1)
+                    )
                 ),
             }
         )
         self.assertEqual(page(snap, tokenized_only=True).total, 0)
         self.assertEqual(page(snap, tokenized_only=True, include_stale=True).total, 1)
 
-    def test_refresh_recovers_from_source_failure_and_preserves_last_known_rows(self):
+    def test_refresh_retains_last_good_and_retries_only_due_source(self):
+        now = datetime.now(UTC)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "catalog.json"
-            first = refresh(path, fetch=fixture)
+            first = tick(path, fetch=fixture, clock=lambda: now)
             first_page = page(first, limit=1)
             self.assertEqual(
                 page(first, offset=first_page.next_offset, revision=first_page.revision).state, "OK"
             )
-            cached = refresh(path, fetch=lambda source: self.fail(f"unexpected refresh {source}"))
+            cached = tick(
+                path,
+                fetch=lambda source: self.fail(f"unexpected refresh {source}"),
+                clock=lambda: now,
+            )
             self.assertEqual(page(cached).revision, first_page.revision)
 
             def fail_one(source):
                 if source == "spot":
-                    return {"symbols": []}
+                    raise FetchError("TIMEOUT", Admission(route="VERIFIED"), http_status=200)
                 return fixture(source)
 
-            second = refresh(path, force=True, fetch=fail_one)
-            states = {s.source: s for s in page(second).sources}
-            self.assertEqual(states["spot"].state, "STALE")
-            self.assertEqual(states["spot"].problem, "INVALID_PAYLOAD")
-            self.assertEqual(states["usd_m"].state, "FRESH")
-            self.assertEqual(states["options"].state, "NO_ROUTE")
-            self.assertEqual(page(second, market="spot").total, 0)
-            self.assertEqual(page(second, market="spot", include_stale=True).total, 2)
+            next_tick = now + timedelta(seconds=REFRESH_SECONDS)
+            second = tick(path, fetch=fail_one, clock=lambda: next_tick)
+            spot = source_status("spot", second.partitions["spot"], next_tick)
+            self.assertEqual(
+                (spot.state, spot.refresh_phase, spot.last_problem), ("FRESH", "BACKOFF", "TIMEOUT")
+            )
+            self.assertEqual(second.partitions["spot"].data, first.partitions["spot"].data)
             self.assertEqual(page(second, revision=first_page.revision).state, "REVISION_CHANGED")
-            third = refresh(path, force=True, fetch=fixture)
+
+            def recover(source):
+                self.assertEqual(source, "spot")
+                return fixture(source)
+
+            third = tick(path, fetch=recover, clock=lambda: spot.next_due_at)
+            self.assertEqual(third.partitions["spot"].failures, 0)
             self.assertEqual(page(third, market="spot").total, 2)
+            self.assertEqual(read_snapshot(path), (third, "AVAILABLE"))
+
+    def test_missing_authority_recheck_preserves_absence_until_verified(self):
+        now = datetime.now(UTC)
+        empty = Partition()
+        blocked = finish(begin(empty, now), now, Admission(route="MISSING"), problem="NO_ROUTE")
+        self.assertEqual(
+            source_status("options", blocked, now).refresh_phase, "WAITING_FOR_BINDING"
+        )
+        self.assertEqual(source_status("options", begin(blocked, now), now).state, "NO_ROUTE")
+
+    def test_killed_attempt_clears_lease_and_replays_without_losing_good_data(self):
+        now = datetime.now(UTC)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "catalog.json"
+            good = tick(path, fetch=fixture, clock=lambda: now)
+            resume = now + timedelta(seconds=REFRESH_SECONDS)
+            good.partitions["spot"] = begin(good.partitions["spot"], resume)
+            publish(path, good)
+            crashed = read_snapshot(path)[0]
+            self.assertEqual(
+                source_status("spot", crashed.partitions["spot"], resume).refresh_phase, "IN_FLIGHT"
+            )
+            after_lease = resume + timedelta(seconds=LEASE_SECONDS)
+            self.assertEqual(
+                source_status("spot", crashed.partitions["spot"], after_lease).refresh_phase,
+                "INTERRUPTED",
+            )
+            final = tick(path, fetch=fixture, clock=lambda: after_lease)
+            self.assertEqual(final.partitions["spot"].interrupted, 1)
+            self.assertEqual(final.partitions["spot"].failures, 0)
+            self.assertEqual(page(final, market="spot").total, 2)
+
+    def test_shared_rate_limit_is_persistent_and_honors_provider_time(self):
+        now = datetime.now(UTC)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "catalog.json"
+
+            def throttle(source):
+                if source == "spot":
+                    raise FetchError("RATE_LIMIT", http_status=429, retry_after_seconds=1200)
+                return fixture(source)
+
+            paused = tick(path, fetch=throttle, clock=lambda: now)
+            self.assertEqual(paused.provider_gate_until, now + timedelta(seconds=1200))
+            cached = tick(
+                path,
+                fetch=lambda _: self.fail("shared cooldown bypassed"),
+                clock=lambda: now + timedelta(seconds=600),
+            )
+            self.assertEqual(cached, paused)
+            self.assertEqual(retry_after_seconds("270", now), 270)
+            self.assertEqual(retry_after_seconds("malformed", now), 0)
+
+    def test_catalog_reader_cannot_create_or_rebuild_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "catalog.json"
+            with patch.dict("os.environ", {"ORDIVON_FINANCE_CATALOG": str(path)}):
+                result = finance_list_instruments()
+                self.assertEqual(result.storage, "UNINITIALIZED")
+                self.assertFalse(list(path.parent.iterdir()))
+                path.write_text("damaged")
+                self.assertEqual(finance_list_instruments().storage, "CORRUPT")
+                self.assertEqual(path.read_text(), "damaged")
+                snap = tick(path, fetch=fixture)
+                self.assertEqual(page(snap, market="spot").total, 2)
 
     def test_optional_families_preserve_contract_identity_and_term_fields(self):
         now = datetime.now(UTC)
