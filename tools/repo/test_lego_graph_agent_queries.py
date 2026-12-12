@@ -230,7 +230,17 @@ def test_native_module_manifest_existing_consumer_at_disposable_source_cut(tmp_p
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((ROOT / relative).read_bytes())
-    # Neither the central registry nor any Owner manifest is present.
+    # Exercise the executable from the same checkout, not an imported checker
+    # whose module-level dependencies were already satisfied by the test runner.
+    from shutil import copyfile
+    import sys
+
+    cli = Path("tools/repo/check_architecture_docs.py")
+    (tmp_path / cli.parent).mkdir(parents=True)
+    for script in (ROOT / cli.parent).glob("*.py"):
+        if not script.name.startswith("test_"):
+            copyfile(script, tmp_path / cli.parent / script.name)
+    assert not (tmp_path / cli.parent / "owners.toml").exists()
     git("add", ".")
     git("commit", "-qm", "native manifest consumer fixture")
     cut = git("rev-parse", "HEAD")
@@ -238,6 +248,14 @@ def test_native_module_manifest_existing_consumer_at_disposable_source_cut(tmp_p
         ("packages/composition/pyproject.toml", "ordivon-composition"),
         ("apps/web/package.json", "@ordivon/web"),
         ("services/runtime/crates/ordivon-runtime-core/Cargo.toml", "ordivon-runtime-core"),
+    ]
+    output = subprocess.check_output(
+        [sys.executable, "-B", str(tmp_path / cli), "--source-revision", cut,
+         *(arg for path, _ in cases for arg in ("--inspect-source-path", path))],
+        cwd=tmp_path, env=module._source_git_env(),
+    )
+    assert [r["nativeModuleDeclaration"]["name"] for r in json.loads(output)] == [
+        name for _, name in cases
     ]
     for path, name in cases:
         result = module.inspect_source_path(

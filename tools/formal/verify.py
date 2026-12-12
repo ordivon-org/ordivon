@@ -25,54 +25,17 @@ REPO = ROOT.parents[1]
 # This is a bounded source readset, not a Cargo, plugin or dynamic-tool closure.
 TOOL_NAMES = ("lean", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy")
 
-SOURCE_FILES = (
-    "mise.toml",
-    "tools/formal/mise.toml",
-    "tools/formal/verify.py",
-    "tools/repo/affected_owners.py",
-    "tools/repo/test_affected_owners.py",
-    "tools/repo/test_formal_source_contract.py",
-    "tools/formal/RecursiveLegoRefinement.lean",
-    "tools/formal/RecursiveLegoVariationFrame.lean",
-    "tools/formal/RecursiveLegoRetirementChallenge.lean",
-    "capabilities/media/formal/MediaNativeProcessingAdmission.lean",
-    "capabilities/media/formal/CreativeLibraryAcceptance.lean",
-    "capabilities/media/formal/TimedTextDeliveryPrecision.lean",
-    "capabilities/media/src/ordivon_studio/timed_text.py",
-    "capabilities/media/tests/test_timed_text.py",
-    "capabilities/media/formal/ProductionOutputByteIdentity.lean",
-    "capabilities/media/formal/ProductionDependencyImpact.lean",
-    "capabilities/media/formal/ArchiveVisualSourcePreservation.lean",
-    "capabilities/media/productions/archive-archipelago-001/archive_source.py",
-    "capabilities/media/productions/archive-archipelago-001/generate.py",
-    "capabilities/media/productions/archive-archipelago-001/generate_owner_summary_vegalite.py",
-    "capabilities/media/tests/test_archive_graphics_source_truth.py",
-    "capabilities/media/tests/test_archive_vegalite_spec.py",
-    "capabilities/media/schemas/operation-lineage.schema.json",
-    "capabilities/media/src/ordivon_studio/operation_impact.py",
-    "capabilities/media/tests/test_operation_impact.py",
-    "capabilities/media/productions/convergence-sonic-ident/operation-lineage.json",
-    "capabilities/media/productions/convergence-sonic-ident/production.json",
-    "capabilities/media/src/ordivon_studio/production_context.py",
-    "capabilities/media/tests/test_production_context.py",
-    "capabilities/media/src/ordivon_studio/production_validation.py",
-    "capabilities/media/schemas/production.schema.json",
-    "capabilities/media/tests/test_models.py",
-    "capabilities/media/src/ordivon_studio/agent_surface.py",
-    "capabilities/media/src/ordivon_studio/agent_surface_contracts.py",
-    "capabilities/media/tests/test_agent_surface.py",
-    "capabilities/media/src/ordivon_studio/creative_index_library.py",
-    "capabilities/media/tests/test_creative_index.py",
-    "capabilities/media/formal/LoudnessProfileSafety.smt2",
-    "capabilities/media/src/ordivon_studio/agent_processing.py",
-    "capabilities/media/src/ordivon_studio/qc.py",
-    "tools/formal/Proof.rs",
-    "tools/formal/Proof.dfy",
-    "tools/formal/ProofKani.rs",
-    "tools/formal/Proof.qnt",
-    "tools/formal/Proof.als",
-    "services/harness/src/ordivon_harness/plugin_gateway_effect.py",
-)
+def _declared_sources(git, head: str) -> tuple[str, ...]:
+    # Use the same immutable cut as the per-file byte qualification. A
+    # long-lived imported verifier must never retain an earlier cut's scope.
+    rows = json.loads(git("show", head + ":tools/formal/source-files.json"))
+    if (not isinstance(rows, list) or not 1 <= len(rows) <= 1000
+            or any(not isinstance(p, str) or not re.fullmatch(r"[A-Za-z0-9_./-]+", p)
+                   or any(part in {"", ".", ".."} for part in p.split("/")) for p in rows)
+            or len(set(rows)) != len(rows)
+            or not {"tools/formal/verify.py", "tools/formal/source-files.json"} <= set(rows)):
+        raise ValueError("invalid or incomplete Formal source scope")
+    return tuple(rows)
 
 
 def qualified_source_cut() -> dict[str, object]:
@@ -106,32 +69,33 @@ def qualified_source_cut() -> dict[str, object]:
         raise ValueError("unqualified formal Git SourceCut")
     # Use native Git's multi-path operations for this fixed readset.
     # Every path still needs a regular worktree file and an exact tree blob.
-    for relative in SOURCE_FILES:
+    sources = _declared_sources(git, head)
+    for relative in sources:
         path = REPO / relative
         if not path.is_file() or path.is_symlink():
             raise ValueError(f"missing or nonregular formal source: {relative}")
-    records = git("ls-tree", "-z", head, "--", *SOURCE_FILES).split("\0")
+    records = git("ls-tree", "-z", head, "--", *sources).split("\0")
     blobs: dict[str, str] = {}
     for record in records:
         if not record:
             continue
         match = re.fullmatch(r"(100644|100755) blob ([0-9a-f]+)\t(.+)", record)
         if (match is None or len(match.group(2)) != object_len
-                or match.group(3) not in SOURCE_FILES or match.group(3) in blobs):
+                or match.group(3) not in sources or match.group(3) in blobs):
             raise ValueError("nonregular or untracked Git formal source in exact readset")
         blobs[match.group(3)] = match.group(2)
-    if set(blobs) != set(SOURCE_FILES):
-        missing = sorted(set(SOURCE_FILES) - set(blobs))
+    if set(blobs) != set(sources):
+        missing = sorted(set(sources) - set(blobs))
         raise ValueError(f"nonregular or untracked Git formal source: {missing}")
     # hash-object emits one object ID per argument in input order.
     # It still hashes actual bytes without filters or index stat shortcuts.
-    observed = git("hash-object", "--no-filters", "--", *SOURCE_FILES).splitlines()
-    if len(observed) != len(SOURCE_FILES):
+    observed = git("hash-object", "--no-filters", "--", *sources).splitlines()
+    if len(observed) != len(sources):
         raise ValueError("Git formal source hash inventory differs from readset")
-    for relative, digest in zip(SOURCE_FILES, observed, strict=True):
+    for relative, digest in zip(sources, observed, strict=True):
         if digest != blobs[relative]:
             raise ValueError(f"Git formal source differs from SourceCut: {relative}")
-    blobs = {relative: blobs[relative] for relative in SOURCE_FILES}
+    blobs = {relative: blobs[relative] for relative in sources}
     return {"gitHead": head, "gitObjectFormat": object_format, "sourceBlobs": blobs}
 
 

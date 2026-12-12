@@ -86,6 +86,14 @@ class WorkspaceReadyTests(unittest.TestCase):
             check=False,
         )
 
+    def test_root_python_reaches_uv_without_a_root_package(self):
+        (self.root / "mise.toml").write_text("[tools]\npython = '3.15.1'\n")
+        self.env.update(MISE_INSTALLED="true", MISE_SELECTED_PYTHON="/usr/bin/python3",
+                        UV_PYTHON="/stale/interpreter")
+        result = self.run_ready(".", "--", "/usr/bin/printenv", "UV_PYTHON")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "/usr/bin/python3")
+
     def test_cold_owner_prepares_then_executes_command_in_scoped_mise(self):
         scripts = self.scope / "scripts"
         scripts.mkdir()

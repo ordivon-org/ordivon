@@ -19,6 +19,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/ordivon_studio"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"schemas" = "ordivon_studio/schemas"
+
 [dependency-groups]
 dev = [
   "ruff>=0.17.6,<0.18",

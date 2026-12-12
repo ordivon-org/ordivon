@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import os
 import shlex
 import subprocess
@@ -28,6 +29,7 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC is not None and SPEC.loader is not None
 formal = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(formal)
+DECLARED_FILES = json.loads((FORMAL / "source-files.json").read_text())
 
 
 @cache
@@ -106,7 +108,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         self.assertIn("theorem newly_live_consumer_defeats_old_negative_witness", text)
         self.assertIn(
             "tools/formal/RecursiveLegoRetirementChallenge.lean",
-            formal.SOURCE_FILES,
+            DECLARED_FILES,
         )
         runner = (FORMAL / "verify.py").read_text(encoding="utf-8")
         self.assertIn("str(retirement_challenge)", runner)
@@ -175,23 +177,15 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
     def test_ci_receipt_tracks_exact_native_formal_consumer_duties(self) -> None:
         """The CI receipt validator must not silently lag new Formal proofs."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        def extract(start, stop):
-            self.assertEqual(workflow.count(start), 1)
-            return ast.literal_eval(workflow.split(start, 1)[1].split(stop, 1)[0].strip())
-
-        probes = extract(
-            "          EXPECTED_PROBES = ",
-            "\n          REQUIRED_SOURCE_FILES = ",
+        run, _ = _formal_verification_step(workflow)
+        body = run.split('python3 - "$receipt" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+        declared = {node.targets[0].id: ast.literal_eval(node.value)
+                    for node in ast.parse(body).body if isinstance(node, ast.Assign)}
+        probes, tools = declared["EXPECTED_PROBES"], declared["REQUIRED_TOOLS"]
+        source = subprocess.check_output(
+            ["git", "--no-replace-objects", "show", "HEAD:" + declared["SOURCE_SCOPE"]], cwd=ROOT,
         )
-        sources = extract(
-            "          REQUIRED_SOURCE_FILES = ",
-            "\n          REQUIRED_TOOLS = ",
-        )
-        tools = extract(
-            "          REQUIRED_TOOLS = ",
-            "\n\n          def reject_duplicate_keys",
-        )
-        self.assertEqual(set(sources), set(formal.SOURCE_FILES))
+        self.assertEqual(set(json.loads(source)), set(formal.qualified_source_cut()["sourceBlobs"]))
         self.assertEqual(set(tools), set(formal.TOOL_NAMES) | {"leanchecker"})
         for label, rc in {
             "Lean kernel consumer-owned R2.1 retirement closure challenge": 0,
@@ -705,6 +699,26 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "timeout|frame|effect"):
                         formal.qualified_timeout_adapter_fragment()
 
+    def test_producer_reloads_reviewed_scope_at_each_commit(self) -> None:
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", tmp, *args], text=True)
+            paths = ["tools/formal/verify.py", "tools/formal/source-files.json"]
+            (repo / "tools/formal").mkdir(parents=True)
+            (repo / paths[0]).write_text("# verifier fixture")
+            git("init", "-q")
+            git("config", "user.name", "Scope test")
+            git("config", "user.email", "scope@example.invalid")
+            for name in ("first.lean", "second.lean"):
+                (repo / name).write_text(name)
+                (repo / paths[1]).write_text(json.dumps([*paths, name]))
+                git("add", ".")
+                git("commit", "-qm", name)
+                with patch.object(formal, "REPO", repo):
+                    self.assertEqual(set(formal.qualified_source_cut()["sourceBlobs"]), {*paths, name})
+
     def test_exact_git_source_readset_is_qualified(self) -> None:
         current = formal.qualified_source_cut()
         self.assertEqual(
@@ -714,7 +728,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                 text=True, cwd=ROOT,
             ).strip(),
         )
-        self.assertEqual(set(current["sourceBlobs"]), set(formal.SOURCE_FILES))
+        self.assertEqual(set(current["sourceBlobs"]), set(DECLARED_FILES))
         # The source-scoped Formal proof now binds the actual Harness
         # execution adapter and the selected Media producer/model, in the
         # same exact Git source-bound proof readset.
@@ -733,7 +747,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         # SOURCE_FILES and the existing Git selector must cover each input.
         from tools.repo.affected_owners import requires_core_formal_verification
 
-        for source in formal.SOURCE_FILES:
+        for source in DECLARED_FILES:
             with self.subTest(source=source):
                 self.assertTrue(requires_core_formal_verification((source,)))
 
@@ -775,7 +789,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             self.assertEqual(git(real, "rev-parse", "HEAD:source.lean"),
                              git(foreign, "rev-parse", "HEAD:source.lean"))
             with patch.object(formal, "REPO", real), patch.object(
-                formal, "SOURCE_FILES", ("source.lean",)
+                formal, "_declared_sources", return_value=("source.lean",)
             ):
                 expected = formal.qualified_source_cut()
                 for override in (
@@ -820,7 +834,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             )
             wrapper.chmod(0o755)
             with patch.object(formal, "REPO", real), patch.object(
-                formal, "SOURCE_FILES", ("proof.lean",)
+                formal, "_declared_sources", return_value=("proof.lean",)
             ):
                 expected = formal.qualified_source_cut()
                 foreign_head = subprocess.check_output(
@@ -964,7 +978,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
             git(root, "add", "source.lean", "other.lean")
             git(root, "commit", "-qm", "immutable formal input")
             with patch.object(formal, "REPO", root), patch.object(
-                formal, "SOURCE_FILES", ("source.lean",)
+                formal, "_declared_sources", return_value=("source.lean",)
             ):
                 evidence = formal.qualified_source_cut()
                 self.assertEqual(set(evidence["sourceBlobs"]), {"source.lean"})
@@ -974,7 +988,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                 source.write_text("def identity (n : Nat) := n\n", encoding="utf-8")
                 self.assertEqual(evidence, formal.qualified_source_cut())
                 # Git tree order need not match the requested hash order.
-                with patch.object(formal, "SOURCE_FILES", ("source.lean", "other.lean")):
+                with patch.object(formal, "_declared_sources", return_value=("source.lean", "other.lean")):
                     expected = {
                         name: git(root, "rev-parse", f"HEAD:{name}")
                         for name in ("source.lean", "other.lean")
@@ -990,7 +1004,7 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
                     self.assertEqual(formal.qualified_source_cut()["sourceBlobs"], expected)
                 untracked = root / "new-proof.lean"
                 untracked.write_text("def x := 1\n", encoding="utf-8")
-                with patch.object(formal, "SOURCE_FILES", ("new-proof.lean",)):
+                with patch.object(formal, "_declared_sources", return_value=("new-proof.lean",)):
                     with self.assertRaisesRegex(ValueError, "nonregular or untracked"):
                         formal.qualified_source_cut()
                 source.unlink()

@@ -13,10 +13,12 @@ import ast
 import json
 import re
 import subprocess
+import textwrap
 from pathlib import Path
 from typing import Any
 
 import convergence_plan
+from affected_owners import FORMAL_SCOPE, parse_formal_scope
 from evidence_check_decision import _decision, _standing
 from evidence_formal_archive import (
     ARCHIVE_PROVENANCE,
@@ -33,12 +35,15 @@ from formal_github_origin import (
 )
 from formal_github_origin import (
     ORIGIN_QUALIFICATION,
+    WORKFLOW,
+    regular_git_blob,
     artifact_identity,
     git_witness,
     qualify_origin,
 )
 from github_workflow_observation import GitHubWorkflowReader
 from selector_source_contract import qualify_selector_source
+from source_content_facets import _local_git
 from source_history_legos import current_tree, require_ancestral_source_cuts
 from source_history_legos import git as git_native
 
@@ -134,10 +139,50 @@ def decide(
     return result
 
 
+class MissingFormalGitBlob(ValueError):
+    def __init__(self, cut: str, path: str, oid: str):
+        super().__init__("Exact regular Git member has no locally readable blob")
+        self.input = {
+            "reason": "EXACT_GIT_MEMBER_BLOB_MISSING_LOCALLY",
+            "sourceCut": cut, "path": path, "blobOid": oid,
+            "nextOperation": "materialize-exact-blob-from-separately-verified-source",
+        }
+
+
+def _formal_git_content(repo: Path, cut: str, path: str, *args: str) -> str:
+    try:
+        return git_native(repo, "--no-replace-objects", *args)
+    except subprocess.CalledProcessError as exc:
+        # Diagnose only the failed read. A bad declaration, symlink, missing
+        # member, unavailable tree or corrupt store is not a request to fetch.
+        try:
+            member = current_tree(repo, cut, paths=(path,)).get(path) or ""
+            match = re.fullmatch(r"100(?:644|755):blob:([0-9a-f]{40}|[0-9a-f]{64})", member)
+            if match:
+                oid = match[1]
+                reply = _local_git(repo, "cat-file", "--batch-check", data=(oid + "\n").encode("ascii"))
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+        else:
+            if match and reply == (oid + " missing\n").encode("ascii"):
+                raise MissingFormalGitBlob(cut, path, oid) from exc
+        raise
+
+
 def _formal_declared_files(repo: Path, sha: str) -> tuple[str, ...]:
-    """Parse the historical native Formal SOURCE_FILES, never execute it."""
-    code = git_native(
-        repo, "--no-replace-objects", "show", f"{sha}:tools/formal/verify.py"
+    """Read the declaration from the inspected tree, never from a receipt or working copy."""
+    entry = git_native(repo, "--no-replace-objects", "ls-tree", sha, "--", FORMAL_SCOPE).strip()
+    if entry:
+        if re.fullmatch(r"100(?:644|755) blob (?:[0-9a-f]{40}|[0-9a-f]{64})\t"
+                        + re.escape(FORMAL_SCOPE), entry) is None:
+            raise ValueError("nonregular historical Formal source scope")
+        return parse_formal_scope(_formal_git_content(
+            repo, sha, FORMAL_SCOPE, "show", f"{sha}:{FORMAL_SCOPE}"
+        ))
+    # Immutable pre-migration cuts used a literal tuple. Computed declarations,
+    # including a migrated verifier with its manifest removed, still fail closed.
+    code = _formal_git_content(
+        repo, sha, "tools/formal/verify.py", "show", f"{sha}:tools/formal/verify.py"
     )
     source = ast.parse(code, filename=f"{sha}:tools/formal/verify.py")
     declarations = [
@@ -207,7 +252,7 @@ def declared_formal_source_delta(
 ) -> dict[str, Any]:
     """Evidence about SOURCE_FILES Git members, NOT proof/toolchain reuse.
 
-    Reuse the existing Formal producer's literal declaration at BOTH
+    Read the relevant native Formal declaration at BOTH
     cuts, and the native immutable Git source-history membership query.
     Dynamic tool/loader, environment and consumer closure stay UNKNOWN.
     """
@@ -218,7 +263,7 @@ def declared_formal_source_delta(
     return {
         "schemaVersion": 1,
         "kind": "ordivon.formal-declared-git-readset-delta",
-        "producer": "tools/formal/verify.py::SOURCE_FILES",
+        "producer": "tools/formal/verify.py",
         "sourceCuts": {"prior": prior_sha, "current": current_sha},
         "standing": (
             "UNCHANGED_DECLARED_SOURCE_INPUTS"
@@ -239,8 +284,50 @@ def declared_formal_source_delta(
     }
 
 
+def _cut_tool_inventory(repo: Path, cut: str) -> frozenset[str]:
+    """Read the executable receipt validator's literal; never run historical code."""
+    blob = regular_git_blob(repo, cut, WORKFLOW)
+    workflow = _formal_git_content(repo, cut, WORKFLOW, "cat-file", "blob", blob)
+    pattern = r"""(?ms)^(?P<indent> *)python3 - "\$receipt" <<'PY'\n(?P<body>.*?)^(?P=indent)PY[ ]*$"""
+    try:
+        import yaml  # Optional archive inspection; shared with the existing GitHub CI tooling.
+    except ModuleNotFoundError as exc:
+        raise ValueError("historical Formal report workflow validator requires PyYAML") from exc
+    try:
+        lane = yaml.safe_load(workflow)["jobs"]["root-preflight"]
+        steps = [step for step in lane["steps"] if step.get("name") == "Verify changed core Formal source"]
+        if (lane.get("name") != "repo-preflight" or len(steps) != 1 or steps[0].get("shell") != "bash"
+                or steps[0].get("if") != "steps.affected.outputs.formal == 'true'"
+                or not isinstance(steps[0].get("run"), str)):
+            raise ValueError("historical Formal report workflow validator step is unsupported")
+    except (yaml.YAMLError, AttributeError, TypeError, KeyError) as exc:
+        raise ValueError("historical Formal report workflow validator structure is unsupported") from exc
+    blocks = list(re.finditer(pattern, steps[0]["run"]))
+    if len(blocks) != 1:
+        raise ValueError("historical Formal report workflow validator is not uniquely identifiable")
+    try:
+        body = ast.parse(textwrap.dedent(blocks[0]["body"])).body
+    except SyntaxError as exc:
+        raise ValueError("historical Formal report validator source is unsupported") from exc
+    consumers = [n for n in body if isinstance(n, ast.FunctionDef) and n.name == "qualified_report"]
+    if (len(consumers) != 1 or not any(isinstance(n, ast.Compare) and
+            ast.unparse(n) == "set(tools) == REQUIRED_TOOLS" for n in ast.walk(consumers[0]))):
+        raise ValueError("historical Formal report validator has no native tool inventory check")
+    nodes = [n.value for n in body
+             if isinstance(n, ast.Assign) and len(n.targets) == 1
+             and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "REQUIRED_TOOLS"]
+    if len(nodes) != 1 or not isinstance(nodes[0], ast.Set):
+        raise ValueError("historical Formal report lacks a literal tool inventory")
+    members = [n.value for n in nodes[0].elts if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    if (len(members) != len(nodes[0].elts) or len(set(members)) != len(members)
+            or not {"z3", "alloy"} <= set(members)
+            or not all(re.fullmatch(r"[a-z0-9-]+", name) for name in members)):
+        raise ValueError("historical Formal report tool inventory unsupported")
+    return frozenset(members)
+
+
 def inspect_historical_formal_report(
-    *, repo: Path, source_sha: str, report: dict[str, Any]
+    *, repo: Path, source_sha: str, report: dict[str, Any],
 ) -> dict[str, Any]:
     """Bind local historical report contents to immutable Git inputs only.
 
@@ -292,16 +379,9 @@ def inspect_historical_formal_report(
     ):
         raise ValueError("historical Formal report probe inventory invalid")
     tools = report.get("toolBinaries")
-    if not isinstance(tools, dict) or set(tools) != {
-        "lean",
-        "z3",
-        "cvc5",
-        "verus",
-        "dafny",
-        "kani",
-        "quint",
-        "alloy",
-    }:
+    # Do not let a submitted report choose its own required membership.
+    expected_tools = _cut_tool_inventory(repo, source_sha)
+    if not isinstance(tools, dict) or set(tools) != expected_tools:
         raise ValueError("historical Formal report tool inventory mismatch")
     for record in tools.values():
         if (
@@ -632,6 +712,11 @@ def fetch_original_formal_report(
     result = inspect_historical_formal_report(
         repo=Path.cwd(), source_sha=execution_sha, report=payload,
     )
+    if origin is not None and origin["workflowSha"] != execution_sha:
+        # An independently attested workflow from a different cut must agree
+        # as well; a mismatched policy is not a path around the source contract.
+        if _cut_tool_inventory(Path.cwd(), origin["workflowSha"]) != set(payload["toolBinaries"]):
+            raise ValueError("historical Formal report original workflow tool inventory mismatch")
     original_run()
     result["originalCheckRunId"] = check["checkRunId"]
     result["originalWorkflowRunId"] = run_id
@@ -760,6 +845,7 @@ def decide_with_optional_formal_source_delta(
             "declaredSourceReadsetComparisonComplete": False,
             "proofReuseAdmissible": False,
             "errorType": type(exc).__name__,
+            **({"missingGitInput": exc.input} if isinstance(exc, MissingFormalGitBlob) else {}),
         }
     return decision
 
@@ -868,11 +954,21 @@ def compare_original_formal_tool_inputs(
         return result
     changed: list[str] = []
     changed_fields: dict[str, list[str]] = {}
+    try:
+        prior_tools = _cut_tool_inventory(Path.cwd(), historical_receipt["sourceCut"])
+        current_tools = _cut_tool_inventory(Path.cwd(), target_source_cut)
+    except (KeyError, ValueError, OSError, SyntaxError, subprocess.CalledProcessError):
+        return {**result, "reason": "ORIGINAL_OR_CURRENT_TOOL_POLICY_NOT_QUALIFIED"}
+    prev, now = old.get("toolBinaries"), new.get("toolBinaries")
+    if (not isinstance(prev, dict) or set(prev) != prior_tools
+            or not isinstance(now, dict) or set(now) != current_tools):
+        return {**result, "reason": "OBSERVED_INVENTORY_DIFFERS_FROM_ITS_DECLARATION"}
+    if prior_tools != current_tools:
+        return {**result, "standing": "CHANGED_DECLARED_TOOL_INVENTORY",
+                "addedToolEntrypoints": sorted(current_tools - prior_tools),
+                "removedToolEntrypoints": sorted(prior_tools - current_tools)}
     for family, members in (
-        (
-            "toolBinaries",
-            {"lean", "z3", "cvc5", "verus", "dafny", "kani", "quint", "alloy"},
-        ),
+        ("toolBinaries", current_tools),
         ("toolResources", {"alloyAppJar", "alloyJvm"}),
     ):
         prev, now = old.get(family), new.get(family)
@@ -1342,6 +1438,7 @@ def main() -> int:
                     "standing": "UNKNOWN_FORMAL_RECEIPT_CONTENT",
                     "proofReuseAdmissible": False,
                     "errorType": type(exc).__name__,
+                    **({"missingGitInput": exc.input} if isinstance(exc, MissingFormalGitBlob) else {}),
                     "receiptQualification": (
                         exc.reason if isinstance(exc, CheckObservationError)
                         else "UNKNOWN_ARCHIVE_OR_SOURCE_BINDING"

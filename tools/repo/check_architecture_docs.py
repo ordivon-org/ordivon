@@ -73,9 +73,9 @@ EXPECTED_HOST_NORTHBOUND_TOOLS = {
 # Use the same repository-bound environment as the native source-history
 # reader. Explicit -C does not override inherited GIT_DIR/GIT_OBJECT_DIRECTORY.
 if __package__:
-    from .source_history_legos import _source_git_env
+    from .source_content_facets import _source_git_env, current_tree, exact_git_commit
 else:
-    from source_history_legos import _source_git_env
+    from source_content_facets import _source_git_env, current_tree, exact_git_commit
 
 
 
@@ -548,21 +548,11 @@ def inspect_source_paths(
             raise ArchitectureDocsError("inspect requires canonical source path")
     if not re.fullmatch(r"[0-9a-f]{40}", source_revision):
         raise ArchitectureDocsError("inspect requires exact 40-hex SourceCut")
-    if __package__:
-        from . import source_history_legos
-    else:
-        import source_history_legos
-
-    if __package__:
-        from .source_content_facets import exact_git_commit
-    else:
-        from source_content_facets import exact_git_commit
-
     # Keep the exact-commit fence even when the planning graph is absent.
     import subprocess
     try:
         exact_git_commit(root, source_revision)
-        files = source_history_legos.current_tree(
+        files = current_tree(
             root, source_revision, paths=tuple(source_paths),
         )
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
@@ -626,13 +616,6 @@ def project_python_import_syntax(
     """Observe static Python imports at an exact Git cut and explicit src root."""
     import importlib.util
     import subprocess
-
-    if __package__:
-        from .source_history_legos import current_tree
-        from .source_content_facets import exact_git_commit
-    else:
-        from source_history_legos import current_tree
-        from source_content_facets import exact_git_commit
 
     for path in (source_root, target_source):
         if (not path or path.startswith("/") or chr(92) in path or chr(0) in path
