@@ -13,6 +13,8 @@ import argparse
 import json
 from graphlib import CycleError, TopologicalSorter
 from heapq import heapify, heappop, heappush
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
@@ -31,16 +33,16 @@ from .json_evidence import (
     canonical_digest as canonical_digest,
 )
 
-ROOT = Path(__file__).resolve().parent
+ROOT = files("ordivon_composition")
 MANIFEST_SCHEMA = ROOT / "schemas" / "cognitive-circuit-manifest-v1.schema.json"
 GATE_SCHEMA = ROOT / "schemas" / "composition-gate-result-v1.schema.json"
 
 
-def _schema(path: Path) -> dict[str, Any]:
+def _schema(path: Traversable) -> dict[str, Any]:
     return _load_json(path)
 
 
-def _validate_schema(value: dict[str, Any], schema_path: Path, label: str) -> None:
+def _validate_schema(value: dict[str, Any], schema_path: Traversable, label: str) -> None:
     validator = Draft202012Validator(_schema(schema_path))
     errors = sorted(validator.iter_errors(value), key=lambda item: list(item.absolute_path))
     if errors:

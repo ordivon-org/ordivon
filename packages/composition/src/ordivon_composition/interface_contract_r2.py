@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from .cognitive_circuit_r1 import (
     canonical_digest,
 )
 
-ROOT = Path(__file__).resolve().parent
+ROOT = files("ordivon_composition")
 OBSERVATION_SCHEMA = ROOT / "schemas" / "interface-contract-observation-v1.schema.json"
 EXPECTATION_SCHEMA = ROOT / "schemas" / "interface-contract-expectation-v1.schema.json"
 RESULT_SCHEMA = ROOT / "schemas" / "interface-compatibility-result-v1.schema.json"

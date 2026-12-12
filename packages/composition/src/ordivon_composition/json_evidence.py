@@ -10,7 +10,7 @@ import hashlib
 import json
 import math
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
+from importlib.resources.abc import Traversable
 from typing import Any
 
 
@@ -170,7 +170,7 @@ def _require_unicode_scalars(
 
 
 def _load_json_value(
-    path: Path,
+    path: Traversable,
     *,
     source_bytes: bytes | None = None,
     git_byte_path_fields: frozenset[str] = frozenset(),
@@ -198,7 +198,7 @@ def _load_json_value(
 
 
 def _load_json(
-    path: Path,
+    path: Traversable,
     *,
     source_bytes: bytes | None = None,
     git_byte_path_fields: frozenset[str] = frozenset(),
