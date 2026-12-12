@@ -18,7 +18,7 @@ if ! mkdir -- "$out"; then
 fi
 out=$(realpath -- "$out")
 root=$(cd "$(dirname "$0")/../.." && pwd)
-ttconv="$root/processing/bin/ttconv-pinned.sh"
+ttconv=(/usr/bin/mise -C "$root" run --quiet timed-text:convert --)
 
 [[ -f "$input" ]] || { echo "timed text not found: $input" >&2; exit 66; }
 [[ -f "$profile" ]] || { echo "profile not found: $profile" >&2; exit 66; }
@@ -64,7 +64,7 @@ case "$format" in
     command -v xmllint >/dev/null
     xmllint --noout "$input_snapshot"
     actual_language=$(xmllint --xpath 'string(/*/@xml:lang)' "$input_snapshot")
-    "$ttconv" convert -i "$input_snapshot" -o "$normalized" --otype VTT \
+    "${ttconv[@]}" convert -i "$input_snapshot" -o "$normalized" --otype VTT \
       --config '{"general":{"progress_bar":false,"log_level":"WARN"},"vtt_writer":{"cue_id":true}}'
     ;;
   vtt)
