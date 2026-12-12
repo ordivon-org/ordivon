@@ -18,7 +18,7 @@
    data:formal:verify`, then `mise run data:verify` and the affected native
    consumer. Never claim CrossHair bounded search is a universal code proof.
 9. Capture the final consumer's constraints, exact source/port version, accepted
-    semantics and rights. For reproducible metadata use `project_owned_products.py
+    semantics and rights. For reproducible metadata use `ordivon-project-owned-products --repo-root <checkout>
     --at-commit REVISION`; capture the resolved commit. It does not freeze
     external file bytes. Reuse the shared descriptor-bound reader, not a
     pathname-based hash fallback. Unsupported operations or unobserved bytes

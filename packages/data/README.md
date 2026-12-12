@@ -105,9 +105,9 @@ the historical R2 acceptance.
 For a reproducible discovery view, run:
 
 ```sh
-python3 packages/data/scripts/project_owned_products.py --at-commit HEAD
+uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" --at-commit HEAD
 # From an existing tool checkout, read another authorized source checkout without materializing a new worktree:
-python3 packages/data/scripts/project_owned_products.py --source-repo /approved/source-checkout --at-commit FULL_COMMIT_OID
+uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" --source-repo /approved/source-checkout --at-commit FULL_COMMIT_OID
 ```
 
 The reader resolves the revision once and consumes regular ODPS blobs from
@@ -121,7 +121,7 @@ bound local data bytes or establish their retention, quality or rights.
 
 ## Current producer-owned ODPS discovery (no new registry)
 
-`python3 packages/data/scripts/project_owned_products.py` projects the
+`uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD"` projects the
 currently **Git-tracked** producer-owned ODPS v1.1 records into a deterministic
 DCAT 3 JSON-LD view. The two presently tracked documents belong to Capital
 and Experimental Episode; the frozen three-product September federation still
@@ -129,10 +129,10 @@ contains Research's external product. The generated view is **not** a claim
 that all three current products are accessible, installed, or publishable.
 
 ```sh
-python3 packages/data/scripts/project_owned_products.py > /tmp/owner-products.jsonld
+uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" > /tmp/owner-products.jsonld
 python3 packages/data/scripts/inspect_federation.py --catalog /tmp/owner-products.jsonld --verify-local
 # To project a specific external owner's qualified ODPS 1.1 document:
-python3 packages/data/scripts/project_owned_products.py --product /approved/path/odps.json
+uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" --product /approved/path/odps.json
 ```
 
 The projection consumes upstream ODPS product IDs, versions, output ports and
@@ -159,7 +159,7 @@ workspaces or an implicit redistribution permission.
 
 ```sh
 repo="$(git rev-parse --show-toplevel)"
-python3 packages/data/scripts/project_owned_products.py \
+uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" \
   --bind-local d14d7457-c9aa-59e0-8bf5-7783cea39c1c \
     public-shadow-json sourceRelativePath sourceSha256 "$repo/domains/capital" \
   --bind-local 4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b \
