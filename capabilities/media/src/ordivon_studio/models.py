@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_DIRECTORY = Path(__file__).resolve().parent / "schemas"
 if not SCHEMA_DIRECTORY.is_dir():
     SCHEMA_DIRECTORY = ROOT / "schemas"
-PRODUCTION_DIRECTORY = ROOT / "productions"
 
 DOCUMENT_SCHEMAS = {
     "production.json": "production.schema.json",
@@ -62,15 +61,17 @@ def _read_document(path: Path, errors: list[str]) -> dict[str, Any] | None:
 
 
 def validate_repository(media_root: Path | None = None) -> list[str]:
+    """Validate an explicit Media corpus with the installed model implementation."""
+    media_root = ROOT if media_root is None else media_root.resolve()
+    production_directory_root = media_root / "productions"
+    if not production_directory_root.is_dir():
+        return [f"{production_directory_root}: production source directory is missing; select the Media source tree"]
     errors: list[str] = []
-    productions = PRODUCTION_DIRECTORY if media_root is None else media_root.resolve() / "productions"
-    if not productions.is_dir():
-        return [f"{productions}: production source directory is missing; select the Media source tree"]
     validators = {name: _validator(schema) for name, schema in DOCUMENT_SCHEMAS.items()}
     timed_text_validator = _validator("timed-text.schema.json")
     receipt_validator = _validator("runtime-demo-receipt.schema.json")
 
-    for production_directory in sorted(path for path in productions.iterdir() if path.is_dir()):
+    for production_directory in sorted(path for path in production_directory_root.iterdir() if path.is_dir()):
         documents: dict[str, dict[str, Any]] = {}
         for document_name, validator in validators.items():
             if document_name == "claims.json":
@@ -164,8 +165,8 @@ def validate_repository(media_root: Path | None = None) -> list[str]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Validate production documents in a Media source tree.")
-    parser.add_argument("--media-root", type=Path, help="Explicit Media source tree, independent of package location")
+    parser = argparse.ArgumentParser(description="Validate Media production models")
+    parser.add_argument("--media-root", type=Path, help="Media corpus directory containing productions")
     args = parser.parse_args()
     errors = validate_repository(args.media_root)
     if errors:

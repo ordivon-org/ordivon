@@ -7,6 +7,7 @@ pnpm = "12.26.0"
 shellcheck = "0.11.0"
 
 [tasks.verify]
+depends = ["verify:installed-models"]
 run = """
 set -euo pipefail
 pnpm install --frozen-lockfile
@@ -22,4 +23,23 @@ run = """
 set -euo pipefail
 test -n "${ORDIVON_MEDIA_TRIAL_TEST_DSN:-}" || { echo 'PG test DSN required; skipped tests do not qualify' >&2; exit 2; }
 .venv/bin/python scripts/run-unittest.py tests --pattern 'test_research_validity.py' --strict
+"""
+
+
+[tasks."verify:installed-models"]
+description = "Validate the Media corpus with a non-editable archive-built Python distribution"
+run = """
+set -euo pipefail
+root="$PWD"
+temp="$(mktemp -d)"
+trap 'rm -rf -- "$temp"' EXIT
+export UV_PROJECT_ENVIRONMENT="$temp/venv"
+uv sync --locked --no-install-project
+uv build --out-dir "$temp/dist"
+uv pip install --python "$temp/venv/bin/python" --no-deps "$temp"/dist/*.whl
+cd "$temp"
+"$temp/venv/bin/python" -I -B -m ordivon_studio.models --media-root "$root"
+for pattern in test_models.py test_production_identity_parity.py test_production_reference_admission.py; do
+  "$temp/venv/bin/python" -I -B "$root/scripts/run-unittest.py" "$root/tests" --pattern "$pattern" --strict
+done
 """

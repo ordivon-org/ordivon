@@ -14,8 +14,6 @@ from typing import Any
 from .cognition_sections import COGNITION_SECTIONS, cognition_sections
 from .production_output_identity import declared_source_files, observe_output_blob
 
-ROOT = Path(__file__).resolve().parents[2]
-
 
 def _duplicates(values: list[str]) -> set[str]:
     seen: set[str] = set()
@@ -38,10 +36,8 @@ def _validate_production_semantics(
     claims: dict[str, Any],
     assets: dict[str, Any] | None,
     *,
-    media_root: Path | None = None,
+    media_root: Path,
 ) -> list[str]:
-    # A selected source tree is independent of the installed Python package.
-    source_root = ROOT if media_root is None else media_root.resolve()
     errors: list[str] = []
     prefix = str(production_path.parent)
 
@@ -73,7 +69,7 @@ def _validate_production_semantics(
     verified_revisions: set[str] = set()
     for revision in sorted(set(local_sources.values())):
         observed = subprocess.run(
-            ["git", "-C", str(source_root), "cat-file", "-t", f"{revision}^{{commit}}"],
+            ["git", "-C", str(media_root), "cat-file", "-t", f"{revision}^{{commit}}"],
             check=False, capture_output=True, text=True,
         )
         if observed.returncode != 0 or observed.stdout.strip() != "commit":
@@ -102,7 +98,7 @@ def _validate_production_semantics(
                     # Require the actual historical Git object to be a file,
                     # not merely an existing path or a current-worktree file.
                     observed = subprocess.run(
-                        ["git", "-C", str(source_root), "cat-file", "-t",
+                        ["git", "-C", str(media_root), "cat-file", "-t",
                          f"{revision}:{source_path.split('#', 1)[0]}"],
                         check=False, capture_output=True, text=True,
                     )
@@ -138,7 +134,7 @@ def _validate_production_semantics(
         source_paths = declared_source_files(sources)
         for source_path in sorted(source_paths):
             resolved = (production_path.parent / source_path).resolve()
-            if not resolved.is_relative_to(source_root.resolve()):
+            if not resolved.is_relative_to(media_root.resolve()):
                 errors.append(f"{prefix}: source escapes repository: {source_path}")
             elif not resolved.is_file():
                 errors.append(f"{prefix}: declared source is not an accessible regular file: {source_path}")

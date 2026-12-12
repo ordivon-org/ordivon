@@ -38,39 +38,36 @@ class ProductionIdentityParityTests(unittest.TestCase):
     def test_manifest_selects_actual_claim_set_not_shadow(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)
-            root = base / "production"
-            root.mkdir()
+            root = base / "productions" / "production"
+            root.mkdir(parents=True)
             production, claims = fixture(root)
             production["sources"]["claims"] = "selected.json"
             write_manifest(root, production)
             selected = root / "selected.json"
             foreign = copy.deepcopy(claims)
             foreign["productionId"] = "foreign"
-            with patch("ordivon_studio.models.PRODUCTION_DIRECTORY", base), patch(
-                "ordivon_studio.production_validation.ROOT", base
-            ):
-                selected.write_text(json.dumps(foreign))
-                self.assertTrue(any("claims productionId" in e for e in validate_repository()))
-                with self.assertRaisesRegex(ValueError, "productionId"):
-                    build_production_context(root)
-                selected.write_text(json.dumps(claims))
-                (root / "claims.json").unlink()
-                self.assertEqual(validate_repository(), [])
-                self.assertEqual(build_production_context(root)["claims"]["count"], len(claims["claims"]))
-                # Reintroduce a shadow with contradictory identity. It is not selected.
-                (root / "claims.json").write_text(json.dumps(foreign))
-                self.assertEqual(validate_repository(), [])
-                self.assertEqual(build_production_context(root)["claims"]["count"], len(claims["claims"]))
-                selected.unlink()
-                self.assertTrue(any("required production document is missing" in e for e in validate_repository()))
-                with self.assertRaises(FileNotFoundError):
-                    build_production_context(root)
-                outside = base / "outside.json"
-                outside.write_text(json.dumps(claims))
-                selected.symlink_to(outside)
-                self.assertTrue(any("invalid claims source" in e for e in validate_repository()))
-                with self.assertRaisesRegex(ValueError, "escapes"):
-                    build_production_context(root)
+            selected.write_text(json.dumps(foreign))
+            self.assertTrue(any("claims productionId" in e for e in validate_repository(base)))
+            with self.assertRaisesRegex(ValueError, "productionId"):
+                build_production_context(root)
+            selected.write_text(json.dumps(claims))
+            (root / "claims.json").unlink()
+            self.assertEqual(validate_repository(base), [])
+            self.assertEqual(build_production_context(root)["claims"]["count"], len(claims["claims"]))
+            # Reintroduce a shadow with contradictory identity. It is not selected.
+            (root / "claims.json").write_text(json.dumps(foreign))
+            self.assertEqual(validate_repository(base), [])
+            self.assertEqual(build_production_context(root)["claims"]["count"], len(claims["claims"]))
+            selected.unlink()
+            self.assertTrue(any("required production document is missing" in e for e in validate_repository(base)))
+            with self.assertRaises(FileNotFoundError):
+                build_production_context(root)
+            outside = base / "outside.json"
+            outside.write_text(json.dumps(claims))
+            selected.symlink_to(outside)
+            self.assertTrue(any("invalid claims source" in e for e in validate_repository(base)))
+            with self.assertRaisesRegex(ValueError, "escapes"):
+                build_production_context(root)
 
     def test_finite_carrier_policy_matrix(self):
         # Independent finite outcome table: match, changed, missing, unstable
@@ -110,10 +107,10 @@ class ProductionIdentityParityTests(unittest.TestCase):
                         )
                     return stat
 
-                with patch("ordivon_studio.production_validation.ROOT", root), patch(
+                with patch(
                     "ordivon_studio.assets.os.fstat", side_effect=changed
                 ):
-                    errors = _validate_production_semantics(root / "production.json", production, claims, None)
+                    errors = _validate_production_semantics(root / "production.json", production, claims, None, media_root=root)
                     projected = build_production_context(root)["outputByteIdentity"]
                 expected, source_error, output_error = expectations[state]
                 self.assertEqual(projected["observations"][0]["relation"], expected)
@@ -138,11 +135,11 @@ class ProductionIdentityParityTests(unittest.TestCase):
                     "blobDigest": "sha256:" + hashlib.sha256(b"original").hexdigest(),
                 }]
                 write_manifest(root, production)
-                with patch("ordivon_studio.production_validation.ROOT", root), patch(
+                with patch(
                     "ordivon_studio.production_output_identity.hash_file",
                     side_effect=AssertionError("invalid carrier must not be hashed"),
                 ):
-                    errors = _validate_production_semantics(root / "production.json", production, claims, None)
+                    errors = _validate_production_semantics(root / "production.json", production, claims, None, media_root=root)
                     row = build_production_context(root)["outputByteIdentity"]["observations"][0]
                 self.assertTrue(errors)
                 self.assertTrue(row["relation"].startswith("INVALID_"))

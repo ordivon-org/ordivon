@@ -63,10 +63,8 @@ class ProductionReferenceAdmissionTests(unittest.TestCase):
                         raise AssertionError("invalid selected source must not be read")
                     return original_text(path, *args, **kwargs)
 
-                with patch("ordivon_studio.models.PRODUCTION_DIRECTORY", productions), patch(
-                    "ordivon_studio.production_validation.ROOT", root
-                ), patch.object(Path, "read_bytes", guard_bytes), patch.object(Path, "read_text", guard_text):
-                    errors = validate_repository()
+                with patch.object(Path, "read_bytes", guard_bytes), patch.object(Path, "read_text", guard_text):
+                    errors = validate_repository(root)
                     expected = "receipt" if role == "receipts" else role
                     self.assertTrue(any(f"invalid {expected} source" in error for error in errors), errors)
                     if role == "cognition":
@@ -92,8 +90,5 @@ class ProductionReferenceAdmissionTests(unittest.TestCase):
             (prod / "claims.json").write_text(json.dumps(claims))
             for invalid in (b'{"bad":', b'[]', b'\xff'):
                 (prod / "receipt.json").write_bytes(invalid)
-                with patch("ordivon_studio.models.PRODUCTION_DIRECTORY", productions), patch(
-                    "ordivon_studio.production_validation.ROOT", root
-                ):
-                    errors = validate_repository()
+                errors = validate_repository(root)
                 self.assertTrue(any("receipt.json: invalid production document" in e for e in errors), errors)
