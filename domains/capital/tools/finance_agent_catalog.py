@@ -307,6 +307,7 @@ def fetch_source(source: Source):
                 "/usr/bin/curl",
                 "-q",
                 "-fsS",
+                "--compressed",
                 "--proto",
                 "=https",
                 "--noproxy",
