@@ -3,17 +3,19 @@ from __future__ import annotations
 import copy
 import json
 import unittest
+from functools import partial
 from pathlib import Path
 
 from ordivon_studio.models import (
     _validate_cognition_record,
-    _validate_production_semantics,
     _validate_runtime_receipt,
     _validator,
     validate_repository,
 )
+from ordivon_studio.models import _validate_production_semantics as _validate_semantics
 
 ROOT = Path(__file__).resolve().parents[1]
+_validate_production_semantics = partial(_validate_semantics, media_root=ROOT)
 RECEIPT = json.loads(
     (ROOT / "productions/runtime-introduction/evidence/runtime-demo.receipt.json").read_text(encoding="utf-8")
 )
@@ -122,14 +124,14 @@ class ModelTests(unittest.TestCase):
                     list(_validator("production.schema.json").iter_errors(counterfeit)), []
                 )
                 errors = _validate_production_semantics(
-                    fake_production_path, counterfeit, claims, None
+                    fake_production_path, counterfeit, claims, None, media_root=test_root
                 )
                 self.assertTrue(any("outputCarrier digest mismatch" in e for e in errors), errors)
 
                 escaped = copy.deepcopy(counterfeit)
                 escaped["outputs"][0]["outputCarrier"] = "../outside.png"
                 errors = _validate_production_semantics(
-                    fake_production_path, escaped, claims, None
+                    fake_production_path, escaped, claims, None, media_root=test_root
                 )
                 self.assertTrue(any("invalid outputCarrier path" in e for e in errors))
 
@@ -167,7 +169,14 @@ class ModelTests(unittest.TestCase):
             self.assertNotIn("assets", production["sources"])
             self.assertFalse((production_root / "assets.json").exists())
         with self.subTest(contract="native repository validation"):
-            self.assertEqual(validate_repository(), [])
+            self.assertEqual(validate_repository(ROOT), [])
+
+    def test_missing_explicit_source_tree_is_not_a_valid_repository(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(any("production source directory is missing" in e
+                                for e in validate_repository(Path(directory))))
 
     def test_production_cognition_uses_protocol_sections_without_second_manifest(self) -> None:
         path = ROOT / "productions/runtime-introduction/cognition.md"
@@ -284,7 +293,7 @@ class ModelTests(unittest.TestCase):
                             else read_bytes(path))
 
                 with patch.object(Path, "read_bytes", selected_read):
-                    errors = models.validate_repository()
+                    errors = models.validate_repository(ROOT)
                 self.assertTrue(any("runtime-demo.receipt.json" in error for error in errors), errors)
 
     def test_receipt_rejects_private_paths(self) -> None:
