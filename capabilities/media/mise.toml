@@ -23,3 +23,22 @@ set -euo pipefail
 test -n "${ORDIVON_MEDIA_TRIAL_TEST_DSN:-}" || { echo 'PG test DSN required; skipped tests do not qualify' >&2; exit 2; }
 .venv/bin/python scripts/run-unittest.py tests --pattern 'test_research_validity.py' --strict
 """
+
+[tasks."semantic:index:python"]
+description = "Generate the native SCIP source index for the Studio Python package"
+usage = 'arg "<output>" help="SCIP index output path"'
+run = '''
+set -euo pipefail
+scip-python index --cwd "$PWD" --project-name ordivon-studio-tools --output "$usage_output"
+scip stats --from "$usage_output" --project-root "$PWD" | jq -e ' .documents > 0 and .occurrences > 0 ' >/dev/null
+'''
+
+[tasks."semantic:index:typescript"]
+description = "Generate the native SCIP source index from the Media TypeScript project"
+usage = 'arg "<output>" help="SCIP index output path"'
+run = '''
+set -euo pipefail
+pnpm deps:js:check
+scip-typescript index --cwd "$PWD" --no-progress-bar --output "$usage_output" tsconfig.json
+scip stats --from "$usage_output" --project-root "$PWD" | jq -e ' .documents > 0 and .occurrences > 0 ' >/dev/null
+'''
