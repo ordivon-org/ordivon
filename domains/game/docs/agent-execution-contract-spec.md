@@ -43,7 +43,7 @@ Responsibility split: Game specifies domain properties and its native test entry
 
 ## 4. Effective R2.1 contract — G11 cold-start refinement
 
-This is a **task-local proposed refinement with explicit proof duties against existing G11**, not new LEGO G12. Source carrier: `planning/lego-plan-r1.json` G11 native behavioralContract and acceptance; actual implementation `scripts/agent_episode_acceptance.py` and `mise.toml`.
+This is a **task-local proposed refinement with explicit proof duties against existing G11**, not new LEGO G12. Current native implementation and acceptance carriers: `scripts/agent_episode_acceptance.py` and `mise.toml`. Historical G11 declarations remain in Git; the explicit obligations below are unchanged.
 
 | Coordinate | Task-local realization |
 | --- | --- |

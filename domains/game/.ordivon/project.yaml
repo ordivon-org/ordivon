@@ -29,7 +29,6 @@ managed_paths:
   - scripts/mechanism-relationship-query.ts
   - scripts/design-counterexample-query.ts
   - scripts/counterexample-synthesis-query.ts
-  - planning/lego-plan-r1.json
   - examples/native-composition/README.md
   - examples/native-composition/assert.gd
   - examples/beacon-relay/README.md

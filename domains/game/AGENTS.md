@@ -20,7 +20,7 @@ For a consequential G11 Agent episode or acceptance-entry change, use [the sourc
 
 Native stations are mise run factory:validate:godot, factory:package:room, factory:package:beacon, test:beacon and the established full owner mise run verify. Retired Orbit Collector Bevy/G07 is preserved at archive/orbit-collector/ARCHIVE.md, without any current Game build or CI gate. Project examples remain disposable consumers; they do not determine product selection.
 
-Existing planning/lego-plan-r1.json stays the formal G01–G11 responsibilities/consumer evidence inventory. Knowledge datasets and their current TypeScript reader interfaces stay only because they have active consumers. No new ontology/registry replaces retired archives.
+Use the actual package.json reader commands, Godot scenes and mise verification tasks for current capabilities and evidence. Knowledge datasets and their current TypeScript reader interfaces stay only because they have active consumers. No new ontology/registry replaces retired archives.
 
 Isolated pre-generation autonomous-interest R7 protocol and schema remain intact because actual research code consumes their exact bytes. Its freeze/audit prohibition is study-local, not a Game factory workflow gate. Retired historical Game docs and the old composition:inspect query remain recoverable from Git, never silently imported back into current owner instructions.
 

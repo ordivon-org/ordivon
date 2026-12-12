@@ -38,7 +38,7 @@ Beacon Relay is production batch 02: an independent Godot game composed from a p
 
 Available source-read interfaces (inputs only): pnpm knowledge:external, pnpm knowledge:mechanisms, pnpm knowledge:relationships, pnpm knowledge:counterexamples, and pnpm knowledge:counterexample-themes.
 
-G01–G06 and G08–G11 in planning/lego-plan-r1.json are available current capabilities/evidence, not mandatory manufacturing stations. Retired G07 is preserved in the Orbit archive without reusing its identity. The knowledge/*.json corpus and existing read-only queries are inputs, not a separate game product authority.
+Current capabilities and acceptance are exposed by package.json, mise.toml and the native Godot scenes. The retired Orbit prototype and former planning inventory remain historical Git evidence, not manufacturing stations. The knowledge/*.json corpus and existing read-only queries are inputs, not a separate game product authority.
 
 Pre-November PC01/PC02/PC03 dossiers, mechanism-census documents, historical experiments and the unconsumed prototype-composition query have been retired from the live tree. Exact historic revisions remain in Git; old EXECUTE_NEXT fields must not schedule current production work. Frozen R7 protocol/schema remain solely for their existing isolated research selftest.
 
