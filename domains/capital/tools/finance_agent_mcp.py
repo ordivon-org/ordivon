@@ -12,6 +12,7 @@ from typing import Annotated, Literal, get_args
 from finance_agent_catalog import finance_list_instruments
 from finance_catalog_ops import finance_catalog_status
 from finance_effect_policy import EffectPolicy, effect_policy
+from finance_equity_perp_mcp import finance_equity_perp_paper_recovery, registered_equity_perpetuals
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
@@ -25,6 +26,7 @@ catalog_read = ToolAnnotations(
 )
 server.tool(annotations=catalog_read)(finance_list_instruments)
 server.tool(annotations=catalog_read)(finance_catalog_status)
+server.tool(annotations=catalog_read)(finance_equity_perp_paper_recovery)
 Product = Literal["spot", "bstock", "usd_m", "equity_perp", "us_equity", "options", "coin_m"]
 Action = Literal["account_read", "open_orders_read", "open", "close", "buy", "sell", "order_test"]
 SAMPLES = {
@@ -67,13 +69,17 @@ def worker_env(*allowed):
 class Catalog(EffectPolicy):
     products: list[Product]
     actions: list[Action]
+    paperEquityPerpetuals: list[str]
 
 
 @server.tool()
 def finance_discover() -> Catalog:
     """Discover supported queries, Paper strategy and current owner policy."""
     return Catalog(
-        products=list(SAMPLES), actions=list(get_args(Action)), **effect_policy(ROOT).model_dump()
+        products=list(SAMPLES),
+        actions=list(get_args(Action)),
+        paperEquityPerpetuals=registered_equity_perpetuals(),
+        **effect_policy(ROOT).model_dump(),
     )
 
 
