@@ -598,6 +598,7 @@ def test_current_owner_plan_inventory_is_closed_without_another_registry(tmp_pat
 def test_owner_r2_r3_plan_carriers_are_not_invisible_to_inventory(tmp_path: Path) -> None:
     _plan_inventory_fixture(tmp_path)
     undeclared = tmp_path / "domains/game/planning/lego-plan-r2.json"
+    undeclared.parent.mkdir(parents=True, exist_ok=True)
     undeclared.write_text("{}")
     _record_plan_fixture(tmp_path)
     with pytest.raises(module.ArchitectureDocsError, match="unregistered="):
