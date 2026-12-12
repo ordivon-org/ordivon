@@ -395,6 +395,25 @@ class SkillMcpR3Tests(unittest.TestCase):
         self.assertEqual(raw.digest, raw.raw_digest)
 
 
+    def test_implicit_only_discovery_does_not_offer_explicit_read(self):
+        td, _, user, cfg = self.fixture()
+        self.addCleanup(td.cleanup)
+        write_skill(user, "discovery-only", "Inspect the public metadata.")
+        policy = json.loads(cfg.read_text())
+        policy["additionalSources"][0]["explicitDenyPrefixes"] = ["discovery-only"]
+        cfg.write_text(json.dumps(policy))
+        tools = {t.name: t.fn for t in build_server(CatalogProvider(cfg))._tool_manager.list_tools()}
+        resolved = asyncio.run(tools["skills.resolve"](ref="discovery-only", invocationMode="implicit"))
+        self.assertFalse(resolved.is_error)
+        binding = resolved.structured_content
+        self.assertTrue(binding["resolved"]["implicitInvocation"])
+        self.assertFalse(binding["resolved"]["explicitInvocation"])
+        denied = asyncio.run(tools["skills.read"](
+            skillId=binding["resolved"]["skillId"], expectedSnapshotRevision=binding["snapshotRevision"],
+        ))
+        self.assertEqual(denied.structured_content["code"], "SKILL_NOT_VISIBLE")
+        self.assertNotIn("readArguments", binding)
+
     def test_standard_project_discovery_requires_workspace_scope(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -411,7 +430,10 @@ class SkillMcpR3Tests(unittest.TestCase):
             "schemaVersion": 2,
             "ttlMs": 30000,
             "standardDiscovery": {"user": False, "projects": True},
-            "workspaces": {"ordivon-next": {"path": str(project), "trusted": True}},
+            "workspaces": {
+                "ordivon-next": {"path": str(project), "trusted": True},
+                "second": {"path": str(base / "other"), "trusted": True},
+            },
             "additionalSources": [],
             "compatibilitySources": [],
         }
@@ -448,6 +470,33 @@ class SkillMcpR3Tests(unittest.TestCase):
             resolved.structured_content["resolved"]["skillId"],
             "project-ordivon-next/method-router",
         )
+
+        for mode in ("implicit", "explicit"):
+            binding = asyncio.run(tools["skills.resolve"].fn(
+                ref="method-router", workspaceId="ordivon-next", agentId="writer",
+                invocationMode=mode,
+            )).structured_content
+            self.assertIsNone(binding["mainResourceUri"])
+            self.assertIn("readArguments", binding)
+            args = binding["readArguments"]
+            self.assertEqual(args, {
+                "skillId": method["skillId"], "workspaceId": "ordivon-next", "agentId": "writer",
+                "expectedSnapshotRevision": binding["snapshotRevision"],
+                "expectedPackageRevision": method["packageRevision"],
+                "expectedInstructionDigest": method["instructionDigest"],
+            })
+            read = asyncio.run(tools["skills.read"].fn(**args))
+            self.assertFalse(read.is_error)
+            self.assertEqual(read.structured_content["skillId"], method["skillId"])
+            for changed in (
+                {"workspaceId": None}, {"workspaceId": "second"}, {"agentId": "reader"},
+                {"expectedSnapshotRevision": "sha256:" + "0" * 64},
+                {"expectedInstructionDigest": "sha256:" + "0" * 64},
+                {"expectedPackageRevision": "sha256:" + "0" * 64},
+            ):
+                with self.subTest(mode=mode, changed=changed):
+                    denied = asyncio.run(tools["skills.read"].fn(**(args | changed)))
+                    self.assertTrue(denied.is_error)
 
 
 if __name__ == "__main__":

@@ -441,6 +441,15 @@ def build_server(provider: CatalogProvider) -> MCPServer:
                 "snapshotInvocationMode": invocationMode,
                 "mainResourceUri": resource_uri,
             }
+            if row.explicit_invocation:
+                value["readArguments"] = {
+                    "skillId": row.skill_id,
+                    "expectedInstructionDigest": row.instruction_digest,
+                    "expectedPackageRevision": row.package_revision,
+                    "expectedSnapshotRevision": resolution.snapshot_revision,
+                    **({"workspaceId": workspaceId} if workspaceId is not None else {}),
+                    **({"agentId": agentId} if agentId is not None else {}),
+                }
             return _result(value)
         except (SkillCatalogError, ValueError, OSError, json.JSONDecodeError) as exc:
             return _error(exc)
