@@ -657,3 +657,92 @@ def test_original_request_text_round_trips_without_json_reinterpretation(request
         assert [t for _, t, _ in owner.calls].count("workspace.exec") == 1
 
     asyncio.run(run())
+
+
+def test_reuse_public_receipt_and_resolution_only_for_a_unique_visible_read():
+    class ReportingOwner(PrincipalScopedOwner):
+        async def call_tool(self, owner_id, tool_name, arguments):
+            if tool_name == "runtime.describe":
+                self.calls.append((owner_id, tool_name, arguments))
+                return {
+                    "schemaVersion": 1,
+                    "node": {"nodeId": "linux"},
+                    "targets": [{"target": "local_linux", "configured": True, "available": True}],
+                }
+            return await super().call_tool(owner_id, tool_name, arguments)
+
+    async def run():
+        owner = ReportingOwner()
+        server = build_server(GatewayService(owner), require_http_execution_identity=True)
+        ctx = _context(server, "principal:cf-access:A")
+        original = {"capability": "execution.linux", "requestId": "request:public-a"}
+        command = original | {"workspaceId": "fixture", "executable": "/usr/bin/true", "args": []}
+        legacy = (await server.call_tool("execution.submit", command, ctx)).structured_content
+        assert "request_id" not in legacy
+        internal = owner.calls[-1][2]["clientRequestId"]
+        sent = (
+            await server.call_tool("execution.submit", command | {"includeRequestId": True}, ctx)
+        ).structured_content
+        assert sent.get("request_id") == original["requestId"]
+        assert internal not in str(sent)
+        resolved = (await server.call_tool("execution.resolve", original, ctx)).structured_content
+        expected = original | {"operationRef": sent["operation_ref"]}
+        visible = ["execution.inspect", "execution.get"]
+        predicate = "owner.job_snapshot_observed"
+
+        async def plan(receipt, **changes):
+            owner.calls.clear()
+            query = {
+                "visibleActions": visible,
+                "effectBudget": ["read"],
+                "predicate": predicate,
+                "receipt": receipt,
+            } | changes
+            reply = await server.call_tool(
+                "capability.inquire", {"capability": "execution.linux", "readQuery": query}, ctx
+            )
+            assert not reply.is_error
+            assert internal not in str(reply.structured_content)
+            assert owner.calls and all(t == "runtime.describe" for _, t, _ in owner.calls)
+            return reply.structured_content["readSelection"]
+
+        for src in [sent, resolved]:
+            result = await plan(src)
+            assert result["scope"] == "receipt_arguments_only"
+            assert result["standing"] == "unique"
+            assert result["proposal"] == {"name": "execution.inspect", "arguments": expected}
+            for patch in (
+                {"visibleActions": ["execution.get"]},
+                {"effectBudget": []},
+                {"expectedRouteDigest": "sha256:" + "0" * 64},
+            ):
+                declined = await plan(src, **patch)
+                assert not declined.get("proposal") and not declined["matches"]
+                assert original["requestId"] not in str(declined)
+        missing = await plan(legacy)
+        assert missing["blocked"][0]["missingInputs"] == ["requestId"]
+        for verdict in ["absent", "ambiguous"]:
+            incomplete = await plan(
+                resolved
+                | {
+                    "resolution": verdict,
+                    "operation_ref": None,
+                    "native_id": None,
+                    "workspace_id": None,
+                }
+            )
+            assert not incomplete.get("proposal")
+            assert incomplete["blocked"][0]["missingInputs"] == ["operationRef"]
+        for patch in [
+            {"native_id": "job-other"},
+            {"owner_id": "runtime.windows"},
+            {"capability": "execution.harness"},
+        ]:
+            invalid = await plan(sent | patch)
+            assert not invalid.get("proposal") and invalid["blocked"][0]["invalidInputs"]
+        bound = (await plan(sent))["proposal"]
+        actual = await server.call_tool(bound["name"], bound["arguments"], ctx)
+        assert actual.structured_content["native_id"] == sent["native_id"]
+        assert [t for _, t, _ in owner.calls if t != "runtime.describe"] == ["job.list", "job.get"]
+
+    asyncio.run(run())
