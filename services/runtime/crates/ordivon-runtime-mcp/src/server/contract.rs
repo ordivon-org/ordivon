@@ -128,6 +128,8 @@ pub struct JobGetRequest {
     #[schemars(range(min = 1, max = 1), extend("const" = 1))]
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[schemars(length(min = ordivon_runtime_core::LOGICAL_ID_MIN_LENGTH, max = ordivon_runtime_core::LOGICAL_ID_MAX_LENGTH), extend("pattern" = ordivon_runtime_core::LOGICAL_ID_PATTERN))]
+    #[schemars(extend("not" = {"type":"string","pattern":r"\n"}))]
     pub job_id: String,
     #[serde(default = "default_task_get_event_limit")]
     #[schemars(range(min = 1, max = MAX_INSPECTION_EVENT_LIMIT))]

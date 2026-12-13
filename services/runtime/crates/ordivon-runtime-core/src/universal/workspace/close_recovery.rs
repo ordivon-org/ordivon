@@ -654,7 +654,7 @@ fn reconcile_closing_workspace(
         // previously authorized FORCE must not erase a new artifact created
         // after CLOSING. Reconciliation of a still-present dirty worktree
         // needs a fresh owner decision; never replay the destructive FORCE.
-        if !workspace_dirty_paths(&actual)?.is_empty() {
+        if !workspace_dirty_paths(&actual)?.sample.is_empty() {
             return Err(UniversalExecError::new(
                 UniversalExecErrorCode::WorkspaceDirty,
                 "interrupted close contains output requiring fresh owner disposition",
@@ -1082,7 +1082,7 @@ pub(crate) fn remove_git_workspace_checked(
         }
     }
     if !request.force {
-        let dirty = workspace_dirty_paths(&recorded)?;
+        let dirty = workspace_dirty_paths(&recorded)?.sample;
         if !dirty.is_empty() {
             return Err(UniversalExecError::new(
                 UniversalExecErrorCode::WorkspaceDirty,

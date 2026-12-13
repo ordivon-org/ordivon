@@ -38,14 +38,38 @@ async def verify_northbound(
     verify_ordinary_adapter: Callable[..., Awaitable[None]],
 ) -> None:
     async with Client(build_server(gateway), raise_exceptions=True) as agent:
-        tool_names = {tool.name for tool in (await agent.list_tools()).tools}
-        assert {
-            "execution.submit",
-            "execution.resolve",
-            "execution.get",
-            "execution.cancel",
-            "artifact.read",
-        } <= tool_names
+        # Supply only the live connection and the original receipt. A candidate
+        # has to satisfy the evidence goal before its real Owner is contacted.
+        known = {
+            "operationRef": receipt.operation_ref,
+            "requestId": request_id,
+            "capability": receipt.capability,
+        }
+        reply = await agent.call_tool(
+            "capability.inquire",
+            {
+                "capability": receipt.capability,
+                "readQuery": {
+                    "visibleActions": [t.name for t in reversed((await agent.list_tools()).tools)],
+                    "effectBudget": ["read"],
+                    "arguments": known,
+                    "predicate": "owner.job_snapshot_observed",
+                },
+            },
+        )
+        selection = reply.structured_content["readSelection"]
+        assert selection["scope"] == "verified_http_arguments_only"
+        assert selection["standing"] == "unique"
+        (action,) = selection["matches"]
+        snapshot = await agent.call_tool(action, known)
+        assert not snapshot.is_error
+        inspected = snapshot.structured_content
+        assert inspected["operation_ref"] == receipt.operation_ref
+        assert inspected["owner_id"] == receipt.owner_id
+        assert inspected["native_id"] == receipt.native_id
+        assert inspected["workspace_id"] == "ws-gateway-native"
+        assert inspected["semantic_completion_evaluated"] is False
+        assert inspected["attempts"] and "artifact_ids" not in inspected
         agent_request = request_id + "-agent"
         agent_output = "AGENT_VIA_GATEWAY_PG_" + agent_request
         # These are caller-declared reference bytes only. Native PG

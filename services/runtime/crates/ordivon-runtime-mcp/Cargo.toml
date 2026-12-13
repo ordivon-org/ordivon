@@ -47,4 +47,5 @@ path = "src/pg_main.rs"
 required-features = ["postgres-runtime"]
 
 [dev-dependencies]
+tempfile.workspace = true
 postgres = "0.19"

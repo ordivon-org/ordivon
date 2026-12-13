@@ -2,7 +2,7 @@
 use super::{
     CallToolResult, Digest, ExecWorkspaceChangePageRequest,
     ExecWorkspaceDiffRequest, ExecWorkspaceReadRequest, ExecutionProfile, JobGetRequest,
-    McpError, PgRuntimeServer, RUNTIME_SCHEMA_VERSION, RuntimeDescribeRequest,
+    McpError, PgRuntimeServer, RUNTIME_SCHEMA_VERSION, PgDescribeRequest, PgInputKeySelection, pg_effect_matches,
     RuntimeError, RuntimeJobListRequest, RuntimeReleaseApplyToolRequest,
     RuntimeReleaseGetRequest, RuntimeReleaseGetToolRequest, RuntimeReleaseRequest,
     RuntimeWorkspaceGetRequest, RuntimeWorkspaceListRequest, Sha256,
@@ -32,10 +32,18 @@ impl PgRuntimeServer {
         // cannot invoke the physical relinquishment through ordinary /mcp.
         self.require_claim_release_authority(&name)?;
         claim_only_route_guard(self.claim_release_ingress, &name)?;
+        let tools = Self::unscoped_catalog();
+        let unavailable = || McpError::invalid_params("Tool is not implemented by the PG vertical", None);
+        let tool = tools.iter().find(|t| t.name.as_ref() == name).ok_or_else(unavailable)?;
+        self.check_effect_ceiling(tool)?;
         let release_ready = release_readiness_for_tool(&name, || self.release_ready());
-        if !Self::catalog_enabled(release_ready).iter().any(|t|t.name.as_ref()==name) {
-            return Err(McpError::invalid_params("Tool is not implemented by the PG vertical", None));
+        if name == "release.apply" && !release_ready {
+            return Err(unavailable());
         }
+        // Only discovery uses the restricted NEW-operation surface.
+        // Existing exact-key recovery still belongs to Core on permitted routes.
+        let discovery = (name == "runtime.describe").then(|| self.visible_catalog(release_ready));
+        let ceiling = discovery.as_ref().and(self.effect_ceiling.as_ref()).cloned();
         // Native MCP media surfaces intentionally return ContentBlock resources,
         // not text/base64 stuffed into a JSON observation projection.
         if name=="workspace.file" {
@@ -98,17 +106,43 @@ impl PgRuntimeServer {
             }
             match name.as_str() {
                 "runtime.describe" => {
-                    // Reuse the SAME Serde/JSON Schema input contract as
-                    // the legacy MCP router; do not maintain a second parser.
-                    let request: RuntimeDescribeRequest = parse(arguments)?;
-                    if request.schema_version != RUNTIME_SCHEMA_VERSION {
+                    let request: PgDescribeRequest = parse(arguments)?;
+                    if request.base.schema_version != RUNTIME_SCHEMA_VERSION {
                         return Err(ToolError::invalid("schemaVersion must be 1", "schemaVersion"));
+                    }
+                    if request.effect_budget.is_none()
+                        && (request.required_effects.is_some()
+                            || request.available_input_keys.is_some()
+                            || request.required_success_keys.is_some())
+                    {
+                        return Err(ToolError::invalid("selection requires effectBudget", "effectBudget"));
                     }
                     let mut description=runtime.describe().map_err(ToolError::from)?;
                     project_ingress_execution_profiles(&mut description, required_new_execution_profile);
-                    description["structuredReleaseConfigured"]=json!(
-                        release_ready && required_new_execution_profile.is_none()
-                    );
+                    let surface = discovery.as_deref().unwrap_or_default();
+                    let visible = |name:&str| surface.iter().any(|t|t.name.as_ref()==name);
+                    description["effectCeiling"] = json!(ceiling);
+                    description["structuredReleaseConfigured"] = json!(visible("release.apply"));
+                    if !visible("workspace.exec") && !visible("workspace.execPlan") {
+                        if let Some(targets) = description["targets"].as_array_mut() {
+                            for target in targets { target["executionProfiles"] = json!([]); }
+                        }
+                    }
+                    if let Some(budget) = request.effect_budget {
+                        let matches = pg_effect_matches(
+                            surface,
+                            &budget,
+                            request.required_effects.as_ref(),
+                            request.available_input_keys.as_ref(),
+                            request.required_success_keys.as_ref(),
+                        );
+                        let selection = PgInputKeySelection::from_matches(&matches);
+                        if let Some(keys) = selection.unique_by_additional_success_key(surface) {
+                            description["uniqueByAdditionalSuccessKey"] = json!(keys);
+                        }
+                        description["inputKeySelection"] = json!(selection);
+                        description["effectMatches"] = json!(matches);
+                    }
                     Ok(description)
                 },
                 "release.apply" => {

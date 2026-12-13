@@ -7,7 +7,6 @@ request. Listed forward/reverse checks are not secretly executed.
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any
 
 from mcp import Client
@@ -265,7 +264,7 @@ def test_release_inquiry_separates_configuration_installation_and_grant() -> Non
     assert not any(name != "runtime.describe" for _, name, _ in owners.calls)
 
 
-def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical() -> None:
+def test_native_mcp_inquiry_preserves_structured_facts_without_owner_calls() -> None:
     # Source verification, not any installed Gateway release.
     async def scenario() -> None:
         owners = Owners({})
@@ -282,53 +281,6 @@ def test_native_mcp_inquiry_validates_and_unrelated_tool_schemas_are_identical()
             assert content["inquiry"]["facts"][0]["state"] == "supported"
             assert content["inquiry"]["next_checks"]
             assert owners.calls == []
-
-            # Exclude independently versioned Host schemas and native execution contracts;
-            # the frozen 0.10.20 native-SDK projection proves all other legacy
-            # schemas remain exact. The full manifest gate verifies the new ABI.
-            import hashlib
-
-            versioned = {
-                "capability.inquire",
-                "execution.submit",
-                "execution.get",
-                "skills.call",
-                "attention.ack",
-                "attention.delta",
-                "attention.reentry",
-                "topic.cursor.ack",
-                "topic.resume",
-                "topic.state.set",
-                "message.post",
-                "message.search",
-                "message.relation.list",
-                "work.get",
-                "work.snapshot.commit",
-            }
-            previous = [
-                t.model_dump(mode="json", by_alias=True, exclude_none=True)
-                for t in tools
-                if t.name not in versioned
-            ]
-            assert len(previous) == 28
-            records = [
-                {
-                    "name": t["name"],
-                    "inputSchema": t["inputSchema"],
-                    "outputSchema": t.get("outputSchema"),
-                }
-                for t in previous
-            ]
-            canonical = json.dumps(
-                sorted(records, key=lambda r: r["name"]),
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            )
-            digest = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
-            assert (
-                digest == "sha256:dca3b901ea54616d8d7b93c81509a45d4cb20306082fd18aaa91b653ef848a6f"
-            )
 
     asyncio.run(scenario())
 

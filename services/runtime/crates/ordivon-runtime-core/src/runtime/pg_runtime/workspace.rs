@@ -62,6 +62,116 @@ fn workspace_consumer_sql(select: &str, scope: &str, order_by: &str) -> String {
     ) SELECT {select} FROM scoped_jobs j WHERE {WORKSPACE_ACTIVE_OR_HELD}{order_by}")
 }
 
+// Shared by the exact observation and the authoritative in-transaction check.
+// The advisory read does not obtain or transfer a Claim.
+const HELD_WORKSPACE_CLAIM: &str = "SELECT EXISTS (
+    SELECT 1 FROM workspace_consumer_claims
+    WHERE workspace_id=$1 AND store_root=$2 AND state='held'
+)";
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceIdentity {
+    workspace_id: String,
+    source_repo: String,
+    source_revision: String,
+    current_head_revision: String,
+    created_at_ms: u128,
+    head_mode: String,
+    dirty: bool,
+    active_job_ids: Vec<String>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum CloseBlocker {
+    ProtectedJob,
+    HeldClaim,
+    TrackedPaths,
+    UntrackedPaths,
+    IgnoredPaths,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum CloseObservation {
+    RecheckAtClose,
+    Blocked {
+        #[schemars(length(min = 1), extend("uniqueItems" = true))]
+        blockers: Vec<CloseBlocker>,
+        #[serde(rename = "pathsTruncated")]
+        paths_truncated: bool,
+    },
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum DeferredCloseCheck {
+    DependentWorkspaces,
+    RetirementPolicy,
+    SourcePreservation,
+    #[cfg(target_os = "linux")]
+    SystemdConsumers,
+}
+
+const DEFERRED_CLOSE_CHECKS: &[DeferredCloseCheck] = &[
+    DeferredCloseCheck::DependentWorkspaces,
+    DeferredCloseCheck::RetirementPolicy,
+    DeferredCloseCheck::SourcePreservation,
+    #[cfg(target_os = "linux")]
+    DeferredCloseCheck::SystemdConsumers,
+];
+
+// Constrain facts derived from the same sample. The separate Git head/dirty
+// probe may race that sample. Distinct byte paths may render as equal strings.
+fn blocked_evidence_schema() -> serde_json::Value {
+    use serde_json::json;
+    use CloseBlocker::*;
+    let matches = |field: &str, reasons: &[CloseBlocker]| {
+        let present = json!({"properties":{"closeObservation":{"properties":{
+            "blockers":{"contains":{"enum":reasons}}
+        }}}});
+        json!({
+            "if":{"properties":{(field):{"minItems":1}}},
+            "then":present,
+            "else":{"not":present}
+        })
+    };
+    json!({"allOf":[
+        matches("activeJobIds", &[ProtectedJob]),
+        matches("closeBlockedPaths", &[TrackedPaths, UntrackedPaths, IgnoredPaths]),
+        {
+            "if":{"properties":{"closeObservation":{"properties":{"pathsTruncated":{"const":true}}}}},
+            "then":{"properties":{"closeBlockedPaths":{"minItems":universal::MAX_DIRTY_PATHS}}}
+        }
+    ]})
+}
+
+/// Exact read only. Job and claim protection share one PG snapshot. Git
+/// samples, dependencies, continuation and preservation require live checks.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend(
+    "if" = serde_json::json!({"properties": {
+        "closeObservation": {"properties": {"kind": {"const": "recheck_at_close"}}}
+    }}),
+    "then" = serde_json::json!({"properties": {
+        "activeJobIds": {"maxItems": 0},
+        "closeBlockedPaths": {"maxItems": 0}
+    }}),
+    "else" = blocked_evidence_schema()
+))]
+pub struct PgWorkspaceGetResult {
+    #[serde(flatten)]
+    workspace: WorkspaceIdentity,
+    source_state_digest: String,
+    #[schemars(extend("maxItems" = universal::MAX_DIRTY_PATHS))]
+    close_blocked_paths: Vec<String>,
+    close_observation: CloseObservation,
+    #[schemars(extend("minItems" = DEFERRED_CLOSE_CHECKS.len(), "uniqueItems" = true))]
+    deferred_close_checks: &'static [DeferredCloseCheck],
+}
+
 impl PgRuntime {
     /// Common qualified, lock-ordered transaction for every Workspace write.
     /// Do not take a SERIALIZABLE/REPEATABLE READ snapshot while *waiting* on
@@ -170,50 +280,76 @@ impl PgRuntime {
                 universal::workspace_head_and_dirty_at(Path::new(&record.workspace_path))
             })
             .map_err(super::super::error::map_universal_error)?;
-        let jobs = if let Some(known) = known_active_jobs {
-            known
-        } else {
-            let mut db = self.store()?;
-            db.client
-                .query(
-                    &workspace_consumer_sql(
-                        "j.job_id",
-                        "j.workspace_id=$1",
-                        " ORDER BY j.created_at_ms DESC",
-                    ),
-                    &[&record.workspace_id],
-                )
-                .map_err(io)?
-                .iter()
-                .map(|row| row.get::<_, String>(0))
-                .collect::<Vec<_>>()
+        let workspace = |active_job_ids| WorkspaceIdentity {
+            workspace_id: record.workspace_id.clone(),
+            source_repo: record.source_repo,
+            source_revision: record.source_revision,
+            current_head_revision: head,
+            created_at_ms: record.created_unix_ms,
+            head_mode: head_mode.as_str().to_owned(),
+            dirty,
+            active_job_ids,
         };
-        let mut result = json!({
-            "workspaceId":record.workspace_id,
-            "sourceRepo":record.source_repo,
-            "sourceRevision":record.source_revision,
-            "currentHeadRevision":head,
-            "createdAtMs":record.created_unix_ms,
-            "headMode":head_mode.as_str(),
-            "dirty":dirty,
-            "activeJobIds":jobs,
-        });
-        if include_source_state_digest {
-            result["sourceStateDigest"] = json!(universal::workspace_source_state_digest(
-                &self.config.executor,
-                &request.workspace_id
+        let digest = || {
+            universal::workspace_source_state_digest(&self.config.executor, &request.workspace_id)
+                .map_err(io)
+        };
+        // A list page carries no statement about close eligibility.
+        if let Some(jobs) = known_active_jobs {
+            let mut result = json!(workspace(jobs));
+            if include_source_state_digest {
+                result["sourceStateDigest"] = json!(digest()?);
+            }
+            return Ok(result);
+        }
+
+        let jobs = workspace_consumer_sql(
+            "j.job_id",
+            "j.workspace_id=$1",
+            " ORDER BY j.created_at_ms DESC",
+        );
+        let root = self.config.executor.canonical_store_root().map_err(io)?;
+        let protection = self
+            .store()?
+            .client
+            .query_one(
+                &format!("SELECT ARRAY({jobs}), ({HELD_WORKSPACE_CLAIM})"),
+                &[&request.workspace_id, &root.to_string_lossy().into_owned()],
             )
-            .map_err(io)?);
-        }
-        // The exact get reuses the file-side close predicate. A page
-        // inventory remains lightweight; neither projection authorizes close.
-        if inventory_record.is_none() {
-            result["closeBlockedPaths"] = json!(universal::workspace_dirty_paths(Path::new(
-                &record.workspace_path
-            ))
-            .map_err(super::super::error::map_universal_error)?);
-        }
-        Ok(result)
+            .map_err(io)?;
+        let workspace = workspace(protection.get(0));
+        let source_state_digest = digest()?;
+        let files = universal::workspace_dirty_paths(Path::new(&record.workspace_path))
+            .map_err(super::super::error::map_universal_error)?;
+        let blockers: Vec<_> = [
+            (
+                !workspace.active_job_ids.is_empty(),
+                CloseBlocker::ProtectedJob,
+            ),
+            (protection.get(1), CloseBlocker::HeldClaim),
+            (files.tracked, CloseBlocker::TrackedPaths),
+            (files.untracked, CloseBlocker::UntrackedPaths),
+            (files.ignored, CloseBlocker::IgnoredPaths),
+        ]
+        .into_iter()
+        .filter_map(|(present, reason)| present.then_some(reason))
+        .collect();
+        let close_observation = if blockers.is_empty() {
+            CloseObservation::RecheckAtClose
+        } else {
+            CloseObservation::Blocked {
+                blockers,
+                paths_truncated: files.truncated,
+            }
+        };
+        serde_json::to_value(PgWorkspaceGetResult {
+            workspace,
+            source_state_digest,
+            close_blocked_paths: files.sample,
+            close_observation,
+            deferred_close_checks: DEFERRED_CLOSE_CHECKS,
+        })
+        .map_err(io)
     }
 
     /// Precise get retains the complete source digest and the exact PG

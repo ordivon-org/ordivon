@@ -131,13 +131,37 @@ pub struct WorkspaceFileReadResult {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+pub enum WorkspaceImageMediaType {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+}
+
+impl WorkspaceImageMediaType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum WorkspaceImageHeaderEvidence {
+    ExtensionAndSignature,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkspaceContentMetadata {
     pub workspace_id: String,
     pub relative_path: String,
     pub digest: String,
-    pub media_type: String,
+    pub media_type: WorkspaceImageMediaType,
+    pub image_header_evidence: WorkspaceImageHeaderEvidence,
     pub byte_length: u64,
 }
 

@@ -84,19 +84,25 @@ class AttentionDeltaQueries:
         )
         if after_sequence > high:
             raise ConflictError("after_sequence cannot exceed current change horizon")
-        if after_sequence == high:
+
+        def envelope(last: dict[str, Any] | None, has_more: bool) -> dict[str, Any]:
+            position = int(last["changeSequence"]) if has_more and last is not None else high
             return {
                 "schemaVersion": 1,
                 "kind": "ordivon.host-attention-delta-r1",
                 "actorRef": actor_ref,
                 "afterSequence": after_sequence,
                 "snapshotHighSequence": high,
-                "events": [],
-                "hasMore": False,
-                "nextAfterSequence": high,
+                "hasMore": has_more,
+                "nextAfterSequence": position,
+                "nextCursor": {"actorRef": actor_ref, "afterSequence": position},
                 "rankingApplied": False,
                 "truthBoundary": "rebuildable actor-scoped navigation over owner rows; not inbox truth, priority, assignment, or authority",
             }
+
+        if after_sequence == high:
+            return bounded_page([], max_bytes=max_bytes, collection_key="events",
+                                envelope=envelope, source_has_more=False)
         rows = conn.execute(
             ATTENTION_DELTA_SQL,
             {
@@ -130,21 +136,6 @@ class AttentionDeltaQueries:
                     "navigationRef": row["navigation_ref"],
                 }
             )
-
-        def envelope(last: dict[str, Any] | None, has_more: bool) -> dict[str, Any]:
-            return {
-                "schemaVersion": 1,
-                "kind": "ordivon.host-attention-delta-r1",
-                "actorRef": actor_ref,
-                "afterSequence": after_sequence,
-                "snapshotHighSequence": high,
-                "hasMore": has_more,
-                "nextAfterSequence": int(last["changeSequence"])
-                if has_more and last is not None
-                else high,
-                "rankingApplied": False,
-                "truthBoundary": "rebuildable actor-scoped navigation over owner rows; not inbox truth, priority, assignment, or authority",
-            }
 
         return bounded_page(
             candidates,

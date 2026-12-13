@@ -104,6 +104,44 @@ async def check() -> dict[str, int]:
             assert artifact.owner_node_ids == ["windows-native"]
         else:
             assert artifact.owner_node_ids == []
+        inquiry = (await service.capability_inquire(capability="artifact.runtime")).inquiry
+        erased = inquiry.model_dump(
+            mode="json",
+            exclude={
+                "unresolved_questions": True,
+                "possible_explanations": True,
+                "next_checks": {"__all__": {"expected_evidence"}},
+            },
+        )
+        choices = [row["probe"] for row in erased["next_checks"] if row["probe"] is not None]
+        expected = (
+            []
+            if admissible
+            else [
+                {
+                    "server": "runtime.windows",
+                    "method": "tools/call",
+                    "params": {"name": "runtime.describe", "arguments": {"schemaVersion": 1}},
+                }
+            ]
+        )
+        assert choices == expected
+        # A second read-only action is advice to inspect the missing Linux endpoint.
+        naive = sum(c["effect"] == "read_only" for c in erased["next_checks"])
+        assert naive == len(expected) + 1
+        assert (
+            type(inquiry)
+            .model_validate(erased)
+            .model_dump(
+                mode="json",
+                exclude={
+                    "unresolved_questions": True,
+                    "possible_explanations": True,
+                    "next_checks": {"__all__": {"expected_evidence"}},
+                },
+            )
+            == erased
+        )
         examined += 1
 
     assert examined == len(VALUES) ** 2
@@ -179,6 +217,9 @@ async def check() -> dict[str, int]:
 
     return {
         "status_pairs": examined,
+        "erased_multi_owner_choices": examined,
+        "status_probes": invalid,
+        "read_only_false_candidates": examined,
         "invalid_or_contradictory": invalid,
         "positively_available": available,
         "inventory_cases": len(inventory_cases),

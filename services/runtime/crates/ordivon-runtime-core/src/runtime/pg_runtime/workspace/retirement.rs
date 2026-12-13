@@ -124,24 +124,15 @@ impl PgRuntime {
         // A Harness Run may be paused between Jobs for an arbitrary duration.
         // Its physical claim lives here, in this Runtime DB and lock domain.
         // This guard is NEVER bypassed by a caller's consumerReleased=true.
-        let claimed: i64 = tx
+        let root = self.config.executor.canonical_store_root().map_err(io)?;
+        let claimed: bool = tx
             .query_one(
-                "SELECT count(*) FROM workspace_consumer_claims
-             WHERE store_root=$1 AND workspace_id=$2 AND state='held'",
-                &[
-                    &self
-                        .config
-                        .executor
-                        .canonical_store_root()
-                        .map_err(io)?
-                        .to_string_lossy()
-                        .into_owned(),
-                    &workspace_id,
-                ],
+                HELD_WORKSPACE_CLAIM,
+                &[&workspace_id, &root.to_string_lossy().into_owned()],
             )
             .map_err(io)?
             .get(0);
-        if claimed != 0 {
+        if claimed {
             return Err(RuntimeError::new(
                 RuntimeErrorCode::ConcurrencyLimit,
                 "Workspace has Runtime-owned long-lived consumer Claims",

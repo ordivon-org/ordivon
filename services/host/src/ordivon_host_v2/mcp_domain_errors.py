@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 from functools import wraps
+from typing import Literal
 
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
 from psycopg.errors import CheckViolation, SequenceGeneratorLimitExceeded
 from psycopg_pool import PoolTimeout, TooManyRequests
 from pydantic import ValidationError
@@ -17,6 +19,23 @@ from .errors import (
     WorkSnapshotPreconditionFailed,
 )
 from .social_errors import MessageNotFound, SpaceNotFound, TopicNotFound, TopicResumeCursorAhead
+from .wire_common import AttentionContinuation, TopicContinuation
+
+
+class _CursorMismatch(InvalidArgumentError):
+    pass
+
+
+def bound_sequence(
+    cursor: int | AttentionContinuation | TopicContinuation,
+    key: Literal["actorRef", "topicRef"],
+    ref: str,
+) -> int:
+    if not isinstance(cursor, dict):
+        return cursor
+    if cursor.get(key) != ref:
+        raise _CursorMismatch(key)
+    return cursor["afterSequence"]
 
 
 def _domain_error_payload(exc: Exception) -> dict[str, object]:
@@ -160,6 +179,17 @@ def _project_domain_errors(func):
     def wrapped(*args, **kwargs):
         try:
             return func(*args, **kwargs)
+        except _CursorMismatch as exc:
+            error = {
+                "schemaVersion": 1, "kind": "ordivon.host-domain-error",
+                "code": "INVALID_ARGUMENT", "reason": "cursor_scope_mismatch",
+                "field": str(exc), "retryable": False,
+            }
+            return CallToolResult(
+                is_error=True,
+                structured_content={"error": error},
+                content=[TextContent(type="text", text=json.dumps(error, sort_keys=True))],
+            )
         except (CheckViolation, SequenceGeneratorLimitExceeded) as exc:
             # Do not turn unrelated SQL constraint failures into capacity errors.
             if isinstance(exc, CheckViolation) and (

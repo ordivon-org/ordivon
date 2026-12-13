@@ -10,14 +10,29 @@ impl PgRuntime {
         principal: &str,
         request: &RuntimeJobListRequest,
     ) -> RuntimeResult<serde_json::Value> {
-        if request.limit == 0 || request.limit > 100 {
-            return Err(RuntimeError::invalid("limit must be 1..100", "limit"));
+        use crate::runtime::{
+            validate_client_request_id, validate_logical_id, MAX_RUNTIME_LIST_LIMIT,
+        };
+
+        if !(1..=MAX_RUNTIME_LIST_LIMIT).contains(&request.limit) {
+            return Err(RuntimeError::invalid(
+                format!("limit must be in 1..={MAX_RUNTIME_LIST_LIMIT}"),
+                "limit",
+            ));
+        }
+        if let Some(id) = &request.client_request_id {
+            validate_client_request_id(id, "clientRequestId")?;
+        }
+        if let Some(id) = &request.workspace_id {
+            crate::universal::validate_id(id, "workspaceId")
+                .map_err(crate::runtime::error::map_universal_error)?;
         }
         // Cursor wire values must be representable in the PG bigint ordering.
         let cursor_at = request
             .cursor
             .as_ref()
             .map(|c| {
+                validate_logical_id(&c.job_id, "cursor.jobId")?;
                 i64::try_from(c.created_at_ms).map_err(|_| {
                     RuntimeError::invalid(
                         "cursor createdAtMs exceeds PostgreSQL bigint range",
