@@ -124,4 +124,38 @@ theorem readSupport_revoked :
 
 end Readback
 
+section ReadbackDelta
+variable {R I O : Type} [DecidableEq I]
+variable (qualify : I → O) (previous current : R → Option I)
+
+-- None denotes unchanged; some none denotes removal, not retained support.
+def roleDelta (r : R) : Option (Option O) :=
+  if previous r = current r then none else some ((current r).map qualify)
+
+def replayDelta (r : R) : Option O :=
+  match roleDelta qualify previous current r with
+  | none => (previous r).map qualify
+  | some replacement => replacement
+
+theorem delta_replay (r : R) :
+    replayDelta qualify previous current r = (current r).map qualify := by
+  by_cases h : previous r = current r
+  · simp [replayDelta, roleDelta, h]
+  · simp [replayDelta, roleDelta, h]
+
+theorem delta_removed (r : R) (absent : current r = none) :
+    replayDelta qualify previous current r = none := by
+  rw [delta_replay, absent]
+  rfl
+
+theorem delta_retained (r : R) :
+    roleDelta qualify previous current r = none ↔ previous r = current r := by
+  by_cases h : previous r = current r <;> simp [roleDelta, h]
+
+theorem delta_composition (next : R → Option I) (r : R) :
+    replayDelta qualify previous next r = replayDelta qualify current next r := by
+  rw [delta_replay, delta_replay]
+
+end ReadbackDelta
+
 end ClaimSupport
