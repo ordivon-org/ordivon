@@ -617,7 +617,8 @@ def explain_source_impacts(
     indexed = {row["path"]: row for row in inventory["sourcePaths"]}
     # Only a Python path in this exact tree can be an AST provider. An
     # empty intersection says nothing about other consumers or queue tasks.
-    providers = {path for path in paths if path.endswith(".py") and path in indexed}
+    providers = {path for path in paths
+                 if path in indexed and source_tools.is_python_source(indexed[path])}
     by_provider: dict[str, list[dict[str, object]]] = {}
     if providers:
         imports = source_tools.static_python_import_frontier(repo, cut)

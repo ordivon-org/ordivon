@@ -1214,6 +1214,13 @@ def _python_module_path(
     return ".".join(parts), root
 
 
+def is_python_source(row: dict) -> bool:
+    """Only regular Git paths can supply or consume static Python import hints."""
+    return row["path"].endswith(".py") and row["sourceIdentity"].startswith(
+        ("100644:blob:", "100755:blob:")
+    )
+
+
 def static_python_import_frontier(repo: Path, source: str,
                                   focus_prefix: str | None = None) -> dict:
     """Exact-Git AST import hints. Never proves actual import/call/consumer closure."""
@@ -1233,16 +1240,15 @@ def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> 
     py = [row for row in tree(repo, source) if row["path"].endswith(".py")]
     by_module: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
     by_path = {}
-    # Git modes belong to paths. A symlink may share a blob with a
-    # regular source file, but it is neither a parser input nor a provider.
-    regular = {row["path"]: row["sourceIdentity"].split(":")[-1] for row in py
-               if row["sourceIdentity"].startswith(("100644:blob:", "100755:blob:"))}
+    # Keep nonregular paths for skippedPaths, never for module resolution.
+    regular = {row["path"]: row["sourceIdentity"].split(":")[-1]
+               for row in py if is_python_source(row)}
     package_inits = {path for path in regular if path.endswith("/__init__.py")}
-    for row in py:
-        candidate = _python_module_path(row["path"], package_inits)
+    for path in regular:
+        candidate = _python_module_path(path, package_inits)
         if candidate:
-            by_path[row["path"]] = candidate
-            by_module[candidate[0]].append((row["path"], candidate[1]))
+            by_path[path] = candidate
+            by_module[candidate[0]].append((path, candidate[1]))
     # Single Git batch ensures we never follow symlinks, inspect mutable
     # checkout contents or import the inspected module.
     oids = sorted(set(regular.values()))
@@ -1333,7 +1339,7 @@ def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> 
                                        "standing": "AMBIGUOUS_MODULE_CANDIDATES"})
                     continue
                 provider, module_root = providers[0]
-                if provider == path or provider not in regular:
+                if provider == path:
                     continue
                 edge_set.add((path, provider, node.lineno, syntax, target, module_root))
                 resolved = True
