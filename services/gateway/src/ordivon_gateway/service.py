@@ -12,7 +12,6 @@ from .contracts import (
     ArtifactChunk,
     CapabilityInquiryProjection,
     CapabilityProjection,
-    CapabilityResolution,
     CapabilityRoute,
     CapabilitySearchProjection,
     ExecutionInspection,
@@ -96,19 +95,6 @@ class GatewayService:
             owner_id=owner_id,
             limit=limit,
             include_unavailable=include_unavailable,
-        )
-
-    async def capability_resolve(
-        self,
-        *,
-        capability: str,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-    ) -> CapabilityResolution:
-        return await self._catalog.capability_resolve(
-            capability=capability,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
         )
 
     async def skills_call(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:

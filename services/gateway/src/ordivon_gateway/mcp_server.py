@@ -20,7 +20,6 @@ from .contracts import (
     ArtifactId,
     CapabilityInquiryProjection,
     CapabilityProjection,
-    CapabilityResolution,
     CapabilitySearchProjection,
     ExecutionInspection,
     ExecutionObservation,
@@ -404,18 +403,6 @@ def build_server(
             owner_id=ownerId,
             limit=limit,
             include_unavailable=includeUnavailable,
-        )
-
-    @server.tool(name="capability.resolve")
-    async def capability_resolve(
-        capability: str,
-        workspaceId: str | None = None,
-        agentId: str | None = None,
-    ) -> CapabilityResolution:
-        return await gateway.capability_resolve(
-            capability=capability,
-            workspace_id=workspaceId,
-            agent_id=agentId,
         )
 
     @server.tool(name="skills.call")

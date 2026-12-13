@@ -44,7 +44,7 @@ class ProbingCaller:
         }
 
 
-def test_research_and_no_match_discovery_never_probe_unrelated_owners() -> None:
+def test_retired_research_and_no_match_discovery_never_probe_unrelated_owners() -> None:
     async def verify() -> None:
         caller = ProbingCaller()
         caller.fail_windows = True
@@ -53,8 +53,8 @@ def test_research_and_no_match_discovery_never_probe_unrelated_owners() -> None:
             svc.capability_search(query="research", include_unavailable=False),
             timeout=0.15,
         )
-        assert research.total_matches > 0
-        assert all(item.capability.readiness_state == "unknown" for item in research.matches)
+        assert research.total_matches == 0
+        assert research.matches == []
         assert caller.calls == []
         missing = await asyncio.wait_for(
             svc.capability_search(query="unfindable-capability-xyz"),
@@ -186,7 +186,7 @@ def test_real_mcp_sdk_discovery_surface_does_not_trigger_unmatched_owner_rpc() -
             assert not result.is_error
             assert result.structured_content is not None
             assert result.structured_content["route_digest"] == stable
-            assert result.structured_content["total_matches"] > 0
+            assert result.structured_content["total_matches"] == 0
             assert caller.calls == []
 
     asyncio.run(verify())
@@ -209,8 +209,8 @@ def test_discovery_never_consults_unrelated_owner_configuration() -> None:
         svc = GatewayService(caller)
         assert not (await svc.capability_search(query="no-such-route")).matches
         metadata = await svc.capability_search(query="research", limit=1)
-        assert metadata.total_matches > len(metadata.matches) == 1
-        await svc.capability_inquire(capability=metadata.matches[0].capability.capability)
+        assert metadata.total_matches == 0
+        assert metadata.matches == []
         assert caller.calls == []
         await svc.capability_describe("execution.linux")
         await svc.capability_inquire(capability="execution.linux", verify_read_only=True)

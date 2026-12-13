@@ -82,18 +82,6 @@ class _NoOwners:
         raise AssertionError("metadata discovery must not run owner effects")
 
 
-def test_research_route_is_discoverable_but_never_implicitly_ready() -> None:
-    svc = GatewayService(_NoOwners())
-    item = asyncio.run(svc.capability_describe("research.statistical.analysis")).capabilities[0]
-    assert item.configured is True
-    assert item.available is False
-    assert item.readiness_state == "unknown"
-    matching = asyncio.run(
-        svc.capability_search(query="research.statistical.analysis", include_unavailable=False)
-    )
-    assert matching.matches[0].capability.readiness_state == "unknown"
-
-
 def test_actual_mcp_tool_output_contract_accepts_readiness_discriminator() -> None:
     """Protect the deployed tool schema, not only internal Pydantic model tests."""
     from mcp import Client
@@ -101,9 +89,11 @@ def test_actual_mcp_tool_output_contract_accepts_readiness_discriminator() -> No
     from ordivon_gateway.mcp_server import build_server
 
     async def invoke() -> None:
-        async with Client(build_server(), raise_exceptions=True) as client:
+        async with Client(
+            build_server(GatewayService(_NoOwners())), raise_exceptions=True
+        ) as client:
             result = await client.call_tool(
-                "capability.describe", {"capability": "research.statistical.analysis"}
+                "capability.describe", {"capability": "execution.linux"}
             )
             assert not result.is_error
             assert result.structured_content is not None

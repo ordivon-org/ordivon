@@ -563,47 +563,6 @@ def project_readiness_inquiry(
             )
         )
 
-    elif route.category == "research":
-        scope = "route_metadata"
-        facts.append(
-            _fact(
-                "research.composition",
-                "gateway.recipe_metadata_defined",
-                "supported",
-                "research.routes",
-            )
-        )
-        facts.append(
-            _fact(
-                "research.composition",
-                "research.provider_effect_ready",
-                "unobserved",
-                "route_metadata",
-            )
-        )
-        facts.append(_fact("skills", "research.skill_binding", "unobserved", "route_metadata"))
-        facts.append(
-            _fact(
-                "research.composition", "research.domain_accepted", "unobserved", "route_metadata"
-            )
-        )
-        unresolved.append("Research provider/tool and scientific completion are not observed")
-        checks.append(
-            _check(
-                "forward",
-                "skills",
-                "capability.resolve",
-                "Advisory exact Skill/recipe binding, not research completion",
-            )
-        )
-        checks.append(
-            _check(
-                "reverse",
-                "research.composition",
-                "verify_domain_evidence",
-                "Research Owner verifies method, data and output",
-            )
-        )
     else:
         scope = "route_metadata"
         facts.append(

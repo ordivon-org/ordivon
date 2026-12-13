@@ -325,16 +325,6 @@ def test_host_recheck_is_status_only_and_never_claims_work_authorized() -> None:
     )
 
 
-def test_research_has_no_owner_status_probe_and_no_effect_or_fake_receipt() -> None:
-    owners = SequencedOwners({})
-    result = probe(GatewayService(owners), "research.statistical.analysis", confirm=True)
-    assert result.verification is not None
-    assert result.verification.verdict == "no_qualified_probe"
-    assert result.verification.receipts == []
-    assert result.verification.initial_inquiry == result.inquiry
-    assert owners.calls == []
-
-
 def test_release_recheck_keeps_unobserved_security_grant_and_receipt() -> None:
     result = runtime("local_linux")
     result["node"] = {"nodeId": "linux-pg", "native": True, "platform": "linux"}
@@ -441,13 +431,6 @@ def test_same_missing_predicate_survives_for_each_artifact_owner() -> None:
             {"artifact.read": "artifact", "inspect_owner_configuration": "configuration"},
         ),
         ("continuity.external", {"work.get": "resource"}),
-        (
-            "research.statistical.analysis",
-            {
-                "capability.resolve": "binding",
-                "verify_domain_evidence": "acceptance",
-            },
-        ),
     ],
 )
 def test_next_check_distinguishes_evidence_from_authority_without_invocation(capability, expected):

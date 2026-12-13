@@ -84,7 +84,6 @@ _CHECKS: dict[str, tuple[ReadinessPurpose, str, str | None]] = {
         "reverse",
         "verified_principal_effect_permission",
     ),
-    "capability.resolve": ("binding", "forward", "research.skill_binding"),
     "workspace.exec": ("submission", "forward", "owner.physical_job_spawned"),
     "execution.resolve": ("inspection", "reverse", "owner.original_operation_resolved"),
     "execution.inspect": ("inspection", "reverse", "owner.job_snapshot_observed"),
@@ -92,7 +91,6 @@ _CHECKS: dict[str, tuple[ReadinessPurpose, str, str | None]] = {
     "runtime.release.get": ("receipt", "reverse", "runtime_release_admission_and_receipt"),
     "artifact.read": ("artifact", "reverse", "artifact.bytes_retrievable"),
     "work.get": ("resource", "forward", "host.specific_work_read_authorized"),
-    "verify_domain_evidence": ("acceptance", "reverse", "research.domain_accepted"),
 }
 
 
@@ -1101,41 +1099,3 @@ class ArtifactChunk(StrictModel):
     eof: bool
     digest: str
     content: str
-
-
-class CapabilityInvocationRecipe(StrictModel):
-    recipe_id: str
-    kind: Literal["skill", "mise-task", "owner-cli"]
-    owner_id: str
-    command: list[str] = Field(default_factory=list)
-    note: str = ""
-
-
-class CapabilitySkillBinding(StrictModel):
-    ref: str
-    skill_id: str
-    name: str
-    instruction_digest: str
-    package_revision: str
-    snapshot_revision: str
-    instruction_authority: str
-
-
-class CapabilityResolution(StrictModel):
-    schema_version: Literal[1] = 1
-    kind: Literal["ordivon.gateway-capability-resolution"] = "ordivon.gateway-capability-resolution"
-    truth_role: Literal["non-authoritative-composition-route"] = (
-        "non-authoritative-composition-route"
-    )
-    capability: str
-    semantic_owner: str
-    completion_owner: str
-    execution_capability: str | None = None
-    study_types: list[str] = Field(default_factory=list)
-    skill_candidates: list[str] = Field(default_factory=list)
-    selected_skill: CapabilitySkillBinding | None = None
-    invocation_recipes: list[CapabilityInvocationRecipe] = Field(default_factory=list)
-    source_refs: list[str] = Field(default_factory=list)
-    observation_errors: list[str] = Field(default_factory=list)
-    non_claims: list[str] = Field(default_factory=list)
-    resolution_digest: str
