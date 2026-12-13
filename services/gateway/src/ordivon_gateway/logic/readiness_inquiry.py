@@ -419,7 +419,6 @@ def project_readiness_inquiry(
 
     elif route.category == "artifact":
         scope = "multi_owner_status"
-        ready_owners = 0
         for owner_id in ("runtime.linux", "runtime.windows"):
             observations.append(
                 status_witness(
@@ -439,20 +438,11 @@ def project_readiness_inquiry(
                 checks,
                 candidates,
             )
-            response, error = owner_observations.get(owner_id, (None, None))
-            if response is not None and error is None:
-                targets = response.get("targets")
-                if (
-                    valid_runtime_target_inventory(targets)
-                    and targets
-                    and any(t["available"] and t["configured"] for t in targets)
-                ):
-                    ready_owners += 1
         facts.append(
             _fact(
                 "runtime.dynamic",
                 "owner.any_runtime_target_ready",
-                "supported" if ready_owners else "unobserved",
+                "supported" if descriptor.available else "unobserved",
                 "runtime.describe",
             )
         )

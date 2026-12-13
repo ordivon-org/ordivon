@@ -174,6 +174,58 @@ def test_invalid_runtime_wire_version_blocks_status_positive_everywhere() -> Non
     assert any("owner.status_envelope_valid" in q for q in execution.inquiry.unresolved_questions)
 
 
+def test_artifact_aggregate_reuses_qualified_descriptor_truth() -> None:
+    # Independent finite oracle: each case declares whether the Runtime
+    # actually supplies a qualified ready-target observation. Never infer
+    # Artifact retrieval itself from the status envelope.
+    def cases(target: str) -> list[tuple[str, dict | Exception | None, bool]]:
+        ready = runtime(target)
+        duplicate = runtime(target)
+        duplicate["targets"].append(dict(duplicate["targets"][0]))
+        return [
+            ("ready", ready, True),
+            ("unconfigured", None, False),
+            ("timeout", TimeoutError("status deadline"), False),
+            ("disabled", runtime(target, configured=False, available=False), False),
+            ("unavailable", runtime(target, available=False), False),
+            ("bad-version", ready | {"schemaVersion": "1"}, False),
+            ("bad-node", ready | {"node": {}}, False),
+            ("empty", ready | {"targets": []}, False),
+            ("bad-bool", runtime(target, configured="true"), False),
+            ("contradiction", runtime(target, configured=False), False),
+            ("duplicate", duplicate, False),
+        ]
+
+    async def run() -> None:
+        for linux in cases("local_linux"):
+            for windows in cases("windows_native"):
+                responses = {
+                    owner: case[1]
+                    for owner, case in (
+                        ("runtime.linux", linux),
+                        ("runtime.windows", windows),
+                    )
+                    if case[1] is not None
+                }
+                owners = Owners(responses)
+                inquiry = await GatewayService(owners).capability_inquire(
+                    capability="artifact.runtime"
+                )
+                expected = linux[2] or windows[2]
+                proof = facts(inquiry)
+                label = (linux[0], windows[0])
+                assert (inquiry.readiness_state == "ready") == expected, label
+                assert proof["runtime.dynamic", "owner.any_runtime_target_ready"] == (
+                    "supported" if expected else "unobserved"
+                ), label
+                assert proof["runtime.dynamic", "artifact.bytes_retrievable"] == "unobserved"
+                assert sorted(owners.calls) == sorted(
+                    (owner, "runtime.describe", {"schemaVersion": 1}) for owner in responses
+                ), label
+
+    asyncio.run(run())
+
+
 def test_malformed_unrelated_target_blocks_execution_and_aggregate_positives() -> None:
     response = runtime("local_linux")
     response["targets"].append({"target": "other_target", "configured": "TRUE", "available": True})
