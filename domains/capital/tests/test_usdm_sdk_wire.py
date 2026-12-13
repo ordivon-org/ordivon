@@ -158,16 +158,28 @@ class WireTest(unittest.TestCase):
             g.available = Decimal(100)
             g.marks = {}
             g.checked = Snapshot(200, "100", {}, set(), {})
-            g.preflight(buy, cancel=False, limit=Decimal(100), settled_minor=0)
+            net = 0
+            session = SimpleNamespace(limit=Decimal(100), confirmed_net=lambda venue: net)
+            with self.assertRaisesRegex(ValueError, "checkpoint"):
+                g.preflight(buy, cancel=False, limit=Decimal(100))
+            g.preflight(buy, cancel=False, limit=Decimal(100), session=session)
             with patch.object(gateway, "live_cap", return_value=Decimal(0)):
                 with self.assertRaisesRegex(ValueError, "authority"):
                     g.send(buy)
+            net = -1
             with self.assertRaisesRegex(ValueError, "exhausted"):
-                g.preflight(buy, cancel=False, limit=Decimal(100), settled_minor=-1)
+                g.preflight(buy, cancel=False, limit=Decimal(100), session=session)
             with self.assertRaisesRegex(ValueError, "mandate"):
-                g.preflight(buy, cancel=False, limit=Decimal(101), settled_minor=0)
+                g.preflight(buy, cancel=False, limit=Decimal(101), session=session)
+            net = 100000000
+            g.available = Decimal(101)
+            bigger = Intent(order.symbol, "compound", "BUY", "LONG", "1.01", "100.00")
+            g.preflight(bigger, cancel=False, limit=Decimal(100), session=session)
+            net -= 1
+            with self.assertRaisesRegex(ValueError, "exhausted"):
+                g.preflight(bigger, cancel=False, limit=Decimal(100), session=session)
             g.checked = previous
-            g.preflight(order, cancel=False, limit=Decimal(1), settled_minor=-10000000000)
+            g.preflight(order, cancel=False, limit=Decimal(1))
             g.send(order)
             with self.assertRaises(ValueError):
                 g.send(order)

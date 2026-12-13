@@ -153,14 +153,18 @@ def evaluate_risk_limits(
     }
 
 
+def reinvested_budget(initial: Decimal, net_minor: int) -> Decimal:
+    if not initial.is_finite() or initial <= 0 or type(net_minor) is not int:
+        raise ValueError("invalid risk budget")
+    return max(Decimal(0), initial + Decimal(net_minor) / 100000000)
+
+
 def opening_capacity(
     cap: Decimal, settled_minor: int, positions: dict, entries: dict, marks: dict
 ) -> Decimal:
-    """One account-wide budget. Profits never raise the owner ceiling."""
-    if not cap.is_finite() or cap <= 0 or type(settled_minor) is not int:
-        raise ValueError("invalid risk budget")
-    gross = Decimal(0)
-    pnl = Decimal(settled_minor) / 100000000
+    """Closed net proceeds compound. Mark gains neither fund orders nor offset other open losses."""
+    budget = reinvested_budget(cap, settled_minor)
+    gross = losses = Decimal(0)
     for key, qty in positions.items():
         _, leg = key
         entry, mark = entries[key], marks[key]
@@ -168,6 +172,6 @@ def opening_capacity(
             v.is_finite() and v > 0 for v in (entry, mark, qty)
         ):
             raise ValueError("invalid position terms")
-        gross += qty * mark
-        pnl += qty * (mark - entry) * (1 if leg == "LONG" else -1)
-    return max(Decimal(0), cap + min(Decimal(0), pnl) - gross)
+        gross += qty * max(mark, entry)
+        losses += max(Decimal(0), qty * (entry - mark) * (1 if leg == "LONG" else -1))
+    return max(Decimal(0), budget - gross - losses)

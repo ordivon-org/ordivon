@@ -138,8 +138,17 @@ def run(symbol, scope, child=False):
             mid["positions"] == {symbol + ":SHORT": "0.01"} and mid["phase"] == "READY",
             "replay failed",
         )
+        require(
+            mid["reinvestable_minor"] == -fills[0]["fee_minor"] and mid["deferred_minor"] == 600000,
+            "unclosed credit increased the budget",
+        )
         s.submit(plan_intent(cfg, plans[1], "exit"))
         final = s.recover()
+        require(
+            final["reinvestable_minor"] == final["wallet_minor"] - 10000000000
+            and final["deferred_minor"] == 0,
+            "closed net missing from risk budget",
+        )
         require(
             final["phase"] == "READY" and final["fills"] == 2 and not final["positions"],
             "exit failed",

@@ -378,6 +378,7 @@ def test_live_mandate_requires_exact_local_binding_and_scope(tmp_path, monkeypat
     assert check() == 0
     for mutation in (
         {"riskQuote": "101"},
+        {"reinvestment": "NONE"},
         {"symbols": ["QQQUSDT"]},
         {"executionLane": "NON_LIVE"},
         {"orderSubmissionAdmission": "NOT_ADMITTED"},
@@ -393,7 +394,7 @@ def test_live_mandate_requires_exact_local_binding_and_scope(tmp_path, monkeypat
     assert check() == 0
 
 
-def test_shared_budget_marks_both_legs_and_never_compounds():
+def test_shared_budget_reinvests_net_only_and_keeps_mark_losses():
     from ordivon_capital.risk.risk_limit_evaluation import opening_capacity
 
     q = (Q, "LONG")
@@ -402,9 +403,14 @@ def test_shared_budget_marks_both_legs_and_never_compounds():
     size = {q: D(".05"), s: D(".1"), u: D(1)}
     entry = {q: D(600), s: D(400), u: D(10)}
     mark = {q: D(560), s: D(420), u: D(10)}
-    assert opening_capacity(D(100), 0, size, entry, mark) == 16
-    assert opening_capacity(D(100), -100000000, size, entry, mark) == 15
-    assert opening_capacity(D(100), 1000000000, size, entry, mark) == 20
+    assert opening_capacity(D(100), 0, size, entry, mark) == 14
+    assert opening_capacity(D(100), -100000000, size, entry, mark) == 13
+    assert opening_capacity(D(100), 1000000000, size, entry, mark) == 24
+    assert opening_capacity(D(100), 1000000000, {}, {}, {}) == 110
+    # Neither long nor short floating gains release new capital.
+    assert opening_capacity(D(100), 0, {s: D(1)}, {s: D(90)}, {s: D(50)}) == 10
+    assert opening_capacity(D(100), 0, size, entry, {q: D(640), s: D(350), u: D(10)}) == 18
+    assert opening_capacity(D(100), 0, size, entry, {q: D(640), s: D(420), u: D(10)}) == 14
     assert opening_capacity(D(100), -10000000000, {}, {}, {}) == 0
 
 
@@ -430,3 +436,49 @@ def test_restart_preserves_spent_budget_from_fee_and_funding():
         assert opening_capacity(s.limit, s.settled_minor, v.positions, prices, prices) == D(
             "87.994"
         )
+
+
+@pg
+def test_only_realized_net_can_expand_across_symbols_after_partial_close_and_restart():
+    v = Paper()
+    key = uuid4().hex
+    # Existing unrelated wallet balance is not trading profit.
+    v.cash = "500"
+    with Session(DSN, key, v) as s:
+        s.recover()
+        with pytest.raises(ValueError, match="gross exposure"):
+            s.submit(Intent("SPYUSDT", "early", "BUY", "LONG", "1", "100.01"))
+        s.submit(opening)
+        v.now += 25
+        v.reports["go-1"] = Report("42", "EXPIRED", "0.02", [trade])
+        v.rates = [Funding(Q, "909", START + 20, "0.02")]
+        v.positions = {(Q, "LONG"): D(".02")}
+        v.cash = "500.0152"
+        assert s.recover()["reinvestable_minor"] == -480000
+        s.submit(closing)
+        v.now += 15
+        partial = Fill(Q, "43", "101", START + 35, "SELL", "LONG", "0.01", "610", "0.00244", "0.1")
+        v.reports["exit-1"] = Report("43", "EXPIRED", "0.01", [partial])
+        v.positions = {(Q, "LONG"): D(".01")}
+        v.cash = "500.11276"
+        view = s.recover()
+        assert view["reinvestable_minor"] == 10276000
+        assert view["deferred_minor"] == 1000000
+    with Session(DSN, key, v) as s:
+        assert s.recover() == view == s.recover()
+        with pytest.raises(ValueError, match="gross exposure"):
+            s.submit(Intent("SPYUSDT", "excess", "BUY", "LONG", "1", "94.10276001"))
+        s.submit(Intent(Q, "finish", "SELL", "LONG", "0.01", "610"))
+        v.now += 10
+        last = Fill(Q, "44", "102", START + 45, "SELL", "LONG", "0.01", "610", "0.00244", "0.1")
+        v.reports["finish"] = Report("44", "FILLED", "0.01", [last])
+        v.positions = {}
+        v.cash = "500.21032"
+        final = s.recover()
+        assert final["reinvestable_minor"] == 21032000 and final["deferred_minor"] == 0
+    with Session(DSN, key, v) as s:
+        assert s.recover() == final
+        with pytest.raises(ValueError, match="gross exposure"):
+            s.submit(Intent("SPYUSDT", "excess", "BUY", "LONG", "1", "100.21032001"))
+        s.submit(Intent("SPYUSDT", "reinvest", "BUY", "LONG", "1", "100.21032"))
+        assert v.sent == ["go-1", "exit-1", "finish", "reinvest"]

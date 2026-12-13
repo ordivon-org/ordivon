@@ -41,6 +41,7 @@ class UsdmRecovery(BaseModel):
     ownerPresent: bool = False
     unknownOrders: int | None = None
     pendingFills: int | None = None
+    reinvestableMinor: int | None = None
     financialWrites: Literal[False] = False
     resume: Literal[
         "CONFIGURE_PG", "CHECK_PG", "BOOTSTRAP_FLAT", "RECONNECT_AND_RECONCILE", "OBSERVE_OWNER"
@@ -429,12 +430,29 @@ def finance_reachability(
     out.orderSubmissionAdmission = (
         policy.binanceUsdm.orderSubmissionAdmission if scoped else policy.generalOrderAdmission
     )
-    out.standingCapQuote = policy.binanceUsdm.sharedRiskUSDT if scoped else policy.standingCapQuote
+    out.standingCapQuote = None if scoped else policy.standingCapQuote
     if out.orderSubmissionAdmission != "ADMITTED":
         out.reasons.append("GENERAL_ORDER_NOT_ADMITTED")
     if scoped and out.orderSubmissionAdmission == "ADMITTED":
         recovery = finance_usdm_recovery()
-        if not recovery.ownerPresent or recovery.phase != ("OPEN" if canceling else "READY"):
+        if (
+            recovery.ownerPresent
+            and recovery.phase == "READY"
+            and recovery.reinvestableMinor is not None
+        ):
+            from ordivon_capital.risk.risk_limit_evaluation import reinvested_budget
+
+            out.standingCapQuote = format(
+                reinvested_budget(
+                    Decimal(policy.binanceUsdm.initialRiskUSDT), recovery.reinvestableMinor
+                ),
+                "f",
+            )
+        if (
+            not recovery.ownerPresent
+            or recovery.phase != ("OPEN" if canceling else "READY")
+            or (action in ("open_long", "open_short") and out.standingCapQuote is None)
+        ):
             out.reasons.append("SESSION_RECONCILIATION_REQUIRED")
     if not scoped and not policy.providerWriterBound:
         out.reasons.append("PROVIDER_WRITER_UNBOUND")
@@ -456,7 +474,12 @@ def finance_reachability(
         out.reasons.append("POSITION_SIDE_REQUIRED")
     if out.hedgeMode and out.positionSides is not None and action in ("close_long", "close_short"):
         out.hasInventoryOrPosition = action.split("_")[1].upper() in out.positionSides
-    if not closing and not canceling and quote_budget > Decimal(out.standingCapQuote):
+    if (
+        not closing
+        and not canceling
+        and out.standingCapQuote is not None
+        and quote_budget > Decimal(out.standingCapQuote)
+    ):
         out.reasons.append("ABOVE_STANDING_OWNER_CAP")
     spot_product = family == "spot" and product != "us_equity"
     if (

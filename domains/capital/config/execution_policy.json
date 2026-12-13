@@ -16,6 +16,7 @@
     ],
     "orderType": "HEDGE_LIMIT_IOC",
     "riskQuote": "100",
+    "reinvestment": "CLOSED_NET_ONLY",
     "asset": "USDT",
     "transferAuthorized": false,
     "withdrawalAuthorized": false

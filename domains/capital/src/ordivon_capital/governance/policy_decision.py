@@ -43,6 +43,7 @@ def usdm_cap(repo: Path, binding: Path, symbols: frozenset[str]) -> Decimal:
             symbols=sorted(symbols),
             orderType="HEDGE_LIMIT_IOC",
             riskQuote=amount,
+            reinvestment="CLOSED_NET_ONLY",
             asset="USDT",
             transferAuthorized=False,
             withdrawalAuthorized=False,

@@ -15,6 +15,7 @@ from ordivon_capital.accounting.substrate import (
     LedgerApplyStatus,
     stable_accounting_id,
 )
+from ordivon_capital.risk.risk_limit_evaluation import reinvested_budget
 from ordivon_capital.trading.usdm_protocol import (
     OPEN,
     TERMINAL,
@@ -47,10 +48,17 @@ def plan_intent(config, plan, cid: str) -> Intent:
 
 def project(events):
     positions = {}
+    # Debit costs immediately, release positive carry and rebates only as the leg closes.
+    deferred = {}
     fees = realized = funding = trades = 0
-    for item in sorted(events, key=lambda r: (r.ts, int(r.tid))):
+    for item in sorted(events, key=lambda r: (r.ts, isinstance(r, Fill), int(r.tid))):
         if isinstance(item, Funding):
-            funding += minor(item.amount)
+            amount = minor(item.amount)
+            funding += amount
+            if amount > 0:
+                legs = [k for k, (qty, _) in positions.items() if k[0] == item.symbol and qty]
+                require(len(legs) == 1, "unattributed funding credit")
+                deferred[legs[0]] = deferred.get(legs[0], 0) + amount
             continue
         key = item.symbol, item.leg
         qty, entry = positions.get(key, (D(0), D(0)))
@@ -58,6 +66,7 @@ def project(events):
         if (item.side == "BUY") == (item.leg == "LONG"):
             require(minor(item.realized) == 0, "opening realized pnl")
             positions[key] = (qty + size, (entry * qty + price * size) / (qty + size))
+            deferred[key] = deferred.get(key, 0) + max(0, -minor(item.commission))
         else:
             require(size <= qty, "unbacked hedge reduction")
             expected = (price - entry) * size * (1 if item.leg == "LONG" else -1)
@@ -65,13 +74,23 @@ def project(events):
                 abs(expected - decimal(item.realized)) <= D("0.00000001"),
                 "venue realized pnl mismatch",
             )
+            # Round down to the smallest ledger unit. Final reduction releases the remainder.
+            credit = deferred[key]
+            deferred[key] = credit - credit * minor(item.quantity) // minor(str(qty))
             positions[key] = (qty - size, entry)
         trades += 1
         realized += minor(item.realized)
         fees += minor(item.commission)
     return (
         {k: v for k, v in positions.items() if v[0]},
-        dict(fills=trades, fees_minor=fees, realized_minor=realized, funding_minor=funding),
+        dict(
+            fills=trades,
+            fees_minor=fees,
+            realized_minor=realized,
+            funding_minor=funding,
+            deferred_minor=sum(deferred.values()),
+            reinvestable_minor=realized + funding - fees - sum(deferred.values()),
+        ),
     )
 
 
@@ -79,6 +98,7 @@ DDL = """
 CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_sessions(
  scope text PRIMARY KEY, origin bigint NOT NULL, cursor_ms bigint NOT NULL,
  seed numeric(39,0) NOT NULL, phase text NOT NULL);
+ALTER TABLE ordivon_capital.usdm_sessions ADD COLUMN IF NOT EXISTS reinvestable_minor numeric(39,0);
 CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_orders(
  scope text NOT NULL REFERENCES ordivon_capital.usdm_sessions, cid text NOT NULL,
  terms jsonb NOT NULL, status text NOT NULL, oid text, executed text, cancel_claimed boolean NOT NULL DEFAULT false,
@@ -109,7 +129,7 @@ def session_status(dsn):
             return {"phase": "EMPTY"}
         row = db.execute(
             """
-            SELECT phase,cursor_ms,EXISTS(
+            SELECT phase,cursor_ms,reinvestable_minor,EXISTS(
                 SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objsubid=1 AND granted
                 AND mode='ExclusiveLock' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
                 AND classid=%s AND objid=%s),
@@ -121,11 +141,12 @@ def session_status(dsn):
         ).fetchone()
         if not row:
             return {"phase": "EMPTY"}
-        phase, cursor, owned, unknown, pending = row
+        phase, cursor, net, owned, unknown, pending = row
         return dict(
             phase=phase if owned else "DISCONNECTED",
             cursorMs=cursor,
             ownerPresent=owned,
+            reinvestableMinor=int(net) if net is not None and owned and phase == "READY" else None,
             unknownOrders=unknown,
             pendingFills=pending,
         )
@@ -237,7 +258,7 @@ class Session:
                     "orphan account",
                 )
             db.execute(
-                "INSERT INTO ordivon_capital.usdm_sessions VALUES(%s,%s,%s,%s,'RECONCILE')",
+                "INSERT INTO ordivon_capital.usdm_sessions(scope,origin,cursor_ms,seed,phase) VALUES(%s,%s,%s,%s,'RECONCILE')",
                 (self.scope, snapshot.ts, snapshot.ts, cash),
             )
             self._cash(db, "opening", cash)
@@ -460,18 +481,31 @@ class Session:
             phase = "RECONCILE" if reasons else "OPEN" if opened else "READY"
             watermark = last if reasons else snap.ts
             db.execute(
-                "UPDATE ordivon_capital.usdm_sessions SET phase=%s,cursor_ms=%s WHERE scope=%s",
-                (phase, watermark, self.scope),
+                "UPDATE ordivon_capital.usdm_sessions SET phase=%s,cursor_ms=%s,reinvestable_minor=%s WHERE scope=%s",
+                (phase, watermark, view["reinvestable_minor"] if not reasons else None, self.scope),
             )
             return pos, dict(
                 view, phase=phase, reasons=reasons, unknown=unknown, cursor_ms=watermark
             )
 
         self.positions, view = self._atomic(settle)
-        self.settled_minor = view["realized_minor"] + view["funding_minor"] - view["fees_minor"]
+        self.settled_minor = view["reinvestable_minor"]
         self.open = opened
         self.phase = view["phase"]
         return view
+
+    def confirmed_net(self, venue):
+        require(
+            self.live and self.venue is venue and self.phase == "READY", "unreconciled live session"
+        )
+        row = self._atomic(
+            lambda db: db.execute(
+                "SELECT reinvestable_minor FROM ordivon_capital.usdm_sessions WHERE scope=%s AND phase='READY'",
+                (self.scope,),
+            ).fetchone()
+        )
+        require(row and row[0] == self.settled_minor, "stale settlement checkpoint")
+        return int(row[0])
 
     def _dispatch(self, order, cancel):
         # Persist the irreversible claim before crossing the network boundary.
@@ -496,9 +530,7 @@ class Session:
 
         require(self.venue.clock_ok(), "stale session clock")
         if self.live:
-            self.venue.preflight(
-                order, cancel=cancel, limit=self.limit, settled_minor=self.settled_minor
-            )
+            self.venue.preflight(order, cancel=cancel, limit=self.limit, session=self)
         self.phase = "RECONCILE"
         try:
             self._atomic(claim)
@@ -519,7 +551,10 @@ class Session:
             risk = sum(q * p for q, p in self.positions.values()) + decimal(order.price) * decimal(
                 order.quantity
             )
-            require(risk <= self.limit, "gross exposure exceeds limit")
+            require(
+                risk <= reinvested_budget(self.limit, self.settled_minor),
+                "gross exposure exceeds limit",
+            )
             require(
                 not any(sym == order.symbol and leg != order.leg for sym, leg in self.positions),
                 "flatten opposing leg first",

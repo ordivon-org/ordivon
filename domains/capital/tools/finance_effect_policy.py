@@ -44,7 +44,8 @@ class UsdmPolicy(BaseModel):
     account: Literal["binance-primary"] = "binance-primary"
     symbols: list[str]
     orderType: Literal["HEDGE_LIMIT_IOC"] = "HEDGE_LIMIT_IOC"
-    sharedRiskUSDT: str
+    initialRiskUSDT: str
+    reinvestment: Literal["CLOSED_NET_ONLY"] = "CLOSED_NET_ONLY"
     transferAuthorized: Literal[False] = False
     withdrawalAuthorized: Literal[False] = False
 
@@ -85,7 +86,7 @@ def effect_policy(root: Path) -> EffectPolicy:
             executionLane="LIVE" if cap else "NON_LIVE",
             orderSubmissionAdmission="ADMITTED" if cap else "NOT_ADMITTED",
             symbols=sorted(SYMBOLS),
-            sharedRiskUSDT=str(cap),
+            initialRiskUSDT=str(cap),
         ),
         sessionClock=timing,
         spotPaperStream="finance-eth-spot-hourly-v1",

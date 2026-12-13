@@ -83,7 +83,21 @@ class FinanceReachabilityTest(unittest.TestCase):
             )
             self.assertNotIn("GENERAL_ORDER_NOT_ADMITTED", query(100).reasons)
             self.assertNotIn("ABOVE_STANDING_OWNER_CAP", query(100).reasons)
-            self.assertIn("ABOVE_STANDING_OWNER_CAP", query("100.01").reasons)
+            self.assertEqual(policy.binanceUsdm.initialRiskUSDT, "100")
+            self.assertEqual(policy.binanceUsdm.reinvestment, "CLOSED_NET_ONLY")
+            ready = finance.UsdmRecovery(
+                phase="READY",
+                ownerPresent=True,
+                resume="OBSERVE_OWNER",
+                reinvestableMinor=1000000000,
+            )
+            with patch.object(finance, "finance_usdm_recovery", return_value=ready):
+                self.assertEqual(query(110).standingCapQuote, "110")
+                self.assertNotIn("ABOVE_STANDING_OWNER_CAP", query(110).reasons)
+                self.assertIn("ABOVE_STANDING_OWNER_CAP", query("110.00000001").reasons)
+                ready.ownerPresent = False
+                self.assertIsNone(query(110).standingCapQuote)
+                self.assertIn("SESSION_RECONCILIATION_REQUIRED", query(110).reasons)
             for product, symbol, action in [
                 ("spot", "QQQUSDT", "buy"),
                 ("usd_m", "BTCUSDT", "open_long"),

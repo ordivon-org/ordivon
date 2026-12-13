@@ -262,16 +262,15 @@ class BinanceGateway:
             str(row["order_id"]), row["status"], row["executed_qty"], [Fill.rest(t) for t in rows]
         )
 
-    def preflight(self, order: Intent, *, cancel, limit, settled_minor=None):
+    def preflight(self, order: Intent, *, cancel, limit, session=None):
         self.permit = None
         cap = live_cap(self.bound)
         require(cap > 0 and order.symbol in SYMBOLS, "external writes disabled")
         require(self.clock_ok() and self.checked is not None, "stale private state")
         if not cancel and order.opening:
-            require(
-                limit <= cap and decimal(order.quantity) * decimal(order.price) <= limit,
-                "mandate exceeded",
-            )
+            require(0 < limit <= cap, "mandate exceeded")
+            require(session is not None and session.limit == limit, "missing settlement checkpoint")
+            settled_minor = session.confirmed_net(self)
         before = self.checked
         grants = permission_facts(probe_or_unavailable(self.bound))
         require(
