@@ -1214,6 +1214,13 @@ def _python_module_path(
     return ".".join(parts), root
 
 
+def is_python_source(row: dict) -> bool:
+    """Only regular Git paths can supply or consume static Python import hints."""
+    return row["path"].endswith(".py") and row["sourceIdentity"].startswith(
+        ("100644:blob:", "100755:blob:")
+    )
+
+
 def static_python_import_frontier(repo: Path, source: str,
                                   focus_prefix: str | None = None) -> dict:
     """Exact-Git AST import hints. Never proves actual import/call/consumer closure."""
@@ -1233,20 +1240,18 @@ def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> 
     py = [row for row in tree(repo, source) if row["path"].endswith(".py")]
     by_module: dict[str, list[tuple[str, str]]] = collections.defaultdict(list)
     by_path = {}
-    package_inits = {row["path"] for row in py
-                     if row["path"].endswith("/__init__.py")
-                     and row["sourceIdentity"].startswith(
-                         ("100644:blob:", "100755:blob:"))}
-    for row in py:
-        candidate = _python_module_path(row["path"], package_inits)
+    # Keep nonregular paths for skippedPaths, never for module resolution.
+    regular = {row["path"]: row["sourceIdentity"].split(":")[-1]
+               for row in py if is_python_source(row)}
+    package_inits = {path for path in regular if path.endswith("/__init__.py")}
+    for path in regular:
+        candidate = _python_module_path(path, package_inits)
         if candidate:
-            by_path[row["path"]] = candidate
-            by_module[candidate[0]].append((row["path"], candidate[1]))
+            by_path[path] = candidate
+            by_module[candidate[0]].append((path, candidate[1]))
     # Single Git batch ensures we never follow symlinks, inspect mutable
     # checkout contents or import the inspected module.
-    valid = [x for x in py if x["sourceIdentity"].startswith(
-        ("100644:blob:", "100755:blob:"))]
-    oids = sorted({row["sourceIdentity"].split(":")[-1] for row in valid})
+    oids = sorted(set(regular.values()))
     proc = subprocess.run(
         ["git", "--no-replace-objects", "-C", str(repo), "cat-file", "--batch"],
         input="".join(oid + "\n" for oid in oids).encode("ascii"),
@@ -1275,8 +1280,8 @@ def _static_python_import_frontiers(repo: Path, source: str, focus_prefixes) -> 
     skipped = []
     for row in py:
         path = row["path"]
-        oid = row["sourceIdentity"].split(":")[-1]
-        if oid not in by_oid:
+        oid = regular.get(path)
+        if oid is None or oid not in by_oid:
             skipped.append({"path": path, "reason": "NONREGULAR_OR_TOO_LARGE_GIT_BLOB"})
             continue
         try:
