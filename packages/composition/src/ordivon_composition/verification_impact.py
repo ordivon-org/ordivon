@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import quote_from_bytes
 
 from .cognitive_circuit_r1 import CircuitContractError, canonical_digest, compile_manifest
-from .json_evidence import _git_path_bytes, _git_scope_projection_digest
+from .json_evidence import _canonical_bytes, _git_path_bytes, _git_scope_projection_digest
 from .manifest_changes import manifest_context
 
 
@@ -107,11 +107,17 @@ def _compare_validated_gate_source_scopes(
         raise CircuitContractError("gate source comparison requires the same circuitId")
     old_gates, new_gates = previous_index.gates.keys(), current_index.gates.keys()
     common = old_gates & new_gates
-    changed = [
-        identity
-        for identity in sorted(common)
-        if previous_index.digest(identity) != current_index.digest(identity)
-    ]
+    if previous_digest == current_digest and _canonical_bytes(
+        previous_index.manifest
+    ) == _canonical_bytes(current_index.manifest):
+        # Exact validated source reflexivity, not proof reuse.
+        changed = []
+    else:
+        changed = [
+            identity
+            for identity in sorted(common)
+            if previous_index.digest(identity) != current_index.digest(identity)
+        ]
     unchanged = sorted(common - set(changed))
     added = sorted(new_gates - old_gates)
     removed = sorted(old_gates - new_gates)
