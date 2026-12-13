@@ -656,3 +656,60 @@ theorem delta_disjoint {α : Type} (a b : Option α) :
 #print axioms delta_disjoint
 
 end OrdivonR21.SourceMembershipDelta
+
+namespace OrdivonR21.GoalNavigation
+
+-- A branch is the backward closure of a conjunction of goal references.
+-- Keeping a cofinal family of smaller closures preserves *common* blockers.
+-- An item can be a (cause, action, reference) triple, never just a reference.
+variable {Ref Item : Type}
+abbrev Branch (Ref : Type) := Ref → Prop
+
+def Common (family : Branch Ref → Prop) (needs : Branch Ref → Item → Prop)
+    (i : Item) : Prop := ∀ b, family b → needs b i
+
+theorem common_iff_after_pruning
+    (original kept : Branch Ref → Prop) (needs : Branch Ref → Item → Prop)
+    (subset : ∀ b, kept b → original b)
+    (cover : ∀ b, original b → ∃ k, kept k ∧ ∀ r, k r → b r)
+    (mono : ∀ k b, (∀ r, k r → b r) → ∀ i, needs k i → needs b i)
+    (i : Item) : Common original needs i ↔ Common kept needs i := by
+  constructor
+  · exact fun all b hb => all b (subset b hb)
+  · intro all b hb
+    obtain ⟨k, hk, contained⟩ := cover b hb
+    exact mono k b contained i (all k hk)
+
+-- A unscoped unknown survives even on a branch with no local reference.
+theorem scoped_monotone
+    (unscoped : Item → Prop) (ref : Item → Ref)
+    (k b : Branch Ref) (sub : ∀ r, k r → b r) (i : Item) :
+    unscoped i ∨ k (ref i) → unscoped i ∨ b (ref i) :=
+  fun h => h.imp_right (sub (ref i))
+
+theorem reconstruct
+    (family : Branch Ref → Prop) (needs : Branch Ref → Item → Prop)
+    (b : Branch Ref) (member : family b) (i : Item)
+    [Decidable (Common family needs i)] :
+    needs b i ↔ Common family needs i ∨ (needs b i ∧ ¬ Common family needs i) := by
+  constructor
+  · intro h
+    by_cases shared : Common family needs i
+    · exact Or.inl shared
+    · exact Or.inr ⟨h, shared⟩
+  · exact fun h => h.elim (fun all => all b member) And.left
+
+-- Two distinct required actions can have the same reference.
+theorem reference_only_not_adequate :
+    ¬ OrdivonR21.SemanticQueryKey.Adequate
+      (fun x : Bool × Bool => x.1) (fun x => x.2) := by
+  intro same
+  have impossible : (true : Bool) = false := same (true, true) (true, false) rfl
+  cases impossible
+
+#print axioms common_iff_after_pruning
+#print axioms scoped_monotone
+#print axioms reconstruct
+#print axioms reference_only_not_adequate
+
+end OrdivonR21.GoalNavigation
