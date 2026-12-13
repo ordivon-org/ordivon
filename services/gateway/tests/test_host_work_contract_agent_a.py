@@ -118,6 +118,8 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
             assert "$ref" not in initial and "$ref" not in committed
             assert tools["work.get"].input_schema["properties"]["revision"]["anyOf"][0] == {
                 "type": "integer",
+                "minimum": 1,
+                "maximum": (1 << 53) - 1,
             }
             assert tools["work.list"].input_schema["properties"]["limit"] == {
                 "default": 50,

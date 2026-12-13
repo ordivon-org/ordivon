@@ -85,51 +85,97 @@ def test_native_sdk_host_numeric_boundary(name, field, base):
             spec = tools[name].input_schema["properties"][field]
             if "anyOf" in spec:
                 spec = next(x for x in spec["anyOf"] if x.get("type") == "integer")
-            read = name in {
-                "attention.delta",
-                "attention.reentry",
-                "topic.resume",
-                "message.search",
-                "message.relation.list",
-                "work.get",
-            }
             maximum = (
-                (1 << 63) - 1 if read else SAFE - 1 if name == "work.snapshot.commit" else SAFE
+                (1 << 63) - 1
+                if name == "message.search"
+                else SAFE - 1
+                if name == "work.snapshot.commit"
+                else SAFE
             )
             minimum = 1 if name.startswith("work.") or name == "message.search" else 0
-            invalid = [True, False, 1.0, 1.5, "1"]
-            if not read:
-                invalid.append(minimum - 1)
-            if not read or name in {"message.search", "work.get"}:
-                invalid.append(maximum + 1)
-            for value in invalid:
+            for value in (True, False, 1.0, 1.5, "1", minimum - 1, maximum + 1):
                 result = await client.call_tool(name, {**base, field: value})
                 assert result.is_error, (name, value, result)
                 assert not owner.calls, (name, value, owner.calls)
             assert spec.get("type") == "integer"
-            assert "minimum" not in spec and "maximum" not in spec
-            # Cover exact legacy read sentinels, including the first integer
-            # that binary64 cannot preserve, through the same native MCP seam.
-            valid = (minimum, maximum, SAFE + 1, SAFE + 2) if read else (minimum, maximum)
-            for value in valid:
+            assert (spec.get("minimum"), spec.get("maximum")) == (minimum, maximum)
+            valid = {minimum, minimum + 1, maximum - 1, maximum}
+            if name == "message.search":
+                valid.update((SAFE + 1, SAFE + 2))
+            for value in sorted(valid):
                 result = await client.call_tool(name, {**base, field: value})
                 assert not result.is_error, (name, value, result)
                 owner_id, forwarded_name, args = owner.calls.pop()
                 assert owner_id == "host" and forwarded_name == name
                 assert type(args[field]) is int and args[field] == value
-            # This double verifies transport and error projection only.
-            # The native Host tests establish the actual domain rejection.
-            if read:
-                value = minimum - 1
-                owner.rejection = {"code": "INVALID_ARGUMENT", "kind": "ordivon.host-domain-error"}
-                result = await client.call_tool(name, {**base, field: value})
-                assert result.is_error, (name, value, result)
-                assert result.structured_content["error"] == owner.rejection
-                assert result.structured_content["gatewayOwnerId"] == "host"
-                assert result.structured_content["gatewayOwnerTool"] == name
-                owner_id, forwarded_name, args = owner.calls.pop()
-                assert owner_id == "host" and forwarded_name == name
-                assert type(args[field]) is int and args[field] == value
+            assert not owner.calls
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "name,field,other",
+    [
+        ("attention.delta", "actorRef", "topicRef"),
+        ("attention.reentry", "actorRef", "topicRef"),
+        ("topic.resume", "topicRef", "actorRef"),
+    ],
+)
+def test_native_sdk_scoped_cursor_preserves_owner_binding(name, field, other):
+    from jsonschema import Draft202012Validator
+
+    async def scenario():
+        owner = WitnessOwner()
+        async with Client(build_server(GatewayService(owner)), raise_exceptions=False) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            schema = tools[name].input_schema
+            validator = Draft202012Validator(schema)
+            base = {field: f"{field}:fixture"}
+            cursor = {**base, "afterSequence": 1}
+            for payload in (
+                {**base, "afterSequence": 0},
+                {**base, "afterSequence": cursor},
+                {**base, "afterSequence": {**cursor, "afterSequence": SAFE}},
+            ):
+                assert validator.is_valid(payload)
+                result = await client.call_tool(name, payload)
+                assert not result.is_error
+                owner_id, forwarded, arguments = owner.calls.pop()
+                assert (owner_id, forwarded) == ("host", name)
+                assert arguments[field] == payload[field]
+                assert arguments["afterSequence"] == payload["afterSequence"]
+            invalid = [
+                {other: "foreign:fixture", "afterSequence": 1},
+                {**cursor, "extra": 1},
+                {field: base[field]},
+                {**cursor, "afterSequence": True},
+                {**cursor, "afterSequence": -1},
+                {**cursor, "afterSequence": SAFE + 1},
+                {**cursor, "afterSequence": "1"},
+            ]
+            for bad in invalid:
+                payload = {**base, "afterSequence": bad}
+                assert not validator.is_valid(payload)
+                assert (await client.call_tool(name, payload)).is_error
+            assert not owner.calls
+            # A structurally valid but differently scoped cursor is not
+            # normalized or used as a new resource selector by the Gateway.
+            owner.rejection = {
+                "schemaVersion": 1,
+                "kind": "ordivon.host-domain-error",
+                "code": "INVALID_ARGUMENT",
+                "reason": "cursor_scope_mismatch",
+                "field": field,
+                "retryable": False,
+            }
+            mismatched = {**cursor, field: "other:fixture"}
+            result = await client.call_tool(name, {**base, "afterSequence": mismatched})
+            assert result.is_error
+            assert result.structured_content["error"] == owner.rejection
+            _, forwarded, arguments = owner.calls.pop()
+            assert forwarded == name
+            assert arguments[field] == base[field]
+            assert arguments["afterSequence"] == mismatched
             assert not owner.calls
 
     asyncio.run(scenario())

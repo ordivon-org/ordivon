@@ -7,7 +7,6 @@ from typing import Any, Literal
 from uuid import UUID
 
 from mcp.server import MCPServer
-from pydantic import StrictInt
 
 from ...logic.host_tool_contracts import (
     HostCollectionBytes,
@@ -17,7 +16,7 @@ from ...logic.host_tool_contracts import (
     HostSpaceBytes,
     current_public_tool_call,
 )
-from .numeric_wire import HostNonnegativeInteger, HostReadBigint
+from .numeric_wire import HostNonnegativeInteger, HostReadBigint, TopicContinuation
 
 
 def register_host_social_tools(
@@ -205,7 +204,7 @@ def register_host_social_tools(
     @server.tool(name="topic.resume")
     async def topic_resume(
         topicRef: str,
-        afterSequence: StrictInt = 0,
+        afterSequence: HostNonnegativeInteger | TopicContinuation = 0,
         limit: HostPageLimit = 50,
         maxBytes: HostMessageBytes = 524_288,
     ) -> dict[str, Any]:
@@ -301,7 +300,7 @@ def register_host_social_tools(
             "reply_to", "mentions", "references", "acknowledges", "supersedes", "about"
         ]
         | None = None,
-        afterChangeSequence: StrictInt = 0,
+        afterChangeSequence: HostNonnegativeInteger = 0,
         limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
