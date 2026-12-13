@@ -266,6 +266,20 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
     }
     assert result["proofReuseAdmissible"] is False
 
+    goals = tmp_path / "alternatives.json"
+    goals.write_text(
+        json.dumps({"alternatives": [["proof:changed"], ["proof:changed", "proof:independent"]]})
+    )
+    view = json.loads(
+        subprocess.check_output([*args, "--goal-alternatives", str(goals), "--actions-only"])
+    )
+    assert view["selectionBasisDigest"] == result["basisDigest"]
+    assert view["goalNavigation"]["commonActions"] == [
+        {"kind": "RECHECK_REQUIRED", "nextAction": "RECHECK_OBLIGATIONS", "refs": ["proof:changed"]}
+    ]
+    assert not view["proofReuseAdmissible"]
+    assert not view["goalNavigation"]["proofAcceptanceEstablished"]
+
     # Native Git source is immutable, but the producer CLI was previously
     # invoked from mutable checkout bytes without any source qualification.
     # A changed running producer must not claim exact provenance via the same

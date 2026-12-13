@@ -631,6 +631,149 @@ def _requalify_git_source_delta(repo: Path, delta: dict[str, Any]) -> dict[str, 
     return qualified
 
 
+def action_view(result: dict[str, Any]) -> dict[str, Any]:
+    """Read-only CLI view. Keep operation constraints outside the caller's OR."""
+    nav = result["goalNavigation"]
+    selection = result.get("selection", result)
+    return {
+        "kind": "ordivon.task-local-goal-actions",
+        "fullImpactIncluded": False,
+        "selectionBasisDigest": selection["basisDigest"],
+        "proofReuseAdmissible": False,
+        **{
+            k: result[k]
+            for k in (
+                "operationRef",
+                "effectRef",
+                "recommendedNextRead",
+                "automaticRetryAdmissible",
+                "providerEffectEstablished",
+                "navigationComparison",
+            )
+            if k in result
+        },
+        "goalNavigation": {
+            **nav,
+            "alternatives": [
+                {"goalRefs": row["goalRefs"], "additionalActions": row["additionalActions"]}
+                for row in nav["alternatives"]
+            ],
+        },
+    }
+
+
+def load_goal_alternatives(path: Path) -> list[list[str]]:
+    document = _load_json(path)
+    if set(document) != {"alternatives"} or not isinstance(document["alternatives"], list):
+        raise CircuitContractError("goal document requires exactly alternatives")
+    return document["alternatives"]
+
+
+def project_goal_navigation(
+    obligations: list[dict[str, Any]],
+    impact: dict[str, Any],
+    alternatives: list[list[str]],
+) -> dict[str, Any]:
+    """Reverse closure of caller-declared OR alternatives of AND obligations.
+
+    The full graph has already been validated by the existing impact selector.
+    Subsumption is only over declared prerequisite sets, never proof standing,
+    owner authority or permission to omit an actual effect reconciliation.
+    """
+    claims = {row["id"]: row for row in obligations}
+    if not isinstance(alternatives, list) or not alternatives:
+        raise CircuitContractError("goal alternatives must be a nonempty array")
+    groups: set[tuple[str, ...]] = set()
+    for group in alternatives:
+        if (
+            not isinstance(group, list)
+            or not group
+            or any(not isinstance(ref, str) or ref not in claims for ref in group)
+        ):
+            raise CircuitContractError("each goal alternative needs known obligation references")
+        groups.add(tuple(sorted(set(group))))
+
+    closures: dict[tuple[str, ...], frozenset[str]] = {}
+    for group in sorted(groups):
+        seen: set[str] = set()
+        pending = list(group)
+        while pending:
+            ref = pending.pop()
+            if ref in seen:
+                continue
+            seen.add(ref)
+            if ref in claims:
+                pending.extend(claims[ref]["dependsOn"])
+        closures[group] = frozenset(seen)
+
+    # Exact equality of prerequisite closures is navigation-equivalence only.
+    # Keep a stable representative; strict supersets require at least the
+    # prerequisites of another caller-declared alternative.
+    minimal: list[tuple[str, ...]] = []
+    for group in sorted(groups, key=lambda g: (len(closures[g]), g)):
+        if not any(closures[other] <= closures[group] for other in minimal):
+            minimal.append(group)
+
+    standing = {row["id"]: row["standing"] for row in impact["standingByObligation"]}
+    cause_rows = impact["resolutionFrontier"]["causes"]
+    # Factor by typed cause, action AND reference. A single proof may
+    # need both cycle discharge and readset qualification. Rechecking a
+    # changed proof never resolves an independent uncertainty.
+    actions: list[set[tuple[str, str, str]]] = []
+    rows = []
+    for group in sorted(minimal):
+        refs = closures[group]
+        unresolved = sorted(
+            ref for ref in refs if ref in standing and standing[ref] != "REUSE_CANDIDATE"
+        )
+        items = {
+            (cause["kind"], cause["nextAction"], ref)
+            for cause in cause_rows
+            for ref in cause["refs"]
+            if ref in refs or cause.get("scope") == "ALL_OBLIGATIONS"
+        }
+        causes = {ref for _, _, ref in items}
+        items.update(
+            ("RECHECK_REQUIRED", "RECHECK_OBLIGATIONS", ref)
+            for ref in unresolved
+            if standing[ref] == "RECHECK_REQUIRED"
+        )
+        actions.append(items)
+        rows.append(
+            {
+                "goalRefs": list(group),
+                "dependencyRefs": sorted(refs),
+                "unresolvedObligationRefs": unresolved,
+                "unresolvedCauseRefs": sorted(causes),
+            }
+        )
+
+    def grouped(items: set[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        by_kind: dict[tuple[str, str], list[str]] = {}
+        for kind, action, ref in sorted(items):
+            by_kind.setdefault((kind, action), []).append(ref)
+        return [
+            {"kind": kind, "nextAction": action, "refs": refs}
+            for (kind, action), refs in by_kind.items()
+        ]
+
+    common = set.intersection(*actions)
+    for row, items in zip(rows, actions, strict=True):
+        row["additionalActions"] = grouped(items - common)
+    return {
+        "commonActions": grouped(common),
+        "truthRole": "caller-declared-goal-relative-navigation",
+        "alternatives": rows,
+        "subsumedGoalSets": [list(group) for group in sorted(groups - set(minimal))],
+        "proofAcceptanceEstablished": False,
+        "nonClaims": [
+            "OR equivalence is declared by the caller, not authenticated.",
+            "REUSE_CANDIDATE is not proof acceptance.",
+            "Subsumption is navigation only; the complete impact and effect fence remain.",
+        ],
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -654,6 +797,15 @@ def _parser() -> argparse.ArgumentParser:
     # against the exact immutable source cuts before using it for scheduling.
     impact_parser.add_argument("--repo", type=Path, required=True)
     impact_parser.add_argument("--unknown-refs", type=Path)
+    for command in (impact_parser, observed_parser):
+        command.add_argument(
+            "--actions-only",
+            action="store_true",
+            help="Show only goal actions, never proof acceptance",
+        )
+        command.add_argument(
+            "--goal-alternatives", type=Path, help="OR of AND groups of obligation IDs"
+        )
 
     readset_parser = sub.add_parser("impact-readsets")
     readset_parser.add_argument("git_source_delta", type=Path)
@@ -672,7 +824,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    args = _parser().parse_args()
+    parser = _parser()
+    args = parser.parse_args()
+    if getattr(args, "actions_only", False) and not args.goal_alternatives:
+        parser.error("--actions-only requires --goal-alternatives")
     try:
         if args.command == "compile-obligations":
             result = compile_verification_obligations(_load_json(args.manifest))
@@ -731,6 +886,8 @@ def main() -> int:
                 )
             # The graph supplies the *known finite* dependency scope. Missing
             # in both snapshots must not become a false reuse candidate.
+            if not isinstance(graph["authorityRefs"], list):
+                raise CircuitContractError("authorityRefs must be a JSON array")
             declared_environment_refs = [
                 ref
                 for ref in graph["authorityRefs"]
@@ -764,6 +921,10 @@ def main() -> int:
                 "selection": selected,
                 "proofReuseAdmissible": False,
             }
+            if args.goal_alternatives:
+                result["goalNavigation"] = project_goal_navigation(
+                    graph["obligations"], selected, load_goal_alternatives(args.goal_alternatives)
+                )
         elif args.command == "select-impact":
             qualified = _requalify_git_source_delta(
                 args.repo, _load_git_source_delta(args.git_source_delta)
@@ -776,6 +937,10 @@ def main() -> int:
                 changed_refs=qualified["changedRefs"],
                 unknown_refs=unknown,
             )
+            if args.goal_alternatives:
+                result["goalNavigation"] = project_goal_navigation(
+                    obligations, result, load_goal_alternatives(args.goal_alternatives)
+                )
         elif args.command == "impact-readsets":
             # Repo's path members are Git byte strings, not necessarily UTF-8.
             # Keep all non-path JSON values on the strict Unicode-scalar lane.
@@ -796,6 +961,8 @@ def main() -> int:
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"verification obligation R1 failed: {exc}") from exc
 
+    if getattr(args, "actions_only", False):
+        result = action_view(result)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
