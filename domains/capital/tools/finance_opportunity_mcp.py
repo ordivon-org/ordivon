@@ -4,7 +4,9 @@ from collections.abc import Callable
 from time import time_ns
 from typing import Annotated, Literal, NotRequired, TypedDict
 
-from finance_goal_mcp import Again, Experiment, Inspect, Query, Resume
+import finance_lab_mcp
+from finance_goal_mcp import Again, Experiment, Inspect, Query, Resume, SyncArgs
+from finance_goal_mcp import Sync as SyncPreview
 from finance_universe_mcp import Symbol
 from mcp.types import ToolAnnotations
 from pydantic import (
@@ -184,6 +186,7 @@ class ProjectionGap(BaseModel, extra="forbid"):
         "UNAVAILABLE_WINDOW", "SYNC_OPPORTUNITIES_REQUIRED", "TEST_REQUIRED", "UNKNOWN_EXPERIMENT"
     ]
     resume: Resume | Inspect | None
+    syncPreview: SyncPreview | None
     automaticRetryAdmissible: Literal[False] = False
     financialWrites: Literal[False] = False
 
@@ -233,6 +236,7 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
             }:
                 raise
             resume = None
+            preview = None
             if window == "forwardPaper":
                 resume = Resume(
                     args=Again(query=Query(experiment=experiment, target="PAPER_LEDGER")),
@@ -240,8 +244,24 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
                 )
             elif reason == "SYNC_OPPORTUNITIES_REQUIRED":
                 resume = Inspect(tool="finance_lab_status", args=Experiment(experiment=experiment))
+                try:
+                    head = finance_lab_mcp.request("status", experiment=experiment)
+                except ValueError:
+                    head = None
+                if head and head["experiment"] == experiment and head["sequence"] >= 3:
+                    preview = SyncPreview(
+                        tool="finance_opportunity_sync",
+                        args=SyncArgs(experiment=experiment, expected=head["receipt"]),
+                        effects=["RESEARCH_PG"],
+                    )
             return ReadProjection(
-                ProjectionGap(experiment=experiment, window=window, reason=reason, resume=resume)
+                ProjectionGap(
+                    experiment=experiment,
+                    window=window,
+                    reason=reason,
+                    resume=resume,
+                    syncPreview=preview,
+                )
             )
         return ReadProjection(doc)
 

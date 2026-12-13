@@ -146,10 +146,23 @@ class GoalTests(TestCase):
             schema = next(
                 t.output_schema for t in asyncio.run(server.list_tools()) if t.name == tool
             )
-            r = asyncio.run(server.call_tool(tool, dict(experiment=eid, window=window)))
+            with patch(
+                "finance_lab_mcp.request",
+                return_value=dict(experiment=eid, receipt="f" * 64, sequence=4, phase="PAPER"),
+            ) as inspect:
+                r = asyncio.run(server.call_tool(tool, dict(experiment=eid, window=window)))
             d = r.structured_content
             Draft202012Validator(schema).validate(d)
             assert d["state"] == "UNAVAILABLE" and d["reason"] == reason and d["experiment"] == eid
             assert query.call_count == 1 and d["financialWrites"] is False
             assert d["resume"]["effects"] == ["READ"] and d["resume"]["tool"] == link
             assert "ledgerDigest" not in d and "distribution" not in d
+            if window == "forwardPaper":
+                assert d["syncPreview"] is None and not inspect.called
+            else:
+                inspect.assert_called_once_with("status", experiment=eid)
+                assert d["syncPreview"] == dict(
+                    tool="finance_opportunity_sync",
+                    effects=["RESEARCH_PG"],
+                    args=dict(experiment=eid, expected="f" * 64),
+                )
