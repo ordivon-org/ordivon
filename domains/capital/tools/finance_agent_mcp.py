@@ -1,4 +1,4 @@
-"""Read-only Finance capability and recovery interface for MCP clients."""
+"""Non-trading Finance capability and recovery interface for MCP clients."""
 
 import json
 import os
@@ -13,7 +13,11 @@ from typing import Annotated, Literal, get_args
 from finance_agent_catalog import finance_list_instruments
 from finance_catalog_ops import finance_catalog_status
 from finance_effect_policy import EffectPolicy, effect_policy, finance_clock_refresh
-from finance_equity_perp_mcp import finance_equity_perp_paper_recovery, registered_equity_perpetuals
+from finance_equity_perp_mcp import (
+    UsdmRecovery,
+    finance_equity_perp_paper_recovery,
+    registered_equity_perpetuals,
+)
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
@@ -31,29 +35,6 @@ server.tool(annotations=catalog_read)(finance_equity_perp_paper_recovery)
 server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))(
     finance_clock_refresh
 )
-
-
-class UsdmRecovery(BaseModel):
-    phase: Literal[
-        "UNCONFIGURED", "UNAVAILABLE", "EMPTY", "DISCONNECTED", "RECONCILE", "READY", "OPEN"
-    ]
-    cursorMs: int | None = None
-    ownerPresent: bool = False
-    unknownOrders: int | None = None
-    pendingFills: int | None = None
-    reinvestableMinor: int | None = None
-    reasons: list[str] = Field(default_factory=list)
-    openCapacityUSDT: str | None = None
-    availableWithinBudgetUSDT: str | None = None
-    positions: dict[str, str] | None = None
-    confirmedFills: int | None = None
-    feesMinor: int | None = None
-    realizedMinor: int | None = None
-    fundingMinor: int | None = None
-    financialWrites: Literal[False] = False
-    resume: Literal[
-        "CONFIGURE_PG", "CHECK_PG", "BOOTSTRAP_FLAT", "RECONNECT_AND_RECONCILE", "OBSERVE_OWNER"
-    ]
 
 
 @server.tool(annotations=catalog_read)
@@ -575,6 +556,15 @@ def finance_paper_recovery() -> Recovery:
             status="UNKNOWN",
             nextAction="CHECK_DATABASE",
         )
+
+
+def register_diagnostics():
+    from finance_runtime import register
+
+    register(server, finance_usdm_recovery, finance_reachability)
+
+
+register_diagnostics()
 
 
 if __name__ == "__main__":

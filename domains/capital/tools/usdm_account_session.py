@@ -37,7 +37,7 @@ def monitor(dsn, duration, attempts=3):
                             if n < 127:
                                 event = venue.receive(0)
                         phase = "RECOVERY"
-                        view = book.recover()
+                        view = book.recover(idle_refresh=True)
                     return {
                         "connected": True,
                         "phase": view["phase"],
@@ -53,9 +53,21 @@ def monitor(dsn, duration, attempts=3):
                 "connected": False,
                 "failedAt": phase,
                 "error": type(err).__name__,
+                "reason": {
+                    "stream or clock unavailable": "STREAM_OR_CLOCK_UNAVAILABLE",
+                    "session clock expired": "CLOCK_REFRESH_FAILED",
+                    "clock gate failed": "CLOCK_GATE_FAILED",
+                    "rotate stream": "SCHEDULED_ROTATION",
+                    "expired stream": "STREAM_EXPIRED",
+                    "conditional orders require review": "OPEN_CONDITIONAL_ORDERS",
+                    "hedge mode required": "HEDGE_MODE_REQUIRED",
+                    "session already owned": "SESSION_ALREADY_OWNED",
+                    "venue clock regression": "VENUE_CLOCK_REGRESSION",
+                }.get(str(err), "EVIDENCE_UNAVAILABLE"),
                 "financialWrites": False,
             }
             if attempt + 1 < attempts:
+                logging.warning("%s", json.dumps(result))
                 time.sleep(2**attempt)
     return result
 

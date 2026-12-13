@@ -29,6 +29,7 @@ from ordivon_capital.trading.usdm_protocol import (
     Intent,
     Report,
     Snapshot,
+    check_rules,
     decimal,
     require,
 )
@@ -43,41 +44,6 @@ def live_cap(binding):
     if binding != account_binding(ROOT):
         return D(0)
     return usdm_cap(ROOT, binding, SYMBOLS)
-
-
-def check_rules(order, record):
-    require(
-        record["symbol"] == order.symbol
-        and record["status"] == "TRADING"
-        and record["contract_type"] == "TRADIFI_PERPETUAL"
-        and record["underlying_type"] == "EQUITY"
-        and record["margin_asset"] == record["quote_asset"] == "USDT",
-        "inactive instrument",
-    )
-    require(
-        "IOC" in record["time_in_force"] and "LIMIT" in record["order_types"],
-        "unsupported execution type",
-    )
-    filters = {
-        r["filter_type"]: r
-        for row in record["filters"]
-        for r in [row.get("actual_instance") or row]
-    }
-    lot = filters["LOT_SIZE"]
-    tick = filters["PRICE_FILTER"]
-    size, price = decimal(order.quantity), decimal(order.price)
-    require(
-        decimal(lot["min_qty"]) <= size <= decimal(lot["max_qty"])
-        and not size % decimal(lot["step_size"]),
-        "invalid quantity",
-    )
-    require(
-        decimal(tick["min_price"]) <= price <= decimal(tick["max_price"])
-        and not price % decimal(tick["tick_size"]),
-        "invalid price",
-    )
-    if order.opening:
-        require(size * price >= decimal(filters["MIN_NOTIONAL"]["notional"]), "below venue minimum")
 
 
 class BinanceGateway:
@@ -132,7 +98,8 @@ class BinanceGateway:
         if time.monotonic() >= self.renew:
             require(self.api.keepalive_user_data_stream().status == 200, "renewal failed")
             self.renew = time.monotonic() + 1800
-        if not self.clock.valid():
+        # Reserve time for the blocking receive and the signed reconciliation sweep.
+        if not self.clock.valid(reserve_ms=int(timeout * 1000) + 15000):
             require(self.clock.refresh(), "session clock expired")
         try:
             raw = self.socket.recv(timeout=timeout)

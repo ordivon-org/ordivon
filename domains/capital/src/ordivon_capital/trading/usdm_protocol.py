@@ -199,3 +199,38 @@ class Report:
             sum(decimal(t.quantity) for t in rows.values()) == done, "incomplete trade coverage"
         )
         return list(rows.values())
+
+
+def check_rules(order, record):
+    require(
+        record["symbol"] == order.symbol
+        and record["status"] == "TRADING"
+        and record["contract_type"] == "TRADIFI_PERPETUAL"
+        and record["underlying_type"] == "EQUITY"
+        and record["margin_asset"] == record["quote_asset"] == "USDT",
+        "inactive instrument",
+    )
+    require(
+        "IOC" in record["time_in_force"] and "LIMIT" in record["order_types"],
+        "unsupported execution type",
+    )
+    filters = {
+        r["filter_type"]: r
+        for row in record["filters"]
+        for r in [row.get("actual_instance") or row]
+    }
+    lot = filters["LOT_SIZE"]
+    tick = filters["PRICE_FILTER"]
+    size, price = decimal(order.quantity), decimal(order.price)
+    require(
+        decimal(lot["min_qty"]) <= size <= decimal(lot["max_qty"])
+        and not size % decimal(lot["step_size"]),
+        "invalid quantity",
+    )
+    require(
+        decimal(tick["min_price"]) <= price <= decimal(tick["max_price"])
+        and not price % decimal(tick["tick_size"]),
+        "invalid price",
+    )
+    if order.opening:
+        require(size * price >= decimal(filters["MIN_NOTIONAL"]["notional"]), "below venue minimum")

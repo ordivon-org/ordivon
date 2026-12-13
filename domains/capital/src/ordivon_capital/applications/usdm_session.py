@@ -119,6 +119,54 @@ def owner_key(scope):
     )
 
 
+def order_receipt(dsn, scope, cid):
+    with psycopg.connect(
+        dsn,
+        connect_timeout=3,
+        options="-c default_transaction_read_only=on -c statement_timeout=3000",
+    ) as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        row = db.execute(
+            """SELECT terms,status,oid,executed,cancel_claimed FROM ordivon_capital.usdm_orders
+                       WHERE scope=%s AND cid=%s""",
+            (scope, cid),
+        ).fetchone()
+        if not row:
+            return dict(orderStatus="NOT_FOUND", nextRead="VERIFY_CLIENT_ID")
+        terms, status, oid, executed, cancel = row
+        trades = (
+            db.execute(
+                """SELECT body,confirmed FROM ordivon_capital.usdm_facts
+                      WHERE scope=%s AND body->>'symbol'=%s AND body->>'oid'=%s""",
+                (scope, terms["symbol"], oid),
+            ).fetchall()
+            if oid
+            else []
+        )
+    confirmed = [Fill(**body) for body, ok in trades if ok]
+    total = sum((D(f.quantity) for f in confirmed), D(0))
+    gap = D(executed) - total if executed is not None else None
+    pending = len(trades) - len(confirmed)
+    return dict(
+        orderStatus=status,
+        symbol=terms["symbol"],
+        cancelClaimed=cancel,
+        confirmedFills=len(confirmed),
+        pendingFills=pending,
+        confirmedQuantity=str(total),
+        reportedQuantity=executed,
+        missingQuantity=str(gap) if gap is not None else None,
+        ledgerDeltaMinor=sum(minor(f.realized) - minor(f.commission) for f in confirmed),
+        nextRead="LOOKUP_BY_CLIENT_ID"
+        if not oid or status == "UNKNOWN"
+        else "VERIFY_TRADE_HISTORY"
+        if gap != 0 or pending
+        else "CHECK_ORDER"
+        if status in ("NEW", "PARTIALLY_FILLED", "PENDING_CANCEL")
+        else "CHECK_SESSION",
+    )
+
+
 def session_status(dsn):
     scope = "LIVE:binance-primary"
     key = owner_key(scope)
@@ -420,8 +468,11 @@ class Session:
             unconfirmed=sum(not confirmed for _, _, confirmed in facts),
         )
 
-    def recover(self):
-        self._phase("RECONCILE")
+    def recover(self, *, idle_refresh=False):
+        # A quiet observer tick publishes only on atomic replacement.
+        # Event receipt, dispatch, restart and the read-side age bound invalidate it.
+        if not idle_refresh or self.phase != "READY":
+            self._phase("RECONCILE")
         snap = self.venue.snapshot()
 
         def cursor():

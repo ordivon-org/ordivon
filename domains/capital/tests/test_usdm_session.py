@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from ordivon_capital.applications.usdm_session import Session
+from ordivon_capital.applications.usdm_session import Session, order_receipt
 from ordivon_capital.governance.session_clock import Sample, qualify
 from ordivon_capital.trading.usdm_protocol import Fill, Funding, Intent, Report, Snapshot
 
@@ -78,12 +78,17 @@ def test_ambiguous_submit_gap_partial_duplicate_funding_close_and_replay():
         with pytest.raises(ValueError):
             s.submit(opening)
         assert venue.sent == ["go-1"]
+        missing = order_receipt(DSN, s.scope, "go-1")
+        assert missing["nextRead"] == "LOOKUP_BY_CLIENT_ID" and missing["missingQuantity"] is None
         venue.now += 12
         venue.cash = "99.9952"
         venue.positions = {(Q, "LONG"): D("0.02")}
         venue.reports["go-1"] = Report("42", "PARTIALLY_FILLED", "0.02", [trade])
         venue.open_orders = {(Q, "go-1")}
         assert s.recover()["phase"] == "OPEN"
+        proof = order_receipt(DSN, s.scope, "go-1")
+        assert proof["orderStatus"] == "PARTIALLY_FILLED" and proof["confirmedQuantity"] == "0.02"
+        assert proof["ledgerDeltaMinor"] == -480000 and proof["nextRead"] == "CHECK_ORDER"
         assert s.cancel("go-1")["phase"] == "RECONCILE"
         assert s.recover()["phase"] == "OPEN"
         with pytest.raises(ValueError):

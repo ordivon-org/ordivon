@@ -149,14 +149,17 @@ class SessionClock:
         self.mono = time.monotonic_ns()
         return self.valid()
 
-    def valid(self):
+    def valid(self, *, reserve_ms=0):
         if not self.evidence or not self.evidence["privateExecutionTimingAllowed"]:
             return False
         age = now() - self.evidence["observedAtMs"]
         return (
             0 <= age
+            and reserve_ms >= 0
             and abs(age - (time.monotonic_ns() - self.mono) // 1000000) <= 100
-            and all(age + r["ageMs"] <= 60000 for r in self.evidence["sources"].values())
+            and all(
+                age + r["ageMs"] + reserve_ms <= 60000 for r in self.evidence["sources"].values()
+            )
         )
 
 

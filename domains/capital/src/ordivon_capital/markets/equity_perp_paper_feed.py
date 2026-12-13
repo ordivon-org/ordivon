@@ -23,6 +23,7 @@ REQUESTS = frozenset(
     {
         "/fapi/v1/klines",
         "/fapi/v1/exchangeInfo",
+        "/fapi/v1/depth",
         "/fapi/v1/premiumIndex",
         "/fapi/v1/ticker/bookTicker",
         "/fapi/v1/fundingRate",
@@ -84,18 +85,27 @@ class BinancePerpPublic:
         )
         return json.loads(p.stdout)
 
-    def rules(self) -> Rules:
+    def instrument(self):
         rows = self._get("/fapi/v1/exchangeInfo")["symbols"]
-        row = next(r for r in rows if r["symbol"] == self.symbol)
-        return Rules.from_symbol(row)
+        return next(r for r in rows if r["symbol"] == self.symbol)
 
-    def mark(self) -> Mark:
+    def depth(self):
+        return self._get("/fapi/v1/depth", symbol=self.symbol, limit=20)
+
+    def rules(self) -> Rules:
+        return Rules.from_symbol(self.instrument())
+
+    def premium(self):
         row = self._get("/fapi/v1/premiumIndex", symbol=self.symbol)
         require(
             row["symbol"] == self.symbol
             and abs(time.time_ns() // 1_000_000 - row["time"]) <= 15_000,
             "stale or foreign Binance mark",
         )
+        return row
+
+    def mark(self) -> Mark:
+        row = self.premium()
         return Mark(row["time"], row["markPrice"], row["nextFundingTime"])
 
     def book(self) -> Book:
