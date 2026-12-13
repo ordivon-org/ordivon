@@ -36,7 +36,7 @@ From domains/game:
 
 Beacon Relay is production batch 02: an independent Godot game composed from a pinned MIT-licensed official demo and game-specific pickup, delivery, escalation and replay. Native input tests and Linux/Windows exports run through factory:package:beacon. Room Encounter (Godot) remains the earlier technical preview, not a mandatory next product. The Bevy Orbit Collector prototype has completed its engineering-validation purpose and is archived, not an active build line.
 
-Available source-read interfaces (inputs only): pnpm knowledge:external, pnpm knowledge:mechanisms, pnpm knowledge:relationships, pnpm knowledge:counterexamples, and pnpm knowledge:counterexample-themes.
+Available source-read interfaces (inputs only): `cargo run --locked -- <external|mechanisms|relationships|counterexamples|counterexample-themes>`. The existing `pnpm knowledge:*` commands directly invoke the same native Rust binary. `cargo test --locked` verifies the real query consumers.
 
 Current capabilities and acceptance are exposed by package.json, mise.toml and the native Godot scenes. The retired Orbit prototype and former planning inventory remain historical Git evidence, not manufacturing stations. The knowledge/*.json corpus and existing read-only queries are inputs, not a separate game product authority.
 
