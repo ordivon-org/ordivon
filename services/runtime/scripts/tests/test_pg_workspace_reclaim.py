@@ -1053,6 +1053,9 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             dict(receipt, closureDisposition="already_closed"),
             {"closureDisposition": "already_closed", "removed": False},
             dict(receipt, closureDisposition="recovered_missing"),
+            dict(receipt, closureDisposition="recovered_missing", removed=False, workspaceId="elsewhere"),
+            dict(receipt, closureDisposition="recovered_missing", removed=False, sourceStateDigest=None),
+            dict(receipt, closureDisposition="recovered_missing", removed=0),
         ):
             with self.subTest(reply=reply):
                 report, client = self.run_operator_plan(
@@ -1066,6 +1069,17 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 self.assertTrue(error["recoveryRequired"])
                 self.assertEqual(error["physicalCloseStanding"], "UNKNOWN")
                 self.assertEqual(error["closeRequest"]["workspaceId"], self.workspace.name)
+
+    def test_matching_recovered_missing_proves_closure_without_new_removal(self):
+        receipt = {"workspaceId": self.workspace.name, "sourceStateDigest": "sha256:" + "f" * 64,
+                   "closureDisposition": "recovered_missing", "removed": False}
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, native_age24=True, close_reply=receipt,
+        )
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["closed"], [self.workspace.name])
+        self.assertEqual(report["removed"], [])
 
     def test_matching_tombstone_proves_closure_without_new_removal(self):
         report, client = self.run_operator_plan(allow=True, apply=True, replay=True)
