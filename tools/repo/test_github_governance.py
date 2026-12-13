@@ -2388,7 +2388,12 @@ exit 0
                 )
 
     def test_historical_uv_lock_update_authority_failures_remain_rejected(self) -> None:
-        """Local-only 2eaaf11f: prove the current Renovate owner rejects historical drift modes."""
+        """Exercise missing, overlapping and duplicate update routes through the real checker."""
+        import yaml
+
+        updates = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))["updates"]
+        native = next(item for item in updates if item["package-ecosystem"] == "uv")
+        native_manifest = native["directories"][0].lstrip("/") + "/pyproject.toml"
         baseline = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
         valid = self.run_contract(invalid=False, optimized=False)
         self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
@@ -2399,6 +2404,13 @@ exit 0
             return copy
 
         fault_cases = (
+            ("missing_pep621_scope", mutated("pep621", {}), "Renovate pep621 must cover"),
+            ("missing_residual_root", mutated("pep621", {
+                "includePaths": baseline["pep621"]["includePaths"][1:]
+            }), "Renovate pep621 must cover"),
+            ("overlapping_updaters", mutated("pep621", {
+                "includePaths": baseline["pep621"]["includePaths"] + [native_manifest]
+            }), "Renovate pep621 must cover"),
             ("missing_pep621", mutated("enabledManagers", []), "Renovate must own Python PEP 621"),
             (
                 "missing_mise",
@@ -2430,7 +2442,7 @@ exit 0
             invalid=False, optimized=False, duplicate_uv=True
         )
         self.assertNotEqual(duplicate.returncode, 0, duplicate.stdout + duplicate.stderr)
-        self.assertIn("Dependabot uv duplicates Renovate pep621 ownership", duplicate.stderr)
+        self.assertIn("uv: expected exactly one root update entry", duplicate.stderr)
 
     def test_native_git_path_inventory_keeps_newlines_and_non_utf8_bytes(self) -> None:
         """Git file identity is NUL-delimited bytes, not display lines."""

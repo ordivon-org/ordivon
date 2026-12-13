@@ -63,13 +63,22 @@ def main() -> int:
         and action_groups.get("codeql-release") == {"patterns": ["github/codeql-action/*"]}
     ), "CodeQL release family must be grouped before per-dependency updates"
 
-    # Renovate PEP 621 is the single Python manifest + uv.lock update owner.
-    # Keep this check against the actual tracked consumers, not a duplicate list.
+    # Dependabot's uv helper and Renovate PEP 621 must not both edit a lock.
     expected_uv = dirs_for_lock("**/uv.lock", "uv.lock")
-    assert not any(row.get("package-ecosystem") == "uv" for row in config["updates"]), (
-        "Dependabot uv duplicates Renovate pep621 ownership"
-    )
+    uv = update_for(config, "uv")
+    native_uv = configured_dirs(uv)
+    assert native_uv and native_uv <= expected_uv, "Dependabot uv must target tracked lock roots"
+    assert len(native_uv) == len(uv["directories"]), "duplicate Dependabot uv directory"
+    for row in config["updates"]:
+        if row["package-ecosystem"] == "pip":
+            assert configured_dirs(row).isdisjoint(expected_uv), "pip cannot share uv lock ownership"
     renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+    remaining = {directory.lstrip("/") + "/pyproject.toml" for directory in expected_uv - native_uv}
+    delegated = renovate.get("pep621", {}).get("includePaths", [])
+    # An empty includePaths is an unrestricted manager, not an empty set.
+    assert delegated and set(delegated) == remaining, (
+        "Renovate pep621 must cover exactly the remaining uv roots"
+    )
     assert "pep621" in renovate.get("enabledManagers", []), (
         "Renovate must own Python PEP 621 manifests"
     )
