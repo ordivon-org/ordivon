@@ -11,6 +11,7 @@ from .cognitive_circuit_r1 import (
 from .interface_contract_r2 import (
     currentness_standing,
     evaluate_interface,
+    evaluate_readback,
 )
 from .successor_contract_r1 import (
     compile_successor_contract,
@@ -34,6 +35,7 @@ __all__ = [
     "currentness_standing",
     "evaluate_gate_results",
     "evaluate_interface",
+    "evaluate_readback",
     "evaluate_successor_gates",
     "resolve_verifier_bindings",
     "select_source_readset_impacts",

@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "observation",
+    "expectation"
+  ],
+  "properties": {
+    "observation": {
+      "$ref": "#/$defs/observation"
+    },
+    "expectation": {
+      "$ref": "#/$defs/expectation"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^\\S(?:.*\\S)?(?![\\s\\S])"
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner",
+        "operation",
+        "subject",
+        "source",
+        "context",
+        "sample"
+      ],
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/id"
+        },
+        "operation": {
+          "$ref": "#/$defs/id"
+        },
+        "subject": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "$ref": "#/$defs/id"
+        },
+        "context": {
+          "$ref": "#/$defs/id"
+        },
+        "sample": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        }
+      }
+    },
+    "names": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "status": {
+      "enum": [
+        "supported",
+        "refuted",
+        "unknown",
+        "unsupported",
+        "conflict",
+        "stale"
+      ]
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "schemaVersion",
+        "binding",
+        "effects",
+        "facts",
+        "values"
+      ],
+      "properties": {
+        "kind": {
+          "const": "ordivon.interface-readback"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "const": 1
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "effects": {
+          "$ref": "#/$defs/names"
+        },
+        "facts": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/status"
+          }
+        },
+        "values": {
+          "type": "object"
+        }
+      }
+    },
+    "expectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "binding",
+        "requires"
+      ],
+      "properties": {
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "requires": {
+          "$ref": "#/$defs/names"
+        }
+      }
+    }
+  }
+}
