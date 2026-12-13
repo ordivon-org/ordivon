@@ -100,7 +100,7 @@ def test_preserve_rejection_not_transport_text(capsys):
                 assert call.call_count == 1
 
 
-def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys):
+def _failed_stdout():
     text = "secret-output"
     digest = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
     request = dict(
@@ -147,6 +147,58 @@ def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys
         nextOffset=len(text),
         eof=True,
     )
+    return inspection, page
+
+
+def test_proposed_stdout_requires_a_possible_current_and_history_partition(capsys):
+    from collections import Counter
+    from unittest.mock import Mock
+
+    from ordivon_harness.runtime_reattachment import (
+        ReattachmentError, SubmissionRef, inspect_stdout,
+    )
+
+    inspection, _ = _failed_stdout()
+    current = inspection["attempts"][0]
+    receipt = SubmissionRef.parse(REF)
+    # Independent oracle: project all assignments, not the consumer's inequality.
+    client = Mock()
+    client.call_tool.return_value = inspection
+    for total in range(1, 7):
+        for selected in range(1, total + 1):
+            current["artifactCount"] = selected
+            inspection["attemptsTruncated"] = selected < total
+            cases = {}
+            for kinds in itertools.product(("stdout", "stderr"), repeat=total):
+                cases.setdefault(kinds.count("stdout"), set()).add(kinds[:selected].count("stdout"))
+            for outputs, counts in cases.items():
+                inventory = Counter(["stdout"] * outputs + ["stderr"] * (total - outputs))
+                inspection["artifacts"] = {"count": total, "byKind": dict(inventory)}
+                try:
+                    inspect_stdout(client, receipt, 16, 16)
+                except ReattachmentError as error:
+                    assert error.field == "stdout" and 1 not in counts
+                else:
+                    assert 1 in counts, (total, selected, outputs)
+    for groups, reason, field in (
+        ({"stdout": 2}, "conflict", "stdout"),
+        ({"stdout": 1, "stderr": 2}, "conflict", "byKind"),
+        ({"stdout": 1, "stderr": True}, "invalid", "byKind"),
+        ({"stdout": 1, "stderr": 1, "other": 0}, "invalid", "byKind"),
+    ):
+        current["artifactCount"] = 2
+        inspection["attemptsTruncated"] = False
+        inspection["artifacts"] = {"count": 2, "byKind": groups}
+        with patch.object(OfficialMcpClient, "call_tool", return_value=(False, inspection)) as call:
+            result = invoke(capsys, json.dumps(REF), "http://127.0.0.1:1/mcp",
+                            "--stdout-page-bytes", "16")
+            assert (result["reason"], result["field"]) == (reason, field)
+            assert [c.args[0] for c in call.call_args_list] == ["job.get"]
+
+
+def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys):
+    inspection, page = _failed_stdout()
+    request, text, digest = inspection["artifactRead"]["arguments"], page["content"], page["digest"]
     with patch.object(
         OfficialMcpClient, "call_tool", side_effect=[(False, inspection), (False, page)]
     ) as call:

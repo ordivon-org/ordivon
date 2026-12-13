@@ -85,4 +85,18 @@ theorem clip_counterexample :
     let page := "A汉".toUTF8.data.toList
     page.length = 4 ∧ page.length ≠ "A汉".length ∧ page.length ≠ 5 := by decide
 
+-- The inventory groups every attempt. A unique current stdout is possible
+-- precisely when the residual stdout rows fit in the historical partition.
+theorem proposed_stdout_partition {total selected outputs : Nat}
+    (nonempty : 0 < selected) (bounded : selected ≤ total) :
+    (1 ≤ outputs ∧ outputs ≤ 1 + total - selected) ↔
+      ∃ currentOther priorOut priorOther : Nat,
+        selected = 1 + currentOther ∧ outputs = 1 + priorOut ∧
+        total = selected + priorOut + priorOther := by
+  constructor
+  · rintro ⟨_, _⟩
+    exact ⟨selected - 1, outputs - 1, total - selected - (outputs - 1), by omega⟩
+  · rintro ⟨_, _, _, _, _, _⟩
+    constructor <;> omega
+
 end ArtifactResume
