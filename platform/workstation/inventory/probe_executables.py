@@ -58,9 +58,9 @@ def observe(names: list[str], *, path: str | None = None,
     effective_path = os.environ.get("PATH", "") if path is None else path
     cwd = Path.cwd()
     mise = shutil.which("mise", path=effective_path) if mise_scope else None
-    observations = []
-    remaining_mise_lookups = 16
-    for name in names:
+    observations = {}
+    # A single request observes each command once. Replay its rows in input order.
+    for name in dict.fromkeys(names):
         found = shutil.which(name, path=effective_path)
         row = {
             "name": name,
@@ -68,12 +68,11 @@ def observe(names: list[str], *, path: str | None = None,
             "executablePath": os.path.abspath(found) if found else None,
         }
         if mise_scope:
-            if remaining_mise_lookups:
+            if len(observations) < 16:
                 row["mise"] = _mise_observation(name, mise, cwd, effective_path)
-                remaining_mise_lookups -= 1
             else:
                 row["mise"] = {"resolution": "lookup_budget_exhausted", "executablePath": None}
-        observations.append(row)
+        observations[name] = row
     report = {
         "kind": "ordivon.workstation.executable-path-observation",
         "schemaVersion": 1,
@@ -83,7 +82,7 @@ def observe(names: list[str], *, path: str | None = None,
         "userHint": getpass.getuser(),
         "pathSha256": hashlib.sha256(effective_path.encode("utf-8")).hexdigest(),
         "verificationBoundary": "PATH_resolution_only_not_installed_or_authorized_or_executable_success",
-        "commands": observations,
+        "commands": [observations[name] for name in names],
     }
     if mise_scope:
         report["miseScope"] = {
@@ -113,12 +112,16 @@ def observe_mise_installed(names: list[str]) -> dict:
         if not isinstance(records, dict):
             raise ValueError("unexpected mise inventory")
         versions = {}
-        unmatched = []
+        active = {}
+        unresolved = {}
         provider_keys = {}
         remaining_alias_lookups = 16
-        for name in names:
+        for name in dict.fromkeys(names):
             provider = name if name in records else None
-            if provider is None and remaining_alias_lookups:
+            if provider is None:
+                if not remaining_alias_lookups:
+                    unresolved[name] = "lookup_budget_exhausted"
+                    continue
                 remaining_alias_lookups -= 1
                 try:
                     lookup = subprocess.run(
@@ -128,13 +131,13 @@ def observe_mise_installed(names: list[str]) -> dict:
                         env=os.environ | {"MISE_OFFLINE": "1", "MISE_AUTO_INSTALL": "false"},
                     )
                     lines = lookup.stdout.strip().splitlines()
-                    if lookup.returncode == 0 and len(lines) == 1 and lines[0] in records:
-                        provider = lines[0]
                 except (OSError, subprocess.SubprocessError, UnicodeError):
-                    pass
-            if provider is None:
-                unmatched.append(name)
-                continue
+                    unresolved[name] = "resolver_error"
+                    continue
+                if lookup.returncode or len(lines) != 1 or lines[0] not in records:
+                    unresolved[name] = "unresolved"
+                    continue
+                provider = lines[0]
             provider_keys[name] = provider
             rows = records[provider]
             if not isinstance(rows, list) or any(
@@ -145,10 +148,18 @@ def observe_mise_installed(names: list[str]) -> dict:
             ):
                 raise ValueError("unexpected mise tool records")
             versions[name] = [row["version"] for row in rows]
+            # A missing activation flag cannot establish that a version is inactive.
+            active[name] = (
+                [row["version"] for row in rows if row["active"]]
+                if all(isinstance(row.get("active"), bool) for row in rows)
+                else None
+            )
         return {
             "state": "observed",
             "installedVersions": versions,
-            "unmatchedNames": unmatched,
+            "activeVersions": active,
+            "unmatchedNames": list(unresolved),
+            "unresolvedProviders": unresolved,
             "providerKeys": provider_keys,
         }
     except (OSError, subprocess.SubprocessError, ValueError):
