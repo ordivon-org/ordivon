@@ -100,6 +100,38 @@ def qualified_source_cut() -> dict[str, object]:
 
 
 
+def verus_toolchain(package: Path, executable: Path, version: str) -> str:
+    """Read the compiler ABI from the same mise-verified Verus release."""
+    sidecar = package / "version.json"
+    if (not package.is_absolute() or package.is_symlink() or executable != package / "verus"
+            or executable.is_symlink() or not executable.is_file() or sidecar.is_symlink()
+            or not sidecar.is_file() or sidecar.stat().st_size > 16384):
+        raise ValueError("Verus entrypoint and metadata must belong to the selected release")
+    record = json.loads(sidecar.read_bytes())["verus"]
+    if (record["version"] != version or record["profile"] != "release"
+            or record["platform"] != {"os": "linux", "arch": "x86_64"}
+            or not re.fullmatch(r"[0-9a-f]{40}", record["commit"])
+            or not re.fullmatch(r"[0-9a-f]{7,40}", version.rsplit(".", 1)[-1])
+            or not record["commit"].startswith(version.rsplit(".", 1)[-1])):
+        raise ValueError("Verus package identity differs from the Formal pin")
+    target = record["toolchain"].removesuffix(" (overridden by environment variable RUSTUP_TOOLCHAIN)")
+    if not re.fullmatch(r"1\.[0-9]{1,4}\.[0-9]{1,3}-x86_64-unknown-linux-gnu", target):
+        raise ValueError("Expected one exact stable Linux Verus toolchain")
+    return target
+
+
+def selected_verus_toolchain() -> str:
+    import tomllib
+
+    key = "github:verus-lang/verus"
+    version = tomllib.loads((ROOT / "mise.toml").read_text())["tools"][key]["version"]
+
+    def selected(*args):
+        return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True).strip())
+
+    return verus_toolchain(selected("where", key), selected("which", "verus"), version)
+
+
 def qualified_tool_binaries() -> dict[str, dict[str, str]]:
     """Resolve upstream tools through mise and bind exact executed entrypoint bytes."""
     require_unmodified_elf_loader_environment()
@@ -739,4 +771,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--verus-toolchain"]:
+        print(selected_verus_toolchain())
+    else:
+        main()
