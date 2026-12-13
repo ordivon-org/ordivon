@@ -51,6 +51,7 @@ ROOT = Path(__file__).resolve().parent
 OBLIGATION_SET_SCHEMA = ROOT / "schemas" / "verification-obligation-set-v1.schema.json"
 BINDING_SET_SCHEMA = ROOT / "schemas" / "verifier-binding-set-v1.schema.json"
 RESOLUTION_SCHEMA = ROOT / "schemas" / "verifier-resolution-v1.schema.json"
+MANIFEST_GOAL_SCHEMA = ROOT / "schemas" / "manifest-goal-navigation-v1.schema.json"
 
 
 def _load_git_source_delta(path: Path) -> dict[str, Any]:
@@ -923,6 +924,7 @@ def _parser() -> argparse.ArgumentParser:
     readset_parser.add_argument("source_readset_evidence", type=Path)
     readset_parser.add_argument("--repo", type=Path, required=True)
 
+    sub.add_parser("manifest-goal-schema", help="JSON Schema of impact-manifests goalNavigation")
     manifest_parser = sub.add_parser("impact-manifests")
     manifest_parser.add_argument("previous_manifest", type=Path)
     manifest_parser.add_argument("current_manifest", type=Path)
@@ -970,7 +972,9 @@ def main() -> int:
         if not args.gate_alternatives:
             parser.error("--actions-only requires --gate or --goal-alternatives")
     try:
-        if args.command == "compile-obligations":
+        if args.command == "manifest-goal-schema":
+            result = _load_json(MANIFEST_GOAL_SCHEMA)
+        elif args.command == "compile-obligations":
             result = compile_verification_obligations(_load_json(args.manifest))
         elif args.command == "resolve-bindings":
             result = resolve_verifier_bindings(
@@ -1106,11 +1110,15 @@ def main() -> int:
             )
         else:
             raise CircuitContractError(f"unknown verification command: {args.command}")
+        if getattr(args, "actions_only", False):
+            result = action_view(result)
+        if args.command == "impact-manifests" and "goalNavigation" in result:
+            _validate_schema(
+                result["goalNavigation"], MANIFEST_GOAL_SCHEMA, "manifest goal navigation"
+            )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"verification obligation R1 failed: {exc}") from exc
 
-    if getattr(args, "actions_only", False):
-        result = action_view(result)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

@@ -1,0 +1,399 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ordivon:schema:manifest-goal-navigation:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "truthRole",
+    "commonActions",
+    "alternatives",
+    "subsumedGoalSets",
+    "proofAcceptanceEstablished",
+    "nonClaims",
+    "gateWitnesses",
+    "executionAuthorityGranted",
+    "domainAcceptanceEstablished"
+  ],
+  "properties": {
+    "truthRole": {
+      "const": "caller-declared-goal-relative-navigation"
+    },
+    "commonActions": {
+      "$ref": "#/$defs/actions"
+    },
+    "alternatives": {
+      "oneOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/compactBranch"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fullBranch"
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        }
+      ]
+    },
+    "subsumedGoalSets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/nonemptyNames"
+      },
+      "uniqueItems": true,
+      "minItems": 0
+    },
+    "proofAcceptanceEstablished": {
+      "const": false
+    },
+    "nonClaims": {
+      "$ref": "#/$defs/nonemptyNames"
+    },
+    "gateWitnesses": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/witness"
+      },
+      "minProperties": 1
+    },
+    "executionAuthorityGranted": {
+      "const": false
+    },
+    "domainAcceptanceEstablished": {
+      "const": false
+    },
+    "changeEvidence": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/change"
+        },
+        "uniqueItems": true,
+        "minItems": 1
+      },
+      "minProperties": 0
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "changeEvidence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "alternatives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/fullBranch"
+            },
+            "uniqueItems": true,
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}(?![\\s\\S])"
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/name"
+      },
+      "uniqueItems": true,
+      "minItems": 0
+    },
+    "nonemptyNames": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/name"
+      },
+      "uniqueItems": true,
+      "minItems": 1
+    },
+    "action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "nextAction",
+            "refs"
+          ],
+          "properties": {
+            "kind": {
+              "const": "DEPENDENCY_READSET_INCOMPLETE"
+            },
+            "nextAction": {
+              "const": "QUALIFY_DEPENDENCY_READSET"
+            },
+            "refs": {
+              "$ref": "#/$defs/nonemptyNames"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "nextAction",
+            "refs"
+          ],
+          "properties": {
+            "kind": {
+              "const": "RECHECK_REQUIRED"
+            },
+            "nextAction": {
+              "const": "RECHECK_OBLIGATIONS"
+            },
+            "refs": {
+              "$ref": "#/$defs/nonemptyNames"
+            }
+          }
+        }
+      ]
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/action"
+      },
+      "uniqueItems": true,
+      "minItems": 0
+    },
+    "compactBranch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "goalRefs",
+        "additionalActions"
+      ],
+      "properties": {
+        "goalRefs": {
+          "$ref": "#/$defs/nonemptyNames"
+        },
+        "additionalActions": {
+          "$ref": "#/$defs/actions"
+        }
+      }
+    },
+    "fullBranch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "goalRefs",
+        "dependencyRefs",
+        "unresolvedObligationRefs",
+        "unresolvedCauseRefs",
+        "additionalActions"
+      ],
+      "properties": {
+        "goalRefs": {
+          "$ref": "#/$defs/nonemptyNames"
+        },
+        "dependencyRefs": {
+          "$ref": "#/$defs/nonemptyNames"
+        },
+        "unresolvedObligationRefs": {
+          "$ref": "#/$defs/names"
+        },
+        "unresolvedCauseRefs": {
+          "$ref": "#/$defs/names"
+        },
+        "additionalActions": {
+          "$ref": "#/$defs/actions"
+        }
+      }
+    },
+    "witness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "directGateChange",
+        "bindingStanding",
+        "gateId",
+        "obligationDigest",
+        "verifierOwnerId",
+        "supportScope",
+        "standing",
+        "changedDependencyRefs"
+      ],
+      "properties": {
+        "directGateChange": {
+          "enum": [
+            "ADDED",
+            "EDITED",
+            "UNCHANGED"
+          ]
+        },
+        "bindingStanding": {
+          "enum": [
+            "NOT_COMPARED",
+            "CALLER_BOUND",
+            "MISSING_REQUIRED",
+            "UNBOUND_OPTIONAL"
+          ]
+        },
+        "gateId": {
+          "$ref": "#/$defs/name"
+        },
+        "obligationDigest": {
+          "$ref": "#/$defs/digest"
+        },
+        "verifierOwnerId": {
+          "$ref": "#/$defs/name"
+        },
+        "supportScope": {
+          "$ref": "#/$defs/name"
+        },
+        "standing": {
+          "enum": [
+            "UNKNOWN",
+            "RECHECK_REQUIRED"
+          ]
+        },
+        "changedDependencyRefs": {
+          "$ref": "#/$defs/names"
+        }
+      }
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "section",
+        "id",
+        "change",
+        "fieldPointers",
+        "previousDigest",
+        "currentDigest"
+      ],
+      "properties": {
+        "section": {
+          "enum": [
+            "manifest",
+            "stages",
+            "edges",
+            "gateRequirements",
+            "methodBindings",
+            "capabilityBindings",
+            "verifierIdentity"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/name"
+        },
+        "change": {
+          "enum": [
+            "ENTERED_SCOPE",
+            "LEFT_SCOPE",
+            "EDITED"
+          ]
+        },
+        "fieldPointers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "uniqueItems": true,
+          "minItems": 0
+        },
+        "previousDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "currentDigest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "change": {
+              "const": "ENTERED_SCOPE"
+            },
+            "previousDigest": {
+              "type": "null"
+            },
+            "currentDigest": {
+              "$ref": "#/$defs/digest"
+            },
+            "fieldPointers": {
+              "maxItems": 0
+            }
+          }
+        },
+        {
+          "properties": {
+            "change": {
+              "const": "LEFT_SCOPE"
+            },
+            "previousDigest": {
+              "$ref": "#/$defs/digest"
+            },
+            "currentDigest": {
+              "type": "null"
+            },
+            "fieldPointers": {
+              "maxItems": 0
+            }
+          }
+        },
+        {
+          "properties": {
+            "change": {
+              "const": "EDITED"
+            },
+            "previousDigest": {
+              "$ref": "#/$defs/digest"
+            },
+            "currentDigest": {
+              "$ref": "#/$defs/digest"
+            },
+            "fieldPointers": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}
