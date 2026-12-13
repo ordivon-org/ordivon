@@ -241,24 +241,47 @@ def _inquiry_schema(schema: dict[str, Any]) -> None:
         for owner, cap in _READ_CAPABILITIES.items()
     ]
 
-    # Constrain the proposed call to an operation actually present in this inquiry.
-    for action in ("execution.inspect", "artifact.read"):
-        is_call = {
-            "required": ["proposal"],
-            "type": "object",
-            "properties": {
-                "proposal": {"type": "object", "properties": {"name": {"const": action}}}
-            },
-        }
+    # Every selection record must refer to an operation declared by this inquiry.
+    # ReadSelection already requires a concrete proposal to agree with its match.
+    for action in EXECUTION_READS:
         schema["allOf"].append(
             {
-                "if": {"required": ["readSelection"], "properties": {"readSelection": is_call}},
+                "if": {
+                    "required": ["readSelection"],
+                    "properties": {
+                        "readSelection": {
+                            "type": "object",
+                            "anyOf": [
+                                {
+                                    "required": ["matches"],
+                                    "properties": {"matches": {"contains": {"const": action}}},
+                                },
+                                {
+                                    "required": ["blocked"],
+                                    "properties": {
+                                        "blocked": {
+                                            "contains": {
+                                                "properties": {"action": {"const": action}}
+                                            }
+                                        }
+                                    },
+                                },
+                            ],
+                        }
+                    },
+                },
                 "then": {
                     "properties": {
                         "inquiry": {
                             "properties": {
                                 "next_checks": {
-                                    "contains": {"properties": {"action": {"const": action}}}
+                                    "contains": {
+                                        "required": ["action", "operation"],
+                                        "properties": {
+                                            "action": {"const": action},
+                                            "operation": {"type": "object"},
+                                        },
+                                    }
                                 }
                             }
                         }
@@ -792,9 +815,16 @@ class CapabilityInquiryProjection(StrictModel):
 
     @model_validator(mode="after")
     def validate_operation_scope(self) -> CapabilityInquiryProjection:
-        if self.readSelection and (call := self.readSelection.proposal):
-            if not any(c.action == call.name and c.operation for c in self.inquiry.next_checks) or (
-                call.name == "execution.inspect" and call.arguments.capability != self.capability
+        if self.readSelection is not None:
+            selection = self.readSelection
+            declared = {c.action for c in self.inquiry.next_checks if c.operation is not None}
+            selected = set(selection.matches) | {row.action for row in selection.blocked}
+            if not selected <= declared:
+                raise ValueError("read selection conflicts with inquiry operations")
+            if (
+                (call := selection.proposal) is not None
+                and call.name == "execution.inspect"
+                and call.arguments.capability != self.capability
             ):
                 raise ValueError("proposed call conflicts with inquiry route")
         views = [self.inquiry]
