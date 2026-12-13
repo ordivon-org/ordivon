@@ -15,7 +15,12 @@ from pathlib import Path
 from typing import Any
 
 from .cognitive_circuit_r1 import CircuitContractError, _load_json
-from .verification_obligation_r1 import select_impacted_obligations
+from .verification_obligation_r1 import (
+    action_view,
+    load_goal_alternatives,
+    project_goal_navigation,
+    select_impacted_obligations,
+)
 
 # Match the live Gateway execution-reference owner universe. Historical
 # external.pull observations are not current execution routes.
@@ -26,94 +31,7 @@ OWNERS = frozenset({"runtime.linux", "runtime.windows", "runtime.harness"})
 DELIVERY = frozenset({"unknown", "in_progress", "committed", "reconciliation_required"})
 
 
-def _project_goal_navigation(
-    proof_graph: dict[str, Any],
-    impact: dict[str, Any],
-    alternatives: list[list[str]],
-) -> dict[str, Any]:
-    """Reverse closure of caller-declared OR alternatives of AND obligations.
-
-    The full graph has already been validated by the existing impact selector.
-    Subsumption is only over declared prerequisite sets, never proof standing,
-    owner authority or permission to omit an actual effect reconciliation.
-    """
-    claims = {row["id"]: row for row in proof_graph["obligations"]}
-    if not isinstance(alternatives, list) or not alternatives:
-        raise CircuitContractError("goal alternatives must be a nonempty array")
-    groups: set[tuple[str, ...]] = set()
-    for group in alternatives:
-        if (
-            not isinstance(group, list)
-            or not group
-            or any(not isinstance(ref, str) or ref not in claims for ref in group)
-        ):
-            raise CircuitContractError("each goal alternative needs known obligation references")
-        groups.add(tuple(sorted(set(group))))
-
-    closures: dict[tuple[str, ...], frozenset[str]] = {}
-    for group in sorted(groups):
-        seen: set[str] = set()
-        pending = list(group)
-        while pending:
-            ref = pending.pop()
-            if ref in seen:
-                continue
-            seen.add(ref)
-            if ref in claims:
-                pending.extend(claims[ref]["dependsOn"])
-        closures[group] = frozenset(seen)
-
-    # Exact equality of prerequisite closures is navigation-equivalence only.
-    # Keep a stable representative; strict supersets require at least the
-    # prerequisites of another caller-declared alternative.
-    minimal: list[tuple[str, ...]] = []
-    for group in sorted(groups, key=lambda g: (len(closures[g]), g)):
-        if not any(closures[other] <= closures[group] for other in minimal):
-            minimal.append(group)
-
-    standing = {row["id"]: row["standing"] for row in impact["standingByObligation"]}
-    cause_rows = impact["resolutionFrontier"]["causes"]
-    rows = []
-    for group in sorted(minimal):
-        refs = closures[group]
-        unresolved = sorted(
-            ref for ref in refs if ref in standing and standing[ref] != "REUSE_CANDIDATE"
-        )
-        causes = {
-            ref
-            for cause in cause_rows
-            for ref in cause["refs"]
-            if ref in refs or cause.get("scope") == "ALL_OBLIGATIONS"
-        }
-        rows.append(
-            {
-                "goalRefs": list(group),
-                "dependencyRefs": sorted(refs),
-                "unresolvedObligationRefs": unresolved,
-                "unresolvedCauseRefs": sorted(causes),
-            }
-        )
-    return {
-        "truthRole": "caller-declared-goal-relative-navigation",
-        "alternatives": rows,
-        "subsumedGoalSets": [list(group) for group in sorted(groups - set(minimal))],
-        "proofAcceptanceEstablished": False,
-        "nonClaims": [
-            "OR equivalence is declared by the caller, not authenticated.",
-            "REUSE_CANDIDATE is not proof acceptance.",
-            "Subsumption is navigation only; the complete impact and effect fence remain.",
-        ],
-    }
-
-
-def qualify_execution_effect_frontier(
-    *,
-    observation: dict[str, Any],
-    expected_operation_ref: str,
-    proof_graph: dict[str, Any],
-    goal_alternatives: list[list[str]] | None = None,
-) -> dict[str, Any]:
-    """Read-only task-local projection; supplied JSON is not owner-authenticated."""
+def _next_read(observation: dict[str, Any], expected_operation_ref: str) -> str:
     if (
         not isinstance(observation, dict)
         or observation.get("kind") != "ordivon.gateway-execution-observation"
@@ -153,18 +71,6 @@ def qualify_execution_effect_frontier(
     exit_code = observation.get("exit_code")
     if exit_code is not None and type(exit_code) is not int:
         raise CircuitContractError("Gateway exit_code must be integer")
-    if not isinstance(proof_graph, dict) or set(proof_graph) != {"authorityRefs", "obligations"}:
-        raise CircuitContractError("task-local proof graph needs exact fields")
-
-    effect_ref = f"effect:{ref}"
-    # Missing reference => selector unindexed change => conservative UNKNOWN
-    # for all nodes, not incorrect zero impact.
-    impact = select_impacted_obligations(
-        authority_refs=proof_graph["authorityRefs"],
-        obligations=proof_graph["obligations"],
-        changed_refs=[],
-        unknown_refs=[effect_ref],
-    )
     if (
         recovery is True
         or delivery in {None, "unknown", "reconciliation_required"}
@@ -182,6 +88,31 @@ def qualify_execution_effect_frontier(
         # A terminal process with exit code zero and committed delivery
         # is still NOT evidence of a successful external effect.
         next_read = "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
+    return next_read
+
+
+def qualify_execution_effect_frontier(
+    *,
+    observation: dict[str, Any],
+    expected_operation_ref: str,
+    proof_graph: dict[str, Any],
+    goal_alternatives: list[list[str]] | None = None,
+) -> dict[str, Any]:
+    """Read-only task-local projection; supplied JSON is not owner-authenticated."""
+    next_read = _next_read(observation, expected_operation_ref)
+    ref = expected_operation_ref
+    if not isinstance(proof_graph, dict) or set(proof_graph) != {"authorityRefs", "obligations"}:
+        raise CircuitContractError("task-local proof graph needs exact fields")
+
+    effect_ref = f"effect:{ref}"
+    # Missing reference => selector unindexed change => conservative UNKNOWN
+    # for all nodes, not incorrect zero impact.
+    impact = select_impacted_obligations(
+        authority_refs=proof_graph["authorityRefs"],
+        obligations=proof_graph["obligations"],
+        changed_refs=[],
+        unknown_refs=[effect_ref],
+    )
     result = {
         "kind": "ordivon.task-local-external-effect-reconciliation-frontier",
         "truthRole": "caller-supplied-gateway-shape-not-owner-authenticated",
@@ -201,7 +132,9 @@ def qualify_execution_effect_frontier(
         ],
     }
     if goal_alternatives is not None:
-        result["goalNavigation"] = _project_goal_navigation(proof_graph, impact, goal_alternatives)
+        result["goalNavigation"] = project_goal_navigation(
+            proof_graph["obligations"], impact, goal_alternatives
+        )
     return result
 
 
@@ -224,27 +157,14 @@ def compare_execution_effect_navigation(
         "proof_graph": proof_graph,
         "goal_alternatives": goal_alternatives,
     }
-    previous = qualify_execution_effect_frontier(observation=previous_observation, **inputs)
+    # With one frozen graph and operation the selector always receives the
+    # same unknown effect. Only the required read can differ across observations.
+    previous_read = _next_read(previous_observation, expected_operation_ref)
     current = qualify_execution_effect_frontier(observation=observation, **inputs)
-
-    def navigation(result: dict[str, Any]) -> tuple:
-        # Navigation equivalence is over dependency closures and outstanding
-        # references, not the syntactic representative or redundant alternatives.
-        rows = result["goalNavigation"]["alternatives"]
-        closures = sorted(
-            (
-                tuple(row["dependencyRefs"]),
-                tuple(row["unresolvedObligationRefs"]),
-                tuple(row["unresolvedCauseRefs"]),
-            )
-            for row in rows
-        )
-        return result["recommendedNextRead"], tuple(closures)
-
-    unchanged = navigation(previous) == navigation(current)
+    unchanged = previous_read == current["recommendedNextRead"]
     current["navigationComparison"] = {
         "standing": "UNCHANGED_NAVIGATION" if unchanged else "CHANGED_NAVIGATION",
-        "previousRecommendedRead": previous["recommendedNextRead"],
+        "previousRecommendedRead": previous_read,
         "goalProgressEstablished": False,
         "domainAcceptanceEstablished": False,
         "effectAuthorityGranted": False,
@@ -262,16 +182,16 @@ def main() -> int:
         "--goal-alternatives", type=Path, help="JSON object with alternatives array"
     )
     parser.add_argument("--previous-observation", type=Path)
+    parser.add_argument(
+        "--actions-only", action="store_true", help="Keep operation read and goal actions only"
+    )
     args = parser.parse_args()
+    if args.actions_only and not args.goal_alternatives:
+        parser.error("--actions-only requires --goal-alternatives")
     if args.previous_observation is not None and args.goal_alternatives is None:
         parser.error("--previous-observation requires --goal-alternatives")
     try:
-        goals = None
-        if args.goal_alternatives:
-            goal_document = _load_json(args.goal_alternatives)
-            if set(goal_document) != {"alternatives"} or goal_document["alternatives"] is None:
-                raise CircuitContractError("goal document requires exactly alternatives")
-            goals = goal_document["alternatives"]
+        goals = load_goal_alternatives(args.goal_alternatives) if args.goal_alternatives else None
         observation = _load_json(args.gateway_observation)
         proof_graph = _load_json(args.proof_graph)
         if args.previous_observation is not None:
@@ -291,6 +211,8 @@ def main() -> int:
             )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"effect reconciliation refused: {exc}") from exc
+    if args.actions_only:
+        result = action_view(result)
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 

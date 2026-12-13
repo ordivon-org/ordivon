@@ -242,6 +242,27 @@ def test_agent_cli_impact_observations_reuses_native_selector_without_new_regist
     ]
     observed = subprocess.run(cmd, text=True, capture_output=True, check=True)
     result = json.loads(observed.stdout)
+    goals = tmp_path / "goals.json"
+    goals.write_text(json.dumps({"alternatives": [["proof:network"], ["proof:writer"]]}))
+    with_goals = subprocess.run(
+        [*cmd, "--goal-alternatives", str(goals)], text=True, capture_output=True, check=True
+    )
+    projected = json.loads(with_goals.stdout)
+    nav = projected.pop("goalNavigation")
+    assert projected == result
+    assert nav["commonActions"] == []
+    assert nav["alternatives"][0]["additionalActions"] == [
+        {"kind": "RECHECK_REQUIRED", "nextAction": "RECHECK_OBLIGATIONS", "refs": ["proof:network"]}
+    ]
+    assert nav["alternatives"][1]["additionalActions"] == [
+        {
+            "kind": "OBSERVATION_UNRESOLVED",
+            "nextAction": "REOBSERVE_EXACT_REFERENCES",
+            "refs": ["installed:writer"],
+        }
+    ]
+    assert nav["proofAcceptanceEstablished"] is False
+
     assert result["kind"] == "ordivon.task-local-environment-effect-impact"
     assert result["proofReuseAdmissible"] is False
     assert result["observationDelta"]["changedRefs"] == ["config:network-proxy"]
