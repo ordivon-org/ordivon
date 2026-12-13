@@ -52,10 +52,13 @@ class Native:
         self.attempt = {
             "attemptId": "attempt",
             "state": "succeeded",
+            "reservationState": "released",
+            "artifactCount": 1,
             "resultAvailable": True,
             "exitCode": 0,
         }
         self.inspection = {
+            "schemaVersion": 2,
             "job": self.job,
             "attempts": [self.attempt],
             "attemptsTruncated": False,
@@ -137,7 +140,7 @@ class Rejoin(unittest.TestCase):
         client = Native()
         with self.assertRaises(api.ReattachmentError) as caught:
             submit(client)
-        self.assertEqual(client.calls, ["workspace.exec", "job.list", "job.get"])
+        self.assertEqual(client.calls, ["workspace.exec", "job.list"])
         d = caught.exception.as_dict()
         self.assertEqual(d["reason"], "request_only")
         self.assertEqual(d["missing"], ["originalSubmission"])
@@ -239,26 +242,68 @@ class Rejoin(unittest.TestCase):
             with self.assertRaises(ValueError):
                 api.SubmissionRef.parse(obj)
 
-    def test_agreement_between_queries_cannot_replace_prior_binding(self):
+    def test_all_four_coordinates_must_come_from_the_prior(self):
         other = ("foreign", "other", "job2", "sha256:" + "b" * 64)
-        for bits in itertools.product((False, True), repeat=2 * len(BINDING)):
+        for mask in itertools.product((0, 1, 2, 3), repeat=len(BINDING)):
             client = Native()
-            for record, mask in ((client.row, bits[:4]), (client.job, bits[4:])):
-                record.update(
-                    {
-                        k: value
-                        for k, value, changed in zip(BINDING, other, mask, strict=True)
-                        if changed
-                    }
-                )
-            if not any(bits):
+            for key, value, switch in zip(BINDING, other, mask, strict=True):
+                if switch == 1:
+                    client.job[key] = value
+                elif switch == 2:
+                    client.job.pop(key)
+                elif switch == 3:
+                    client.job[key] = None
+            if not any(mask):
                 self.assertEqual(recover(client).text, TEXT)
                 continue
             with self.assertRaises(api.ReattachmentError):
                 recover(client)
+            self.assertEqual(client.calls, ["job.get"])
+
+    def test_association_only_needs_one_exhaustive_request_page(self):
+        for part, key, value in (
+            ("listing", "nextCursor", "more"),
+            ("listing", "jobs", []),
+            ("listing", "jobs", [{}, {}]),
+            ("listing", "error", {"code": "IO_ERROR"}),
+            ("row", "workspaceId", "other"),
+            ("row", "clientRequestId", "other"),
+            ("row", "operationDigest", "other"),
+            ("row", "jobId", True),
+            ("row", "createdAtMs", True),
+        ):
+            client = Native()
+            getattr(client, part)[key] = value
+            with self.assertRaises(api.ReattachmentError) as caught:
+                submit(client)
+            self.assertEqual(client.calls, ["workspace.exec", "job.list"])
+            self.assertNotIn("candidateJobId", caught.exception.as_dict())
+
+    def test_prior_query_exposes_exact_read_only_next_step_without_polling(self):
+        for fault in (TimeoutError("private"), None):
+            client = Native()
+            requests = []
+
+            def observe(name, args):
+                requests.append((name, args))
+                if fault:
+                    raise fault
+                client.job.update(resolution=None, mechanicallyConverged=False)
+                client.attempt.update(state="running", resultAvailable=False)
+                return client.call_tool(name, args)
+
+            with self.assertRaises(api.ReattachmentError) as caught:
+                recover(Mock(call_tool=observe))
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(requests[0][0], "job.get")
+            report = caught.exception.as_dict()
+            self.assertEqual(report["reason"], "response_lost" if fault else "unsettled")
+            self.assertEqual(report["submission"], BINDING)
             self.assertEqual(
-                client.calls, ["job.list"] if any(bits[:4]) else ["job.list", "job.get"]
+                report["nextChecks"],
+                [{"tool": "job.get", "arguments": requests[0][1], "effect": "read"}],
             )
+            self.assertNotIn("private", json.dumps(report))
 
     def test_page_loss_keeps_the_same_digest_and_never_reopens_submission(self):
         class Lost(Native):
@@ -275,23 +320,21 @@ class Rejoin(unittest.TestCase):
         self.assertEqual(diagnostic["expectedPage"]["arguments"], client.reads[1])
         self.assertEqual(client.reads[1]["expectedDigest"], DIGEST)
         self.assertNotIn("private", json.dumps(diagnostic))
-        self.assertEqual(client.calls, ["job.list", "job.get", "artifact.read", "artifact.read"])
+        self.assertEqual(client.calls, ["job.get", "artifact.read", "artifact.read"])
 
-    def test_unique_exhaustive_page_and_consistent_terminal_facts_required(self):
+    def test_only_bound_committed_current_output_is_read(self):
         for part, key, value in [
-            ("listing", "nextCursor", "more"),
-            ("listing", "jobs", []),
-            ("listing", "jobs", [{}, {}]),
-            ("listing", "error", {"code": "IO_ERROR"}),
-            ("row", "exitCode", False),
-            ("row", "artifactCount", True),
-            ("row", "status", "running"),
+            ("attempt", "exitCode", 17),
+            ("attempt", "artifactCount", True),
+            ("attempt", "reservationState", "active"),
+            ("job", "desiredState", "cancelled"),
+            ("inspection", "schemaVersion", True),
             ("job", "resolution", "failed"),
             ("job", "createdAtMs", True),
-            ("job", "sourceRevision", "changed"),
+            ("job", "sourceRevision", " "),
             ("job", "mechanicallyConverged", 1),
             ("job", "semanticCompletionEvaluated", True),
-            ("inspection", "attemptsTruncated", True),
+            ("inspection", "attemptsTruncated", 1),
             ("inspection", "attempts", []),
             ("inspection", "attempts", [{}, {}]),
             ("attempt", "attemptId", "old"),
@@ -322,6 +365,16 @@ class Rejoin(unittest.TestCase):
                 recover(client)
             self.assertFalse(client.reads)
 
+    def test_history_is_not_a_reason_to_discard_the_verified_current_attempt(self):
+        client = Native()
+        client.inspection["attemptsTruncated"] = True
+        client.inspection["artifacts"] = {"count": 3, "byKind": {"stdout": 2, "stderr": 1}}
+        self.assertEqual(recover(client).text, TEXT)
+        client.proposal["attemptId"] = "past"
+        with self.assertRaises(api.ReattachmentError):
+            recover(client)
+        self.assertEqual(len(client.reads), 3)
+
     def test_failed_process_can_supply_bytes_but_no_success(self):
         client = Native()
         client.row.update(
@@ -344,34 +397,36 @@ class Rejoin(unittest.TestCase):
             with self.assertRaises(api.ReattachmentError):
                 recover(client)
             self.assertFalse(client.reads)
-        for phase in ("job.list", "job.get"):
-            client = Mock()
-            client.call_tool.side_effect = ([Native().listing] if phase == "job.get" else []) + [
-                {"error": {"code": "ACCESS_DENIED", "detail": "private"}}
-            ]
-            with self.assertRaises(api.ReattachmentError) as caught:
-                recover(client)
-            self.assertEqual(caught.exception.as_dict()["tool"], phase)
-            self.assertNotIn("private", json.dumps(caught.exception.as_dict()))
+        client = Mock()
+        client.call_tool.return_value = {"error": {"code": "ACCESS_DENIED", "detail": "private"}}
+        with self.assertRaises(api.ReattachmentError) as caught:
+            recover(client)
+        report = caught.exception.as_dict()
+        self.assertEqual(report["tool"], "job.get")
+        self.assertEqual(report["nextChecks"], [])
+        self.assertNotIn("private", json.dumps(report))
+        self.assertEqual(client.call_tool.call_count, 1)
 
     def test_decision_product(self):
-        axes = {
-            "executionTerminal": True,
-            "recoveryRequired": False,
-            "resultAvailable": True,
-            "semanticCompletionEvaluated": False,
-            "artifactsAvailable": True,
-        }
-        for states in itertools.product((True, False, 1, 0, None), repeat=len(axes)):
+        for states in itertools.product((True, False, 1, 0, None), repeat=5):
             client = Native()
-            client.row.update(zip(axes, states, strict=True))
-            permitted = all(x is y for x, y in zip(states, axes.values(), strict=True))
-            if permitted:
+            converged, semantic, exact, truncated, history = states
+            client.job.update(mechanicallyConverged=converged, semanticCompletionEvaluated=semantic)
+            client.attempt.update(resultAvailable=exact)
+            client.proposal["truncated"] = truncated
+            client.inspection["attemptsTruncated"] = history
+            if (
+                converged is True
+                and semantic is False
+                and exact is True
+                and truncated is False
+                and type(history) is bool
+            ):
                 self.assertEqual(recover(client).text, TEXT)
             else:
                 with self.assertRaises(api.ReattachmentError):
                     recover(client)
-                self.assertFalse(client.reads)
+                self.assertEqual(client.calls, ["job.get"])
 
     def test_digest_is_pinned_on_every_page_and_no_authority_is_granted(self):
         for mode in ("discover", "selection", "bound"):
@@ -380,7 +435,7 @@ class Rejoin(unittest.TestCase):
             self.assertEqual(result.text, TEXT)
             self.assertEqual(
                 client.calls,
-                ["job.list", "job.get"]
+                ["job.get"]
                 + ([] if mode == "bound" else ["runtime.describe"])
                 + ["artifact.read"] * 3,
             )
