@@ -2,7 +2,7 @@
 use super::{
     CLAIM_ONLY_TOOL_NAMES, DispatcherProbe, PgRuntimeServer, Tool, json, pg_portable_tool_catalog,
     pg_workspace_claim_catalog, qualify_pg_scheduling_output_schema,
-    restrict_new_effect_catalog, PgDescribeRequest, PgEffectMatch, PgInputKeySelection,
+    restrict_new_effect_catalog, PgDescribeRequest, PgEffectMatch, PgInputKeyCompletion, PgInputKeySelection,
 };
 
 impl PgRuntimeServer {
@@ -129,6 +129,24 @@ impl PgRuntimeServer {
                     >(),
                 );
             }
+            use super::pg_artifact_read::{PgInspection, PgJobGet, PgRead};
+            if t.name.as_ref() == "job.get" {
+                t.input_schema = rmcp::handler::server::common::schema_for_input::<PgJobGet>()
+                    .expect("PG Job selection input is an object");
+                t.output_schema = Some(rmcp::handler::server::common::schema_for_output::<
+                    super::ToolOutcome<PgInspection>,
+                >());
+            }
+            if t.name.as_ref() == "artifact.read" {
+                t.input_schema = rmcp::handler::server::common::schema_for_input::<PgRead>()
+                    .expect("PG Artifact read input is an object");
+            }
+            if matches!(t.name.as_ref(), "artifact.read" | "artifact.content") {
+                let input = std::sync::Arc::make_mut(&mut t.input_schema);
+                let props = input.get_mut("properties").expect("artifact request properties");
+                props["maxBytes"]["maximum"] =
+                    json!(ordivon_runtime_core::PgRuntime::MAX_ARTIFACT_READ_BYTES);
+            }
             qualify_pg_scheduling_output_schema(&mut t);
             t.description=Some(description.into());
             Some(t)
@@ -147,6 +165,18 @@ static DESCRIBE_OUTPUT: std::sync::LazyLock<
     let ceiling = inline().into_root_schema_for::<Option<super::PgEffectCeiling>>();
     let matches = inline().into_root_schema_for::<Vec<PgEffectMatch>>();
     let selection = inline().into_root_schema_for::<PgInputKeySelection>();
+    let completions = inline().into_root_schema_for::<Vec<PgInputKeyCompletion>>();
+    let branch = |kind: &str, rows: serde_json::Value| json!({
+        "properties":{
+            "inputKeySelection":{"properties":{"kind":{"const":kind}}},
+            "effectMatches":rows
+        }
+    });
+    let known = json!({
+        "required":["missingInputs"],
+        "properties":{"missingInputs":{"type":"array"}}
+    });
+    let covered = json!({"properties":{"missingInputs":{"maxItems":0}}});
     std::sync::Arc::new(json!({
                     "type":"object",
                     "properties":{
@@ -155,6 +185,7 @@ static DESCRIBE_OUTPUT: std::sync::LazyLock<
                         "scheduling":{"type":"object"}, "node":{"type":"object"},
                         "effectMatches":matches,
                         "inputKeySelection":selection,
+                        "inputKeyCompletions":{"allOf":[completions],"minItems":1},
                         "uniqueByAdditionalSuccessKey":{"type":"object","additionalProperties":{"type":"string","minLength":1}}
                     },
                     "if":{"required":["inputKeySelection"],"properties":{
@@ -162,10 +193,32 @@ static DESCRIBE_OUTPUT: std::sync::LazyLock<
                     }},
                     "then":{"required":["uniqueByAdditionalSuccessKey"]},
                     "else":{"not":{"required":["uniqueByAdditionalSuccessKey"]}},
+                    "allOf":[{
+                        "if":{"required":["inputKeySelection"],"properties":{
+                            "inputKeySelection":{"properties":{"kind":{"const":"missing_keys"}}}
+                        }},
+                        "then":{"required":["inputKeyCompletions"]},
+                        "else":{"not":{"required":["inputKeyCompletions"]}}
+                    }],
                     "dependentRequired":{
                         "effectMatches":["inputKeySelection"],
-                        "inputKeySelection":["effectMatches"]
+                        "inputKeySelection":["effectMatches","effectCeiling"]
                     },
+                    "dependentSchemas":{"inputKeySelection":{"oneOf":[
+                        branch("no_visible_match",json!({"maxItems":0})),
+                        branch("keys_unspecified",json!({
+                            "minItems":1,"items":{"not":{"required":["missingInputs"]}}
+                        })),
+                        branch("missing_keys",json!({
+                            "minItems":1,"items":known,"not":{"contains":covered}
+                        })),
+                        branch("unique_key_match",json!({
+                            "items":known,"contains":covered,"minContains":1,"maxContains":1
+                        })),
+                        branch("ambiguous_key_matches",json!({
+                            "items":known,"contains":covered,"minContains":2
+                        }))
+                    ]}},
                     "additionalProperties":true
                 }).as_object().unwrap().clone())
 });

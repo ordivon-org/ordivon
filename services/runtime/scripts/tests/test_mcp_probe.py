@@ -116,6 +116,7 @@ class RuntimeProbeWireContractTests(unittest.TestCase):
                 client.call_tool("workspace.close", {"workspaceId": "ws-clean"})
         self.assertEqual(result.exception.tool_name, "workspace.close")
         self.assertEqual(result.exception.error, error)
+        self.assertTrue(result.exception.error_envelope_complete)
         self.assertIsInstance(result.exception, McpProbeError)
 
     def test_sse_progress_multiline_payload_and_unicode_are_one_response(self) -> None:
@@ -368,6 +369,7 @@ class RuntimeProbeTransportTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(McpProbeError, "bounded response size"):
                 McpClient(url, "test-only", client_name="error-bound").request("tools/list")
+        self.assertTrue(error.closed)
 
     def test_sse_success_still_decodes_below_response_limit(self) -> None:
         class SseResponse:

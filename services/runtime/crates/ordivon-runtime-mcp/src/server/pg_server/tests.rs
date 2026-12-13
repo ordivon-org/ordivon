@@ -224,6 +224,75 @@ mod pg_operation_contract_tests {
     use super::PgRuntimeServer;
 
     #[test]
+    fn missing_key_options_equal_exhaustive_replay() {
+        use super::super::{PgEffect, PgEffectMatch, PgInputKeyCompletion};
+        use std::collections::{BTreeMap, BTreeSet};
+        let names = ["a", "b", "c"];
+        let keys = |mask: u8| {
+            ["x", "y", "z"]
+                .into_iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1 << bit) != 0)
+                .map(|(_, key)| key)
+                .collect::<BTreeSet<_>>()
+        };
+        let mut counts = [0; 4];
+        // Independent oracle: execute the coverage rule on every possible input
+        // supplement, without using the producer's set grouping algorithm.
+        for a in 1u8..8 {
+            for b in 1u8..8 {
+                for c in 1u8..8 {
+                    let need = [a, b, c];
+                    let covered = |s: u8| {
+                        (0..3)
+                            .filter(|&i| need[i] & !s == 0)
+                            .map(|i| names[i])
+                            .collect::<BTreeSet<_>>()
+                    };
+                    let mut want = BTreeMap::new();
+                    for s in 1u8..8 {
+                        let matches = covered(s);
+                        if !matches.is_empty()
+                            && (0..3).all(|i| s & (1 << i) == 0 || covered(s & !(1 << i)).is_empty())
+                        {
+                            want.insert(keys(s), matches);
+                        }
+                    }
+                    let mut rows: Vec<_> = names
+                        .iter()
+                        .zip(need)
+                        .map(|(name, mask)| {
+                            let required_inputs: Vec<_> =
+                                keys(mask).into_iter().map(str::to_owned).collect();
+                            PgEffectMatch {
+                                tool: name.to_string(),
+                                effects: vec![PgEffect::Read],
+                                missing_inputs: Some(required_inputs.clone()),
+                                required_inputs,
+                            }
+                        })
+                        .collect();
+                    let unique = want.values().filter(|set| set.len() == 1).count();
+                    counts[unique] += 1;
+                    for _ in 0..2 {
+                        let got = PgInputKeyCompletion::alternatives(&rows).unwrap();
+                        assert_eq!(got.len(), want.len());
+                        assert_eq!(
+                            got.into_iter()
+                                .map(|entry| (entry.add_input_keys, entry.matching_tools))
+                                .collect::<BTreeMap<_, _>>(),
+                            want,
+                            "{need:?}"
+                        );
+                        rows.reverse();
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, [43, 144, 144, 12]);
+    }
+
+    #[test]
     fn key_selection_agrees_with_finite_input_coverage() {
         use super::super::{pg_effect_matches, PgEffect, PgInputKeySelection as Choice};
         use serde_json::json;

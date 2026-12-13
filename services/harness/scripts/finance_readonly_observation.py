@@ -7,16 +7,20 @@ import importlib.util
 import json
 import re
 import sys
+import time
 from collections.abc import Generator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from http.client import IncompleteRead
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Protocol, TypedDict, cast, get_args
+from typing import Any, ClassVar, Literal, TypedDict, get_args
+
+from runtime_reattachment import (
+    BoundOutput, LossMode, OwnerRecovery, ReattachmentError, RuntimeClient, SubmissionRef,
+    _owner_recovery,
+    identity as _valid_identity, inspect_stdout, original, submit_once,
+)
 
 REVISION = "finance-readonly-observation-v2"
-
-
-class RuntimeClient(Protocol):
-    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,13 +32,15 @@ class OwnerCall:
     runtime_status: str
     envelope: dict[str, Any]
     stdout: StdoutRef | None = None
+    submission: SubmissionRef | None = None
 
 
 _OWNER_STDOUT_LIMIT_BYTES = 3_000_000
 _ARTIFACT_READ_MAX_BYTES = 1_048_576
 
 
-PageMode = Literal["discover", "bound", "manifest_only"]
+PageMode = Literal["discover", "selection", "bound", "manifest_only"]
+PageSource = Literal["discover", "selection", "bound", "not_needed"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +48,8 @@ class PagePolicy:
     mode: PageMode = "discover"
     page_bytes: int = _ARTIFACT_READ_MAX_BYTES
     max_pages: int = 64
+    max_retries: int = 0
+    max_retry_wait_ms: int = 0
 
     def __post_init__(self) -> None:
         if type(self.mode) is not str or self.mode not in get_args(PageMode):
@@ -50,15 +58,21 @@ class PagePolicy:
             raise ValueError("invalid stdout page size")
         if type(self.max_pages) is not int or self.max_pages < 1:
             raise ValueError("invalid stdout page count")
+        for value in (self.max_retries, self.max_retry_wait_ms):
+            if type(value) is not int or value < 0:
+                raise ValueError("invalid stdout retry budget")
 
     @classmethod
     def from_args(cls, args: argparse.Namespace) -> PagePolicy:
-        defaults = cls()
-        return cls(
-            defaults.mode if args.stdout_mode is None else args.stdout_mode,
-            defaults.page_bytes if args.stdout_page_bytes is None else args.stdout_page_bytes,
-            defaults.max_pages if args.stdout_max_pages is None else args.stdout_max_pages,
-        )
+        return cls(**{
+            name: value for name, value in (
+                ("mode", args.stdout_mode),
+                ("page_bytes", args.stdout_page_bytes),
+                ("max_pages", args.stdout_max_pages),
+                ("max_retries", args.stdout_max_retries),
+                ("max_retry_wait_ms", args.stdout_max_retry_wait_ms),
+            ) if value is not None
+        })
 
 
 EvidenceFailure = Literal[
@@ -67,62 +81,50 @@ EvidenceFailure = Literal[
 ]
 
 
-def _valid_identity(value: object) -> bool:
-    return isinstance(value, str) and bool(value) and value == value.strip()
-
-
-ErrorOrigin = Literal["mcp_adapter", "runtime_core", "workspace_executor"]
-CommitState = Literal["not_started", "not_committed", "committed", "unknown"]
-RetryClass = Literal[
-    "never", "safe_same_request", "reconcile_first", "observe_then_reassess", "wait_then_retry"
+ReadDecision = Literal[
+    "stop", "obtain_evidence", "refine", "reconcile", "reassess", "defer", "budget_exhausted", "repeat_read"
 ]
 
 
-class OwnerRecovery(TypedDict, total=False):
-    kind: Literal["observed", "incomplete", "conflicting", "invalid"]
-    origin: ErrorOrigin
-    commitState: CommitState
-    retryClass: RetryClass
-    retryable: bool
-    retryAfterMs: int
-    missing: list[str]
-    invalid: list[str]
+@dataclass(frozen=True, slots=True)
+class ReadRetry:
+    tool: Literal["runtime.describe", "artifact.read"]
+    offset: int | None
+    code: str
+    delay_ms: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"tool": self.tool, "offset": self.offset, "code": self.code, "delayMs": self.delay_ms}
 
 
-def _owner_recovery(native: dict[str, Any]) -> OwnerRecovery:
-    result: dict[str, Any] = {"kind": "observed"}
-    invalid = []
-    missing = []
-    for key, allowed in (
-        ("commitState", get_args(CommitState)),
-        ("origin", get_args(ErrorOrigin)),
-        ("retryClass", get_args(RetryClass)),
-        ("retryable", (True, False)),
+def _read_decision(
+    code: str, facts: OwnerRecovery, *, remaining: int, wait_ms: int
+) -> ReadDecision:
+    if code in ("AUTHORIZATION_DENIED", "ACCESS_DENIED", "INVALID_REQUEST"):
+        return "stop"
+    retry = facts.get("retryClass")
+    state = facts.get("commitState")
+    if facts.get("operationBound") or state in ("committed", "unknown") or retry == "reconcile_first":
+        return "reconcile"
+    if facts["kind"] == "incomplete":
+        return "obtain_evidence"
+    if facts["kind"] != "observed" or facts["origin"] != "runtime_core":
+        return "stop"
+    if retry == "observe_then_reassess":
+        return "reassess"
+    if facts["retryable"] is not True:
+        return "stop"
+    if retry == "wait_then_retry":
+        return "defer"
+    if retry != "safe_same_request" or (code, state) not in (
+        ("REGISTRY_BUSY", "not_started"), ("IO_ERROR", "not_committed"),
     ):
-        if key not in native:
-            missing.append(key)
-        elif type(native[key]) is not type(allowed[0]) or native[key] not in allowed:
-            invalid.append(key)
-        else:
-            result[key] = native[key]
-    delay = native.get("retryAfterMs")
-    if delay is not None:
-        if type(delay) is int and 0 <= delay < 2**64:
-            result["retryAfterMs"] = delay
-        else:
-            invalid.append("retryAfterMs")
-    if missing:
-        result["kind"] = "incomplete"
-        result["missing"] = missing
-    if invalid:
-        result["kind"] = "invalid"
-        result["invalid"] = invalid
-    elif (
-        result.get("commitState") in ("committed", "unknown")
-        and result.get("retryClass") in ("safe_same_request", "wait_then_retry")
-    ):
-        result["kind"] = "conflicting"
-    return cast(OwnerRecovery, result)
+        return "stop"
+    if remaining <= 0:
+        return "budget_exhausted"
+    if facts.get("retryAfterMs", 0) > wait_ms:
+        return "defer"
+    return "repeat_read"
 
 
 class StdoutEvidenceError(RuntimeError):
@@ -131,10 +133,24 @@ class StdoutEvidenceError(RuntimeError):
         self.operation = operation
         self.field = field
         self.reason = reason
+        self.submission: SubmissionRef | None = None
         self.manifest: dict[str, str] | None = None
         self.inspection_job_id: str | None = None
         self.owner_code: str | None = None
         self.recovery: OwnerRecovery | None = None
+        self.decision: ReadDecision
+        match reason:
+            case "MISSING":
+                self.decision = "obtain_evidence"
+            case "UNSETTLED":
+                self.decision = "reassess"
+            case "AMBIGUOUS":
+                self.decision = "refine"
+            case "BUDGET":
+                self.decision = "budget_exhausted"
+            case _:
+                self.decision = "stop"
+        self.retries: tuple[ReadRetry, ...] = ()
         self.missing: tuple[str, ...] = ()
         self.discovery: DescribePage | None = None
         self.expected_page: ReadPage | None = None
@@ -148,7 +164,11 @@ class StdoutEvidenceError(RuntimeError):
             "operation": self.operation,
             "field": self.field,
             "reason": self.reason,
+            "readDecision": self.decision,
+            "readRetries": [retry.as_dict() for retry in self.retries],
         }
+        if self.submission:
+            result["submission"] = self.submission.as_dict()
         if self.owner_code:
             result["ownerCode"] = self.owner_code
         if self.recovery:
@@ -179,6 +199,11 @@ class ArtifactRequest(TypedDict):
     maxBytes: int
 
 
+class PinnedRequest(ArtifactRequest):
+    schemaVersion: int
+    expectedDigest: str
+
+
 class ArtifactPage(TypedDict):
     jobId: str
     artifactId: str
@@ -197,8 +222,18 @@ class StdoutRef:
     digest: str
     size: int
     source: Literal["manifest_tail", "artifact_pages"]
-    selection: Literal["discover", "bound", "not_needed"]
+    selection: PageSource
     page_bytes: int
+    retries: tuple[ReadRetry, ...] = ()
+
+    request_keys: ClassVar[frozenset[str]] = ArtifactRequest.__required_keys__
+
+    def evidence(self) -> dict[str, Any]:
+        return {
+            "kind": self.source, "selection": self.selection, "artifactId": self.artifact_id,
+            "digest": self.digest, "retainedBytes": self.size,
+            "readRetries": [retry.as_dict() for retry in self.retries],
+        }
 
     def binding(self) -> dict[str, str | int]:
         return {
@@ -220,16 +255,27 @@ class StdoutRef:
         }
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PinnedStdout(StdoutRef):
+    outcome: Literal["succeeded", "failed"]
+    request_keys: ClassVar[frozenset[str]] = PinnedRequest.__required_keys__
+
+    def request(self, offset: int) -> PinnedRequest:
+        return {**StdoutRef.request(self, offset), "schemaVersion": 1, "expectedDigest": self.digest}
+
+
 @dataclass(frozen=True, slots=True)
 class DescribePage:
     tool: ClassVar[Literal["runtime.describe"]] = "runtime.describe"
     ref: StdoutRef
+    retry: ReadRetry | None = None
 
-    def arguments(self) -> dict[str, list[str]]:
+    def arguments(self) -> dict[str, list[str] | str]:
         return {
+            **({"projection": "selection"} if self.ref.selection == "selection" else {}),
             "effectBudget": ["read"],
             "requiredEffects": ["read"],
-            "availableInputKeys": sorted(ArtifactRequest.__required_keys__),
+            "availableInputKeys": sorted(self.ref.request_keys),
             "requiredSuccessKeys": sorted(ArtifactPage.__required_keys__),
         }
 
@@ -239,6 +285,7 @@ class ReadPage:
     tool: ClassVar[Literal["artifact.read"]] = "artifact.read"
     ref: StdoutRef
     offset: int
+    retry: ReadRetry | None = None
 
     def arguments(self) -> ArtifactRequest:
         return self.ref.request(self.offset)
@@ -283,7 +330,7 @@ class StdoutGoal:
         except UnicodeEncodeError:
             raise StdoutEvidenceError(self.owner, self.operation, field, "INVALID") from None
 
-    def plan(self, result: dict[str, Any]) -> tuple[StdoutRef, bytes]:
+    def terminal_attempt(self, result: dict[str, Any]) -> tuple[str, str]:
         require = self.require
         require(result.get("semanticCompletionEvaluated") is False, "semanticCompletionEvaluated")
         require(result.get("recoveryRequired") is False, "recoveryRequired", "UNSETTLED")
@@ -298,6 +345,11 @@ class StdoutGoal:
         require(type(exit_code) is int and (exit_code == 0) == (status == "succeeded"), "exitCode")
         job = self.identity(result, "jobId")
         attempt = self.identity(result, "attemptId")
+        return job, attempt
+
+    def plan(self, result: dict[str, Any]) -> tuple[StdoutRef, bytes]:
+        require = self.require
+        job, attempt = self.terminal_attempt(result)
         absent = tuple(k for k in ("artifactsAvailable", "artifacts") if k not in result)
         if absent:
             error = StdoutEvidenceError(self.owner, self.operation, absent[0], "MISSING")
@@ -338,7 +390,7 @@ class StdoutGoal:
         if start == 0 and end == size:
             tail = self.encoded(result.get("stdoutTail", ""), "stdoutTail")
         require(len(tail) <= size, "stdoutTail", "OVERRUN")
-        selection: Literal["discover", "bound", "not_needed"] = "not_needed"
+        selection: PageSource = "not_needed"
         if len(tail) < size:
             if self.policy.mode == "manifest_only" or size > self.policy.page_bytes * self.policy.max_pages:
                 raise StdoutEvidenceError(self.owner, self.operation, "artifact.read", "BUDGET")
@@ -364,7 +416,9 @@ class StdoutGoal:
             raise rejection
 
     def _select(self, reply: dict[str, Any]) -> None:
-        self._check_response(reply, "runtime.describe")
+        if self.policy.mode == "selection":
+            for key in ("inputKeySelection", "effectCeiling"):
+                self.require(key in reply, key, "MISSING")
         ceiling = reply.get("effectCeiling")
         if ceiling is not None:
             self.require(
@@ -395,7 +449,6 @@ class StdoutGoal:
                      "requiredInputs", "MISMATCH")
 
     def _page_bytes(self, action: ReadPage, page: dict[str, Any]) -> bytes:
-        self._check_response(page, "page")
         ref = action.ref
         expected = {
             "jobId": ref.job_id, "artifactId": ref.artifact_id,
@@ -422,19 +475,69 @@ class StdoutGoal:
         return chunk
 
     def actions(
-        self, result: dict[str, Any]
+        self, result: dict[str, Any] | BoundOutput
     ) -> Generator[DescribePage | ReadPage | VerifiedStdout, dict[str, Any], None]:
+        retries: list[ReadRetry] = []
         try:
-            ref, prefix = self.plan(result)
+            yield from self._materialize(result, retries)
         except StdoutEvidenceError as error:
-            job = result.get("jobId")
-            if error.reason in ("UNSETTLED", "UNAVAILABLE") and _valid_identity(job):
-                error.inspection_job_id = job
+            error.retries = tuple(retries)
             raise
-        if ref.selection == "discover":
-            selection = DescribePage(ref)
-            reply = yield selection
+
+    def _materialize(
+        self, result: dict[str, Any] | BoundOutput, retries: list[ReadRetry]
+    ) -> Generator[DescribePage | ReadPage | VerifiedStdout, dict[str, Any], None]:
+        wait_left = self.policy.max_retry_wait_ms
+
+        def exchange(
+            action: DescribePage | ReadPage,
+        ) -> Generator[DescribePage | ReadPage, dict[str, Any], dict[str, Any]]:
+            nonlocal wait_left
+            field = "page" if isinstance(action, ReadPage) else action.tool
+            while True:
+                reply = yield action
+                try:
+                    self._check_response(reply, field)
+                except StdoutEvidenceError as error:
+                    if not error.owner_code or not error.recovery:
+                        raise
+                    error.decision = _read_decision(
+                        error.owner_code, error.recovery,
+                        remaining=self.policy.max_retries - len(retries), wait_ms=wait_left,
+                    )
+                    if error.decision != "repeat_read":
+                        raise
+                    retry = ReadRetry(
+                        action.tool, action.offset if isinstance(action, ReadPage) else None,
+                        error.owner_code, error.recovery.get("retryAfterMs", 0),
+                    )
+                    wait_left -= retry.delay_ms
+                    retries.append(retry)
+                    action = replace(action, retry=retry)
+                else:
+                    return reply
+
+        if isinstance(result, BoundOutput):
+            if self.policy.mode == "manifest_only" or result.size > self.policy.page_bytes * self.policy.max_pages:
+                raise StdoutEvidenceError(self.owner, self.operation, "artifact.read", "BUDGET")
+            ref = PinnedStdout(
+                result.submission.job_id, result.attempt_id, result.artifact_id,
+                result.expected_digest, result.size, "artifact_pages", self.policy.mode,
+                self.policy.page_bytes, outcome=result.outcome,
+            )
+            prefix = b""
+        else:
             try:
+                ref, prefix = self.plan(result)
+            except StdoutEvidenceError as error:
+                job = result.get("jobId")
+                if error.reason in ("UNSETTLED", "UNAVAILABLE") and _valid_identity(job):
+                    error.inspection_job_id = job
+                raise
+        if ref.selection in ("discover", "selection"):
+            selection = DescribePage(ref)
+            try:
+                reply = yield from exchange(selection)
                 self._select(reply)
             except StdoutEvidenceError as error:
                 error.discovery = selection
@@ -449,8 +552,8 @@ class StdoutGoal:
                 raise exhausted
             pages += 1
             action = ReadPage(ref, len(data))
-            page = yield action
             try:
+                page = yield from exchange(action)
                 data.extend(self._page_bytes(action, page))
             except StdoutEvidenceError as error:
                 error.expected_page = action
@@ -463,12 +566,12 @@ class StdoutGoal:
         except StdoutEvidenceError as error:
             error.artifact = ref
             raise
-        yield VerifiedStdout(ref, data.decode("utf-8"))
+        yield VerifiedStdout(replace(ref, retries=tuple(retries)), data.decode("utf-8"))
 
 
 def _complete_owner_stdout(
     client: RuntimeClient,
-    result: dict[str, Any],
+    result: dict[str, Any] | BoundOutput,
     *,
     owner: str,
     operation: str,
@@ -477,20 +580,70 @@ def _complete_owner_stdout(
     steps = StdoutGoal(owner, operation, policy).actions(result)
     step = next(steps)
     while isinstance(step, (DescribePage, ReadPage)):
+        if step.retry and step.retry.delay_ms:
+            time.sleep(step.retry.delay_ms / 1000)
         try:
             page = client.call_tool(step.tool, dict(step.arguments()))
-        except (OSError, RuntimeError) as cause:
+        except (OSError, RuntimeError, IncompleteRead) as cause:
             native = getattr(cause, "error", None)
             if getattr(cause, "tool_name", None) != step.tool or not isinstance(native, dict):
-                failure = StdoutEvidenceError(owner, operation, step.tool, "UNAVAILABLE")
-                if isinstance(step, DescribePage):
-                    failure.discovery = step
-                else:
-                    failure.expected_page = step
-                raise failure from None
+                try:
+                    step = steps.throw(StdoutEvidenceError(owner, operation, step.tool, "UNAVAILABLE"))
+                except StdoutEvidenceError as error:
+                    raise error from None
+                continue
+            # Older adapters retained the code but lost mixed-envelope evidence.
+            if getattr(cause, "error_envelope_complete", False) is not True:
+                native = {"code": native.get("code")}
             page = {"error": native}
         step = steps.send(page)
     return step
+
+
+def resume_stdout(client: RuntimeClient, submission: SubmissionRef, policy: PagePolicy = PagePolicy()) -> VerifiedStdout:
+    if policy.mode == "manifest_only":
+        raise ReattachmentError("job.get", "budget", "artifactRead")
+    output = inspect_stdout(
+        client, submission, policy.page_bytes,
+        min(_OWNER_STDOUT_LIMIT_BYTES, policy.page_bytes * policy.max_pages),
+    )
+    try:
+        return _complete_owner_stdout(client, output, owner="ordivon-runtime", operation="resume.stdout", policy=policy)
+    except StdoutEvidenceError as error:
+        error.submission = submission
+        raise
+
+
+def _unique_fields(entries: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(entries)
+    if len(obj) != len(entries):
+        raise ValueError("duplicate submission field")
+    return obj
+
+
+def resume_cli(args: argparse.Namespace, policy: PagePolicy) -> int:
+    try:
+        if len(args.resume_stdout) > 8192:
+            raise ValueError("oversized submission")
+        submission = SubmissionRef.parse(json.loads(args.resume_stdout, object_pairs_hook=_unique_fields))
+    except (ValueError, RecursionError):
+        print(json.dumps({"kind": "ordivon.harness.invalid-submission", "field": "submission"}), file=sys.stderr)
+        return 2
+    client = _runtime_client(Path(args.runtime_scripts), Path(args.runtime_environment_file), args.runtime_endpoint)
+    try:
+        checked = resume_stdout(client, submission, policy)
+    except (ReattachmentError, StdoutEvidenceError) as error:
+        print(json.dumps(error.as_dict(), sort_keys=True), file=sys.stderr)
+        return 2
+    if not isinstance(checked.ref, PinnedStdout):
+        raise RuntimeError("unbound stdout")
+    print(json.dumps({
+        "schemaVersion": 1, "kind": "ordivon.harness.verified-stdout",
+        "submission": submission.as_dict(), "attemptId": checked.ref.attempt_id,
+        "executionDisposition": checked.ref.outcome, "stdoutEvidence": checked.ref.evidence(),
+        "submissionReplayed": False, "semanticCompletionEvaluated": False,
+    }, sort_keys=True))
+    return 0
 
 
 def _domain_exec(
@@ -504,9 +657,10 @@ def _domain_exec(
     client_request_id: str,
     env: dict[str, str] | None = None,
     page_policy: PagePolicy = PagePolicy(),
+    on_response_loss: LossMode = "lookup",
 ) -> OwnerCall:
-    result = client.call_tool(
-        "workspace.exec",
+    result = submit_once(
+        client,
         {
             "clientRequestId": client_request_id,
             "execution": {
@@ -530,8 +684,14 @@ def _domain_exec(
             "stdoutTailBytes": 65536,
             "stderrTailBytes": 16384,
         },
+        owner=owner, operation=operation, on_response_loss=on_response_loss,
     )
-    stdout = _complete_owner_stdout(client, result, owner=owner, operation=operation, policy=page_policy)
+    submission = original(workspace_id, client_request_id, result)
+    try:
+        stdout = _complete_owner_stdout(client, result, owner=owner, operation=operation, policy=page_policy)
+    except StdoutEvidenceError as error:
+        error.submission = submission
+        raise
     try:
         envelope = json.loads(stdout.text)
     except json.JSONDecodeError as error:
@@ -550,6 +710,7 @@ def _domain_exec(
         runtime_status=result["status"],
         envelope=envelope,
         stdout=stdout.ref,
+        submission=submission,
     )
 
 
@@ -569,6 +730,7 @@ def _prepare_finance_project_environment(
     *,
     finance_workspace_id: str,
     client_request_id: str,
+    on_response_loss: LossMode = "lookup",
 ) -> dict[str, Any]:
     """Realize the Finance Python lockfile from the already-local uv cache only.
 
@@ -577,8 +739,8 @@ def _prepare_finance_project_environment(
     or package-acquisition authority. `--locked --offline` fails closed instead
     of consulting the network or rewriting the lockfile.
     """
-    result = client.call_tool(
-        "workspace.exec",
+    result = submit_once(
+        client,
         {
             "clientRequestId": client_request_id,
             "execution": {
@@ -604,14 +766,18 @@ def _prepare_finance_project_environment(
             "stdoutTailBytes": 16384,
             "stderrTailBytes": 16384,
         },
+        owner="ordivon-finance", operation="finance.project.prepare", on_response_loss=on_response_loss,
     )
-    if result.get("semanticCompletionEvaluated") is not False:
-        raise RuntimeError("Runtime must not claim project-environment semantic completion")
-    if result.get("status") != "succeeded" or result.get("executionTerminal") is not True or result.get("exitCode") != 0:
-        raise RuntimeError(
-            "Finance Python project environment is not available from the exact locked offline closure"
-        )
+    submission = original(finance_workspace_id, client_request_id, result)
+    goal = StdoutGoal("ordivon-finance", "finance.project.prepare")
+    try:
+        job, attempt = goal.terminal_attempt(result)
+        goal.require(result["status"] == "succeeded", "status", "REJECTED")
+    except StdoutEvidenceError as error:
+        error.submission = submission
+        raise
     return {
+        **({"submission": submission.as_dict()} if submission else {}),
         "schemaVersion": 1,
         "kind": "ordivon.first-interface.project-environment-preparation",
         "owner": "ordivon-finance",
@@ -619,8 +785,8 @@ def _prepare_finance_project_environment(
         "mode": "finance-python-lock-offline",
         "provider": "mise:selected-owner-uv",
         "args": ["sync", "--locked", "--offline"],
-        "runtimeJobId": str(result.get("jobId")),
-        "runtimeAttemptId": str(result.get("attemptId")) if result.get("attemptId") is not None else None,
+        "runtimeJobId": job,
+        "runtimeAttemptId": attempt,
         "networkAcquisitionAllowed": False,
         "lockfileMutationAllowed": False,
         "agentToolAuthorityGranted": False,
@@ -681,6 +847,7 @@ def run_finance_readonly_observation(
     finance_app_python: str | None,
     request_prefix: str,
     page_policy: PagePolicy = PagePolicy(),
+    on_response_loss: LossMode = "lookup",
     initial_finance_envelope: dict[str, Any] | None = None,
     initial_finance_runtime_job_id: str | None = None,
 ) -> dict[str, Any]:
@@ -698,6 +865,7 @@ def run_finance_readonly_observation(
             client_request_id=f"{request_prefix}-finance-observe",
             env=env,
             page_policy=page_policy,
+            on_response_loss=on_response_loss,
         )
     else:
         if initial_finance_runtime_job_id is None:
@@ -734,20 +902,14 @@ def _receipt(
         "status": status,
         "ownerCalls": [
             {
+                **({"submission": call.submission.as_dict()} if call.submission else {}),
                 "owner": call.owner,
                 "operation": call.operation,
                 "runtimeJobId": call.runtime_job_id,
                 "runtimeAttemptId": call.runtime_attempt_id,
                 "runtimeStatus": call.runtime_status,
                 "stdoutEvidence": (
-                    {
-                        "kind": call.stdout.source,
-                        "selection": call.stdout.selection,
-                        "artifactId": call.stdout.artifact_id,
-                        "digest": call.stdout.digest,
-                        "retainedBytes": call.stdout.size,
-                    }
-                    if call.stdout else {"kind": "captured"}
+                    call.stdout.evidence() if call.stdout else {"kind": "captured"}
                 ),
                 "ownerOk": call.envelope.get("ok"),
                 "ownerErrorCode": _owner_error_code(call),
@@ -785,13 +947,16 @@ def _runtime_client(runtime_scripts: Path, environment_file: Path, endpoint: str
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--finance-workspace", required=True)
-    parser.add_argument("--finance-state-root", required=True)
+    parser.add_argument("--finance-workspace")
+    parser.add_argument("--finance-state-root")
     parser.add_argument(
         "--finance-app-python",
         help="expert override for an already-admitted Finance interpreter; default prepares and uses the exact Finance Workspace .venv",
     )
-    parser.add_argument("--request-prefix", required=True)
+    intent = parser.add_mutually_exclusive_group(required=True)
+    intent.add_argument("--request-prefix")
+    intent.add_argument("--resume-stdout")
+    parser.add_argument("--on-response-loss", choices=("lookup", "stop"), default="lookup")
     parser.add_argument("--initial-finance-envelope", type=Path)
     parser.add_argument("--initial-finance-runtime-job-id")
     parser.add_argument("--runtime-endpoint", default="http://127.0.0.1:8897/mcp")
@@ -804,11 +969,17 @@ def main() -> int:
     parser.add_argument("--stdout-mode", choices=get_args(PageMode))
     parser.add_argument("--stdout-page-bytes", type=int)
     parser.add_argument("--stdout-max-pages", type=int)
+    parser.add_argument("--stdout-max-retries", type=int)
+    parser.add_argument("--stdout-max-retry-wait-ms", type=int)
     args = parser.parse_args()
     try:
         policy = PagePolicy.from_args(args)
     except ValueError as error:
         parser.error(str(error))
+    if args.resume_stdout is not None:
+        return resume_cli(args, policy)
+    if not (args.finance_workspace and args.finance_state_root):
+        parser.error("missing application binding")
     client = _runtime_client(
         Path(args.runtime_scripts), Path(args.runtime_environment_file), args.runtime_endpoint
     )
@@ -825,6 +996,7 @@ def main() -> int:
             client,
             finance_workspace_id=args.finance_workspace,
             client_request_id=f"{args.request_prefix}-finance-project-environment",
+            on_response_loss=args.on_response_loss,
         )
     receipt = run_finance_readonly_observation(
         client,
@@ -833,6 +1005,7 @@ def main() -> int:
         finance_app_python=args.finance_app_python,
         request_prefix=args.request_prefix,
         page_policy=policy,
+        on_response_loss=args.on_response_loss,
         initial_finance_envelope=initial_finance_envelope,
         initial_finance_runtime_job_id=args.initial_finance_runtime_job_id,
     )
@@ -845,6 +1018,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except StdoutEvidenceError as error:
+    except (ReattachmentError, StdoutEvidenceError) as error:
         print(json.dumps(error.as_dict(), sort_keys=True), file=sys.stderr)
         raise SystemExit(2) from None

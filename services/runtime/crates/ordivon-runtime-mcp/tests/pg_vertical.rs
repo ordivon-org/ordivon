@@ -2029,6 +2029,38 @@ fn fresh_pg_mcp_real_database_and_no_false_launch_success() {
         "{raw_artifact}"
     );
     assert_eq!(raw_artifact["structuredContent"]["byteLength"], 20);
+    for tool in ["artifact.read", "artifact.content"] {
+        let schema = &tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == tool)
+            .unwrap()["inputSchema"]["properties"];
+        let limit = 4 * 1024 * 1024;
+        assert_eq!(schema["maxBytes"]["minimum"], 1);
+        assert_eq!(schema["maxBytes"]["maximum"], limit);
+        let mut args = json!({"jobId":job, "artifactId":"fixture"});
+        if tool == "artifact.read" {
+            args["offset"] = json!(0);
+        }
+        for size in [1024 * 1024 + 1, limit] {
+            args["maxBytes"] = json!(size);
+            let read = call(&endpoint, tool, args.clone());
+            assert_ne!(read["isError"], true, "{read}");
+            assert_eq!(read["structuredContent"]["digest"], digest);
+        }
+        for (version, size, field) in [
+            (1, 0, "maxBytes"),
+            (1, limit + 1, "maxBytes"),
+            (2, limit, "schemaVersion"),
+        ] {
+            args["schemaVersion"] = json!(version);
+            args["maxBytes"] = json!(size);
+            let bad = call(&endpoint, tool, args.clone());
+            assert_eq!(bad["isError"], true, "{bad}");
+            assert_eq!(bad["structuredContent"]["error"]["field"], field, "{bad}");
+        }
+    }
     fs::write(PathBuf::from(&bundle).join("fixture.txt"), b"corrupt").unwrap();
     let corrupt = call(
         &endpoint,
@@ -2091,6 +2123,45 @@ fn pg_binary_artifact_representation_is_not_registry_failure() {
     );
     assert_eq!(stdout["digest"], digest);
     assert_eq!(stdout["retainedBytes"], 4);
+    for (state, code) in [
+        ("40001", "REGISTRY_BUSY"),
+        ("40P01", "REGISTRY_BUSY"),
+        ("23505", "REGISTRY_UNAVAILABLE"),
+    ] {
+        fixture
+            .db
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION fresh.fail_artifact_read() RETURNS boolean
+             LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION SQLSTATE '{state}'; END $$;
+             ALTER TABLE artifacts ENABLE ROW LEVEL SECURITY;
+             CREATE POLICY read_fault ON artifacts FOR SELECT TO runtime_app
+             USING (fresh.fail_artifact_read());"
+            ))
+            .unwrap();
+        for tool in ["artifact.read", "artifact.content"] {
+            let mut args = json!({"jobId":job,"artifactId":id,"maxBytes":100});
+            if tool == "artifact.read" {
+                args["offset"] = json!(0);
+            }
+            let reply = call(&endpoint, tool, args);
+            let error = &reply["structuredContent"]["error"];
+            assert_eq!(error["code"], code, "{tool} {state}: {error}");
+            assert_eq!(error["retryable"], code == "REGISTRY_BUSY");
+            if code == "REGISTRY_BUSY" {
+                assert_eq!(error["retryClass"], "safe_same_request");
+                assert_eq!(error["commitState"], "not_started");
+                assert_eq!(error["retryAfterMs"], 250);
+            }
+        }
+        fixture
+            .db
+            .batch_execute(
+                "DROP POLICY read_fault ON artifacts;
+             ALTER TABLE artifacts DISABLE ROW LEVEL SECURITY;
+             DROP FUNCTION fresh.fail_artifact_read();",
+            )
+            .unwrap();
+    }
     let binary_text = call(
         &endpoint,
         "artifact.read",
@@ -3061,6 +3132,172 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
     .unwrap();
     assert!(runtime.close_workspace(&close_fresh).unwrap().removed);
     assert!(!fresh.exists());
+}
+
+#[test]
+#[ignore = "disposable PostgreSQL and owner-locked Harness jsonschema"]
+fn pg_discovery_schema_tracks_key_state() {
+    let mut f = Fixture::new();
+    let endpoint = f.endpoint();
+    let catalog = rpc(&endpoint, "tools/list", json!({}));
+    let tool = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "runtime.describe")
+        .unwrap();
+    let probes = [
+        json!({"requiredSuccessKeys":["notARealKey"],"availableInputKeys":[]}),
+        json!({"requiredSuccessKeys":["workspaceId","sourceStateDigest"]}),
+        json!({"requiredSuccessKeys":["workspaceId","sourceStateDigest"],"availableInputKeys":[]}),
+        json!({"requiredSuccessKeys":["workspaceId","sourceStateDigest"],"availableInputKeys":["workspaceId"]}),
+        json!({"requiredSuccessKeys":["workspaceId","relativePath","digest","mediaType","byteLength"],"availableInputKeys":["workspaceId","relativePath","expectedDigest","maxBytes"]}),
+    ];
+    let mut observations = Vec::new();
+    for mut query in probes {
+        query["projection"] = json!("selection");
+        query["effectBudget"] = json!(["read"]);
+        let response = call(&endpoint, "runtime.describe", query.clone());
+        assert_ne!(response["isError"], true, "{response}");
+        observations.push(json!([query, response["structuredContent"]]));
+    }
+    let python = std::env::var_os("HARNESS_PG_PYTHON").unwrap_or_else(|| "python3".into());
+    let status = Command::new(python)
+        .args([
+            "-I",
+            "-c",
+            r#"
+import json, sys
+from jsonschema import Draft202012Validator as Validator
+inp, out, rows = map(json.loads, sys.argv[1:])
+for schema in (inp, out):
+    Validator.check_schema(schema)
+request, response = Validator(inp), Validator(out)
+assert [r['inputKeySelection']['kind'] for _, r in rows] == [
+    'no_visible_match', 'keys_unspecified', 'missing_keys',
+    'unique_key_match', 'ambiguous_key_matches']
+assert request.is_valid({}) and request.is_valid({'projection':'full'})
+for q in [{'projection':'selection'}, {'projection':'unknown','effectBudget':['read']}]:
+    assert not request.is_valid(q)
+for q, r in rows:
+    request.validate(q)
+    response.validate(r)
+    kind = r['inputKeySelection']['kind']
+    for _, other in rows:
+        if other != r:
+            swapped = dict(r, effectMatches=other['effectMatches'])
+            assert not response.is_valid(swapped), (kind, other['inputKeySelection']['kind'])
+    for key in ['effectMatches','effectCeiling','inputKeySelection',
+                'inputKeyCompletions','uniqueByAdditionalSuccessKey']:
+        if key in r:
+            assert not response.is_valid({k:v for k,v in r.items() if k != key}), (kind, key)
+missing, single = rows[2][1], rows[3][1]
+extra = dict(single['effectMatches'][0], tool='workspace.file',
+             requiredInputs=['workspaceId', 'relativePath'], missingInputs=['relativePath'])
+mixed = dict(single, effectMatches=single['effectMatches'] + [extra])
+response.validate(mixed)
+for key_state in ({}, {'missingInputs':None}, {'missingInputs':[]}):
+    row = dict(extra)
+    del row['missingInputs']
+    row.update(key_state)
+    assert not response.is_valid(dict(single, effectMatches=single['effectMatches'] + [row]))
+for repair in ([], [{'matchingTools':[], 'addInputKeys':['workspaceId']}],
+               [{'matchingTools':['workspace.get'], 'addInputKeys':[]}]):
+    assert not response.is_valid(dict(missing, inputKeyCompletions=repair))
+"#,
+        ])
+        .arg(tool["inputSchema"].to_string())
+        .arg(tool["outputSchema"].to_string())
+        .arg(json!(observations).to_string())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "disposable PostgreSQL and HTTP discovery"]
+fn pg_input_recovery_uses_only_visible_keys() {
+    let mut f = Fixture::new();
+    let endpoint = f.endpoint_with_limits("pg-key-recovery", false, Some(r#"["read"]"#), None);
+    let describe = |args| {
+        let response = call(&endpoint, "runtime.describe", args);
+        assert_ne!(response["isError"], true, "{response}");
+        response["structuredContent"].clone()
+    };
+    let mut query = json!({
+        "effectBudget":["read","write","removeWorkspace","releaseResource"],
+        "availableInputKeys":[],
+        "requiredSuccessKeys":["workspaceId","sourceStateDigest"],
+        "projection":"selection"
+    });
+    let need = describe(query.clone());
+    assert_eq!(need["inputKeySelection"], json!({"kind":"missing_keys"}));
+    assert_eq!(need["effectCeiling"], json!(["read"]));
+    let repairs = need["inputKeyCompletions"].as_array().unwrap();
+    assert_eq!(repairs.len(), 1);
+    assert_eq!(repairs[0]["addInputKeys"], json!(["workspaceId"]));
+    assert!(!repairs[0]["matchingTools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|name| name == "workspace.close"));
+    query["availableInputKeys"] = repairs[0]["addInputKeys"].clone();
+    let bound = describe(query.clone());
+    assert!(bound.get("inputKeyCompletions").is_none());
+    assert_eq!(
+        bound["inputKeySelection"],
+        json!({"kind":"unique_key_match","tool":"workspace.get"})
+    );
+    query["requiredSuccessKeys"] = json!([
+        "workspaceId",
+        "relativePath",
+        "digest",
+        "mediaType",
+        "byteLength"
+    ]);
+    let two = describe(query.clone());
+    let option = &two["inputKeyCompletions"][0];
+    assert_eq!(
+        option["matchingTools"],
+        json!(["workspace.content", "workspace.file"])
+    );
+    let mut keys = option["addInputKeys"].as_array().unwrap().clone();
+    keys.push(json!("workspaceId"));
+    query["availableInputKeys"] = json!(keys);
+    let tied = describe(query.clone());
+    assert_eq!(tied["inputKeySelection"]["tools"], option["matchingTools"]);
+    assert_eq!(
+        tied["uniqueByAdditionalSuccessKey"]["imageHeaderEvidence"],
+        "workspace.content"
+    );
+    query["requiredSuccessKeys"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("imageHeaderEvidence"));
+    let resolved = describe(query.clone());
+    assert_eq!(
+        resolved["inputKeySelection"],
+        json!({"kind":"unique_key_match","tool":"workspace.content"})
+    );
+    query.as_object_mut().unwrap().remove("projection");
+    let full = describe(query);
+    for field in ["inputKeySelection", "effectMatches", "effectCeiling"] {
+        assert_eq!(resolved[field], full[field]);
+    }
+    assert!(full.get("node").is_some() && resolved.get("node").is_none());
+    assert_eq!(resolved.as_object().unwrap().len(), 3);
+    assert!(resolved.to_string().len() < full.to_string().len());
+    println!(
+        "selection bytes {} full bytes {}",
+        resolved.to_string().len(),
+        full.to_string().len()
+    );
+    let bad = call(
+        &endpoint,
+        "runtime.describe",
+        json!({"projection":"selection"}),
+    );
+    assert_eq!(bad["structuredContent"]["error"]["field"], "effectBudget");
 }
 
 #[test]
@@ -10505,4 +10742,154 @@ fn exclusive_gpu_native_pg_admission_releases_and_reenters() {
         "{done}"
     );
     eprintln!("GPU_NATIVE_PG_HOLDER {a} WAITER {b} CPU {c} release={released} acquire={acquired}");
+}
+
+#[test]
+#[ignore = "isolated PostgreSQL, native Runner and HTTP MCP"]
+fn pg_job_get_binds_a_verified_read_without_reconciliation() {
+    let mut f = Fixture::new();
+    f.host_visible_test_runner = true;
+    let repo = f.repo();
+    let submit = f.endpoint();
+    let opened = call(
+        &submit,
+        "workspace.open",
+        json!({"workspaceId":"ws-bind-read","sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let release = f.root.join("allow-output");
+    let submitted = call(
+        &submit,
+        "workspace.exec",
+        json!({
+            "clientRequestId":"bind-read-once",
+            "execution":{"workspaceId":"ws-bind-read","executable":"/usr/bin/bash",
+                "args":["-c",r#"while [ ! -f "$1" ]; do sleep 0.05; done; printf '🍎A汉Z'"#,
+                        "read-fixture",release], "cwdRelative":".","timeoutMs":15000},
+            "waitMs":0,"stdoutTailBytes":0
+        }),
+    );
+    let job = submitted["structuredContent"]["jobId"].as_str().unwrap();
+    let early = call(
+        &submit,
+        "job.get",
+        json!({"jobId":job,"artifactRead":{"kind":"stdout","maxBytes":32}}),
+    );
+    fs::write(release, b"release").unwrap();
+    assert_eq!(
+        early["structuredContent"]["artifactRead"],
+        json!({"kind":"pending"}),
+        "{early}"
+    );
+    let completed = call(
+        &submit,
+        "job.observe",
+        json!({"jobId":job,"waitMs":12000,"waitUntil":"terminal","stdoutTailBytes":0}),
+    );
+    assert_eq!(
+        completed["structuredContent"]["executionDisposition"], "succeeded",
+        "{completed}"
+    );
+    let ro = f.endpoint_with_limits("pg-consumer", false, Some(r#"["read"]"#), None);
+    let base = json!({"jobId":job,"eventLimit":1});
+    let default = call(&ro, "job.get", base.clone());
+    let prior = &default["structuredContent"];
+    assert!(prior.get("artifactRead").is_none());
+    let attempt = prior["attempts"][0]["attemptId"].as_str().unwrap();
+    let args = json!({"jobId":job,"eventLimit":1,"artifactRead":{"kind":"stdout","maxBytes":32}});
+    let result = call(&ro, "job.get", args.clone());
+    assert_ne!(result["isError"], true, "{result}");
+    let inspection = &result["structuredContent"];
+    for key in ["job", "attempts", "episodes", "artifacts", "timeline"] {
+        assert_eq!(inspection[key], prior[key], "{key}");
+    }
+    let proposal = &inspection["artifactRead"];
+    assert_eq!(proposal["kind"], "proposed", "{proposal}");
+    assert_eq!(proposal["attemptId"], attempt);
+    let consume = |p: &Value| call(&ro, p["name"].as_str().unwrap(), p["arguments"].clone());
+    let read = consume(proposal);
+    assert_eq!(read["structuredContent"]["content"], "🍎A汉Z", "{read}");
+    assert_eq!(
+        proposal["arguments"]["expectedDigest"],
+        read["structuredContent"]["digest"]
+    );
+    assert_eq!(proposal["retainedBytes"], 9);
+    assert_eq!(proposal["truncated"], false);
+    let mut large = args.clone();
+    large["artifactRead"]["maxBytes"] = json!(4194304);
+    let bound = call(&ro, "job.get", large);
+    let full = consume(&bound["structuredContent"]["artifactRead"]);
+    assert_eq!(full["structuredContent"], read["structuredContent"]);
+    let mut paged = args.clone();
+    paged["artifactRead"]["maxBytes"] = json!(4);
+    let page = call(&ro, "job.get", paged.clone());
+    let partial = consume(&page["structuredContent"]["artifactRead"]);
+    assert_eq!(partial["structuredContent"]["nextOffset"], 4, "{partial}");
+    assert_eq!(partial["structuredContent"]["content"], "🍎");
+    let mut next = page["structuredContent"]["artifactRead"].clone();
+    let mut reply = partial;
+    for (offset, text, end, eof) in [(4, "A汉", 8, false), (8, "Z", 9, true)] {
+        assert_eq!(reply["structuredContent"]["eof"], false);
+        next["arguments"]["offset"] = reply["structuredContent"]["nextOffset"].clone();
+        assert_eq!(next["arguments"]["offset"], offset);
+        reply = consume(&next);
+        let part = &reply["structuredContent"];
+        assert_eq!(part["content"], text, "{reply}");
+        assert_eq!(part["digest"], proposal["arguments"]["expectedDigest"]);
+        assert_eq!(part["nextOffset"], end);
+        assert_eq!(part["eof"], eof);
+    }
+    next["arguments"]["maxBytes"] = json!(1);
+    assert_eq!(consume(&next)["structuredContent"]["content"], "Z");
+    for invalid in [
+        json!({"kind":"stdout","maxBytes":0}),
+        json!({"kind":"stdout","maxBytes":1}),
+        json!({"kind":"stdout","maxBytes":2}),
+        json!({"kind":"stdout","maxBytes":3}),
+        json!({"kind":"stdout","maxBytes":4194305}),
+        json!({"kind":"other","maxBytes":2}),
+        json!({"kind":"stdout","maxBytes":4,"jobId":"elsewhere"}),
+    ] {
+        let bad = call(&ro, "job.get", json!({"jobId":job,"artifactRead":invalid}));
+        assert_eq!(bad["isError"], true, "{bad}");
+    }
+    let other = f.endpoint_for_principal("not-job-owner");
+    for denied in [
+        call(&other, "job.get", args.clone()),
+        call(&other, "artifact.read", proposal["arguments"].clone()),
+    ] {
+        assert_eq!(denied["isError"], true, "{denied}");
+        assert!(denied["structuredContent"].get("artifactRead").is_none());
+    }
+    let mut stale = proposal.clone();
+    stale["arguments"]["expectedDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    assert_eq!(
+        consume(&stale)["structuredContent"]["error"]["code"],
+        "ARTIFACT_IDENTITY_CONFLICT"
+    );
+    let missing_args = json!({"jobId":job,"eventLimit":1,"artifactRead":{"kind":"native_stop_evidence","maxBytes":32}});
+    let missing = call(&ro, "job.get", missing_args.clone());
+    assert_eq!(
+        missing["structuredContent"]["artifactRead"],
+        json!({"kind":"missing"}),
+        "{missing}"
+    );
+    for bad in [Value::Null, json!("not-a-digest")] {
+        stale["arguments"]["expectedDigest"] = bad;
+        assert_eq!(
+            consume(&stale)["structuredContent"]["error"]["code"],
+            "INVALID_REQUEST"
+        );
+    }
+    let original = proposal["arguments"]["artifactId"].as_str().unwrap();
+    f.db.execute("INSERT INTO artifacts(artifact_id,job_id,attempt_id,kind,relative_path,digest,byte_length)
+        SELECT 'duplicate',job_id,attempt_id,kind,'other.txt',digest,byte_length FROM artifacts WHERE artifact_id=$1", &[&original]).unwrap();
+    let contradicted = call(&ro, "job.get", args.clone());
+    assert_eq!(
+        contradicted["structuredContent"]["error"]["code"], "RECONCILIATION_REQUIRED",
+        "{contradicted}"
+    );
+    assert!(contradicted["structuredContent"]
+        .get("artifactRead")
+        .is_none());
 }
