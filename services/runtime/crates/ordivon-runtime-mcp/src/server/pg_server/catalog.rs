@@ -123,9 +123,11 @@ impl PgRuntimeServer {
                 t.output_schema = Some(DESCRIBE_OUTPUT.clone());
             }
             if t.name.as_ref() == "workspace.get" {
+                t.input_schema = rmcp::handler::server::common::schema_for_input::<super::pg_close_proposal::PgWorkspaceGet>()
+                    .expect("PG workspace inspection input is an object");
                 t = t.with_raw_output_schema(
                     rmcp::handler::server::common::schema_for_output::<
-                        super::ToolOutcome<ordivon_runtime_core::PgWorkspaceGetResult>,
+                        super::ToolOutcome<super::pg_close_proposal::WorkspaceInspection>,
                     >(),
                 );
             }

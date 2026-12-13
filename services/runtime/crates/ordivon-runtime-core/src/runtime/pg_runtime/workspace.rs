@@ -172,6 +172,50 @@ pub struct PgWorkspaceGetResult {
     deferred_close_checks: &'static [DeferredCloseCheck],
 }
 
+impl WorkspaceIdentity {
+    fn from_record(
+        record: universal::WorkspaceRecord,
+        (head, head_mode, dirty): (String, universal::WorkspaceHeadMode, bool),
+        active_job_ids: Vec<String>,
+    ) -> Self {
+        WorkspaceIdentity {
+            workspace_id: record.workspace_id,
+            source_repo: record.source_repo,
+            source_revision: record.source_revision,
+            current_head_revision: head,
+            created_at_ms: record.created_unix_ms,
+            head_mode: head_mode.as_str().to_owned(),
+            dirty,
+            active_job_ids,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PgCloseBinding {
+    #[schemars(length(min = universal::WORKSPACE_ID_MIN_LENGTH, max = universal::WORKSPACE_ID_MAX_LENGTH), regex(pattern = universal::WORKSPACE_ID_PATTERN))]
+    pub workspace_id: String,
+    pub created_at_ms: u64,
+    #[schemars(length(min = 71, max = 71), regex(pattern = "^sha256:[0-9a-f]{64}$"))]
+    pub source_state_digest: String,
+}
+
+impl PgWorkspaceGetResult {
+    pub fn close_binding(&self) -> RuntimeResult<Option<PgCloseBinding>> {
+        if self.workspace.dirty
+            || !matches!(self.close_observation, CloseObservation::RecheckAtClose)
+        {
+            return Ok(None);
+        }
+        Ok(Some(PgCloseBinding {
+            workspace_id: self.workspace.workspace_id.clone(),
+            created_at_ms: u64::try_from(self.workspace.created_at_ms).map_err(io)?,
+            source_state_digest: self.source_state_digest.clone(),
+        }))
+    }
+}
+
 impl PgRuntime {
     /// Common qualified, lock-ordered transaction for every Workspace write.
     /// Do not take a SERIALIZABLE/REPEATABLE READ snapshot while *waiting* on
@@ -241,19 +285,43 @@ impl PgRuntime {
     pub fn executor_config(&self) -> UniversalExecutorConfig {
         self.config.executor.clone()
     }
-    /// Read-only, source-bound projection. A list page has its own batched
-    /// PostgreSQL readback; an exact get retains its own authoritative lookup.
-    /// The cheap list projection must never compute a digest and then discard it.
-    fn get_workspace_projected(
+    fn project_inventory_workspace(
+        &self,
+        observed: &universal::WorkspaceRecord,
+        git: Result<(String, universal::WorkspaceHeadMode, bool), universal::UniversalExecError>,
+        jobs: Vec<String>,
+        include_digest: bool,
+    ) -> RuntimeResult<serde_json::Value> {
+        let record =
+            universal::load_workspace_record(&self.config.executor, &observed.workspace_id)
+                .map_err(super::super::error::map_universal_error)?;
+        if &record != observed {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::WorkspaceStateMismatch,
+                "Workspace identity changed between physical list inventory and Git projection",
+                Some("workspaceId"),
+                true,
+            ));
+        }
+        let mut row = json!(WorkspaceIdentity::from_record(
+            record,
+            git.map_err(super::super::error::map_universal_error)?,
+            jobs
+        ));
+        if include_digest {
+            row["sourceStateDigest"] = json!(universal::workspace_source_state_digest(
+                &self.config.executor,
+                &observed.workspace_id
+            )
+            .map_err(io)?);
+        }
+        Ok(row)
+    }
+
+    pub fn observe_workspace(
         &self,
         request: &RuntimeWorkspaceGetRequest,
-        include_source_state_digest: bool,
-        known_active_jobs: Option<Vec<String>>,
-        known_git: Option<
-            Result<(String, universal::WorkspaceHeadMode, bool), universal::UniversalExecError>,
-        >,
-        inventory_record: Option<&universal::WorkspaceRecord>,
-    ) -> RuntimeResult<serde_json::Value> {
+    ) -> RuntimeResult<PgWorkspaceGetResult> {
         if request.schema_version != 1 {
             return Err(RuntimeError::invalid(
                 "schemaVersion must be 1",
@@ -262,47 +330,8 @@ impl PgRuntime {
         }
         let record = universal::load_workspace_record(&self.config.executor, &request.workspace_id)
             .map_err(super::super::error::map_universal_error)?;
-        if let Some(observed) = inventory_record {
-            // The page's Git probe may run concurrently with a close/reopen.
-            // Never attach HEAD/dirty from that earlier physical identity to
-            // a new durable Workspace record with the same public ID.
-            if &record != observed {
-                return Err(RuntimeError::new(
-                    RuntimeErrorCode::WorkspaceStateMismatch,
-                    "Workspace identity changed between physical list inventory and Git projection",
-                    Some("workspaceId"),
-                    true,
-                ));
-            }
-        }
-        let (head, head_mode, dirty) = known_git
-            .unwrap_or_else(|| {
-                universal::workspace_head_and_dirty_at(Path::new(&record.workspace_path))
-            })
+        let git = universal::workspace_head_and_dirty_at(Path::new(&record.workspace_path))
             .map_err(super::super::error::map_universal_error)?;
-        let workspace = |active_job_ids| WorkspaceIdentity {
-            workspace_id: record.workspace_id.clone(),
-            source_repo: record.source_repo,
-            source_revision: record.source_revision,
-            current_head_revision: head,
-            created_at_ms: record.created_unix_ms,
-            head_mode: head_mode.as_str().to_owned(),
-            dirty,
-            active_job_ids,
-        };
-        let digest = || {
-            universal::workspace_source_state_digest(&self.config.executor, &request.workspace_id)
-                .map_err(io)
-        };
-        // A list page carries no statement about close eligibility.
-        if let Some(jobs) = known_active_jobs {
-            let mut result = json!(workspace(jobs));
-            if include_source_state_digest {
-                result["sourceStateDigest"] = json!(digest()?);
-            }
-            return Ok(result);
-        }
-
         let jobs = workspace_consumer_sql(
             "j.job_id",
             "j.workspace_id=$1",
@@ -317,15 +346,14 @@ impl PgRuntime {
                 &[&request.workspace_id, &root.to_string_lossy().into_owned()],
             )
             .map_err(io)?;
-        let workspace = workspace(protection.get(0));
-        let source_state_digest = digest()?;
+        let active_job_ids: Vec<String> = protection.get(0);
+        let source_state_digest =
+            universal::workspace_source_state_digest(&self.config.executor, &request.workspace_id)
+                .map_err(io)?;
         let files = universal::workspace_dirty_paths(Path::new(&record.workspace_path))
             .map_err(super::super::error::map_universal_error)?;
         let blockers: Vec<_> = [
-            (
-                !workspace.active_job_ids.is_empty(),
-                CloseBlocker::ProtectedJob,
-            ),
+            (!active_job_ids.is_empty(), CloseBlocker::ProtectedJob),
             (protection.get(1), CloseBlocker::HeldClaim),
             (files.tracked, CloseBlocker::TrackedPaths),
             (files.untracked, CloseBlocker::UntrackedPaths),
@@ -342,24 +370,22 @@ impl PgRuntime {
                 paths_truncated: files.truncated,
             }
         };
-        serde_json::to_value(PgWorkspaceGetResult {
-            workspace,
+        Ok(PgWorkspaceGetResult {
+            workspace: WorkspaceIdentity::from_record(record, git, active_job_ids),
             source_state_digest,
             close_blocked_paths: files.sample,
             close_observation,
             deferred_close_checks: DEFERRED_CLOSE_CHECKS,
         })
-        .map_err(io)
     }
 
-    /// Precise get retains the complete source digest and the exact PG
-    /// unresolved-or-held consumer readback used to protect close/mutate.
     pub fn get_workspace(
         &self,
         request: &RuntimeWorkspaceGetRequest,
     ) -> RuntimeResult<serde_json::Value> {
-        self.get_workspace_projected(request, true, None, None, None)
+        serde_json::to_value(self.observe_workspace(request)?).map_err(io)
     }
+
     /// Fresh PG workspaces only; historical SQLite Workspace registries are deliberately absent.
     pub fn list_workspaces(
         &self,
@@ -505,15 +531,11 @@ impl PgRuntime {
         for (record, git) in records.into_iter().zip(live_git) {
             let workspace_id = record.workspace_id.clone();
             let jobs = active_jobs.remove(&workspace_id).unwrap_or_default();
-            match self.get_workspace_projected(
-                &RuntimeWorkspaceGetRequest {
-                    schema_version: 1,
-                    workspace_id: workspace_id.clone(),
-                },
+            match self.project_inventory_workspace(
+                &record,
+                git,
+                jobs,
                 request.include_source_state_digest,
-                Some(jobs),
-                Some(git),
-                Some(&record),
             ) {
                 Ok(value) => {
                     workspaces.push(value);

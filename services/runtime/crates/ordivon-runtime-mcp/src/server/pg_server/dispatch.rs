@@ -47,6 +47,8 @@ impl PgRuntimeServer {
         }
         // Only discovery uses the restricted NEW-operation surface.
         // Existing exact-key recovery still belongs to Core on permitted routes.
+        let close_visible = name == "workspace.get" && arguments.get("closeIntent").is_some()
+            && self.visible_catalog(false).iter().any(|t| t.name.as_ref()=="workspace.close");
         let discovery = (name == "runtime.describe").then(|| self.visible_catalog(release_ready));
         let ceiling = discovery.as_ref().and(self.effect_ceiling.as_ref()).cloned();
         // Native MCP media surfaces intentionally return ContentBlock resources,
@@ -259,7 +261,11 @@ impl PgRuntimeServer {
                     }))
                 },
                 "job.list" => value(runtime.list(&execution.principal,&parse::<RuntimeJobListRequest>(arguments)?)),
-                "workspace.get" => value(runtime.get_workspace(&parse::<RuntimeWorkspaceGetRequest>(arguments)?)),
+                "workspace.get" => {
+                    let request=parse::<super::pg_close_proposal::PgWorkspaceGet>(arguments)?;
+                    serde_json::to_value(request.inspect(&runtime,close_visible)?)
+                        .map_err(|e|ToolError::internal(e.to_string()))
+                },
                 "workspace.list" => value(runtime.list_workspaces(&parse::<RuntimeWorkspaceListRequest>(arguments)?)),
                 "workspace.diff" => {
                     let request:WorkspaceDiffRequest=parse(arguments)?;
