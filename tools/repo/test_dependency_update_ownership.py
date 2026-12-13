@@ -116,9 +116,22 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
 
     def test_python_uv_lock_has_one_updater(self):
         renovate = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
-        # Python uv and Mise tool versions have distinct canonical file owners.
-        # Dependabot continues to own npm/Cargo/Nix, so enabling those Renovate
-        # managers would create competing dependency update authorities.
+        config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
+        entries = [item for item in config["updates"] if item["package-ecosystem"] == "uv"]
+        self.assertEqual(len(entries), 1)
+        native = entries[0]
+        self.assertEqual(native["schedule"]["interval"], "weekly")
+        self.assertEqual(native["groups"]["same-dependency"]["group-by"], "dependency-name")
+
+        # Each uv.lock and its sibling PEP 621 manifest move as a single unit.
+        paths = subprocess.check_output(["git", "ls-files", "-z", "*uv.lock"], cwd=ROOT)
+        tracked = {PurePosixPath(p).with_name("pyproject.toml").as_posix()
+                   for p in paths.decode().split("\0") if p}
+        primary = {directory.lstrip("/") + "/pyproject.toml" for directory in native["directories"]}
+        residual = set(renovate["pep621"]["includePaths"])
+        self.assertTrue(primary)
+        self.assertTrue(primary.isdisjoint(residual))
+        self.assertEqual(primary | residual, tracked)
         self.assertIn("pep621", renovate["enabledManagers"])
         self.assertTrue(renovate["lockFileMaintenance"]["enabled"])
         self.assertEqual(
@@ -128,9 +141,6 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
                 {"matchManagers": ["mise"], "groupName": "Mise {{depName}}"},
             ],
         )
-        config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text(encoding="utf-8"))
-        ecosystems = [item["package-ecosystem"] for item in config["updates"]]
-        self.assertNotIn("uv", ecosystems)
         self.assertEqual(renovate["gomod"]["includePaths"], [
             "platform/network/providers/surfshark/go.mod"
         ])
