@@ -125,6 +125,94 @@
           "$ref": "#/$defs/names"
         }
       }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "schemaVersion",
+        "scope",
+        "binding",
+        "expectationDigest",
+        "requirementsMet",
+        "bindingMismatches",
+        "effectsOutsideBudget",
+        "unmet",
+        "currentnessEstablished",
+        "authorityGranted",
+        "automaticRetryAdmissible",
+        "domainAcceptanceEstablished"
+      ],
+      "properties": {
+        "kind": {
+          "const": "ordivon.interface-readback-result"
+        },
+        "schemaVersion": {
+          "const": 1
+        },
+        "scope": {
+          "const": "pinned_sample_only"
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "expectationDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}(?![\\s\\S])"
+        },
+        "requirementsMet": {
+          "type": "boolean"
+        },
+        "bindingMismatches": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "owner",
+              "operation",
+              "subject",
+              "source",
+              "context",
+              "sample"
+            ]
+          }
+        },
+        "effectsOutsideBudget": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "unmet": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/id"
+          },
+          "additionalProperties": {
+            "enum": [
+              "refuted",
+              "unknown",
+              "unsupported",
+              "conflict",
+              "stale"
+            ]
+          }
+        },
+        "currentnessEstablished": {
+          "const": false
+        },
+        "authorityGranted": {
+          "const": false
+        },
+        "automaticRetryAdmissible": {
+          "const": false
+        },
+        "domainAcceptanceEstablished": {
+          "const": false
+        }
+      }
     }
   }
 }

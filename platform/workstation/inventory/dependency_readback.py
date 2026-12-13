@@ -66,12 +66,12 @@ def mise(root, name, version, row):
     facts = {
         "installed": "unknown",
         "active": "unknown",
-        "resolvedPath": "unknown",
+        "commandNameResolved": "unknown",
         "loaded": "unsupported",
     }
     if resolution["resolution"] == "resolved":
         values["path"] = text(resolution["executablePath"])
-        facts["resolvedPath"] = "supported"
+        facts["commandNameResolved"] = "supported"
     if inventory["state"] == "observed" and name in inventory["providerKeys"]:
         installed = inventory["installedVersions"][name]
         active = inventory["activeVersions"][name]
@@ -97,7 +97,9 @@ def cargo(root, name, version, row):
     packages = row["packages"]
     require(isinstance(packages, list))
     ids = [text(p["id"]) for p in packages]
-    require(len(set(ids)) == len(ids) and set(members) <= set(ids))
+    require(
+        len(set(ids)) == len(ids) and len(set(members)) == len(members) and set(members) <= set(ids)
+    )
     matches = [
         p["id"]
         for p in packages

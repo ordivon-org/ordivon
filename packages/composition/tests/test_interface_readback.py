@@ -88,7 +88,10 @@ def test_strict_cli(tmp_path, monkeypatch, capsys):
     b.write_text(json.dumps(exp))
     monkeypatch.setattr(sys, "argv", ["ordivon-interface-contract", "readback", str(a), str(b)])
     assert main() == 0
-    assert json.loads(capsys.readouterr().out) == evaluate_readback(obs, exp)
+    result = json.loads(capsys.readouterr().out)
+    assert result == evaluate_readback(obs, exp)
+    wire = json.loads(READBACK_SCHEMA.read_bytes())
+    Draft202012Validator({"$defs": wire["$defs"], "$ref": "#/$defs/result"}).validate(result)
     b.write_text('{"requires":[],' + json.dumps(exp)[1:])
     assert main() == 2
     assert json.loads(capsys.readouterr().out)["error"] == "INVALID_READBACK"

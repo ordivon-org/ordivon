@@ -28,6 +28,7 @@ def test_active_does_not_mean_loaded_or_installed(tmp_path):
         return project("mise", tmp_path, "lean", v, "sample", row)["facts"]
 
     assert probe("1")["installed"] == "supported"
+    assert probe("1")["commandNameResolved"] == "supported"
     assert probe("1")["active"] == "refuted"
     assert probe("2")["active"] == "supported"
     assert probe("2")["loaded"] == "unsupported"
