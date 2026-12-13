@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ordivon_capital.research.freeze_evidence import Source
 from ordivon_capital.research.paper_goal import WRITE, Effect, Step, Target, effects
+from ordivon_capital.research.paper_intent import Intent
 from ordivon_capital.research.perp_experiment import FORWARD
 
 Days = Annotated[int, Field(ge=1, le=FORWARD, strict=True)]
@@ -19,10 +20,22 @@ class Model(BaseModel, extra="forbid"):
 
 
 class Query(Model):
+    model_config = {
+        "json_schema_extra": {
+            "anyOf": [
+                {"required": [key], "properties": {key: {"type": "string"}}}
+                for key in ("hypothesis", "experiment")
+            ],
+            "if": {"properties": {"target": {"const": "PAPER"}}},
+            "then": {"properties": {"closedDays": {"const": 1}}},
+        }
+    }
     hypothesis: Hypothesis | None = None
     experiment: Key | None = None
     target: Target
-    allowedEffects: list[Effect] = Field(default_factory=list, max_length=2)
+    allowedEffects: list[Effect] = Field(
+        default_factory=list, max_length=2, json_schema_extra={"uniqueItems": True}
+    )
     closedDays: Days = 1
 
     @model_validator(mode="after")
@@ -99,6 +112,7 @@ class Distribution(Model):
 
 
 class Plan(Model):
+    intent: Intent | None
     target: Target
     hypothesis: Hypothesis
     experiment: Key
@@ -156,6 +170,10 @@ class Plan(Model):
             raise ValueError("ILLEGAL_GOAL_STEP")
         if any(link.args.experiment != self.experiment for link in self.readbacks):
             raise ValueError("READBACK_MISMATCH")
+        if self.intent is not None and self.intent["signal"]["family"] != self.hypothesis:
+            raise ValueError("SIGNAL_MISMATCH")
+        if step == Step.PROPOSE and self.intent is None:
+            raise ValueError("MISSING_PRECOMMIT_INTENT")
         if self.call:
             args = self.call.args
             if isinstance(self.call, Propose):

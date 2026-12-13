@@ -217,8 +217,10 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
             "UPDATE public.research_events SET body=body-'data' WHERE experiment=%s AND seq=2",
             (eid,),
         )
-    with pytest.raises(ValueError, match="CORRUPT_CHAIN"):
-        call("status", experiment=eid)
+        with pytest.raises(ValueError, match="CORRUPT_CHAIN"):
+            lab.execute(db, "status", dict(experiment=eid), REV)
+        db.rollback()
+    assert call("status", experiment=eid) == head
 
 
 def test_pinned_release_rejects_absence_tamper_review_and_unknown_revision(tmp_path, monkeypatch):

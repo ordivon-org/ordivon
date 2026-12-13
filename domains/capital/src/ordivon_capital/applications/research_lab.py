@@ -105,6 +105,7 @@ def contract():
         "src/ordivon_capital/markets/equity_perp_product.py",
         "src/ordivon_capital/trading/usdm_protocol.py",
         gate.SOURCE_FILE,
+        "src/ordivon_capital/research/experiment_rules.py",
     )
     return dict(
         configs=configs,

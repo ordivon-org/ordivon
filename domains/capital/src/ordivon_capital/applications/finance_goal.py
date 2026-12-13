@@ -7,6 +7,7 @@ from ordivon_capital.applications import research_lab as lab
 from ordivon_capital.research.opportunity import CASH, total
 from ordivon_capital.research.opportunity_replay import reconstruct
 from ordivon_capital.research.paper_goal import WRITE, Facts, Step, effects, limit, resolve
+from ordivon_capital.research.paper_intent import intent
 from ordivon_capital.research.perp_experiment import DAY, FORWARD, Hypothesis, Phase, digest
 from ordivon_capital.trading.usdm_protocol import require
 
@@ -65,7 +66,8 @@ def project(db, query, revision):
     now = lab.now_ms()
     family = Hypothesis(query["hypothesis"]) if query.get("hypothesis") else None
     require(family or query.get("experiment"), "MISSING_SUBJECT")
-    candidate = digest(lab.proposal(family, now, revision)) if family else None
+    draft = lab.proposal(family, now, revision) if family else None
+    candidate = digest(draft) if draft else None
     eid = query.get("experiment") or candidate
     rows = lab.read_rows(db, eid)
     ledger_goal = target == "PAPER_LEDGER"
@@ -90,6 +92,7 @@ def project(db, query, revision):
             )
     else:
         require(family and candidate == eid, "UNKNOWN_OR_EXPIRED_EXPERIMENT")
+        spec = draft
         head = {}
         phase = None
 
@@ -132,6 +135,9 @@ def project(db, query, revision):
         experiment=eid,
         hypothesis=family,
         phase=phase,
+        intent=intent(spec)
+        if spec["revision"] == revision and spec["contractDigest"] == digest(lab.contract())
+        else None,
         state=state,
         step=action.name,
         receipt=receipt,

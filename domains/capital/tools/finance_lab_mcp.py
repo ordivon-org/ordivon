@@ -188,6 +188,8 @@ def request(operation, **params):
         result["executionAdapter"] = (
             "SIGNED_DIRECTIONAL" if result["hypothesis"] == Hypothesis.CURRENT else "UNBOUND"
         )
+        if ROOT != Path("/opt/ordivon/capital-agent/current/domains/capital").resolve():
+            return result
         try:
             result["forwardTimerActive"] = (
                 subprocess.run(

@@ -5,6 +5,7 @@ import json
 from decimal import Decimal as D
 from enum import StrEnum
 
+from ordivon_capital.research import experiment_rules as rules
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS, HourlyPaperState
 from ordivon_capital.trading.usdm_protocol import SYMBOLS, require
 
@@ -143,7 +144,7 @@ def targets(strategy, rows, model, fee):
     result = []
     pos = 0
     for i, p in enumerate(prices):
-        if i >= 168 and i % 6 == 5:
+        if i >= 168 and (i + 1) % rules.REBALANCE_HOURS == 0:
             if strategy == Hypothesis.RIDGE:
                 x = features(raw, i)
                 score = model["bias"] + sum(
@@ -155,19 +156,21 @@ def targets(strategy, rows, model, fee):
                 boundary = 2 * float(fee + SLIP)
                 pos = int(score > boundary) - int(score < -boundary)
             elif strategy == Hypothesis.CHANNEL:
-                if p > max(prices[i - 72 : i]):
+                if p > max(prices[i - rules.CHANNEL_ENTRY : i]):
                     pos = 1
-                elif p < min(prices[i - 72 : i]):
+                elif p < min(prices[i - rules.CHANNEL_ENTRY : i]):
                     pos = -1
-                elif (pos > 0 and p < min(prices[i - 24 : i])) or (
-                    pos < 0 and p > max(prices[i - 24 : i])
+                elif (pos > 0 and p < min(prices[i - rules.CHANNEL_EXIT : i])) or (
+                    pos < 0 and p > max(prices[i - rules.CHANNEL_EXIT : i])
                 ):
                     pos = 0
             elif strategy == Hypothesis.REVERT:
-                window = prices[i - 23 : i + 1]
-                mean = sum(window) / 24
-                sigma = (sum((x - mean) ** 2 for x in window) / 24).sqrt()
-                pos = int(p < mean - 2 * sigma) - int(p > mean + 2 * sigma)
+                window = prices[i + 1 - rules.REVERSAL_WINDOW : i + 1]
+                mean = sum(window) / rules.REVERSAL_WINDOW
+                sigma = (sum((x - mean) ** 2 for x in window) / rules.REVERSAL_WINDOW).sqrt()
+                pos = int(p < mean - rules.REVERSAL_SIGMA * sigma) - int(
+                    p > mean + rules.REVERSAL_SIGMA * sigma
+                )
             else:
                 raise ValueError("UNKNOWN_HYPOTHESIS")
         result.append(pos)
@@ -186,7 +189,7 @@ def score(panel, config, strategy, models, start, end):
     for sym in UNIVERSE:
         cfg = config[sym]
         rate = D(cfg["taker_fee"])
-        size = D(cfg["lot"]) * cfg["clip_lots"] * 2
+        size = D(cfg["lot"]) * cfg["clip_lots"] * rules.CLIP_MULTIPLIER
         path = targets(strategy, panel[sym][:end], models.get(sym), rate)
         legs[sym] = (D(0), D(0), size, rate, path)
     for i in range(start, end):
@@ -198,7 +201,7 @@ def score(panel, config, strategy, models, start, end):
             payment = -held * D(funding[1]) * D(funding[2]) if funding else D(0)
             carry += payment
             cash += payment
-            next_qty = size * path[i - 2]
+            next_qty = size * path[i - rules.SIGNAL_LAG]
             pnl += held * (op - prev) + next_qty * (close - op)
             for price, change in (
                 (op, next_qty - held),
@@ -253,21 +256,7 @@ def evaluate(panel, config, strategy, model, left, right):
 
 
 def verdict(validation, test):
-    candidate = test["candidate"]
-    reasons = []
-    if D(validation["candidate"]["netUSDT"]) <= 0:
-        reasons.append("VALIDATION_NONPOSITIVE")
-    if not candidate["trades"]:
-        reasons.append("NO_TRADES")
-    if D(candidate["netUSDT"]) <= 0:
-        reasons.append("NET_NONPOSITIVE")
-    if D(candidate["stressedNetUSDT"]) <= 0:
-        reasons.append("DOUBLE_COST_FAILURE")
-    if D(candidate["netUSDT"]) <= D(test["hold"]["netUSDT"]):
-        reasons.append("HOLD_NOT_BEATEN")
-    if D(candidate["netUSDT"]) < D(test["directional"]["netUSDT"]):
-        reasons.append("BELOW_DIRECTIONAL")
-    return reasons
+    return rules.failures(validation, test)
 
 
 def replay(history, config, strategy, model):

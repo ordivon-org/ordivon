@@ -40,7 +40,19 @@ class GoalTests(TestCase):
         eid = "a" * 64
         seed = dict(hypothesis="REVERSAL_24H", target="PAPER", allowedEffects=["RESEARCH_PG"])
         q = seed | dict(experiment=eid, closedDays=1)
+        from ordivon_capital.research.paper_intent import intent
+
         data = dict(
+            intent=intent(
+                dict(
+                    hypothesis=q["hypothesis"],
+                    cut=86400000,
+                    contract=dict(
+                        configs={"QQQUSDT": dict(taker_fee="0.0004", lot="0.01", clip_lots=2)},
+                        slippage="0.0002",
+                    ),
+                )
+            ),
             target="PAPER",
             hypothesis=q["hypothesis"],
             experiment=eid,
@@ -82,3 +94,35 @@ class GoalTests(TestCase):
             Plan(**(data | dict(call=data["call"] | dict(effects=[]))))
         with self.assertRaises(ValidationError):
             Plan(**(data | dict(state="SATISFIED", call=None, step="SATISFIED")))
+
+    def test_schema_matches_enforced_query_constraints(self):
+        import jsonschema
+
+        schema = jsonschema.Draft202012Validator(Query.model_json_schema())
+        for args in [
+            {"target": "PAPER"},
+            {"target": "PAPER", "hypothesis": None},
+            {"target": "PAPER", "hypothesis": "DIRECTIONAL_V2", "closedDays": 2},
+            {
+                "target": "PAPER_LEDGER",
+                "hypothesis": "DIRECTIONAL_V2",
+                "allowedEffects": ["PUBLIC_READ", "PUBLIC_READ"],
+            },
+        ]:
+            assert not schema.is_valid(args)
+        assert schema.is_valid(dict(target="PAPER_LEDGER", experiment="1" * 64, closedDays=14))
+        assert schema.is_valid(dict(target="PAPER", hypothesis="REVERSAL_24H"))
+
+    def test_isolated_lab_does_not_report_the_host_timer(self):
+        import finance_lab_mcp as lab
+
+        with (
+            patch.dict("os.environ", ORDIVON_RESEARCH_DSN="fake"),
+            patch.object(lab.subprocess, "run") as run,
+            patch.object(lab.subprocess, "check_output") as check,
+        ):
+            run.return_value.stdout = '{"hypothesis":"DIRECTIONAL_V2"}'
+            check.return_value = "Result=success"
+            result = lab.request("status")
+            assert run.call_count == 1 and not check.called
+            assert result.get("forwardTimerActive") is None

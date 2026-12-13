@@ -1,0 +1,142 @@
+"""Only disclose an executable strategy projection when the frozen engine is known."""
+
+from decimal import Decimal
+from typing import Literal, TypedDict
+
+from ordivon_capital.research import experiment_rules as rules
+from ordivon_capital.research.paper_hourly_policy import WINDOW
+from ordivon_capital.research.perp_experiment import (
+    FORWARD,
+    HISTORY,
+    TRAIN,
+    VALID,
+    Hypothesis,
+    digest,
+)
+
+
+class Instrument(TypedDict):
+    takerFee: str
+    size: str
+
+
+class Reversal(TypedDict):
+    family: Literal["REVERSAL_24H"]
+    windowHours: int
+    rebalanceHours: int
+    longBelowSigma: int
+    shortAboveSigma: int
+
+
+class Directional(TypedDict):
+    family: Literal["DIRECTIONAL_V2"]
+    momentumHours: list[int]
+    long: Literal["ALL_POSITIVE"]
+    short: Literal["ALL_NEGATIVE"]
+    riskExitFraction: str
+    rebalanceHours: int
+
+
+class Breakout(TypedDict):
+    family: Literal["BREAKOUT_72H"]
+    channelHours: int
+    exitChannelHours: int
+    rebalanceHours: int
+
+
+class Ridge(TypedDict):
+    family: Literal["RIDGE_6H"]
+    trainOnly: Literal[True]
+    labelHours: int
+    threshold: Literal["ROUND_TRIP_COST"]
+    rebalanceHours: int
+
+
+class Windows(TypedDict):
+    train: int
+    validation: int
+    historicalOOS: int
+    forward: int
+
+
+class Intent(TypedDict):
+    contractDigest: str
+    cutExclusiveMs: int
+    signal: Reversal | Directional | Breakout | Ridge
+    instruments: dict[str, Instrument]
+    windowsDays: Windows
+    gates: list[rules.Gate]
+    slippagePerSide: str
+    funding: Literal["CARRIED_BEFORE_REBALANCE"]
+    executionLagBars: int
+    windowExit: Literal["FINAL_CLOSE"]
+    metricsTradesUnit: Literal["NONZERO_QUANTITY_CHANGE"]
+    ledgerTradeCountUnit: Literal["CLOSED_ROUND_TRIP"]
+    historicalScope: Literal["EXPLORATORY"]
+    paperMode: Literal["FORWARD_BAR_SIMULATION"]
+
+
+def signal(family: Hypothesis):
+    match family:
+        case Hypothesis.REVERT:
+            return Reversal(
+                family="REVERSAL_24H",
+                windowHours=rules.REVERSAL_WINDOW,
+                rebalanceHours=rules.REBALANCE_HOURS,
+                longBelowSigma=-rules.REVERSAL_SIGMA,
+                shortAboveSigma=rules.REVERSAL_SIGMA,
+            )
+        case Hypothesis.CURRENT:
+            return Directional(
+                family="DIRECTIONAL_V2",
+                momentumHours=[24, WINDOW - 1],
+                long="ALL_POSITIVE",
+                short="ALL_NEGATIVE",
+                riskExitFraction="0.03",
+                rebalanceHours=24,
+            )
+        case Hypothesis.CHANNEL:
+            return Breakout(
+                family="BREAKOUT_72H",
+                channelHours=rules.CHANNEL_ENTRY,
+                exitChannelHours=rules.CHANNEL_EXIT,
+                rebalanceHours=rules.REBALANCE_HOURS,
+            )
+        case Hypothesis.RIDGE:
+            return Ridge(
+                family="RIDGE_6H",
+                trainOnly=True,
+                labelHours=6,
+                threshold="ROUND_TRIP_COST",
+                rebalanceHours=rules.REBALANCE_HOURS,
+            )
+    raise ValueError("UNKNOWN_HYPOTHESIS")
+
+
+def intent(spec: dict) -> Intent:
+    contract = spec["contract"]
+    instruments = {
+        s: Instrument(
+            takerFee=c["taker_fee"],
+            size=str(Decimal(c["lot"]) * c["clip_lots"] * rules.CLIP_MULTIPLIER),
+        )
+        for s, c in contract["configs"].items()
+    }
+    return Intent(
+        contractDigest=digest(contract),
+        cutExclusiveMs=spec["cut"],
+        signal=signal(Hypothesis(spec["hypothesis"])),
+        instruments=instruments,
+        windowsDays=Windows(
+            train=TRAIN, validation=VALID - TRAIN, historicalOOS=HISTORY - VALID, forward=FORWARD
+        ),
+        gates=list(rules.GATES),
+        slippagePerSide=contract["slippage"],
+        funding="CARRIED_BEFORE_REBALANCE",
+        executionLagBars=rules.SIGNAL_LAG,
+        windowExit="FINAL_CLOSE",
+        metricsTradesUnit="NONZERO_QUANTITY_CHANGE",
+        ledgerTradeCountUnit="CLOSED_ROUND_TRIP",
+        historicalScope="EXPLORATORY",
+        paperMode="FORWARD_BAR_SIMULATION",
+    )

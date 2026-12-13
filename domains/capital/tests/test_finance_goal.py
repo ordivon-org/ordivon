@@ -4,7 +4,7 @@ from os import getenv
 
 import psycopg
 import pytest
-from test_research_lab import CUT, REV, fixture
+from test_research_lab import CUT, fixture
 
 from ordivon_capital.applications import opportunity_ledger as ledger
 from ordivon_capital.applications import research_lab as lab
@@ -93,14 +93,77 @@ def test_restart_from_goal_without_inventing_an_action(monkeypatch, positive):
 def test_crossing_cut_cannot_turn_an_old_proposal_into_another_write(monkeypatch):
     dsn = getenv("ORDIVON_CAPITAL_PG_TEST_DSN")
     monkeypatch.setattr(lab, "now_ms", lambda: CUT + DAY + 10)
-    prior = lab.digest(lab.proposal(Hypothesis.CURRENT, CUT + 10, REV))
+    rev = "c" * 40
+    prior = lab.digest(lab.proposal(Hypothesis.CURRENT, CUT + 10, rev))
     with psycopg.connect(dsn) as db:
         db.execute(lab.DDL)
-        today = lab.digest(lab.proposal(Hypothesis.CURRENT, CUT + DAY + 10, REV))
+        today = lab.digest(lab.proposal(Hypothesis.CURRENT, CUT + DAY + 10, rev))
         assert prior != today
         before = [lab.read_rows(db, eid) for eid in (prior, today)]
         with pytest.raises(ValueError, match="PROPOSAL_BINDING_CHANGED"):
             lab.execute(
-                db, "propose", dict(hypothesis=Hypothesis.CURRENT, expected_experiment=prior), REV
+                db, "propose", dict(hypothesis=Hypothesis.CURRENT, expected_experiment=prior), rev
             )
         assert before == [lab.read_rows(db, eid) for eid in (prior, today)]
+
+
+def test_first_contact_exposes_the_costed_hypothesis_before_proposal(monkeypatch):
+    from ordivon_capital.applications import finance_goal
+
+    monkeypatch.setattr(lab, "now_ms", lambda: CUT + 1)
+    monkeypatch.setattr(lab, "read_rows", lambda *a: [])
+    for family in Hypothesis:
+        plan = finance_goal.project(None, dict(target="PAPER", hypothesis=family), "d" * 40)
+        assert plan["state"] == "BLOCKED" and not plan["call"]
+        contract = lab.contract()
+        intent = plan["intent"]
+        assert intent["contractDigest"] == lab.digest(contract)
+        assert set(intent["instruments"]) == set(contract["universe"])
+        assert all(
+            row["takerFee"] == contract["configs"][s]["taker_fee"]
+            for s, row in intent["instruments"].items()
+        )
+        assert intent["windowsDays"] == dict(train=30, validation=14, historicalOOS=16, forward=14)
+        assert intent["signal"]["family"] == family
+        assert len(intent["gates"]) == 6
+        assert intent["metricsTradesUnit"] == "NONZERO_QUANTITY_CHANGE"
+        assert intent["ledgerTradeCountUnit"] == "CLOSED_ROUND_TRIP"
+        if family == Hypothesis.REVERT:
+            assert intent["signal"] == dict(
+                family=family,
+                windowHours=24,
+                rebalanceHours=6,
+                longBelowSigma=-2,
+                shortAboveSigma=2,
+            )
+
+
+def test_gate_program_equivalent_at_every_joint_boundary():
+    from ordivon_capital.research import perp_experiment as e
+
+    assert len(e.rules.GATES) == 6
+    for val, trades, net, stress, hold, other in product((-1, 0, 1), (0, 1), *([(-1, 0, 1)] * 4)):
+        reasons = e.verdict(
+            dict(candidate=dict(netUSDT=str(val))),
+            dict(
+                candidate=dict(trades=trades, netUSDT=str(net), stressedNetUSDT=str(stress)),
+                hold=dict(netUSDT=str(hold)),
+                directional=dict(netUSDT=str(other)),
+            ),
+        )
+        assert reasons == [
+            r
+            for r, bad in zip(
+                (
+                    "VALIDATION_NONPOSITIVE",
+                    "NO_TRADES",
+                    "NET_NONPOSITIVE",
+                    "DOUBLE_COST_FAILURE",
+                    "HOLD_NOT_BEATEN",
+                    "BELOW_DIRECTIONAL",
+                ),
+                (val <= 0, not trades, net <= 0, stress <= 0, net <= hold, net < other),
+                strict=True,
+            )
+            if bad
+        ]
