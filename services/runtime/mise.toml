@@ -88,7 +88,7 @@ case "${RUNTIME_TEST_PROFILE:-pg}" in
   pg)
     feature=postgres-registry-admission
     target=(--lib)
-    default_selector='test(nonterminal_native_transition_requires_reconciliation)'
+    default_selector='test(settlement_refines_the_product_of_lifecycle_custody_and_result)'
     ;;
   legacy)
     feature=transactional-runtime
