@@ -322,7 +322,9 @@ done
 description = "Check opportunity invariants, public tape, execution and PG receipts"
 run = '''
 set -eu
+result="$(z3 -smt2 formal/LinearPerpetualUniverseR1.smt2)"
+test "$result" = "$(printf 'unsat\nunsat\nsat\nunsat')"
 result="$(z3 -smt2 formal/OpportunityReceiptR1.smt2)"
 test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat\nunsat\nunsat')"
-uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
+uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_usdm_universe.py tests/test_usdm_selection.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
 '''

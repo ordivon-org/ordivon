@@ -10,7 +10,8 @@ from decimal import DecimalException, localcontext
 from typing import Literal, TypedDict
 
 from ordivon_capital.markets.market_sensors import qualified_public_bbo
-from ordivon_capital.trading.usdm_protocol import SYMBOLS, Intent, canonical, check_rules, require
+from ordivon_capital.markets.usdm_public import Product, parse_product, valid_symbol
+from ordivon_capital.trading.usdm_protocol import canonical, require
 
 type Levels = Sequence[Sequence[str]]
 type State = Literal["CLOSED", "OPEN", "NO_ENTRY", "INCOMPLETE", "REJECTED"]
@@ -41,7 +42,7 @@ class BookFrame:
 
     def __post_init__(self):
         require(
-            self.symbol in SYMBOLS
+            valid_symbol(self.symbol)
             and all(
                 type(x) is int and x > 0 for x in (self.event_ms, self.received_ns, self.update_id)
             ),
@@ -209,22 +210,59 @@ class _Tape:
         raise ValueError("MISSING_ARRIVAL_BOOK")
 
 
-def _rules(raw: Mapping) -> tuple[dict, D, D]:
-    def snake(row):
-        return {re.sub(r"(?<!^)(?=[A-Z])", "_", k).lower(): v for k, v in row.items()}
+def _product(raw: Mapping) -> Product:
+    """Normalize SDK filter wrappers before applying the public exchange contract."""
 
-    instrument = snake(raw)
-    rows = [snake(f.get("actual_instance") or f) for f in raw["filters"]]
-    instrument["filters"] = rows
-    filters = {f["filter_type"]: f for f in rows}
-    require(len(filters) == len(rows), "AMBIGUOUS_FILTERS")
-    tick = _value(filters["PRICE_FILTER"]["tick_size"])
-    step = _value(filters["LOT_SIZE"]["step_size"])
-    require(min(tick, step) > 0, "INVALID_RULES")
-    return instrument, tick, step
+    def camel(row):
+        keys = {re.sub(r"_([a-z])", lambda m: m[1].upper(), k): v for k, v in row.items()}
+        require(len(keys) == len(row), "AMBIGUOUS_RULES")
+        return keys
+
+    instrument = camel(raw)
+    instrument["filters"] = [camel(f.get("actual_instance") or f) for f in raw["filters"]]
+    return parse_product(instrument)
 
 
-def _match(order: Intent, window: _Window, step: D, fee: D, fraction: D) -> Leg:
+@dataclass(frozen=True, slots=True)
+class PaperOrder:
+    symbol: str
+    leg: Literal["LONG", "SHORT"]
+    quantity: str
+    price: str
+    opening: bool
+
+    def __post_init__(self):
+        require(valid_symbol(self.symbol), "INVALID_SYMBOL")
+        require(self.leg in ("LONG", "SHORT") and type(self.opening) is bool, "INVALID_SIDE")
+        for field in (self.quantity, self.price):
+            require(
+                isinstance(field, str)
+                and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,8})?", field)
+                and D(field) > 0,
+                "INVALID_ORDER_TERMS",
+            )
+
+    @property
+    def side(self) -> Literal["BUY", "SELL"]:
+        return "BUY" if (self.leg == "LONG") == self.opening else "SELL"
+
+    def check(self, product: Product) -> None:
+        require(self.symbol == product.symbol, "WRONG_SYMBOL")
+        size, price = D(self.quantity), D(self.price)
+        with localcontext(prec=72):
+            require(
+                product.min_qty <= size <= product.max_qty and not size % product.step,
+                "INVALID_QUANTITY",
+            )
+            require(
+                product.min_price <= price <= product.max_price and not price % product.tick,
+                "INVALID_PRICE",
+            )
+            if self.opening:
+                require(size * price >= product.min_notional, "BELOW_VENUE_MINIMUM")
+
+
+def _match(order: PaperOrder, window: _Window, step: D, fee: D, fraction: D) -> Leg:
     decision, book = window.decision, window.arrival
     buy = order.side == "BUY"
     sign = 1 if buy else -1
@@ -339,21 +377,12 @@ def replay_ioc(
                 and max_gap_ms > 0,
                 "INVALID_TIMING",
             )
-            record, tick, step = _rules(rules)
-            tape = _Tape(symbol, latency_ms * 1000000, max_gap_ms * 1000000, tick, step)
-            enter = Intent(
-                symbol,
-                "research_entry",
-                "BUY" if leg == "LONG" else "SELL",
-                leg,
-                quantity,
-                entry_limit,
-            )
-            close_side = "SELL" if leg == "LONG" else "BUY"
-            check_rules(enter, record)
-            check_rules(
-                Intent(symbol, "research_exit", close_side, leg, quantity, exit_limit), record
-            )
+            product = _product(rules)
+            step = product.step
+            tape = _Tape(symbol, latency_ms * 1000000, max_gap_ms * 1000000, product.tick, step)
+            enter = PaperOrder(symbol, leg, quantity, entry_limit, opening=True)
+            enter.check(product)
+            PaperOrder(symbol, leg, quantity, exit_limit, opening=False).check(product)
             stage = "ENTRY"
             result["state"] = "INCOMPLETE"
             rows = iter(frames)
@@ -374,11 +403,9 @@ def replay_ioc(
                 return result
 
             stage = "EXIT"
-            exit_order = Intent(
-                symbol, "research_exit", close_side, leg, entry["filled"], exit_limit
-            )
+            exit_order = PaperOrder(symbol, leg, entry["filled"], exit_limit, opening=False)
             result["state"] = "OPEN"
-            check_rules(exit_order, record)
+            exit_order.check(product)
             result["state"] = "INCOMPLETE"
             closed = tape.select(rows, exit_ns, opened.arrival)
             exit_fill = _match(exit_order, closed, step, rate, fraction)

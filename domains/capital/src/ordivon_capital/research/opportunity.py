@@ -7,8 +7,9 @@ from decimal import Decimal as D
 from decimal import localcontext
 from typing import Literal
 
+from ordivon_capital.markets.usdm_public import valid_symbol
 from ordivon_capital.research.perp_experiment import CAPITAL, digest
-from ordivon_capital.trading.usdm_protocol import SYMBOLS, require
+from ordivon_capital.trading.usdm_protocol import require
 
 Side = Literal["LONG", "SHORT"]
 Window = Literal["validation", "historicalOOS", "forwardPaper", "executionPaper"]
@@ -40,7 +41,7 @@ class Trip:
 
     def record(self) -> dict:
         require(
-            self.symbol in SYMBOLS and 0 < self.start_ns < self.end_ns and self.quantity != 0,
+            valid_symbol(self.symbol) and 0 < self.start_ns < self.end_ns and self.quantity != 0,
             "BAD_EXPOSURE",
         )
         require(
@@ -158,7 +159,7 @@ def distribution(groups: list[dict]) -> dict:
 def page(
     groups: list[dict], symbol: str | None, side: Side | None, limit: int, offset: int
 ) -> dict:
-    require(symbol is None or symbol in SYMBOLS, "UNKNOWN_SYMBOL")
+    require(symbol is None or valid_symbol(symbol), "UNKNOWN_SYMBOL")
     require(side is None or side in ("LONG", "SHORT"), "UNKNOWN_SIDE")
     require(
         type(limit) is int and 0 <= limit <= 100 and type(offset) is int and offset >= 0,

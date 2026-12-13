@@ -244,3 +244,101 @@ def test_active_gap_and_trigger_at_identical_time_cannot_be_backfilled():
     assert r["exit"]["decisionReceivedNs"] == (T0 + 200) * MS
     assert r["exit"]["decisionTouch"] == "100.58"
     assert r["exit"]["arrivalTouch"] == "101"
+
+
+@pytest.mark.parametrize(
+    "symbol,contract,kind",
+    [
+        ("ETHUSDT", "PERPETUAL", "COIN"),
+        ("1000PEPEUSDT", "PERPETUAL", "COIN"),
+        ("龙虾USDT", "PERPETUAL", "COIN"),
+        ("XAUUSDT", "TRADIFI_PERPETUAL", "COMMODITY"),
+    ],
+)
+@pytest.mark.parametrize("leg", ["LONG", "SHORT"])
+def test_paper_order_uses_the_archived_instrument_without_extending_broker_admission(
+    symbol, contract, kind, leg
+):
+    from ordivon_capital.research.execution_realism import PaperOrder
+
+    book = [dict(row, symbol=symbol) for row in tape()]
+    rules = dict(
+        RULES, symbol=symbol, contractType=contract, underlyingType=kind, baseAsset=symbol[:-4]
+    )
+    limits = {} if leg == "LONG" else dict(entry_limit="100.06", exit_limit="101.24")
+    result = sim(book, symbol=symbol, rules=rules, leg=leg, **limits)
+    assert result["state"] == "CLOSED" and not result["financialWrites"]
+    assert result["netUSDT"] == sim(leg=leg, **limits)["netUSDT"]
+    order = PaperOrder(symbol, leg, "0.12", "100", opening=True)
+    assert order.side == result["entry"]["side"] and not hasattr(order, "wire")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"contractType": "CURRENT_QUARTER"},
+        {"status": "SETTLING"},
+        {"baseAsset": "OTHER"},
+        {"marginAsset": "USDC"},
+        {"quoteAsset": "USDC"},
+        {"timeInForce": ["FOK"]},
+        {"orderTypes": ["MARKET"]},
+        {"filters": [*RULES["filters"], RULES["filters"][0]]},
+        {
+            "filters": [
+                *RULES["filters"],
+                dict(filterType="POSITION_RISK_CONTROL", positionControlSide="BOTH"),
+            ]
+        },
+        {"filters": [f for f in RULES["filters"] if f["filterType"] != "MIN_NOTIONAL"]},
+    ],
+)
+def test_ineligible_or_ambiguous_products_cannot_publish_cash(changes):
+    r = sim(rules=RULES | changes)
+    assert r["state"] == "REJECTED" and r["entry"] is r["exit"] is r["netUSDT"] is None
+
+
+@pytest.mark.parametrize("min_notional,state", [("0.1", "CLOSED"), ("0.10000001", "REJECTED")])
+def test_scientific_tick_and_venue_specific_minimum(min_notional, state):
+    s = "1000SATSUSDT"
+    r = dict(
+        RULES,
+        symbol=s,
+        contractType="PERPETUAL",
+        underlyingType="COIN",
+        filters=[
+            {"filterType": "LOT_SIZE", "minQty": "1", "maxQty": "999999", "stepSize": "1"},
+            {
+                "filterType": "PRICE_FILTER",
+                "minPrice": "1E-8",
+                "maxPrice": "20",
+                "tickSize": "1E-8",
+            },
+            {"filterType": "MIN_NOTIONAL", "notional": min_notional},
+        ],
+    )
+    rows = [
+        dict(b, symbol=s, bids=[["0.00000999", "10000"]], asks=[["0.00001000", "10000"]])
+        for b in tape()
+    ]
+    result = sim(
+        rows, symbol=s, rules=r, quantity="10000", entry_limit="0.00001000", exit_limit="0.00000999"
+    )
+    assert result["state"] == state
+    if state == "CLOSED":
+        assert result["exit"]["filled"] == "10000"
+        assert D(result["netUSDT"]) == D("-0.00010000") - D("0.1999") * D("0.0004")
+    else:
+        assert result["reasons"] == ["INPUT_BELOW_VENUE_MINIMUM"]
+
+
+def test_sdk_snake_case_and_wrapped_filters_have_identical_execution():
+    import re
+
+    def snake(row):
+        return {re.sub(r"(?<!^)(?=[A-Z])", "_", k).lower(): v for k, v in row.items()}
+
+    sdk = snake(RULES)
+    sdk["filters"] = [{"actual_instance": snake(f)} for f in RULES["filters"]]
+    assert sim(rules=sdk) == sim()
+    assert sim(rules={**sdk, "contractType": "CURRENT_QUARTER"})["state"] == "REJECTED"

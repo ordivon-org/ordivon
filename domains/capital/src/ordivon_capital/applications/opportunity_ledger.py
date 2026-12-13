@@ -287,6 +287,8 @@ def register(
     latency_ms: int = 0,
     depth_fraction: str = "1",
     max_gap_ms: int = 2000,
+    *,
+    admit: Callable[[Plan], None] | None = None,
 ) -> dict:
     spec = plan(
         experiment,
@@ -309,6 +311,8 @@ def register(
         if rows:
             require(spec == rows[0]["spec"], "REGISTRATION_CONFLICT")
             return rows[0]
+        if admit:
+            admit(spec)
         at = _clock(db)
         require(at < entry_ms, "PAST_DECISION")
         return _event(db, oid, spec, at)

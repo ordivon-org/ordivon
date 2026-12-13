@@ -6,17 +6,17 @@ import signal
 import threading
 import time
 import uuid
-from pathlib import Path
+from urllib.parse import quote
 
 from websockets.sync.client import connect
 
-from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic
+from ordivon_capital.applications.usdm_screen import discover
+from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.markets.paper_network_binding import load_public_binding
-from ordivon_capital.markets.usdm_public import BINDING, SYMBOLS
+from ordivon_capital.markets.usdm_public import BINDING
 from ordivon_capital.markets.usdm_tape import (
     CHANNELS,
     ROOT,
-    archive_contracts,
     capacity,
     commit,
     health,
@@ -27,48 +27,56 @@ from ordivon_capital.markets.usdm_tape import (
 WS = ("binanceUsdmWs", "fstream.binance.com", "finance-binance-usdm-ws")
 
 
-def contracts(root, stop):
+class Roster:
+    names: frozenset[str] = frozenset()
+
+    def __call__(self):
+        return self.names
+
+
+def contracts(root, stop, active):
     db = writer(root)
+    db.executescript(selection.DDL)
+    due = 0
     while not stop.is_set():
-        try:
-            if not capacity(root):
-                health(db, "contracts", "DISK_RESERVE")
-                stop.wait(60)
-                continue
-            venue = BinancePerpPublic(sorted(SYMBOLS)[0], BINDING)
-            rows = venue._get("/fapi/v1/exchangeInfo")["symbols"]
-            records = {}
-            for row in rows:
-                s = row["symbol"]
-                if s in SYMBOLS:
-                    path = (
-                        Path(__file__).resolve().parents[3]
-                        / "config/equity_perp_paper"
-                        / (s + ".json")
-                    )
-                    cfg = json.loads(path.read_text())
-                    if cfg["symbol"] != s:
-                        raise ValueError("FEE_CONFIG")
-                    records[s] = dict(
-                        instrument=row,
-                        takerFee=cfg["taker_fee"],
-                        feeObservedMs=cfg["fees_observed_at_ms"],
-                    )
-            archive_contracts(db, time.time_ns(), records)
-            health(db, "contracts", "READY")
-            stop.wait(900)
-        except Exception as exc:
-            health(db, "contracts", "BACKOFF", type(exc).__name__)
+        now = time.time_ns() // 1000000
+        if not capacity(root):
+            health(db, "contracts", "DISK_RESERVE")
             stop.wait(60)
+            continue
+        current = selection.latest(db, now)
+        if current:
+            active.names = frozenset(selection.active(db, current, now))
+        if time.monotonic() >= due:
+            try:
+                ns, snapshot, records = discover()
+                selection.publish(db, ns, snapshot, records)
+                active.names = frozenset(selection.active(db, snapshot, ns // 1000000))
+                health(db, "contracts", "READY")
+                due = time.monotonic() + snapshot["policy"]["refreshSec"]
+            except Exception as exc:
+                health(db, "contracts", "BACKOFF", type(exc).__name__)
+                due = time.monotonic() + 65
+        stop.wait(1)
     db.close()
 
 
-def capture(root, source, stop):
+def channels(symbols, source):
+    return [s.lower() + "@" + key for s in sorted(symbols) for key in CHANNELS[source]]
+
+
+def capture(root, source, stop, active):
     db = writer(root)
-    streams = [sym.lower() + "@" + key for sym in sorted(SYMBOLS) for key in CHANNELS[source]]
-    url = f"wss://fstream.binance.com/{source}/stream?streams=" + "/".join(streams)
     failures = 0
     while not stop.is_set():
+        symbols = active()
+        if not symbols:
+            health(db, source, "WAITING_FOR_UNIVERSE")
+            stop.wait(1)
+            continue
+        url = f"wss://fstream.binance.com/{source}/stream?streams=" + quote(
+            "/".join(channels(symbols, source)), safe="/@"
+        )
         epoch = uuid.uuid4().hex
         rows = []
         try:
@@ -89,7 +97,46 @@ def capture(root, source, stop):
             ) as ws:
                 started = flushed = seen = time.monotonic()
                 health(db, source, "RECEIVING", epoch)
+                epochs = {s: epoch for s in symbols}
+                for s in symbols:
+                    health(db, source + ":" + s, "RECEIVING", epoch)
+                pending = {}
+                request_id = 0
+                check = started
                 while not stop.is_set() and time.monotonic() - started < 23 * 3600:
+                    if time.monotonic() >= check:
+                        check = time.monotonic() + 0.5
+                        desired = active()
+                        if not desired:
+                            break
+                        if pending and min(pending.values()) < time.monotonic():
+                            raise TimeoutError("SUBSCRIPTION_ACK")
+                        if symbols != desired and not pending:
+                            commit(db, source, epoch, rows)
+                            for op, names in (
+                                ("UNSUBSCRIBE", symbols - desired),
+                                ("SUBSCRIBE", desired - symbols),
+                            ):
+                                if names:
+                                    request_id += 1
+                                    pending[request_id] = time.monotonic() + 10
+                                    ws.send(
+                                        json.dumps(
+                                            dict(
+                                                method=op,
+                                                params=channels(names, source),
+                                                id=request_id,
+                                            ),
+                                            ensure_ascii=False,
+                                        )
+                                    )
+                            for s in symbols - desired:
+                                epochs.pop(s)
+                                health(db, source + ":" + s, "PAUSED")
+                            for s in desired - symbols:
+                                epochs[s] = uuid.uuid4().hex
+                                health(db, source + ":" + s, "RECEIVING", epochs[s])
+                            symbols = desired
                     try:
                         raw = ws.recv(timeout=0.5)
                     except TimeoutError:
@@ -98,9 +145,18 @@ def capture(root, source, stop):
                         ns = time.time_ns()
                         seen = time.monotonic()
                         packet = json.loads(raw)
-                        if packet["stream"] not in streams:
-                            raise ValueError("UNKNOWN_STREAM")
-                        identity(source, packet)
+                        if "id" in packet:
+                            if (
+                                packet["id"] not in pending
+                                or packet.get("result", False) is not None
+                            ):
+                                raise ValueError("SUBSCRIPTION_FAILED")
+                            del pending[packet["id"]]
+                            continue
+                        symbol = identity(source, packet)[2]["s"]
+                        if symbol not in epochs:
+                            continue
+                        packet["_epoch"] = epochs[symbol]
                         rows.append([ns, time.monotonic_ns(), packet])
                         failures = 0
                     if time.monotonic() - flushed >= 1 or len(rows) >= 2048:
@@ -128,10 +184,16 @@ def main():
     with (ROOT / "owner.lock").open("a") as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         writer(ROOT).close()
-        jobs = [threading.Thread(target=capture, args=(ROOT, source, stop)) for source in CHANNELS]
+        active = Roster()
+        jobs = [
+            threading.Thread(target=capture, args=(ROOT, source, stop, active))
+            for source in CHANNELS
+        ]
         from ordivon_capital.markets.usdm_prints import collect
 
-        jobs.extend(threading.Thread(target=fn, args=(ROOT, stop)) for fn in (contracts, collect))
+        jobs.extend(
+            threading.Thread(target=fn, args=(ROOT, stop, active)) for fn in (contracts, collect)
+        )
         for job in jobs:
             job.start()
         while not stop.wait(1):

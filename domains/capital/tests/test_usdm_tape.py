@@ -72,7 +72,7 @@ def contracts(db):
         T * MS - 1,
         {
             s: dict(instrument=rules(s), takerFee="0.0004", feeObservedMs=T - 500)
-            for s in tape.SYMBOLS
+            for s in ("QQQUSDT", "SPYUSDT", "UVXYUSDT")
         },
     )
 

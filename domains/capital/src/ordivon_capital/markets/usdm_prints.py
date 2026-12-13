@@ -1,5 +1,6 @@
 """Unsigned USD-M individual market trades. First local receipt is immutable per symbol and id."""
 
+import hashlib
 import json
 import logging
 import shutil
@@ -7,17 +8,21 @@ import sqlite3
 import subprocess
 import threading
 import time
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from decimal import InvalidOperation
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Literal, TypedDict
+from urllib.parse import urlencode
 
 from ordivon_capital.markets.equity_perp_paper_feed import AUTHORITY
 from ordivon_capital.markets.equity_perp_product import number, require
 from ordivon_capital.markets.paper_network_binding import load_public_binding
-from ordivon_capital.markets.usdm_public import BINDING, DISK_RESERVE, SYMBOLS
+from ordivon_capital.markets.usdm_public import BINDING, DISK_RESERVE, SYMBOLS, valid_symbol
 
 N = 10**9
+REQUEST_INTERVAL_NS = N // 2
 PERIOD = 5
 STALE = 20
 WEIGHT_FLOOR = 2000
@@ -25,11 +30,35 @@ DB = "prints.sqlite"
 LOG = logging.getLogger(__name__)
 
 
+class PollDiagnostics(TypedDict):
+    lastPollIntervalMs: int | None
+    crossPageGapCount: int
+    lastCrossPageFirstId: int | None
+    lastCrossPageLastId: int | None
+    lastCrossPageKind: Literal["RESUMED", "FULL_PAGE", "SHORT_PAGE"] | None
+    lastPageInternalMissingIds: int
+    resumeCount: int
+    lastPageResumed: bool
+
+
+def _empty_diagnostics() -> PollDiagnostics:
+    return PollDiagnostics(
+        lastPollIntervalMs=None,
+        crossPageGapCount=0,
+        lastCrossPageFirstId=None,
+        lastCrossPageLastId=None,
+        lastCrossPageKind=None,
+        lastPageInternalMissingIds=0,
+        resumeCount=0,
+        lastPageResumed=False,
+    )
+
+
 def _space(root: Path) -> bool:
     return shutil.disk_usage(root).free > DISK_RESERVE + (16 << 20)
 
 
-def _open(root: Path) -> sqlite3.Connection:
+def _open(root: Path, symbols: Iterable[str] = SYMBOLS) -> sqlite3.Connection:
     db = sqlite3.connect(root / DB, timeout=2)
     db.row_factory = sqlite3.Row
     try:
@@ -47,15 +76,47 @@ def _open(root: Path) -> sqlite3.Connection:
           lastPollNs INTEGER NOT NULL DEFAULT 0,nextPollNs INTEGER NOT NULL DEFAULT 0,
           weight1m INTEGER,failures INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'STARTING'
         );
+        CREATE TABLE IF NOT EXISTS print_metrics(
+            symbol TEXT PRIMARY KEY,paused INTEGER NOT NULL DEFAULT 0,
+            lastPollIntervalMs INTEGER,crossPageGapCount INTEGER NOT NULL DEFAULT 0,
+            lastCrossPageFirstId INTEGER,lastCrossPageLastId INTEGER,lastCrossPageKind TEXT,
+            lastPageInternalMissingIds INTEGER NOT NULL DEFAULT 0,
+            resumeCount INTEGER NOT NULL DEFAULT 0,lastPageResumed INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT OR IGNORE INTO print_metrics(symbol) SELECT symbol FROM stream;
+        CREATE TABLE IF NOT EXISTS poll_gate(
+            gate INTEGER PRIMARY KEY CHECK (gate=1),
+            nextRequestNs INTEGER NOT NULL, blockUntilNs INTEGER NOT NULL, reason TEXT NOT NULL
+        );
         """)
         with db:
-            db.executemany(
-                "INSERT OR IGNORE INTO stream(symbol) VALUES(?)", [(s,) for s in SYMBOLS]
+            # Carry a pre-upgrade provider hold to symbols not present at startup.
+            db.execute(
+                """INSERT OR IGNORE INTO poll_gate
+                SELECT 1,0,nextPollNs,state FROM stream WHERE state IN
+                    ('IP_BANNED','RATE_LIMITED','WEIGHT_BACKOFF') OR weight1m>=?
+                ORDER BY nextPollNs DESC LIMIT 1""",
+                (WEIGHT_FLOOR,),
             )
+            db.execute("INSERT OR IGNORE INTO poll_gate VALUES(1,0,0,'STARTING')")
+            _subscribe(db, symbols)
         return db
     except Exception:
         db.close()
         raise
+
+
+def _subscribe(db: sqlite3.Connection, symbols: Iterable[str]) -> None:
+    names = frozenset(symbols)
+    require(all(valid_symbol(s) for s in names), "INVALID_SYMBOL")
+    now = time.time_ns()
+    db.executemany(
+        """INSERT OR IGNORE INTO stream(symbol,nextPollNs,state)
+        SELECT ?,blockUntilNs,CASE WHEN blockUntilNs>? THEN reason ELSE 'STARTING' END
+        FROM poll_gate WHERE gate=1""",
+        ((s, now) for s in names),
+    )
+    db.executemany("INSERT OR IGNORE INTO print_metrics(symbol) VALUES(?)", ((s,) for s in names))
 
 
 def _ro(root: Path) -> sqlite3.Connection:
@@ -65,7 +126,10 @@ def _ro(root: Path) -> sqlite3.Connection:
     return db
 
 
-def status(root: Path) -> dict[str, dict]:
+def status(root: Path, symbols: Iterable[str] | None = None) -> dict[str, dict]:
+    exists = (root / DB).exists()
+    names = frozenset(symbols) if symbols is not None else (() if exists else SYMBOLS)
+    require(all(valid_symbol(s) for s in names), "INVALID_SYMBOL")
     out = {
         s: dict(
             count=0,
@@ -79,14 +143,28 @@ def status(root: Path) -> dict[str, dict]:
             weight1m=None,
             failures=0,
             state="UNINITIALIZED",
+            **_empty_diagnostics(),
         )
-        for s in sorted(SYMBOLS)
+        for s in sorted(names)
     }
     try:
-        if (root / DB).exists():
+        if exists:
             with closing(_ro(root)) as db:
-                for r in db.execute("SELECT * FROM stream"):
-                    d = dict(r)
+                db.execute("BEGIN")
+                has_metrics = db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='print_metrics'"
+                ).fetchone()
+                rows = db.execute(
+                    "SELECT * FROM stream LEFT JOIN print_metrics USING(symbol)"
+                    if has_metrics
+                    else "SELECT * FROM stream"
+                )
+                for r in rows:
+                    if symbols is not None and r["symbol"] not in out:
+                        continue
+                    d = {**_empty_diagnostics(), **dict(r)}
+                    d.pop("paused", None)
+                    d["lastPageResumed"] = bool(d["lastPageResumed"])
                     out[d.pop("symbol")] = d
                     d["gaps"] = d["lastId"] - d["firstId"] + 1 - d["count"] if d["count"] else 0
                     now = time.time_ns()
@@ -112,7 +190,7 @@ def read(
     root: Path, symbol: str, start_ns: int, end_ns: int, limit: int, after_id: int | None = None
 ) -> list[dict]:
     require(
-        symbol in SYMBOLS
+        valid_symbol(symbol)
         and all(type(v) is int for v in (start_ns, end_ns, limit))
         and 0 <= start_ns < end_ns <= 2**63 - 1
         and 1 <= limit <= 10000
@@ -135,6 +213,35 @@ def read(
         ]
 
 
+def _diagnose(
+    db: sqlite3.Connection, previous: sqlite3.Row, received: int, ids: list[int] | None = None
+) -> bool:
+    """Record ID discontinuities, not inferred missing fills. None reuses the identical page."""
+    s = previous["symbol"]
+    prior = previous["lastPollNs"]
+    interval = (received - prior) // 1_000_000 if prior else None
+    paused = db.execute("SELECT paused FROM print_metrics WHERE symbol=?", (s,)).fetchone()[0]
+    resumed = bool(paused and prior)
+    first = last = kind = internal = None
+    if ids:
+        internal = ids[-1] - ids[0] + 1 - len(ids)
+        high = previous["lastId"]
+        if high is not None and ids[0] > high + 1:
+            first, last = high + 1, ids[0] - 1
+            kind = "RESUMED" if resumed else "FULL_PAGE" if len(ids) == 1000 else "SHORT_PAGE"
+    db.execute(
+        """UPDATE print_metrics SET paused=0,
+        lastPollIntervalMs=?,lastPageResumed=?,resumeCount=resumeCount+?,
+        lastPageInternalMissingIds=coalesce(?,lastPageInternalMissingIds),
+        crossPageGapCount=crossPageGapCount+?,
+        lastCrossPageFirstId=coalesce(?,lastCrossPageFirstId),
+        lastCrossPageLastId=coalesce(?,lastCrossPageLastId),
+        lastCrossPageKind=coalesce(?,lastCrossPageKind) WHERE symbol=?""",
+        (interval, resumed, resumed, internal, kind is not None, first, last, kind, s),
+    )
+    return resumed
+
+
 def _store(
     db: sqlite3.Connection,
     s: str,
@@ -145,9 +252,11 @@ def _store(
     started: int | None = None,
 ) -> None:
     require(
-        s in SYMBOLS and isinstance(rows, list) and 0 < len(rows) <= 1000, "INVALID_RECENT_TRADES"
+        valid_symbol(s) and isinstance(rows, list) and 0 < len(rows) <= 1000,
+        "INVALID_RECENT_TRADES",
     )
     ticks = {}
+    times = {}
     for r in rows:
         i = r["id"]
         require(
@@ -164,22 +273,25 @@ def _store(
         )
         body = json.dumps(r, sort_keys=True, separators=(",", ":"), allow_nan=False)
         require(ticks.setdefault(i, body) == body, "ID_CONFLICT")
+        times[i] = r["time"]
     ids = sorted(ticks)
     with db:
         db.execute("BEGIN IMMEDIATE")
         st = db.execute("SELECT * FROM stream WHERE symbol=?", (s,)).fetchone()
+        require(st is not None, "UNREGISTERED_SYMBOL")
         require(st["lastPollNs"] <= received, "CLOCK_REGRESSION")
         have = {
             row[0]: row[1]
             for row in db.execute(
-                "SELECT id,body FROM ticks WHERE symbol=? AND id BETWEEN ? AND ?",
-                (s, ids[0], ids[-1]),
+                f"SELECT id,body FROM ticks WHERE symbol=? AND id IN ({','.join('?' for _ in ids)})",
+                (s, *ids),
             )
         }
         first = st["firstId"]
         high = st["lastId"]
         last_ms = st["lastTradeMs"]
-        delayed = received - st["lastPollNs"] > STALE * N or st["failures"] > 0
+        resumed = _diagnose(db, st, received, ids)
+        delayed = resumed or received - st["lastPollNs"] > STALE * N or st["failures"] > 0
         new = []
         for i in ids:
             if i in have:
@@ -197,7 +309,7 @@ def _store(
             if high is not None:
                 high = max(i, high)
         if st["lastId"] is None or ids[-1] > st["lastId"]:
-            last_ms = json.loads(ticks[ids[-1]])["time"]
+            last_ms = times[ids[-1]]
         high = high if high is not None else ids[-1]
         first = min(ids[0], first) if first is not None else ids[0]
         db.executemany("INSERT INTO ticks VALUES(?,?,?,?,?)", new)
@@ -217,10 +329,17 @@ def _store(
             ),
         )
         if weight is not None and weight >= WEIGHT_FLOOR:
-            db.execute(
-                "UPDATE stream SET state='WEIGHT_BACKOFF',nextPollNs=max(nextPollNs,?)",
-                (received + 62 * N,),
-            )
+            _hold(db, "WEIGHT_BACKOFF", received + 62 * N)
+
+
+def _hold(db: sqlite3.Connection, reason: str, until: int) -> None:
+    db.execute(
+        """UPDATE poll_gate SET reason=?,blockUntilNs=?
+        WHERE gate=1 AND blockUntilNs<=?""",
+        (reason, until, until),
+    )
+    db.execute("""UPDATE stream SET state=(SELECT reason FROM poll_gate WHERE gate=1),
+        nextPollNs=max(nextPollNs,(SELECT blockUntilNs FROM poll_gate WHERE gate=1))""")
 
 
 def _failure(
@@ -237,10 +356,8 @@ def _failure(
         if state in ("RATE_LIMITED", "IP_BANNED") or (
             weight is not None and weight >= WEIGHT_FLOOR
         ):
-            db.execute(
-                "UPDATE stream SET state=?,nextPollNs=max(nextPollNs,?)",
-                (state, now + max(62, backoff) * N),
-            )
+            reason = state if state in ("RATE_LIMITED", "IP_BANNED") else "WEIGHT_BACKOFF"
+            _hold(db, reason, now + max(62, backoff) * N)
 
 
 def _retry_after(raw: str, default: int) -> int:
@@ -253,7 +370,7 @@ def _retry_after(raw: str, default: int) -> int:
 
 
 def _fetch(s: str) -> tuple[int, dict[str, str], bytes]:
-    require(s in SYMBOLS, "INVALID_SYMBOL")
+    require(valid_symbol(s), "INVALID_SYMBOL")
     proxy = load_public_binding(BINDING, (AUTHORITY,))["authorities"][AUTHORITY[0]]["proxy"]
     resp = subprocess.run(
         [
@@ -274,7 +391,7 @@ def _fetch(s: str) -> tuple[int, dict[str, str], bytes]:
             "--suppress-connect-headers",
             "-D",
             "-",
-            f"https://fapi.binance.com/fapi/v1/trades?symbol={s}&limit=1000",
+            "https://fapi.binance.com/fapi/v1/trades?" + urlencode({"symbol": s, "limit": 1000}),
         ],
         check=True,
         timeout=8,
@@ -290,14 +407,12 @@ def _fetch(s: str) -> tuple[int, dict[str, str], bytes]:
     return code, parsed, body
 
 
-def _poll(db: sqlite3.Connection, s: str, root: Path) -> None:
+def _poll(db: sqlite3.Connection, s: str, root: Path, seen: dict[str, bytes] | None = None) -> None:
     weight = None
     try:
         started = time.time_ns()
         code, headers, body = _fetch(s)
         now = time.time_ns()
-        if not _space(root):
-            return
         raw = headers.get("x-mbx-used-weight-1m", "")
         if raw.isdigit() and len(raw) <= 9:
             weight = int(raw)
@@ -306,8 +421,31 @@ def _poll(db: sqlite3.Connection, s: str, root: Path) -> None:
             _failure(db, s, "RATE_LIMITED" if code == 429 else "IP_BANNED", now, wait, weight)
         elif code != 200:
             _failure(db, s, "HTTP_" + str(code), now, weight=weight)
+        elif not _space(root):
+            if weight is not None and weight >= WEIGHT_FLOOR:
+                with db:
+                    _hold(db, "WEIGHT_BACKOFF", now + 62 * N)
+            return
         else:
-            _store(db, s, json.loads(body), now, weight, started=started)
+            key = hashlib.sha256(body).digest()
+            if seen is not None and seen.get(s) == key:
+                # The same validated immutable response only changes the heartbeat.
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    previous = db.execute("SELECT * FROM stream WHERE symbol=?", (s,)).fetchone()
+                    _diagnose(db, previous, now)
+                    updated = db.execute(
+                        """UPDATE stream SET lastPollNs=?,nextPollNs=?,
+                        weight1m=?,failures=0,state='OK' WHERE symbol=? AND lastPollNs<=?""",
+                        (now, max(now, started + PERIOD * N), weight, s, now),
+                    )
+                    require(updated.rowcount == 1, "CLOCK_REGRESSION")
+                    if weight is not None and weight >= WEIGHT_FLOOR:
+                        _hold(db, "WEIGHT_BACKOFF", now + 62 * N)
+            else:
+                _store(db, s, json.loads(body), now, weight, started=started)
+                if seen is not None:
+                    seen[s] = key
     except OSError, subprocess.SubprocessError:
         _failure(db, s, "TRANSPORT_ERROR", time.time_ns())
     except RuntimeError:
@@ -325,26 +463,63 @@ def _poll(db: sqlite3.Connection, s: str, root: Path) -> None:
         _failure(db, s, reason, time.time_ns(), weight=weight)
 
 
-def collect(root: Path, stop: threading.Event) -> None:
-    """One staggered poll per symbol every five seconds. No catch-up bursts after a stall."""
+def _reserve(db: sqlite3.Connection, names: frozenset[str]) -> tuple[str | None, float]:
+    if not names:
+        return None, 1.0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        symbol, due = db.execute(
+            f"""SELECT symbol,nextPollNs FROM stream
+            WHERE symbol IN ({",".join("?" for _ in names)})
+            ORDER BY nextPollNs,symbol LIMIT 1""",
+            tuple(names),
+        ).fetchone()
+        gate = db.execute(
+            "SELECT max(nextRequestNs,blockUntilNs) FROM poll_gate WHERE gate=1"
+        ).fetchone()[0]
+        now = time.time_ns()
+        wait = max(due, gate) - now
+        if wait > 0:
+            return None, min(1.0, wait / N)
+        # Reserve both clocks before sending. Restart cannot create a burst.
+        db.execute(
+            "UPDATE poll_gate SET nextRequestNs=? WHERE gate=1", (now + REQUEST_INTERVAL_NS,)
+        )
+        db.execute("UPDATE stream SET nextPollNs=? WHERE symbol=?", (now + PERIOD * N, symbol))
+        return symbol, 0.0
+
+
+def collect(root: Path, stop: threading.Event, active: Callable[[], frozenset[str]]) -> None:
+    """Select a due member of the current public scope after each poll or wait."""
     while not stop.is_set():
         try:
             root.mkdir(parents=True, exist_ok=True)
             if not _space(root):
                 stop.wait(30)
                 continue
-            with closing(_open(root)) as db:
+            with closing(_open(root, ())) as db:
+                names = frozenset(
+                    r[0] for r in db.execute("SELECT symbol FROM print_metrics WHERE paused=0")
+                )
+                seen = {}
                 while not stop.is_set() and _space(root):
-                    symbol, due = db.execute(
-                        "SELECT symbol,nextPollNs FROM stream ORDER BY nextPollNs,symbol LIMIT 1"
-                    ).fetchone()
-                    wait = (due - time.time_ns()) / N
-                    if wait > 0:
-                        stop.wait(min(wait, 30))
+                    current = frozenset(active())
+                    if current != names:
+                        with db:
+                            db.executemany(
+                                "UPDATE print_metrics SET paused=1 WHERE symbol=?",
+                                ((s,) for s in names - current),
+                            )
+                            _subscribe(db, current - names)
+                        seen = {s: key for s, key in seen.items() if s in current}
+                        names = current
+                    symbol, wait = _reserve(db, names)
+                    if symbol is None:
+                        stop.wait(wait)
                         continue
                     started = time.monotonic()
-                    _poll(db, symbol, root)
-                    stop.wait(max(0, PERIOD / len(SYMBOLS) - (time.monotonic() - started)))
+                    _poll(db, symbol, root, seen)
+                    stop.wait(max(0, REQUEST_INTERVAL_NS / N - (time.monotonic() - started)))
         except (OSError, sqlite3.Error) as exc:
             LOG.warning("USDM_PRINT_STORE_UNAVAILABLE %s", type(exc).__name__)
             stop.wait(10)

@@ -1,0 +1,18 @@
+{
+  "notionalUSDT": "100",
+  "minDailyQuoteUSDT": "1000000",
+  "minDailyTrades": 5000,
+  "maxSpreadBps": "8",
+  "minTopPerSideUSDT": "100",
+  "maxQuoteAgeMs": 60000,
+  "maxTickerAgeMs": 180000,
+  "refreshSec": 300,
+  "maxAgeSec": 900,
+  "slots": 10,
+  "continuity": [
+    "QQQUSDT",
+    "SPYUSDT",
+    "UVXYUSDT"
+  ],
+  "paperTakerFee": "0.0005"
+}

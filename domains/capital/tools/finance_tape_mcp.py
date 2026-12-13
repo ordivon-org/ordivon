@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from finance_opportunity_mcp import register_opportunities
+from finance_universe_mcp import Counts, Selection, Symbol, register_universe
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[1]
-Symbol = Literal["QQQUSDT", "SPYUSDT", "UVXYUSDT"]
 Kind = Literal["depth20@100ms", "depth@100ms", "bookTicker", "aggTrade", "trade"]
 Timestamp = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
 
@@ -44,6 +44,14 @@ class Poll(BaseModel, extra="allow"):
     count: int
     firstId: int | None
     lastId: int | None
+    lastPollIntervalMs: int | None = None
+    crossPageGapCount: int = 0
+    lastCrossPageKind: Literal["RESUMED", "FULL_PAGE", "SHORT_PAGE"] | None = None
+    lastCrossPageFirstId: int | None = None
+    lastCrossPageLastId: int | None = None
+    lastPageInternalMissingIds: int = 0
+    resumeCount: int = 0
+    lastPageResumed: bool = False
     lastPollNs: str
     nextPollNs: str
     lastTradeMs: int | None
@@ -66,6 +74,9 @@ class Status(BaseModel, extra="allow"):
     collectorRunning: bool
     streams: dict[str, Stream]
     trades: dict[str, Poll]
+    selected: dict[str, Selection]
+    screenState: str
+    screenCounts: Counts | None
     workers: dict[str, Health]
     latestContractNs: str | None
     issues: list[str]
@@ -105,7 +116,7 @@ def request(operation, **params):
         PYTHONDONTWRITEBYTECODE="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    if operation not in {"read", "status", "replay"}:
+    if operation not in {"read", "status", "replay", "universe", "focus"}:
         if not os.getenv("ORDIVON_RESEARCH_DSN"):
             raise ValueError("RESEARCH_PG_UNCONFIGURED")
         env["ORDIVON_RESEARCH_DSN"] = os.environ["ORDIVON_RESEARCH_DSN"]
@@ -128,6 +139,7 @@ def request(operation, **params):
 
 
 def register_tape(server):
+    register_universe(server, request)
     register_opportunities(server, request)
     read = ToolAnnotations(read_only_hint=True, open_world_hint=False, destructive_hint=False)
 

@@ -13,10 +13,12 @@ from itertools import islice
 import psycopg
 
 from ordivon_capital.markets import usdm_prints as prints
+from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.markets.equity_perp_product import require
-from ordivon_capital.markets.usdm_public import DISK_RESERVE, SYMBOLS
-from ordivon_capital.research.execution_realism import replay_ioc
+from ordivon_capital.markets.usdm_public import DISK_RESERVE, parse_product, valid_symbol
+from ordivon_capital.markets.usdm_universe import Policy, economics
+from ordivon_capital.research.execution_realism import PaperOrder, replay_ioc
 from ordivon_capital.research.opportunity_execution import plan
 
 MS = 1000000
@@ -96,7 +98,8 @@ def replay(spec, root=tape.ROOT):
 
 def read_tape(root, symbol, kind, start_ns, end_ns, limit=10, after_id=None):
     require(
-        symbol in SYMBOLS and 0 < start_ns < end_ns < 2**63 and 1 <= limit <= 100, "INVALID_WINDOW"
+        valid_symbol(symbol) and 0 < start_ns < end_ns < 2**63 and 1 <= limit <= 100,
+        "INVALID_WINDOW",
     )
     if kind == "trade":
         records = prints.read(root, symbol, start_ns, end_ns, limit + 1, after_id)
@@ -155,7 +158,8 @@ def owner_running(root):
 
 def tape_status(root):
     now = time.time_ns()
-    trade = prints.status(root)
+    snapshot = None
+    selected = {}
     running = owner_running(root)
     blocks = [] if running else ["COLLECTOR_OFFLINE"]
     if not (root / "tape.sqlite").exists():
@@ -172,7 +176,17 @@ def tape_status(root):
         result = tape.status(root, now)
         if not tape.capacity(root):
             blocks.append("DISK_RESERVE")
-    for symbol in sorted(SYMBOLS):
+        with closing(tape.reader(root)) as db:
+            snapshot = selection.latest(db, now // MS)
+            selected = selection.active(db, snapshot, now // MS)
+        result["streams"] = {
+            k: v for k, v in result["streams"].items() if k.split("@")[0].upper() in selected
+        }
+        result["workers"] = {k: v for k, v in result["workers"].items() if ":" not in k}
+    trade = prints.status(root, selected)
+    if not snapshot or snapshot["state"] != "CURRENT":
+        blocks.append("UNIVERSE_UNAVAILABLE")
+    for symbol in sorted(selected):
         if trade[symbol]["state"] != "OK":
             blocks.append(symbol + ":" + trade[symbol]["state"])
         for suffix in tape.EVENTS:
@@ -188,11 +202,147 @@ def tape_status(root):
         nowNs=str(now),
         collectorRunning=running,
         trades=trade,
+        selected=selected,
+        screenState=snapshot["state"] if snapshot else "UNAVAILABLE",
+        screenCounts=snapshot["counts"] if snapshot else None,
         issues=blocks,
         totalBytes=sum(p.stat().st_size for p in root.glob("*.sqlite*") if p.is_file()),
         financialWrites=False,
         tradePollSeconds=prints.PERIOD,
         depthCadenceMs=100,
+    )
+
+
+def reserve(root, spec):
+    symbol = spec["symbol"]
+    require(owner_running(root) and tape.capacity(root), "COLLECTOR_OFFLINE")
+    with (
+        closing(
+            sqlite3.connect((root / "tape.sqlite").as_uri() + "?mode=rw", uri=True, timeout=4)
+        ) as db,
+        db,
+    ):
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time_ns()
+        require(spec["entry_ms"] > now // MS, "PAST_DECISION")
+        snapshot = selection.latest(db, now // MS)
+        require(snapshot and snapshot["state"] == "CURRENT", "SCREEN_UNAVAILABLE")
+        row = next((e for e in snapshot["products"] if e["symbol"] == symbol), None)
+        require(row and row["eligible"], "EXCLUDED_BY_SCREEN")
+        require(symbol in selection.active(db, snapshot, now // MS), "REQUEST_FOCUS_FIRST")
+        depth = tape.status(root, now)["streams"].get(symbol.lower() + "@depth20@100ms")
+        require(depth and depth["state"] == "CURRENT", "WAIT_FOR_FRESH_DEPTH")
+        contract = tape.contract_at(root, symbol, now)
+        require(contract["digest"] == snapshot["contractDigest"], "CONTRACT_CHANGED")
+        product = parse_product(contract["instrument"])
+        for key in ("entry_limit", "exit_limit"):
+            PaperOrder(
+                symbol, spec["side"], spec["quantity"], spec[key], key == "entry_limit"
+            ).check(product)
+        # The ranked snapshot may be several minutes old. Recheck both sides at admission.
+        last = depth["received_ns"]
+        with closing(tape.scan(root, symbol, "depth20@100ms", last, last + 1)) as frames:
+            observed = next(
+                (
+                    x
+                    for x in frames
+                    if x["update_id"] == depth["update_id"] and x["epoch"] == depth["epoch"]
+                ),
+                None,
+            )
+        require(
+            observed and observed["data"]["b"] and observed["data"]["a"], "MISSING_DECISION_BOOK"
+        )
+        book = observed["data"]
+        checks = economics(
+            product,
+            dict(
+                quoteVolume=row["quoteVolume"], count=row["tradeCount"], closeTime=row["tickerMs"]
+            ),
+            dict(
+                bidPrice=book["b"][0][0],
+                bidQty=book["b"][0][1],
+                askPrice=book["a"][0][0],
+                askQty=book["a"][0][1],
+                time=book["E"],
+            ),
+            now // MS,
+            Policy(**snapshot["policy"]),
+        )
+        require(not set(checks["reasons"]) - {"STALE_TICKER"}, "LIQUIDITY_CHANGED")
+        end = spec["exit_ms"] + spec["latency_ms"] + spec["max_gap_ms"] + 3000
+        db.execute(
+            """INSERT INTO holds VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET
+                      until_ms=max(until_ms,excluded.until_ms)""",
+            (symbol, end),
+        )
+
+
+def universe(
+    root, symbol=None, kind=None, eligible=None, active_only=False, at_ms=None, limit=20, offset=0
+):
+    now = time.time_ns()
+    require(
+        type(limit) is int and 1 <= limit <= 100 and type(offset) is int and offset >= 0,
+        "INVALID_PAGE",
+    )
+    require(
+        at_ms is None or (type(at_ms) is int and 0 < at_ms <= now // MS and not active_only),
+        "INVALID_AS_OF",
+    )
+    with closing(tape.reader(root)) as db:
+        db.execute("BEGIN")
+        snap = selection.latest(db, now // MS, at_ms)
+        require(snap, "NO_SCREEN")
+        current = snap["state"] == "CURRENT"
+        selected = selection.active(db, snap, now // MS) if at_ms is None else {}
+        leases = selection.leases(db, now // MS) if at_ms is None else {}
+    running = at_ms is None and owner_running(root)
+    streams = tape.status(root, now)["streams"] if running else {}
+    trades = prints.status(root, selected) if running else {}
+    rows = []
+    for r in snap.pop("products"):
+        s = r["symbol"]
+        if (
+            (symbol and s != symbol)
+            or (kind and r["kind"] != kind)
+            or (eligible is not None and r["eligible"] != eligible)
+            or (active_only and s not in selected)
+        ):
+            continue
+        depth = streams.get(s.lower() + "@depth20@100ms", {}).get("state")
+        if not current:
+            action = "REFRESH" if at_ms is None else "HISTORICAL"
+        elif not r["eligible"]:
+            action = "EXCLUDED"
+        elif not running:
+            action = "COLLECTOR_OFFLINE"
+        elif s not in selected:
+            action = "REQUEST_FOCUS"
+        elif depth != "CURRENT":
+            action = "WAIT_FOR_DEPTH"
+        else:
+            action = "PAPER_IOC"
+        rows.append(
+            dict(
+                **r,
+                capture=selected.get(s),
+                reservedUntilMs=leases.get(s),
+                depthState=depth if s in selected else None,
+                tradeState=trades.get(s, {}).get("state"),
+                nextAction=action,
+            )
+        )
+    end = offset + limit
+    return dict(
+        **snap,
+        selected=selected,
+        matched=len(rows),
+        entries=rows[offset:end],
+        nextOffset=end if end < len(rows) else None,
+        financialWrites=False,
+        scope="USDT_LINEAR_PAPER_IOC",
+        liveAuthorization="NOT_EVALUATED",
     )
 
 
@@ -235,6 +385,10 @@ def sweep(db):
 def execute(operation, p):
     if operation == "status":
         return tape_status(tape.ROOT)
+    if operation == "universe":
+        return universe(tape.ROOT, **p)
+    if operation == "focus":
+        return selection.focus(tape.ROOT, now=time.time_ns() // MS, **p)
     if operation == "read":
         args = dict(p)
         for k in ("start_ns", "end_ns"):
@@ -266,7 +420,9 @@ def execute(operation, p):
             query=ledger.query,
             list_registrations=ledger.list_registrations,
             inspect_registration=ledger.inspect_registration,
-            register=ledger.register,
+            register=lambda db, **params: ledger.register(
+                db, **params, admit=lambda spec: reserve(tape.ROOT, spec)
+            ),
         )
         require(operation in ops, "UNKNOWN_OPERATION")
         return ops[operation](db, **p)

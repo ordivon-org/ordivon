@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from typing import Annotated, Literal, NotRequired, TypedDict
 
+from finance_universe_mcp import Symbol
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, computed_field, with_config
 
@@ -10,7 +11,6 @@ from ordivon_capital.research.execution_realism import Replay, State
 from ordivon_capital.research.opportunity import Side, Window
 from ordivon_capital.research.opportunity_execution import Plan
 
-Symbol = Literal["QQQUSDT", "SPYUSDT", "UVXYUSDT"]
 Key = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
 Amount = Annotated[str, Field(pattern=r"^[0-9]{1,12}(\.[0-9]{1,8})?$")]
 Ratio = Annotated[str, Field(pattern=r"^[0-9]{1,12}(\.[0-9]{1,16})?$")]

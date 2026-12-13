@@ -149,6 +149,8 @@ class Catalog(EffectPolicy):
     products: list[Product]
     actions: list[Action]
     paperEquityPerpetuals: list[PaperRun]
+    paperIocDiscovery: Literal["finance_universe"] = "finance_universe"
+    publicSubscription: Literal["finance_universe_focus"] = "finance_universe_focus"
 
 
 @server.tool()

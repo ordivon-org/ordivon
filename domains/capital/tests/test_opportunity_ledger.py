@@ -147,11 +147,12 @@ def test_reconstruct_idempotent_then_reject_corrupt_pg(monkeypatch, connect):
 
 def simulate(spec, action="CLOSED"):
     t, u = spec["entry_ms"], spec["exit_ms"]
+    symbol = spec["symbol"]
     rules = dict(
-        symbol=SYM,
+        symbol=symbol,
         status="TRADING",
-        contractType="TRADIFI_PERPETUAL",
-        underlyingType="EQUITY",
+        contractType="TRADIFI_PERPETUAL" if symbol in UNIVERSE else "PERPETUAL",
+        underlyingType="EQUITY" if symbol in UNIVERSE else "COIN",
         marginAsset="USDT",
         quoteAsset="USDT",
         timeInForce=["IOC"],
@@ -163,14 +164,14 @@ def simulate(spec, action="CLOSED"):
         ],
     )
     frames = [
-        BookFrame(SYM, t, t * 1000000, "A", 1, [["99", "1"]], [["100", "1"]]),
-        BookFrame(SYM, u, u * 1000000, "A", 2, [["101", "1"]], [["102", "1"]]),
+        BookFrame(symbol, t, t * 1000000, "A", 1, [["99", "1"]], [["100", "1"]]),
+        BookFrame(symbol, u, u * 1000000, "A", 2, [["101", "1"]], [["102", "1"]]),
     ]
     if action == "INCOMPLETE":
         frames = []
     r = replay_ioc(
         frames,
-        symbol=SYM,
+        symbol=symbol,
         leg="LONG",
         quantity=spec["quantity"],
         decision_ns=t * 1000000,
@@ -362,3 +363,30 @@ def test_contiguous_deletion_stress_preserves_chronological_dependence():
         assert row["windows"] == 3 and row["omitGroups"] == 2
         assert row["spansZero"] is expected
         assert row["mostInfluentialStartNs"] == 1
+
+
+def test_dynamic_paper_precommit_and_group_filter_survive_reopen(monkeypatch, connect):
+    eid = digest(uuid4().hex)
+    now = CUT - 100
+    monkeypatch.setattr(store, "_clock", lambda db: now)
+    symbols = ["BTCUSDT", "龙虾USDT", SYM]
+    with connect() as db:
+        oids = [
+            store.register(db, eid, s, "LONG", "0.1", CUT, CUT + 1000, "100", "101", "1")[
+                "opportunity"
+            ]
+            for s in symbols
+        ]
+        with pytest.raises(ValueError):
+            store.register(db, eid, "X/USDT", "LONG", "0.1", CUT, CUT + 1000, "100", "101", "1")
+    now = CUT + 6000
+    with connect() as db:
+        for oid in oids:
+            assert store.settle(db, oid, simulate)["state"] == "CLOSED"
+    with connect() as db:
+        view = store.query(db, eid, symbol="龙虾USDT")
+        assert view["executionCounts"] == {"CLOSED": 3}
+        assert view["groups"][0]["symbols"] == sorted(symbols)
+        assert view["distribution"]["groupCount"] == 1
+        assert D(view["distribution"]["netUSDT"]) == 3 * D("0.09196")
+        assert store.query(db, eid, symbol="ETHUSDT")["distribution"]["netUSDT"] is None

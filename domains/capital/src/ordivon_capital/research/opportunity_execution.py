@@ -7,8 +7,9 @@ from decimal import Decimal as D
 from decimal import localcontext
 from typing import TypedDict
 
+from ordivon_capital.research.execution_realism import PaperOrder
 from ordivon_capital.research.opportunity import Side, Trip
-from ordivon_capital.trading.usdm_protocol import Intent, canonical, decimal, require
+from ordivon_capital.trading.usdm_protocol import canonical, decimal, require
 
 
 class Plan(TypedDict):
@@ -49,9 +50,8 @@ def plan(
         and (exit_ms + latency_ms + max_gap_ms) * 1_000_000 < 2**63,
         "INVALID_TIMING",
     )
-    first, second = ("BUY", "SELL") if side == "LONG" else ("SELL", "BUY")
-    Intent(symbol, "entry", first, side, quantity, entry_limit)
-    Intent(symbol, "exit", second, side, quantity, exit_limit)
+    PaperOrder(symbol, side, quantity, entry_limit, opening=True)
+    PaperOrder(symbol, side, quantity, exit_limit, opening=False)
     require(
         all(
             isinstance(x, str) and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,16})?", x)

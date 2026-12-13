@@ -10,8 +10,8 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from ordivon_capital.markets.equity_perp_product import Rules, number, require
-from ordivon_capital.markets.usdm_public import DISK_RESERVE, SYMBOLS
+from ordivon_capital.markets.equity_perp_product import number, require
+from ordivon_capital.markets.usdm_public import DISK_RESERVE, parse_product, valid_symbol
 
 CHANNELS = {"public": ["depth20@100ms", "depth@100ms", "bookTicker"], "market": ["aggTrade"]}
 EVENTS = {
@@ -103,7 +103,7 @@ def identity(source: str, packet: dict) -> tuple[str, str, dict, int]:
     symbol, kind = packet["stream"].split("@", 1)
     require(
         symbol == row["s"].lower()
-        and row["s"] in SYMBOLS
+        and valid_symbol(row["s"])
         and kind in CHANNELS[source]
         and row["e"] == EVENTS[kind],
         "STREAM_MISMATCH",
@@ -126,9 +126,9 @@ def index(db, seq, source, epoch, rows):
     groups = defaultdict(list)
     for ns, _, packet in rows:
         name, kind, row, uid = identity(source, packet)
-        groups[name].append((ns, kind, row, uid))
+        groups[name].append((ns, kind, row, uid, packet.get("_epoch", epoch)))
     for name, changes in groups.items():
-        lag = [(ns // 1000000 - row["E"], ns) for ns, _, row, _ in changes]
+        lag = [(ns // 1000000 - row["E"], ns) for ns, _, row, _, _ in changes]
         db.execute(
             """INSERT INTO delivery VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET
                        observed=observed+excluded.observed,max_lag_ms=max(max_lag_ms,excluded.max_lag_ms),
@@ -151,12 +151,12 @@ def index(db, seq, source, epoch, rows):
             0,
             changes[0][0],
             0,
-            epoch,
+            changes[0][4],
             0,
             0,
             0,
         )
-        for ns, kind, row, uid in changes:
+        for ns, kind, row, uid, epoch in changes:
             if session != epoch:
                 resumes += 1
             elif previous and (
@@ -181,7 +181,7 @@ def reader(root: Path):
 
 
 def scan(root: Path, symbol: str, kind: str, start_ns: int, end_ns: int):
-    require(symbol in SYMBOLS and kind in EVENTS and 0 < start_ns < end_ns, "INVALID_WINDOW")
+    require(valid_symbol(symbol) and kind in EVENTS and 0 < start_ns < end_ns, "INVALID_WINDOW")
     source = "market" if kind == "aggTrade" else "public"
     name = symbol.lower() + "@" + kind
     with closing(reader(root)) as db:
@@ -197,7 +197,7 @@ def scan(root: Path, symbol: str, kind: str, start_ns: int, end_ns: int):
                     yield dict(
                         symbol=symbol,
                         kind=kind,
-                        epoch=epoch,
+                        epoch=packet.get("_epoch", epoch),
                         block=seq,
                         blockDigest=digest,
                         received_ns=ns,
@@ -208,20 +208,23 @@ def scan(root: Path, symbol: str, kind: str, start_ns: int, end_ns: int):
                     )
 
 
-def archive_contracts(db, received_ns: int, records: dict):
-
-    require(set(records) == SYMBOLS, "CONTRACT_SCOPE")
+def contract_record(received_ns: int, records: dict):
+    require(records, "CONTRACT_SCOPE")
     for symbol, row in records.items():
         require(
-            Rules.from_symbol(row["instrument"]).symbol == symbol
+            parse_product(row["instrument"]).symbol == symbol
             and 0 <= number(row["takerFee"]) < 1
             and 0 < row["feeObservedMs"] <= received_ns // 1000000,
             "CONTRACT_BINDING",
         )
     body = json.dumps(records, separators=(",", ":"), sort_keys=True)
     digest = hashlib.sha256(body.encode()).hexdigest()
+    return received_ns, digest, zlib.compress(body.encode(), 3)
+
+
+def archive_contracts(db, received_ns: int, records: dict):
     with db:
-        db.execute("INSERT INTO contracts VALUES(?,?,?)", (received_ns, digest, body))
+        db.execute("INSERT INTO contracts VALUES(?,?,?)", contract_record(received_ns, records))
 
 
 def contract_at(root, symbol, at_ns):
@@ -231,9 +234,16 @@ def contract_at(root, symbol, at_ns):
         ).fetchone()
     require(row, "NO_POINT_IN_TIME_CONTRACT")
     ns, digest, body = row
+    if isinstance(body, bytes):
+        try:
+            body = zlib.decompress(body).decode()
+        except (zlib.error, UnicodeError) as exc:
+            raise ValueError("CONTRACT_CORRUPT") from exc
     require(hashlib.sha256(body.encode()).hexdigest() == digest, "CONTRACT_CORRUPT")
     require(at_ns - ns <= 3600 * 10**9, "CONTRACT_STALE")
-    return dict(receivedNs=ns, digest=digest, **json.loads(body)[symbol])
+    records = json.loads(body)
+    require(symbol in records, "NO_POINT_IN_TIME_CONTRACT")
+    return dict(receivedNs=ns, digest=digest, **records[symbol])
 
 
 def status(root: Path, at_ns: int):
@@ -249,7 +259,9 @@ def status(root: Path, at_ns: int):
             family = "market" if name.endswith("@aggTrade") else "public"
             state = workers.get(family, {}).get("state", "UNKNOWN")
             if state == "RECEIVING":
-                if workers[family]["detail"] != r["epoch"]:
+                key = family + ":" + name.split("@", 1)[0].upper()
+                owner = workers.get(key, workers[family])
+                if owner["detail"] != r["epoch"] or owner["at_ns"] < workers[family]["at_ns"]:
                     state = "WARMING"
                 elif at_ns - r["received_ns"] > (300 if family == "market" else 15) * 10**9:
                     state = "QUIET"
