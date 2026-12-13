@@ -25,7 +25,11 @@ from ordivon_capital.applications.equity_perp_paper_signal import SignalHistory
 from ordivon_capital.applications.paper_execution_journal import Journal, lock_key
 from ordivon_capital.applications.paper_hourly_history import latest_complete_close
 from ordivon_capital.applications.paper_order_reservation import BudgetExceeded
-from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic, StaleQuote
+from ordivon_capital.markets.equity_perp_paper_feed import (
+    BinancePerpPublic,
+    PublicReadTimeout,
+    StaleQuote,
+)
 
 
 def report(config, event, **fields):
@@ -129,6 +133,12 @@ class Session:
         return mark.time < self.state.funding_due
 
     def tick(self):
+        try:
+            return self._tick()
+        except PublicReadTimeout:
+            return {"phase": "WAITING_FOR_PUBLIC_DATA", "reason": "PUBLIC_READ_TIMEOUT"}
+
+    def _tick(self):
         mark = self.source.mark()
         if not self.funding_schedule(mark):
             return {"phase": "FUNDING_WAIT", "mark": mark.price}

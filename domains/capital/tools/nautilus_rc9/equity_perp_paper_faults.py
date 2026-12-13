@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import psycopg
 from equity_perp_paper_service import Session
@@ -20,6 +21,7 @@ from ordivon_capital.applications.equity_perp_paper_product import (
     minor,
 )
 from ordivon_capital.applications.paper_execution_journal import lock_key
+from ordivon_capital.markets import equity_perp_paper_feed as feed
 from ordivon_capital.markets.equity_perp_paper_feed import Mark
 from ordivon_capital.markets.equity_perp_product import Book, Funding, Rules, number
 from ordivon_capital.research.paper_hourly_policy import HOUR_MS
@@ -110,6 +112,36 @@ def child(dsn, config, mode):
         kw = {"matcher": die} if mode == "intent" else {}
         session = Session(dsn, config, fixture, lock, **kw)
         if mode == "intent":
+            public = feed.BinancePerpPublic(config.symbol, Path("fixture"))
+            stub = {"authorities": {feed.AUTHORITY[0]: {"proxy": "fixture"}}}
+            for error in (
+                subprocess.CalledProcessError(28, ["curl"]),
+                subprocess.TimeoutExpired(["curl"], 14),
+            ):
+                with (
+                    patch.object(fixture, "book", public.book),
+                    patch.object(feed, "load_public_binding", return_value=stub),
+                    patch.object(subprocess, "run", side_effect=error) as request,
+                ):
+                    assert session.tick() == {
+                        "phase": "WAITING_FOR_PUBLIC_DATA",
+                        "reason": "PUBLIC_READ_TIMEOUT",
+                    }
+                    assert request.call_count == 1
+                    assert not session.state.pending and not session.state.fills
+            with (
+                patch.object(fixture, "book", public.book),
+                patch.object(feed, "load_public_binding", return_value=stub),
+                patch.object(
+                    subprocess, "run", side_effect=subprocess.CalledProcessError(22, ["curl"])
+                ),
+            ):
+                try:
+                    session.tick()
+                except subprocess.CalledProcessError as exc:
+                    assert exc.returncode == 22
+                else:
+                    raise AssertionError("non-timeout failure was masked")
             session.tick()
             raise AssertionError("expected crash before native fill")
         if mode == "funding":

@@ -313,7 +313,9 @@ set -euo pipefail
 runtime="${ORDIVON_FINANCE_PAPER_PYTHON:-/opt/ordivon/capital-paper/current/domains/capital/.venv/bin/python}"
 export PYTHONPATH="$PWD/src"
 ulimit -c 0
-for symbol in SNDKUSDT SOXLUSDT; do
+symbols="$("$runtime" -c 'from ordivon_capital.research.perp_experiment import UNIVERSE; print(" ".join(UNIVERSE))')"
+test -n "$symbols"
+for symbol in $symbols; do
   "$runtime" tools/nautilus_rc9/equity_perp_paper_faults.py --config "config/equity_perp_paper/$symbol.json"
 done
 '''

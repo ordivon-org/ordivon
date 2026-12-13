@@ -96,7 +96,7 @@ class Experiment(Model):
 
 
 class Book(Experiment):
-    window: Literal["forwardPaper"] = "forwardPaper"
+    window: Literal["validation", "historicalOOS", "forwardPaper"] = "forwardPaper"
 
 
 class Inspect(Model):
@@ -113,6 +113,8 @@ class Distribution(Model):
 
 class Plan(Model):
     dispatchField: Literal["call"] = "call"
+    metricsTradesUnit: Literal["NONZERO_QUANTITY_CHANGE"] = "NONZERO_QUANTITY_CHANGE"
+    ledgerTradeCountUnit: Literal["CLOSED_ROUND_TRIP"] = "CLOSED_ROUND_TRIP"
     intent: Intent | None
     target: Target
     hypothesis: Hypothesis
@@ -239,6 +241,8 @@ def register_goal(server):
             links.append(Inspect(tool="finance_lab_status", args=subject))
         if raw["replayMatched"]:
             links.append(Inspect(tool="finance_lab_replay", args=subject))
+            for window in ("validation", "historicalOOS"):
+                links.append(Distribution(args=Book(experiment=subject.experiment, window=window)))
         if raw["ledgerDigest"]:
             links.append(Distribution(args=Book(experiment=subject.experiment)))
         plan = Plan(**raw, readbacks=links)

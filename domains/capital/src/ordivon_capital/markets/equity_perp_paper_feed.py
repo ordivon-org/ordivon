@@ -47,6 +47,11 @@ class Mark:
         )
 
 
+class PublicReadTimeout(ValueError):
+    def __init__(self):
+        super().__init__("PUBLIC_READ_TIMEOUT")
+
+
 class StaleQuote(ValueError):
     """A fresh venue quote is required before evaluating any new intent."""
 
@@ -56,6 +61,16 @@ class BinancePerpPublic:
         self.symbol, self.binding = symbol, binding
 
     def _get(self, path, **query):
+        try:
+            return self._read(path, **query)
+        except subprocess.TimeoutExpired:
+            raise PublicReadTimeout() from None
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode != 28:
+                raise
+            raise PublicReadTimeout() from None
+
+    def _read(self, path, **query):
         require(path in REQUESTS, "non-Paper REST endpoint")
         record = load_public_binding(self.binding, (AUTHORITY,))["authorities"][AUTHORITY[0]]
         url = "https://fapi.binance.com" + path + ("?" + urlencode(query) if query else "")

@@ -89,6 +89,25 @@ class GoalTests(TestCase):
             assert decision["resume"]["tool"] == first["entry"]
             assert decision["call"]["tool"] in first["operations"]
             assert decision["readbacks"] == []
+        archived = data | dict(
+            phase="PAPER",
+            sequence=4,
+            receipt=eid,
+            state="SATISFIED",
+            step="SATISFIED",
+            call=None,
+            intent=None,
+            replayMatched=True,
+        )
+        with patch("finance_goal_mcp.request", return_value=archived):
+            state = run(dict(tool=first["entry"], args=dict(query=q)))["result"]
+            assert {r["args"].get("window") for r in state["readbacks"]} == {
+                None,
+                "validation",
+                "historicalOOS",
+            }
+            assert state["metricsTradesUnit"] == "NONZERO_QUANTITY_CHANGE"
+            assert state["ledgerTradeCountUnit"] == "CLOSED_ROUND_TRIP"
         data["readbacks"] = []
         with self.assertRaises(ValidationError):
             Plan(**(data | dict(call=data["call"] | dict(effects=[]))))
