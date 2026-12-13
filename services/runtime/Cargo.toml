@@ -33,4 +33,4 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tower-http = { version = "0.7", features = ["limit"] }
 tempfile = "3.27"
-uuid = { version = "=1.29.2", features = ["serde", "v7"] }
+uuid = { version = "=1.29.3", features = ["serde", "v7"] }
