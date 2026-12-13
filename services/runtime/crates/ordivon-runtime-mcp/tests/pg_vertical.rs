@@ -3461,8 +3461,67 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
     assert_eq!(row["workspaceId"], id);
     assert!(row.get("closeObservation").is_none() && row.get("closeBlockedPaths").is_none());
 
-    let request = json!({"workspaceId":id,"consumerReleased":true,"force":false,
-                         "expectedSourceStateDigest":clean["sourceStateDigest"]});
+    let inspect = |url: &str, intent: Value| {
+        let response = call(
+            url,
+            operation,
+            json!({"workspaceId":id,"closeIntent":intent}),
+        );
+        assert_ne!(response["isError"], true, "{response}");
+        let data = &response["structuredContent"];
+        assert_eq!(data["workspaceId"], id);
+        data["closeProposal"].clone()
+    };
+    assert!(clean.get("closeProposal").is_none());
+    let preview = json!({"kind":"inspect"});
+    let needs = inspect(&endpoint, preview.clone());
+    assert_eq!(needs["kind"], "requires_consumer_release", "{needs}");
+    assert!(needs.get("arguments").is_none());
+    for key in ["workspaceId", "createdAtMs", "sourceStateDigest"] {
+        assert_eq!(needs["binding"][key], clean[key]);
+    }
+    let released = json!({"kind":"released_exact_source","binding":needs["binding"]});
+    for (key, other) in [
+        ("workspaceId", json!("ws-other")),
+        ("createdAtMs", json!(1)),
+        (
+            "sourceStateDigest",
+            json!(format!("sha256:{}", "e".repeat(64))),
+        ),
+    ] {
+        let mut stale = released.clone();
+        stale["binding"][key] = other;
+        assert_eq!(inspect(&endpoint, stale), json!({"kind":"stale_binding"}));
+    }
+    for invalid in [
+        json!({"kind":"released_exact_source","binding":{"workspaceId":id,"createdAtMs":1,"sourceStateDigest":"invalid"}}),
+        json!({"kind":"released_exact_source","binding":{"workspaceId":"","createdAtMs":1,"sourceStateDigest":clean["sourceStateDigest"]}}),
+        Value::Null,
+        json!({"kind":"released_exact_source"}),
+        json!({"kind":"inspect","force":true}),
+        json!({"kind":"released_exact_source","binding":needs["binding"],"age24Fence":{}}),
+    ] {
+        let bad = call(
+            &endpoint,
+            operation,
+            json!({"workspaceId":id,"closeIntent":invalid}),
+        );
+        assert_eq!(bad["isError"], true, "{bad}");
+    }
+    let readonly =
+        fixture.endpoint_with_limits("ws-proposal-read", false, Some(r#"["read"]"#), None);
+    for intent in [preview.clone(), released.clone()] {
+        assert_eq!(inspect(&readonly, intent), json!({"kind":"not_visible"}));
+    }
+    let proposal = inspect(&endpoint, released.clone());
+    assert_eq!(proposal["kind"], "proposed");
+    assert_eq!(proposal["name"], "workspace.close");
+    let request = proposal["arguments"].clone();
+    assert_eq!(
+        request,
+        json!({"schemaVersion":1,"workspaceId":id,"consumerReleased":true,"force":false,
+                         "expectedSourceStateDigest":clean["sourceStateDigest"]})
+    );
     let output = fixture
         .root
         .join("store/workspaces")
@@ -3481,6 +3540,9 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
         residue["closeObservation"]["blockers"],
         json!(["ignored_paths"])
     );
+    for intent in [preview.clone(), released.clone()] {
+        assert_eq!(inspect(&endpoint, intent), json!({"kind":"blocked"}));
+    }
     let defer = call(&endpoint, "workspace.close", request.clone());
     assert_eq!(
         defer["structuredContent"]["error"]["code"],
@@ -3508,7 +3570,12 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
         })
     );
     fs::remove_file(&output).unwrap();
-    let removed = call(&endpoint, "workspace.close", request);
+    assert_eq!(inspect(&endpoint, released), proposal);
+    let removed = call(
+        &endpoint,
+        proposal["name"].as_str().unwrap(),
+        proposal["arguments"].clone(),
+    );
     assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
 }
 
@@ -3701,7 +3768,38 @@ for dirty in (True, False):
 for omitted in checks:
     check(dict(base, deferredCloseChecks=[c for c in checks if c != omitted]), False)
 check(dict(base, deferredCloseChecks=checks[::-1]), True)
-"#]).arg(schema).output().unwrap();
+inp = json.loads(sys.argv[2])
+Draft202012Validator.check_schema(inp)
+request = Draft202012Validator(inp)
+binding = {k:base[k] for k in ("workspaceId","createdAtMs","sourceStateDigest")}
+release = dict(kind="released_exact_source", binding=binding)
+read = dict(workspaceId="ws-a")
+request.validate(read)
+request.validate(dict(read, closeIntent={"kind":"inspect"}))
+request.validate(dict(read, closeIntent=release))
+for malformed in (None, {}, {"kind":"released_exact_source"}, dict(release, force=True),
+                  dict(release, binding=dict(binding, sourceStateDigest="invalid")),
+                  dict(release, binding=dict(binding, createdAtMs=-1))):
+    assert not request.is_valid(dict(read, closeIntent=malformed)), malformed
+
+args = dict(schemaVersion=1,workspaceId="ws-a",force=False,consumerReleased=True,
+            expectedSourceStateDigest=binding["sourceStateDigest"])
+proposed = dict(kind="proposed", name="workspace.close", arguments=args)
+needs = dict(kind="requires_consumer_release",binding=binding)
+obstructed = blocked(base,["held_claim"])
+for state, clear in [(base, True),(obstructed,False),(dict(base,dirty=True),False)]:
+    for proposal in [needs, proposed, dict(kind="stale_binding")]:
+        check(dict(state, closeProposal=proposal), clear)
+    check(dict(state,closeProposal=dict(kind="blocked")),not clear)
+    check(dict(state,closeProposal=dict(kind="not_visible")),True)
+for patch in (dict(force=True),dict(consumerReleased=False),dict(age24Fence=None),
+              dict(expectedSourceStateDigest=None),dict(expectedSourceStateDigest="x")):
+    check(dict(base,closeProposal=dict(proposed,arguments=dict(args,**patch))),False)
+for key in args:
+    check(dict(base,closeProposal=dict(proposed,arguments={k:v for k,v in args.items() if k != key})),False)
+for bad in [None,dict(needs,arguments=args),dict(proposed,name="workspace.exec"),dict(kind="blocked",arguments=args)]:
+    check(dict(base,closeProposal=bad),False)
+"#]).arg(schema).arg(serde_json::to_string(&tool.input_schema).unwrap()).output().unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -5173,7 +5271,7 @@ fn fresh_pg_mcp_native_runner_success_and_cancel() {
         .unwrap()
         .get(0);
     assert_eq!(dispatch_count, 1);
-    for event_limit in [0, 1, 100] {
+    for event_limit in [1, 2, 100] {
         let projected = call(
             &endpoint,
             "job.get",

@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp==2.3.0"]
+mcp = ["mcp==2.3.0", "httpx2==2.13.0"]
 
 [dependency-groups]
 # Keep the PEP 517 backend outside runtime/default groups while locking the
@@ -34,6 +34,7 @@ formal = [
 ]
 test = [
   "mcp==2.3.0",
+  "httpx2==2.13.0",
   "uvicorn==0.52.1",
   "playwright==1.63.0",
   "rfc8785==0.1.4",

@@ -572,7 +572,7 @@ def _confirmed_removal(reply: dict, workspace_id: str, digest: str) -> bool:
         ):
             if disposition == "removed" and removed is True:
                 return True
-            if disposition == "already_closed" and removed is False:
+            if disposition in ("already_closed", "recovered_missing") and removed is False:
                 return False
     raise InvalidCloseReceipt
 

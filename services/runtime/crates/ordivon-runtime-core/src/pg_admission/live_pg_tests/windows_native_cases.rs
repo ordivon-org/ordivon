@@ -815,7 +815,7 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
                     continue;
                 }
                 assert!(await_exit(&mut child).success());
-                let cut = rt.get(&input.principal, &job, 0).unwrap();
+                let cut = rt.get(&input.principal, &job, 1).unwrap();
                 assert!(!cut.job.mechanically_converged && !cut.attempts[0].result_available);
                 let root = store_root.path().to_owned();
                 let key = job.clone();
@@ -925,7 +925,7 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         ),
         "real same PG Job terminal lacks verified readback"
     );
-    let cut = rt.get(&input.principal, &job, 0).unwrap();
+    let cut = rt.get(&input.principal, &job, 1).unwrap();
     assert!(cut.job.mechanically_converged && cut.attempts[0].result_available);
     assert_eq!(cut.episodes.dispatches, 1);
     assert_eq!(cut.artifacts.count, 3);

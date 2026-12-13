@@ -221,27 +221,44 @@ def _parser() -> argparse.ArgumentParser:
     readback.add_argument("observation", type=Path)
     readback.add_argument("expectation", type=Path)
     sub.add_parser("readback-schema")
-    qualify = sub.add_parser("qualify-readbacks")
-    qualify.add_argument("demand", type=Path)
-    qualify.add_argument("observations", type=Path)
-    sub.add_parser("qualify-readbacks-schema")
+    for name in ("qualify-readbacks", "explain-readback"):
+        command = sub.add_parser(name)
+        command.add_argument("demand", type=Path, metavar="REQUEST_OR_DEMAND")
+        command.add_argument("observations", type=Path, nargs="?")
+        if name == "explain-readback":
+            command.add_argument("role", nargs="?")
+            command.add_argument("goal", nargs="?")
+        sub.add_parser(f"{name}-schema")
     return parser
 
 
 def main() -> int:
-    from .readback_qualification import QualificationError, qualification_schema, qualify_readbacks
+    from .readback_qualification import (
+        QualificationError,
+        evaluate_request,
+        qualification_schema,
+    )
 
     args = _parser().parse_args()
-    if args.command == "qualify-readbacks-schema":
-        print(json.dumps(qualification_schema(), sort_keys=True))
+    if args.command in ("qualify-readbacks-schema", "explain-readback-schema"):
+        print(
+            json.dumps(
+                qualification_schema(explain=args.command == "explain-readback-schema"),
+                sort_keys=True,
+            )
+        )
         return 0
-    if args.command == "qualify-readbacks":
-        path = ["demand"]
+    if args.command in ("qualify-readbacks", "explain-readback"):
+        explain = args.command == "explain-readback"
+        path = [] if args.observations is None else ["demand"]
         try:
-            demand = _load_json(args.demand)
-            path = ["observations"]
-            observations = _load_json(args.observations)
-            result = qualify_readbacks(demand, observations)
+            request = _load_json(args.demand)
+            if args.observations is not None:
+                path = ["observations"]
+                request = dict(demand=request, observations=_load_json(args.observations))
+                if explain:
+                    request.update(role=args.role, goal=args.goal)
+            result = evaluate_request(request, explain=explain)
         except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
             reason = "invalid_input"
             if isinstance(exc, QualificationError):

@@ -27,7 +27,6 @@ impl PgRuntime {
             ));
         }
         let mut db = self.store()?;
-        self.authorize(&mut db, job, principal)?;
         let mut tx = db
             .client
             .build_transaction()
@@ -35,16 +34,30 @@ impl PgRuntime {
             .read_only(true)
             .start()
             .map_err(pg_read_error)?;
-        let (snapshot, manifest) = self.qualified_job(&mut tx, job)?;
-        let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
-        let j = tx
-            .query_one(
-                "SELECT client_request_id,created_at_ms,EXISTS(SELECT 1 FROM attempts WHERE job_id=$1 AND attempt_id<>$2) FROM jobs WHERE job_id=$1",
-                &[&job,&snapshot.attempt_id],
+        // Authorize the same repeatable-read cut used by the claim, plan and manifest.
+        // A qualified Job selects exactly one Attempt. A second row means omitted history.
+        let row = tx
+            .query_opt(
+                "SELECT principal,client_request_id,created_at_ms,workspace_id,
+                    EXISTS(SELECT 1 FROM attempts WHERE job_id=$1 OFFSET 1) AS history
+                 FROM jobs WHERE job_id=$1",
+                &[&job],
             )
             .map_err(pg_read_error)?;
+        let j = Self::owned_job(row, principal)?;
+        let (snapshot, manifest) = self.qualified_job(&mut tx, job)?;
+        let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
+        if j.get::<_, &str>("workspace_id") != p.workspace_id {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::ReconciliationRequired,
+                "PG Job and execution plan disagree on Workspace identity",
+                Some("workspaceId"),
+                false,
+            )
+            .with_operation_id(job));
+        }
         let (artifacts, current) = read_artifact_summary(&mut tx, job, &snapshot.attempt_id)?;
-        let created = j.get::<_, i64>(1) as u64;
+        let created = j.get::<_, i64>("created_at_ms") as u64;
         let (episodes, timeline, events_truncated) =
             event_projection::read_job_events(&mut tx, job, created, event_limit)?;
         let selected = kind.map(|k| match snapshot.resolution {
@@ -63,7 +76,7 @@ impl PgRuntime {
             migration_version: 0,
             job: RuntimeInspectionJob {
                 job_id: job.into(),
-                client_request_id: j.get(0),
+                client_request_id: j.get("client_request_id"),
                 operation_digest: operation,
                 workspace_id: p.workspace_id,
                 source_revision: p.source_revision,
@@ -99,7 +112,7 @@ impl PgRuntime {
                 artifact_bytes: current.bytes,
                 truncated_artifacts: current.truncated,
             }],
-            attempts_truncated: j.get(2),
+            attempts_truncated: j.get("history"),
             artifacts,
             episodes,
             timeline,
