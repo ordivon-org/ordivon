@@ -220,3 +220,53 @@ def test_new_optional_gate_keeps_absent_optional_binding_distinct():
     assert w["directGateChange"] == "ADDED"
     assert w["bindingStanding"] == "UNBOUND_OPTIONAL"
     assert view["addedGateIds"] == ["gate:new"]
+
+
+def test_all_three_gate_queries_preserve_availability_and_exact_actions():
+    """Check the finite hypotheses of ManifestGoal.lean on one real three-gate profile."""
+    from itertools import combinations
+
+    from test_gate_source_index import admission_profiles
+
+    before = next(
+        m for m in admission_profiles() if m["circuitId"] == "circuit:admission-interactive-r1"
+    )
+    after = copy.deepcopy(before)
+    changed = next(r for r in after["gateRequirements"] if r["id"] == "gate:gateway-owner-boundary")
+    changed["guarantee"] += " Compare this guarantee."
+    universe = (
+        "proof:gate:gate:authn-authz-separation",
+        "proof:gate:gate:gateway-owner-boundary",
+        "proof:gate:gate:provider-gateway-identity",
+    )
+    options = [frozenset(s) for k in range(1, 4) for s in combinations(universe, k)]
+
+    def atoms(actions):
+        return {(a["kind"], a["nextAction"], r) for a in actions for r in a["refs"]}
+
+    def feasible(groups):
+        return {env for env in [frozenset(), *options] if any(g <= env for g in groups)}
+
+    for size in range(1, len(options) + 1):
+        for groups in combinations(options, size):
+            result = select_manifest_gate_impacts(
+                previous_manifest=before,
+                current_manifest=after,
+                goal_alternatives=[sorted(group) for group in groups],
+            )
+            nav = action_view(result)["goalNavigation"]
+            kept = [frozenset(row["goalRefs"]) for row in nav["alternatives"]]
+            assert set(kept) <= set(groups) and feasible(kept) == feasible(groups)
+            assert all(not (x <= y or y <= x) for x, y in combinations(kept, 2))
+            assert set(nav["gateWitnesses"]) == set.union(set(), *kept)
+            common = atoms(nav["commonActions"])
+            for row in nav["alternatives"]:
+                expected = {
+                    ("DEPENDENCY_READSET_INCOMPLETE", "QUALIFY_DEPENDENCY_READSET", r)
+                    for r in row["goalRefs"]
+                }
+                if universe[1] in row["goalRefs"]:
+                    expected.add(("RECHECK_REQUIRED", "RECHECK_OBLIGATIONS", universe[1]))
+                extra = atoms(row["additionalActions"])
+                assert not (common & extra)
+                assert common | extra == expected
