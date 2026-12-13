@@ -9,7 +9,12 @@ from typing import Any
 import psycopg
 
 from .attention_sql import ATTENTION_DELTA_SQL
-from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES, bounded_page, validate_max_bytes
+from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
+    DEFAULT_COLLECTION_MAX_BYTES,
+    bounded_page,
+    validate_max_bytes,
+)
 from .errors import ConflictError, InvalidArgumentError
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .references.actor_refs import ActorReferenceLookup
@@ -45,7 +50,7 @@ class AttentionDeltaQueries:
 
     @staticmethod
     def _validate_delta_page(*, limit: int, max_bytes: int) -> None:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
 

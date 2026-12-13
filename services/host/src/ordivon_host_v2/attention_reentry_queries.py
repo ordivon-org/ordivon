@@ -10,7 +10,11 @@ import psycopg
 
 from .attention_delta_queries import AttentionDeltaQueries
 from .attention_reentry import project_reentry, reentry_topic_refs
-from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES, validate_max_bytes
+from .collection_pagination import (
+    COLLECTION_MAX_ITEMS,
+    DEFAULT_COLLECTION_MAX_BYTES,
+    validate_max_bytes,
+)
 from .errors import InvalidArgumentError
 from .postgres_bounds import HOST_WIRE_INT_MAX
 from .references.actor_refs import ActorReferenceLookup
@@ -35,7 +39,7 @@ class AttentionReentryQueries:
         limit: int = 100,
         max_bytes: int = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> dict[str, Any]:
-        if type(limit) is not int or not 1 <= limit <= 500:
+        if type(limit) is not int or not 1 <= limit <= COLLECTION_MAX_ITEMS:
             raise InvalidArgumentError("limit must be in [1,500]")
         validate_max_bytes(max_bytes)
         if after_sequence is not None and (
