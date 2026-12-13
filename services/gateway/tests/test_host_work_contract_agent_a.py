@@ -110,8 +110,7 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
             assert len(tools) == 6
             work_create = tools["work.create"].input_schema
             work_commit = tools["work.snapshot.commit"].input_schema
-            # Preserve the installed public integer and open snapshot/list ABI.
-            # Domain bounds remain executable validation, not schema narrowing.
+            # Keep the existing snapshot contract; list bounds use native schema validation.
             initial = work_create["properties"]["initialSnapshot"]
             committed = work_commit["properties"]["snapshot"]
             assert initial["type"] == "object" and initial["additionalProperties"] is True
@@ -122,6 +121,8 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
             }
             assert tools["work.list"].input_schema["properties"]["limit"] == {
                 "default": 50,
+                "minimum": 1,
+                "maximum": 200,
                 "title": "Limit",
                 "type": "integer",
             }
@@ -141,7 +142,7 @@ def test_native_sdk_rejects_invalid_host_work_arguments_before_forward() -> None
                         name == "work.snapshot.commit"
                         and not 1 <= args["expectedRevision"] < (1 << 53) - 1
                     )
-                    or (name == "work.list" and args.get("limit") is True)
+                    or name == "work.list"
                 )
                 if sdk_rejects_coordinate:
                     assert structured is None

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from mcp.server import MCPServer
 from pydantic import StrictInt
 
-from ...logic.host_tool_contracts import HostCollectionBytes
+from ...logic.host_tool_contracts import HostCollectionBytes, HostPageLimit
 from .numeric_wire import HostNonnegativeInteger
 
 
@@ -35,7 +35,7 @@ def register_host_attention_tools(
         targetKind: Literal["work", "space", "topic"] | None = None,
         afterTargetKind: str | None = None,
         afterTargetRef: str | None = None,
-        limit: int = 200,
+        limit: HostPageLimit = 200,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
@@ -65,7 +65,7 @@ def register_host_attention_tools(
 
     @server.tool(name="attention.get")
     async def attention_get(
-        actorRef: str, limit: int = 100, maxBytes: HostCollectionBytes = 262_144
+        actorRef: str, limit: HostPageLimit = 100, maxBytes: HostCollectionBytes = 262_144
     ) -> dict[str, Any]:
         return await _host(
             "attention.get", {"actorRef": actorRef, "limit": limit, "maxBytes": maxBytes}
@@ -75,7 +75,7 @@ def register_host_attention_tools(
     async def attention_delta(
         actorRef: str,
         afterSequence: StrictInt,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
@@ -92,7 +92,7 @@ def register_host_attention_tools(
     async def attention_reentry(
         actorRef: str,
         afterSequence: StrictInt | None = None,
-        limit: int = 100,
+        limit: HostPageLimit = 100,
         maxBytes: HostCollectionBytes = 262_144,
     ) -> dict[str, Any]:
         return await _host(
