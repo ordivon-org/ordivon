@@ -21,9 +21,13 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .temporal_agent_automation_deploy import expected_runtime_versions
+    from .temporal_agent_automation_deploy import (
+        VENV_PY as WORKER_PY, expected_runtime_versions, runtime_version_probe, worker_runtime_binding,
+    )
 else:
-    from temporal_agent_automation_deploy import expected_runtime_versions
+    from temporal_agent_automation_deploy import (
+        VENV_PY as WORKER_PY, expected_runtime_versions, runtime_version_probe, worker_runtime_binding,
+    )
 
 SOURCE_SUBTREE = Path("services/harness")
 RELEASE_ROOT = Path("/opt/ordivon/agent-automation/releases")
@@ -34,9 +38,6 @@ MCP_PY = Path("/root/.local/share/ordivon-workstation/agent-automation-mcp-v1/.v
 # Consume the release-owned Temporal worker interpreter, not the retired
 # standalone .venv. This path must match the native worker source unit and
 # temporal_agent_automation_deploy.VENV_PY; the source test enforces that seam.
-WORKER_PY = Path(
-    "/root/.local/share/ordivon-workstation/temporal-agent-automation/py315-sqlite354-r19-release/bin/python"
-)
 BROWSER_SECURITY_PY = Path(
     "/root/.local/share/ordivon-workstation/conversation-relay-playwright-r4/.venv/bin/python"
 )
@@ -141,7 +142,6 @@ RELEASE_PATHS = (
     "systemd/ordivon-browserless-operator-proxy@.service",
 )
 GATE_SCHEMA_VERSION = 2
-WORKER_RUNTIME_PACKAGES = ("temporalio", "rfc8785", "mcp", "httpx")
 PLAYWRIGHT_RUNTIME_VERSIONS = {
     "playwright": "1.63.0",
     "rfc8785": "0.1.4",
@@ -699,21 +699,19 @@ def require_worker_runtime_importable(release: Path) -> None:
     # The materialized candidate's immutable freeze is the installation
     # contract. Do not independently pin versions in the release checker.
     try:
-        frozen = expected_runtime_versions(
+        expected = expected_runtime_versions(
             release / "config/agent-automation-temporal-requirements.txt"
         )
-        expected = {name: frozen[name] for name in WORKER_RUNTIME_PACKAGES}
     except (OSError, RuntimeError, UnicodeError) as error:
         raise ReleaseError("candidate Temporal exact dependency freeze is invalid") from error
     scripts = release / "scripts"
     source = release / "src"
     code = (
-        "import sys,json,importlib.metadata as m;"
+        "import sys;"
         "sys.path.insert(0,sys.argv[1]);sys.path.insert(0,sys.argv[2]);"
         "import temporal_agent_automation,windows_user_browser_materialization_target;"
         "import ordivon_harness.mcp_http_client,ordivon_harness.gateway_execution_port,ordivon_harness.user_browser_gateway;"
-        f"names={list(WORKER_RUNTIME_PACKAGES)!r};"
-        "print(json.dumps({n:m.version(n) for n in names},sort_keys=True))"
+        + runtime_version_probe()
     )
     p = run([str(WORKER_PY), "-c", code, str(scripts), str(source)], check=False, timeout=30)
     if p.returncode != 0:
@@ -1287,6 +1285,9 @@ def activate(repo: Path, revision: str) -> dict:
                 raise ReleaseError("new Workflow appeared during closed-admission activation")
             if not active(WORKER_UNIT) or not active(MCP_UNIT):
                 raise ReleaseError("production worker/MCP not active after activation")
+            worker_binding = worker_runtime_binding()
+            if worker_binding["kind"] != "bound":
+                raise ReleaseError("active Temporal worker interpreter differs from release")
             # Browserless network lifecycle is owned independently by Network v2; release activation
             # only opens CLI admission after source, worker, MCP, and the materialization ledger
             # authority passed currentness/health.
@@ -1301,6 +1302,7 @@ def activate(repo: Path, revision: str) -> dict:
                 "release": rel,
                 "productionRoot": str(CURRENT.resolve()),
                 "runningWorkflowCount": 0,
+                "workerRuntimeBinding": worker_binding,
                 "mcp": receipt,
                 "browserSecurityQualification": browser_security_qualification,
                 "materializationLedgerMigration": ledger_migration,

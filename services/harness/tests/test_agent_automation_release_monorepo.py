@@ -205,13 +205,13 @@ def test_user_browser_release_contains_internal_gateway_client_closure(tmp_path:
     )
     for suffix in ("materialization_target.py", "chatgpt.ps1"):
         assert (root / "scripts" / f"windows_user_browser_{suffix}").is_file()
-    assert {"mcp", "httpx"} <= set(release.WORKER_RUNTIME_PACKAGES)
+    assert {"mcp", "httpx2", "psycopg"} <= release.expected_runtime_versions().keys()
 
 
 def test_temporal_worker_dependency_contract_includes_official_mcp_client():
     root = Path(__file__).resolve().parents[1]
     deps = release.expected_runtime_versions(root / 'config' / 'agent-automation-temporal-requirements.txt')
-    assert {'mcp', 'httpx'} <= deps.keys()
+    assert {'mcp', 'httpx2', 'psycopg'} <= deps.keys()
     unit = (root / 'systemd' / 'ordivon-agent-temporal-worker.service').read_text()
     assert 'PYTHONPATH=/opt/ordivon/agent-automation/current/src' in unit
     assert 'ReadWritePaths=/mnt/c/ProgramData/Ordivon/chat-ingress' in unit

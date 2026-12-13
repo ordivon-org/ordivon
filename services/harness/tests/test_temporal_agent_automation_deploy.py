@@ -28,6 +28,35 @@ class TemporalDeployTests(unittest.TestCase):
                 deploy.apply()
             provision.assert_not_called()
 
+    def test_staged_exact_dependencies_do_not_authorize_restarting_old_live_worker(self):
+        import tempfile
+        from scripts import temporal_agent_automation_deploy as deploy
+        current = {
+            "worker": {"active": True, "installed": True,
+                       "runtimeBinding": {"kind": "mismatch"}},
+            "runtimeVersionsExact": True,
+            "temporalBinaryValid": True,
+            "temporalSdkPresent": True,
+            "browserlessConfigPresent": True,
+            "admissionAddress": deploy.PRODUCTION_ADDRESS,
+            "productionCluster": {"healthy": True},
+            "serverActive": True,
+        }
+        after = {**current, "worker": {"active": True, "installed": True,
+                                      "runtimeBinding": {"kind": "bound"}}}
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(deploy, "SYSTEMD", Path(temp)),
+            patch.object(deploy, "plan", side_effect=[current, after]),
+            patch.object(deploy, "provision_runtime_dependencies") as provision,
+            patch.object(deploy.subprocess, "run") as invoke,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "active.*worker|quiescent"):
+                deploy.apply()
+            provision.assert_not_called()
+            invoke.assert_not_called()
+            self.assertFalse((Path(temp) / deploy.WORKER).exists())
+
     def test_worker_packages_derive_exclusively_from_qualified_freeze(self):
         import tempfile
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -45,13 +74,13 @@ class TemporalDeployTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             freeze = Path(tmp) / "temporal-requirements.txt"
             freeze.write_text(
-                "temporalio==1.35.0\nrfc8785==0.1.4\nmcp==2.3.0\nhttpx==0.28.1\npsycopg==3.3.6\n"
+                "temporalio==1.35.0\nrfc8785==0.1.4\nmcp==2.3.0\nhttpx2==2.16.0\npsycopg==3.3.6\n"
             )
             with patch.object(deploy, "REQUIREMENTS", freeze):
                 self.assertEqual(deploy.expected_runtime_versions()["temporalio"], "1.35.0")
                 for invalid in (
-                    "temporalio>=1.35.0\nrfc8785==0.1.4\nmcp==2.3.0\nhttpx==0.28.1\npsycopg==3.3.6\n",
-                    "temporalio==1.35.0\nmcp==2.3.0\nmcp==2.3.1\nhttpx==0.28.1\npsycopg==3.3.6\n",
+                    "temporalio>=1.35.0\nrfc8785==0.1.4\nmcp==2.3.0\nhttpx2==2.16.0\npsycopg==3.3.6\n",
+                    "temporalio==1.35.0\nmcp==2.3.0\nmcp==2.3.1\nhttpx2==2.16.0\npsycopg==3.3.6\n",
                     "temporalio==1.35.0\nrfc8785==0.1.4\nmcp==2.3.0\nunknown==1\n",
                 ):
                     freeze.write_text(invalid)
@@ -85,7 +114,8 @@ class TemporalDeployTests(unittest.TestCase):
         ):
             with self.subTest(active=active, versions_exact=versions_exact):
                 current = {
-                    "worker": {"active": active, "installed": True},
+                    "worker": {"active": active, "installed": True,
+                               "runtimeBinding": {"kind": "bound"}},
                     "runtimeVersionsExact": versions_exact,
                     "temporalBinaryValid": True,
                     "temporalSdkPresent": True,
@@ -94,7 +124,8 @@ class TemporalDeployTests(unittest.TestCase):
                     "productionCluster": {"healthy": True},
                     "serverActive": True,
                 }
-                exact = {**current, "runtimeVersionsExact": True, "worker": {"active": True, "installed": True}}
+                exact = {**current, "runtimeVersionsExact": True, "worker": {"active": True, "installed": True,
+                                                      "runtimeBinding": {"kind": "bound"}}}
                 observations = [current, exact, exact] if not versions_exact else [current, exact]
                 with (
                     tempfile.TemporaryDirectory() as temp,
@@ -109,7 +140,8 @@ class TemporalDeployTests(unittest.TestCase):
     def test_canonical_worker_targets_production_cluster(self):
         text = (ROOT / "systemd/ordivon-agent-temporal-worker.service").read_text()
         self.assertIn("Production Temporal worker", text)
-        self.assertIn("temporal-agent-automation/py315-sqlite354-r19-release/bin/python", text)
+        from scripts import temporal_agent_automation_deploy as deploy
+        self.assertIn("ExecStart=" + str(deploy.VENV_PY) + " ", text)
         self.assertIn("agent-automation-browserless.json", text)
         self.assertIn("--address 127.0.0.1:17233", text)
         self.assertIn("Requires=temporal.service", text)
