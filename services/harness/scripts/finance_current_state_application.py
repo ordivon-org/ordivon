@@ -7,13 +7,12 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from anc_canonical import validate_json_value
 from runtime_reattachment import LossMode
 
-if TYPE_CHECKING:
-    from finance_readonly_observation import PagePolicy
+from runtime_stdout import PagePolicy
 
 
 APPLICATION_REVISION = "finance-current-state-application-v2"
@@ -388,20 +387,18 @@ def main() -> int:
         "--composition-script",
         default=str(Path(__file__).with_name("finance_readonly_observation.py")),
     )
-    parser.add_argument("--stdout-mode")
-    parser.add_argument("--stdout-page-bytes", type=int)
-    parser.add_argument("--stdout-max-pages", type=int)
-    parser.add_argument("--stdout-max-retries", type=int)
-    parser.add_argument("--stdout-max-retry-wait-ms", type=int)
+    PagePolicy.add_arguments(parser)
     args = parser.parse_args()
 
     composition = _load_composition(Path(args.composition_script))
     try:
-        policy = composition.PagePolicy.from_args(args)
+        policy = PagePolicy.from_args(args)
     except ValueError as error:
         parser.error(str(error))
     if args.resume_stdout is not None:
         return composition.resume_cli(args, policy)
+    if policy.max_reattachments:
+        parser.error("--stdout-max-reattachments requires --resume-stdout")
     if not (args.finance_workspace and args.finance_state_root and args.consumer_class and args.consumer_episode_ref):
         parser.error("missing application binding")
     raw_client = composition._runtime_client(

@@ -152,6 +152,7 @@ class BoundOutput:
     created_at_ms: int
     source_revision: str | None
     exit_code: int
+    workspace_source_digest: str | None
 
 
 class ReattachmentError(RuntimeError):
@@ -377,6 +378,9 @@ def _bind(
     )
     created = job.get("createdAtMs")
     revision = job.get("sourceRevision")
+    source_digest = job.get("workspaceSourceDigest")
+    if source_digest is not None and not digest(source_digest):
+        raise ReattachmentError("job.get", "invalid", "workspaceSourceDigest")
     if type(created) is not int or created < 0:
         raise ReattachmentError("job.get", "invalid", "createdAtMs")
     if revision is not None and not identity(revision):
@@ -459,4 +463,5 @@ def _bind(
         created,
         revision,
         exit_code,
+        source_digest,
     )

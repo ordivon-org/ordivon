@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import runtime_stdout
 import importlib.util
 import json
 import sys
@@ -332,12 +333,12 @@ class DiscoveryTests(unittest.TestCase):
             job.pop("stdoutTail")
             actions = module.StdoutGoal("fixture", "probe", module.PagePolicy("discover", maximum))
             steps = actions.actions(job)
-            self.assertIsInstance(next(steps), module.DescribePage)
+            self.assertIsInstance(next(steps), runtime_stdout.DescribePage)
             step = steps.send({"effectMatches": [self.row], "effectCeiling": ["read"]})
             start = 0
             count = 0
             data = payload.encode()
-            while isinstance(step, module.ReadPage):
+            while isinstance(step, runtime_stdout.ReadPage):
                 self.assertEqual(step.offset, start)
                 limit = step.arguments()["maxBytes"]
                 self.assertEqual(limit, min(maximum, len(data) - start))
@@ -346,7 +347,7 @@ class DiscoveryTests(unittest.TestCase):
                 step = steps.send(page(job, start, fragment, end == len(data)))
                 start = end
                 count += 1
-            self.assertIsInstance(step, module.VerifiedStdout)
+            self.assertIsInstance(step, runtime_stdout.VerifiedStdout)
             self.assertEqual(step.text, payload)
             self.assertLessEqual(count, (len(data) + maximum - 4) // (maximum - 3))
 
@@ -467,7 +468,7 @@ class ReadRecoveryTests(unittest.TestCase):
             return page(self.job, 1, "bc", True)
 
         self.client.call_tool.side_effect = send
-        with patch.object(module.time, "sleep") as sleep:
+        with patch.object(runtime_stdout.time, "sleep") as sleep:
             result = self.read()
         sleep.assert_called_once_with(0.25)
         self.assertEqual(result.text, "abc")
@@ -485,7 +486,7 @@ class ReadRecoveryTests(unittest.TestCase):
                     {"error": self.transient}, self.catalog, page(self.job, 0, "a", False),
                     {"error": self.transient},
                 ]
-                with patch.object(module.time, "sleep") as sleep:
+                with patch.object(runtime_stdout.time, "sleep") as sleep:
                     with self.assertRaises(module.StdoutEvidenceError) as err:
                         self.read(extra, wait)
                 data = err.exception.as_dict()
@@ -555,13 +556,13 @@ class ReadRecoveryTests(unittest.TestCase):
         policy = module.PagePolicy(max_retries=1, max_retry_wait_ms=250)
         steps = module.StdoutGoal("fixture", "probe", policy).actions(self.job)
         action = next(steps)
-        with patch.object(module.time, "sleep") as sleep:
+        with patch.object(runtime_stdout.time, "sleep") as sleep:
             repeat = steps.send({"error": self.transient})
         sleep.assert_not_called()
         self.assertEqual(action.arguments(), repeat.arguments())
         self.assertEqual(repeat.retry.delay_ms, 250)
         self.assertEqual(action.ref, repeat.ref)
-        self.assertIsInstance(steps.send(self.catalog), module.ReadPage)
+        self.assertIsInstance(steps.send(self.catalog), runtime_stdout.ReadPage)
 
     def test_stop_reasons_project_to_distinct_next_decisions(self):
         for change, decision in (
@@ -786,7 +787,7 @@ class BoundStdoutTests(unittest.TestCase):
             "jobId": "job-1", "artifactId": "out-1", "offset": 3, "maxBytes": 1,
         })
         final = steps.send(page(job, 3, "x", True))
-        self.assertIsInstance(final, module.VerifiedStdout)
+        self.assertIsInstance(final, runtime_stdout.VerifiedStdout)
         self.assertEqual(final.text, "界x")
         self.assertIsNone(next(steps, None))
 
