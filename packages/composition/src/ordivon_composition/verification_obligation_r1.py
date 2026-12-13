@@ -29,7 +29,8 @@ from .cognitive_circuit_r1 import (
     canonical_digest,
     compile_manifest,
 )
-from .verification_impact import _compare_validated_gate_source_scopes
+from .manifest_changes import InputChange, input_change, manifest_context, scope_changes
+from .verification_impact import _compare_validated_gate_source_scopes, _GateSourceIndex
 from .verification_impact import (
     _cyclic_proof_members as _cyclic_proof_members,
 )
@@ -430,6 +431,7 @@ def select_manifest_gate_impacts(
     current_binding_set: dict[str, Any] | None = None,
     goal_alternatives: list[list[str]] | None = None,
     gate_alternatives: list[list[str]] | None = None,
+    include_change_evidence: bool = True,
 ) -> dict[str, Any]:
     """Compare exact task-local manifest property inputs through the existing selector.
 
@@ -451,34 +453,20 @@ def select_manifest_gate_impacts(
     # closure already understands producer/consumer stages, incoming edges,
     # method/capability bindings and other premises of the same consumer.
     # Computing another all-non-Gate hash would invalidate unrelated branches.
+    old_index, new_index = _GateSourceIndex(previous_manifest), _GateSourceIndex(current_manifest)
     scoped = _compare_validated_gate_source_scopes(
-        previous_manifest, current_manifest, previous_digest, current_digest
+        old_index, new_index, previous_digest, current_digest
     )
     all_current = {item["gateId"] for item in current["obligations"]}
     added = scoped["addedGateIds"]
     removed = scoped["removedGateIds"]
 
-    # Actual global context affects every Gate, including negative membership
-    # queries. The scoped comparator separately handles all local source inputs.
-    def shared_context(manifest: dict[str, Any]) -> str:
-        return canonical_digest(
-            {
-                key: manifest[key]
-                for key in (
-                    "schemaVersion",
-                    "kind",
-                    "circuitId",
-                    "objectiveRef",
-                    "unresolvedAssumptions",
-                    "nonClaims",
-                )
-            }
-        )
-
-    # Negative Gate membership is already part of each bounded consumer's
-    # upstreamGates readset in compare_gate_source_scopes. Treating any add/
-    # remove as a global change would invalidate independent Gate branches.
-    shared_changed = shared_context(previous_manifest) != shared_context(current_manifest)
+    # Membership changes are local to the upstream gate readset of each consumer.
+    old_context, new_context = (
+        manifest_context(previous_manifest),
+        manifest_context(current_manifest),
+    )
+    shared_changed = canonical_digest(old_context) != canonical_digest(new_context)
     local_changed = sorted(set(scoped["changedGateIds"]) | set(added))
 
     if (previous_binding_set is None) != (current_binding_set is None):
@@ -489,6 +477,8 @@ def select_manifest_gate_impacts(
     # binding change separate from the Gate's source/contract change.
     binding_pair = previous_binding_set is not None and current_binding_set is not None
     changed_verifier_gates: list[str] = []
+    old_bindings: dict[str, dict[str, Any]] = {}
+    new_bindings: dict[str, dict[str, Any]] = {}
     previous_resolution = None
     current_resolution = None
     if binding_pair:
@@ -586,7 +576,7 @@ def select_manifest_gate_impacts(
         _validate_alternatives(gate_alternatives, by_gate, "gate IDs")
         goal_alternatives = [[by_gate[gid] for gid in group] for group in gate_alternatives]
     if goal_alternatives is not None:
-        projection["goalNavigation"] = _manifest_goal_navigation(
+        nav = _manifest_goal_navigation(
             obligations,
             selection,
             goal_alternatives,
@@ -595,6 +585,31 @@ def select_manifest_gate_impacts(
             changed=set(changed_refs),
             resolution=current_resolution,
         )
+        if include_change_evidence:
+            evidence: dict[str, list[InputChange]] = {}
+            for witness in nav["gateWitnesses"].values():
+                gid = witness["gateId"]
+                triggers = witness["changedDependencyRefs"]
+                if shared_ref in triggers and shared_ref not in evidence:
+                    evidence[shared_ref] = [
+                        input_change(
+                            "manifest", current_manifest["circuitId"], old_context, new_context
+                        )
+                    ]
+                if gate_ref(gid) in triggers:
+                    evidence[gate_ref(gid)] = (
+                        scope_changes(old_index.scope(gid), new_index.scope(gid))
+                        if gid in old_index.gates
+                        else [input_change("gateRequirements", gid, None, new_index.gates[gid])]
+                    )
+                if verifier_ref(gid) in triggers:
+                    evidence[verifier_ref(gid)] = [
+                        input_change(
+                            "verifierIdentity", gid, old_bindings.get(gid), new_bindings.get(gid)
+                        )
+                    ]
+            nav["changeEvidence"] = evidence
+        projection["goalNavigation"] = nav
     return projection
 
 
@@ -754,7 +769,7 @@ def action_view(result: dict[str, Any]) -> dict[str, Any]:
             if k in result
         },
         "goalNavigation": {
-            **nav,
+            **{key: value for key, value in nav.items() if key != "changeEvidence"},
             "alternatives": [
                 {"goalRefs": row["goalRefs"], "additionalActions": row["additionalActions"]}
                 for row in nav["alternatives"]
@@ -920,7 +935,11 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--actions-only",
             action="store_true",
-            help="Show only goal actions, never proof acceptance",
+            help=(
+                "Require --gate or --goal-alternatives. Omit field changes and full impact."
+                if command is manifest_parser
+                else "Show only goal actions. Requires --goal-alternatives."
+            ),
         )
         targets = command.add_mutually_exclusive_group()
         if command is manifest_parser:
@@ -933,7 +952,10 @@ def _parser() -> argparse.ArgumentParser:
                 help="Require all listed manifest gate IDs together. Repeat --gate for alternatives.",
             )
         targets.add_argument(
-            "--goal-alternatives", type=Path, help="OR of AND groups of obligation IDs"
+            "--goal-alternatives",
+            type=Path,
+            metavar="FILE",
+            help='JSON {"alternatives":[["ID"],["ID","ID"]]} with OR of AND groups of obligation IDs',
         )
 
     return parser
@@ -987,6 +1009,7 @@ def main() -> int:
                     None if args.current_bindings is None else _load_json(args.current_bindings)
                 ),
                 gate_alternatives=args.gate_alternatives,
+                include_change_evidence=not args.actions_only,
                 goal_alternatives=(
                     load_goal_alternatives(args.goal_alternatives)
                     if args.goal_alternatives

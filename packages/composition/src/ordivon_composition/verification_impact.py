@@ -14,6 +14,7 @@ from urllib.parse import quote_from_bytes
 
 from .cognitive_circuit_r1 import CircuitContractError, canonical_digest, compile_manifest
 from .json_evidence import _git_path_bytes, _git_scope_projection_digest
+from .manifest_changes import manifest_context
 
 
 class _GateSourceIndex:
@@ -37,6 +38,9 @@ class _GateSourceIndex:
             self.gates_by_consumer[gate["consumerStageId"]].append(gate)
 
     def digest(self, gate_id: str) -> str:
+        return canonical_digest(self.scope(gate_id))
+
+    def scope(self, gate_id: str) -> dict[str, Any]:
         """Bounded upstream source readset, not a qualified proof readset."""
         gate = self.gates[gate_id]
         included: set[str] = set()
@@ -51,13 +55,9 @@ class _GateSourceIndex:
         method_ids = {method for stage in stage_rows for method in stage["methodBindings"]}
         capability_ids = {cap for stage in stage_rows for cap in stage["capabilityBindings"]}
         manifest = self.manifest
-        scoped: dict[str, Any] = {
-            "schemaVersion": manifest["schemaVersion"],
-            "kind": manifest["kind"],
-            "circuitId": manifest["circuitId"],
-            "objectiveRef": manifest["objectiveRef"],
+        return {
+            **manifest_context(manifest),
             "unresolvedAssumptions": sorted(manifest["unresolvedAssumptions"]),
-            "nonClaims": manifest["nonClaims"],
             "stages": stage_rows,
             "methodBindings": [self.methods[key] for key in sorted(method_ids)],
             "capabilityBindings": [self.capabilities[key] for key in sorted(capability_ids)],
@@ -70,7 +70,6 @@ class _GateSourceIndex:
                 key=lambda item: item["id"],
             ),
         }
-        return canonical_digest(scoped)
 
 
 def compare_gate_source_scopes(
@@ -86,16 +85,16 @@ def compare_gate_source_scopes(
     previous = compile_manifest(previous_manifest)
     current = compile_manifest(current_manifest)
     return _compare_validated_gate_source_scopes(
-        previous_manifest,
-        current_manifest,
+        _GateSourceIndex(previous_manifest),
+        _GateSourceIndex(current_manifest),
         previous["manifestDigest"],
         current["manifestDigest"],
     )
 
 
 def _compare_validated_gate_source_scopes(
-    previous_manifest: dict[str, Any],
-    current_manifest: dict[str, Any],
+    previous_index: _GateSourceIndex,
+    current_index: _GateSourceIndex,
     previous_digest: str,
     current_digest: str,
 ) -> dict[str, Any]:
@@ -104,13 +103,10 @@ def _compare_validated_gate_source_scopes(
     Digests are obtained from compile_manifest in the same call, never
     from a public caller or persisted validation/proof cache.
     """
-    if previous_manifest["circuitId"] != current_manifest["circuitId"]:
+    if previous_index.manifest["circuitId"] != current_index.manifest["circuitId"]:
         raise CircuitContractError("gate source comparison requires the same circuitId")
-    old_gates = {item["id"] for item in previous_manifest["gateRequirements"]}
-    new_gates = {item["id"] for item in current_manifest["gateRequirements"]}
+    old_gates, new_gates = previous_index.gates.keys(), current_index.gates.keys()
     common = old_gates & new_gates
-    previous_index = _GateSourceIndex(previous_manifest)
-    current_index = _GateSourceIndex(current_manifest)
     changed = [
         identity
         for identity in sorted(common)
