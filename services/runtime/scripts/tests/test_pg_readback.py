@@ -147,3 +147,125 @@ class ReadbackTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 project("workspace.get", "ws", dict(CLEAN, **changes))
+
+
+FENCE = dict(createdMs=1, activityGeneration=0, lastCreatedMs=None)
+BINDING = dict(workspaceId="ws", sourceStateDigest=DIGEST, age24Fence=FENCE)
+ARGUMENTS = dict(
+    schemaVersion=1,
+    workspaceId="ws",
+    expectedSourceStateDigest=DIGEST,
+    force=False,
+    consumerReleased=True,
+    age24Fence=FENCE,
+)
+NEEDS = dict(kind="requires_consumer_release", binding=BINDING)
+PROPOSED = dict(kind="proposed", name="workspace.close", arguments=ARGUMENTS)
+
+
+def preview(proposal, row=CLEAN):
+    return project("workspace.get", "ws", dict(row, closeProposal=proposal))
+
+
+class ProposalTests(unittest.TestCase):
+    def test_tag_relation_matches_workspace_close_proposal(self):
+        cases = (
+            (dict(kind="not_visible"), set()),
+            (dict(kind="blocked"), {"closeActionVisible", "closeProposalBlocked"}),
+            (dict(kind="stale_binding"), {"closeActionVisible", "closeBindingStale"}),
+            (NEEDS, {"closeActionVisible", "consumerReleaseRequired", "closeActivityObserved"}),
+            (PROPOSED, {"closeActionVisible", "closeProposed", "closeActivityObserved"}),
+        )
+        all_facts = set.union(*(keys for _, keys in cases))
+        for row in (CLEAN, dict(CLEAN, dirty=True), BLOCKED, dict(BLOCKED, dirty=True)):
+            plain = project("workspace.get", "ws", row)
+            self.assertTrue(all_facts.isdisjoint(plain["facts"]))
+            samples = {plain["binding"]["sample"]}
+            for proposal, expected in cases:
+                tag = proposal["kind"]
+                with self.subTest(proposal=tag, dirty=row["dirty"], observation=row["closeObservation"]):
+                    if tag != "not_visible" and ((tag == "blocked") != (row != CLEAN)):
+                        with self.assertRaises(ValueError):
+                            preview(proposal, row)
+                        continue
+                    result = preview(proposal, row)
+                    self.assertNotIn(result["binding"]["sample"], samples)
+                    samples.add(result["binding"]["sample"])
+                    self.assertEqual(result["effects"], ["read"])
+                    self.assertEqual(result["facts"]["closeAuthorized"], "unsupported")
+                    refuted = {"closeActionVisible", "closeActivityObserved", "closeProposed"}
+                    if tag != "not_visible":
+                        refuted.add("closeProposalBlocked")
+                    if tag == "proposed":
+                        refuted.update(("closeBindingStale", "consumerReleaseRequired"))
+                    for name in all_facts:
+                        negative = "refuted" if name in refuted else "unsupported"
+                        self.assertEqual(result["facts"][name], "supported" if name in expected else negative)
+                    extra = {"closeProposalKind": tag}
+                    if "closeActivityObserved" in expected:
+                        extra["age24Fence"] = FENCE
+                    self.assertEqual(result["values"], plain["values"] | extra)
+
+    def test_settled_job_distinguishes_same_source_even_at_same_millisecond(self):
+        maximum = 2**63 - 1
+        for tag, key, body in ((NEEDS, "binding", BINDING), (PROPOSED, "arguments", ARGUMENTS)):
+
+            def read(fence):
+                return preview({**tag, key: dict(body, age24Fence=fence)})
+
+            self.assertEqual(read(FENCE), read(dict(createdMs=1, activityGeneration=0)))
+            samples = set()
+            for generation, last in ((0, None), (1, 0), (1, 1), (2, 1), (maximum, maximum)):
+                fence = dict(FENCE, activityGeneration=generation, lastCreatedMs=last)
+                result = read(fence)
+                self.assertEqual(result["values"]["age24Fence"], fence)
+                self.assertEqual(result["binding"]["source"], DIGEST)
+                samples.add(result["binding"]["sample"])
+            self.assertEqual(len(samples), 5)
+            for changes in (
+                dict(createdMs=True),
+                dict(createdMs=2),
+                dict(activityGeneration=False),
+                dict(activityGeneration=-1, lastCreatedMs=1),
+                dict(activityGeneration=1),
+                dict(activityGeneration=maximum + 1, lastCreatedMs=1),
+                dict(lastCreatedMs=0),
+                dict(activityGeneration=1, lastCreatedMs=False),
+                dict(activityGeneration=1, lastCreatedMs=-1),
+                dict(activityGeneration=1, lastCreatedMs=maximum + 1),
+                dict(extra=True),
+            ):
+                with self.assertRaises(ValueError):
+                    read(FENCE | changes)
+
+    def test_rejects_wrong_identity_shape_or_effect(self):
+        for bad in (
+            None,
+            dict(kind="unknown"),
+            dict(kind="stale_binding", binding=BINDING),
+            dict(NEEDS, arguments=ARGUMENTS),
+            dict(PROPOSED, name="workspace.exec"),
+            dict(NEEDS, binding=dict(BINDING, workspaceId="other")),
+            dict(NEEDS, binding=dict(BINDING, sourceStateDigest="sha256:" + "b" * 64)),
+            dict(NEEDS, binding=dict(BINDING, age24Fence=None)),
+        ):
+            with self.assertRaises(ValueError):
+                preview(bad)
+        with self.assertRaises(ValueError):
+            preview(NEEDS, WORKSPACE)
+        for change in (
+            dict(force=0),
+            dict(force=True),
+            dict(consumerReleased=1),
+            dict(consumerReleased=False),
+            dict(schemaVersion=True),
+            dict(workspaceId="other"),
+            dict(expectedSourceStateDigest="sha256:" + "b" * 64),
+            dict(age24Fence=None),
+            dict(extra=True),
+        ):
+            with self.assertRaises(ValueError):
+                preview(dict(PROPOSED, arguments=ARGUMENTS | change))
+        for key in ARGUMENTS:
+            with self.assertRaises(ValueError):
+                preview(dict(PROPOSED, arguments={k: v for k, v in ARGUMENTS.items() if k != key}))
