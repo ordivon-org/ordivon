@@ -347,11 +347,27 @@ def _parser() -> argparse.ArgumentParser:
         result_parser.add_argument("manifest", type=Path)
         result_parser.add_argument("results", nargs="*", type=Path)
 
+    sub.add_parser("claim-schema")
+    sub.add_parser("explain-claim").add_argument("request", type=Path)
     return parser
 
 
 def main() -> int:
     args = _parser().parse_args()
+    if args.command in ("claim-schema", "explain-claim"):
+        from .claim_explanation import claim_schema, explain_claim
+
+        try:
+            output = (
+                claim_schema()
+                if args.command == "claim-schema"
+                else explain_claim(_load_json(args.request))
+            )
+        except (OSError, CircuitContractError) as exc:
+            print(json.dumps({"error": "INVALID_CLAIM", "detail": str(exc)}))
+            return 2
+        print(json.dumps(output, sort_keys=True))
+        return 0
     try:
         manifest = _load_json(args.manifest)
         if args.command == "compile":
