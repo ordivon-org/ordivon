@@ -443,9 +443,10 @@ def test_pg_partial_post_readback_refines_history_including_status():
 
 
 def test_pg_binance_paper_one_claim_partial_terminal_and_account_budget():
-    from uuid import uuid4
     from dataclasses import replace
-    from ordivon_capital.applications.paper_order_reservation import PaperOrder,PaperReservations
+    from uuid import uuid4
+
+    from ordivon_capital.applications.paper_order_reservation import PaperOrder, PaperReservations
     account="paper-"+uuid4().hex
     order=PaperOrder(account,"qqq-1","QQQUSDT","SELL","SHORT","0.04",2500000000)
     ns=order.namespace

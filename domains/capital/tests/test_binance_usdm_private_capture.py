@@ -226,8 +226,7 @@ def test_capability_attestation_is_an_adjunct_not_a_read_precondition(monkeypatc
     monkeypatch.setattr(m, "_open_observer", lambda *a, **k: _fake_usdm())
     monkeypatch.setattr(
         "ordivon_capital.trading.binance_key_permission.probe_or_unavailable",
-        lambda *a, **k: {"standing": "ATTESTATION_UNAVAILABLE", "observed": {},
-                         "observed":{}},
+        lambda *a, **k: {"standing": "ATTESTATION_UNAVAILABLE", "observed": {}},
     )
     result = m.capture(symbol="BTCUSDT", credential_dir=tmp_path)
     assert result["standing"] == "READ_ONLY_PRIVATE_REALITY_CAPTURED"
@@ -237,8 +236,11 @@ def test_capability_attestation_is_an_adjunct_not_a_read_precondition(monkeypatc
 
 
 def _attest_ok():
-    return {"standing": "ATTESTED", "observed": {"enableReading": True},
-            "provider":"BINANCE","observed":{"enableReading":True,"enableFutures":True}}
+    return {
+        "standing": "ATTESTED",
+        "provider": "BINANCE",
+        "observed": {"enableReading": True, "enableFutures": True},
+    }
 
 
 def test_exact_lookup_reports_authoritative_absence(monkeypatch, tmp_path):
@@ -327,8 +329,9 @@ def test_exact_lookup_returns_the_filled_order_and_its_fill(monkeypatch, tmp_pat
 
 
 def test_trade_coverage_requires_all_pages_and_exact_sum(monkeypatch):
-    from ordivon_capital.trading import binance_usdm_private_capture as module
     from types import SimpleNamespace
+
+    from ordivon_capital.trading import binance_usdm_private_capture as module
     client=SimpleNamespace(account_trade_list=None)
     calls=[]
     def page(name, fn, **kwargs):

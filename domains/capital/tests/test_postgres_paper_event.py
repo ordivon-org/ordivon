@@ -91,6 +91,7 @@ def test_two_consumers_cannot_fork_same_predecessor():
 
 def test_old_session_cannot_commit_after_owner_handoff():
     import psycopg
+
     from ordivon_capital.applications.paper_execution_journal import Journal, lock_key
     stream=str(uuid4())
     key=lock_key(stream)
@@ -109,12 +110,13 @@ def test_old_session_cannot_commit_after_owner_handoff():
 
 def test_shared_paper_budget_rollback_partial_fill_and_reductions(monkeypatch):
     import psycopg
+
     from ordivon_capital.applications.equity_perp_paper_ledger import Execution
-    from ordivon_capital.applications.equity_perp_paper_product import RunConfig, Plan, SEED
+    from ordivon_capital.applications.equity_perp_paper_product import SEED, Plan, RunConfig
     from ordivon_capital.applications.paper_execution_journal import Journal
     from ordivon_capital.applications.paper_hourly_history import latest_complete_close
     from ordivon_capital.applications.paper_order_reservation import BudgetExceeded, budget_view
-    from ordivon_capital.markets.equity_perp_product import Rules,Book
+    from ordivon_capital.markets.equity_perp_product import Book, Rules
     now=1_800_000_010_000
     close=latest_complete_close(now)
     def trader(symbol):
