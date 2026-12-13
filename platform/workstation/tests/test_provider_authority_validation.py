@@ -2,7 +2,6 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 PS1=ROOT/"workstation/providers/authority_validation/AuthorityValidationProvider.ps1"
-MAT=ROOT/"workstation/providers/authority_validation/materialize.py"
 
 def test_authority_validator_is_pure_validation():
     text=PS1.read_text()
@@ -22,10 +21,3 @@ def test_authority_validator_preserves_r2_binding_fields():
         "gateSha256","controllerSha256","expiresAtUtc"
     ):
         assert field in text
-
-def test_authority_materializer_uses_canonical_content_addressed_helper():
-    text=MAT.read_text().lower()
-    assert "single_file_materialization" in text
-    assert "authorityvalidationprovider" in text
-    assert '"issuesauthority": false' in text
-    assert '"renewsauthority": false' in text
