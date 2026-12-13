@@ -55,3 +55,15 @@ class FlowTests(TestCase):
             "RESEARCH_PG",
         ):
             assert name in json.dumps(schema["inputSchema"])
+
+        from finance_flow_mcp import Resume
+        from jsonschema import Draft202012Validator
+
+        resume = Resume.model_validate(
+            dict(
+                tool="finance_flow",
+                args=dict(query=dict(goal="RECOVER", experiment="a" * 64)),
+                effects=["READ"],
+            )
+        )
+        Draft202012Validator(schema["inputSchema"]).validate(resume.model_dump(mode="json")["args"])

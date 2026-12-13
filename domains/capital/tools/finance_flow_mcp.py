@@ -88,9 +88,13 @@ class Call(Model):
     effects: Effects
 
 
+class FlowArgs(Model):
+    query: Query
+
+
 class Resume(Model):
     tool: Literal["finance_flow"]
-    args: Query
+    args: FlowArgs
     effects: tuple[Literal["READ"]]
 
 
@@ -171,7 +175,7 @@ class Status(Model):
 
     @model_validator(mode="after")
     def bound(self):
-        if self.experiment != self.resume.args.experiment or (self.call is not None) != (
+        if self.experiment != self.resume.args.query.experiment or (self.call is not None) != (
             self.state == "OFFERED"
         ):
             raise ValueError("FLOW_RESPONSE_MISMATCH")

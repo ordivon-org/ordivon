@@ -265,9 +265,11 @@ def project(db, root, q, revision):
         readbacks=links,
         resume=link(
             "finance_flow",
-            goal="RECOVER" if exists else "DISCOVER",
-            experiment=eid,
-            **({} if exists else dict(config=run.config)),
+            query=dict(
+                goal="RECOVER" if exists else "DISCOVER",
+                experiment=eid,
+                **({} if exists else dict(config=run.config)),
+            ),
         ),
         registered=list(ids),
         last=last,

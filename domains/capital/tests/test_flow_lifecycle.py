@@ -136,9 +136,9 @@ def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
         now[0] = head["nextMs"]
         prepare(tmp_path, now[0])
         assert loop.tick(db, tmp_path, eid, rev) == "REGISTER"
-        settle(get(head["resume"]["args"]))
+        settle(get(head["resume"]["args"]["query"]))
         assert loop.tick(db, tmp_path, eid, rev) == "COMPLETE"
-        done = get(head["resume"]["args"])
+        done = get(head["resume"]["args"]["query"])
         trades = 1 if crash == "BEFORE" else 2
         assert done["outcomes"] == {"CLOSED": trades}
         assert done["credibility"]["sampleCount"] == (0 if crash == "BEFORE" else trades)
