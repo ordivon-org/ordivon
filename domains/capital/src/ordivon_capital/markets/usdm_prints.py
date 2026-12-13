@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor
+from concurrent.futures import wait as wait_jobs
 from contextlib import closing
 from decimal import InvalidOperation
 from email.utils import parsedate_to_datetime
@@ -489,21 +491,49 @@ def _reserve(db: sqlite3.Connection, names: frozenset[str]) -> tuple[str | None,
         return symbol, 0.0
 
 
-def collect(root: Path, stop: threading.Event, active: Callable[[], frozenset[str]]) -> None:
-    """Select a due member of the current public scope after each poll or wait."""
+def _work(root, symbol, seen):
+    with closing(sqlite3.connect(root / DB, timeout=3)) as worker:
+        worker.row_factory = sqlite3.Row
+        worker.execute("PRAGMA synchronous=FULL")
+        _poll(worker, symbol, root, seen)
+        # A concurrent request may have received a ban while this request was in flight.
+        with worker:
+            worker.execute(
+                """UPDATE stream SET state=(SELECT reason FROM poll_gate WHERE gate=1),
+                nextPollNs=max(nextPollNs,(SELECT blockUntilNs FROM poll_gate WHERE gate=1))
+                WHERE symbol=? AND (SELECT blockUntilNs FROM poll_gate WHERE gate=1)>?""",
+                (symbol, time.time_ns()),
+            )
+
+
+def collect(
+    root: Path, stop: threading.Event, active: Callable[[], frozenset[str]], parallelism: int = 1
+) -> None:
+    """One durable reservation clock shared across outstanding network requests."""
+    require(1 <= parallelism <= 3, "INVALID_PARALLELISM")
     while not stop.is_set():
         try:
             root.mkdir(parents=True, exist_ok=True)
             if not _space(root):
                 stop.wait(30)
                 continue
-            with closing(_open(root, ())) as db:
+            with closing(_open(root, ())) as db, ThreadPoolExecutor(parallelism) as pool:
+                outstanding = {}
                 names = frozenset(
                     r[0] for r in db.execute("SELECT symbol FROM print_metrics WHERE paused=0")
                 )
                 seen = {}
                 while not stop.is_set() and _space(root):
                     current = frozenset(active())
+                    for s, future in list(outstanding.items()):
+                        if future.done():
+                            future.result()
+                            del outstanding[s]
+                    if outstanding and (current != names or len(outstanding) >= parallelism):
+                        wait_jobs(
+                            list(outstanding.values()), timeout=0.25, return_when=FIRST_COMPLETED
+                        )
+                        continue
                     if current != names:
                         with db:
                             db.executemany(
@@ -513,13 +543,18 @@ def collect(root: Path, stop: threading.Event, active: Callable[[], frozenset[st
                             _subscribe(db, current - names)
                         seen = {s: key for s, key in seen.items() if s in current}
                         names = current
-                    symbol, wait = _reserve(db, names)
+                    symbol, wait = _reserve(db, names.difference(outstanding))
                     if symbol is None:
                         stop.wait(wait)
                         continue
                     started = time.monotonic()
-                    _poll(db, symbol, root, seen)
+                    if parallelism == 1:
+                        _poll(db, symbol, root, seen)
+                    else:
+                        outstanding[symbol] = pool.submit(_work, root, symbol, seen)
                     stop.wait(max(0, REQUEST_INTERVAL_NS / N - (time.monotonic() - started)))
+                for future in outstanding.values():
+                    future.result()
         except (OSError, sqlite3.Error) as exc:
             LOG.warning("USDM_PRINT_STORE_UNAVAILABLE %s", type(exc).__name__)
             stop.wait(10)

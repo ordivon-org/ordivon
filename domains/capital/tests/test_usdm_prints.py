@@ -355,3 +355,44 @@ def test_pause_and_reentry_survives_cold_restart(tmp_path, monkeypatch):
     assert r["lastCrossPageKind"] == "SHORT_PAGE"
     assert r["crossPageGapCount"] == 2
     assert (r["lastCrossPageFirstId"], r["lastCrossPageLastId"]) == (10, 11)
+
+
+def test_parallel_transport_spaced_and_late_success_cannot_reset_provider_hold(
+    tmp_path, monkeypatch
+):
+    from threading import Event, Thread
+
+    stop, release, second = Event(), Event(), Event()
+    monkeypatch.setattr(m, "_space", lambda _: True)
+    starts = {}
+
+    def fetch(s):
+        starts[s] = time.monotonic()
+        if s == "AUSDT":
+            if not release.wait(5):
+                raise TimeoutError()
+            return 200, {}, m.json.dumps([trade(1)]).encode()
+        second.set()
+        return 429, {"retry-after": "300"}, b""
+
+    monkeypatch.setattr(m, "_fetch", fetch)
+    job = Thread(target=m.collect, args=(tmp_path, stop, lambda: frozenset({"AUSDT", "BUSDT"}), 3))
+    job.start()
+    try:
+        assert second.wait(4)
+        assert starts["BUSDT"] - starts["AUSDT"] >= 0.4
+        for _ in range(100):
+            if m.status(tmp_path)["BUSDT"]["state"] == "RATE_LIMITED":
+                break
+            time.sleep(0.02)
+        assert m.status(tmp_path)["BUSDT"]["state"] == "RATE_LIMITED"
+    finally:
+        stop.set()
+        release.set()
+        job.join(5)
+    assert not job.is_alive()
+    stats = m.status(tmp_path)
+    assert stats["AUSDT"]["count"] == 1
+    assert all(item["state"] == "RATE_LIMITED" for item in stats.values())
+    with closing(m._open(tmp_path, {"NEXTUSDT"})) as db:
+        assert m._reserve(db, frozenset({"NEXTUSDT"}))[0] is None

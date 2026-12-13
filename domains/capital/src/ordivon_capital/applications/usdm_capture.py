@@ -191,8 +191,9 @@ def main():
         ]
         from ordivon_capital.markets.usdm_prints import collect
 
-        jobs.extend(
-            threading.Thread(target=fn, args=(ROOT, stop, active)) for fn in (contracts, collect)
+        jobs.append(threading.Thread(target=contracts, args=(ROOT, stop, active)))
+        jobs.append(
+            threading.Thread(target=collect, args=(ROOT, stop, active), kwargs={"parallelism": 3})
         )
         for job in jobs:
             job.start()
