@@ -6,7 +6,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .claim_support import Index, Rules, reachable, reverse_edges, supports
-from .interface_contract_r2 import READBACK_SCHEMA, evaluate_readback
+from .interface_contract_r2 import READBACK_SCHEMA, evaluate_readback, readback_standing
 from .json_evidence import CircuitContractError, _load_json, canonical_digest
 
 type Document = dict[str, Any]
@@ -40,6 +40,11 @@ def claim_schema() -> Document:
         withdraw=array(defs["binding"]["properties"]["sample"], 10),
         disable=array(ref, 128),
         transfers=array(transfer, 64),
+        polarities={
+            "type": "object",
+            "propertyNames": ref,
+            "additionalProperties": {"enum": ["supported", "refuted"]},
+        },
     )
     return {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": defs, **schema}
 
@@ -75,6 +80,9 @@ def _derive(request: Document, previous: Cut | None = None) -> Cut:
         else:
             expected = set(row["expectation"]["requires"])
             for name, status in obs["facts"].items():
+                status = readback_standing(
+                    status, request.get("polarities", {}).get(name, "supported")
+                )
                 if name not in expected and status == "supported":
                     continue
                 direct.setdefault(name, {})[key] = status
@@ -129,15 +137,16 @@ def _trace(cut: Cut, goal: str, selected: set[str]) -> list[Document]:
     return witness[::-1]
 
 
-def _explain(cut: Cut, goal: str, costs: dict[str, int]) -> Document:
+def _explain(cut: Cut, goal: str, costs: dict[str, int], transfers: list[Document]) -> Document:
     reverse = reverse_edges(cut.rules)
     required = {
         head: {atom for body in bodies for atom in body} for head, bodies in cut.rules.items()
     }
     relevant = sorted(reachable({goal}, required))
+    tracked = set(relevant) | {row["from"] for row in transfers}
     negative = {
         p: sorted(k for k, v in cut.direct.get(p, {}).items() if v in {"refuted", "conflict"})
-        for p in relevant
+        for p in tracked
     }
 
     def status(p):
@@ -157,8 +166,20 @@ def _explain(cut: Cut, goal: str, costs: dict[str, int]) -> Document:
         return {"cost": cost, "samples": keys}
 
     why = best(cut.usable.get(goal))
+    how = _trace(cut, goal, set(why["samples"])) if why else []
     return dict(
         standing=status(goal),
+        basis="declared_rule" if how else ("pinned_sample" if why else "no_usable_support"),
+        transfers=[
+            {
+                **row,
+                "standing": "hypothesis",
+                "sourceStanding": status(row["from"]),
+                "sourceWitness": best(cut.usable.get(row["from"])),
+                "targetAcceptanceEstablished": False,
+            }
+            for row in transfers
+        ],
         why=why,
         alternativeCount=len(cut.usable.get(goal, ())),
         counterevidence={p: ids for p, ids in negative.items() if ids},
@@ -167,12 +188,8 @@ def _explain(cut: Cut, goal: str, costs: dict[str, int]) -> Document:
             for p in relevant
             if status(p) == "conflict" and cut.positive.get(p)
         },
-        how=_trace(cut, goal, set(why["samples"])) if why else [],
-        rules=[
-            rule
-            for rule in cut.declarations
-            if rule["then"] in required and rule["then"] in negative
-        ],
+        how=how,
+        rules=[rule for rule in cut.declarations if rule["then"] in relevant],
         alternativeGaps=[p for p in relevant if status(p) != "supported"] if why else [],
         remaining=[
             {
@@ -200,6 +217,8 @@ def explain_claim(request: Document) -> Document:
     costs = {}
     receipts = {}
     scope = None
+    polarities = request.get("polarities", {})
+    requested = set()
     for entry in request["samples"]:
         checked = evaluate_readback(entry["observation"], entry["expectation"])
         binding = checked["binding"]
@@ -209,9 +228,17 @@ def explain_claim(request: Document) -> Document:
         if key in costs or type(entry["cost"]) is not int:
             raise CircuitContractError("duplicate sample or non-integer cost")
         costs[key] = entry["cost"]
+        requires = entry["expectation"]["requires"]
+        requested.update(requires)
+        observed = {p: entry["observation"]["facts"].get(p, "unknown") for p in requires}
         receipts[key] = {
+            "observed": observed,
             "expectationDigest": checked["expectationDigest"],
-            "unmet": checked["unmet"],
+            "unmet": {
+                p: state
+                for p, v in observed.items()
+                if (state := readback_standing(v, polarities.get(p, "supported"))) != "supported"
+            },
             "cost": costs[key],
             "requires": entry["expectation"]["requires"],
         }
@@ -225,17 +252,19 @@ def explain_claim(request: Document) -> Document:
     rule_ids = {rule["id"] for rule in request["rules"]}
     if (
         len(rule_ids) != len(request["rules"])
+        or polarities.keys() - requested
         or set(request.get("disable", [])) - rule_ids
         or set(request.get("withdraw", [])) - costs.keys()
     ):
         raise CircuitContractError("unbound rule or sample reference")
     goal = request["goal"]
     cut = _derive(request)
-    answer = _explain(cut, goal, costs)
+    transfers = request.get("transfers", [])
+    answer = _explain(cut, goal, costs, transfers)
     if request.get("withdraw") or request.get("disable"):
         changed = _derive(request, cut)
         answer["whatIf"] = {
-            **_explain(changed, goal, costs),
+            **_explain(changed, goal, costs, transfers),
             "recomputed": sorted(changed.affected),
             "withdraw": request.get("withdraw", []),
             "disable": request.get("disable", []),
@@ -253,6 +282,6 @@ def explain_claim(request: Document) -> Document:
         currentnessEstablished=False,
         domainAcceptanceEstablished=False,
         proofReuseAdmissible=False,
-        transfers=[{**row, "standing": "hypothesis"} for row in request.get("transfers", [])],
+        polarities=polarities,
         **answer,
     )

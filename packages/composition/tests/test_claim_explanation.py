@@ -193,3 +193,62 @@ def test_reject_identity_change_even_when_false_and_zero_compare_equal():
     q["samples"].pop()
     with pytest.raises(CircuitContractError):
         explain_claim(q)
+
+
+@pytest.mark.parametrize(
+    "observed,want",
+    [
+        ("refuted", "supported"),
+        ("supported", "refuted"),
+        ("conflict", "conflict"),
+        ("unknown", "unknown"),
+        ("stale", "unknown"),
+        ("unsupported", "unknown"),
+        (None, "unknown"),
+    ],
+)
+def test_negative_goal_needs_observed_refutation(observed, want):
+    facts = {"complete": "supported"}
+    if observed:
+        facts["truncated"] = observed
+    row = sample(facts)
+    row["expectation"]["requires"] = ["truncated"]
+    q = dict(goal="truncated", polarities={"truncated": "refuted"}, samples=[row], rules=[])
+    out = explain_claim(q)
+    assert out["standing"] == want
+    assert out["polarities"] == q["polarities"]
+    receipt = out["receipts"][ids(q)[0]]
+    assert receipt["unmet"] == (
+        {}
+        if want == "supported"
+        else {"truncated": "refuted" if observed == "supported" else observed or "unknown"}
+    )
+    assert receipt["observed"] == {"truncated": observed or "unknown"}
+
+
+def test_negative_evidence_retraction_and_conflicting_alternate():
+    q = dict(
+        goal="clean",
+        samples=[sample({"dirty": "refuted"}), sample({"dirty": "supported"})],
+        rules=[dict(id="negative", when=["dirty"], then="clean")],
+        polarities={"dirty": "refuted"},
+    )
+    a, b = ids(q)
+    q["samples"][1]["expectation"]["requires"] = ["other"]
+    out = explain_claim({**q, "withdraw": [b]})
+    assert out["standing"] == "unknown" and out["counterevidence"] == {"dirty": [b]}
+    assert out["whatIf"]["why"] == {"samples": [a], "cost": 1}
+    assert out["whatIf"]["basis"] == "declared_rule"
+    with pytest.raises(CircuitContractError):
+        explain_claim({**q, "polarities": {"typo": "refuted"}})
+
+
+def test_transfer_has_explicit_local_basis_and_no_target_acceptance():
+    q = request()
+    q.update(transfers=[{"from": "G", "to": "Target", "requires": ["X"]}], disable=["combine"])
+    out = explain_claim(q)
+    assert out["transfers"][0]["sourceStanding"] == "supported"
+    assert out["transfers"][0]["sourceWitness"] == out["why"]
+    assert out["whatIf"]["transfers"][0]["sourceStanding"] == "unknown"
+    assert out["whatIf"]["transfers"][0]["sourceWitness"] is None
+    assert out["transfers"][0]["targetAcceptanceEstablished"] is False
