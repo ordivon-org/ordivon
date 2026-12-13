@@ -3653,11 +3653,31 @@ fn pg_workspace_close_input_matches_native_shape() {
             "-I",
             "-c",
             r#"
-import itertools, json, sys
+import copy, itertools, json, sys
 from jsonschema import Draft202012Validator
 
 schema = json.loads(sys.argv[1])
 Draft202012Validator.check_schema(schema)
+# The MCP argument object must remain one complete object; conditional
+# refinements cannot replace its common fields in a union projection.
+assert schema["type"] == "object"
+assert schema["additionalProperties"] is False
+assert set(schema["properties"]) == {
+    "schemaVersion", "workspaceId", "force", "consumerReleased",
+    "expectedSourceStateDigest", "age24Fence",
+}
+assert schema["required"] == ["workspaceId"]
+assert "anyOf" not in schema and "oneOf" not in schema, schema
+legacy = copy.deepcopy(schema)
+legacy.pop("if")
+legacy.pop("then")
+legacy["anyOf"] = [
+    {"properties": {"age24Fence": {"type": "null"}}},
+    {"required": ["expectedSourceStateDigest"],
+     "properties": {"expectedSourceStateDigest": {"type": "string"}}},
+]
+Draft202012Validator.check_schema(legacy)
+previous = Draft202012Validator(legacy)
 validator = Draft202012Validator(schema)
 missing = object()
 def row(**kw):
@@ -3672,7 +3692,20 @@ for age, digest, release in itertools.product(
         ages, [missing, None, sha, sha+"0", sha+"\n", sha.upper(), sha[:-1]+"G"], [False, True]):
     request = row(workspaceId="ws-close", age24Fence=age, expectedSourceStateDigest=digest,
                   consumerReleased=release)
-    print(json.dumps([request, validator.is_valid(request)]))
+    valid = validator.is_valid(request)
+    assert valid == previous.is_valid(request), request
+    print(json.dumps([request, valid]))
+for workspace, version, force, extra in itertools.product(
+        [missing, None, "", "ws-close", "bad id", "x"*97],
+        [missing, None, 0, 1, 2, True],
+        [missing, None, False, True], [False, True]):
+    request = row(workspaceId=workspace, schemaVersion=version, force=force,
+                  consumerReleased=True, expectedSourceStateDigest=sha)
+    if extra:
+        request["unexpected"] = True
+    valid = validator.is_valid(request)
+    assert valid == previous.is_valid(request), request
+    print(json.dumps([request, valid]))
 result_schema = json.loads(sys.argv[2])
 Draft202012Validator.check_schema(result_schema)
 receipts = Draft202012Validator(result_schema)

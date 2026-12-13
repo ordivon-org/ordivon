@@ -52,11 +52,14 @@ pub struct WorkspaceAge24Fence {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(extend("anyOf" = [
-    {"properties":{"age24Fence":{"type":"null"}}},
-    {"required":["expectedSourceStateDigest"],
-     "properties":{"expectedSourceStateDigest":{"type":"string"}}}
-]))]
+#[schemars(extend("if" = {
+    "required":["age24Fence"],
+    "properties":{"age24Fence":{"not":{"type":"null"}}}
+}))]
+#[schemars(extend("then" = {
+    "required":["expectedSourceStateDigest"],
+    "properties":{"expectedSourceStateDigest":{"type":"string"}}
+}))]
 pub struct WorkspaceCloseRequest {
     #[schemars(range(min = 1, max = 1), extend("const" = 1))]
     #[serde(default = "default_schema_version")]
