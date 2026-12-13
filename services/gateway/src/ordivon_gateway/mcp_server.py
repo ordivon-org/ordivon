@@ -321,8 +321,9 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
                     invalid.add(key)
             return tuple(sorted(invalid))
 
-        return projection.model_copy(
-            update={"readSelection": ReadSelection.select(projection, readQuery, invalid_inputs)}
+        return CapabilityInquiryProjection.model_validate(
+            dict(projection)
+            | {"readSelection": ReadSelection.select(projection, readQuery, invalid_inputs)}
         )
 
     observations = {}

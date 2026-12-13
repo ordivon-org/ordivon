@@ -89,7 +89,7 @@ impl<'a> PgInputKeyCompletion<'a> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(extend("anyOf" = [
     {"required":["effectBudget"], "properties":{"effectBudget":{"type":"array"}}},
-    {"properties":{"requiredEffects":{"type":"null"},"availableInputKeys":{"type":"null"},"requiredSuccessKeys":{"type":"null"},"projection":{"const":"full"}}}
+    {"properties":{"requiredEffects":{"type":"null"},"availableInputKeys":{"type":"null"},"requiredSuccessKeys":{"type":"null"},"goalSuccessKeys":{"type":"null"},"projection":{"const":"full"}}}
 ]))]
 struct PgDescribeRequest {
     #[serde(flatten)]
@@ -104,6 +104,8 @@ struct PgDescribeRequest {
     available_input_keys: Option<std::collections::BTreeSet<String>>,
     #[serde(default, deserialize_with = "pg_unique_set")]
     required_success_keys: Option<std::collections::BTreeSet<String>>,
+    #[serde(default, deserialize_with = "pg_unique_set")]
+    goal_success_keys: Option<std::collections::BTreeSet<String>>,
 }
 
 // BTreeSet's default decoder silently discards duplicates despite uniqueItems.
@@ -129,6 +131,8 @@ struct PgEffectMatch {
     tool: String,
     effects: Vec<PgEffect>,
     required_inputs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    non_null_input_by_success_key: Option<BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     missing_inputs: Option<Vec<String>>,
 }
@@ -211,6 +215,19 @@ impl<'a> PgInputKeySelection<'a> {
 // Inspect only the direct required keys in the final PG ToolOutcome.
 // Do not infer guarantees from optional properties, nested types or errors.
 fn pg_success_keys(tool: &Tool) -> Option<&[serde_json::Value]> {
+    let Some(keys) = pg_success_object(tool)?.get("required") else {
+        return Some(&[]);
+    };
+    let keys = keys.as_array()?;
+    for (i, key) in keys.iter().enumerate() {
+        if !key.is_string() || keys[..i].contains(key) {
+            return None;
+        }
+    }
+    Some(keys)
+}
+
+fn pg_success_object(tool: &Tool) -> Option<&serde_json::Value> {
     let schema = tool.output_schema.as_deref()?;
     let [a, b] = schema.get("oneOf")?.as_array()?.as_slice() else {
         return None;
@@ -231,7 +248,7 @@ fn pg_success_keys(tool: &Tool) -> Option<&[serde_json::Value]> {
     if object["type"] != "object" {
         return None;
     }
-    Some(object.get("required")?.as_array()?.as_slice())
+    Some(object)
 }
 
 // A ceiling can only narrow a server-owned, authenticated ingress. It cannot
@@ -301,6 +318,7 @@ fn pg_effect_matches(
     required: Option<&std::collections::BTreeSet<PgEffect>>,
     available: Option<&std::collections::BTreeSet<String>>,
     success: Option<&std::collections::BTreeSet<String>>,
+    goals: Option<&std::collections::BTreeSet<String>>,
 ) -> Vec<PgEffectMatch> {
     tools
         .iter()
@@ -320,11 +338,31 @@ fn pg_effect_matches(
                     return None;
                 }
             }
-            let required_inputs: Vec<String> = match tool.input_schema.get("required") {
+            let mut required_inputs: Vec<String> = match tool.input_schema.get("required") {
                 None => Vec::new(),
                 Some(keys) => serde_json::from_value(keys.clone()).ok()?,
             };
+            // Success goals add key obligations, never facts about supplied values.
+            let mut non_null_input_by_success_key = BTreeMap::new();
+            if let Some(keys) = goals.filter(|keys| !keys.is_empty()) {
+                let object = pg_success_object(tool)?;
+                let guaranteed = pg_success_keys(tool)?;
+                for key in keys {
+                    if guaranteed.iter().any(|field| field == key.as_str()) {
+                        continue;
+                    }
+                    let input = object.get("properties")?.get(key)?
+                        .get("x-ordivon-if-non-null-input")?.as_str()?;
+                    tool.input_schema.get("properties")?.get(input)?;
+                    if !required_inputs.iter().any(|name| name == input) {
+                        required_inputs.push(input.to_owned());
+                    }
+                    non_null_input_by_success_key.insert(key.clone(), input.to_owned());
+                }
+            }
             Some(PgEffectMatch {
+                non_null_input_by_success_key: (!non_null_input_by_success_key.is_empty())
+                    .then_some(non_null_input_by_success_key),
                 tool: tool.name.to_string(),
                 effects,
                 missing_inputs: available.map(|keys| {

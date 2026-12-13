@@ -1,11 +1,12 @@
 """A product of independently bound, read-only predicates. No cross-sample inference."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
 from .interface_contract_r2 import READBACK_SCHEMA, evaluate_readback, readback_standing
-from .json_evidence import CircuitContractError, _load_json, canonical_digest
+from .json_evidence import CircuitContractError, _canonical_bytes, _load_json, canonical_digest
 
 type Document = dict[str, Any]
 
@@ -207,11 +208,45 @@ def explain_readback(demand: Document, observations: Document, role: str, goal: 
     )
 
 
-def evaluate_request(request: Document, *, explain: bool) -> Document:
+@dataclass(frozen=True)
+class _PreparedReadbacks:
+    demand: Document
+    observations: Document
+    demand_digest: str
+    observations_digest: str
+
+    def qualify(self, name: str) -> Document:
+        try:
+            return _qualify_role(self.demand["roles"][name], self.observations.get(name))
+        except CircuitContractError as exc:
+            raise QualificationError("invalid_sample", ["observations", name]) from exc
+
+    def role_input(self, name: str) -> bytes:
+        return _canonical_bytes([self.demand["roles"][name], self.observations.get(name)])
+
+    def summary(self, roles: Document) -> Document:
+        return dict(
+            demandDigest=self.demand_digest,
+            observationsDigest=self.observations_digest,
+            requirementsMet=all(row["requirementsMet"] for row in roles.values()),
+            samples=sorted(
+                {
+                    row["actual"]["sample"]
+                    for row in roles.values()
+                    if row["actual"] is not None
+                    and not row["bindingMismatches"]
+                    and not row["effectsOutsideBudget"]
+                }
+            ),
+        )
+
+
+def _prepare(request: Document, validator: Draft202012Validator) -> _PreparedReadbacks:
+    if not isinstance(request, dict):
+        raise QualificationError("schema_violation", [])
     demand_digest = canonical_digest(request.get("demand"))
     observations_digest = canonical_digest(request.get("observations"))
-    schema = qualification_schema(explain=explain)
-    error = next(Draft202012Validator(schema).iter_errors(request), None)
+    error = next(validator.iter_errors(request), None)
     if error:
         raise QualificationError("schema_violation", list(error.absolute_path))
     demand, observations = request["demand"], request["observations"]
@@ -220,17 +255,17 @@ def evaluate_request(request: Document, *, explain: bool) -> Document:
     extra = observations.keys() - demand["roles"].keys()
     if extra:
         raise QualificationError("undeclared_role", ["observations", min(extra)])
-    roles = {}
-    for name in sorted(demand["roles"]):
-        try:
-            roles[name] = _qualify_role(demand["roles"][name], observations.get(name))
-        except CircuitContractError as exc:
-            raise QualificationError("invalid_sample", ["observations", name]) from exc
+    return _PreparedReadbacks(demand, observations, demand_digest, observations_digest)
+
+
+def evaluate_request(request: Document, *, explain: bool) -> Document:
+    prepared = _prepare(request, Draft202012Validator(qualification_schema(explain=explain)))
+    roles = {name: prepared.qualify(name) for name in sorted(prepared.demand["roles"])}
+    summary = prepared.summary(roles)
+    samples = summary.pop("samples")
     shared = dict(
         schemaVersion=1,
-        demandDigest=demand_digest,
-        observationsDigest=observations_digest,
-        requirementsMet=all(row["requirementsMet"] for row in roles.values()),
+        **summary,
         authorityGranted=False,
         automaticRetryAdmissible=False,
         currentnessEstablished=False,
@@ -238,21 +273,126 @@ def evaluate_request(request: Document, *, explain: bool) -> Document:
     )
     if explain:
         return _explanation(roles, shared, request["role"], request["goal"])
-    samples = sorted(
-        {
-            row["actual"]["sample"]
-            for row in roles.values()
-            if row["actual"] is not None
-            and not row["bindingMismatches"]
-            and not row["effectsOutsideBudget"]
-        }
-    )
     return dict(
         **shared,
         kind="ordivon.readback-qualification",
         scope="individually_pinned_samples",
         roles=roles,
         samples=samples,
+    )
+
+
+def comparison_schema() -> Document:
+    schema = qualification_schema()
+    defs = schema["$defs"]
+    qualification = defs["qualificationResult"]["properties"]
+
+    def record(**properties):
+        return dict(
+            type="object",
+            properties=properties,
+            required=list(properties),
+            additionalProperties=False,
+        )
+
+    def ref(name):
+        return {"$ref": f"#/$defs/{name}"}
+
+    summary = record(
+        **{
+            key: qualification[key]
+            for key in ("demandDigest", "observationsDigest", "requirementsMet", "samples")
+        }
+    )
+    row = ref("qualificationResult/properties/roles/additionalProperties")
+    absent = {"type": "null"}
+    change = {
+        "oneOf": [
+            record(kind={"const": "added"}, previous=absent, current=row),
+            record(kind={"const": "removed"}, previous=row, current=absent),
+            record(kind={"const": "changed"}, previous=row, current=row),
+        ]
+    }
+    defs["comparisonRequest"] = record(
+        previous=ref("qualificationRequest"), current=ref("qualificationRequest")
+    )
+    defs["comparisonResult"] = record(
+        kind={"const": "ordivon.readback-comparison"},
+        schemaVersion={"const": 1},
+        scope={"const": "declared_snapshot_difference"},
+        previous=summary,
+        current=summary,
+        retainedRoles=dict(type="array", items=ref("id"), uniqueItems=True),
+        changes=dict(type="object", propertyNames=ref("id"), additionalProperties=change),
+        withdrawnSamples=qualification["samples"],
+        introducedSamples=qualification["samples"],
+        **{
+            key: {"const": False}
+            for key in (
+                "authorityGranted",
+                "automaticRetryAdmissible",
+                "domainAcceptanceEstablished",
+                "currentnessEstablished",
+                "proofReuseAdmissible",
+            )
+        },
+    )
+    schema["$ref"] = "#/$defs/comparisonRequest"
+    return schema
+
+
+def compare_readbacks(previous: Document, current: Document) -> Document:
+    """Compare two supplied cuts; only exact unchanged role inputs share computation."""
+    validator = Draft202012Validator(qualification_schema())
+    prepared = {}
+    for label, request in (("previous", previous), ("current", current)):
+        try:
+            prepared[label] = _prepare(request, validator)
+        except QualificationError as exc:
+            raise QualificationError(exc.reason, [label, *exc.path]) from exc
+        except CircuitContractError as exc:
+            raise QualificationError("invalid_input", [label]) from exc
+    old, new = prepared["previous"], prepared["current"]
+    old_roles, new_roles = {}, {}
+    retained, changes = [], {}
+
+    def checked(cut: _PreparedReadbacks, name: str, label: str) -> Document:
+        try:
+            return cut.qualify(name)
+        except QualificationError as exc:
+            raise QualificationError(exc.reason, [label, *exc.path]) from exc
+
+    for name in sorted(old.demand["roles"].keys() | new.demand["roles"].keys()):
+        before = after = None
+        if name in old.demand["roles"]:
+            before = old_roles[name] = checked(old, name, "previous")
+        if name in new.demand["roles"]:
+            if before is not None and old.role_input(name) == new.role_input(name):
+                new_roles[name] = before
+                retained.append(name)
+                continue
+            after = new_roles[name] = checked(new, name, "current")
+        changes[name] = dict(
+            kind="added" if before is None else "removed" if after is None else "changed",
+            previous=before,
+            current=after,
+        )
+    old_summary, new_summary = old.summary(old_roles), new.summary(new_roles)
+    return dict(
+        kind="ordivon.readback-comparison",
+        schemaVersion=1,
+        scope="declared_snapshot_difference",
+        previous=old_summary,
+        current=new_summary,
+        retainedRoles=retained,
+        changes=changes,
+        withdrawnSamples=sorted(set(old_summary["samples"]) - set(new_summary["samples"])),
+        introducedSamples=sorted(set(new_summary["samples"]) - set(old_summary["samples"])),
+        authorityGranted=False,
+        automaticRetryAdmissible=False,
+        domainAcceptanceEstablished=False,
+        currentnessEstablished=False,
+        proofReuseAdmissible=False,
     )
 
 

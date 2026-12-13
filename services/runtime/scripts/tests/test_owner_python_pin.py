@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,7 +35,7 @@ with open(os.environ["UV_RECORD"], "a", encoding="utf-8") as log:
 if args and args[0] == "venv":
     python = Path(args[-1]) / "bin/python"
     python.parent.mkdir(parents=True, exist_ok=True)
-    python.symlink_to(sys.executable)
+    python.symlink_to(os.environ["REAL_PYTHON"])
 """)
         self._exe("cargo", '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "cargo 1.99.1"; fi\n')
         self._exe("rustc", '#!/bin/sh\necho "rustc 1.99.1"\n')
@@ -55,6 +56,7 @@ if args and args[0] == "venv":
             "CARGO_BIN": str(self.bin / "cargo"),
             "RUSTC_BIN": str(self.bin / "rustc"),
             "UV_RECORD": str(self.record),
+            "REAL_PYTHON": sys.executable,
         })
         env.pop("ORDIVON_OWNER_ENV_DIR", None)
         env.pop("ORDIVON_OWNER_PYTHON", None)
@@ -88,7 +90,6 @@ if args and args[0] == "venv":
             }
             if [[ "$MODE" == full ]]; then run_tests; else run_lifecycle_tests; fi
         """
-        import sys
         target = self.root / "target/debug"
         target.mkdir(parents=True)
         names = ("ordivon-runtime-inspect", "ordivon-runtime-pg")

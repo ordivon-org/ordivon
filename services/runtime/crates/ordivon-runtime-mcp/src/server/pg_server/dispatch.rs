@@ -121,6 +121,7 @@ impl PgRuntimeServer {
                         && (request.required_effects.is_some()
                             || request.available_input_keys.is_some()
                             || request.required_success_keys.is_some()
+                            || request.goal_success_keys.is_some()
                             || request.projection == PgDescribeProjection::Selection)
                     {
                         return Err(ToolError::invalid("selection requires effectBudget", "effectBudget"));
@@ -149,6 +150,7 @@ impl PgRuntimeServer {
                             request.required_effects.as_ref(),
                             request.available_input_keys.as_ref(),
                             request.required_success_keys.as_ref(),
+                            request.goal_success_keys.as_ref(),
                         );
                         let selection = PgInputKeySelection::from_matches(&matches);
                         if let Some(keys) = selection.unique_by_additional_success_key(surface) {
