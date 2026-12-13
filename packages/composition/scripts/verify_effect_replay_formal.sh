@@ -14,13 +14,13 @@ PY
 if [[ ! -f "$jar" ]];then "$runtime_root/scripts/tla-formal" bootstrap; fi
 cd formal
 before="$(sha256sum EffectReplayFence.tla EffectReplayFence.cfg EffectReplayFence.*.cfg "$jar" "$runtime_root/formal/toolchain.lock.json" "$runtime_root/scripts/tla-formal")"
-java -XX:+UseParallelGC -cp "$jar" tla2sany.SANY EffectReplayFence.tla
-java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -config EffectReplayFence.cfg EffectReplayFence.tla
 probe="$(mktemp)"
 red="$(mktemp -d)"
 trap 'rm -f "$probe";rm -rf "$red"' EXIT
+java -XX:+UseParallelGC -cp "$jar" tla2sany.SANY EffectReplayFence.tla
+java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -metadir "$(mktemp -d "$red/run-XXXXXXXX")" -workers 1 -config EffectReplayFence.cfg EffectReplayFence.tla
 for invariant in ReconciliationIsUnreachable ReconciliationDeliveryIsUnreachable LostCommittedIsUnreachable TerminalCommittedWithoutEffectIsUnreachable UnindexedUncertaintyIsUnreachable;do
-  if java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -config "EffectReplayFence.$invariant.cfg" EffectReplayFence.tla >"$probe" 2>&1;then
+  if java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -metadir "$(mktemp -d "$red/run-XXXXXXXX")" -workers 1 -config "EffectReplayFence.$invariant.cfg" EffectReplayFence.tla >"$probe" 2>&1;then
     echo "C06 nonvacuity unexpectedly PASS: $invariant" >&2;exit 1
   fi
   grep -Fq "Error: Invariant $invariant is violated." "$probe" || { cat "$probe";exit 1; }
@@ -54,7 +54,7 @@ new="    /"+chr(92)+" retryAllowed' = TRUE"
 if s.count(old)!=1:raise SystemExit('unsafe retry mutation target ambiguous')
 p.write_text(s.replace(old,new))
 PY
-if (cd "$red";java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -config EffectReplayFence.cfg EffectReplayFence.tla) >"$probe" 2>&1;then
+if (cd "$red";java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -metadir "$(mktemp -d "$red/run-XXXXXXXX")" -workers 1 -config EffectReplayFence.cfg EffectReplayFence.tla) >"$probe" 2>&1;then
   echo "TLC unsafe retry mutation incorrectly PASS" >&2;exit 1
 fi
 grep -Fq 'Error: Invariant NoBlindRetry is violated.' "$probe" || { cat "$probe";exit 1; }
