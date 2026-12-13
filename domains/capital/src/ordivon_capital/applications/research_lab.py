@@ -14,6 +14,8 @@ from psycopg.types.json import Jsonb
 
 from ordivon_capital.applications.equity_perp_paper_product import RunConfig
 from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic
+from ordivon_capital.research import experiment_gate as gate
+from ordivon_capital.research import freeze_evidence as frozen
 from ordivon_capital.research.experiment_protocol import freeze_experiment_plan
 from ordivon_capital.research.perp_experiment import (
     DAY,
@@ -81,7 +83,7 @@ def capture(start, days):
     with ThreadPoolExecutor(3) as pool:
         panel = dict(pool.map(read, UNIVERSE))
     validate_panel(panel, start, days)
-    return panel
+    return frozen.PublicPanel(panel)
 
 
 def contract():
@@ -92,6 +94,8 @@ def contract():
         configs[s] = vars(cfg)
     paths = (
         "uv.lock",
+        frozen.SOURCE_FILE,
+        "src/ordivon_capital/markets/paper_network_binding.py",
         "src/ordivon_capital/research/perp_experiment.py",
         "src/ordivon_capital/research/paper_hourly_policy.py",
         "src/ordivon_capital/research/experiment_protocol.py",
@@ -100,6 +104,7 @@ def contract():
         "src/ordivon_capital/applications/equity_perp_paper_product.py",
         "src/ordivon_capital/markets/equity_perp_product.py",
         "src/ordivon_capital/trading/usdm_protocol.py",
+        gate.SOURCE_FILE,
     )
     return dict(
         configs=configs,
@@ -113,6 +118,7 @@ def contract():
 def proposal(hypothesis, now, revision):
     spec = contract()
     return dict(
+        protocol=gate.VERSION,
         hypothesis=Hypothesis(hypothesis).value,
         cut=now // DAY * DAY,
         revision=revision,
@@ -121,7 +127,7 @@ def proposal(hypothesis, now, revision):
     )
 
 
-def freeze_plan(spec, panel, accepted):
+def freeze_plan(spec, panel, accepted, source=frozen.PUBLIC):
     end = spec["cut"]
     train = end - (HISTORY - TRAIN) * DAY
 
@@ -149,7 +155,7 @@ def freeze_plan(spec, panel, accepted):
             ),
             historicalSources=[
                 dict(
-                    sourceId="BINANCE_UM_1H_AND_FUNDING",
+                    sourceId=source,
                     snapshotDigest="sha256:" + digest(panel),
                     observedThrough=stamp(end - 1),
                     availableAt=stamp(accepted),
@@ -157,6 +163,56 @@ def freeze_plan(spec, panel, accepted):
             ],
         )
     )
+
+
+def verify_obs(rows):
+    if len(rows) < 2:
+        return
+    spec = rows[0][2]["data"]
+    if frozen.SOURCE_FILE not in spec["contract"]["sources"]:
+        require(
+            "protocol" not in spec
+            and all("dataEvidence" not in event["data"] for _, _, event in rows),
+            "EVIDENCE_DOWNGRADE",
+        )
+        return
+    snap = rows[1][2]["data"]
+    at = rows[1][2]["recordedMs"]
+    as_of = now_ms()
+    require(type(at) is int and at <= as_of, "INVALID_CAPTURE_TIME")
+    evidence = snap.get("dataEvidence")
+    cut = spec["cut"]
+    frozen.verify(snap["panel"], cut - HISTORY * DAY, HISTORY, evidence, at)
+    require(evidence["snapshotDigest"] == snap["snapshotDigest"], "SNAPSHOT_CHANGED")
+    capture_ms = evidence["capturedMs"]
+    require(
+        rows[0][2]["recordedMs"] <= capture_ms
+        and capture_ms // DAY * DAY == cut
+        and snap["paperStartMs"] == cut + DAY,
+        "INVALID_FREEZE_TIME",
+    )
+    require(
+        snap["plan"] == freeze_plan(spec, snap["panel"], capture_ms, evidence["source"]),
+        "PLAN_MISMATCH",
+    )
+    start = cut
+    for _, _, event in rows[5:]:
+        if event["action"] == Action.OBSERVE_PAPER:
+            data = event["data"]
+            forward = data["forward"]
+            require(
+                isinstance(forward, dict) and isinstance(forward.get(UNIVERSE[0]), list),
+                "INVALID_BARS",
+            )
+            days = len(forward[UNIVERSE[0]]) // 24
+            frozen.verify(forward, start, days, data.get("dataEvidence"), event["recordedMs"])
+            require(
+                at <= data["dataEvidence"]["capturedMs"] <= event["recordedMs"] <= as_of,
+                "INVALID_CAPTURE_TIME",
+            )
+            at = event["recordedMs"]
+            start += days * DAY
+            require(cut + DAY < start <= cut + (1 + FORWARD) * DAY, "INVALID_HOLDOUT_TIME")
 
 
 def verify_chain(rows, eid):
@@ -185,6 +241,8 @@ def verify_chain(rows, eid):
             )
         prev = key
         phase = state
+    verify_obs(rows)
+    gate.verify(rows)
 
 
 def payloads(rows):
@@ -210,12 +268,21 @@ def checkpoint(rows, extra=()):
         trialScope="SINGLE_SPEC_EXPLORATORY",
         financialWrites=False,
     )
+    if "protocol" in spec:
+        result["protocol"] = spec["protocol"]
+        if len(data) > 2:
+            result["validationSeal"] = data[2]["validationSeal"]
+        if len(data) > 3:
+            result["testSeal"] = data[3]["testSeal"]
     if len(data) > 1:
         result.update(
             snapshotDigest=data[1]["snapshotDigest"],
             planDigest=data[1]["plan"]["planDigest"],
             paperStartMs=data[1]["paperStartMs"],
         )
+    evidence = next((r["dataEvidence"] for r in reversed(data) if "dataEvidence" in r), None)
+    if evidence:
+        result["dataEvidence"] = evidence
     if len(data) > 2:
         result.update(validation=data[2]["metrics"], modelDigest=digest(data[2]["model"]))
     if len(data) > 3:
@@ -266,7 +333,9 @@ def verify_decisions(rows):
         and start == spec["cut"] + DAY,
         "INVALID_FREEZE_TIME",
     )
-    require(snap["plan"] == freeze_plan(spec, snap["panel"], at), "PLAN_MISMATCH")
+    source = snap.get("dataEvidence", {}).get("source", frozen.PUBLIC)
+    require(snap["plan"] == freeze_plan(spec, snap["panel"], at, source), "PLAN_MISMATCH")
+    gate.verify(rows)
     reasons = verdict(data[2]["metrics"], data[3]["metrics"])
     expected = Phase.ELIMINATED if reasons else Phase.OOS_PASSED
     require(rows[3][2]["phase"] == expected and data[3]["reasons"] == reasons, "VERDICT_MISMATCH")
@@ -283,6 +352,8 @@ def verify_decisions(rows):
     for _, _, event in rows[5:]:
         record = event["data"]
         if event["action"] == Action.REVIEW_LIVE:
+            if spec.get("protocol") == gate.VERSION:
+                require(gate.observed_sources(rows), "UNATTESTED_SOURCE")
             require(
                 end == start + FORWARD * DAY
                 and spec["hypothesis"] == Hypothesis.CURRENT
@@ -336,13 +407,18 @@ def reproduce(rows):
                     == record["metrics"],
                     "PAPER_MISMATCH",
                 )
+    return gate.proof(rows[0][2]["experiment"], rows[-1][1], t)
+
+
+def validation_record(history, config, family, frozen_receipt):
+    train = {k: v[: TRAIN * 24] for k, v in history.items()}
+    validation = {k: v[: VALID * 24] for k, v in history.items()}
+    model = fit(family, train)
+    metrics = evaluate(validation, config, family, model, TRAIN, VALID)
     return dict(
-        experiment=rows[0][2]["experiment"],
-        receipt=rows[-1][1],
-        matched=True,
-        historicalDigest=digest(t),
-        independentReproduction=False,
-        financialWrites=False,
+        model=model,
+        metrics=metrics,
+        validationSeal=gate.validation_seal(frozen_receipt, model, metrics),
     )
 
 
@@ -364,32 +440,33 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
     )
     config = spec["contract"]["configs"]
     family = spec["hypothesis"]
+    verify_obs(rows)
     if action == Action.FREEZE:
         require(now // DAY * DAY == spec["cut"], "EXPIRED_CUT_PROPOSE_TODAY")
         history = capture(spec["cut"] - HISTORY * DAY, HISTORY)
         at = now_ms()
         require(at // DAY == now // DAY, "EXPIRED_CUT_PROPOSE_TODAY")
-        plan = freeze_plan(spec, history, at)
+        evidence = frozen.seal(history, spec["cut"] - HISTORY * DAY, HISTORY, at)
+        plan = freeze_plan(spec, history, at, evidence["source"])
         return Phase.FROZEN, dict(
             panel=history,
-            snapshotDigest=digest(history),
+            snapshotDigest=evidence["snapshotDigest"],
+            dataEvidence=evidence,
             plan=plan,
             paperStartMs=(at // DAY + 1) * DAY,
         )
     snap = data[1]
     history = snap["panel"]
     if action == Action.VALIDATE:
-        train = {k: v[: TRAIN * 24] for k, v in history.items()}
-        model = fit(family, train)
-        return Phase.VALIDATED, dict(
-            model=model, metrics=evaluate(history, config, family, model, TRAIN, VALID)
-        )
+        return Phase.VALIDATED, validation_record(history, config, family, rows[1][1])
     model = data[2]["model"]
     if action == Action.TEST:
+        expected = validation_record(history, config, family, rows[1][1])
+        require(digest(expected) == digest(data[2]), "VALIDATION_REPLAY_MISMATCH")
         metrics = evaluate(history, config, family, model, VALID, HISTORY)
         reasons = verdict(data[2]["metrics"], metrics)
         return (Phase.ELIMINATED if reasons else Phase.OOS_PASSED), dict(
-            metrics=metrics, reasons=reasons
+            metrics=metrics, reasons=reasons, testSeal=gate.test_seal(rows[2][1], metrics, reasons)
         )
     start = snap["paperStartMs"]
     if action == Action.ADMIT_PAPER:
@@ -403,7 +480,10 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
         elapsed = min(FORWARD, (now - start) // DAY)
         if elapsed <= max(0, seen - offset):
             return None, ["WAIT_FOR_CLOSED_UTC_DAY"]
-        new = capture(spec["cut"] + seen * DAY, elapsed + offset - seen)
+        first = spec["cut"] + seen * DAY
+        days = elapsed + offset - seen
+        new = capture(first, days)
+        evidence = frozen.seal(new, first, days, now_ms())
         panel = forward_panel([*data, dict(forward=new)])
         validate_panel(panel, spec["cut"] - HISTORY * DAY, HISTORY + offset + elapsed)
         metrics = evaluate(
@@ -413,7 +493,9 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
         state = (
             Phase.PAPER if elapsed < FORWARD else Phase.ELIMINATED if reasons else Phase.LIVE_REVIEW
         )
-        return state, dict(metrics=metrics, forward=new, reasons=reasons)
+        return state, dict(metrics=metrics, forward=new, dataEvidence=evidence, reasons=reasons)
+    if not gate.observed_sources(rows):
+        return None, ["UNATTESTED_SOURCE"]
     proof = archived_proof or reproduce(rows)
     if family != Hypothesis.CURRENT:
         return None, ["NO_MATCHING_EXECUTION_ADAPTER"]
@@ -424,12 +506,16 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
 
 
 def append(db, eid, rows, action, state, payload):
+    recorded = now_ms()
+    if action == Action.ADMIT_PAPER and recorded >= rows[1][2]["data"]["paperStartMs"]:
+        state = Phase.ELIMINATED
+        payload = dict(reasons=["MISSED_PRECOMMITTED_START"])
     body = dict(
         experiment=eid,
         phase=state,
         action=action,
         previous=rows[-1][1] if rows else None,
-        recordedMs=now_ms(),
+        recordedMs=recorded,
         data=payload,
     )
     row = (len(rows), digest(body), body)
@@ -505,6 +591,7 @@ def execute(db, operation, request, revision, live_reader=None):
     if operation == "propose":
         spec = proposal(request["hypothesis"], now, revision)
         eid = digest(spec)
+        require(request.get("expected_experiment", eid) == eid, "PROPOSAL_BINDING_CHANGED")
     else:
         eid = request["experiment"]
     archived = False
@@ -564,6 +651,8 @@ def execute(db, operation, request, revision, live_reader=None):
         return checkpoint(rows, ["NO_MATCHING_EXECUTION_ADAPTER"])
     proof = checks = None
     if action == Action.REVIEW_LIVE:
+        if not gate.observed_sources(rows):
+            return checkpoint(rows, ["UNATTESTED_SOURCE"])
         if archived:
             if not compatible_execution(original["contract"], contract()):
                 return checkpoint(rows, ["EXECUTION_CONTRACT_CHANGED"])
@@ -625,8 +714,14 @@ def main():
             db.info.dbname == "ordivon_research" and db.info.user == "ordivon_research",
             "WRONG_STORE",
         )
+        if operation == "goal":
+            db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         db.execute("SET LOCAL lock_timeout='5s'")
-        if operation == "initialize":
+        if operation == "goal":
+            from ordivon_capital.applications.finance_goal import project
+
+            result = project(db, request, revision)
+        elif operation == "initialize":
             db.execute(DDL)
             heads = db.execute("""SELECT experiment,phase FROM (SELECT DISTINCT ON (experiment)
                   experiment,body->>'phase' AS phase FROM public.research_events

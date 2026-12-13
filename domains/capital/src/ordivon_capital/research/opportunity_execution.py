@@ -77,29 +77,49 @@ def plan(
     )
 
 
-def validate_leg(leg: dict, qty: D, side: str, limit: D, rate: D, decision: int, delay: int) -> D:
+def validate_leg(
+    leg: dict, qty: D, side: str, limit: D, rate: D, decision: int, delay: int, gap: int
+) -> D:
     require(
         leg["side"] == side
         and decimal(leg["limit"]) == limit
         and decimal(leg["requested"]) == qty
-        and leg["decisionReceivedNs"] <= decision
-        and leg["receivedNs"] >= decision + delay,
+        and all(
+            type(leg[key]) is int and leg[key] > 0
+            for key in ("decisionReceivedNs", "receivedNs", "eventMs", "updateId")
+        )
+        and type(leg["depthTruncated"]) is bool
+        and decision - gap <= leg["decisionReceivedNs"] <= decision
+        and decision + delay <= leg["receivedNs"] <= decision + delay + gap
+        and abs(leg["receivedNs"] - leg["eventMs"] * 1000000) <= gap,
         "IOC_LEG_MISMATCH",
     )
+    sign = 1 if side == "BUY" else -1
+    midpoint = decimal(leg["decisionMid"])
+    touch = decimal(leg["decisionTouch"])
+    arrival = decimal(leg["arrivalTouch"])
+    require(
+        min(midpoint, touch, arrival) > 0 and sign * (touch - midpoint) >= 0, "IOC_TOUCH_MISMATCH"
+    )
+    previous = None
     filled = value = D(0)
     for fill in leg["fills"]:
         price, size, fee = map(decimal, (fill["price"], fill["quantity"], fill["feeUSDT"]))
         require(
             price > 0
             and size > 0
+            and sign * (price - arrival) >= 0
+            and (previous is None or sign * (price - previous) > 0)
             and (price <= limit if side == "BUY" else price >= limit)
             and fee == price * size * rate,
             "IOC_FILL_MISMATCH",
         )
+        previous = price
         filled += size
         value += size * price
     require(
         0 <= filled <= qty
+        and (not leg["depthTruncated"] or filled < qty)
         and filled == decimal(leg["filled"])
         and qty - filled == decimal(leg["unfilled"])
         and value == decimal(leg["notionalUSDT"])
@@ -107,7 +127,28 @@ def validate_leg(leg: dict, qty: D, side: str, limit: D, rate: D, decision: int,
         and leg["status"] == ("FILLED" if filled == qty else "PARTIAL" if filled else "UNFILLED"),
         "IOC_TOTAL_MISMATCH",
     )
+    require(
+        (decimal(leg["vwap"]) == value / filled if filled else leg["vwap"] is None)
+        and decimal(leg["impactUSDT"]) == sign * (value - filled * arrival)
+        and decimal(leg["timingUSDT"]) == sign * filled * (arrival - touch)
+        and decimal(leg["spreadUSDT"]) == sign * filled * (touch - midpoint),
+        "IOC_ATTRIBUTION_MISMATCH",
+    )
     return filled
+
+
+def validate_extension(previous: dict | None, current: dict) -> None:
+    """Only missing observations can be supplied by a late replay."""
+    if previous is None:
+        return
+    for key in ("entry", "exit"):
+        if previous[key] is not None:
+            require(
+                previous[key] == current[key]
+                and previous["takerFee"] == current["takerFee"]
+                and previous.get("contractDigest") == current.get("contractDigest"),
+                "IOC_PREFIX_CONFLICT",
+            )
 
 
 def evidence_trip(oid: str, spec: Plan, e: dict) -> Trip | None:
@@ -134,6 +175,20 @@ def evidence_trip(oid: str, spec: Plan, e: dict) -> Trip | None:
         return reduce_legs(oid, spec, e, t, u, lag)
 
 
+def _admissible_state(state, entry, exit_leg, entered, reduced):
+    if not entry:
+        return state in ("INCOMPLETE", "REJECTED")
+    if entry["depthTruncated"]:
+        return state == "INCOMPLETE" and not exit_leg
+    if not entered:
+        return state == "NO_ENTRY"
+    if not exit_leg:
+        return state in ("OPEN", "INCOMPLETE")
+    if entered == reduced:
+        return state == "CLOSED"
+    return state == ("INCOMPLETE" if exit_leg["depthTruncated"] else "OPEN")
+
+
 def reduce_legs(oid, spec, e, t, u, lag):
     state = e["state"]
     first, second = ("BUY", "SELL") if spec["side"] == "LONG" else ("SELL", "BUY")
@@ -141,12 +196,29 @@ def reduce_legs(oid, spec, e, t, u, lag):
     require(0 <= rate < 1, "IOC_FEE")
     opened, closed = e["entry"], e["exit"]
     qty = gone = D(0)
+    gap = spec["max_gap_ms"] * 1000000
     if opened:
-        qty = validate_leg(opened, D(spec["quantity"]), first, D(spec["entry_limit"]), rate, t, lag)
+        qty = validate_leg(
+            opened, D(spec["quantity"]), first, D(spec["entry_limit"]), rate, t, lag, gap
+        )
         require(opened["receivedNs"] < u, "IOC_LATE_ENTRY")
     if closed:
-        require(qty > 0 and opened["epoch"] == closed["epoch"], "IOC_EPOCH_BREAK")
-        gone = validate_leg(closed, qty, second, D(spec["exit_limit"]), rate, u, lag)
+        require(
+            qty > 0 and not opened["depthTruncated"] and opened["epoch"] == closed["epoch"],
+            "IOC_EPOCH_BREAK",
+        )
+        gone = validate_leg(closed, qty, second, D(spec["exit_limit"]), rate, u, lag, gap)
+        require(
+            closed["decisionReceivedNs"] >= opened["receivedNs"]
+            and closed["updateId"] > opened["updateId"]
+            and closed["eventMs"] >= opened["eventMs"],
+            "IOC_BOOK_ORDER",
+        )
+    for key in ("impactUSDT", "timingUSDT", "spreadUSDT"):
+        require(
+            decimal(e[key]) == sum((decimal(leg[key]) for leg in (opened, closed) if leg), D(0)),
+            "IOC_ATTRIBUTION_MISMATCH",
+        )
     fees = sum((decimal(r["feeUSDT"]) for r in (opened, closed) if r), D(0))
     require(
         decimal(e["feesUSDT"]) == fees and decimal(e["remaining"]) == qty - gone,
@@ -155,22 +227,15 @@ def reduce_legs(oid, spec, e, t, u, lag):
     if state != "CLOSED":
         require(
             e["netUSDT"] is None
+            and e["netR"] is None
+            and bool(e["reasons"])
             and e["grossUSDT"] is None
-            and (
-                state == "INCOMPLETE"
-                or state == "NO_ENTRY"
-                and opened
-                and not qty
-                or state == "REJECTED"
-                and not opened
-                or state == "OPEN"
-                and qty > gone
-            ),
+            and _admissible_state(state, opened, closed, qty, gone),
             "IOC_FALSE_TERMINAL",
         )
         return None
     require(
-        qty == gone > 0 and not opened["depthTruncated"] and not closed["depthTruncated"],
+        e["reasons"] == [] and _admissible_state(state, opened, closed, qty, gone),
         "IOC_NOT_FLAT",
     )
     trip = Trip(
@@ -189,7 +254,8 @@ def reduce_legs(oid, spec, e, t, u, lag):
     r = trip.record()
     require(
         decimal(r["grossUSDT"]) == decimal(e["grossUSDT"])
-        and decimal(r["netUSDT"]) == decimal(e["netUSDT"]),
+        and decimal(r["netUSDT"]) == decimal(e["netUSDT"])
+        and decimal(e["netR"]) == decimal(r["netUSDT"]) / decimal(e["plannedRiskUSDT"]),
         "IOC_CASH_MISMATCH",
     )
     return trip

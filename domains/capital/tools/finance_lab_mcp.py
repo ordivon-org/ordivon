@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from ordivon_capital.research.freeze_evidence import DataEvidence
 from ordivon_capital.research.perp_experiment import (
     EDGES,
     FORWARD,
@@ -80,6 +81,10 @@ class Index(BaseModel):
 
 
 class Experiment(Entry):
+    dataEvidence: DataEvidence | None = None
+    protocol: Literal["finance.experiment.v1"] | None = None
+    validationSeal: Key | None = None
+    testSeal: Key | None = None
     hypothesis: Hypothesis
     revision: str
     contractDigest: Key
@@ -175,7 +180,7 @@ def request(operation, **params):
         raise ValueError("LAB_UNAVAILABLE_CHECK_STATUS_BEFORE_RETRY") from None
     if "error" in result:
         raise ValueError(result["error"])
-    if "hypothesis" in result and operation != "audit":
+    if "hypothesis" in result and operation not in ("goal", "audit"):
         import time
 
         if result.get("nextObservationMs"):
@@ -253,9 +258,17 @@ def register_lab(server):
         )
 
     @server.tool(annotations=commit)
-    def finance_lab_propose(hypothesis: Hypothesis) -> Experiment:
+    def finance_lab_propose(
+        hypothesis: Hypothesis, expected_experiment: Key | None = None
+    ) -> Experiment:
         """Precommit one family over the three contracts. Same family, revision and UTC cut resume the same experiment."""
-        return Experiment(**request("propose", hypothesis=hypothesis))
+        return Experiment(
+            **request(
+                "propose",
+                hypothesis=hypothesis,
+                **({"expected_experiment": expected_experiment} if expected_experiment else {}),
+            )
+        )
 
     @server.tool(annotations=read)
     def finance_lab_list() -> Index:

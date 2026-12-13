@@ -149,6 +149,7 @@ class Catalog(EffectPolicy):
     products: list[Product]
     actions: list[Action]
     paperEquityPerpetuals: list[PaperRun]
+    goalEntry: Literal["finance_goal"] = "finance_goal"
     researchEntry: Literal["finance_next"] = "finance_next"
     paperIocDiscovery: Literal["finance_universe"] = "finance_universe"
     publicSubscription: Literal["finance_universe_focus"] = "finance_universe_focus"
@@ -581,10 +582,12 @@ def finance_paper_recovery() -> Recovery:
 
 
 def register_diagnostics():
+    from finance_goal_mcp import register_goal
     from finance_lab_mcp import register_lab
     from finance_runtime import register
     from finance_tape_mcp import register_tape
 
+    register_goal(server)
     register_lab(server)
     register_tape(server)
 

@@ -1,0 +1,84 @@
+import asyncio
+import json
+import sys
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+import finance_agent_mcp
+from finance_goal_mcp import Plan, Query
+from pydantic import ValidationError
+
+
+class GoalTests(TestCase):
+    def test_forbidden_and_contradictory_inputs(self):
+        for extra in [
+            dict(target="LIVE"),
+            dict(allowedEffects=["DISPATCH"]),
+            dict(closedDays=4),
+            dict(allowedEffects=["RESEARCH_PG"] * 2),
+        ]:
+            with self.assertRaises(ValidationError):
+                Query(**(dict(target="PAPER", hypothesis="REVERSAL_24H") | extra))
+        with self.assertRaises(ValidationError):
+            Query(target="PAPER")
+
+    def test_erased_discovery_yields_a_legal_bound_call(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+        try:
+            from finance_erased import ERASE, dispatch
+        finally:
+            sys.path.pop(0)
+
+        def run(data):
+            return asyncio.run(dispatch(finance_agent_mcp.server, data))
+
+        first = run({})
+        encoded = json.dumps(first)
+        assert all(json.dumps(k) + ":" not in encoded for k in ERASE)
+        assert "finance_lab_" not in encoded and "finance_goal" not in encoded
+        eid = "a" * 64
+        seed = dict(hypothesis="REVERSAL_24H", target="PAPER", allowedEffects=["RESEARCH_PG"])
+        q = seed | dict(experiment=eid, closedDays=1)
+        data = dict(
+            target="PAPER",
+            hypothesis=q["hypothesis"],
+            experiment=eid,
+            phase=None,
+            state="OFFERED",
+            step="PROPOSE",
+            receipt=None,
+            sequence=None,
+            missingEffects=[],
+            reasons=[],
+            call=dict(
+                tool="finance_lab_propose",
+                args=dict(hypothesis=q["hypothesis"], expected_experiment=eid),
+                effects=["RESEARCH_PG"],
+            ),
+            resume=dict(tool="finance_goal", args=dict(query=q), effects=["READ"]),
+            snapshotDigest=None,
+            modelDigest=None,
+            validationSeal=None,
+            testSeal=None,
+            replayMatched=False,
+            dataSource=None,
+            paperStartMs=None,
+            paperDays=0,
+            nextObservationMs=None,
+            ledgerDigest=None,
+            financialWrites=False,
+            submissionAllowed=False,
+            automaticRetryAdmissible=False,
+        )
+        with patch("finance_goal_mcp.request", return_value=data) as req:
+            decision = run(dict(tool=first["entry"], args=dict(query=seed)))["result"]
+            assert req.call_count == 1 and req.call_args.args == ("goal",)
+            assert decision["resume"]["tool"] == first["entry"]
+            assert decision["call"]["tool"] in first["operations"]
+            assert decision["readbacks"] == []
+        data["readbacks"] = []
+        with self.assertRaises(ValidationError):
+            Plan(**(data | dict(call=data["call"] | dict(effects=[]))))
+        with self.assertRaises(ValidationError):
+            Plan(**(data | dict(state="SATISFIED", call=None, step="SATISFIED")))

@@ -117,7 +117,11 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
     dsn = os.environ["ORDIVON_CAPITAL_PG_TEST_DSN"]
     at = CUT + 1000
     monkeypatch.setattr(lab, "now_ms", lambda: at)
-    monkeypatch.setattr(lab, "capture", fixture)
+    # Model the trusted public adapter only in this positive-control fixture.
+    # A plain unverified panel cannot enter review (test_experiment_gate).
+    monkeypatch.setattr(
+        lab, "capture", lambda start, days: lab.frozen.PublicPanel(fixture(start, days))
+    )
     with psycopg.connect(dsn) as db:
         db.execute(lab.DDL)
 

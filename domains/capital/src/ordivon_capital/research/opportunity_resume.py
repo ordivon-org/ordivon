@@ -1,5 +1,6 @@
 """Pure read projection of the research IOC settlement schedule."""
 
+from decimal import Decimal
 from typing import Literal, TypedDict
 
 TAPE_FLUSH_MS = 3_000
@@ -44,7 +45,8 @@ def decision(row: dict, now_ms: int) -> Resume:
             action = "WAIT_FOR_SWEEP" if now_ms < at else "READY_TO_SETTLE"
         case "INCOMPLETE":
             reasons = row["evidence"]["reasons"]
-            action = "EXCLUDE_INTERVAL"
+            remaining = Decimal(row["evidence"].get("remaining", "0"))
+            action = "REVIEW_REMAINDER" if remaining > 0 else "EXCLUDE_INTERVAL"
             if reasons and reasons[0] in RETRY_REASONS:
                 ready = ready_ms(row["spec"])
                 until = ready + RETRY_WINDOW_MS

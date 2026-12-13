@@ -271,8 +271,9 @@ def verdict(validation, test):
 
 
 def replay(history, config, strategy, model):
-    require(digest(fit(strategy, history)) == digest(model), "MODEL_REPLAY_MISMATCH")
+    train = {k: v[: TRAIN * 24] for k, v in history.items()}
+    require(digest(fit(strategy, train)) == digest(model), "MODEL_REPLAY_MISMATCH")
     return [
-        evaluate(history, config, strategy, model, a, b)
+        evaluate({k: v[: b * 24] for k, v in history.items()}, config, strategy, model, a, b)
         for a, b in [(TRAIN, VALID), (VALID, HISTORY)]
     ]

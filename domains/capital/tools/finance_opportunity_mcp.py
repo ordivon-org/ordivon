@@ -9,6 +9,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator, with_config
 
 from ordivon_capital.research.execution_realism import Replay, State
+from ordivon_capital.research.ioc_journal import ExecutionLedger
 from ordivon_capital.research.opportunity import Side, Window
 from ordivon_capital.research.opportunity_execution import Plan
 from ordivon_capital.research.opportunity_resume import ResumeAction, decision
@@ -157,6 +158,7 @@ class Projection(TypedDict):
     distributionScope: NotRequired[Literal["CLOSED_CONDITIONAL"]]
     executionCounts: NotRequired[dict[str, int]]
     executionTotal: NotRequired[int]
+    executionLedger: NotRequired[ExecutionLedger]
     unresolved: NotRequired[int]
     distribution: Distribution
     groups: list[RiskGroup]
@@ -172,9 +174,9 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
     )
 
     @server.tool(annotations=commit)
-    def finance_opportunity_sync(experiment: Key) -> Sync:
+    def finance_opportunity_sync(experiment: Key, expected: Key | None = None) -> Sync:
         """After lab TEST or new forward evidence, project frozen trades into PG. Idempotent by receipt."""
-        return Sync(**request("sync", experiment=experiment))
+        return Sync(**request("sync", experiment=experiment, expected=expected))
 
     @server.tool(annotations=read)
     def finance_opportunity_distribution(

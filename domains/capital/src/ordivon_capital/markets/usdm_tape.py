@@ -56,12 +56,14 @@ def writer(root: Path) -> sqlite3.Connection:
             db.execute("DELETE FROM checkpoints")
         for source in CHANNELS:
             db.execute("INSERT OR IGNORE INTO checkpoints VALUES(?,0)", (source,))
-            for seq, epoch, digest, body in db.execute(
-                """SELECT seq,epoch,digest,payload FROM blocks NOT INDEXED WHERE source=?
+            for seq, epoch, digest, body, first, last, count in db.execute(
+                """SELECT seq,epoch,digest,payload,first_ns,last_ns,events FROM blocks NOT INDEXED WHERE source=?
              AND seq>(SELECT seq FROM checkpoints WHERE source=?) ORDER BY seq""",
                 (source, source),
             ):
-                index(db, seq, source, epoch, decode(source, epoch, digest, body))
+                index(
+                    db, seq, source, epoch, decode(source, epoch, digest, body, first, last, count)
+                )
     return db
 
 
@@ -115,10 +117,20 @@ def identity(source: str, packet: dict) -> tuple[str, str, dict, int]:
     return packet["stream"], kind, row, uid
 
 
-def decode(source, epoch, digest, payload):
+def decode(source, epoch, digest, payload, first, last, count):
     require(hashlib.sha256(payload).hexdigest() == digest, "TAPE_CORRUPT")
     key, session, rows = json.loads(zlib.decompress(payload))
     require(source == key and epoch == session, "TAPE_IDENTITY")
+    require(
+        isinstance(rows, list)
+        and len(rows) == count > 0
+        and all(
+            isinstance(r, list) and len(r) == 3 and type(r[0]) is int and r[0] > 0 for r in rows
+        )
+        and first == min(r[0] for r in rows)
+        and last == max(r[0] for r in rows),
+        "TAPE_ENVELOPE_MISMATCH",
+    )
     return rows
 
 
@@ -186,12 +198,12 @@ def scan(root: Path, symbol: str, kind: str, start_ns: int, end_ns: int):
     name = symbol.lower() + "@" + kind
     with closing(reader(root)) as db:
         cursor = db.execute(
-            """SELECT seq,epoch,digest,payload FROM blocks
+            """SELECT seq,epoch,digest,payload,first_ns,last_ns,events FROM blocks
            INDEXED BY time_lookup WHERE source=? AND last_ns>=? AND first_ns<? AND last_ns<?+(SELECT MAX(last_ns-first_ns) FROM blocks) ORDER BY last_ns,seq""",
             (source, start_ns, end_ns, end_ns),
         )
-        for seq, epoch, digest, payload in cursor:
-            for ns, mono, packet in decode(source, epoch, digest, payload):
+        for seq, epoch, digest, payload, first, last, count in cursor:
+            for ns, mono, packet in decode(source, epoch, digest, payload, first, last, count):
                 if packet["stream"] == name and start_ns <= ns < end_ns:
                     _, _, row, uid = identity(source, packet)
                     yield dict(

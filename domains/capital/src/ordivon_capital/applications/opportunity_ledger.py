@@ -10,14 +10,21 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 
 from ordivon_capital.applications import research_lab as lab
+from ordivon_capital.research.ioc_journal import execution_ledger
 from ordivon_capital.research.opportunity import Side, Window, components, page, total
-from ordivon_capital.research.opportunity_execution import Plan, evidence_trip, plan
+from ordivon_capital.research.opportunity_execution import (
+    Plan,
+    evidence_trip,
+    plan,
+    validate_extension,
+)
 from ordivon_capital.research.opportunity_replay import reconstruct
 from ordivon_capital.research.opportunity_resume import (
     RETRY_DELAY_MS,
     RETRY_REASONS,
     RETRY_WINDOW_MS,
     TAPE_FLUSH_MS,
+    decision,
     ready_ms,
 )
 from ordivon_capital.research.perp_experiment import (
@@ -43,8 +50,9 @@ CREATE INDEX IF NOT EXISTS research_ioc_experiment_idx ON public.research_ioc_ev
 """
 
 
-def _sources(db, experiment):
+def _sources(db, experiment, expected=None):
     rows = lab.read_rows(db, experiment)
+    require(expected is None or (rows and rows[-1][1] == expected), "STALE_RECEIPT")
     require(len(rows) >= 4, "TEST_REQUIRED")
     data = lab.payloads(rows)
     spec, snap = data[:2]
@@ -76,9 +84,11 @@ def _sources(db, experiment):
     return rows, refs
 
 
-def sync(db: Connection, experiment: str) -> dict:
+def sync(db: Connection, experiment: str, expected: str | None = None) -> dict:
     with db.transaction():
-        rows, refs = _sources(db, experiment)
+        if expected is not None:
+            _lock(db, experiment)
+        rows, refs = _sources(db, experiment, expected)
         data = lab.payloads(rows)
         summary = {}
         for w, (i, _, _) in refs.items():
@@ -241,6 +251,7 @@ def _heads(db, *, eid=None, oid=None) -> list[dict]:
                 "ILLEGAL_IOC_TRANSITION",
             )
             evidence_trip(identifier, spec, body["evidence"])
+            validate_extension(prev["evidence"], body["evidence"])
         heads[identifier] = dict(**body, receipt=receipt)
     return sorted(heads.values(), key=lambda row: (row["registeredMs"], row["opportunity"]))
 
@@ -324,9 +335,13 @@ def settle(db: Connection, opportunity: str, reader: Callable[[Plan], dict]) -> 
         if prev["state"] not in ("REGISTERED", "INCOMPLETE"):
             return prev
         spec = prev["spec"]
-        require(_clock(db) >= ready_ms(spec), "WAIT_FOR_EXIT_WINDOW")
+        now = _clock(db)
+        require(now >= ready_ms(spec), "WAIT_FOR_EXIT_WINDOW")
+        if decision(prev, now)["nextAction"] in ("REVIEW_REMAINDER", "EXCLUDE_INTERVAL"):
+            return prev
         evidence = reader(spec.copy())
         evidence_trip(opportunity, spec, evidence)
+        validate_extension(prev["evidence"], evidence)
         if prev["evidence"] == evidence:
             return prev
         at = _clock(db)
@@ -338,6 +353,7 @@ def _execution_projection(db, experiment):
     heads = _heads(db, eid=experiment)
     require(heads, "UNKNOWN_EXECUTION_EXPERIMENT")
     counts = Counter(row["state"] for row in heads)
+    journal = execution_ledger(heads)
     receipt = digest([row["receipt"] for row in heads])
     with localcontext(prec=72):
         groups = components(
@@ -361,7 +377,8 @@ def _execution_projection(db, experiment):
         groups=groups,
         executionCounts=dict(counts),
         executionTotal=len(heads),
-        unresolved=sum(counts[k] for k in ("REGISTERED", "OPEN", "INCOMPLETE")),
+        unresolved=journal["unresolvedCount"],
+        executionLedger=journal,
     )
 
 
