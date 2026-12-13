@@ -20,11 +20,14 @@ uv run --locked --no-sync python -I -B -m ordivon_data.inspect_federation --repo
 uv run --locked --no-sync python -I -B -m unittest discover -s ../../studies/experimental-episodes/experiments/evidence-consumer-pilot-r1 -p 'test_*.py' -v
 """
 
+[tasks."verify:digest"]
+description = "Read the five keyed source/Lean digest obligations as one Composition sample"
+run = "cd ../../tools/formal && mise exec -- python3 -I -B ../../packages/data/formal/digest_source_refinement.py --check-model"
+
 [tasks."verify:formal"]
+depends = ["verify:digest"]
 run = """
 set -euo pipefail
-# Use the pinned shared Ordivon formal toolchain; no second Lean installation.
-(cd ../../tools/formal && mise exec -- python3 ../../packages/data/formal/digest_source_refinement.py --check-model)
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataPublication.lean)
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataMultiVersion.lean)
 (cd ../../tools/formal && mise exec -- lean ../../packages/data/formal/DataTransportProjection.lean)
