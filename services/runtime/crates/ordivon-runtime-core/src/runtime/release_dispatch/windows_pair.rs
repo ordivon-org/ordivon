@@ -2,11 +2,11 @@
 //! is a join of independently collected facts for ONE release. The caller must
 //! supply the original PG intent, fenced Operator trace, SCM and Session 1 reads.
 //! No evidence here authorizes mutation or establishes a unique PG writer.
-use super::{DispatcherAction, EffectSnapshot, ReceiptStanding, decide};
+use super::{decide, DispatcherAction, EffectSnapshot, ReceiptStanding};
 use crate::runtime::{
-    ReleaseStateContract, RuntimeNodeIdentity, RuntimeNodePlatform, RuntimeReleaseRequest,
     runtime_release_effect_id, runtime_release_request_identity_digest,
     types::{is_sha256_digest, validate_logical_id},
+    ReleaseStateContract, RuntimeNodeIdentity, RuntimeNodePlatform, RuntimeReleaseRequest,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
