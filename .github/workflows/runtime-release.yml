@@ -417,7 +417,7 @@ jobs:
 
   windows-postgresql-runtime-release:
     name: windows-postgresql-runtime-release
-    needs: runtime-release
+    needs: release-source
     runs-on: windows-2025
     timeout-minutes: 90
     permissions:
@@ -431,7 +431,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Bind checkout to validated release source
+        shell: pwsh
+        env:
+          RELEASE_COMMIT: ${{ needs.release-source.outputs.repository_commit }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:RELEASE_COMMIT) { exit 42 }
+
       - name: Build exact Windows PostgreSQL Runtime package
+        id: windows-package
         shell: pwsh
         run: |
           python services/runtime/scripts/prepare_windows_pg_release.py --commit $env:GITHUB_SHA --output (Join-Path $env:RUNNER_TEMP "ordivon-windows-runtime-release")
@@ -457,6 +466,17 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ordivon-windows-runtime-pg-${{ github.ref_name }}
+          path: |
+            ${{ runner.temp }}/ordivon-windows-runtime-release/*.zip
+            ${{ runner.temp }}/ordivon-windows-runtime-release/subjects.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain unqualified Windows build evidence after failure
+        if: ${{ failure() && steps.windows-package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ordivon-runtime-windows-unqualified-build-${{ github.ref_name }}
           path: |
             ${{ runner.temp }}/ordivon-windows-runtime-release/*.zip
             ${{ runner.temp }}/ordivon-windows-runtime-release/subjects.sha256
