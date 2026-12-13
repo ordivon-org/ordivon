@@ -73,6 +73,9 @@ class FlowQuery(Model):
                 "unknown": "CENSORED",
                 "effects": list(REQUIRED),
                 "fixedExecution": "PROBES_ONLY",
+                "eligibilityRequires": ["IOC_JOURNAL_COMPLETE", "ALL_ENTRIES_SETTLED"],
+                "queueProbeGaps": "EVIDENCE_INCOMPLETE",
+                "fundingPrefix": "EXIT_FILL_BEFORE_UNCONFIRMED_BOUNDARY",
                 "live": False,
             },
             "x-autoReduction": {

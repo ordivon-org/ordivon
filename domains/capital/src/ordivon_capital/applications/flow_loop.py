@@ -361,6 +361,7 @@ def project(db, root, q, revision):
     ]
     complete = not review and not unregistered and all(h["state"] != "REGISTERED" for h in heads)
     report = evidence(heads, len(ids), run.config["credibility"], run.plans)
+    ioc_complete = complete
     complete = complete and not queue["unresolved"] and not queue["pending"]
     selected = evidence(
         heads, len(ids), run.config["credibility"], run.screened, (run, labels, receipts)
@@ -369,7 +370,9 @@ def project(db, root, q, revision):
         selected = study.actual(labels, len(ids), run.config)
     stopping = study.ledger(run.panels, labels)
     strategy_complete = (
-        stopping["entered"] == stopping["settledEntries"] if "stopping" in run.config else complete
+        ioc_complete and stopping["entered"] == stopping["settledEntries"]
+        if "stopping" in run.config
+        else complete
     )
     complete = complete and strategy_complete
     learning_state = learning.summary(run, labels)
