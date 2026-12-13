@@ -76,6 +76,43 @@ theorem sharedSupport (a b c : Prop) :
     · exact combine (cp hc) (cq hc)
     · exact combine (ap ha) (bq hb)
 
+-- The retained region is backward closed in both rule graphs.
+-- Exact root and rule agreement there transports derivations in either direction.
+theorem retainedDerives
+    {root' : Evidence → Atom → Prop} {rules' : Atom → List Atom → Prop}
+    (keep : Atom → Prop)
+    (sameRoot : ∀ e a, keep a → (root e a ↔ root' e a))
+    (sameRule : ∀ h b, keep h → (rules h b ↔ rules' h b))
+    (closed : ∀ h b, keep h → rules h b → ∀ a ∈ b, keep a)
+    (proof : Derives root rules active goal) :
+    keep goal → Derives root' rules' active goal := by
+  induction proof with
+  | fact e a live src =>
+    intro inside
+    exact Derives.fact e a live ((sameRoot e a inside).mp src)
+  | step h b alternative ne _ ih =>
+    intro inside
+    exact Derives.step h b ((sameRule h b inside).mp alternative) ne
+      (fun a ha => ih a ha (closed h b inside alternative a ha))
+
+theorem retainedRegionEquivalence
+    {root' : Evidence → Atom → Prop} {rules' : Atom → List Atom → Prop}
+    (keep : Atom → Prop)
+    (sameRoot : ∀ e a, keep a → (root e a ↔ root' e a))
+    (sameRule : ∀ h b, keep h → (rules h b ↔ rules' h b))
+    (closed : ∀ h b, keep h → (rules h b ∨ rules' h b) → ∀ a ∈ b, keep a)
+    (inside : keep goal) :
+    Derives root rules active goal ↔ Derives root' rules' active goal := by
+  constructor
+  · intro proof
+    exact retainedDerives keep sameRoot sameRule
+      (fun h b kh r a ha => closed h b kh (Or.inl r) a ha) proof inside
+  · intro proof
+    exact retainedDerives keep
+      (fun e a ka => (sameRoot e a ka).symm)
+      (fun h b kh => (sameRule h b kh).symm)
+      (fun h b kh r a ha => closed h b kh (Or.inr r) a ha) proof inside
+
 section Readback
 variable {R S A : Type}
 variable (demanded : R → A → Option Bool)

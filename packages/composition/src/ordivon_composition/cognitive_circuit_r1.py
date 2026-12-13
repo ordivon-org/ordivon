@@ -349,20 +349,24 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("claim-schema")
     sub.add_parser("explain-claim").add_argument("request", type=Path)
+    compare = sub.add_parser("compare-claims")
+    compare.add_argument("previous", type=Path)
+    compare.add_argument("current", type=Path)
     return parser
 
 
 def main() -> int:
     args = _parser().parse_args()
-    if args.command in ("claim-schema", "explain-claim"):
-        from .claim_explanation import claim_schema, explain_claim
+    if args.command in ("claim-schema", "explain-claim", "compare-claims"):
+        from .claim_explanation import claim_schema, compare_claims, explain_claim
 
         try:
-            output = (
-                claim_schema()
-                if args.command == "claim-schema"
-                else explain_claim(_load_json(args.request))
-            )
+            if args.command == "claim-schema":
+                output = claim_schema()
+            elif args.command == "compare-claims":
+                output = compare_claims(_load_json(args.previous), _load_json(args.current))
+            else:
+                output = explain_claim(_load_json(args.request))
         except (OSError, CircuitContractError) as exc:
             print(json.dumps({"error": "INVALID_CLAIM", "detail": str(exc)}))
             return 2

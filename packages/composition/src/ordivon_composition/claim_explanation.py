@@ -1,13 +1,13 @@
 """Pure explanation of one declared readback cut. No issuer or action authority."""
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from jsonschema import Draft202012Validator
 
 from .claim_support import Index, Rules, reachable, reverse_edges, supports
 from .interface_contract_r2 import READBACK_SCHEMA, evaluate_readback, readback_standing
-from .json_evidence import CircuitContractError, _load_json, canonical_digest
+from .json_evidence import CircuitContractError, _canonical_bytes, _load_json, canonical_digest
 
 type Document = dict[str, Any]
 
@@ -59,10 +59,22 @@ class Cut:
     declarations: list[Document]
 
 
-def _derive(request: Document, previous: Cut | None = None) -> Cut:
-    removed = set(request.get("withdraw", [])) if previous else set()
-    disabled = set(request.get("disable", [])) if previous else set()
-    seeds = set()
+def _support_inputs(direct: dict[str, dict[str, str]]) -> tuple[dict[str, set[str]], set[str]]:
+    roots = {p: {k for k, v in rows.items() if v == "supported"} for p, rows in direct.items()}
+    blocked = {
+        p for p, rows in direct.items() if {"refuted", "conflict"}.intersection(rows.values())
+    }
+    return roots, blocked
+
+
+def _rule_bodies(rules: Rules, head: str) -> set[frozenset[str]]:
+    return {frozenset(body) for body in rules.get(head, [])}
+
+
+def _derive(request: Document, previous: Cut | None = None, *, scenario: bool = False) -> Cut:
+    removed = set(request.get("withdraw", [])) if scenario else set()
+    disabled = set(request.get("disable", [])) if scenario else set()
+    seeds: set[str] = set()
     rules: Rules = {}
     declarations = []
     for rule in request["rules"]:
@@ -87,20 +99,46 @@ def _derive(request: Document, previous: Cut | None = None) -> Cut:
                     continue
                 direct.setdefault(name, {})[key] = status
 
-    roots = {p: {k for k, v in rows.items() if v == "supported"} for p, rows in direct.items()}
-    blocked = {
-        p for p, rows in direct.items() if {"refuted", "conflict"}.intersection(rows.values())
-    }
-    region = reachable(seeds, reverse_edges(previous.rules)) if previous else None
-    positive = supports(
-        roots, rules, previous=previous.positive if previous else None, affected=region
-    )
+    roots, blocked = _support_inputs(direct)
     # Preserve the counterexample even when there is another, cheaper derivation.
     safe_rules = {p: bodies for p, bodies in rules.items() if p not in blocked}
     safe_roots = {p: ids if p not in blocked else set() for p, ids in roots.items()}
+    edges = reverse_edges(rules)
+    atoms = set(roots) | set(rules) | set(edges)
+    safe_atoms = set(safe_roots) | set(safe_rules) | set(reverse_edges(safe_rules))
+    region = None
+    if previous is not None:
+        old_roots, old_blocked = _support_inputs(previous.direct)
+        seeds.update(old_blocked ^ blocked)
+        seeds.update(
+            p
+            for p in old_roots.keys() | roots.keys()
+            if old_roots.get(p, set()) != roots.get(p, set())
+        )
+        seeds.update(
+            p
+            for p in previous.rules.keys() | rules.keys()
+            if _rule_bodies(previous.rules, p) != _rule_bodies(rules, p)
+        )
+        seeds.update(atoms ^ previous.positive.keys())
+        seeds.update(safe_atoms ^ previous.usable.keys())
+        # Both old and new dependency edges matter: deleted edges and cycles
+        # cannot keep old conclusions alive, and new edges propagate new facts.
+        old_edges = reverse_edges(previous.rules)
+        union = {
+            p: old_edges.get(p, set()) | edges.get(p, set())
+            for p in old_edges.keys() | edges.keys()
+        }
+        region = reachable(seeds, union)
+    positive = supports(
+        roots, rules, previous=previous.positive if previous else None, affected=region
+    )
     usable = supports(
         safe_roots, safe_rules, previous=previous.usable if previous else None, affected=region
     )
+    # Drop atoms absent from the current cut, as a clean evaluation does.
+    positive = {p: positive[p] for p in atoms}
+    usable = {p: usable[p] for p in safe_atoms}
     return Cut(
         rules,
         direct,
@@ -209,7 +247,15 @@ def _explain(cut: Cut, goal: str, costs: dict[str, int], transfers: list[Documen
     )
 
 
-def explain_claim(request: Document) -> Document:
+@dataclass(frozen=True)
+class _QualifiedRequest:
+    digest: str
+    costs: dict[str, int]
+    receipts: dict[str, Document]
+    scope: Document | None
+
+
+def _qualify(request: Document) -> _QualifiedRequest:
     digest = canonical_digest(request)
     error = next(Draft202012Validator(claim_schema()).iter_errors(request), None)
     if error:
@@ -257,14 +303,17 @@ def explain_claim(request: Document) -> Document:
         or set(request.get("withdraw", [])) - costs.keys()
     ):
         raise CircuitContractError("unbound rule or sample reference")
+    return _QualifiedRequest(digest, costs, receipts, scope)
+
+
+def _render(request: Document, qualified: _QualifiedRequest, cut: Cut) -> Document:
     goal = request["goal"]
-    cut = _derive(request)
     transfers = request.get("transfers", [])
-    answer = _explain(cut, goal, costs, transfers)
+    answer = _explain(cut, goal, qualified.costs, transfers)
     if request.get("withdraw") or request.get("disable"):
-        changed = _derive(request, cut)
+        changed = _derive(request, cut, scenario=True)
         answer["whatIf"] = {
-            **_explain(changed, goal, costs, transfers),
+            **_explain(changed, goal, qualified.costs, transfers),
             "recomputed": sorted(changed.affected),
             "withdraw": request.get("withdraw", []),
             "disable": request.get("disable", []),
@@ -274,14 +323,112 @@ def explain_claim(request: Document) -> Document:
         schemaVersion=1,
         truthRole="conditional-on-declared-rules-and-pinned-samples",
         goal=goal,
-        queryDigest=digest,
-        scope=scope,
-        receipts=receipts,
+        queryDigest=qualified.digest,
+        scope=qualified.scope,
+        receipts=qualified.receipts,
         authorityGranted=False,
         automaticRetryAdmissible=False,
         currentnessEstablished=False,
         domainAcceptanceEstablished=False,
         proofReuseAdmissible=False,
-        polarities=polarities,
+        polarities=request.get("polarities", {}),
         **answer,
     )
+
+
+def explain_claim(request: Document) -> Document:
+    qualified = _qualify(request)
+    return _render(request, qualified, _derive(request))
+
+
+class IdentityChanges(TypedDict):
+    added: list[str]
+    removed: list[str]
+    modified: list[str]
+
+
+class ClaimChanges(TypedDict):
+    samples: IdentityChanges
+    rules: IdentityChanges
+    polarities: list[str]
+
+
+class ClaimComparison(TypedDict):
+    kind: Literal["ordivon.claim-comparison"]
+    schemaVersion: Literal[1]
+    truthRole: Literal["comparison-of-declared-pinned-cuts"]
+    scopeRelation: Literal["EXACT_MATCH", "DIFFERENT", "UNBOUND"]
+    goalRelation: Literal["SAME_ID", "DIFFERENT_ID"]
+    changes: ClaimChanges
+    recomputedPredicates: list[str]
+    retainedSupportPredicates: list[str]
+    previous: Document
+    current: Document
+    authorityGranted: Literal[False]
+    automaticRetryAdmissible: Literal[False]
+    currentnessEstablished: Literal[False]
+    domainAcceptanceEstablished: Literal[False]
+    proofReuseAdmissible: Literal[False]
+
+
+def _identity_changes(old: dict[str, Document], new: dict[str, Document]) -> IdentityChanges:
+    return {
+        "added": sorted(new.keys() - old.keys()),
+        "removed": sorted(old.keys() - new.keys()),
+        "modified": sorted(
+            k
+            for k in old.keys() & new.keys()
+            if _canonical_bytes(old[k]) != _canonical_bytes(new[k])
+        ),
+    }
+
+
+def compare_claims(previous: Document, current: Document) -> ClaimComparison:
+    """Compare two separately qualified cuts; reuse only the in-call derivation index."""
+    old, new = _qualify(previous), _qualify(current)
+    relation: Literal["EXACT_MATCH", "DIFFERENT", "UNBOUND"]
+    if old.scope is None or new.scope is None:
+        relation = "UNBOUND"
+    elif _canonical_bytes(old.scope) == _canonical_bytes(new.scope):
+        relation = "EXACT_MATCH"
+    else:
+        relation = "DIFFERENT"
+    before = _derive(previous)
+    after = _derive(current, before if relation == "EXACT_MATCH" else None)
+
+    def samples(q: Document) -> dict[str, Document]:
+        return {s["expectation"]["binding"]["sample"]: s for s in q["samples"]}
+
+    def rules(q: Document) -> dict[str, Document]:
+        return {r["id"]: r for r in q["rules"]}
+
+    old_polarity, new_polarity = previous.get("polarities", {}), current.get("polarities", {})
+    return {
+        "kind": "ordivon.claim-comparison",
+        "schemaVersion": 1,
+        "truthRole": "comparison-of-declared-pinned-cuts",
+        "scopeRelation": relation,
+        "goalRelation": "SAME_ID" if previous["goal"] == current["goal"] else "DIFFERENT_ID",
+        "changes": {
+            "samples": _identity_changes(samples(previous), samples(current)),
+            "rules": _identity_changes(rules(previous), rules(current)),
+            "polarities": sorted(
+                p
+                for p in old_polarity.keys() | new_polarity.keys()
+                if old_polarity.get(p) != new_polarity.get(p)
+            ),
+        },
+        "recomputedPredicates": sorted(after.affected),
+        "retainedSupportPredicates": (
+            sorted((before.positive.keys() & after.positive.keys()) - after.affected)
+            if relation == "EXACT_MATCH"
+            else []
+        ),
+        "previous": _render(previous, old, before),
+        "current": _render(current, new, after),
+        "authorityGranted": False,
+        "automaticRetryAdmissible": False,
+        "currentnessEstablished": False,
+        "domainAcceptanceEstablished": False,
+        "proofReuseAdmissible": False,
+    }
