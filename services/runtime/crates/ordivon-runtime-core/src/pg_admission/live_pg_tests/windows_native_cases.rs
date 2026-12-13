@@ -329,11 +329,37 @@ fn windows_pg_native_journal_and_result_reach_one_verified_terminal_with_artifac
     assert_eq!(scratch.count("artifacts"), 0);
     let mut recovered = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
     assert!(recovered.qualified_native_windows_drain(&native).unwrap());
+    // One server-confirmed rollback at COMMIT, not a lost acknowledgement.
+    // Sequences survive rollback; the second transaction must re-enter the CAS.
+    scratch
+        .admin
+        .batch_execute(
+            "CREATE SEQUENCE terminal_commit_calls;
+         CREATE FUNCTION abort_first_terminal() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('terminal_commit_calls') = 1 THEN
+                 RAISE EXCEPTION SQLSTATE '40001';
+             END IF;
+             RETURN NEW;
+         END; $$;
+         CREATE CONSTRAINT TRIGGER first_terminal AFTER INSERT ON job_events
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.event_type='JOB_TERMINAL')
+         EXECUTE FUNCTION abort_first_terminal();",
+        )
+        .unwrap();
     assert_eq!(
         recovered
             .commit_terminal_with_artifacts(&terminal, &artifacts)
             .unwrap(),
         PgTerminalOutcome::Committed(id.job_id.clone())
+    );
+    assert_eq!(
+        scratch
+            .admin
+            .query_one("SELECT last_value FROM terminal_commit_calls", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        2
     );
     assert_eq!(scratch.count("artifacts"), 3);
     assert!(matches!(
@@ -509,6 +535,18 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
     assert!(exe.is_file());
     let stdout = bundle.join("launcher-piped-stdout.txt");
     let stderr = bundle.join("launcher-piped-stderr.txt");
+    // The Launcher now opens its owner before starting the target. PID+1
+    // may be absent or belong to an unrelated application. Keep a distinct
+    // test-owned process alive on a pipe until the wrong-peer check finishes.
+    let mut other = force_wrong_peer.then(|| {
+        Command::new(&exe)
+            .args(["/d", "/q"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("owned alternate test process")
+    });
     let mut argv = vec![
         "--runtime-bundle".into(),
         input.bundle_path.clone(),
@@ -532,7 +570,7 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         "4096".into(),
         "--pg-terminal-peer-process-id".into(),
         if force_wrong_peer {
-            std::process::id().saturating_add(1)
+            other.as_ref().unwrap().id()
         } else {
             std::process::id()
         }
@@ -733,6 +771,49 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
             store_root.path(),
         ) {
             Ok(true) => {
+                assert!(
+                    cancel_after_start,
+                    "normal completion must exercise both writers"
+                );
+                committed = true;
+                break;
+            }
+            Ok(false) if !force_wrong_peer && !cancel_after_start => {
+                // The original Launcher has acknowledged the kernel drain. Race
+                // two real reconcilers only after exit, never two launches.
+                if scratch.count("job_events WHERE event_type='WINDOWS_NATIVE_JOB_DRAIN_OBSERVED'")
+                    == 0
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                assert!(child.wait().unwrap().success());
+                let root = store_root.path().to_owned();
+                let key = job.clone();
+                let principal = input.principal.clone();
+                let seal = source.clone();
+                let (before, replies) = super::history_cases::overlapping_writers(
+                    &mut scratch,
+                    &dsn,
+                    [(); 2],
+                    move |writer, ()| {
+                        reconcile_admitted_windows_pg_terminal(
+                            writer, &seal, &principal, &key, &root,
+                        )
+                    },
+                );
+                assert_eq!(replies, [Ok(true), Ok(true)]);
+                assert_eq!(scratch.count("job_events"), before + 2);
+                for event in ["DISPATCH_ISSUED", "PROCESS_EXITED", "JOB_TERMINAL"] {
+                    assert_eq!(
+                        scratch.count(&format!("job_events WHERE event_type='{event}'")),
+                        1
+                    );
+                }
+                assert_eq!(
+                    scratch.count("concurrency_reservations WHERE state='released'"),
+                    1
+                );
                 committed = true;
                 break;
             }
@@ -750,6 +831,10 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
             rejected_peer,
             "wrong peer must fail its issuer-side Ready gate"
         );
+        let peer = other.as_mut().unwrap();
+        assert!(peer.try_wait().unwrap().is_none());
+        drop(peer.stdin.take());
+        peer.wait().unwrap();
         assert!(!committed);
         assert!(!exit.success(), "original Launcher must reject wrong peer");
         let journal_count:i64=db.client.query_one(
@@ -773,7 +858,13 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         );
         let launcher_error = std::fs::read_to_string(bundle.join("launcher-error.json"))
             .expect("original launcher rejection receipt");
-        assert!(launcher_error.contains("peer is not the admission-frozen Runtime process"));
+        let receipt: serde_json::Value = serde_json::from_str(&launcher_error).unwrap();
+        assert_eq!(receipt["jobId"], job);
+        assert_eq!(receipt["attemptId"], attempt);
+        assert_eq!(receipt["launchTokenDigest"], input.launch_token_digest);
+        assert_eq!(receipt["requestDigest"], request_digest);
+        assert_eq!(receipt["exceptionType"], "System.InvalidOperationException");
+        assert!(receipt["observedUnixMs"].as_u64().unwrap() >= now);
         assert!(std::fs::read_to_string(bundle.join("stdout.log"))
             .unwrap()
             .contains("WINPG_TRUE_SINGLE_JOB_R50"));

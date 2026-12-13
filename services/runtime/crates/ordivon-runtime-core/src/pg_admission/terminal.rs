@@ -46,6 +46,20 @@ impl PgAdmissionStore {
         {
             return Err(PgAdmissionError::InvalidInput);
         }
+        // The proposal is frozen evidence. Re-read the current writer epoch,
+        // Attempt/CAS fences and any competing result in a fresh transaction.
+        // Never re-run the Launcher, native observation or publication here.
+        retry_aborted_transaction(
+            || self.commit_terminal_once(i, artifacts),
+            |e| matches!(e, PgAdmissionError::Database(err) if serialization_abort(err)),
+            std::thread::sleep,
+        )
+    }
+    fn commit_terminal_once(
+        &mut self,
+        i: &PgTerminalNoArtifacts,
+        artifacts: &[PgArtifactRegistration],
+    ) -> Result<PgTerminalOutcome, PgAdmissionError> {
         let mut tx = self
             .client
             .build_transaction()
@@ -106,7 +120,7 @@ impl PgAdmissionStore {
                 && job_resolution.as_deref() == Some(&i.terminal_state)
                 && same_artifacts
             {
-                tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)?;
+                tx.commit().map_err(terminal_commit_error)?;
                 return Ok(PgTerminalOutcome::Existing(job_id));
             }
             return Err(PgAdmissionError::IdempotencyConflict);
@@ -294,7 +308,21 @@ impl PgAdmissionStore {
                   &(start+n as i64),event_type,origin,&previous,&i.terminal_state,
                   &i.reason_code,&encoded,&digest,&i.finished_at_ms])?;
         }
-        tx.commit().map_err(|_| PgAdmissionError::UnknownCommit)?;
+        tx.commit().map_err(terminal_commit_error)?;
         Ok(PgTerminalOutcome::Committed(job_id))
+    }
+}
+
+fn serialization_abort(error: &postgres::Error) -> bool {
+    error.code() == Some(&postgres::error::SqlState::T_R_SERIALIZATION_FAILURE)
+}
+
+fn terminal_commit_error(error: postgres::Error) -> PgAdmissionError {
+    // A server-reported 40001 at COMMIT also proves rollback. A connection
+    // failure does not: keep the unknown outcome for explicit reconciliation.
+    if serialization_abort(&error) {
+        PgAdmissionError::Database(error)
+    } else {
+        PgAdmissionError::UnknownCommit
     }
 }
