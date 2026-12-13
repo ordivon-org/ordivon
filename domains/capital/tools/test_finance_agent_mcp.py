@@ -70,6 +70,34 @@ class FinanceReachabilityTest(unittest.TestCase):
                 reasons.append(result.reasons)
             self.assertEqual(*reasons)
 
+    def test_admission_and_affordability_only_qualify_for_preflight(self):
+        data = json.loads(self.path.read_text())
+        data["usdm"]["grants"] = {"enableReading": True, "enableFutures": True}
+        data["usdm"]["instruments"]["QQQUSDT"].update(
+            positiveMargin=True, accountCanTrade=True, marketStatus="TRADING"
+        )
+        self.path.write_text(json.dumps(data))
+        ready = finance.UsdmRecovery(
+            phase="READY",
+            ownerPresent=True,
+            resume="OBSERVE_OWNER",
+            reinvestableMinor=0,
+            positions={},
+            availableWithinBudgetUSDT="25",
+        )
+        with (
+            patch("ordivon_capital.governance.policy_decision.usdm_cap", return_value=Decimal(100)),
+            patch.object(finance, "finance_usdm_recovery", return_value=ready),
+            patch("finance_effect_policy.current_clock") as clock,
+        ):
+            clock.return_value.valid.return_value = True
+            view = finance.finance_reachability(
+                "equity_perp", "open_long", Decimal(25), symbol="QQQUSDT"
+            )
+            self.assertEqual(view.status, "PREFLIGHT_REQUIRED")
+            self.assertFalse(view.submissionAllowed)
+            self.assertEqual(view.reasons, [])
+
     def test_live_cap_is_specific_to_three_named_hedge_contracts(self):
         with patch(
             "ordivon_capital.governance.policy_decision.usdm_cap", return_value=Decimal(100)
@@ -95,6 +123,16 @@ class FinanceReachabilityTest(unittest.TestCase):
                 self.assertEqual(query(110).standingCapQuote, "110")
                 self.assertNotIn("ABOVE_STANDING_OWNER_CAP", query(110).reasons)
                 self.assertIn("ABOVE_STANDING_OWNER_CAP", query("110.00000001").reasons)
+                ready.positions = {"QQQUSDT:LONG": "0.01"}
+                ready.availableWithinBudgetUSDT = "12"
+                self.assertIn("FLATTEN_OPPOSITE_LEG_FIRST", query(10).reasons)
+                self.assertIn("INSUFFICIENT_AVAILABLE_BUDGET", query(13).reasons)
+                self.assertNotIn("INSUFFICIENT_AVAILABLE_BUDGET", query(12).reasons)
+                self.assertEqual(query(12).availableWithinBudgetUSDT, "12")
+                close = finance.finance_reachability(
+                    "equity_perp", "close_long", Decimal(30), symbol="QQQUSDT"
+                )
+                self.assertNotIn("INSUFFICIENT_AVAILABLE_BUDGET", close.reasons)
                 ready.ownerPresent = False
                 self.assertIsNone(query(110).standingCapQuote)
                 self.assertIn("SESSION_RECONCILIATION_REQUIRED", query(110).reasons)

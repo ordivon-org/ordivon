@@ -121,6 +121,9 @@ Reason = Literal[
     "NO_OBSERVED_OPEN_ORDER",
     "TRADE_GRANT_DISABLED",
     "ABOVE_STANDING_OWNER_CAP",
+    "INSUFFICIENT_AVAILABLE_BUDGET",
+    "FLATTEN_OPPOSITE_LEG_FIRST",
+    "HEDGE_MODE_REQUIRED",
     "BELOW_VENUE_MINIMUM",
     "NO_POSITION_OR_FREE_BASE_TO_CLOSE",
 ]
@@ -242,11 +245,13 @@ class Reachability(BaseModel):
     executionLane: str | None = None
     orderSubmissionAdmission: str | None = None
     standingCapQuote: str | None = None
+    availableWithinBudgetUSDT: str | None = None
+    submissionAllowed: Literal[False] = False
     product: Product
     action: Action
     referenceSymbol: str | None
     quoteBudget: Decimal
-    status: Literal["OBSERVED_OK", "BLOCKED", "UNKNOWN", "UNSUPPORTED"]
+    status: Literal["OBSERVED_OK", "BLOCKED", "UNKNOWN", "UNSUPPORTED", "PREFLIGHT_REQUIRED"]
     reasons: list[Reason]
     observedAt: str | None = None
     providerCode: int | None = None
@@ -443,6 +448,18 @@ def finance_reachability(
             or (action in ("open_long", "open_short") and out.standingCapQuote is None)
         ):
             out.reasons.append("SESSION_RECONCILIATION_REQUIRED")
+        elif action in ("open_long", "open_short"):
+            out.availableWithinBudgetUSDT = recovery.availableWithinBudgetUSDT
+            if out.availableWithinBudgetUSDT is None or recovery.positions is None:
+                out.reasons.append("SESSION_RECONCILIATION_REQUIRED")
+            else:
+                if quote_budget > Decimal(out.availableWithinBudgetUSDT):
+                    out.reasons.append("INSUFFICIENT_AVAILABLE_BUDGET")
+                opposite = "SHORT" if action == "open_long" else "LONG"
+                if Decimal(recovery.positions.get(symbol + ":" + opposite, "0")):
+                    out.reasons.append("FLATTEN_OPPOSITE_LEG_FIRST")
+        if out.hedgeMode is False:
+            out.reasons.append("HEDGE_MODE_REQUIRED")
     if not scoped and not policy.providerWriterBound:
         out.reasons.append("PROVIDER_WRITER_UNBOUND")
     if not scoped and policy.effectVerifier != "IMPLEMENTED_BOUND_CURRENT":
@@ -482,6 +499,8 @@ def finance_reachability(
         out.reasons.append("NO_POSITION_OR_FREE_BASE_TO_CLOSE")
     if any(reason not in {"NO_USABLE_OBSERVATION", "STALE_OBSERVATION"} for reason in out.reasons):
         out.status = "BLOCKED"
+    elif not out.reasons and scoped and out.orderSubmissionAdmission == "ADMITTED":
+        out.status = "PREFLIGHT_REQUIRED"
     elif not out.reasons:
         out.reasons.append("WRITE_AUTHORITY_UNVERIFIED")
     return out
