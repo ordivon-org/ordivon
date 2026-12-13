@@ -26,7 +26,7 @@ class QualificationError(CircuitContractError):
         super().__init__(f"{reason} at {path}")
 
 
-def qualification_schema() -> Document:
+def qualification_schema(*, explain: bool = False) -> Document:
     defs = _load_json(READBACK_SCHEMA)["$defs"]
 
     def ref(name):
@@ -56,9 +56,8 @@ def qualification_schema() -> Document:
         schemaVersion={"type": "integer", "const": 1},
         roles=mapping(role),
     )
-    defs["qualificationRequest"] = record(
-        demand=demand, observations=mapping(ref("observation"), 0)
-    )
+    request = dict(demand=demand, observations=mapping(ref("observation"), 0))
+    defs["qualificationRequest"] = record(**request)
     check = record(
         expected=expected,
         observed=nullable(ref("status")),
@@ -83,30 +82,83 @@ def qualification_schema() -> Document:
         facts=mapping(check),
     )
     no = {"const": False}
-    defs["qualificationResult"] = record(
-        kind={"const": "ordivon.readback-qualification"},
+    shared = dict(
         schemaVersion={"const": 1},
-        scope={"const": "individually_pinned_samples"},
         demandDigest=digest,
         observationsDigest=digest,
-        roles=mapping(result),
-        samples=dict(type="array", items=digest, uniqueItems=True),
         requirementsMet=boolean,
         authorityGranted=no,
         automaticRetryAdmissible=no,
         domainAcceptanceEstablished=no,
         currentnessEstablished=no,
     )
+    defs["qualificationResult"] = record(
+        **shared,
+        kind={"const": "ordivon.readback-qualification"},
+        scope={"const": "individually_pinned_samples"},
+        roles=mapping(result),
+        samples=dict(type="array", items=digest, uniqueItems=True),
+    )
+    defs["explanationRequest"] = record(**request, role=ref("id"), goal=ref("id"))
+    ids = dict(type="array", items=ref("id"), uniqueItems=True)
+    explanation = record(
+        **shared,
+        kind={"const": "ordivon.readback-explanation"},
+        scope={"const": "one_declared_role_and_goal"},
+        role=ref("id"),
+        goal=ref("id"),
+        check=check,
+        expectedBinding=ref("binding"),
+        actualBinding=nullable(ref("binding")),
+        bindingMismatches=ref("result/properties/bindingMismatches"),
+        effectsOutsideBudget=ref("result/properties/effectsOutsideBudget"),
+        support=nullable(digest),
+        roleRequirementsMet=boolean,
+        proofReuseAdmissible=no,
+        whatIf=nullable(
+            record(
+                withdraw=digest,
+                affectedRoles={**ids, "minItems": 1},
+                retainedSatisfiedRoles=ids,
+                standing={"const": "unbound"},
+                nextCheck={"const": "supply_sample"},
+            )
+        ),
+    )
+
+    def branch(standings, support, withdrawal):
+        return dict(
+            properties=dict(
+                check=dict(properties=dict(standing=dict(enum=standings))),
+                support={"type": support},
+                whatIf={"type": withdrawal},
+            )
+        )
+
+    explanation["oneOf"] = [
+        branch(["supported"], "string", "object"),
+        branch(["unbound"], "null", "null"),
+        branch([state for state in _NEXT if state != "supported"], "null", "object"),
+    ]
+    defs["explanationResult"] = explanation
     defs["qualificationError"] = record(
         error={"const": "INVALID_READBACK_DEMAND"},
         requirementsMet=no,
-        reason={"enum": ["invalid_input", "schema_violation", "undeclared_role", "invalid_sample"]},
+        reason={
+            "enum": [
+                "invalid_input",
+                "schema_violation",
+                "undeclared_role",
+                "undeclared_goal",
+                "invalid_sample",
+            ]
+        },
         path=dict(type="array", items=dict(type=["integer", "string"])),
     )
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$defs": defs,
-        "$ref": "#/$defs/qualificationRequest",
+        "$ref": "#/$defs/explanationRequest" if explain else "#/$defs/qualificationRequest",
     }
 
 
@@ -146,12 +198,23 @@ def _qualify_role(role: Document, observation: Document | None) -> Document:
 
 def qualify_readbacks(demand: Document, observations: Document) -> Document:
     """Qualify every named role independently, including explicitly negative predicates."""
-    demand_digest = canonical_digest(demand)
-    observations_digest = canonical_digest(observations)
-    request = dict(demand=demand, observations=observations)
-    error = next(Draft202012Validator(qualification_schema()).iter_errors(request), None)
+    return evaluate_request(dict(demand=demand, observations=observations), explain=False)
+
+
+def explain_readback(demand: Document, observations: Document, role: str, goal: str) -> Document:
+    return evaluate_request(
+        dict(demand=demand, observations=observations, role=role, goal=goal), explain=True
+    )
+
+
+def evaluate_request(request: Document, *, explain: bool) -> Document:
+    demand_digest = canonical_digest(request.get("demand"))
+    observations_digest = canonical_digest(request.get("observations"))
+    schema = qualification_schema(explain=explain)
+    error = next(Draft202012Validator(schema).iter_errors(request), None)
     if error:
         raise QualificationError("schema_violation", list(error.absolute_path))
+    demand, observations = request["demand"], request["observations"]
     if type(demand["schemaVersion"]) is not int:
         raise QualificationError("schema_violation", ["demand", "schemaVersion"])
     extra = observations.keys() - demand["roles"].keys()
@@ -163,6 +226,18 @@ def qualify_readbacks(demand: Document, observations: Document) -> Document:
             roles[name] = _qualify_role(demand["roles"][name], observations.get(name))
         except CircuitContractError as exc:
             raise QualificationError("invalid_sample", ["observations", name]) from exc
+    shared = dict(
+        schemaVersion=1,
+        demandDigest=demand_digest,
+        observationsDigest=observations_digest,
+        requirementsMet=all(row["requirementsMet"] for row in roles.values()),
+        authorityGranted=False,
+        automaticRetryAdmissible=False,
+        currentnessEstablished=False,
+        domainAcceptanceEstablished=False,
+    )
+    if explain:
+        return _explanation(roles, shared, request["role"], request["goal"])
     samples = sorted(
         {
             row["actual"]["sample"]
@@ -173,16 +248,53 @@ def qualify_readbacks(demand: Document, observations: Document) -> Document:
         }
     )
     return dict(
+        **shared,
         kind="ordivon.readback-qualification",
-        schemaVersion=1,
         scope="individually_pinned_samples",
-        demandDigest=demand_digest,
-        observationsDigest=observations_digest,
         roles=roles,
         samples=samples,
-        requirementsMet=all(row["requirementsMet"] for row in roles.values()),
-        authorityGranted=False,
-        automaticRetryAdmissible=False,
-        currentnessEstablished=False,
-        domainAcceptanceEstablished=False,
     )
+
+
+def _explanation(roles: Document, shared: Document, role: str, goal: str) -> Document:
+    """Project one requested fact and the effect of withdrawing its pinned sample."""
+    if role not in roles:
+        raise QualificationError("undeclared_role", ["role"])
+    row = roles[role]
+    if goal not in row["facts"]:
+        raise QualificationError("undeclared_goal", ["goal"])
+    check = row["facts"][goal]
+    change = None
+    sample = None
+    if check["standing"] != "unbound":
+        sample = row["expected"]["sample"]
+        affected = []
+        retained = []
+        for name, other in roles.items():
+            if other["actual"] is not None and other["actual"]["sample"] == sample:
+                affected.append(name)
+            elif other["requirementsMet"]:
+                retained.append(name)
+        change = dict(
+            withdraw=sample,
+            affectedRoles=affected,
+            retainedSatisfiedRoles=retained,
+            standing="unbound",
+            nextCheck="supply_sample",
+        )
+    return {
+        **shared,
+        "kind": "ordivon.readback-explanation",
+        "scope": "one_declared_role_and_goal",
+        "role": role,
+        "goal": goal,
+        "check": check,
+        "expectedBinding": row["expected"],
+        "actualBinding": row["actual"],
+        "bindingMismatches": row["bindingMismatches"],
+        "effectsOutsideBudget": row["effectsOutsideBudget"],
+        "support": sample if check["standing"] == "supported" else None,
+        "roleRequirementsMet": row["requirementsMet"],
+        "whatIf": change,
+        "proofReuseAdmissible": False,
+    }
