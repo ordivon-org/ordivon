@@ -85,3 +85,6 @@ pict=$(nix --extra-experimental-features 'nix-command flakes' build --impure --n
 export ORDIVON_PICT_EXECUTABLE="$pict/bin/pict"
 uv run --locked python -m pytest -o addopts= -q -s tests/test_backup_transition.py -k test_capacity_matrix
 """
+
+[tasks.readback]
+run = "python -I -B inventory/dependency_readback.py"

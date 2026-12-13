@@ -261,3 +261,6 @@ python3 scripts/pg_disposable_physical.py --quint-physical
 [tasks."test:postgres-registry:stage"]
 description = "Verify historical stage remains non-authoritative; require explicit stage DSN and exact witness"
 run = "python3 scripts/pg_disposable_physical.py --stage"
+
+[tasks.readback]
+run = "python -I -B scripts/pg_readback.py"

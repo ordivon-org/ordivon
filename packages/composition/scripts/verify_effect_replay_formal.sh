@@ -3,15 +3,7 @@ set -euo pipefail
 if [[ "$#" -ne 1 ]]; then echo "exact formal runtime toolchain root required" >&2; exit 2; fi
 runtime_root="$(realpath "$1")"
 [[ -f "$runtime_root/formal/toolchain.lock.json" ]] || { echo "no pinned runtime formal toolchain lock" >&2;exit 2; }
-jar="$(python3 - "$runtime_root" <<'PY'
-import json
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]);x=json.loads((p/'formal/toolchain.lock.json').read_text())
-print((p/x['cacheRelativePath']).resolve())
-PY
-)"
-if [[ ! -f "$jar" ]];then "$runtime_root/scripts/tla-formal" bootstrap; fi
+jar="$("$runtime_root/scripts/tla-formal" ensure)"
 cd formal
 before="$(sha256sum EffectReplayFence.tla EffectReplayFence.cfg EffectReplayFence.*.cfg "$jar" "$runtime_root/formal/toolchain.lock.json" "$runtime_root/scripts/tla-formal")"
 probe="$(mktemp)"

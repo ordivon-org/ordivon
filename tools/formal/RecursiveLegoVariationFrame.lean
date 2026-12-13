@@ -782,3 +782,103 @@ theorem verify_iff (clear terminal : Bool) (d : Delivery) :
 #print axioms verify_iff
 
 end OrdivonR21.ObservationBoundary
+
+namespace OrdivonR21.ObservationBoundary.Readback
+
+open SemanticQueryKey
+
+inductive Standing where
+  | supported | refuted | unknown | unsupported | conflict | stale
+  deriving DecidableEq
+
+inductive Effect where
+  | read | reconcile | write | openTail
+  deriving DecidableEq
+
+-- A binding includes producer, backend/operation, subject, source, context and
+-- the pinned sample. Equality and the adapter's fidelity are separate obligations.
+def qualifies {Binding Fact : Type} [DecidableEq Binding]
+    (expected actual : Binding) (effects : List Effect) (needs : List Fact)
+    (facts : Fact → Option Standing) : Bool :=
+  decide (expected = actual) && decide (effects = [.read]) && !needs.isEmpty &&
+    needs.all (fun f => decide (facts f = some .supported))
+
+theorem qualifies_iff {B F : Type} [DecidableEq B] (a b : B) (e : List Effect)
+    (n : List F) (p : F → Option Standing) :
+    qualifies a b e n p = true ↔ a = b ∧ e = [.read] ∧ n ≠ [] ∧
+      ∀ f ∈ n, p f = some .supported := by
+  cases n <;> simp [qualifies, List.all_eq_true, and_assoc]
+
+theorem recovery_identity {B F : Type} [DecidableEq B] (a b : B)
+    (e : List Effect) (n : List F) (p : F → Option Standing)
+    (different : a ≠ b) : qualifies a b e n p = false := by
+  simp [qualifies, different]
+
+theorem effect_open_tail {B F : Type} [DecidableEq B] (a : B)
+    (e : List Effect) (n : List F) (p : F → Option Standing)
+    (openEffect : Effect.openTail ∈ e) : qualifies a a e n p = false := by
+  have h : e ≠ [.read] := by
+    intro eq
+    simp [eq] at openEffect
+  simp [qualifies, h]
+
+theorem exact_demand {B F : Type} [DecidableEq B] (a b : B)
+    (e : List Effect) (n : List F) (p q : F → Option Standing)
+    (agree : ∀ f ∈ n, p f = q f) :
+    qualifies a b e n p = qualifies a b e n q := by
+  apply Bool.eq_iff_iff.mpr
+  rw [qualifies_iff, qualifies_iff]
+  simp only [and_congr_right_iff]
+  intros
+  exact forall_congr' fun f => forall_congr' fun h => by rw [agree f h]
+
+-- Process convergence, current blockers and acceptance are independent.
+-- Reading a clear snapshot still leaves the owner's final checks outstanding.
+inductive Closure where
+  | unavailable | blocked | recheck
+  deriving DecidableEq
+
+structure Sample where
+  revision : Nat
+  converged : Bool
+  operation : Nat
+  blockers : Option Bool
+  accepted : Bool
+
+def closure (s : Sample) : Closure :=
+  match s.blockers with
+  | none => .unavailable
+  | some true => .blocked
+  | some false => .recheck
+
+def coarse (s : Sample) := (s.revision, s.converged)
+
+theorem same_commit_loses_recovery : ¬ Adequate coarse Sample.operation := by
+  intro h
+  have bad : (1 : Nat) = 2 :=
+    h ⟨0, true, 1, none, false⟩ ⟨0, true, 2, none, false⟩ rfl
+  cases bad
+
+theorem same_commit_loses_blockers : ¬ Adequate coarse closure := by
+  intro h
+  have bad : Closure.recheck = .blocked :=
+    h ⟨0, true, 1, some false, false⟩ ⟨0, true, 1, some true, false⟩ rfl
+  cases bad
+
+theorem full_navigation_is_not_acceptance :
+    ¬ Adequate (fun s => (coarse s, s.operation, closure s)) Sample.accepted := by
+  intro h
+  have bad : false = true :=
+    h ⟨0, true, 1, some false, false⟩ ⟨0, true, 1, some false, true⟩ rfl
+  cases bad
+
+theorem read_reachable :
+    qualifies 0 0 [.read] [true] (fun _ => some .supported) = true := by decide
+
+#print axioms qualifies_iff
+#print axioms exact_demand
+#print axioms same_commit_loses_recovery
+#print axioms same_commit_loses_blockers
+#print axioms full_navigation_is_not_acceptance
+
+end OrdivonR21.ObservationBoundary.Readback

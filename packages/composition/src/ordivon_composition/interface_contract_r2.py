@@ -156,23 +156,76 @@ def evaluate_interface(
     return result
 
 
+READBACK_SCHEMA = ROOT / "schemas" / "interface-readback-v1.schema.json"
+
+
+def evaluate_readback(observation: dict[str, Any], expectation: dict[str, Any]) -> dict[str, Any]:
+    """Qualify one pinned sample. Intentionally independent of R2 interface currentness."""
+    _validate_schema(
+        {"observation": observation, "expectation": expectation},
+        READBACK_SCHEMA,
+        "interface readback",
+    )
+    if type(observation["schemaVersion"]) is not int:
+        raise CircuitContractError("integer schemaVersion required")
+    actual = observation["binding"]
+    expected = expectation["binding"]
+    # Hash the whole record except the self-reference. No freshness or trust follows.
+    unsigned = {k: v for k, v in actual.items() if k != "sample"}
+    if canonical_digest({**observation, "binding": unsigned}) != actual["sample"]:
+        raise CircuitContractError("readback sample digest mismatch")
+    mismatches = sorted(k for k in expected if actual[k] != expected[k])
+    outside = sorted(set(observation["effects"]) - {"read"})
+    gaps = {
+        name: status
+        for name in sorted(expectation["requires"])
+        if (status := observation["facts"].get(name, "unknown")) != "supported"
+    }
+    return {
+        "kind": "ordivon.interface-readback-result",
+        "schemaVersion": 1,
+        "scope": "pinned_sample_only",
+        "binding": dict(actual),
+        "expectationDigest": canonical_digest(expectation),
+        "requirementsMet": not (mismatches or outside or gaps),
+        "bindingMismatches": mismatches,
+        "effectsOutsideBudget": outside,
+        "unmet": gaps,
+        "currentnessEstablished": False,
+        "authorityGranted": False,
+        "automaticRetryAdmissible": False,
+        "domainAcceptanceEstablished": False,
+    }
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     evaluate = sub.add_parser("evaluate")
     evaluate.add_argument("observation", type=Path)
     evaluate.add_argument("expectation", type=Path)
+    readback = sub.add_parser("readback")
+    readback.add_argument("observation", type=Path)
+    readback.add_argument("expectation", type=Path)
+    sub.add_parser("readback-schema")
     return parser
 
 
 def main() -> int:
     args = _parser().parse_args()
     try:
-        result = evaluate_interface(
+        if args.command == "readback-schema":
+            print(READBACK_SCHEMA.read_text(encoding="utf-8"))
+            return 0
+        evaluate = evaluate_readback if args.command == "readback" else evaluate_interface
+        result = evaluate(
             _load_json(args.observation),
             _load_json(args.expectation),
         )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
+        if args.command == "readback":
+            print(json.dumps({"error": "INVALID_READBACK", "requirementsMet": False}))
+            return 2
         raise SystemExit(f"interface contract R2 failed: {exc}") from exc
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
