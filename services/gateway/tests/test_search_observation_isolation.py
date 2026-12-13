@@ -6,7 +6,11 @@ import asyncio
 from dataclasses import replace
 from typing import Any
 
-from ordivon_gateway.logic.capability_projection import project_capability_search
+from ordivon_gateway.logic.capability_projection import (
+    SearchTerms,
+    project_capability_search,
+    rank_capabilities,
+)
 from ordivon_gateway.logic.routing import default_routes
 from ordivon_gateway.service import GatewayService
 
@@ -133,8 +137,12 @@ def test_search_matches_original_full_projection_for_query_and_filter_semantics(
             expected = project_capability_search(
                 full,
                 query=query,
-                category=category,
-                owner_id=owner_id,
+                ranking=rank_capabilities(
+                    map(SearchTerms.from_route, full.capabilities),
+                    query=query,
+                    category=category,
+                    owner_id=owner_id,
+                ),
                 limit=50,
                 include_unavailable=include_unavailable,
             )
@@ -180,5 +188,32 @@ def test_real_mcp_sdk_discovery_surface_does_not_trigger_unmatched_owner_rpc() -
             assert result.structured_content["route_digest"] == stable
             assert result.structured_content["total_matches"] > 0
             assert caller.calls == []
+
+    asyncio.run(verify())
+
+
+def test_discovery_never_consults_unrelated_owner_configuration() -> None:
+    class IsolatedCaller(ProbingCaller):
+        def is_configured(self, owner: str) -> bool:
+            assert owner == "runtime.linux", owner
+            return True
+
+        def configuration_error(self, owner: str) -> None:
+            assert owner == "runtime.linux", owner
+
+        def has_route(self, owner: str) -> bool:
+            raise AssertionError(f"unrelated transport lookup: {owner}")
+
+    async def verify() -> None:
+        caller = IsolatedCaller()
+        svc = GatewayService(caller)
+        assert not (await svc.capability_search(query="no-such-route")).matches
+        metadata = await svc.capability_search(query="research", limit=1)
+        assert metadata.total_matches > len(metadata.matches) == 1
+        await svc.capability_inquire(capability=metadata.matches[0].capability.capability)
+        assert caller.calls == []
+        await svc.capability_describe("execution.linux")
+        await svc.capability_inquire(capability="execution.linux", verify_read_only=True)
+        assert caller.calls == [("runtime.linux", "runtime.describe")] * 3
 
     asyncio.run(verify())
