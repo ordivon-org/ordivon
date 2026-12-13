@@ -343,6 +343,12 @@ def comparison_schema() -> Document:
 
 def compare_readbacks(previous: Document, current: Document) -> Document:
     """Compare two supplied cuts; only exact unchanged role inputs share computation."""
+    result, _ = _compare_readback_products(previous, current)
+    return result
+
+
+def _compare_readback_products(previous: Document, current: Document) -> tuple[Document, Document]:
+    """Share the validated role product with task-local downstream composition."""
     validator = Draft202012Validator(qualification_schema())
     prepared = {}
     for label, request in (("previous", previous), ("current", current)):
@@ -378,7 +384,7 @@ def compare_readbacks(previous: Document, current: Document) -> Document:
             current=after,
         )
     old_summary, new_summary = old.summary(old_roles), new.summary(new_roles)
-    return dict(
+    result = dict(
         kind="ordivon.readback-comparison",
         schemaVersion=1,
         scope="declared_snapshot_difference",
@@ -394,6 +400,8 @@ def compare_readbacks(previous: Document, current: Document) -> Document:
         currentnessEstablished=False,
         proofReuseAdmissible=False,
     )
+
+    return result, new_roles
 
 
 def _explanation(roles: Document, shared: Document, role: str, goal: str) -> Document:

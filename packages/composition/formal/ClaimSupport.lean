@@ -158,4 +158,32 @@ theorem delta_composition (next : R → Option I) (r : R) :
 
 end ReadbackDelta
 
+section WorkPartition
+variable {Node Work : Type}
+variable (owner : Node → Work) (affected : Node → Prop)
+
+def WorkImpact (work : Work) (node : Node) : Prop :=
+  owner node = work ∧ affected node
+
+theorem groupedImpactExact (node : Node) :
+    (∃ work, WorkImpact owner affected work node) ↔ affected node := by
+  constructor
+  · rintro ⟨_, _, h⟩
+    exact h
+  · intro h
+    exact ⟨owner node, rfl, h⟩
+
+theorem groupedImpactUnique (first second : Work) (node : Node)
+    (hfirst : WorkImpact owner affected first node)
+    (hsecond : WorkImpact owner affected second node) : first = second :=
+  hfirst.1.symm.trans hsecond.1
+
+theorem groupedImpactCrossesBoundary (edge : Node → Node → Prop)
+    (closed : ∀ x y, affected x → edge x y → affected y)
+    (x y : Node) (h : WorkImpact owner affected (owner x) x)
+    (step : edge x y) : WorkImpact owner affected (owner y) y :=
+  ⟨rfl, closed x y h.2 step⟩
+
+end WorkPartition
+
 end ClaimSupport

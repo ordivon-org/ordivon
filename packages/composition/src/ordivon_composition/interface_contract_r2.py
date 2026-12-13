@@ -231,6 +231,8 @@ def _parser() -> argparse.ArgumentParser:
         sub.add_parser(f"{name}-schema")
     sub.add_parser("compare-readbacks").add_argument("request", type=Path)
     sub.add_parser("compare-readbacks-schema")
+    sub.add_parser("impact-readbacks").add_argument("request", type=Path)
+    sub.add_parser("impact-readbacks-schema")
     return parser
 
 
@@ -242,8 +244,12 @@ def main() -> int:
         evaluate_request,
         qualification_schema,
     )
+    from .work_readback_impact import select_work_readback_impacts, work_impact_schema
 
     args = _parser().parse_args()
+    if args.command == "impact-readbacks-schema":
+        print(json.dumps(work_impact_schema(), sort_keys=True))
+        return 0
     if args.command == "compare-readbacks-schema":
         print(json.dumps(comparison_schema(), sort_keys=True))
         return 0
@@ -255,8 +261,13 @@ def main() -> int:
             )
         )
         return 0
-    if args.command in ("qualify-readbacks", "explain-readback", "compare-readbacks"):
-        compare = args.command == "compare-readbacks"
+    if args.command in (
+        "qualify-readbacks",
+        "explain-readback",
+        "compare-readbacks",
+        "impact-readbacks",
+    ):
+        compare = args.command in ("compare-readbacks", "impact-readbacks")
         explain = args.command == "explain-readback"
         path = [] if compare or args.observations is None else ["demand"]
         try:
@@ -264,7 +275,12 @@ def main() -> int:
                 request = _load_json(args.request)
                 if request.keys() != {"previous", "current"}:
                     raise QualificationError("schema_violation", [])
-                result = compare_readbacks(request["previous"], request["current"])
+                evaluate = (
+                    select_work_readback_impacts
+                    if args.command == "impact-readbacks"
+                    else compare_readbacks
+                )
+                result = evaluate(request["previous"], request["current"])
             else:
                 request = _load_json(args.demand)
                 if args.observations is not None:
