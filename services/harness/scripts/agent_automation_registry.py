@@ -8,7 +8,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import rfc8785
 from jsonschema import Draft202012Validator
@@ -22,6 +22,38 @@ except ModuleNotFoundError:
 
 class AgentAutomationRegistryError(RuntimeError):
     pass
+
+
+class CampaignDescriptor(TypedDict):
+    mediaType: str
+    digest: str
+    size: int
+
+
+class RejectedCampaignReadback(TypedDict):
+    kind: Literal["verified_content_rejected"]
+    campaignRef: str
+    descriptor: CampaignDescriptor
+    currentSpec: Literal["rejected"]
+    admissionEvaluated: Literal[False]
+
+
+class CampaignInspectionRejected(AgentAutomationRegistryError):
+    """Verified content identity does not imply a current executable specification."""
+
+    def __init__(self, error: AgentAutomationRegistryError, descriptor: CampaignDescriptor):
+        super().__init__(str(error))
+        self.readback: RejectedCampaignReadback = {
+            "kind": "verified_content_rejected",
+            "campaignRef": descriptor["digest"],
+            "descriptor": descriptor,
+            "currentSpec": "rejected",
+            "admissionEvaluated": False,
+        }
+
+    @staticmethod
+    def public_detail() -> str:
+        return "Verified registered content does not satisfy the current CampaignSpec contract."
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +105,7 @@ def _jcs_bytes(value: dict[str, Any]) -> bytes:
         ) from error
 
 
-def _sha256_descriptor(raw: bytes) -> dict[str, Any]:
+def _sha256_descriptor(raw: bytes) -> CampaignDescriptor:
     return {
         "mediaType": CURRENT_MEDIA_TYPE,
         "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
@@ -177,7 +209,7 @@ class CampaignRegistry:
             spec, campaign_ref=descriptor["digest"], disposition=disposition, descriptor=descriptor
         )
 
-    def _read_verified_blob(self, digest_hex: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    def _read_verified_blob(self, digest_hex: str) -> tuple[Path, dict[str, Any], CampaignDescriptor]:
         path = self.blob_root / digest_hex
         if not path.is_file() or path.is_symlink():
             raise AgentAutomationRegistryError("campaignRef is not registered")
@@ -227,20 +259,31 @@ class CampaignRegistry:
     def inspect(self, campaign_ref: str) -> dict[str, Any]:
         digest_hex = self._parse_ref(campaign_ref)
         _, value, descriptor = self._read_verified_blob(digest_hex)
-        spec = self._current_spec(value)
+        try:
+            spec = self._current_spec(value)
+        except AgentAutomationRegistryError as error:
+            # This evidence is emitted only after digest, JSON object and JCS
+            # validation. Registration and execution resolution remain strict.
+            raise CampaignInspectionRejected(error, descriptor) from error
         return self._registration_view(
             spec, campaign_ref=campaign_ref, disposition="observed", descriptor=descriptor,
         )
 
     def list_registered(self) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
-        issues: list[dict[str, str]] = []
+        issues: list[dict[str, Any]] = []
         for path in sorted(self.blob_root.iterdir()):
             if not path.is_file() or path.is_symlink():
                 continue
             ref = self.PREFIX + path.name
             try:
                 rows.append(self.inspect(ref))
+            except CampaignInspectionRejected as error:
+                issues.append({
+                    "campaignRef": ref,
+                    "error": error.public_detail(),
+                    "registryReadback": error.readback,
+                })
             except Exception as error:
                 issues.append({"campaignRef": ref, "error": f"{type(error).__name__}: {error}"})
         return {
