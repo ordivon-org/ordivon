@@ -102,6 +102,31 @@ class PythonStaticConsumerFrontierTests(unittest.TestCase):
         self.assertFalse(output["summary"]["zeroStaticEdgesProvesNoConsumers"])
         self.assertEqual(output["sourceCut"], self.source)
 
+    def test_nonregular_python_path_cannot_borrow_regular_blob_evidence(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            git(repo, "init", "-q")
+            package = repo / "tools/repo"
+            package.mkdir(parents=True)
+            (package / "provider.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (package / "regular.py").write_text("import provider", encoding="utf-8")
+            (package / "consumer.py").write_text("import link\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            oid = git(repo, "rev-parse", ":tools/repo/regular.py")
+            git(repo, "update-index", "--add", "--cacheinfo",
+                f"120000,{oid},tools/repo/link.py")
+            git(repo, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", "one blob with two file modes")
+            cut = git(repo, "rev-parse", "HEAD")
+            view = M.static_python_import_frontier(repo, cut)
+            self.assertEqual(
+                [(e["consumerPath"], e["providerPath"]) for e in view["staticCandidateEdges"]],
+                [("tools/repo/regular.py", "tools/repo/provider.py")],
+            )
+            self.assertEqual([r["path"] for r in view["skippedPaths"]], ["tools/repo/link.py"])
+
     def test_ambiguous_module_name_fails_closed_without_preferred_owner(self) -> None:
         import tempfile
 
