@@ -1016,3 +1016,63 @@ theorem bytes_lose_consumption :
 #print axioms bytes_lose_consumption
 
 end OrdivonR21.ObservationBoundary.WheelRoot
+
+namespace OrdivonR21.ObservationBoundary.Reattachment
+
+open SemanticQueryKey
+
+-- For one original (capability, requestId), after wire and owner checks.
+-- A legacy receipt carries an operation but no matching request witness.
+inductive Evidence (Op : Type) where
+  | missing
+  | legacy (op : Op)
+  | linked (op : Op)
+  | stop
+  deriving DecidableEq
+
+inductive Read (Op : Type) where
+  | resolve
+  | inspect (op : Op)
+  deriving DecidableEq
+
+variable {Op : Type} [DecidableEq Op]
+
+def nextRead (pin : Option Op) (e : Evidence Op) : Option (Read Op) :=
+  match pin, e with
+  | _, .stop => none
+  | none, .linked op => some (.inspect op)
+  | none, _ => some .resolve
+  | some op, .missing => some (.inspect op)
+  | some op, .legacy x | some op, .linked x =>
+    if x = op then some (.inspect op) else none
+
+theorem inspect_iff (p : Option Op) (e : Evidence Op) (op : Op) :
+    nextRead p e = some (.inspect op) ↔
+      (p = some op ∧ (e = .missing ∨ e = .legacy op ∨ e = .linked op)) ∨
+      (p = none ∧ e = .linked op) := by
+  cases p <;> cases e <;> simp [nextRead] <;> grind
+
+theorem resolve_iff (p : Option Op) (e : Evidence Op) :
+    nextRead p e = some .resolve ↔
+      p = none ∧ (e = .missing ∨ ∃ x, e = .legacy x) := by
+  cases p <;> cases e <;> simp [nextRead] <;> split <;> simp
+
+theorem visible_only_removes (p : Option Op) (e : Evidence Op)
+    (visible : Read Op → Bool) (r : Read Op) :
+    (nextRead p e).filter visible = some r ↔ nextRead p e = some r ∧ visible r := by
+  cases nextRead p e <;> simp [Option.filter] <;> grind
+
+-- Identical native coordinates do not establish request membership.
+theorem operation_alone_loses_binding :
+    ¬ Adequate (fun x : Nat × Bool => x.1)
+      (fun x => nextRead none (if x.2 then .linked x.1 else .legacy x.1)) := by
+  intro h
+  have bad : some (Read.inspect 1) = some .resolve := h (1, true) (1, false) rfl
+  cases bad
+
+#print axioms inspect_iff
+#print axioms resolve_iff
+#print axioms visible_only_removes
+#print axioms operation_alone_loses_binding
+
+end OrdivonR21.ObservationBoundary.Reattachment
