@@ -11,9 +11,7 @@ uv = "latest"
 run = """
 set -euo pipefail
 (cd ../../tools/formal && mise exec -- lean -DwarningAsError=true ../../services/harness/formal/ArtifactResume.lean)
-env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy \
-    -u ALL_PROXY -u all_proxy -u NO_PROXY -u no_proxy \
-    uv run --locked python -W error::ResourceWarning -m pytest -q \
+uv run --locked python -W error::ResourceWarning -m pytest -q \
     tests/test_runtime_stdout.py tests/test_inspect_stdout_sdk_transport.py
 """
 
