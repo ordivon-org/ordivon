@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from ordivon_capital.applications.usdm_readiness import Action
 from ordivon_capital.markets.usdm_public import SYMBOL_PATTERN
 from ordivon_capital.markets.usdm_universe import Policy
 
@@ -32,15 +33,8 @@ class Candidate(BaseModel):
     reservedUntilMs: int | None
     depthState: str | None
     tradeState: str | None
-    nextAction: Literal[
-        "REFRESH",
-        "HISTORICAL",
-        "EXCLUDED",
-        "COLLECTOR_OFFLINE",
-        "REQUEST_FOCUS",
-        "WAIT_FOR_DEPTH",
-        "PAPER_IOC",
-    ]
+    blockers: list[str]
+    nextAction: Action
     takerFee: str | None = None
     feeSource: Literal["PAPER_ASSUMPTION", "FROZEN_PAPER_CONFIG"] | None = None
     quoteVolume: str | None = None
@@ -58,7 +52,17 @@ class Candidate(BaseModel):
     tickerMs: int | None = None
 
 
+class FrozenPage(BaseModel, extra="forbid"):
+    symbol: str | None
+    kind: str | None
+    eligible: bool | None
+    at_ms: int
+    offset: int
+    limit: int
+
+
 class Universe(BaseModel):
+    nextArgs: FrozenPage | None = None
     observedMs: int
     expiresMs: int
     policy: Policy
@@ -100,7 +104,7 @@ def register_universe(server, request):
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> Universe:
         """Find any screened USD-M product. active_only shows capture slots. Inspect nextAction for Paper IOC; check tradeState separately for tick research. at_ms freezes a historical page, incompatible with active_only. No live authority."""
-        return Universe(
+        page = Universe(
             **request(
                 "universe",
                 symbol=symbol.upper() if symbol else None,
@@ -112,6 +116,17 @@ def register_universe(server, request):
                 offset=offset,
             )
         )
+
+        if page.nextOffset is not None and not active_only:
+            page.nextArgs = FrozenPage(
+                symbol=symbol,
+                kind=kind,
+                eligible=eligible,
+                at_ms=page.observedMs,
+                limit=limit,
+                offset=page.nextOffset,
+            )
+        return page
 
     @server.tool(
         annotations=ToolAnnotations(

@@ -1,15 +1,17 @@
 """Research-only MCP views over immutable portfolio and execution evidence."""
 
 from collections.abc import Callable
+from time import time_ns
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from finance_universe_mcp import Symbol
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, computed_field, with_config
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator, with_config
 
 from ordivon_capital.research.execution_realism import Replay, State
 from ordivon_capital.research.opportunity import Side, Window
 from ordivon_capital.research.opportunity_execution import Plan
+from ordivon_capital.research.opportunity_resume import ResumeAction, decision
 
 Key = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
 Amount = Annotated[str, Field(pattern=r"^[0-9]{1,12}(\.[0-9]{1,8})?$")]
@@ -41,31 +43,17 @@ class Registration(BaseModel, extra="allow"):
     receipt: Key
     financialWrites: Literal[False]
 
-    @computed_field
-    @property
-    def nextAction(
-        self,
-    ) -> Literal[
-        "WAIT_FOR_SWEEP",
-        "REVIEW_REMAINDER",
-        "CHECK_MISSING_BOOK",
-        "EXCLUDE_INTERVAL",
-        "REVIEW_RULES",
-        "COMPLETE",
-    ]:
-        if self.state == "REGISTERED":
-            return "WAIT_FOR_SWEEP"
-        if self.state == "OPEN":
-            return "REVIEW_REMAINDER"
-        if self.state == "INCOMPLETE":
-            return (
-                "CHECK_MISSING_BOOK"
-                if self.evidence and any("_MISSING_" in r for r in self.evidence["reasons"])
-                else "EXCLUDE_INTERVAL"
-            )
-        if self.state == "REJECTED":
-            return "REVIEW_RULES"
-        return "COMPLETE"
+    nextAction: ResumeAction
+    retryAtMs: int | None
+    retryUntilMs: int | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def project_resume(cls, row, info: ValidationInfo):
+        if not isinstance(row, dict):
+            return row
+        now = (info.context or {}).get("now_ms")
+        return row | decision(row, time_ns() // 1_000_000 if now is None else now)
 
 
 class Registrations(BaseModel):
@@ -244,7 +232,7 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
 
     @server.tool(annotations=commit)
     def finance_opportunity_settle(opportunity: Key) -> Registration:
-        """After exit plus latency, settle a registered simulation against the local tape. Only CLOSED has realized simulated P&L. Retry INCOMPLETE after data recovery."""
+        """Settle a READY_TO_SETTLE simulation against the local tape. Only CLOSED has realized simulated P&L."""
         return Registration(**request("settle", opportunity=opportunity))
 
     @server.tool(annotations=read)
@@ -254,9 +242,8 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
         offset: NonNegative = 0,
     ) -> Registrations:
         """Find registered execution opportunities after restart, newest first without experiment. Follow nextOffset."""
-        return Registrations(
-            **request("list_registrations", experiment=experiment, limit=limit, offset=offset)
-        )
+        result = request("list_registrations", experiment=experiment, limit=limit, offset=offset)
+        return Registrations.model_validate(result, context={"now_ms": time_ns() // 1_000_000})
 
     @server.tool(annotations=read)
     def finance_opportunity_status(opportunity: Key) -> Registration:

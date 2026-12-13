@@ -77,8 +77,33 @@ def leases(db, now):
     )
 
 
+def can_reserve(snapshot: dict, leases: dict[str, int], symbol: str, now: int) -> bool:
+    """Count returning contracts too. A ranked stream may use a vacancy without owning it."""
+    policy = snapshot["policy"]
+    claims = set(policy["continuity"])
+    claims.update(s for s, end in leases.items() if end > now)
+    return len(claims | {symbol}) <= policy["slots"]
+
+
 def active(db, s, now):
-    return select(s, leases(db, now), now) if s else {}
+    if not s:
+        return {}
+    ends = leases(db, now)
+    policy = s["policy"]
+    continuity = policy["continuity"]
+    slots = policy["slots"]
+    if len(set(continuity) | ends.keys()) > slots:
+        # Old leases or a smaller policy may exceed capacity. Keep valid experiments first,
+        # in order of settlement, without deleting any unexpired claims.
+        valid = {row["symbol"] for row in s["products"] if row["productValid"]}
+        holds = db.execute(
+            "SELECT symbol FROM holds WHERE until_ms>? ORDER BY until_ms,symbol", (now,)
+        )
+        priority = [symbol for (symbol,) in holds] + continuity + sorted(ends)
+        kept = list(dict.fromkeys(sym for sym in priority if sym in valid))[:slots]
+        s = s | {"policy": policy | {"continuity": [sym for sym in continuity if sym in kept]}}
+        ends = {sym: ends[sym] for sym in kept if sym in ends}
+    return select(s, ends, now)
 
 
 def focus(root, symbol, minutes, now):
@@ -91,34 +116,31 @@ def focus(root, symbol, minutes, now):
     ):
         db.execute("BEGIN IMMEDIATE")
         s = latest(db, now)
-        require(s and s["state"] == "CURRENT", "SCREEN_UNAVAILABLE")
-        row = next((r for r in s["products"] if r["symbol"] == symbol), None)
-        require(row is not None, "UNKNOWN_SYMBOL")
-        ends = leases(db, now)
-        current = select(s, ends, now)
-
-        def result(state):
-            return dict(
-                state=state,
-                symbol=symbol,
-                untilMs=ends.get(symbol),
-                reasons=row["reasons"],
-                selected=current,
-                financialWrites=False,
-            )
-
-        if minutes:
+        if minutes == 0:
+            # A suspended or delisted instrument must still be releasable during an outage.
+            db.execute("DELETE FROM focus WHERE symbol=?", (symbol,))
+            state = "RELEASED"
+            reasons = []
+        else:
+            require(s and s["state"] == "CURRENT", "SCREEN_UNAVAILABLE")
+            row = next((r for r in s["products"] if r["symbol"] == symbol), None)
+            require(row is not None, "UNKNOWN_SYMBOL")
             if not row["eligible"]:
-                return result("EXCLUDED")
-            proposed = ends | {symbol: max(ends.get(symbol, 0), now + minutes * 60000)}
-            try:
-                current = select(s, proposed, now)
-            except ValueError:
-                return result("CAPACITY")
-            ends = proposed
-            db.execute("INSERT OR REPLACE INTO focus VALUES (?,?)", (symbol, ends[symbol]))
-            return result("REQUESTED")
-        db.execute("DELETE FROM focus WHERE symbol=?", (symbol,))
-        ends = leases(db, now)
-        current = select(s, ends, now)
-        return result("RELEASED")
+                state, reasons = "EXCLUDED", row["reasons"]
+            elif not can_reserve(s, leases(db, now), symbol, now):
+                state, reasons = "CAPACITY", ["FOCUS_CAPACITY"]
+            else:
+                db.execute(
+                    """INSERT INTO focus VALUES(?,?) ON CONFLICT(symbol)
+                       DO UPDATE SET until_ms=max(until_ms,excluded.until_ms)""",
+                    (symbol, now + minutes * 60_000),
+                )
+                state, reasons = "REQUESTED", []
+        return dict(
+            state=state,
+            symbol=symbol,
+            untilMs=leases(db, now).get(symbol),
+            reasons=reasons,
+            selected=active(db, s, now),
+            financialWrites=False,
+        )

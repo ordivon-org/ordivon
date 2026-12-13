@@ -99,7 +99,17 @@ class Observation(BaseModel):
     data: dict
 
 
+class ReadArgs(BaseModel, extra="forbid"):
+    symbol: Symbol
+    kind: Kind
+    start_ns: Timestamp
+    end_ns: Timestamp
+    limit: int
+    after_id: int
+
+
 class Batch(BaseModel):
+    nextArgs: ReadArgs | None = None
     symbol: Symbol
     kind: Kind
     entries: list[Observation]
@@ -116,7 +126,7 @@ def request(operation, **params):
         PYTHONDONTWRITEBYTECODE="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    if operation not in {"read", "status", "replay", "universe", "focus"}:
+    if operation not in {"read", "status", "replay", "universe", "focus", "next_market"}:
         if not os.getenv("ORDIVON_RESEARCH_DSN"):
             raise ValueError("RESEARCH_PG_UNCONFIGURED")
         env["ORDIVON_RESEARCH_DSN"] = os.environ["ORDIVON_RESEARCH_DSN"]
@@ -139,6 +149,9 @@ def request(operation, **params):
 
 
 def register_tape(server):
+    from finance_next_mcp import register_next
+
+    register_next(server, request)
     register_universe(server, request)
     register_opportunities(server, request)
     read = ToolAnnotations(read_only_hint=True, open_world_hint=False, destructive_hint=False)
@@ -166,7 +179,7 @@ def register_tape(server):
         after_id: int | None = None,
     ) -> Batch:
         """Read [start_ns,end_ns) by LOCAL receipt time. trade is individual REST; aggTrade is not. depth20 is full top 20; depth is deltas. Resume with nextStartNs and nextAfterId. Never join across epochs."""
-        return Batch(
+        page = Batch(
             **request(
                 "read",
                 symbol=symbol,
@@ -177,3 +190,13 @@ def register_tape(server):
                 after_id=after_id,
             )
         )
+        if page.nextStartNs is not None:
+            page.nextArgs = ReadArgs(
+                symbol=symbol,
+                kind=kind,
+                start_ns=page.nextStartNs,
+                end_ns=end_ns,
+                limit=limit,
+                after_id=page.nextAfterId,
+            )
+        return page

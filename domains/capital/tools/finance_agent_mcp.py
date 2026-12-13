@@ -149,6 +149,7 @@ class Catalog(EffectPolicy):
     products: list[Product]
     actions: list[Action]
     paperEquityPerpetuals: list[PaperRun]
+    researchEntry: Literal["finance_next"] = "finance_next"
     paperIocDiscovery: Literal["finance_universe"] = "finance_universe"
     publicSubscription: Literal["finance_universe_focus"] = "finance_universe_focus"
 

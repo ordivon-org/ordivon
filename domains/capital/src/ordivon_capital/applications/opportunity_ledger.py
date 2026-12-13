@@ -13,6 +13,13 @@ from ordivon_capital.applications import research_lab as lab
 from ordivon_capital.research.opportunity import Side, Window, components, page, total
 from ordivon_capital.research.opportunity_execution import Plan, evidence_trip, plan
 from ordivon_capital.research.opportunity_replay import reconstruct
+from ordivon_capital.research.opportunity_resume import (
+    RETRY_DELAY_MS,
+    RETRY_REASONS,
+    RETRY_WINDOW_MS,
+    TAPE_FLUSH_MS,
+    ready_ms,
+)
 from ordivon_capital.research.perp_experiment import (
     DAY,
     HISTORY,
@@ -22,13 +29,6 @@ from ordivon_capital.research.perp_experiment import (
     validate_panel,
 )
 from ordivon_capital.trading.usdm_protocol import require
-
-TAPE_FLUSH_MS = 3000
-
-
-def ready_ms(spec: Plan) -> int:
-    return spec["exit_ms"] + spec["latency_ms"] + spec["max_gap_ms"] + TAPE_FLUSH_MS
-
 
 DDL = """
 CREATE TABLE IF NOT EXISTS public.research_opportunities(
@@ -371,21 +371,27 @@ def pending(db: Connection, now_ms: int, limit: int = 32) -> list[str]:
     rows = db.execute(
         """
         SELECT e.opportunity FROM public.research_ioc_events e
+        CROSS JOIN LATERAL (
+            SELECT (e.body->'spec'->>'exit_ms')::bigint + (e.body->'spec'->>'latency_ms')::bigint
+                + (e.body->'spec'->>'max_gap_ms')::bigint + %(flush)s AS ready_ms
+        ) due
         WHERE (e.seq=0 AND e.body->>'state'='REGISTERED'
            OR (e.body->>'state'='INCOMPLETE'
-             AND (e.body->'evidence'->'reasons'->>0) IN
-                 ('ENTRY_MISSING_ARRIVAL_BOOK','EXIT_MISSING_ARRIVAL_BOOK',
-                  'ENTRY_MISSING_DECISION_BOOK','EXIT_MISSING_DECISION_BOOK')
-             AND (e.body->>'settledMs')::bigint + 30000 <= %s
-             AND (e.body->'spec'->>'exit_ms')::bigint +
-                 (e.body->'spec'->>'latency_ms')::bigint +
-                 (e.body->'spec'->>'max_gap_ms')::bigint + %s + 300000 >= %s))
+             AND (e.body->'evidence'->'reasons'->>0) = ANY(%(reasons)s::text[])
+             AND (e.body->>'settledMs')::bigint + %(delay)s <= %(now)s
+             AND due.ready_ms + %(window)s >= %(now)s))
         AND NOT EXISTS (SELECT 1 FROM public.research_ioc_events next
              WHERE next.opportunity=e.opportunity AND next.seq>e.seq)
-        AND (e.body->'spec'->>'exit_ms')::bigint + (e.body->'spec'->>'latency_ms')::bigint
-            + (e.body->'spec'->>'max_gap_ms')::bigint + %s <= %s
-        ORDER BY e.seq,(e.body->'spec'->>'exit_ms')::bigint,e.opportunity LIMIT %s
+        AND due.ready_ms <= %(now)s
+        ORDER BY e.seq,(e.body->'spec'->>'exit_ms')::bigint,e.opportunity LIMIT %(limit)s
     """,
-        (now_ms, TAPE_FLUSH_MS, now_ms, TAPE_FLUSH_MS, now_ms, limit),
+        dict(
+            flush=TAPE_FLUSH_MS,
+            reasons=list(RETRY_REASONS),
+            delay=RETRY_DELAY_MS,
+            window=RETRY_WINDOW_MS,
+            now=now_ms,
+            limit=limit,
+        ),
     )
     return [r[0] for r in rows]

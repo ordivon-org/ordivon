@@ -71,7 +71,10 @@ def fmt(value):
     return format(value, "f")
 
 
-def economics(p: Product, ticker: dict, book: dict, now: int, c: Policy) -> dict:
+def economics(
+    p: Product, ticker: dict, book: dict, now: int, c: Policy, *, ticker_as_of_ms: int | None = None
+) -> dict:
+    screening_time = now if ticker_as_of_ms is None else ticker_as_of_ms
     bid, ask = qualified_public_bbo(book["bidPrice"], book["askPrice"], source="usdm")
     volume = number(ticker["quoteVolume"])
     trades = ticker["count"]
@@ -97,7 +100,7 @@ def economics(p: Product, ticker: dict, book: dict, now: int, c: Policy) -> dict
     reasons = []
     for valid, reason in (
         (0 <= now - book["time"] <= c.maxQuoteAgeMs, "STALE_BBO"),
-        (0 <= now - ticker["closeTime"] <= c.maxTickerAgeMs, "STALE_TICKER"),
+        (0 <= screening_time - ticker["closeTime"] <= c.maxTickerAgeMs, "STALE_TICKER"),
         (volume >= number(c.minDailyQuoteUSDT), "LOW_QUOTE_VOLUME"),
         (trades >= c.minDailyTrades, "LOW_TRADE_COUNT"),
         (spread <= number(c.maxSpreadBps), "WIDE_SPREAD"),

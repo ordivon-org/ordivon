@@ -227,7 +227,7 @@ def archive_contracts(db, received_ns: int, records: dict):
         db.execute("INSERT INTO contracts VALUES(?,?,?)", contract_record(received_ns, records))
 
 
-def contract_at(root, symbol, at_ns):
+def contract_snapshot(root, at_ns):
     with closing(reader(root)) as db:
         row = db.execute(
             "SELECT ns,digest,payload FROM contracts WHERE ns<=? ORDER BY ns DESC LIMIT 1", (at_ns,)
@@ -241,15 +241,24 @@ def contract_at(root, symbol, at_ns):
             raise ValueError("CONTRACT_CORRUPT") from exc
     require(hashlib.sha256(body.encode()).hexdigest() == digest, "CONTRACT_CORRUPT")
     require(at_ns - ns <= 3600 * 10**9, "CONTRACT_STALE")
-    records = json.loads(body)
+    return ns, digest, json.loads(body)
+
+
+def contract_at(root, symbol, at_ns):
+    ns, digest, records = contract_snapshot(root, at_ns)
     require(symbol in records, "NO_POINT_IN_TIME_CONTRACT")
     return dict(receivedNs=ns, digest=digest, **records[symbol])
 
 
 def status(root: Path, at_ns: int):
+    with closing(reader(root)) as db:
+        return status_at(db, root, at_ns)
+
+
+def status_at(connection, root, at_ns):
     streams = {}
     delivery = {}
-    with closing(reader(root)) as db:
+    with closing(connection.cursor()) as db:
         db.row_factory = sqlite3.Row
         workers = {r["source"]: dict(r) for r in db.execute("SELECT * FROM health")}
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name='delivery'").fetchone():
