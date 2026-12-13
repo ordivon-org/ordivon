@@ -26,6 +26,7 @@ from .verification_obligation_r1 import (
     select_source_readset_impacts,
     validate_obligation_set,
 )
+from .work_readback_impact import select_work_readback_impacts
 
 __all__ = [
     "CircuitContractError",
@@ -43,6 +44,7 @@ __all__ = [
     "qualify_readbacks",
     "resolve_verifier_bindings",
     "select_source_readset_impacts",
+    "select_work_readback_impacts",
     "validate_gate_result",
     "validate_manifest",
     "validate_obligation_set",
