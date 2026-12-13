@@ -482,14 +482,43 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         """Cold Linux CI must establish Verus's pinned rustup toolchain."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         step, env = _formal_verification_step(workflow)
-        runtime = tomllib.loads(
-            (ROOT / "services/runtime/mise.toml").read_text(encoding="utf-8")
-        )
-        version = runtime["tools"]["rust"]["version"]
-        admission = f"rustup toolchain install {version} --profile minimal"
-        self.assertIn(admission, step)
+        query = 'verus_toolchain="$(python3 -I tools/formal/verify.py --verus-toolchain)"'
+        admission = 'rustup toolchain install "$verus_toolchain" --profile minimal'
+        self.assertEqual(step.count(query), 1)
+        self.assertEqual(step.count(admission), 1)
+        self.assertLess(step.index("mise install"), step.index(query))
+        self.assertLess(step.index(query), step.index(admission))
         self.assertLess(step.index(admission), step.index("mise run formal:verify"))
         self.assertIn("KANI_HOME", env)
+
+    def test_verus_selects_its_own_exact_compiler_before_any_install(self) -> None:
+        ver = "0.2026.12.06.d8ac11a"
+        channel = "1.100.1-x86_64-unknown-linux-gnu"
+        metadata = dict(version=ver, profile="release", commit="d8ac11a" + "1" * 33,
+                        platform={"os": "linux", "arch": "x86_64"}, toolchain=channel)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe, sidecar = root / "verus", root / "version.json"
+            exe.touch()
+            def select(**changes):
+                sidecar.write_text(json.dumps({"verus": {**metadata, **changes}}))
+                return formal.verus_toolchain(root, exe, ver)
+            self.assertEqual(select(), channel)
+            note = " (overridden by environment variable RUSTUP_TOOLCHAIN)"
+            self.assertEqual(select(toolchain=channel + note), channel)
+            for bad in ({"version": "0.2026.12.06.fffffff"}, {"commit": "1" * 40},
+                        {"platform": {"os": "linux", "arch": "arm64"}},
+                        {"toolchain": "stable"}, {"toolchain": channel + " --force"},
+                        {"toolchain": channel + "\n"}, {"toolchain": "1.100.1"}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    select(**bad)
+            select()
+            with self.assertRaises(ValueError):
+                formal.verus_toolchain(root, root.parent / "verus", ver)
+            sidecar.unlink()
+            sidecar.symlink_to(exe)
+            with self.assertRaises(ValueError):
+                formal.verus_toolchain(root, exe, ver)
 
     def test_formal_kani_proxy_prepared_before_time_bounded_proofs(self) -> None:
         """Kani 0.68.0 cold-start setup cannot consume a proof's 90s budget."""
@@ -498,12 +527,8 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         pinned_prewarm = "mise -C tools/formal exec -- kani --version"
         self.assertEqual(step.count(pinned_prewarm), 1)
         self.assertLess(step.index("mise install"), step.index(pinned_prewarm))
-        runtime = tomllib.loads(
-            (ROOT / "services/runtime/mise.toml").read_text(encoding="utf-8")
-        )
-        pinned_rust = runtime["tools"]["rust"]["version"]
         self.assertLess(
-            step.index(f"rustup toolchain install {pinned_rust} --profile minimal"),
+            step.index('rustup toolchain install "$verus_toolchain" --profile minimal'),
             step.index(pinned_prewarm),
         )
         self.assertLess(step.index(pinned_prewarm), step.index("mise run formal:verify"))
