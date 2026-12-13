@@ -201,6 +201,8 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         for label, rc in {
             "Lean kernel Composition claim support and withdrawal": 0,
             "Leanchecker replays Composition claim support": 0,
+            "Lean kernel Composition manifest goal navigation": 0,
+            "Leanchecker replays Composition manifest goal navigation": 0,
             "Lean kernel consumer-owned R2.1 retirement closure challenge": 0,
             "Leanchecker replays R2.1 core declarations": 0,
             "Leanchecker replays R2.1 variation declarations": 0,

@@ -66,4 +66,29 @@ theorem localTriggers (reads : Gate → Input → Prop) (before after : Input �
   · exact fun h => ⟨h.1, (same i h.1).mp h.2⟩
   · exact fun h => ⟨h.1, (same i h.1).mpr h.2⟩
 
+-- Each key identifies a section and object within one gate's bounded scope.
+-- None denotes absence from that scope, without claiming global deletion.
+def applyChanges {Key Value : Type} (old new : Key → Option Value)
+    (reported : Key → Prop) [DecidablePred reported] (k : Key) : Option Value :=
+  if reported k then new k else old k
+
+-- A set of reported keys suffices for replay iff it covers every difference.
+-- Taking the difference itself is therefore sufficient and inclusion-minimal.
+theorem exactScopeChanges {Key Value : Type} (old new : Key → Option Value)
+    (reported : Key → Prop) [DecidablePred reported] :
+    applyChanges old new reported = new ↔ ∀ k, old k ≠ new k → reported k := by
+  constructor
+  · intro replay k different
+    by_cases h : reported k
+    · exact h
+    · have eq := congrFun replay k
+      simp [applyChanges, h] at eq
+      exact False.elim (different eq)
+  · intro cover
+    funext k
+    by_cases h : reported k
+    · simp [applyChanges, h]
+    · simp [applyChanges, h]
+      exact Classical.byContradiction fun ne => h (cover k ne)
+
 end ManifestGoal

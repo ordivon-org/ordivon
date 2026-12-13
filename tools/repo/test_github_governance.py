@@ -86,6 +86,8 @@ _FORMAL_PROBE_ORACLES = (
     ("Leanchecker replays R2.1 variation declarations", 0),
     ("Lean kernel Composition claim support and withdrawal", 0),
     ("Leanchecker replays Composition claim support", 0),
+    ("Lean kernel Composition manifest goal navigation", 0),
+    ("Leanchecker replays Composition manifest goal navigation", 0),
     ("Lean compiler accepts forged axiom-free proof when kernel skipped", 0),
     ("Leanchecker rejects forged false declaration", 1),
     ("Lean kernel Media processing admission model", 0),
