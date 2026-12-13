@@ -34,6 +34,8 @@ updates:
       - "/services/host"
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 0
     open-pull-requests-limit: 4
     groups:
       same-dependency:
