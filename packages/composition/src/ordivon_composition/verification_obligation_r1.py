@@ -29,6 +29,7 @@ from .cognitive_circuit_r1 import (
     canonical_digest,
     compile_manifest,
 )
+from .json_evidence import _canonical_bytes
 from .manifest_changes import InputChange, input_change, manifest_context, scope_changes
 from .verification_impact import _compare_validated_gate_source_scopes, _GateSourceIndex
 from .verification_impact import (
@@ -933,6 +934,13 @@ def _parser() -> argparse.ArgumentParser:
     manifest_parser.add_argument("--git-repo", type=Path)
     manifest_parser.add_argument("--previous-sourcecut")
     manifest_parser.add_argument("--current-sourcecut")
+    manifest_parser.add_argument(
+        "--expect-result",
+        type=Path,
+        metavar="FILE",
+        help="Compare an earlier complete JSON result with this recomputation; fail on difference. "
+        "No proof acceptance or execution authority.",
+    )
     for command in (impact_parser, observed_parser, manifest_parser):
         command.add_argument(
             "--actions-only",
@@ -1116,6 +1124,13 @@ def main() -> int:
             _validate_schema(
                 result["goalNavigation"], MANIFEST_GOAL_SCHEMA, "manifest goal navigation"
             )
+        if args.command == "impact-manifests" and args.expect_result is not None:
+            # The report is only an expectation, never an input to the compiler.
+            # Compare canonical bytes, not Python equality or an asserted digest.
+            if _canonical_bytes(_load_json(args.expect_result)) != _canonical_bytes(result):
+                raise CircuitContractError(
+                    "manifest impact result differs from independently recomputed report"
+                )
     except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
         raise SystemExit(f"verification obligation R1 failed: {exc}") from exc
 
