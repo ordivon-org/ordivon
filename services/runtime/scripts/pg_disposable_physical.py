@@ -268,6 +268,7 @@ def run_checked(command: list[str], *, timeout: int = 90) -> None:
 def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict[str, str]:
     """Resolve the real Harness source fixture without using a global Python site."""
     env = dict(original)
+    harness = ROOT.parent / "harness"
     python = env.get("HARNESS_PG_PYTHON", "").strip()
     if not python:
         uv = shutil.which("uv", path=env.get("PATH"))
@@ -276,7 +277,7 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
         project_env = private_root / "venv"
         sync_env = {**env, "UV_PROJECT_ENVIRONMENT": str(project_env)}
         result = subprocess.run(
-            [uv, "sync", "--project", str(ROOT.parent / "harness"), "--locked",
+            [uv, "sync", "--project", str(harness), "--locked",
              "--no-default-groups", "--no-install-project"],
             env=sync_env, capture_output=True, text=True, timeout=120,
         )
@@ -286,11 +287,13 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
                 f"{result.stderr[-1500:]}"
             )
         python = str(project_env / "bin" / "python")
-    # The original fixture supplies its own source PYTHONPATH. Qualify the
-    # actual dependencies in isolation before creating a PostgreSQL instance.
+    # Match issuer_cases.rs source resolution. Load the actual imports without
+    # invoking the issuer's __main__ or inheriting an operator test DSN.
+    probe_env = {k: v for k, v in env.items() if k not in ("ORDIVON_PG_TEST_DSN", "ORDIVON_PG_STAGE_TEST_DSN")}
     result = subprocess.run(
-        [python, "-I", "-c", "import jsonschema, psycopg, httpx"],
-        env=env, capture_output=True, text=True, timeout=20,
+        [python, "-I", "-B", "-c", "import runpy, sys; sys.path[:0] = sys.argv[1:3]; runpy.run_path(sys.argv[3])",
+         str(harness / "src"), str(harness), str(harness / "tests/original_pg_issuer_native_fixture.py")],
+        env=probe_env, capture_output=True, text=True, timeout=20,
     )
     if result.returncode:
         raise RuntimeError(

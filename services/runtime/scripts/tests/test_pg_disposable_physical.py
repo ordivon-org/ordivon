@@ -95,18 +95,19 @@ class DisposablePg18Contract(unittest.TestCase):
         self.assertEqual(sync.kwargs["env"]["UV_PROJECT_ENVIRONMENT"], str(root / "venv"))
         self.assertEqual(probe.args[0][:2], [env["HARNESS_PG_PYTHON"], "-I"])
 
-    def test_disposable_harness_fixture_preserves_explicit_interpreter_and_fails_closed(self) -> None:
-        original = {"HARNESS_PG_PYTHON": "/qualified/python"}
-        with patch.object(module.shutil, "which") as which, patch.object(
-            module.subprocess, "run"
-        ) as run:
-            run.return_value.returncode = 0
-            self.assertEqual(module.prepare_harness_python(original, Path("/unused")), original)
-            which.assert_not_called()
-            run.return_value.returncode = 1
-            run.return_value.stderr = "missing dependency"
-            with self.assertRaisesRegex(RuntimeError, "dependencies unavailable"):
-                module.prepare_harness_python(original, Path("/unused"))
+    def test_explicit_interpreter_checks_actual_issuer_imports_without_running_it(self) -> None:
+        env = {"HARNESS_PG_PYTHON": sys.executable}
+        with tempfile.TemporaryDirectory() as raw, patch.object(module, "ROOT", Path(raw) / "runtime"):
+            harness = Path(raw) / "harness"
+            (harness / "tests").mkdir(parents=True)
+            (harness / "src").mkdir()
+            (harness / "tests/original_pg_issuer_native_fixture.py").write_text(
+                "import fixture_only_dependency\nif __name__ == '__main__': raise RuntimeError('ran issuer')\n"
+            )
+            with self.assertRaisesRegex(RuntimeError, "fixture_only_dependency"):
+                module.prepare_harness_python(env, Path(raw))
+            (harness / "src/fixture_only_dependency.py").touch()
+            self.assertEqual(module.prepare_harness_python(env, Path(raw)), env)
 
     def test_pg18_extended_owner_inventory_is_not_a_stale_literal_count(self) -> None:
         names = [
