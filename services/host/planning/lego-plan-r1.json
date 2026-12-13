@@ -210,6 +210,7 @@
         "src/ordivon_host_v2/mcp_attention_tools.py",
         "src/ordivon_host_v2/mcp_tool_registration.py",
         "tests/test_social_work_fabric_attention.py::test_attention_cursor_is_monotonic_and_horizon_bounded",
+        "tests/test_social_work_fabric_postgres.py::test_subscription_changes_only_the_followers_routing_projection",
         "tests/test_social_work_fabric_postgres.py::test_attention_first_ack_concurrency_cannot_regress_cursor",
         "tests/test_social_work_fabric_postgres.py::test_r2_attention_nonfinal_page_never_jumps_over_relevant_event",
         "services/gateway/src/ordivon_gateway/mcp_server.py"
