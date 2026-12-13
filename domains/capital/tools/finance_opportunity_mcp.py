@@ -4,9 +4,18 @@ from collections.abc import Callable
 from time import time_ns
 from typing import Annotated, Literal, NotRequired, TypedDict
 
+from finance_goal_mcp import Again, Experiment, Inspect, Query, Resume
 from finance_universe_mcp import Symbol
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator, with_config
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    ValidationInfo,
+    model_validator,
+    with_config,
+)
 
 from ordivon_capital.research.execution_realism import Replay, State
 from ordivon_capital.research.ioc_journal import ExecutionLedger
@@ -167,6 +176,22 @@ class Projection(TypedDict):
     financialWrites: Literal[False]
 
 
+class ProjectionGap(BaseModel, extra="forbid"):
+    experiment: Key
+    window: Window | None
+    state: Literal["UNAVAILABLE"] = "UNAVAILABLE"
+    reason: Literal[
+        "UNAVAILABLE_WINDOW", "SYNC_OPPORTUNITIES_REQUIRED", "TEST_REQUIRED", "UNKNOWN_EXPERIMENT"
+    ]
+    resume: Resume | Inspect | None
+    automaticRetryAdmissible: Literal[False] = False
+    financialWrites: Literal[False] = False
+
+
+class ReadProjection(RootModel[Projection | ProjectionGap]):
+    model_config = ConfigDict(json_schema_extra={"type": "object"})
+
+
 def register_opportunities(server, request: Callable[..., dict]) -> None:
     read = ToolAnnotations(read_only_hint=True, open_world_hint=False, destructive_hint=False)
     commit = ToolAnnotations(
@@ -186,17 +211,39 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
         side: Side | None = None,
         limit: Annotated[int, Field(ge=0, le=100)] = 10,
         offset: NonNegative = 0,
-    ) -> Projection:
+    ) -> ReadProjection:
         """Default is historicalOOS for lab experiments and executionPaper for standalone registrations. Filters retain whole overlapping groups. executionPaper is conditional on closed simulations and excludes funding."""
-        return request(
-            "query",
-            experiment=experiment,
-            window=window,
-            symbol=symbol,
-            side=side,
-            limit=limit,
-            offset=offset,
-        )
+        try:
+            doc = request(
+                "query",
+                experiment=experiment,
+                window=window,
+                symbol=symbol,
+                side=side,
+                limit=limit,
+                offset=offset,
+            )
+        except ValueError as exc:
+            reason = str(exc)
+            if reason not in {
+                "UNAVAILABLE_WINDOW",
+                "SYNC_OPPORTUNITIES_REQUIRED",
+                "TEST_REQUIRED",
+                "UNKNOWN_EXPERIMENT",
+            }:
+                raise
+            resume = None
+            if window == "forwardPaper":
+                resume = Resume(
+                    args=Again(query=Query(experiment=experiment, target="PAPER_LEDGER")),
+                    effects=["READ"],
+                )
+            elif reason == "SYNC_OPPORTUNITIES_REQUIRED":
+                resume = Inspect(tool="finance_lab_status", args=Experiment(experiment=experiment))
+            return ReadProjection(
+                ProjectionGap(experiment=experiment, window=window, reason=reason, resume=resume)
+            )
+        return ReadProjection(doc)
 
     @server.tool(annotations=commit)
     def finance_opportunity_register(

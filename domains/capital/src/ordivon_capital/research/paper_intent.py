@@ -26,6 +26,9 @@ class Reversal(TypedDict):
     rebalanceHours: int
     longBelowSigma: int
     shortAboveSigma: int
+    sigmaDDoF: Literal[0]
+    includeSignalClose: Literal[True]
+    insideBand: Literal["FLAT_AT_REBALANCE"]
 
 
 class Directional(TypedDict):
@@ -33,7 +36,10 @@ class Directional(TypedDict):
     momentumHours: list[int]
     long: Literal["ALL_POSITIVE"]
     short: Literal["ALL_NEGATIVE"]
+    onDisagreement: Literal["FLAT_AT_REBALANCE"]
     riskExitFraction: str
+    riskLookbackHours: int
+    reentryExtremeTolerance: str
     rebalanceHours: int
 
 
@@ -59,7 +65,15 @@ class Windows(TypedDict):
     forward: int
 
 
+class Stress(TypedDict):
+    fees: Literal[2]
+    slippage: Literal[2]
+    funding: Literal[1]
+
+
 class Intent(TypedDict):
+    stressMultipliers: Stress
+    directionalBenchmark: Directional
     contractDigest: str
     cutExclusiveMs: int
     signal: Reversal | Directional | Breakout | Ridge
@@ -85,6 +99,9 @@ def signal(family: Hypothesis):
                 rebalanceHours=rules.REBALANCE_HOURS,
                 longBelowSigma=-rules.REVERSAL_SIGMA,
                 shortAboveSigma=rules.REVERSAL_SIGMA,
+                sigmaDDoF=0,
+                includeSignalClose=True,
+                insideBand="FLAT_AT_REBALANCE",
             )
         case Hypothesis.CURRENT:
             return Directional(
@@ -93,6 +110,9 @@ def signal(family: Hypothesis):
                 long="ALL_POSITIVE",
                 short="ALL_NEGATIVE",
                 riskExitFraction="0.03",
+                onDisagreement="FLAT_AT_REBALANCE",
+                riskLookbackHours=24,
+                reentryExtremeTolerance="0.01",
                 rebalanceHours=24,
             )
         case Hypothesis.CHANNEL:
@@ -123,6 +143,8 @@ def intent(spec: dict) -> Intent:
         for s, c in contract["configs"].items()
     }
     return Intent(
+        stressMultipliers=Stress(fees=2, slippage=2, funding=1),
+        directionalBenchmark=signal(Hypothesis.CURRENT),
         contractDigest=digest(contract),
         cutExclusiveMs=spec["cut"],
         signal=signal(Hypothesis(spec["hypothesis"])),

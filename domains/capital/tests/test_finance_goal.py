@@ -128,6 +128,10 @@ def test_first_contact_exposes_the_costed_hypothesis_before_proposal(monkeypatch
         assert len(intent["gates"]) == 6
         assert intent["metricsTradesUnit"] == "NONZERO_QUANTITY_CHANGE"
         assert intent["ledgerTradeCountUnit"] == "CLOSED_ROUND_TRIP"
+        assert intent["stressMultipliers"] == dict(fees=2, slippage=2, funding=1)
+        assert intent["directionalBenchmark"]["onDisagreement"] == "FLAT_AT_REBALANCE"
+        if family == Hypothesis.CURRENT:
+            assert intent["directionalBenchmark"] == intent["signal"]
         if family == Hypothesis.REVERT:
             assert intent["signal"] == dict(
                 family=family,
@@ -135,6 +139,9 @@ def test_first_contact_exposes_the_costed_hypothesis_before_proposal(monkeypatch
                 rebalanceHours=6,
                 longBelowSigma=-2,
                 shortAboveSigma=2,
+                sigmaDDoF=0,
+                includeSignalClose=True,
+                insideBand="FLAT_AT_REBALANCE",
             )
 
 

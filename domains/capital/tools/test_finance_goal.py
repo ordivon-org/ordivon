@@ -126,3 +126,30 @@ class GoalTests(TestCase):
             result = lab.request("status")
             assert run.call_count == 1 and not check.called
             assert result.get("forwardTimerActive") is None
+
+    def test_direct_unavailable_windows_are_typed_and_read_only(self):
+        from unittest.mock import Mock
+
+        from finance_opportunity_mcp import register_opportunities
+        from jsonschema import Draft202012Validator
+        from mcp.server.mcpserver import MCPServer
+
+        eid = "3" * 64
+        for reason, window, link in [
+            ("UNAVAILABLE_WINDOW", "forwardPaper", "finance_goal"),
+            ("SYNC_OPPORTUNITIES_REQUIRED", "historicalOOS", "finance_lab_status"),
+        ]:
+            server = MCPServer("test")
+            query = Mock(side_effect=ValueError(reason))
+            register_opportunities(server, query)
+            tool = "finance_opportunity_distribution"
+            schema = next(
+                t.output_schema for t in asyncio.run(server.list_tools()) if t.name == tool
+            )
+            r = asyncio.run(server.call_tool(tool, dict(experiment=eid, window=window)))
+            d = r.structured_content
+            Draft202012Validator(schema).validate(d)
+            assert d["state"] == "UNAVAILABLE" and d["reason"] == reason and d["experiment"] == eid
+            assert query.call_count == 1 and d["financialWrites"] is False
+            assert d["resume"]["effects"] == ["READ"] and d["resume"]["tool"] == link
+            assert "ledgerDigest" not in d and "distribution" not in d

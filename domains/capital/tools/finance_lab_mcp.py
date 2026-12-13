@@ -90,6 +90,7 @@ class Experiment(Entry):
     contractDigest: Key
     historyEndMs: int
     nextAction: Action | None
+    nextActionScope: Literal["PHASE_EDGE_ONLY"] = "PHASE_EDGE_ONLY"
     reasons: list[str]
     trialScope: str
     snapshotDigest: Key | None = None

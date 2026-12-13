@@ -112,6 +112,7 @@ class Distribution(Model):
 
 
 class Plan(Model):
+    dispatchField: Literal["call"] = "call"
     intent: Intent | None
     target: Target
     hypothesis: Hypothesis
