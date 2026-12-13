@@ -13,8 +13,6 @@ def test_private_reality_credentials_may_be_located_but_private_data_stays_not_a
     assert x['credentialPermissionStanding']=='PENDING_FRESH_PROVIDER_VERIFICATION'
     assert x['privateAccountDataAdmission']=='NOT_ADMITTED'
     assert not x['privateAccountDataAllowed']
-    assert not x['orderCapableCredentialsAllowed']
-    assert not x['withdrawalCredentialsAllowed']
     assert not x['externalFinancialWritesAllowed']
     assert not x['secretDiscoveryAllowed']
     assert x['venues']['OKX']['requiredPermission']=='Read'

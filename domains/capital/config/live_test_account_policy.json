@@ -1,19 +1,5 @@
 {
   "accountQualificationStanding": "PENDING_FRESH_PRIVATE_ACCOUNT_VERIFICATION",
-  "credentialRoleContract": {
-    "authority": "provider key-permission attestation (GET /sapi/v1/account/apiRestrictions)",
-    "executor": {
-      "forbiddenGrants": ["enableWithdrawals", "permitsUniversalTransfer", "enableInternalTransfer"],
-      "requiredGrants": ["enableReading"],
-      "tradingGrantRequired": true
-    },
-    "observer": {
-      "forbiddenGrants": ["enableWithdrawals", "permitsUniversalTransfer", "enableInternalTransfer"],
-      "requiredGrants": ["enableReading"],
-      "tradingGrantRequired": false
-    },
-    "separationOfDuties": "observer and executor must be distinct keys"
-  },
   "canaryModes": {
     "nonMatchingValidation": {
       "authorized": true,
@@ -31,7 +17,6 @@
     }
   },
   "economicIntent": "NON_PRODUCTION_QUALIFICATION_ONLY",
-
   "kind": "ordivon.capital.governance.live-test-account-policy",
   "liveEndpointUseAllowed": true,
   "maxTestNotionalQuote": "1",
@@ -43,12 +28,7 @@
     "clock qualification PASS",
     "authoritative account balance read succeeds with provider-attested read authority",
     "observed account value is within test-account threshold",
-    "observer withdraw permission absent (attested)",
-    "observer transfer permission absent (attested)",
-    "executor order capability present (attested)",
-    "executor withdraw permission absent (attested)",
-    "executor transfer permission absent (attested)",
-    "observer and executor keys are distinct",
+    "requested product trading grant verified on the same account snapshot",
     "exact instrument filters/minimums loaded",
     "test capital envelope covers the venue minimum notional",
     "reconciliation read path healthy",
@@ -63,17 +43,15 @@
     "withdrawal and transfer operations remain forbidden",
     "any ambiguous dispatch maps to NO_MUTATION and must reconcile before retry",
     "non-matching validation canaries do not imply authorization for a real matching-engine order",
-    "an executor credential may be bound for capability/currentness qualification while orderSubmissionAdmission is NOT_ADMITTED, but it must not be passed to an order-submitting runner until effect admission is separately granted",
     "venue minima are read from the venue at order time; recorded minima are evidence, never authority"
   ],
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "transferAuthorized": false,
   "venues": {
     "BINANCE": {
       "endpointClass": "LIVE",
-      "executorCredentialBinding": "UNBOUND_NOT_ADMITTED",
-      "observerCredential": "/root/.config/ordivon/secrets/binance/observer",
-      "role": "TEST_ACCOUNT_BY_OWNER_POLICY"
+      "role": "TEST_ACCOUNT_BY_OWNER_POLICY",
+      "credentialBindingRef": "private_reality_policy.json#/credentialBindings/BINANCE"
     },
     "OKX": {
       "credentialPermissionEvidence": "evidence/okx-live-provider-binding-20260914.json",

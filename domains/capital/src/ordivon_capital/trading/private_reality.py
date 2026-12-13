@@ -5,14 +5,21 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
-from ordivon_capital.trading.binance_key_permission import (
-    EXECUTOR_ORDER_CAPABLE,
-    MIXED_NON_COMPLIANT,
-    OBSERVER_READ_ONLY,
-    UNATTESTED,
-    classify,
-    fund_safe,
-)
+from ordivon_capital.trading.binance_key_permission import permission_facts
+
+
+def _binance_permissions(restrictions, *, legacy_safe=False, get_verified=False):
+    grants=permission_facts(restrictions)
+    # Archived snapshots used a separate read-only flag before grant attestation.
+    legacy=legacy_safe and not restrictions.get("standing") and not grants
+    read=grants.get("enableReading") is True or legacy
+    return {
+        "permissionStanding":("READ_ONLY_VERIFIED" if legacy else "READ_ATTESTED" if read else
+                            "USER_DATA_GET_VERIFIED" if get_verified else "NOT_VERIFIED"),
+        "readAuthorityStanding":"READ_ATTESTED" if read else "UNATTESTED",
+        "credentialObservedGrants":grants or None,
+        "executionAdmitted":False,
+    }
 
 
 class PrivateRealityError(ValueError):
@@ -46,20 +53,11 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         raise PrivateRealityError('Binance observer must prove externalFinancialWriteAttempted=false')
     restrictions = (envelope.get('extensions') or {}).get('credentialRestrictions') or {}
     observed = restrictions.get('observed') or {}
-    permission_safe = (
-        restrictions.get('safe') is True
-        and observed.get('enableReading') is True
-        and observed.get('enableSpotAndMarginTrading') is False
-        and observed.get('enableWithdrawals') is False
-        and observed.get('permitsUniversalTransfer') is not True
-        and observed.get('enableInternalTransfer') is not True
-    )
-    spot_fund_safe = (
-        observed.get('enableWithdrawals') is False
-        and observed.get('permitsUniversalTransfer') is not True
-        and observed.get('enableInternalTransfer') is not True
-    ) if observed else permission_safe
-
+    legacy_safe = (restrictions.get("safe") is True and observed.get("enableReading") is True
+                   and observed.get("enableSpotAndMarginTrading") is False
+                   and observed.get("enableWithdrawals") is False
+                   and observed.get("permitsUniversalTransfer") is not True
+                   and observed.get("enableInternalTransfer") is not True)
     calls = envelope.get('calls') or {}
     account = _call_data(calls.get('account_get_account'))
     balances: list[dict[str, str]] = []
@@ -98,10 +96,7 @@ def normalize_binance_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'product': 'SPOT',
         'sourceAuthority': 'BINANCE_USER_DATA',
         'sourceStatus': envelope.get('status'),
-        'permissionStanding': 'READ_ONLY_VERIFIED' if permission_safe else 'NOT_VERIFIED',
-        'readAuthorityStanding': 'READ_ATTESTED' if permission_safe else 'UNATTESTED',
-        'credentialClass': OBSERVER_READ_ONLY if permission_safe else UNATTESTED,
-        'credentialFundSafe': spot_fund_safe,
+        **_binance_permissions(restrictions,legacy_safe=legacy_safe),
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': [],
         'openOrders': open_orders,
@@ -310,21 +305,6 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
 
     restrictions = envelope.get('credentialRestrictions') or {}
     gate = envelope.get('permissionGate') or {}
-    observed = restrictions.get('observed') if isinstance(restrictions, dict) else None
-    if not isinstance(observed, dict):
-        observed = {}
-    credential_class = restrictions.get('class') if isinstance(restrictions, dict) else None
-    if credential_class is None and observed:
-        credential_class = classify(observed)
-    if credential_class is None and gate.get('safe') is True:
-        credential_class = OBSERVER_READ_ONLY
-    read_attested = restrictions.get('readAttested') if isinstance(restrictions, dict) else None
-    if type(read_attested) is not bool:
-        read_attested = observed.get('enableReading') is True or gate.get('safe') is True
-    credential_fund_safe = restrictions.get('fundSafe') if isinstance(restrictions, dict) else None
-    if type(credential_fund_safe) is not bool:
-        credential_fund_safe = fund_safe(observed) if observed else gate.get('safe') is True
-    permission_safe = credential_class == OBSERVER_READ_ONLY
     # A successful USER_DATA read proves read authority, not a grant set.
     calls = envelope.get('calls') or {}
     get_verified = any(isinstance(calls.get(name), dict) and calls[name].get('ok') is True
@@ -422,16 +402,8 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'product': 'USDⓈ-M_FUTURES',
         'sourceAuthority': 'BINANCE_USDM_USER_DATA_GET_ONLY',
         'sourceStatus': envelope.get('standing'),
-        'permissionStanding': (
-            'READ_ONLY_VERIFIED' if permission_safe else
-            'ORDER_CAPABLE_READ_ATTESTED'
-            if read_attested is True and credential_class == EXECUTOR_ORDER_CAPABLE else
-            'NON_COMPLIANT_KEY' if credential_class == MIXED_NON_COMPLIANT else
-            'USER_DATA_GET_VERIFIED' if get_verified else 'NOT_VERIFIED'),
-        'readAuthorityStanding': 'READ_ATTESTED' if read_attested is True else 'UNATTESTED',
-        'credentialClass': credential_class or UNATTESTED,
-        'credentialFundSafe': bool(credential_fund_safe),
-        'credentialObservedGrants': observed or None,
+        **_binance_permissions(restrictions,legacy_safe=not restrictions and gate.get("safe") is True,
+                               get_verified=get_verified),
         'balances': sorted(balances, key=lambda x: x['asset']),
         'positions': positions,
         'openOrders': open_orders,
@@ -465,6 +437,5 @@ def normalize_binance_usdm_observer(envelope: dict[str, Any]) -> dict[str, Any]:
         'positionAdlQuantile': adl_data,
         'tradFiAgreementStanding': 'UNKNOWN_NO_READ_ONLY_STATUS_API',
         'tradeEligibilityStanding': 'NOT_INFERRED_FROM_READ_SURFACE',
-        'executionAdmitted': False,
         'externalFinancialWriteAttempted': False,
     }

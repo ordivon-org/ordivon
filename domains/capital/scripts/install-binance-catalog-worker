@@ -32,8 +32,8 @@ if [[ ! -d "$release" ]]; then
 fi
 
 # Bind only the API key header. A missing named credential leaves public feeds usable.
-source_key="$(git -C "$repo" show "$commit:domains/capital/config/live_test_account_policy.json" |
-    /usr/bin/jq -er '.venues.BINANCE.observerCredential + "/api_key"')"
+source_key="$(git -C "$repo" show "$commit:domains/capital/config/private_reality_policy.json" |
+    /usr/bin/jq -er '.credentialBindings.BINANCE.binding + "/api_key"')"
 cred=/etc/credstore/ordivon-finance-binance-market-api-key
 mkdir -p -m 0700 /etc/credstore
 if [[ -r "$source_key" && ! -e "$cred" && ! -L "$cred" ]]; then

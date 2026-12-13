@@ -63,7 +63,7 @@ Reason = Literal[
     "SYMBOL_PRODUCT_MISMATCH",
     "NO_FREE_MARGIN",
     "ACCOUNT_TRADE_DISABLED",
-    "NON_COMPLIANT_CREDENTIAL",
+    "TRADE_GRANT_UNVERIFIED",
     "INSTRUMENT_NOT_TRADING",
     "POSITION_SIDE_REQUIRED",
     "NO_REGISTERED_PRODUCT_ROUTE",
@@ -135,7 +135,17 @@ def finance_discover() -> Catalog:
     )
 
 
+class AccountGrants(BaseModel):
+    enableReading: bool | None = None
+    enableFutures: bool | None = None
+    enableSpotAndMarginTrading: bool | None = None
+    enableInternalTransfer: bool | None = None
+    permitsUniversalTransfer: bool | None = None
+    enableWithdrawals: bool | None = None
+
+
 class Observation(BaseModel):
+    grants: AccountGrants = Field(default_factory=AccountGrants)
     family: Literal["spot", "usdm"]
     status: Literal["OBSERVED", "UNAVAILABLE"]
     observedAt: str | None = None
@@ -151,7 +161,7 @@ def finance_observe_account(
     family: Literal["spot", "usdm"],
     symbols: Annotated[list[Symbol], Field(max_length=8)] | None = None,
 ) -> Observation:
-    """Refresh signed Binance reads through the bound local observer. No order endpoint or raw balances."""
+    """Refresh signed Binance reads through the shared account binding. No order endpoint or raw balances."""
     requested = list(dict.fromkeys(symbols or []))
     if len(requested) > 8 or any(
         not re.fullmatch("[A-Z0-9]{2,40}", x) or x == "ACCOUNT" for x in requested
@@ -176,7 +186,11 @@ def finance_observe_account(
             for key, v in snap["instruments"].items()
         }
         view = Observation(
-            family=family, status="OBSERVED", observedAt=snap["observedAt"], signedReads=results
+            family=family,
+            status="OBSERVED",
+            observedAt=snap["observedAt"],
+            signedReads=results,
+            grants=snap.get("grants", {}),
         )
         recent_reads[family] = snap
         return view
@@ -204,7 +218,7 @@ class Reachability(BaseModel):
     positiveMargin: bool | None = None
     hedgeMode: bool | None = None
     multiAsset: bool | None = None
-    credentialClass: str | None = None
+    grants: AccountGrants = Field(default_factory=AccountGrants)
     positionSides: list[str] | None = None
     openOrderCount: int | None = None
     algoOrderCount: int | None = None
@@ -264,7 +278,9 @@ def finance_reachability(
         age = (datetime.now(UTC) - stamp).total_seconds()
         out.observedAt = stamp.isoformat()
         if 0 <= age <= 900:
+            grants = AccountGrants.model_validate(snap.get("grants", {}), strict=True)
             row = snap["instruments"][symbol]
+            out.grants = grants
         else:
             out.reasons.append("STALE_OBSERVATION")
             if action == "order_test":
@@ -296,7 +312,6 @@ def finance_reachability(
         "multiAsset",
         "positiveMargin",
         "accountCanTrade",
-        "credentialClass",
         "positionSides",
         "openOrderCount",
         "algoOrderCount",
@@ -304,9 +319,10 @@ def finance_reachability(
         setattr(out, field, row.get(field))
     out.minimumQuote = row.get("minimum")
     out.marketStatus = row.get("marketStatus")
-    out.providerTradeFlag = (
-        row.get("tradeGrant") if family == "usdm" else row.get("accountCanTrade")
-    )
+    if family == "usdm":
+        out.providerTradeFlag = out.grants.enableFutures
+    elif product == "spot":
+        out.providerTradeFlag = out.grants.enableSpotAndMarginTrading
     out.hasInventoryOrPosition = row.get("hasPosition", row.get("hasBaseInventory"))
     if action in (
         "account_read",
@@ -358,12 +374,12 @@ def finance_reachability(
         out.reasons.append("PROVIDER_WRITER_UNBOUND")
     if policy.effectVerifier != "IMPLEMENTED_BOUND_CURRENT":
         out.reasons.append("EFFECT_VERIFIER_UNAVAILABLE")
-    if out.providerTradeFlag is False and family == "usdm":
+    if out.providerTradeFlag is False:
         out.reasons.append("TRADE_GRANT_DISABLED")
     opening = action in ("open", "open_long", "open_short")
     closing = action in ("close", "close_long", "close_short")
-    if row.get("credentialClass") == "MIXED_NON_COMPLIANT":
-        out.reasons.append("NON_COMPLIANT_CREDENTIAL")
+    if row and out.providerTradeFlag is None:
+        out.reasons.append("TRADE_GRANT_UNVERIFIED")
     if out.accountCanTrade is False:
         out.reasons.append("ACCOUNT_TRADE_DISABLED")
     if opening and out.positiveMargin is False:

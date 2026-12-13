@@ -51,6 +51,25 @@ class FinanceReachabilityTest(unittest.TestCase):
             <= {x.symbol for x in runs if x.mode == "TECHNICAL_PAPER"}
         )
 
+    def test_account_transfer_is_independent_of_the_product_trade_grant(self):
+        data = json.loads(self.path.read_text())
+        for futures in (True, False, None):
+            reasons = []
+            for transfer in (True, False):
+                data["usdm"]["grants"] = {
+                    "enableFutures": futures,
+                    "enableSpotAndMarginTrading": True,
+                    "permitsUniversalTransfer": transfer,
+                }
+                self.path.write_text(json.dumps(data))
+                result = finance.finance_reachability("equity_perp", "open_long", symbol="QQQUSDT")
+                self.assertIs(result.providerTradeFlag, futures)
+                self.assertIs(result.grants.permitsUniversalTransfer, transfer)
+                self.assertEqual("TRADE_GRANT_DISABLED" in result.reasons, futures is False)
+                self.assertEqual("TRADE_GRANT_UNVERIFIED" in result.reasons, futures is None)
+                reasons.append(result.reasons)
+            self.assertEqual(*reasons)
+
     def test_symbol_and_leg_scoping(self):
         self.assertEqual(
             finance.finance_reachability("equity_perp", "open").reasons, ["SYMBOL_REQUIRED"]

@@ -17,7 +17,9 @@ class EffectPolicy(BaseModel):
     paperLaneAdmitted: bool
     providerWriterBound: bool
     effectVerifier: str
-    executorBindingStanding: str
+    binanceAccountBinding: Literal["SHARED"]
+    transferAuthorized: bool
+    withdrawalAuthorized: bool
     generalOrderAdmission: str
     standingCapQuote: str
     nonMatchingValidationAuthorized: bool
@@ -28,6 +30,9 @@ class EffectPolicy(BaseModel):
 
 def effect_policy(root: Path) -> EffectPolicy:
     from ordivon_capital.governance.policy_decision import evaluate_execution_policy
+    from ordivon_capital.trading.binance_key_permission import account_binding
+
+    account_binding(root)
 
     p = json.loads((root / "config/live_test_account_policy.json").read_text())
     governance = evaluate_execution_policy(root, root / "config/execution_policy.json")
@@ -51,11 +56,9 @@ def effect_policy(root: Path) -> EffectPolicy:
         paperLaneAdmitted=governance["allowNonLive"],
         providerWriterBound=governance["providerWriteCapabilityBound"],
         effectVerifier=governance["externalWriteVerifier"],
-        executorBindingStanding=(
-            "DECLARED_PATH"
-            if p["venues"]["BINANCE"]["executorCredentialBinding"].startswith("/")
-            else p["venues"]["BINANCE"]["executorCredentialBinding"]
-        ),
+        binanceAccountBinding="SHARED",
+        transferAuthorized=p["transferAuthorized"],
+        withdrawalAuthorized=p["withdrawalAuthorized"],
         generalOrderAdmission=p["orderSubmissionAdmission"],
         standingCapQuote=p["maxTestNotionalQuote"],
         nonMatchingValidationAuthorized=p["canaryModes"]["nonMatchingValidation"]["authorized"],

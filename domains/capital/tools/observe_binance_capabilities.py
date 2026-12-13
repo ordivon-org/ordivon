@@ -11,6 +11,13 @@ from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
+from ordivon_capital.trading.binance_key_permission import (
+    BinanceKeyPermissionError,
+    account_binding,
+    attest,
+    permission_facts,
+    probe_or_unavailable,
+)
 
 
 def observe(call):
@@ -36,7 +43,6 @@ def rule(row):
 
 
 def usdm(bound, precheck, symbols):
-    from ordivon_capital.trading.binance_key_permission import probe_or_unavailable
     from ordivon_capital.trading.binance_usdm_private_capture import _open_observer
 
     c = _open_observer(bound, usdm_proxy_host="127.0.0.1", usdm_proxy_port=19287, retries=0)
@@ -76,13 +82,11 @@ def usdm(bound, precheck, symbols):
             "hedgeMode": (mode or {}).get("dual_side_position"),
             "multiAsset": (mode or {}).get("multi_assets_margin"),
             "positiveMargin": Decimal(available) > 0 if available is not None else None,
-            "credentialClass": permission.get("class"),
             "underlyingType": rec.get("underlying_type"),
             "contractType": rec.get("contract_type"),
             "hasPosition": position,
             "minimum": rule(rec),
             "marketStatus": rec.get("status"),
-            "tradeGrant": permission.get("observed", {}).get("enableFutures"),
             "accountCanTrade": (mode or {}).get("can_trade"),
         }
         if (
@@ -121,7 +125,7 @@ def usdm(bound, precheck, symbols):
                     "matching": False,
                 }
         out[sym] = stage
-    return out
+    return out, permission_facts(permission)
 
 
 def spot(bound, precheck, symbols):
@@ -168,19 +172,22 @@ def spot(bound, precheck, symbols):
             )
             stage["orderTest"] = {**result, "quoteNotional": "1", "matching": False}
         out[sym] = stage
-    read, _ = observe(
-        lambda: send_request(
-            c._session,
-            c.configuration,
-            "GET",
-            "/sapi/v1/equity/order/open-orders",
-            {},
-            is_signed=True,
-            signer=c._signer,
+
+    def signed_get(endpoint):
+        return observe(
+            lambda: send_request(
+                c._session, c.configuration, "GET", endpoint, {}, is_signed=True, signer=c._signer
+            )
         )
-    )
+
+    read, _ = signed_get("/sapi/v1/equity/order/open-orders")
+    _, raw = signed_get("/sapi/v1/account/apiRestrictions")
+    try:
+        grants = permission_facts(attest(raw))
+    except BinanceKeyPermissionError:
+        grants = {}
     out["ACCOUNT"] = {"openOrdersRead": read, "accountRead": signed}
-    return out
+    return out, grants
 
 
 if __name__ == "__main__":
@@ -210,7 +217,7 @@ if __name__ == "__main__":
         binding["verify_authority"](
             name, cfg["authorities"][name], cfg, binding["NETWORK"] / "consumers/finance/config"
         )
-    bound = Path(policy["venues"]["BINANCE"]["observerCredential"])
+    bound = account_binding(capital)
     observed = datetime.now(UTC).isoformat()
-    data = (spot if args.product == "spot" else usdm)(bound, args.test_one_usdt, symbols)
-    print(json.dumps({"observedAt": observed, "instruments": data}))
+    data, grants = (spot if args.product == "spot" else usdm)(bound, args.test_one_usdt, symbols)
+    print(json.dumps({"observedAt": observed, "instruments": data, "grants": grants}))
