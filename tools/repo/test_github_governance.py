@@ -2021,8 +2021,13 @@ exit 0
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
         steps = release["jobs"]["release-source"]["steps"]
-        self.assertEqual(release["jobs"]["runtime-release"]["needs"], "release-source")
-        self.assertEqual(release["jobs"]["arch-lifecycle-source"]["needs"], "release-source")
+        # A failure in one producer must not suppress a sibling. In particular,
+        # a Linux transparency-log outage used to prevent any Windows build.
+        for producer in ("runtime-release", "arch-lifecycle-source",
+                         "windows-postgresql-runtime-release"):
+            job = release["jobs"][producer]
+            self.assertEqual(job["needs"], "release-source", producer)
+            self.assertNotIn("if", job, producer)  # source success is mandatory
         name = "Require Runtime tag source to be reachable from protected main"
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1)

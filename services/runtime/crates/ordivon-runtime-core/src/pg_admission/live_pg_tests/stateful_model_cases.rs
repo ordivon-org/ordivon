@@ -111,7 +111,14 @@ fn check(
         kinds.iter().filter(|k| *k == "STOP_REQUESTED").count(),
         usize::from(model.cancel_at.is_some())
     );
-    for kind in ["PROCESS_EXITED", "JOB_TERMINAL"] {
+    for kind in [
+        if model.outcome == Some("orphaned") {
+            "RESERVATION_HELD_ORPHANED"
+        } else {
+            "PROCESS_EXITED"
+        },
+        "JOB_TERMINAL",
+    ] {
         assert_eq!(
             kinds.iter().filter(|k| k.as_str() == kind).count(),
             usize::from(model.outcome.is_some())

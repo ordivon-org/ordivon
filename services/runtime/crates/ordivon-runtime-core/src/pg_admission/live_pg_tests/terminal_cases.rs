@@ -920,3 +920,128 @@ fn pg18_readback_rejects_detached_unsettled_historical_attempt() {
         "missing historical reservation is not evidence of release"
     );
 }
+
+#[test]
+#[ignore = "requires explicit disposable ORDIVON_PG_TEST_DSN PostgreSQL instance"]
+fn pg18_orphaned_retains_issued_allocation_without_claiming_process_exit() {
+    let dsn = physical_pg_test_dsn();
+    let mut scratch = Scratch::new(&dsn);
+    scratch.qualify();
+    let mut store = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+    let mut observer = PgAdmissionStore::connect(&dsn, &scratch.name).unwrap();
+    for allocated in [true, false] {
+        let job = format!("job-win-orphan-{allocated}");
+        let mut input = payload(&job, &job, "workspace-orphan", 4);
+        input.unit_name = format!("Ordivon.{}", input.attempt_id);
+        input.workspace_snapshot_json = serde_json::json!({
+            "executionProvider":{"contract":"windows_native_launcher_v1"}
+        })
+        .to_string();
+        store.admit(&input).unwrap();
+        let request = crate::resource_scheduling::ResourceRequest::default();
+        let access = crate::resource_scheduling::WorkspaceAccess::default();
+        if allocated {
+            scratch.admin.execute(
+                "INSERT INTO job_allocations(attempt_id,resources_json,workspace_access_json,owner,state,acquired_at_ms)
+                 VALUES($1,$2,$3,$4,'active',$5)",
+                &[&input.attempt_id, &serde_json::to_string(&request).unwrap(),
+                  &serde_json::to_string(&access).unwrap(), &input.principal, &input.created_at_ms]).unwrap();
+        }
+        let terminal = PgTerminalNoArtifacts {
+            attempt_id: input.attempt_id.clone(),
+            expected_row_version: 0,
+            terminal_state: "orphaned".into(),
+            result_digest: "sha256:orphan".into(),
+            reason_code: "ORPHAN".into(),
+            exit_code: None,
+            finished_at_ms: input.created_at_ms + 3,
+            expected_source_sha256: input.expected_source_sha256.clone(),
+        };
+        assert_eq!(
+            store.commit_terminal_no_artifacts(&terminal).unwrap(),
+            PgTerminalOutcome::Committed(job.clone())
+        );
+        assert_eq!(
+            observer.commit_terminal_no_artifacts(&terminal).unwrap(),
+            PgTerminalOutcome::Existing(job.clone())
+        );
+        let row = scratch.admin.query_one(
+            "SELECT c.state, c.released_at_ms, x.state, x.released_at_ms FROM concurrency_reservations c
+             LEFT JOIN job_allocations x USING (attempt_id) WHERE c.attempt_id=$1",
+            &[&input.attempt_id]).unwrap();
+        assert_eq!(row.get::<_, String>(0), "held_orphaned");
+        assert_eq!(row.get::<_, Option<i64>>(1), None);
+        assert_eq!(row.get::<_, Option<&str>>(2), allocated.then_some("active"));
+        assert_eq!(row.get::<_, Option<i64>>(3), None);
+        let charged = observer
+            .client
+            .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+            .unwrap();
+        assert_eq!(charged.len(), usize::from(allocated));
+        if allocated {
+            let charged = &charged[0];
+            assert_eq!(charged.get::<_, &str>("attempt_id"), input.attempt_id);
+            assert_eq!(charged.get::<_, &str>("owner"), input.principal);
+            assert_eq!(charged.get::<_, &str>("workspace_id"), input.workspace_id);
+            assert_eq!(
+                charged.get::<_, &str>("resources_json"),
+                serde_json::to_string(&request).unwrap()
+            );
+            assert_eq!(
+                charged.get::<_, &str>("workspace_access_json"),
+                serde_json::to_string(&access).unwrap()
+            );
+        }
+        let counts = scratch.admin.query_one(
+            "SELECT COUNT(*) FILTER(WHERE event_type='PROCESS_EXITED'),
+                    COUNT(*) FILTER(WHERE event_type='RESERVATION_HELD_ORPHANED' AND origin='SYSTEM_DERIVED'),
+                    COUNT(*) FILTER(WHERE event_type='JOB_TERMINAL')
+             FROM job_events WHERE job_id=$1", &[&job]).unwrap();
+        assert_eq!(
+            (
+                counts.get::<_, i64>(0),
+                counts.get::<_, i64>(1),
+                counts.get::<_, i64>(2)
+            ),
+            (0, 1, 1)
+        );
+        let read = |s: &mut PgAdmissionStore| {
+            s.observe_job_readonly(&job, &input.expected_source_sha256)
+                .unwrap()
+        };
+        assert!(
+            matches!(read(&mut observer), crate::PgJobReadback::Observed(s)
+            if s.reservation_state == "held_orphaned" && s.resolution.as_deref()==Some("orphaned"))
+        );
+        if allocated {
+            scratch
+                .admin
+                .execute(
+                    "UPDATE job_events SET event_type='PROCESS_EXITED',origin='SYSTEM_OBSERVED'
+                 WHERE job_id=$1 AND event_type='RESERVATION_HELD_ORPHANED'",
+                    &[&job],
+                )
+                .unwrap();
+            assert_eq!(read(&mut observer), crate::PgJobReadback::Inconclusive);
+            scratch.admin.execute(
+                "UPDATE job_events SET event_type='RESERVATION_HELD_ORPHANED',origin='SYSTEM_DERIVED'
+                 WHERE job_id=$1 AND event_type='PROCESS_EXITED'", &[&job]).unwrap();
+            // A historical split release is not proof that the Attempt drained.
+            scratch.admin.execute("UPDATE job_allocations SET state='released', released_at_ms=$1 WHERE attempt_id=$2",
+                &[&terminal.finished_at_ms, &input.attempt_id]).unwrap();
+        } else {
+            scratch
+                .admin
+                .execute(
+                    "UPDATE concurrency_reservations SET released_at_ms=$1 WHERE attempt_id=$2",
+                    &[&terminal.finished_at_ms, &input.attempt_id],
+                )
+                .unwrap();
+        }
+        assert_eq!(read(&mut observer), crate::PgJobReadback::Inconclusive);
+        assert!(matches!(
+            store.commit_terminal_no_artifacts(&terminal),
+            Err(PgAdmissionError::Blocked)
+        ));
+    }
+}

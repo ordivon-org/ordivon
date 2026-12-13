@@ -37,6 +37,8 @@ mod registry_storage;
 #[cfg(feature = "operator-tools")]
 mod repair;
 mod reservation_state;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use reservation_state::ReservationContract;
 mod supervisor;
 mod types;
 mod windows;

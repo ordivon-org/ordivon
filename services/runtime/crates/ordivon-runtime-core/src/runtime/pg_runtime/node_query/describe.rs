@@ -113,7 +113,7 @@ impl PgRuntime {
                 .map(|p|p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "inputAuthorities":[],"credentialAuthorities":[],
             "credentialMaterializationBindings":[],"globalExecutionLimit":null,
-            "scheduling":{"mode":"resource_aware_persistent_queue","node":crate::resource_scheduling::NodeResources::observe().ok(),"workspaceConcurrency":"access_leases","ownerFairness":"dominant_resource_share","requestsAreHardLimits":false,"defaultRequest":crate::resource_scheduling::ResourceRequest::default()},
+            "scheduling":{"mode":"resource_aware_persistent_queue","node":crate::resource_scheduling::NodeResources::observe_windows().ok(),"workspaceConcurrency":"access_leases","ownerFairness":"dominant_resource_share","requestsAreHardLimits":false,"defaultRequest":crate::resource_scheduling::ResourceRequest::default()},
             "structuredReleaseConfigured":false,"targets":[target]
         }))
     }

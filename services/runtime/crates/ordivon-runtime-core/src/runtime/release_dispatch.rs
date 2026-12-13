@@ -10,6 +10,8 @@
 //! This module deliberately contains no SQL, no process spawning and no
 //! filesystem mutation.  The future hosted dispatcher binds these typed
 //! decisions to PostgreSQL and to the platform deployer.
+pub mod windows_pair;
+
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -140,7 +142,8 @@ fn evaluate_heartbeat(
 }
 
 /// Outcome evidence read from the immutable operator receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum ReceiptDisposition {
     Deployed,
     RolledBack,
@@ -154,7 +157,8 @@ pub enum ReceiptDisposition {
 
 /// Receipt readback is three-valued on purpose: absence and ambiguity are not
 /// failure, and neither may be coerced into a terminal success.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum ReceiptStanding {
     Unobserved,
     Ambiguous,
@@ -162,7 +166,8 @@ pub enum ReceiptStanding {
 }
 
 /// Durable facts for exactly one ReleaseEffect Job.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EffectSnapshot {
     /// The Job has a terminal resolution.
     pub terminal: bool,

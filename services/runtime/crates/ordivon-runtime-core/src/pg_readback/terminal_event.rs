@@ -28,7 +28,7 @@ pub(super) fn terminal_events_coherent(
     let event_query = if release.is_some() {
         "SELECT event_type,origin,new_state,detail_json,detail_digest,event_sequence FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type IN ('RELEASE_EFFECT_RECEIPTED','JOB_TERMINAL') ORDER BY event_sequence"
     } else {
-        "SELECT event_type,origin,new_state,detail_json,detail_digest,event_sequence FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type IN ('PROCESS_EXITED','NATIVE_HANDOFF_PREVENTED','JOB_TERMINAL') ORDER BY event_sequence"
+        "SELECT event_type,origin,new_state,detail_json,detail_digest,event_sequence FROM job_events WHERE job_id=$1 AND attempt_id=$2 AND event_type IN ('PROCESS_EXITED','NATIVE_HANDOFF_PREVENTED','RESERVATION_HELD_ORPHANED','JOB_TERMINAL') ORDER BY event_sequence"
     };
     let rows = tx.query(event_query, &[&snapshot.job_id, &snapshot.attempt_id])?;
     if rows.len() != 2 {
@@ -189,7 +189,17 @@ pub(super) fn terminal_events_coherent(
                 }
                 terminal_source_observed = true;
             }
-            "PROCESS_EXITED" if origin == "SYSTEM_OBSERVED" => {
+            "PROCESS_EXITED" | "RESERVATION_HELD_ORPHANED" => {
+                let expected = if snapshot.reservation_state
+                    == crate::runtime::ReservationState::HeldOrphaned.as_db()
+                {
+                    ("RESERVATION_HELD_ORPHANED", "SYSTEM_DERIVED")
+                } else {
+                    ("PROCESS_EXITED", "SYSTEM_OBSERVED")
+                };
+                if (event_type.as_str(), origin.as_str()) != expected {
+                    return Ok(false);
+                }
                 if terminal_source_observed
                     || detail.get("resultDigest").and_then(|v| v.as_str())
                         != snapshot.result_digest.as_deref()

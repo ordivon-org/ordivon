@@ -103,7 +103,7 @@ fn interrupt_commit<T: Send>(
     result
 }
 
-fn assert_admission_counts(scratch: &mut Scratch, jobs: i64, events: i64) {
+fn assert_admission_counts(scratch: &mut Scratch, jobs: i64, events: i64, allocations: i64) {
     for table in [
         "jobs",
         "attempts",
@@ -113,7 +113,7 @@ fn assert_admission_counts(scratch: &mut Scratch, jobs: i64, events: i64) {
         assert_eq!(scratch.count(table), jobs, "unexpected committed {table}");
     }
     assert_eq!(scratch.count("job_events"), events);
-    assert_eq!(scratch.count("job_allocations"), 0);
+    assert_eq!(scratch.count("job_allocations"), allocations);
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn pg18_admission_connection_terminated_at_commit_is_unknown_and_atomic() {
         "ATTEMPT_CREATED",
         |writer| writer.admit(&input),
         |scratch| {
-            assert_admission_counts(scratch, 0, 0);
+            assert_admission_counts(scratch, 0, 0, 0);
             assert_eq!(
                 observer.observe_admission(&input).unwrap(),
                 PgAdmissionObservation::Inconclusive
@@ -148,7 +148,7 @@ fn pg18_admission_connection_terminated_at_commit_is_unknown_and_atomic() {
     );
     // The private controller knows it terminated a blocked pre-commit
     // transaction. The public readback still cannot claim nonexistence.
-    assert_admission_counts(&mut scratch, 0, 0);
+    assert_admission_counts(&mut scratch, 0, 0, 0);
     assert_eq!(
         observer.observe_admission(&input).unwrap(),
         PgAdmissionObservation::Inconclusive
@@ -166,7 +166,7 @@ fn pg18_admission_connection_terminated_at_commit_is_unknown_and_atomic() {
         retry.admit(&input).unwrap(),
         PgAdmissionOutcome::Existing(input.job_id.clone())
     );
-    assert_admission_counts(&mut scratch, 1, 3);
+    assert_admission_counts(&mut scratch, 1, 3, 0);
 }
 
 #[test]
@@ -188,6 +188,7 @@ fn pg18_terminal_connection_terminated_at_commit_preserves_original_reservation(
                 observer.admit(&input).unwrap(),
                 PgAdmissionOutcome::Created(input.job_id.clone())
             );
+            allocate_fixture(&mut scratch, &input);
             let cancel = PgCancelIntent {
                 job_id: input.job_id.clone(),
                 observed_at_ms: input.created_at_ms + 1,
@@ -212,7 +213,15 @@ fn pg18_terminal_connection_terminated_at_commit_preserves_original_reservation(
                 expected_source_sha256: input.expected_source_sha256.clone(),
             };
             let mut accepted = |scratch: &mut Scratch| {
-                assert_admission_counts(scratch, 1, events);
+                assert_admission_counts(scratch, 1, events, 1);
+                assert_eq!(
+                    scratch
+                        .admin
+                        .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+                        .unwrap()
+                        .len(),
+                    1
+                );
                 let PgJobReadback::Observed(snapshot) = observer
                     .observe_job_readonly(&input.job_id, &input.expected_source_sha256)
                     .unwrap()
@@ -299,7 +308,12 @@ fn pg18_terminal_connection_terminated_at_commit_preserves_original_reservation(
                     "natural"
                 }
             );
-            assert_admission_counts(&mut scratch, 1, events + 2);
+            assert_admission_counts(&mut scratch, 1, events + 2, 1);
+            let active = scratch
+                .admin
+                .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+                .unwrap();
+            assert_eq!(active.len(), usize::from(outcome == "orphaned"));
             let kinds: Vec<String> = scratch.admin.query(
                 "SELECT event_type FROM job_events WHERE job_id=$1 AND event_sequence>3 ORDER BY event_sequence",
                 &[&input.job_id],
@@ -308,7 +322,14 @@ fn pg18_terminal_connection_terminated_at_commit_preserves_original_reservation(
             if cancelled {
                 expected.push("STOP_REQUESTED");
             }
-            expected.extend(["PROCESS_EXITED", "JOB_TERMINAL"]);
+            expected.extend([
+                if outcome == "orphaned" {
+                    "RESERVATION_HELD_ORPHANED"
+                } else {
+                    "PROCESS_EXITED"
+                },
+                "JOB_TERMINAL",
+            ]);
             assert_eq!(kinds, expected, "{outcome} cancelled={cancelled}");
             eprintln!("PG_COMMIT_CUT_MATRIX outcome={outcome} cancelled={cancelled}");
         }
