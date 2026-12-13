@@ -45,6 +45,7 @@ updates:
 
   - package-ecosystem: cargo
     directories:
+      - "/capabilities/media/native-parquet"
       - "/services/harness"
       - "/services/runtime"
       - "/domains/game"
