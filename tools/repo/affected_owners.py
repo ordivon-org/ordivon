@@ -176,6 +176,26 @@ def require_registered_execution_paths(
         raise ValueError(f"unregistered owner path: {', '.join(unregistered)}")
 
 
+# External files opened by episode-store/tests/test_data_product_contract.py.
+# Exact paths preserve deletion handling and exclude neighboring studies.
+_EPISODE_PRODUCT_INPUTS = frozenset({
+    "capabilities/artifact/artifact-delivery/shadow-contracts/dataset-contract-v1.schema.json",
+    *("catalogs/data-products/experimental-episode-corpus-r1/" + name for name in (
+        "acceptance.json", "artifact-dataset-contract.json", "governance-policy.odrl.jsonld",
+        "odcs.json", "odps.json",
+    )),
+    "studies/data-lifecycle/evidence/data-products-r1/acceptance.json",
+    "studies/data-lifecycle/evidence/data-products-r2/acceptance.json",
+    "studies/data-lifecycle/evidence/data-products-r2/federated-catalog.dcat.jsonld",
+    "studies/data-lifecycle/evidence/github-pilot-r1/standards/OpenLineage-2.0.2.json",
+    "studies/data-lifecycle/evidence/github-pilot-r1/standards/odcs-json-schema-v3.2.0.json",
+    "studies/experimental-episodes/evidence/acceptance/experimental-episode-rw5-bindings.json",
+    "studies/experimental-episodes/evidence/corpus-r1/manifest.json",
+    *("studies/experimental-episodes/evidence/data-products/experimental-episode-analysis-r1/" + name
+      for name in ("artifact-index-verification.json", "openlineage.json", "receipt.json")),
+})
+
+
 def owners_for_paths(
     paths: Iterable[str], *, owners: tuple[Owner, ...] = OWNERS
 ) -> tuple[Owner, ...]:
@@ -198,6 +218,7 @@ def owners_for_paths(
     knowledge_catalog_consumer_changed = any(
         path.startswith("catalogs/knowledge/") for path in normalized
     )
+    episode_input_changed = not _EPISODE_PRODUCT_INPUTS.isdisjoint(normalized)
     selected: list[Owner] = []
     for owner in owners:
         if (
@@ -211,6 +232,7 @@ def owners_for_paths(
             or (history_consumer_changed and owner.name == "composition")
             or (project_skill_consumer_changed and owner.name == "skills")
             or (knowledge_catalog_consumer_changed and owner.name == "composition")
+            or (episode_input_changed and owner.name == "experimental-episode-store")
             # Tagged Runtime release builds and attests Runtime artifacts.
             or (
                 owner.name == "runtime"

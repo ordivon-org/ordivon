@@ -438,3 +438,61 @@ allowed_fragment = "platform/workstation/inventory/dependency_readback.py"
 kind = "TEST_ONLY_SOURCE_CONTRACT"
 selection_scope = "PATH"
 contract_ref = "packages/composition/src/ordivon_composition/schemas/interface-readback-v1.schema.json"
+
+# Episode consumes Composition's canonical digest and exact repository-file binding.
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/pyproject.toml"
+allowed_fragment = "../../../packages/composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "packages/composition/pyproject.toml"
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/analysis.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/ingest.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/r5c_backfill.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/src/ordivon_experimental_episode_store/r5c_projection.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+allowed_fragment = "ordivon_composition"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_canonical_digest_authority.py"
+
+[[seams]]
+from_owner = "experimental-episode-store"
+to_owner = "composition"
+source_glob = "studies/experimental-episodes/episode-store/tests/test_data_product_contract.py"
+allowed_fragment = "ordivon_composition.cross_domain_binding_r3"
+kind = "PUBLIC_SOURCE_CONTRACT"
+contract_ref = "studies/experimental-episodes/episode-store/tests/test_data_product_contract.py"
