@@ -35,6 +35,9 @@ class ReleaseTests(unittest.TestCase):
             patch.object(r, "require_operator_carrier_available", return_value=None),
             patch.object(r, "require_mcp_runtime_importable", return_value=None),
             patch.object(r, "require_worker_runtime_importable", return_value=None),
+            patch.object(r, "worker_runtime_binding", return_value={
+                "kind": "bound", "pid": 42, "invocationId": "fixture", "interpreter": str(r.WORKER_PY),
+            }),
             patch.object(r, "require_playwright_runtime_importable", return_value=None),
             patch.object(r, "require_live_mcp_surface_compatibility", return_value={}),
             patch.object(r, "require_same_mcp_source_before_stop", return_value=None),
@@ -167,7 +170,7 @@ class ReleaseTests(unittest.TestCase):
             completed = subprocess.CompletedProcess(
                 [],
                 0,
-                stdout=json.dumps({name: frozen[name] for name in r.WORKER_RUNTIME_PACKAGES}) + "\n",
+                stdout=json.dumps(frozen) + "\n",
                 stderr="",
             )
             with patch.object(r, "run", return_value=completed) as invoked:
@@ -617,6 +620,7 @@ class ReleaseTests(unittest.TestCase):
             "mcp-deploy",
             "post-quiescence",
             "post-health",
+            "post-runtime-binding",
         )
         for failure_point in failure_points:
             with self.subTest(failure_point=failure_point), tempfile.TemporaryDirectory() as td:
@@ -693,11 +697,16 @@ class ReleaseTests(unittest.TestCase):
                         },
                     ),
                     patch.object(r, "active", side_effect=fake_active),
+                    patch.object(r, "worker_runtime_binding", return_value={
+                        "kind": "mismatch" if failure_point == "post-runtime-binding" else "bound",
+                    }) as binding_check,
                     patch.object(r, "running_workflows", side_effect=fake_workflows),
                     patch.object(r, "run", side_effect=fake_run),
                 ):
                     with self.assertRaises(Exception):
                         r.activate(root, "HEAD")
+                    if failure_point == "post-runtime-binding":
+                        binding_check.assert_called_once()
                 self.assertEqual(current.resolve(), old.resolve(), failure_point)
                 self.assertEqual(config.read_bytes(), b"old-config", failure_point)
                 for name, raw in old_bytes.items():
