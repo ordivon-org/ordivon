@@ -346,18 +346,32 @@ fn native_pg_pending_requires_attempt_to_belong_to_its_job() {
 #[test]
 fn scheduler_readback_does_not_invent_placement_failure_cause() {
     let req = ResourceScheduling::default();
-    let pending = scheduling_readback(req.clone(), Some("accepted"), "run", None, false);
+    let active = Some(ReservationState::Active);
+    let pending = scheduling_readback(req.clone(), Some("accepted"), "run", None, false, active);
     assert_eq!(pending["state"], "pending");
     assert_eq!(pending["pendingReason"], "cause_unobserved");
-
-    let cancelled = scheduling_readback(req.clone(), Some("accepted"), "cancelled", None, false);
-    assert_eq!(cancelled["state"], "released");
+    let cancelled = scheduling_readback(
+        req.clone(),
+        Some("accepted"),
+        "cancelled",
+        None,
+        false,
+        active,
+    );
+    assert_eq!(cancelled["state"], "reserved");
     assert!(cancelled["pendingReason"].is_null());
-    let resolved = scheduling_readback(req.clone(), Some("accepted"), "run", Some("lost"), false);
+    let resolved = scheduling_readback(
+        req.clone(),
+        Some("lost"),
+        "run",
+        Some("lost"),
+        false,
+        Some(ReservationState::Released),
+    );
     assert_eq!(resolved["state"], "released");
-    let starting = scheduling_readback(req.clone(), Some("starting"), "run", None, false);
-    assert_eq!(starting["state"], "released");
-    let allocated = scheduling_readback(req, Some("running"), "run", None, true);
+    let starting = scheduling_readback(req.clone(), Some("starting"), "run", None, false, active);
+    assert_eq!(starting["state"], "reserved");
+    let allocated = scheduling_readback(req, Some("running"), "run", None, true, active);
     assert_eq!(allocated["state"], "allocated");
     assert!(allocated["pendingReason"].is_null());
 }
@@ -376,6 +390,8 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
                attempt_id text PRIMARY KEY, job_id text, attempt_number bigint, state text
              );
              CREATE TEMP TABLE job_allocations (attempt_id text PRIMARY KEY, state text, acquired_at_ms bigint, released_at_ms bigint);
+             CREATE TEMP TABLE concurrency_reservations(attempt_id text PRIMARY KEY, state text,released_at_ms bigint);
+             INSERT INTO concurrency_reservations VALUES ('attempt-current','active',NULL),('attempt-later','held_orphaned',NULL);
              CREATE TEMP TABLE job_events (job_id text, attempt_id text, event_type text, event_id text, event_sequence bigint, reason_code text, observed_at_ms bigint);
              INSERT INTO jobs VALUES ('job-r3','{}','attempt-current','run',NULL);
              INSERT INTO attempts VALUES ('attempt-current','job-r3',1,'accepted'),
@@ -393,6 +409,7 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     );
     assert_eq!(row.get::<_, Option<i64>>(7), None);
     assert_eq!(row.get::<_, Option<i64>>(8), None);
+    assert_eq!(row.get::<_, Option<&str>>(9), Some("active"));
     db.batch_execute(
         "INSERT INTO job_allocations VALUES
             ('attempt-current','active',100,NULL),
@@ -400,12 +417,15 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     )
     .unwrap();
     let allocated = db.query_one(SCHEDULING_READBACK_SQL, &[&"job-r3"]).unwrap();
-    assert!(allocated.get::<_, bool>(2));
+    assert_eq!(
+        PgAdmissionStore::reservation_from_row(&allocated),
+        Some(ReservationState::Active)
+    );
     assert_eq!(allocated.get::<_, Option<i64>>(7), Some(100));
     assert_eq!(allocated.get::<_, Option<i64>>(8), None);
     db.batch_execute("UPDATE job_allocations SET state='released',released_at_ms=150 WHERE attempt_id='attempt-current';").unwrap();
     let released = db.query_one(SCHEDULING_READBACK_SQL, &[&"job-r3"]).unwrap();
-    assert!(!released.get::<_, bool>(2));
+    assert_eq!(PgAdmissionStore::reservation_from_row(&released), None);
     assert_eq!(released.get::<_, Option<i64>>(7), Some(100));
     assert_eq!(released.get::<_, Option<i64>>(8), Some(150));
     // Foreign Job, other Attempt and non-issue event must not erase UNKNOWN.
@@ -445,6 +465,12 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     .unwrap();
     assert!(read_issue(&mut db).is_none()); // fallback selects later running Attempt
     let later = db.query_one(SCHEDULING_READBACK_SQL, &[&"job-r3"]).unwrap();
+    assert_eq!(later.get::<_, Option<&str>>(9), Some("held_orphaned"));
+    assert_eq!(
+        PgAdmissionStore::reservation_from_row(&later),
+        None,
+        "historical split release is not a normal hold"
+    );
     assert_eq!(
         later.get::<_, Option<String>>(6).as_deref(),
         Some("attempt-later")

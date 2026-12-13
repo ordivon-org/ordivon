@@ -90,6 +90,7 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
 
     for (key, resolution, witness) in [
         ("orphan", JobResolution::Orphaned, None),
+        ("orphan-allocated", JobResolution::Orphaned, None),
         ("history", JobResolution::Failed, None),
         ("conflict", JobResolution::Failed, Some("b")),
         ("exact", JobResolution::Failed, Some("a")),
@@ -113,6 +114,15 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
             input.unit_name = format!("Ordivon.{}", input.attempt_id);
         }
         owner.admit(&input).unwrap();
+        let scheduling = || {
+            rt.annotate_scheduling(serde_json::json!({
+                "jobId":job, "attemptId":input.attempt_id
+            }))
+        };
+        if key == "orphan-allocated" {
+            allocate_fixture(&mut scratch, &input);
+            assert_eq!(scheduling().unwrap()["scheduling"]["state"], "allocated");
+        }
         let terminal = PgTerminalNoArtifacts {
             attempt_id: input.attempt_id.clone(),
             expected_row_version: 0,
@@ -195,6 +205,14 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
         let first = cancel();
         let repeat = cancel();
         let held = resolution == JobResolution::Orphaned;
+        let state = if held { "held_orphaned" } else { "released" };
+        assert_eq!(row["scheduling"]["state"], state, "{key}");
+        let same_attempt = scheduling().unwrap();
+        assert_eq!(same_attempt["scheduling"]["state"], state, "{key}");
+        assert_eq!(
+            same_attempt["scheduling"]["allocationObservation"].is_object(),
+            key == "orphan-allocated"
+        );
         let recovery = held || key == "conflict";
         let exact = key == "exact";
         let delivery = match key {
@@ -233,5 +251,29 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
         let inspected = rt.get(principal, job, 0).unwrap();
         assert_eq!(inspected.episodes.stop_requests, u64::from(held));
         assert_eq!(inspected.episodes.dispatches, 0);
+        if key == "orphan-allocated" {
+            scratch.admin.execute(
+                "UPDATE job_allocations SET state='released',released_at_ms=1234569 WHERE attempt_id=$1",
+                &[&input.attempt_id]).unwrap();
+            let invalid = rt
+                .list(
+                    principal,
+                    &RuntimeJobListRequest {
+                        limit: 1,
+                        cursor: None,
+                        client_request_id: Some(key.into()),
+                        workspace_id: None,
+                    },
+                )
+                .unwrap();
+            let invalid = &invalid["jobs"][0];
+            assert!(invalid["scheduling"].is_null());
+            assert_eq!(invalid["recoveryRequired"], true);
+            assert_eq!(invalid["executionTerminal"], false);
+            assert_eq!(
+                scheduling().unwrap_err().code,
+                crate::RuntimeErrorCode::ReconciliationRequired
+            );
+        }
     }
 }

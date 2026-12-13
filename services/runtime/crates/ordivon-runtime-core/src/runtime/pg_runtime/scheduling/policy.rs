@@ -1,6 +1,7 @@
 //! Pure, advisory scheduling policy: fairness and pressure screening.
 //! Actual allocation authority remains PostgreSQL `claim_resources`.
 use crate::resource_scheduling::{NodeResources, ResourceScheduling, WorkspaceAccess};
+use crate::runtime::{AttemptState, ReservationContract, ReservationState};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -162,15 +163,34 @@ pub(in super::super) fn scheduling_readback(
     desired_state: &str,
     resolution: Option<&str>,
     allocated: bool,
+    reservation: Option<ReservationState>,
 ) -> serde_json::Value {
-    let pending = attempt_state == Some("accepted")
-        && desired_state == "run"
-        && resolution.is_none()
-        && !allocated;
+    let Some(attempt) = attempt_state.and_then(AttemptState::known_db_state) else {
+        return serde_json::Value::Null;
+    };
+    let state = match (reservation, resolution) {
+        (Some(ReservationState::Active), None) if !attempt.is_terminal() => {
+            if allocated {
+                "allocated"
+            } else if attempt == AttemptState::Accepted && desired_state == "run" {
+                "pending"
+            } else {
+                "reserved"
+            }
+        }
+        (Some(target), Some(result))
+            if result == attempt.as_db()
+                && ReservationContract::terminal_target(attempt).ok() == Some(target)
+                && !(target == ReservationState::Released && allocated) =>
+        {
+            target.as_db()
+        }
+        _ => return serde_json::Value::Null,
+    };
     json!({
-        "state": if allocated {"allocated"} else if pending {"pending"} else {"released"},
+        "state": state,
         "request": request,
-        "pendingReason": if pending {Some("cause_unobserved")} else {None}
+        "pendingReason": (state == "pending").then_some("cause_unobserved")
     })
 }
 
@@ -460,37 +480,83 @@ mod property_tests {
             prop_assert!((observed - expected).abs() < 1e-9, "{observed} vs {expected}");
         }
 
-        /// Readback is the exact truth table of its four facts.
-        #[test]
-        fn readback_state_is_the_exact_truth_table(
-            attempt in prop::option::of(prop::sample::select(vec!["accepted", "running"])),
-            desired in prop::sample::select(vec!["run", "stop"]),
-            resolution in prop::option::of(prop::sample::select(vec!["succeeded", "failed"])),
-            allocated in any::<bool>(),
-        ) {
-            let value = scheduling_readback(
-                ResourceScheduling::default(),
-                attempt,
-                desired,
-                resolution,
-                allocated,
-            );
-            let pending = attempt == Some("accepted")
-                && desired == "run"
-                && resolution.is_none()
-                && !allocated;
-            let expected_state = if allocated {
-                "allocated"
-            } else if pending {
-                "pending"
-            } else {
-                "released"
-            };
-            prop_assert_eq!(value["state"].as_str(), Some(expected_state));
-            prop_assert_eq!(
-                value["pendingReason"].as_str(),
-                if pending { Some("cause_unobserved") } else { None }
-            );
+    }
+
+    #[test]
+    fn readback_is_exact_for_every_reservation_and_attempt_cut() {
+        for attempt in [
+            None,
+            Some("accepted"),
+            Some("running"),
+            Some("failed"),
+            Some("orphaned"),
+        ] {
+            for desired in ["run", "cancelled"] {
+                for result in [None, Some("failed"), Some("orphaned")] {
+                    for reservation in [
+                        None,
+                        Some(ReservationState::Active),
+                        Some(ReservationState::Released),
+                        Some(ReservationState::HeldOrphaned),
+                    ] {
+                        for allocated in [false, true] {
+                            let value = scheduling_readback(
+                                ResourceScheduling::default(),
+                                attempt,
+                                desired,
+                                result,
+                                allocated,
+                                reservation,
+                            );
+                            let expected = match (attempt, desired, result, reservation, allocated)
+                            {
+                                (
+                                    Some("accepted"),
+                                    "run",
+                                    None,
+                                    Some(ReservationState::Active),
+                                    false,
+                                ) => Some("pending"),
+                                (
+                                    Some("accepted" | "running"),
+                                    _,
+                                    None,
+                                    Some(ReservationState::Active),
+                                    false,
+                                ) => Some("reserved"),
+                                (
+                                    Some("accepted" | "running"),
+                                    _,
+                                    None,
+                                    Some(ReservationState::Active),
+                                    true,
+                                ) => Some("allocated"),
+                                (
+                                    Some("failed"),
+                                    _,
+                                    Some("failed"),
+                                    Some(ReservationState::Released),
+                                    false,
+                                ) => Some("released"),
+                                (
+                                    Some("orphaned"),
+                                    _,
+                                    Some("orphaned"),
+                                    Some(ReservationState::HeldOrphaned),
+                                    _,
+                                ) => Some("held_orphaned"),
+                                _ => None,
+                            };
+                            assert_eq!(value["state"].as_str(), expected);
+                            assert_eq!(value.is_null(), expected.is_none());
+                            assert_eq!(
+                                value["pendingReason"].as_str(),
+                                (expected == Some("pending")).then_some("cause_unobserved")
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }

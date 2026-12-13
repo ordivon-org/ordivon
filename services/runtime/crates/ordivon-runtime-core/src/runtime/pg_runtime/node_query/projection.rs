@@ -35,7 +35,7 @@ impl PgRuntime {
         let desired: String = r.get(5);
         // List stays row-local and never authorizes an effect. Reuse the
         // same lifecycle relation as get/observe for its bounded page.
-        let reservation_state: Option<String> = r.get(18);
+        let reservation = crate::pg_admission::PgAdmissionStore::reservation_from_row(r);
         let lifecycle = || {
             Some(crate::PgJobSnapshot {
                 job_id: r.get(0),
@@ -45,7 +45,7 @@ impl PgRuntime {
                 attempt_id: r.get::<_, Option<String>>(7)?,
                 attempt_state: attempt_state.clone()?,
                 termination_intent: r.get::<_, Option<String>>(9)?,
-                reservation_state: reservation_state.clone()?,
+                reservation_state: reservation?.as_db().to_owned(),
                 result_digest: r.get(19),
                 started_at_ms: r.get(11),
                 finished_at_ms: r.get(12),
@@ -65,7 +65,8 @@ impl PgRuntime {
                     attempt_state.as_deref(),
                     &desired,
                     resolution.as_deref(),
-                    r.get::<_, bool>(16),
+                    r.get::<_, Option<&str>>("allocation_state") == Some("active"),
+                    reservation,
                 )
             });
         Ok(json!({

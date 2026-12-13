@@ -69,7 +69,14 @@ impl Model {
                     return Reply::Blocked;
                 }
                 self.terminal = Some(state);
-                self.events.push(("PROCESS_EXITED", 100));
+                self.events.push((
+                    if state == "orphaned" {
+                        "RESERVATION_HELD_ORPHANED"
+                    } else {
+                        "PROCESS_EXITED"
+                    },
+                    100,
+                ));
                 self.events.push(("JOB_TERMINAL", 100));
                 Reply::Committed
             }
@@ -146,7 +153,7 @@ fn concurrent_history_oracle_rejects_two_terminal_winners_and_stale_cas() {
     assert!(!valid.is_empty());
     assert!(valid.iter().all(|m| m.events
         == [
-            ("PROCESS_EXITED", 100),
+            ("RESERVATION_HELD_ORPHANED", 100),
             ("JOB_TERMINAL", 100),
             ("STOP_REQUESTED", 10)
         ]));
@@ -265,6 +272,14 @@ fn check(
         snapshot.finished_at_ms,
         model.terminal.map(|_| input.created_at_ms + 100)
     );
+    let active = scratch
+        .admin
+        .query(PgAdmissionStore::ACTIVE_ALLOCATIONS_SQL, &[])
+        .unwrap();
+    assert_eq!(
+        active.len(),
+        usize::from(matches!(model.terminal, None | Some("orphaned")))
+    );
     let rows = scratch.admin.query(
         "SELECT event_sequence,event_type,observed_at_ms FROM job_events WHERE job_id=$1 ORDER BY event_sequence",
         &[&input.job_id],
@@ -362,6 +377,7 @@ fn race<const N: usize>(dsn: &str, ops: [Op; N]) -> (usize, usize) {
         setup.admit(&input).unwrap(),
         PgAdmissionOutcome::Created(input.job_id.clone())
     );
+    allocate_fixture(&mut scratch, &input);
     check(&mut scratch, &mut reader, &input, &Model::default());
 
     let proposal = input.clone();

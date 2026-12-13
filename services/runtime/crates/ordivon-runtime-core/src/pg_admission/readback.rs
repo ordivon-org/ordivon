@@ -14,6 +14,13 @@ pub enum PgAdmissionObservation {
 }
 
 impl PgAdmissionStore {
+    // A Job can be terminal while its original lease is still charged.
+    // Both preflight and the locked grant query this same set of roots.
+    pub(crate) const ACTIVE_ALLOCATIONS_SQL: &str =
+        "SELECT x.owner,x.resources_json,x.attempt_id,x.workspace_access_json,j.workspace_id
+        FROM job_allocations x JOIN attempts a ON a.attempt_id=x.attempt_id
+        JOIN jobs j ON j.job_id=a.job_id WHERE x.state='active'";
+
     pub fn observe_admission(
         &mut self,
         i: &PgAdmissionInput,
