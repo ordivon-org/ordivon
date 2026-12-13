@@ -54,6 +54,7 @@ pub(super) struct PgInspection {
     #[serde(flatten)]
     inspection: RuntimeJobInspection,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-ordivon-if-non-null-input" = "artifactRead"))]
     artifact_read: Option<Selection>,
 }
 

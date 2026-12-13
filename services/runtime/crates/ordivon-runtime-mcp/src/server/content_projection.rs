@@ -203,6 +203,7 @@ mod tests {
                 None,
                 Some(&inputs),
                 Some(keys),
+                None,
             )
             .into_iter()
             .filter(|m| m.missing_inputs.as_ref().is_some_and(Vec::is_empty))

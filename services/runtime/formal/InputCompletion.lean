@@ -44,4 +44,51 @@ theorem unchanged_tie (m : Action → Keys Key) (a b : Action) (hne : a ≠ b)
 #print axioms unique_iff
 #print axioms minimal_matches
 #print axioms unchanged_tie
+
+inductive Source (K : Type v) where
+  | guaranteed
+  | ifNonNull (input : K)
+  | absent
+
+variable {Field : Type u}
+def requiredFor (base : Keys Key) (rule : Field → Source Key) (goal : Keys Field) : Keys Key :=
+  fun k => base k ∨ ∃ f, goal f ∧ rule f = .ifNonNull k
+
+def provides (rule : Field → Source Key) (nonNull : Keys Key) (f : Field) : Prop :=
+  match rule f with
+  | .guaranteed => True
+  | .ifNonNull k => nonNull k
+  | .absent => False
+
+theorem lower_iff (base nonNull : Keys Key) (rule : Field → Source Key) (goal : Keys Field) :
+    (Covers base nonNull ∧ Covers goal (provides rule nonNull)) ↔
+    ((∀ f, goal f → rule f ≠ .absent) ∧ Covers (requiredFor base rule goal) nonNull) := by
+  constructor
+  · rintro ⟨hb, hg⟩
+    constructor
+    · intro f hf ha
+      have h := hg f hf
+      unfold provides at h
+      rw [ha] at h
+      exact h
+    · rintro k (hk | ⟨f, hf, he⟩)
+      · exact hb k hk
+      · simpa [provides, he] using hg f hf
+  · rintro ⟨valid, h⟩
+    refine ⟨fun k hk => h k (.inl hk), ?_⟩
+    intro f hf
+    unfold provides
+    cases e : rule f with
+    | guaranteed => trivial
+    | absent => exact (valid f hf e).elim
+    | ifNonNull k => exact h k (.inr ⟨f, hf, e⟩)
+
+theorem available_is_not_supplied :
+    ∃ (rule : Unit → Source Unit) (goal : Keys Unit),
+      Covers (requiredFor (fun _ => False) rule goal) (fun _ => True) ∧
+      ¬ Covers goal (provides rule (fun _ => False)) :=
+  ⟨fun _ => .ifNonNull (), fun _ => True, fun _ _ => trivial, fun h => h () trivial⟩
+
+#print axioms lower_iff
+#print axioms available_is_not_supplied
 end InputCompletion
