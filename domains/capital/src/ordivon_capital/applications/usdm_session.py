@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import asdict
 from decimal import Decimal as D
 
@@ -15,7 +16,7 @@ from ordivon_capital.accounting.substrate import (
     LedgerApplyStatus,
     stable_accounting_id,
 )
-from ordivon_capital.risk.risk_limit_evaluation import reinvested_budget
+from ordivon_capital.risk.risk_limit_evaluation import opening_capacity, reinvested_budget
 from ordivon_capital.trading.usdm_protocol import (
     OPEN,
     TERMINAL,
@@ -99,6 +100,7 @@ CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_sessions(
  scope text PRIMARY KEY, origin bigint NOT NULL, cursor_ms bigint NOT NULL,
  seed numeric(39,0) NOT NULL, phase text NOT NULL);
 ALTER TABLE ordivon_capital.usdm_sessions ADD COLUMN IF NOT EXISTS reinvestable_minor numeric(39,0);
+ALTER TABLE ordivon_capital.usdm_sessions ADD COLUMN IF NOT EXISTS checkpoint jsonb;
 CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_orders(
  scope text NOT NULL REFERENCES ordivon_capital.usdm_sessions, cid text NOT NULL,
  terms jsonb NOT NULL, status text NOT NULL, oid text, executed text, cancel_claimed boolean NOT NULL DEFAULT false,
@@ -129,7 +131,7 @@ def session_status(dsn):
             return {"phase": "EMPTY"}
         row = db.execute(
             """
-            SELECT phase,cursor_ms,reinvestable_minor,EXISTS(
+            SELECT phase,cursor_ms,reinvestable_minor,checkpoint,EXISTS(
                 SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objsubid=1 AND granted
                 AND mode='ExclusiveLock' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
                 AND classid=%s AND objid=%s),
@@ -141,7 +143,19 @@ def session_status(dsn):
         ).fetchone()
         if not row:
             return {"phase": "EMPTY"}
-        phase, cursor, net, owned, unknown, pending = row
+        phase, cursor, net, details, owned, unknown, pending = row
+        details = details or {}
+        reasons = details.get("reasons", [])
+        if (
+            owned
+            and phase in ("OPEN", "READY")
+            and not -1000 <= time.time_ns() // 1000000 - cursor <= 90000
+        ):
+            phase = "RECONCILE"
+            reasons = ["STALE_CHECKPOINT"]
+        current = owned and phase == "READY" and not unknown and not pending
+        if not current:
+            net = None
         return dict(
             phase=phase if owned else "DISCONNECTED",
             cursorMs=cursor,
@@ -149,6 +163,14 @@ def session_status(dsn):
             reinvestableMinor=int(net) if net is not None and owned and phase == "READY" else None,
             unknownOrders=unknown,
             pendingFills=pending,
+            reasons=reasons,
+            openCapacityUSDT=details.get("capacity") if current else None,
+            availableWithinBudgetUSDT=details.get("available") if current else None,
+            positions=details.get("positions") if current else None,
+            confirmedFills=details.get("fills"),
+            feesMinor=details.get("fees_minor"),
+            realizedMinor=details.get("realized_minor"),
+            fundingMinor=details.get("funding_minor"),
         )
 
 
@@ -480,9 +502,32 @@ class Session:
                 reasons.append("CLOCK_RECHECK_REQUIRED")
             phase = "RECONCILE" if reasons else "OPEN" if opened else "READY"
             watermark = last if reasons else snap.ts
+            details = {
+                k: view[k]
+                for k in ("positions", "fills", "fees_minor", "realized_minor", "funding_minor")
+            }
+            details["reasons"] = reasons
+            if self.live and phase == "READY":
+                budget = opening_capacity(
+                    self.limit,
+                    view["reinvestable_minor"],
+                    snap.positions,
+                    snap.entries,
+                    self.venue.marks,
+                )
+                details.update(
+                    capacity=canonical(str(budget)),
+                    available=canonical(str(max(D(0), min(budget, self.venue.available)))),
+                )
             db.execute(
-                "UPDATE ordivon_capital.usdm_sessions SET phase=%s,cursor_ms=%s,reinvestable_minor=%s WHERE scope=%s",
-                (phase, watermark, view["reinvestable_minor"] if not reasons else None, self.scope),
+                "UPDATE ordivon_capital.usdm_sessions SET phase=%s,cursor_ms=%s,reinvestable_minor=%s,checkpoint=%s WHERE scope=%s",
+                (
+                    phase,
+                    watermark,
+                    view["reinvestable_minor"] if not reasons else None,
+                    Jsonb(details),
+                    self.scope,
+                ),
             )
             return pos, dict(
                 view, phase=phase, reasons=reasons, unknown=unknown, cursor_ms=watermark

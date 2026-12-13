@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+capital="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(git -C "$capital" rev-parse --show-toplevel)"
+rev="$(git -C "$capital" rev-parse HEAD)"
+prefix=/opt/ordivon/capital-agent
+unit=ordivon-capital-usdm-observe.service
+release="$prefix/releases/$rev"
+install -d -m 0755 "$prefix/releases"
+if [[ ! -e "$release" ]]; then
+    mkdir "$release"
+    git -C "$root" archive "$rev" -- domains/capital/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit} \
+        platform/network/consumers/finance/config | tar -xC "$release"
+    echo "$rev" > "$release/domains/capital/REVISION"
+fi
+cd "$release/domains/capital"
+uv sync --locked --no-dev --group research --python "$(readlink -f "$capital/.venv/bin/python")"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import psycopg, sklearn, pyarrow, ordivon_capital.applications.usdm_session'
+UV_OFFLINE=1 bash scripts/run-usdm-account-session --help >/dev/null
+test -r /etc/ordivon-capital-usdm/observer.conf
+test -r /etc/ordivon-capital-usdm/reader.conf
+install -m 0644 "infra/systemd/$unit" "/etc/systemd/system/$unit"
+ln -s "$release" "$prefix/new-$$"
+mv -Tf "$prefix/new-$$" "$prefix/current"
+systemctl daemon-reload
+systemd-analyze verify "$unit"
+systemctl enable "$unit"
+systemctl restart "$unit"

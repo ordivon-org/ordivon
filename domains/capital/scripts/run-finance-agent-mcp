@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 capital="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -z "${ORDIVON_CAPITAL_USDM_PG_DSN:-}" && -r /etc/ordivon-capital-usdm/reader.conf ]]; then
+    set -a
+    source /etc/ordivon-capital-usdm/reader.conf
+    set +a
+fi
 export ORDIVON_FINANCE_OBSERVATIONS="${ORDIVON_FINANCE_OBSERVATIONS:-/var/lib/ordivon-finance-agent/binance-observations.json}"
 exec "${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" "$capital/tools/finance_agent_mcp.py"

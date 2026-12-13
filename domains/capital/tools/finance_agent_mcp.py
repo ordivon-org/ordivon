@@ -42,6 +42,14 @@ class UsdmRecovery(BaseModel):
     unknownOrders: int | None = None
     pendingFills: int | None = None
     reinvestableMinor: int | None = None
+    reasons: list[str] = Field(default_factory=list)
+    openCapacityUSDT: str | None = None
+    availableWithinBudgetUSDT: str | None = None
+    positions: dict[str, str] | None = None
+    confirmedFills: int | None = None
+    feesMinor: int | None = None
+    realizedMinor: int | None = None
+    fundingMinor: int | None = None
     financialWrites: Literal[False] = False
     resume: Literal[
         "CONFIGURE_PG", "CHECK_PG", "BOOTSTRAP_FLAT", "RECONNECT_AND_RECONCILE", "OBSERVE_OWNER"
