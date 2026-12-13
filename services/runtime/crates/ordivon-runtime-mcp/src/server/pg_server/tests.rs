@@ -269,6 +269,7 @@ mod pg_operation_contract_tests {
                                 effects: vec![PgEffect::Read],
                                 missing_inputs: Some(required_inputs.clone()),
                                 required_inputs,
+                                non_null_input_by_success_key: Default::default(),
                             }
                         })
                         .collect();
@@ -356,7 +357,7 @@ mod pg_operation_contract_tests {
                 };
                 classes[index] += 1;
                 for _ in 0..2 {
-                    let rows = pg_effect_matches(&route, &budget, None, bindings.as_ref(), None);
+                    let rows = pg_effect_matches(&route, &budget, None, bindings.as_ref(), None, None);
                     assert_eq!(
                         Choice::from_matches(&rows),
                         choice,
@@ -413,7 +414,7 @@ mod pg_operation_contract_tests {
         use std::collections::BTreeSet;
 
         let within = |tools: &[rmcp::model::Tool], budget: &BTreeSet<PgEffect>| {
-            pg_effect_matches(tools, budget, None, None, None)
+            pg_effect_matches(tools, budget, None, None, None, None)
         };
         let mut tools = PgRuntimeServer::catalog_for_route(true, false);
         let read = BTreeSet::from([PgEffect::Read]);
@@ -499,6 +500,7 @@ mod pg_operation_contract_tests {
                 None,
                 None,
                 Some(&BTreeSet::from([field.to_owned()])),
+                None,
             )
             .is_empty()
         };
@@ -575,7 +577,7 @@ mod pg_operation_contract_tests {
                 .map(|(_, tool)| tool.clone())
                 .collect();
             let run = |success: &BTreeSet<String>| {
-                pg_effect_matches(&surface, &read, None, Some(&keys), Some(success))
+                pg_effect_matches(&surface, &read, None, Some(&keys), Some(success), None)
             };
             let rows = run(&BTreeSet::new());
             let choice = Choice::from_matches(&rows);
@@ -655,4 +657,129 @@ fn stable_templates_do_not_share_caller_or_route_mutations() {
     assert!(!local.iter().any(|t| t.name == "release.apply"));
     assert_eq!(ready.iter().find(find).unwrap().meta, old.meta);
     assert!(old.meta.is_some());
+}
+
+#[test]
+fn goal_key_query_is_distinct_from_a_success_guarantee() {
+    use serde_json::json;
+    let mut q = json!({
+        "projection":"selection", "effectBudget":["read"],
+        "availableInputKeys":["workspaceId"],
+        "goalSuccessKeys":["closeProposal"]
+    });
+    let parse = |q| serde_json::from_value::<super::PgDescribeRequest>(q);
+    parse(q.clone()).expect("native conditional output goal");
+    q["goalSuccessKeys"] = json!(["closeProposal", "closeProposal"]);
+    assert!(parse(q.clone()).is_err());
+    q["goalSuccessKeys"] = json!([true]);
+    assert!(parse(q).is_err());
+}
+
+#[test]
+fn goal_key_coverage_is_derived_from_visible_typed_schemas() {
+    use super::{pg_effect_matches, PgEffect, PgInputKeyCompletion, PgInputKeySelection};
+    use std::collections::BTreeSet;
+    let read = BTreeSet::from([PgEffect::Read]);
+    let keyset = |k: &str| BTreeSet::from([k.to_owned()]);
+    for (operation, base, input, goal) in [
+        (
+            "workspace.get",
+            "workspaceId",
+            "closeIntent",
+            "closeProposal",
+        ),
+        ("job.get", "jobId", "artifactRead", "artifactRead"),
+    ] {
+        let mut tool = PgRuntimeServer::catalog()
+            .into_iter()
+            .find(|t| t.name == operation)
+            .unwrap();
+        tool.name = "operation_0".into();
+        tool.description = None;
+        tool.annotations = None;
+        let required = keyset(goal);
+        let route = std::slice::from_ref(&tool);
+        assert!(pg_effect_matches(route, &read, None, None, Some(&required), None).is_empty());
+        assert!(
+            pg_effect_matches(route, &read, None, None, Some(&required), Some(&required))
+                .is_empty()
+        );
+        assert!(pg_effect_matches(&[], &read, None, None, None, Some(&required)).is_empty());
+        assert!(
+            pg_effect_matches(route, &BTreeSet::new(), None, None, None, Some(&required))
+                .is_empty()
+        );
+        assert!(
+            pg_effect_matches(route, &read, None, None, None, Some(&keyset("error"))).is_empty()
+        );
+        assert!(
+            pg_effect_matches(route, &read, None, None, None, Some(&keyset("kind"))).is_empty()
+        );
+        for mask in 0u8..4 {
+            let (have, missing): (BTreeSet<_>, BTreeSet<_>) = [base, input]
+                .into_iter()
+                .map(str::to_owned)
+                .partition(|s| mask & if s == base { 1 } else { 2 } != 0);
+            let old = pg_effect_matches(route, &read, None, Some(&have), None, None);
+            assert!(!serde_json::to_value(&old[0])
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("nonNullInputBySuccessKey"));
+            let rows = pg_effect_matches(route, &read, None, Some(&have), None, Some(&required));
+            let [m] = rows.as_slice() else {
+                panic!("{operation} {mask}")
+            };
+            assert_eq!(
+                m.non_null_input_by_success_key.as_ref().unwrap()[goal],
+                input
+            );
+            assert_eq!(
+                m.missing_inputs
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+                missing
+            );
+            if mask == 3 {
+                assert!(matches!(
+                    PgInputKeySelection::from_matches(&rows),
+                    PgInputKeySelection::UniqueKeyMatch { .. }
+                ));
+            } else {
+                let alternatives = PgInputKeyCompletion::alternatives(&rows).unwrap();
+                assert_eq!(alternatives.len(), 1);
+                assert_eq!(
+                    alternatives[0].add_input_keys,
+                    missing.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                );
+            }
+        }
+        std::sync::Arc::make_mut(&mut tool.input_schema)
+            .get_mut("properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(input);
+        assert!(pg_effect_matches(&[tool], &read, None, None, None, Some(&required)).is_empty());
+    }
+}
+
+#[test]
+fn goal_key_schema_accepts_plain_legacy_rows() {
+    let desc = PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "runtime.describe")
+        .unwrap();
+    let schema = desc.output_schema.unwrap();
+    let item = &schema["properties"]["effectMatches"]["items"];
+    let field = "nonNullInputBySuccessKey";
+    assert!(item["properties"].get(field).is_some());
+    assert!(!item["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k == field));
 }

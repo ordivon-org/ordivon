@@ -41,6 +41,7 @@ pub(super) struct WorkspaceInspection {
     observation: PgWorkspaceGetResult,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(with = "CloseProposal")]
+    #[schemars(extend("x-ordivon-if-non-null-input" = "closeIntent"))]
     close_proposal: Option<CloseProposal>,
 }
 
