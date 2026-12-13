@@ -220,7 +220,7 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         cargo = by_ecosystem["cargo"]
         self.assertEqual(
             set(cargo["directories"]),
-            {"/services/harness", "/services/runtime", "/domains/game"},
+            {"/services/harness", "/services/runtime", "/domains/game", "/capabilities/media/native-parquet"},
         )
         self.assertEqual(
             cargo["groups"]["same-dependency"], {"group-by": "dependency-name"}
