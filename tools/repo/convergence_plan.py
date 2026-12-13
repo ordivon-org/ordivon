@@ -24,10 +24,16 @@ DEPENDENCY_PATH = Path(__file__).with_name("dependency_contracts.toml")
 ROOT_TASKS_PATH = Path(__file__).resolve().parents[2] / "mise.toml"
 
 
-# Finite readset for this Owner's positive readiness witness, not a repository-wide gate.
+# gatewayOwnerObservationFormal drives the whole gateway:formal:verify suite.
+# Keep its inputs independent of worktree existence: a deleted model or
+# counterexample must select the same checker as a modification.
 _GATEWAY_OBSERVATION_INPUTS = {
-    *("services/gateway/formal/GatewayOwnerObservationR1" + ext for ext in
-      (".tla", ".cfg", ".unsafe.cfg", ".reachability.cfg")),
+    *(f"services/gateway/formal/Gateway{model}R1{ext}"
+      for model in ("Routing", "OwnerObservation", "CapabilityAuthz",
+                    "HostCutover", "AgentWorkspaceBinding")
+      for ext in (".tla", ".cfg", ".unsafe.cfg", ".reachability.cfg")),
+    "services/gateway/formal/GatewayCapabilityAuthzR1.unsafe-obligation.cfg",
+    "services/gateway/formal/GatewayHostCutoverR1.bearer-unsafe.cfg",
     "services/gateway/formal/check_owner_status_contract.py",
     "services/gateway/src/ordivon_gateway/logic/capability_projection.py",
     "services/gateway/src/ordivon_gateway/logic/runtime_status.py",
