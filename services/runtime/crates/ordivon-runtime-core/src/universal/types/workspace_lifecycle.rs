@@ -37,6 +37,13 @@ pub struct CompactWorkspaceOpenResult {
 /// A witness does not authorize release or substitute for source CAS.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    {"properties":{"activityGeneration":{"const":0},"lastCreatedMs":{"type":"null"}}},
+    {"required":["lastCreatedMs"],"properties":{
+        "activityGeneration":{"minimum":1,"maximum":i64::MAX},
+        "lastCreatedMs":{"type":"integer","minimum":0,"maximum":i64::MAX}
+    }}
+]))]
 pub struct WorkspaceAge24Fence {
     pub created_ms: u128,
     pub activity_generation: i64,
@@ -45,6 +52,11 @@ pub struct WorkspaceAge24Fence {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("anyOf" = [
+    {"properties":{"age24Fence":{"type":"null"}}},
+    {"required":["expectedSourceStateDigest"],
+     "properties":{"expectedSourceStateDigest":{"type":"string"}}}
+]))]
 pub struct WorkspaceCloseRequest {
     #[schemars(range(min = 1, max = 1), extend("const" = 1))]
     #[serde(default = "default_schema_version")]
@@ -58,6 +70,7 @@ pub struct WorkspaceCloseRequest {
     #[serde(default)]
     pub consumer_released: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 71, max = 71), regex(pattern = r"^sha256:[0-9a-f]{64}$"))]
     pub expected_source_state_digest: Option<String>,
     /// Optional PG-native admission-generation CAS. With explicit consumer release,
     /// only the age threshold is retired; source and generation CAS still apply.
@@ -112,6 +125,14 @@ pub enum WorkspaceClosureDisposition {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, JsonSchema, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    {"properties":{"closureDisposition":{"const":"removed"},"removed":{"const":true},
+                   "sourceStateDigest":{"type":"string"}},"required":["sourceStateDigest"]},
+    {"properties":{"closureDisposition":{"const":"already_closed"},"removed":{"const":false}}},
+    {"properties":{"closureDisposition":{"const":"already_absent"},"removed":{"const":false}},
+     "not":{"required":["sourceStateDigest"]}},
+    {"properties":{"closureDisposition":{"const":"recovered_missing"}}}
+]))]
 pub struct WorkspaceCloseResult {
     pub workspace_id: String,
     /// Compatibility flag: true only when this call physically removed the Workspace.
@@ -119,5 +140,6 @@ pub struct WorkspaceCloseResult {
     /// How Runtime proved or completed the closed state.
     pub closure_disposition: WorkspaceClosureDisposition,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 71, max = 71), regex(pattern = r"^sha256:[0-9a-f]{64}$"))]
     pub source_state_digest: Option<String>,
 }

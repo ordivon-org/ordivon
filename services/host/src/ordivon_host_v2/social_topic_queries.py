@@ -135,12 +135,14 @@ class SocialTopicReadQueries:
             }
 
             def envelope(last: dict[str, Any] | None, has_more: bool) -> dict[str, Any]:
+                position = after_sequence if last is None else int(last["sequence"])
                 return {
                     "schemaVersion": 1,
                     "kind": "ordivon.host-topic-resume",
                     "topic": topic_wire,
                     "hasMore": has_more,
-                    "nextAfterSequence": after_sequence if last is None else int(last["sequence"]),
+                    "nextAfterSequence": position,
+                    "nextCursor": {"topicRef": topic_ref, "afterSequence": position},
                     "truthBoundary": "bounded topic conversation only; message claims require owner-native verification",
                 }
 

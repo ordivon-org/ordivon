@@ -15,6 +15,7 @@ from .contracts import (
     CapabilityResolution,
     CapabilityRoute,
     CapabilitySearchProjection,
+    ExecutionInspection,
     ExecutionObservation,
     ExecutionReceipt,
     ExecutionResolution,
@@ -54,6 +55,12 @@ class GatewayService:
         self._execution_observations = ExecutionObservationMethods(caller, self._routes)
         self._runtime_release = RuntimeReleaseProxy(caller)
         self._host_continuity = HostContinuityAdapter(caller)
+
+    def execution_owner(self, capability: str) -> str:
+        route = self._routes.get(capability)
+        if route is None or route.category != "execution" or route.owner_tool != "workspace.exec":
+            raise GatewayError("unknown execution capability")
+        return route.owner_id
 
     async def aclose(self) -> None:
         """Close only process-owned upstream transports, never Owner Jobs."""
@@ -180,6 +187,18 @@ class GatewayService:
     async def execution_resolve(self, *, capability: str, request_id: str) -> ExecutionResolution:
         return await self._execution_observations.execution_resolve(
             capability=capability, request_id=request_id
+        )
+
+    async def execution_inspect(
+        self,
+        operation_ref: str,
+        *,
+        capability: str | None = None,
+        request_id: str | None = None,
+        workspace_id: str | None = None,
+    ) -> ExecutionInspection:
+        return await self._execution_observations.execution_inspect(
+            operation_ref, capability=capability, request_id=request_id, workspace_id=workspace_id
         )
 
     async def execution_get(

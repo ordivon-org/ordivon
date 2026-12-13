@@ -1022,7 +1022,7 @@ fn workspace_content_parent_symlink_swap_never_reads_outside_root() {
 }
 
 #[test]
-fn workspace_content_reads_exact_verified_png_bytes() {
+fn workspace_content_evidence_is_bound_to_the_extension_and_signature() {
     let sandbox = Sandbox::new("workspace-content-png");
     let source = sandbox.root.join("source");
     init_git_repo(&source);
@@ -1039,26 +1039,49 @@ fn workspace_content_reads_exact_verified_png_bytes() {
     .unwrap();
     let workspace = config.workspace_path("workspace-content-png");
     fs::create_dir_all(workspace.join("out")).unwrap();
-    let png = b"\x89PNG\r\n\x1a\nverified-pixels";
-    fs::write(workspace.join("out/view.png"), png).unwrap();
-    let expected_digest = sha256_bytes(png);
-
-    let read = read_workspace_content(
-        &config,
-        &WorkspaceContentRequest {
-            schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
-            workspace_id: "workspace-content-png".to_string(),
-            relative_path: "out/view.png".to_string(),
-            expected_digest: expected_digest.clone(),
-            max_bytes: 1024,
-        },
-    )
+    let png = hex::decode(concat!(
+        "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000",
+        "000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082"
+    ))
     .unwrap();
-
-    assert_eq!(read.bytes, png);
-    assert_eq!(read.metadata.digest, expected_digest);
-    assert_eq!(read.metadata.media_type, "image/png");
-    assert_eq!(read.metadata.byte_length, png.len() as u64);
+    // A JPEG signature alone suffices for this contract. No decoded-pixel claim.
+    let jpeg_header = &[0xff, 0xd8, 0xff];
+    for (name, bytes, expected) in [
+        ("pixel.png", png.as_slice(), Some("image/png")),
+        ("header.JPG", jpeg_header, Some("image/jpeg")),
+        ("header.jpeg", jpeg_header, Some("image/jpeg")),
+        ("renamed.png", jpeg_header, None),
+        ("renamed.jpg", png.as_slice(), None),
+        ("renamed.bin", png.as_slice(), None),
+        ("short.jpg", &jpeg_header[..2], None),
+        ("short.png", &png[..7], None),
+    ] {
+        let path = format!("out/{name}");
+        fs::write(workspace.join(&path), bytes).unwrap();
+        let digest = sha256_bytes(bytes);
+        let result = read_workspace_content(
+            &config,
+            &WorkspaceContentRequest {
+                schema_version: UNIVERSAL_EXEC_SCHEMA_VERSION,
+                workspace_id: "workspace-content-png".to_string(),
+                relative_path: path,
+                expected_digest: digest.clone(),
+                max_bytes: 1024,
+            },
+        );
+        let Some(mime) = expected else {
+            assert_eq!(result.unwrap_err().field.as_deref(), Some("relativePath"));
+            continue;
+        };
+        let read = result.unwrap();
+        assert_eq!(read.bytes, bytes);
+        assert_eq!(read.metadata.digest, digest);
+        assert_eq!(read.metadata.byte_length, bytes.len() as u64);
+        assert_eq!(read.metadata.media_type.as_str(), mime);
+        let wire = serde_json::to_value(&read.metadata).unwrap();
+        assert_eq!(wire["mediaType"], mime);
+        assert_eq!(wire["imageHeaderEvidence"], "EXTENSION_AND_SIGNATURE");
+    }
 }
 
 #[test]

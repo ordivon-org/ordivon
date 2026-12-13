@@ -7,7 +7,7 @@ from uuid import UUID
 from mcp.server import MCPServer
 
 from .collaboration_inputs import TopicInput
-from .mcp_domain_errors import _project_domain_errors
+from .mcp_domain_errors import _project_domain_errors, bound_sequence
 from .social_contracts import (
     TopicCursorResponse,
     TopicListResponse,
@@ -15,7 +15,7 @@ from .social_contracts import (
     TopicResumeResponse,
 )
 from .social_store import SocialStore
-from .wire_common import ExactCursorWire, NonnegativeHostInteger
+from .wire_common import ExactCursorWire, NonnegativeHostInteger, TopicContinuation
 
 
 def register_topic_tools(
@@ -106,10 +106,9 @@ def register_topic_tools(
     @_project_domain_errors
     def topic_resume(
         topicRef: str,
-        afterSequence: ExactCursorWire = 0,
+        afterSequence: ExactCursorWire | TopicContinuation = 0,
         limit: int = 50,
         maxBytes: int = 524_288,
     ) -> TopicResumeResponse:
-        return social.resume_topic(
-            topicRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
-        )
+        position = bound_sequence(afterSequence, "topicRef", topicRef)
+        return social.resume_topic(topicRef, after_sequence=position, limit=limit, max_bytes=maxBytes)

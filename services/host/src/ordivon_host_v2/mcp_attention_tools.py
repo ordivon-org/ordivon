@@ -13,8 +13,8 @@ from .attention_contracts import (
     SubscriptionResponse,
 )
 from .attention_store import AttentionStore
-from .mcp_domain_errors import _project_domain_errors
-from .wire_common import ExactCursorWire
+from .mcp_domain_errors import _project_domain_errors, bound_sequence
+from .wire_common import AttentionContinuation, ExactCursorWire
 
 
 def register_attention_tools(
@@ -83,23 +83,24 @@ def register_attention_tools(
     @mcp.tool(name="attention.delta")
     @_project_domain_errors
     def attention_delta(
-        actorRef: str, afterSequence: ExactCursorWire, limit: int = 100, maxBytes: int = 262_144
+        actorRef: str,
+        afterSequence: ExactCursorWire | AttentionContinuation,
+        limit: int = 100,
+        maxBytes: int = 262_144,
     ) -> AttentionDeltaResponse:
-        return attention.delta(
-            actorRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
-        )
+        position = bound_sequence(afterSequence, "actorRef", actorRef)
+        return attention.delta(actorRef, after_sequence=position, limit=limit, max_bytes=maxBytes)
 
     @mcp.tool(name="attention.reentry")
     @_project_domain_errors
     def attention_reentry(
         actorRef: str,
-        afterSequence: ExactCursorWire | None = None,
+        afterSequence: ExactCursorWire | AttentionContinuation | None = None,
         limit: int = 100,
         maxBytes: int = 262_144,
     ) -> AttentionReentryResponse:
-        return attention.reentry(
-            actorRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
-        )
+        position = None if afterSequence is None else bound_sequence(afterSequence, "actorRef", actorRef)
+        return attention.reentry(actorRef, after_sequence=position, limit=limit, max_bytes=maxBytes)
 
     @mcp.tool(name="attention.ack")
     @_project_domain_errors

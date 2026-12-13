@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import time
 
-from anc_canonical import JsonValue, validate_json_value
+from anc_canonical import CanonicalError, JsonValue, validate_digest, validate_json_value
 
 from .gateway_observation import gateway_field, validate_job_outcome
 from .mcp_http_client import HarnessMcpClient
 from .runtime_port import HarnessRuntimeErrorDetail
 
 
+_RUNTIME_OWNERS = ('runtime.linux', 'runtime.windows', 'runtime.harness')
 _RUNTIME_OWNER_TOOLS = {
     'execution.submit': ('workspace.exec',),
     'execution.resolve': ('job.list',),
@@ -134,7 +136,7 @@ class GatewayExecutionPort:
             detail = None
             if (
                 isinstance(payload, dict)
-                and payload.get('gatewayOwnerId') in ('runtime.linux', 'runtime.windows', 'runtime.harness')
+                and payload.get('gatewayOwnerId') in _RUNTIME_OWNERS
                 and payload.get('gatewayOwnerTool') in _RUNTIME_OWNER_TOOLS.get(name, ())
             ):
                 detail = HarnessRuntimeErrorDetail.from_owner_wire(payload.get('error'))
@@ -304,6 +306,18 @@ class GatewayExecutionPort:
         )
 
     def read_stdout(self, result: GatewayExecutionResult, *, max_bytes: int = 1_048_576) -> str:
+        if type(max_bytes) is not int or not 1 <= max_bytes <= 1_048_576:
+            raise GatewayExecutionError('Gateway artifact maxBytes must be between 1 and 1048576')
+        capability = _required_text(result.capability, 'capability')
+        owner = 'runtime.' + capability.removeprefix('execution.')
+        native_id = _required_text(result.native_id, 'nativeId')
+        if (
+            not capability.startswith('execution.')
+            or owner not in _RUNTIME_OWNERS
+            or ':' in native_id
+            or result.operation_ref != f'ordivon-exec:v1:{owner}:{native_id}'
+        ):
+            raise GatewayExecutionError('Gateway stdout operation conflicts with capability or Job')
         stdout = [item for item in result.artifact_ids if item.endswith('.stdout')]
         if len(stdout) != 1:
             raise GatewayExecutionError(
@@ -312,21 +326,30 @@ class GatewayExecutionPort:
         artifact_id = stdout[0]
         offset = 0
         chunks: list[str] = []
+        expected_digest: str | None = None
+        hasher = hashlib.sha256()
         while True:
-            payload = self._call(
-                'artifact.read',
-                {
-                    'operationRef': result.operation_ref,
-                    'artifactId': artifact_id,
-                    'requestId': result.request_id,
-                    'capability': result.capability,
-                    'offset': offset,
-                    'maxBytes': max_bytes,
-                },
-            )
+            try:
+                payload = self._call(
+                    'artifact.read',
+                    {
+                        'operationRef': result.operation_ref,
+                        'artifactId': artifact_id,
+                        'requestId': result.request_id,
+                        'capability': result.capability,
+                        'offset': offset,
+                        'maxBytes': max_bytes,
+                    },
+                )
+            except CanonicalError as error:
+                raise GatewayExecutionError('Gateway artifact read invalid UTF-8 JSON') from error
             observed_operation = _field(payload, 'operation_ref', 'operationRef')
             if observed_operation != result.operation_ref:
                 raise GatewayExecutionError('Gateway artifact read changed operation identity')
+            if _field(payload, 'native_id', 'nativeId') != native_id:
+                raise GatewayExecutionError('Gateway artifact read changed native Job identity')
+            if _field(payload, 'owner_id', 'ownerId') != owner:
+                raise GatewayExecutionError('Gateway artifact read changed owner identity')
             observed_offset = payload.get('offset')
             if type(observed_offset) is not int or observed_offset != offset:
                 raise GatewayExecutionError('Gateway artifact read offset does not match request')
@@ -336,13 +359,33 @@ class GatewayExecutionPort:
             content = payload.get('content')
             if not isinstance(content, str):
                 raise GatewayExecutionError('Gateway artifact read omitted text content')
-            chunks.append(content)
+            data = content.encode('utf-8')
             eof = payload.get('eof')
-            if eof is True:
-                return ''.join(chunks)
+            if type(eof) is not bool:
+                raise GatewayExecutionError('Gateway artifact read invalid eof')
             next_offset = _field(payload, 'next_offset', 'nextOffset')
-            if type(next_offset) is not int or next_offset <= offset:
+            if type(next_offset) is not int or next_offset != offset + len(data):
+                raise GatewayExecutionError('Gateway artifact next offset conflicts with UTF-8 bytes')
+            if len(data) > max_bytes:
+                raise GatewayExecutionError('Gateway artifact page exceeded maxBytes')
+            if not eof and not data:
                 raise GatewayExecutionError('Gateway artifact pagination did not advance')
+
+            # Each page carries the digest of the entire retained stdout, not of its slice.
+            digest = payload.get('digest')
+            if expected_digest is None:
+                try:
+                    expected_digest = validate_digest(digest, 'artifact digest')
+                except ValueError as error:
+                    raise GatewayExecutionError('Gateway artifact digest is invalid') from error
+            elif digest != expected_digest:
+                raise GatewayExecutionError('Gateway artifact digest changed during pagination')
+            hasher.update(data)
+            chunks.append(content)
+            if eof:
+                if digest != 'sha256:' + hasher.hexdigest():
+                    raise GatewayExecutionError('Gateway stdout bytes conflict with artifact digest')
+                return ''.join(chunks)
             offset = next_offset
 
 

@@ -94,6 +94,14 @@
     {
       "name": "execution.get",
       "routeOwner": "runtime",
+      "operation": "execute",
+      "httpIngress": "verified-principal",
+      "gatewayObjectPep": "none",
+      "downstreamAuthorization": "UNKNOWN"
+    },
+    {
+      "name": "execution.inspect",
+      "routeOwner": "runtime",
       "operation": "read",
       "httpIngress": "verified-principal",
       "gatewayObjectPep": "none",

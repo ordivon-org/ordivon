@@ -185,6 +185,15 @@ impl Fixture {
         self.endpoint_with_release(principal, false)
     }
     fn endpoint_with_release(&mut self, principal: &str, qualified_release: bool) -> String {
+        self.endpoint_with_limits(principal, qualified_release, None, None)
+    }
+    fn endpoint_with_limits(
+        &mut self,
+        principal: &str,
+        qualified_release: bool,
+        ordinary: Option<&str>,
+        harness: Option<&str>,
+    ) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = listener.local_addr().unwrap();
         drop(listener);
@@ -320,6 +329,16 @@ exit 0
                     "ordivon-pg-disposable-test.timer",
                 );
         }
+        for (key, value) in [
+            ("ORDIVON_PG_ORDINARY_EFFECT_CEILING_JSON", ordinary),
+            ("ORDIVON_PG_HARNESS_EFFECT_CEILING_JSON", harness),
+        ] {
+            if let Some(raw) = value {
+                endpoint.env(key, raw);
+            } else {
+                endpoint.env_remove(key);
+            }
+        }
         self.endpoint = Some(endpoint.spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(10);
         while std::net::TcpStream::connect(bind).is_err() {
@@ -388,6 +407,120 @@ fn rpc(url: &str, method: &str, params: Value) -> Value {
     message["result"].clone()
     })
 }
+#[test]
+#[ignore = "isolated PostgreSQL with two native ingress ceilings"]
+fn pg_effect_ceiling_limits_discovery_and_direct_calls() {
+    let mut f = Fixture::new();
+    let repo = f.repo();
+    let id = "ws-ceiling-check";
+    let create = json!({"workspaceId":id,"sourceRepo":repo,"sourceRevision":"HEAD"});
+    let ro = f.endpoint_with_limits("pg-consumer", false, Some(r#"["read"]"#), None);
+    let listed = rpc(&ro, "tools/list", json!({}));
+    let tools = listed["tools"].as_array().unwrap();
+    let visible = |name: &str| tools.iter().any(|t| t["name"] == name);
+    assert!(visible("job.get") && visible("workspace.list") && visible("release.get"));
+    assert!(!visible("job.observe") && !visible("workspace.open") && !visible("workspace.exec"));
+    let wide = call(
+        &ro,
+        "runtime.describe",
+        json!({
+            "effectBudget":["read","write","createWorkspace","reserveWorkspace","releaseResource","reconcile"]
+        }),
+    );
+    let body = &wide["structuredContent"];
+    assert_eq!(body["effectCeiling"], json!(["read"]));
+    assert_eq!(body["structuredReleaseConfigured"], false);
+    assert_eq!(body["targets"][0]["executionProfiles"], json!([]));
+    let rows = body["effectMatches"].as_array().unwrap();
+    assert_eq!(rows.len(), tools.len());
+    assert!(rows.iter().all(|r| r["effects"] == json!(["read"])));
+    for (name, args, kind) in [
+        ("workspace.open", create.clone(), "outside_ceiling"),
+        ("job.observe", json!({}), "outside_ceiling"),
+        ("workspace.exec", json!({}), "opaque_effect"),
+        ("release.apply", json!({}), "outside_ceiling"),
+    ] {
+        let (status, r) = r16_raw_mcp_envelope(&ro, &"p".repeat(32), name, args);
+        assert_eq!(status, 200);
+        assert_eq!(r["error"]["data"]["kind"], kind, "{r}");
+        assert_eq!(r["error"]["data"]["tool"], name);
+        assert_eq!(r["error"]["data"]["commitState"], "not_started");
+        assert!(r.get("result").is_none());
+    }
+    let absent = call(&ro, "workspace.list", json!({}));
+    assert_eq!(absent["structuredContent"]["workspaces"], json!([]));
+    assert!(!f.root.join("store/workspaces").join(id).exists());
+    let mut old = f.endpoint.take().unwrap();
+    old.kill().unwrap();
+    old.wait().unwrap();
+
+    let rw = f.endpoint_with_limits(
+        "pg-consumer",
+        false,
+        Some(r#"["read","write","createWorkspace","reserveWorkspace"]"#),
+        None,
+    );
+    let made = call(&rw, "workspace.open", create);
+    assert_ne!(made["isError"], true, "{made}");
+    let read = call(&rw, "workspace.get", json!({"workspaceId":id}));
+    assert_eq!(read["structuredContent"]["workspaceId"], id);
+    let digest = read["structuredContent"]["sourceStateDigest"].clone();
+    let close =
+        json!({"workspaceId":id,"expectedSourceStateDigest":digest,"consumerReleased":true});
+    let (_, denied) = r16_raw_mcp_envelope(&rw, &"p".repeat(32), "workspace.close", close.clone());
+    assert_eq!(
+        denied["error"]["data"]["kind"], "outside_ceiling",
+        "{denied}"
+    );
+    assert!(f.root.join("store/workspaces").join(id).is_dir());
+    let mut old = f.endpoint.take().unwrap();
+    old.kill().unwrap();
+    old.wait().unwrap();
+
+    let unrestricted = f.endpoint();
+    let desc = call(&unrestricted, "runtime.describe", json!({}));
+    assert_eq!(
+        desc["structuredContent"].get("effectCeiling"),
+        Some(&Value::Null)
+    );
+    let removed = call(&unrestricted, "workspace.close", close);
+    assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
+    assert!(!f.root.join("store/workspaces").join(id).exists());
+}
+
+#[test]
+#[ignore = "isolated PostgreSQL and native Harness claim-only ingress"]
+fn pg_effect_ceiling_cannot_cross_ingress_or_grant_authority() {
+    let mut f = Fixture::new();
+    f.claim_only_profile = true;
+    let ordinary = f.endpoint_with_limits("pg-consumer", false, Some("[]"), Some(r#"["read"]"#));
+    let dedicated = ordinary.replacen("/mcp", "/harness/mcp", 1);
+    assert_eq!(rpc(&ordinary, "tools/list", json!({}))["tools"], json!([]));
+    let (status, denied) =
+        r16_raw_mcp_envelope(&ordinary, &"p".repeat(32), "runtime.describe", json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(denied["error"]["data"]["missing"], json!(["read"]));
+    let (status, read) = r16_raw_mcp_envelope(
+        &dedicated,
+        &"h".repeat(48),
+        "workspace.claim.get",
+        json!({"clientRequestId":"request:ceiling:absent"}),
+    );
+    assert_eq!(status, 200);
+    assert!(read.get("result").is_some(), "{read}");
+    let (_, write) = r16_raw_mcp_envelope(
+        &dedicated,
+        &"h".repeat(48),
+        "workspace.claim.reserve",
+        json!({}),
+    );
+    assert_eq!(write["error"]["data"]["kind"], "outside_ceiling");
+    // A matching read budget cannot turn the dedicated Claim port into a Job reader.
+    let (_, job) = r16_raw_mcp_envelope(&dedicated, &"h".repeat(48), "job.get", json!({}));
+    assert_eq!(job["error"]["code"], -32602);
+    assert!(job.get("result").is_none());
+}
+
 fn call(url: &str, name: &str, args: Value) -> Value {
     let response = rpc(url, "tools/call", json!({"name":name,"arguments":args}));
     // This integration client consumes the committed identity, not a
@@ -1203,6 +1336,7 @@ fn pg_native_mutation_crash_intent_fences_new_jobs_and_close_until_exact_replay(
 #[ignore = "launches a disposable native PostgreSQL cluster; run explicitly"]
 fn fresh_pg_mcp_real_database_and_no_false_launch_success() {
     let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
     let repo = fixture.repo();
     let endpoint = fixture.endpoint();
     let tools = rpc(&endpoint, "tools/list", json!({}));
@@ -1212,17 +1346,12 @@ fn fresh_pg_mcp_real_database_and_no_false_launch_success() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    // Original D #2333 adds exactly the three native physical Claim tools to
-    // the already qualified PG-only catalog; a stale 20-tool test must not
-    // reject the legitimate exact 23-tool source without inspecting names.
-    assert_eq!(names.len(), 23, "{names:?}");
-    for claim_tool in [
-        "workspace.claim.reserve",
-        "workspace.claim.get",
-        "workspace.claim.release",
-    ] {
-        assert!(names.contains(&claim_tool), "{names:?}");
-    }
+    // This ordinary route has neither release admission nor a Claim finalizer.
+    assert_eq!(names.len(), 22, "{names:?}");
+    assert!(names.contains(&"workspace.claim.reserve"));
+    assert!(names.contains(&"workspace.claim.get"));
+    assert!(!names.contains(&"workspace.claim.release"));
+    assert!(!names.contains(&"release.apply"));
     // Operator startup receipt must describe the *same* catalog advertised
     // by the mature MCP SDK; it cannot silently retain an obsolete count.
     let startup = fs::read_to_string(fixture.root.join("endpoint.log")).unwrap();
@@ -1235,6 +1364,101 @@ fn fresh_pg_mcp_real_database_and_no_false_launch_success() {
     let describe = call(&endpoint, "runtime.describe", json!({}));
     assert_ne!(describe["isError"], true, "{describe}");
     assert_eq!(describe["structuredContent"]["node"]["nodeId"], "linux-pg");
+    assert!(describe["structuredContent"].get("effectMatches").is_none());
+    let query = call(
+        &endpoint,
+        "runtime.describe",
+        json!({"effectBudget":["read"]}),
+    );
+    let candidates = query["structuredContent"]["effectMatches"]
+        .as_array()
+        .unwrap();
+    let selected = |name: &str| candidates.iter().any(|entry| entry["tool"] == name);
+    for tool in tools["tools"].as_array().unwrap() {
+        let contract = &tool["_meta"]["org.ordivon/operation"];
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(contract["backend"], "postgres", "{name}");
+        assert_eq!(
+            selected(name),
+            contract["effects"] == json!(["read"]),
+            "{name}"
+        );
+    }
+    assert!(selected("job.get") && selected("release.get"));
+    assert!(!selected("job.observe") && !selected("workspace.exec"));
+    assert!(!selected("workspace.close") && !selected("workspace.claim.reserve"));
+    let unknown = call(
+        &endpoint,
+        "runtime.describe",
+        json!({"effectBudget":["unknown"]}),
+    );
+    assert_eq!(unknown["isError"], true);
+    let empty_budget = call(&endpoint, "runtime.describe", json!({"effectBudget":[]}));
+    assert_eq!(
+        empty_budget["structuredContent"]["effectMatches"],
+        json!([])
+    );
+    let duplicate = call(
+        &endpoint,
+        "runtime.describe",
+        json!({"effectBudget":["read","read"]}),
+    );
+    assert_eq!(duplicate["isError"], true);
+    // The same four SDK hints cover three different write goals.
+    let budget = json!([
+        "read",
+        "write",
+        "removeWorkspace",
+        "reserveWorkspace",
+        "releaseResource",
+        "reconcile",
+        "mayStop"
+    ]);
+    for (goal, action, missing) in [
+        ("removeWorkspace", "workspace.close", json!([])),
+        ("mayStop", "job.cancel", json!(["jobId"])),
+        (
+            "reserveWorkspace",
+            "workspace.claim.reserve",
+            json!(["clientRequestId", "runRef", "expectedSourceStateDigest"]),
+        ),
+    ] {
+        let response = call(
+            &endpoint,
+            "runtime.describe",
+            json!({
+                "effectBudget":budget,"requiredEffects":[goal],"availableInputKeys":["workspaceId"]
+            }),
+        );
+        let rows = response["structuredContent"]["effectMatches"]
+            .as_array()
+            .expect("bounded goal query");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["tool"], action);
+        assert_eq!(rows[0]["missingInputs"], missing);
+        assert!(rows[0].get("authorized").is_none());
+    }
+    let impossible = call(
+        &endpoint,
+        "runtime.describe",
+        json!({
+            "effectBudget":["read"], "requiredEffects":["mayStop"]
+        }),
+    );
+    assert_eq!(impossible["structuredContent"]["effectMatches"], json!([]));
+    for invalid in [
+        json!({"requiredEffects":["read"]}),
+        json!({"requiredSuccessKeys":["workspaceId"]}),
+        json!({"effectBudget":["read"],"requiredSuccessKeys":["error","error"]}),
+        json!({"effectBudget":null, "availableInputKeys":["workspaceId"]}),
+        json!({"effectBudget":["read"], "availableInputKeys":{"jobId":"value"}}),
+        json!({"effectBudget":["read"], "requiredEffects":["read","read"]}),
+    ] {
+        assert_eq!(
+            call(&endpoint, "runtime.describe", invalid)["isError"],
+            true
+        );
+    }
     // A real MCP client can send an invalid tool argument even if the
     // advertised schema says schemaVersion is an integer. The server must
     // reject, rather than silently treating a malformed version as v1.
@@ -1752,6 +1976,21 @@ fn fresh_pg_mcp_real_database_and_no_false_launch_success() {
         conflict["structuredContent"]["error"]["code"],
         "IDEMPOTENCY_CONFLICT"
     );
+    // A dispatch event alone cannot witness a working Runner.
+    let completed = call(
+        &endpoint,
+        "job.observe",
+        json!({"jobId":job,"waitMs":20000,"waitUntil":"terminal","stdoutTailBytes":256}),
+    );
+    let outcome = &completed["structuredContent"];
+    assert_eq!(outcome["executionTerminal"], true, "{completed}");
+    assert_eq!(outcome["jobId"], job);
+    assert_eq!(outcome["executionDisposition"], "succeeded", "{completed}");
+    assert_eq!(
+        outcome["stdoutTail"], "real-pg-runner-output",
+        "{completed}"
+    );
+
     // Byte-projection fixture, explicitly not a Runner success/terminal fixture.
     let row = fixture
         .db
@@ -1798,7 +2037,10 @@ fn fresh_pg_mcp_real_database_and_no_false_launch_success() {
     );
     assert_eq!(corrupt["isError"], true);
     assert!(!fixture.root.join("store/registry.sqlite").exists());
-    eprintln!("real PostgreSQL + HTTP MCP verified; native initial launch outcome: {exec}");
+    eprintln!(
+        "real PostgreSQL + HTTP MCP verified, native output {}",
+        outcome["stdoutTail"]
+    );
 }
 
 #[test]
@@ -2821,6 +3063,415 @@ fn pg_workspace_close_blocks_recent_completed_job_after_stale_reclaim_scan() {
     assert!(!fresh.exists());
 }
 
+#[test]
+#[ignore = "launches an isolated PostgreSQL cluster"]
+fn pg_input_key_selection_is_not_admission() {
+    let mut fixture = Fixture::new();
+    let endpoint = fixture.endpoint();
+    let describe = |args| {
+        let response = call(&endpoint, "runtime.describe", args);
+        assert_ne!(response["isError"], true, "{response}");
+        response["structuredContent"].clone()
+    };
+    assert!(describe(json!({})).get("inputKeySelection").is_none());
+    let mut query = json!({"effectBudget":["read"],"requiredSuccessKeys":["closeObservation"]});
+    let absent = describe(query.clone());
+    assert_eq!(
+        absent["inputKeySelection"],
+        json!({"kind":"keys_unspecified"})
+    );
+    query["availableInputKeys"] = json!(null);
+    assert_eq!(
+        describe(query.clone())["inputKeySelection"],
+        absent["inputKeySelection"]
+    );
+    query["availableInputKeys"] = json!([]);
+    let missing = describe(query.clone());
+    assert_eq!(missing["inputKeySelection"], json!({"kind":"missing_keys"}));
+    assert_eq!(
+        missing["effectMatches"][0]["missingInputs"],
+        json!(["workspaceId"])
+    );
+    query["availableInputKeys"] = json!(["workspaceId"]);
+    assert_eq!(
+        describe(query.clone())["inputKeySelection"],
+        json!({"kind":"unique_key_match","tool":"workspace.get"})
+    );
+
+    query["requiredSuccessKeys"] = json!([
+        "workspaceId",
+        "relativePath",
+        "digest",
+        "mediaType",
+        "byteLength"
+    ]);
+    query["availableInputKeys"] =
+        json!(["workspaceId", "relativePath", "expectedDigest", "maxBytes"]);
+    let tied = describe(query.clone());
+    assert_eq!(
+        tied["inputKeySelection"],
+        json!({"kind":"ambiguous_key_matches","tools":["workspace.content","workspace.file"]})
+    );
+    let refinements = tied["uniqueByAdditionalSuccessKey"]
+        .as_object()
+        .expect("refinements");
+    assert_eq!(
+        refinements.get("imageHeaderEvidence"),
+        Some(&json!("workspace.content"))
+    );
+    assert_eq!(
+        refinements.get("mediaTypeStanding"),
+        Some(&json!("workspace.file"))
+    );
+    for key in ["digest", "workspaceId", "error"] {
+        assert!(!refinements.contains_key(key));
+    }
+    for (key, tool) in refinements {
+        let mut refined = query.clone();
+        refined["requiredSuccessKeys"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(key));
+        let outcome = describe(refined);
+        assert_eq!(
+            outcome["inputKeySelection"],
+            json!({"kind":"unique_key_match","tool":tool})
+        );
+        assert!(outcome.get("uniqueByAdditionalSuccessKey").is_none());
+    }
+    query["requiredSuccessKeys"] = json!(["imageHeaderEvidence", "mediaTypeStanding"]);
+    assert_eq!(
+        describe(query)["inputKeySelection"],
+        json!({"kind":"no_visible_match"})
+    );
+    // Only the required keys are covered. Neither a value nor a permit was supplied.
+    let removal = describe(json!({
+        "effectBudget":["read","write","releaseResource","removeWorkspace"],
+        "requiredEffects":["removeWorkspace"],"availableInputKeys":["workspaceId"]
+    }));
+    assert_eq!(
+        removal["inputKeySelection"],
+        json!({"kind":"unique_key_match","tool":"workspace.close"})
+    );
+    assert_eq!(
+        describe(json!({"effectBudget":[] }))["inputKeySelection"],
+        json!({"kind":"no_visible_match"})
+    );
+}
+
+#[test]
+#[ignore = "launches an isolated native PostgreSQL cluster and real Git worktree"]
+fn pg_workspace_get_is_evidence_not_a_close_permit() {
+    let mut fixture = Fixture::new();
+    let repo = fixture.repo();
+    fs::write(repo.join(".git/info/exclude"), "delivery.bin\ntarget/\n").unwrap();
+    let endpoint = fixture.endpoint();
+    let id = "ws-closure-observation";
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":id,"sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let discover = |keys: Value| {
+        let response = call(
+            &endpoint,
+            "runtime.describe",
+            json!({
+                "effectBudget":["read"],
+                "availableInputKeys":["workspaceId"],
+                "requiredSuccessKeys":keys
+            }),
+        );
+        assert_ne!(response["isError"], true, "{response}");
+        response["structuredContent"]["effectMatches"].clone()
+    };
+    let choices = discover(json!(["closeObservation", "sourceStateDigest"]));
+    assert_eq!(choices.as_array().unwrap().len(), 1);
+    assert_eq!(choices[0]["missingInputs"], json!([]));
+    for absent in ["error", "blockers", "pathsTruncated", "workspaces"] {
+        assert_eq!(discover(json!(["closeObservation", absent])), json!([]));
+    }
+    let operation = choices[0]["tool"].as_str().unwrap();
+    assert_eq!(operation, "workspace.get");
+    let get = || {
+        let read = call(&endpoint, operation, json!({"workspaceId":id}));
+        assert_ne!(read["isError"], true, "{read}");
+        read["structuredContent"].clone()
+    };
+    let clean = get();
+    assert_eq!(
+        clean["closeObservation"],
+        json!({"kind":"recheck_at_close"})
+    );
+    let pending = clean["deferredCloseChecks"]
+        .as_array()
+        .expect("deferred checks");
+    for check in [
+        "dependent_workspaces",
+        "retirement_policy",
+        "source_preservation",
+        "systemd_consumers",
+    ] {
+        assert!(pending.iter().any(|item| item == check), "{check}");
+    }
+    let page = call(
+        &endpoint,
+        "workspace.list",
+        json!({"limit":1,"includeSourceStateDigest":true}),
+    );
+    let row = &page["structuredContent"]["workspaces"][0];
+    assert_eq!(row["workspaceId"], id);
+    assert!(row.get("closeObservation").is_none() && row.get("closeBlockedPaths").is_none());
+
+    let request = json!({"workspaceId":id,"consumerReleased":true,"force":false,
+                         "expectedSourceStateDigest":clean["sourceStateDigest"]});
+    let output = fixture
+        .root
+        .join("store/workspaces")
+        .join(id)
+        .join("delivery.bin");
+    // An empty build directory is invisible to ordinary status but can
+    // still block native retirement. It is one ignored root, not a file.
+    let target = output.parent().unwrap().join("target");
+    let scratch = target.join("ordivon-tests");
+    fs::create_dir_all(&scratch).unwrap();
+    let residue = get();
+    assert_eq!(residue["dirty"], clean["dirty"]);
+    assert_eq!(residue["sourceStateDigest"], clean["sourceStateDigest"]);
+    assert_eq!(residue["closeBlockedPaths"], json!(["target/"]));
+    assert_eq!(
+        residue["closeObservation"]["blockers"],
+        json!(["ignored_paths"])
+    );
+    let defer = call(&endpoint, "workspace.close", request.clone());
+    assert_eq!(
+        defer["structuredContent"]["error"]["code"],
+        "WORKSPACE_DIRTY"
+    );
+    fs::remove_dir(scratch).unwrap();
+    fs::remove_dir(target).unwrap();
+
+    fs::write(&output, b"preserve").unwrap();
+    let rejected = call(&endpoint, "workspace.close", request.clone());
+    assert_eq!(
+        rejected["structuredContent"]["error"]["code"], "WORKSPACE_DIRTY",
+        "{rejected}"
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"preserve");
+    let blocked = get();
+    for field in ["dirty", "activeJobIds", "sourceStateDigest"] {
+        assert_eq!(blocked[field], clean[field]);
+    }
+    assert_eq!(blocked["closeBlockedPaths"], json!(["delivery.bin"]));
+    assert_eq!(
+        blocked["closeObservation"],
+        json!({
+            "kind":"blocked", "blockers":["ignored_paths"], "pathsTruncated":false
+        })
+    );
+    fs::remove_file(&output).unwrap();
+    let removed = call(&endpoint, "workspace.close", request);
+    assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
+}
+
+#[test]
+#[ignore = "launches an isolated native PostgreSQL cluster and real Git worktree"]
+fn pg_workspace_close_generation_binding_survives_exact_replay() {
+    let mut fixture = Fixture::new();
+    fixture
+        .db
+        .batch_execute(include_str!(
+            "../../ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
+        ))
+        .unwrap();
+    fixture
+        .db
+        .batch_execute("GRANT SELECT ON fresh.workspace_job_activity TO runtime_app")
+        .unwrap();
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let id = "ws-close-fence";
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({
+            "workspaceId":id, "sourceRepo":repo, "sourceRevision":"HEAD"
+        }),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let read =
+        || call(&endpoint, "workspace.get", json!({"workspaceId":id}))["structuredContent"].clone();
+    let clean = read();
+    let request = json!({"workspaceId":id, "consumerReleased":true,
+        "expectedSourceStateDigest":clean["sourceStateDigest"],
+        "age24Fence":{"createdMs":clean["createdAtMs"],"activityGeneration":0}});
+    let mut stale = request.clone();
+    stale["age24Fence"]["activityGeneration"] = json!(1);
+    stale["age24Fence"]["lastCreatedMs"] = clean["createdAtMs"].clone();
+    let close = |args: &Value| {
+        call(&endpoint, "workspace.close", args.clone())["structuredContent"].clone()
+    };
+    let mut no_digest = request.clone();
+    no_digest
+        .as_object_mut()
+        .unwrap()
+        .remove("expectedSourceStateDigest");
+    assert_eq!(close(&no_digest)["error"]["field"], "age24Fence");
+    let mismatch = close(&stale);
+    assert_eq!(mismatch["error"]["commitState"], "not_committed");
+    assert_eq!(mismatch["error"]["field"], "workspaceId", "{mismatch}");
+    assert_eq!(read()["sourceStateDigest"], clean["sourceStateDigest"]);
+    for (disposition, removed) in [("removed", true), ("already_closed", false)] {
+        let receipt = close(&request);
+        assert_eq!(
+            receipt,
+            json!({"workspaceId":id, "closureDisposition":disposition,
+            "removed":removed, "sourceStateDigest":clean["sourceStateDigest"]})
+        );
+        assert!(!fixture.root.join("store/workspaces").join(id).exists());
+        assert_eq!(close(&stale)["error"]["field"], "age24Fence");
+    }
+}
+
+#[test]
+#[ignore = "requires owner-locked Harness jsonschema"]
+fn pg_workspace_close_input_matches_native_shape() {
+    use ordivon_runtime_core::WorkspaceCloseRequest;
+
+    let tool = ordivon_runtime_mcp::server::PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "workspace.close")
+        .unwrap();
+    let python = std::env::var_os("HARNESS_PG_PYTHON").unwrap_or_else(|| "python3".into());
+    let output = Command::new(python)
+        .args([
+            "-I",
+            "-c",
+            r#"
+import itertools, json, sys
+from jsonschema import Draft202012Validator
+
+schema = json.loads(sys.argv[1])
+Draft202012Validator.check_schema(schema)
+validator = Draft202012Validator(schema)
+missing = object()
+def row(**kw):
+    return {k:v for k,v in kw.items() if v is not missing}
+
+sha = "sha256:" + "f"*64
+ages = [missing, None, {}, False] + [
+    row(createdMs=1, activityGeneration=g, lastCreatedMs=t)
+    for g,t in itertools.product([missing, None, -1, 0, 1, 2**63-1, 2**63, True],
+                                 [missing, None, -1, 0, 2, 2**63-1, 2**63, False])]
+for age, digest, release in itertools.product(
+        ages, [missing, None, sha, sha+"0", sha+"\n", sha.upper(), sha[:-1]+"G"], [False, True]):
+    request = row(workspaceId="ws-close", age24Fence=age, expectedSourceStateDigest=digest,
+                  consumerReleased=release)
+    print(json.dumps([request, validator.is_valid(request)]))
+result_schema = json.loads(sys.argv[2])
+Draft202012Validator.check_schema(result_schema)
+receipts = Draft202012Validator(result_schema)
+for outcome, removed, digest in itertools.product(
+        ["removed", "already_closed", "already_absent"], [True, False], [missing, sha]):
+    result = row(workspaceId="ws-close", closureDisposition=outcome, removed=removed,
+                 sourceStateDigest=digest)
+    allowed = ((outcome == "removed" and removed and digest == sha)
+               or (outcome == "already_closed" and not removed)
+               or (outcome == "already_absent" and not removed and digest is missing))
+    assert receipts.is_valid(result) == allowed, result
+"#,
+        ])
+        .arg(serde_json::to_string(&tool.input_schema).unwrap())
+        .arg(serde_json::to_string(tool.output_schema.as_ref().unwrap()).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut differences = Vec::new();
+    let mut valid = 0;
+    let mut total = 0;
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        total += 1;
+        let (request, admitted): (Value, bool) = serde_json::from_str(line).unwrap();
+        let native = serde_json::from_value::<WorkspaceCloseRequest>(request.clone())
+            .is_ok_and(|parsed| parsed.validate_shape().is_ok());
+        valid += usize::from(native);
+        if admitted != native {
+            differences.push((request, admitted, native));
+        }
+    }
+    assert!(valid > 0 && valid < total);
+    eprintln!(
+        "workspace.close shapes={total} valid={valid} mismatches={}",
+        differences.len()
+    );
+    assert!(
+        differences.is_empty(),
+        "{} mismatches; first {:?}",
+        differences.len(),
+        differences.first()
+    );
+}
+
+#[test]
+#[ignore = "requires owner-locked Harness jsonschema"]
+fn pg_workspace_close_observation_schema_laws() {
+    let tool = ordivon_runtime_mcp::server::PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "workspace.get")
+        .unwrap();
+    let schema = serde_json::to_string(tool.output_schema.as_ref().unwrap()).unwrap();
+    let python = std::env::var_os("HARNESS_PG_PYTHON").unwrap_or_else(|| "python3".into());
+    let output = std::process::Command::new(python).args(["-I", "-c", r#"
+import itertools, json, sys
+from jsonschema import Draft202012Validator
+
+schema = json.loads(sys.argv[1])
+Draft202012Validator.check_schema(schema)
+validator = Draft202012Validator(schema)
+checks = schema["$defs"]["DeferredCloseCheck"]["enum"]
+base = dict(workspaceId="ws-a", sourceRepo="/src", sourceRevision="a"*40,
+            currentHeadRevision="a"*40, createdAtMs=1, headMode="detached",
+            sourceStateDigest="sha256:" + "a"*64, dirty=False, deferredCloseChecks=checks,
+            closeBlockedPaths=[], activeJobIds=[], closeObservation={"kind":"recheck_at_close"})
+reasons = ["protected_job", "held_claim", "tracked_paths", "untracked_paths", "ignored_paths"]
+
+def check(value, expected):
+    assert validator.is_valid(value) == expected, value
+
+def blocked(row, flags, truncated=False):
+    return dict(row, closeObservation=dict(kind="blocked", blockers=flags, pathsTruncated=truncated))
+
+for n, jobs in itertools.product([0, 1, 19, 20, 21], [[], ["job-a"]]):
+    # Two distinct Git byte names may have the same display string.
+    row = dict(base, closeBlockedPaths=["path"]*n, activeJobIds=jobs)
+    check(row, not jobs and not n)
+    for bits in itertools.product([False, True], repeat=len(reasons)):
+        flags = list(itertools.compress(reasons, bits))
+        for truncated in (False, True):
+            possible = (bool(flags) and bits[0] == bool(jobs) and any(bits[2:]) == bool(n)
+                        and n <= 20 and (not truncated or n == 20))
+            check(blocked(row, flags, truncated), possible)
+for i, reason in enumerate(reasons):
+    row = dict(base, activeJobIds=["job-a"] if i == 0 else [], closeBlockedPaths=["file"] if i >= 2 else [])
+    check(blocked(row, [reason, reason]), False)
+for dirty in (True, False):
+    check(dict(base, dirty=dirty), True)
+for omitted in checks:
+    check(dict(base, deferredCloseChecks=[c for c in checks if c != omitted]), False)
+check(dict(base, deferredCloseChecks=checks[::-1]), True)
+"#]).arg(schema).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// End-to-end native PostgreSQL application regression for the lock/snapshot
 /// boundary: a real PgAdmissionStore.admit() transaction is queued AHEAD of
 /// Workspace.close() while a third session holds the shared global advisory
@@ -3008,6 +3659,19 @@ fn pg_workspace_close_observes_admission_committed_while_waiting_for_global_lock
     assert_eq!(
         count, 1,
         "native admission must actually own an active PG lease"
+    );
+    let observed = runtime
+        .get_workspace(&ordivon_runtime_core::RuntimeWorkspaceGetRequest {
+            schema_version: 1,
+            workspace_id: workspace_id.clone(),
+        })
+        .unwrap();
+    assert_eq!(observed["activeJobIds"], json!([job_id]));
+    assert_eq!(
+        observed["closeObservation"],
+        json!({
+            "kind":"blocked", "blockers":["protected_job"], "pathsTruncated":false
+        })
     );
     let workspace_root = fixture.root.join("store/workspaces").join(&workspace_id);
     assert!(workspace_root.is_dir(), "real Git worktree must remain");
@@ -5330,6 +5994,115 @@ fn pg_host_dependencies_real_runner_and_committed_idempotency() {
     assert_eq!(dispatched, 1, "an exact replay must never launch again");
 }
 
+fn check_job_effects_without_background_scheduler(
+    fixture: &mut Fixture,
+    first: &str,
+    second: &str,
+    second_attempt: &str,
+) {
+    use ordivon_runtime_core::{PgRuntime, PgRuntimeConfig, UniversalExecutorConfig};
+    use ordivon_runtime_mcp::server::{ExecutionContext, PgRuntimeServer};
+
+    let runtime = PgRuntime::new(PgRuntimeConfig {
+        dsn: format!(
+            "host={} user=runtime_app dbname=postgres",
+            fixture.root.display()
+        ),
+        schema: "fresh".into(),
+        source_sha256: "a".repeat(64),
+        harness_spawn_dsn_file: None,
+        harness_issuer_schema: None,
+        harness_dispatch_issuer: None,
+        workspace_headroom: Vec::new(),
+        executor: UniversalExecutorConfig {
+            store_root: fixture.root.join("store"),
+            workspace_root: None,
+            workspace_uid: None,
+            workspace_gid: None,
+            runner_path: Some(fixture.root.join("ordivon-runtime-runner")),
+            allowed_executable_roots: vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")],
+            max_runtime_ms: 60_000,
+            max_output_bytes: 1024 * 1024,
+        },
+    })
+    .unwrap();
+    let server = PgRuntimeServer::new(
+        runtime.clone(),
+        ExecutionContext {
+            principal: "pg-consumer".into(),
+            global_limit: 4,
+        },
+    );
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let invoke = |tool: &str, input: Value| {
+        let reply = executor.block_on(server.call(tool.into(), input)).unwrap();
+        assert_ne!(reply.is_error, Some(true), "{reply:?}");
+        reply.structured_content.unwrap()
+    };
+    let read = || invoke("job.get", json!({"jobId": second}));
+    let reconcile = || invoke("job.observe", json!({"jobId": second, "waitMs": 0}));
+    let witness = |db: &mut Client| {
+        let row = db
+            .query_one(
+                "SELECT resolution, (SELECT count(*) FROM job_events
+                    WHERE job_id=$1 AND event_type='DISPATCH_ISSUED')
+                 FROM jobs WHERE job_id=$1",
+                &[&second],
+            )
+            .unwrap();
+        (row.get::<_, Option<String>>(0), row.get::<_, i64>(1))
+    };
+    // After the first allocation is released the second Job is dispatchable.
+    let released = invoke(
+        "job.observe",
+        json!({"jobId":first,"waitMs":20000,"waitUntil":"terminal"}),
+    );
+    assert_eq!(released["scheduling"]["state"], "released", "{released}");
+    assert_eq!(read()["scheduling"]["state"], "pending");
+    assert_eq!(witness(&mut fixture.db), (None, 0));
+    let pending = reconcile();
+    assert_eq!(pending["attemptId"], second_attempt);
+    assert_eq!(pending["scheduling"]["state"], "pending");
+    assert_eq!(
+        witness(&mut fixture.db),
+        (None, 0),
+        "observe dispatched a pending Job"
+    );
+
+    runtime.schedule_pending_jobs().unwrap();
+    assert_eq!(witness(&mut fixture.db), (None, 1));
+    let result = fixture
+        .root
+        .join("store/pg-attempts")
+        .join(second_attempt)
+        .join("result.json");
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !result.is_file() {
+        assert!(Instant::now() < deadline, "missing native result");
+        thread::sleep(Duration::from_millis(50));
+    }
+    // The physical result exists, but PG has not yet committed it.
+    let stale = read();
+    assert_eq!(
+        witness(&mut fixture.db),
+        (None, 1),
+        "get reconciled the result"
+    );
+    assert_eq!(stale["attempts"][0]["attemptId"], second_attempt);
+    assert_eq!(stale["job"]["mechanicallyConverged"], false);
+    let settled = reconcile();
+    assert_eq!(
+        witness(&mut fixture.db),
+        (Some("succeeded".to_owned()), 1),
+        "observe did not reconcile the result"
+    );
+    assert_eq!(settled["executionTerminal"], true, "{settled}");
+    assert_eq!(settled["attemptId"], second_attempt);
+}
+
 #[test]
 #[ignore = "disposable PG18, native MCP and real Runner allocation observation"]
 fn native_pg_allocation_observation_matches_exact_committed_attempt() {
@@ -5355,14 +6128,14 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
             .unwrap()
             .to_owned()
     };
-    let get = |job: &str| {
-        let result = call(&endpoint, "job.get", json!({"jobId":job}));
+    let get = |endpoint: &str, job: &str| {
+        let result = call(endpoint, "job.get", json!({"jobId":job}));
         assert_ne!(result["isError"], true, "{result}");
         result["structuredContent"].clone()
     };
-    let observe = |job: &str| {
+    let observe = |endpoint: &str, job: &str| {
         let result = call(
-            &endpoint,
+            endpoint,
             "job.observe",
             json!({"jobId":job,"waitMs":0,"stdoutTailBytes":256}),
         );
@@ -5394,7 +6167,7 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
     let first = submit("allocation-observation-first", &script);
     let deadline = Instant::now() + Duration::from_secs(25);
     let first_active = loop {
-        let result = get(&first);
+        let result = get(&endpoint, &first);
         if result["scheduling"]["state"] == "allocated" {
             break result;
         }
@@ -5414,14 +6187,14 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
         first_active["scheduling"]["allocationObservation"],
         expected
     );
-    let active_observation = observe(&first);
+    let active_observation = observe(&endpoint, &first);
     assert_eq!(active_observation["attemptId"], first_attempt);
     assert_eq!(
         active_observation["scheduling"]["allocationObservation"],
         expected
     );
     let second = submit("allocation-observation-second", "printf second");
-    let pending = get(&second);
+    let pending = get(&endpoint, &second);
     let second_attempt = pending["attempts"][0]["attemptId"]
         .as_str()
         .unwrap()
@@ -5433,14 +6206,21 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
         "{pending}"
     );
     assert!(allocation(&mut fixture.db, &second_attempt).is_none());
+    // Stop only this fixture's MCP process, including its periodic scheduler.
+    // Drive the same MCP handler synchronously so every effect has a known cause.
+    let mut process = fixture.endpoint.take().unwrap();
+    process.kill().unwrap();
+    process.wait().unwrap();
     fs::write(&release, b"release").unwrap();
+    check_job_effects_without_background_scheduler(&mut fixture, &first, &second, &second_attempt);
+    let endpoint = fixture.endpoint();
     for (job, attempt, stdout) in [
         (&first, &first_attempt, "first"),
         (&second, &second_attempt, "second"),
     ] {
         let deadline = Instant::now() + Duration::from_secs(35);
         let terminal = loop {
-            let result = observe(job);
+            let result = observe(&endpoint, job);
             if result["executionTerminal"] == true {
                 break result;
             }
@@ -5460,7 +6240,7 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
         );
         assert_eq!(terminal["scheduling"]["state"], "released");
         assert_eq!(terminal["scheduling"]["allocationObservation"], expected);
-        let inspected = get(job);
+        let inspected = get(&endpoint, job);
         assert_eq!(inspected["attempts"][0]["attemptId"], attempt.as_str());
         assert_eq!(inspected["scheduling"]["allocationObservation"], expected);
         let dispatches: i64 = fixture
@@ -5479,6 +6259,7 @@ fn native_pg_allocation_observation_matches_exact_committed_attempt() {
 #[ignore = "real PostgreSQL/systemd resource queue and mount contract"]
 fn resource_queue_shared_workspace_restart_and_native_write_leases() {
     let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
     let repo = fixture.repo();
     let mut endpoint = fixture.endpoint();
     let opened = call(
@@ -8803,6 +9584,65 @@ fn pg_job_list_exact_key_does_not_substitute_historical_result() {
         }
         assert!(Instant::now() < deadline, "{o}");
     };
+    // Missing and null leave a filter unbound. Only a well-formed
+    // request can establish that the requested Job was absent.
+    for (args, expected_rows) in [
+        (
+            json!({"clientRequestId":null,"cursor":null,"workspaceId":null}),
+            1,
+        ),
+        (
+            json!({"clientRequestId":key,"workspaceId":"ws-r6-list-result"}),
+            1,
+        ),
+        (json!({"clientRequestId":"no-such-request"}), 0),
+        (json!({"clientRequestId":key,"workspaceId":"ws-another"}), 0),
+    ] {
+        let listed = call(&endpoint, "job.list", args);
+        assert_ne!(listed["isError"], true, "{listed}");
+        assert_eq!(
+            listed["structuredContent"]["jobs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            expected_rows
+        );
+    }
+    for (name, args, field) in [
+        ("job.get", json!({"jobId":job,"eventLimit":0}), "eventLimit"),
+        ("job.get", json!({"jobId":"\u{0}"}), "jobId"),
+        (
+            "job.list",
+            json!({"cursor":{"createdAtMs":0,"jobId":"\u{0}"}}),
+            "cursor.jobId",
+        ),
+        ("job.list", json!({"clientRequestId":""}), "clientRequestId"),
+        (
+            "job.list",
+            json!({"workspaceId":"ws-r6-list-result\n"}),
+            "workspaceId",
+        ),
+        (
+            "job.list",
+            json!({"clientRequestId":" padded"}),
+            "clientRequestId",
+        ),
+        (
+            "job.list",
+            json!({"clientRequestId":"\u{0}"}),
+            "clientRequestId",
+        ),
+        (
+            "job.list",
+            json!({"workspaceId":"not valid"}),
+            "workspaceId",
+        ),
+    ] {
+        let outcome = call(&endpoint, name, args);
+        let error = &outcome["structuredContent"]["error"];
+        assert_eq!(error["code"], "INVALID_REQUEST", "{name} {field}");
+        assert_eq!(error["field"], field);
+    }
     let lookup = || {
         let result = call(
             &endpoint,

@@ -15,6 +15,7 @@ from ..contracts import (
     CapabilitySearchProjection,
     OwnerDescriptor,
     SystemDescription,
+    status_arguments,
 )
 from ..logic.capability_projection import (
     SearchTerms,
@@ -161,7 +162,9 @@ class CapabilityCatalog:
                 probes.create_task(runtime_description(owner_id))
             if needs_host and _configured(self._caller, host_status_route):
                 host_probe = probes.create_task(
-                    observer.observe(host_status_route, "host.status", {"detail": "summary"})
+                    observer.observe(
+                        host_status_route, "host.status", status_arguments("host.status")
+                    )
                 )
 
         values: list[CapabilityDescriptor] = []
@@ -359,7 +362,11 @@ class CapabilityCatalog:
                         _configuration_error(self._caller, host_transport),
                     )
             inquiry = project_readiness_inquiry(
-                descriptor, route, owner_configurations=configs, owner_observations=observations
+                descriptor,
+                route,
+                owner_configurations=configs,
+                owner_observations=observations,
+                host_transport=host_transport,
             )
             return CapabilityInquiryProjection(
                 capability=descriptor.capability,

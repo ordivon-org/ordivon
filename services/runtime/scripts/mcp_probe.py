@@ -27,6 +27,13 @@ class McpProbeError(RuntimeError):
     pass
 
 
+class McpRpcError(McpProbeError):
+    def __init__(self, method: str, code: int, data: object) -> None:
+        super().__init__(f"MCP {method} returned JSON-RPC error {code}")
+        self.code = code
+        self.data = data
+
+
 class McpToolError(McpProbeError):
     """Preserve native Runtime structured tool rejection as typed evidence."""
 
@@ -130,9 +137,17 @@ def load_bearer_token(environment: dict[str, str]) -> str:
     return token
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    # JSON's default last-value-wins rule can replace an identity or outcome.
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise McpProbeError("duplicate field in MCP response")
+    return obj
+
+
 def parse_mcp_response(content_type: str, body: bytes) -> dict[str, Any]:
     if "text/event-stream" not in content_type:
-        value = json.loads(body.decode("utf-8"))
+        value = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_fields)
         if not isinstance(value, dict):
             raise McpProbeError("MCP response is not an object")
         return value
@@ -146,11 +161,13 @@ def parse_mcp_response(content_type: str, body: bytes) -> dict[str, Any]:
         if not line:
             if not data_lines:
                 continue
-            value = json.loads("\n".join(data_lines))
+            value = json.loads("\n".join(data_lines), object_pairs_hook=_unique_fields)
             data_lines.clear()
             if not isinstance(value, dict):
                 raise McpProbeError("MCP SSE event is not an object")
             if "id" not in value:
+                if "result" in value or "error" in value:
+                    raise McpProbeError("MCP SSE response omitted its request id")
                 continue  # Progress notifications are not the Tool result.
             if final is not None:
                 raise McpProbeError("MCP SSE stream contained multiple final responses")
@@ -240,13 +257,21 @@ class McpClient:
             status = int(error.code)
             message = parse_mcp_response(error.headers.get("Content-Type", ""), _read_bounded_mcp_body(error))
             response_headers = {key.lower(): value for key, value in error.headers.items()}
-        if request_id is not None and message.get("id") != request_id:
-            raise McpProbeError(f"unexpected response id for {method}: {message}")
+        if request_id is not None:
+            # We issue integer IDs. Python also considers True and 1.0 equal to 1.
+            reply_id = message.get("id")
+            if type(reply_id) is not int or reply_id != request_id:
+                raise McpProbeError(f"unexpected response id for {method}")
+            if (message.get("jsonrpc") != "2.0" or "method" in message
+                    or ("result" in message) == ("error" in message)):
+                raise McpProbeError(f"invalid JSON-RPC response for {method}")
         return status, message, response_headers
 
     def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         status, message, _ = self.exchange(method, params)
         error = message.get("error")
+        if status == 200 and isinstance(error, dict) and type(error.get("code")) is int:
+            raise McpRpcError(method, error["code"], error.get("data"))
         if status >= 400 or isinstance(error, dict):
             raise McpProbeError(f"MCP {method} failed with HTTP {status}: {error or message}")
         result = message.get("result")
@@ -287,9 +312,16 @@ class McpClient:
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = self.request("tools/call", {"name": name, "arguments": arguments})
-        if result.get("isError") is True:
-            raise McpToolError(name, result)
+        failed = result.get("isError", False)
+        if type(failed) is not bool:
+            raise McpProbeError(f"tool {name} returned an invalid isError flag")
         structured = result.get("structuredContent")
+        if isinstance(structured, dict) and "error" in structured:
+            # Only a coherent native rejection may drive downstream recovery.
+            if not failed or len(structured) != 1:
+                raise McpProbeError(f"tool {name} returned conflicting outcome evidence")
+        if failed:
+            raise McpToolError(name, result)
         if not isinstance(structured, dict):
             raise McpProbeError(f"tool {name} omitted structuredContent")
         return structured

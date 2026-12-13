@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, TypedDict, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 
 @dataclass(frozen=True)
@@ -43,38 +44,241 @@ ReadinessPurpose = Literal[
     "authorization",
     "binding",
     "submission",
+    "inspection",
     "receipt",
     "artifact",
     "resource",
     "acceptance",
 ]
 
-_CHECK_PURPOSE: dict[str, ReadinessPurpose] = {
-    "inspect_owner_configuration": "configuration",
-    "inspect_owner_write_configuration": "configuration",
-    "inspect_installed_tools_list": "configuration",
-    "runtime.describe": "status",
-    "host.status": "status",
-    "inspect_current_security_decision": "authorization",
-    "capability.resolve": "binding",
-    "workspace.exec": "submission",
-    "execution.get": "receipt",
-    "runtime.release.get": "receipt",
-    "artifact.read": "artifact",
-    "work.get": "resource",
-    "verify_domain_evidence": "acceptance",
+_CHECKS: dict[str, tuple[ReadinessPurpose, str, str | None]] = {
+    "inspect_owner_configuration": ("configuration", "forward", "gateway.owner_endpoint_qualified"),
+    "inspect_owner_write_configuration": (
+        "configuration",
+        "forward",
+        "gateway.host_write_endpoint_qualified",
+    ),
+    "inspect_installed_tools_list": ("configuration", "reverse", "installed_gateway_release_tool"),
+    "runtime.describe": ("status", "reverse", None),
+    "host.status": ("status", "reverse", None),
+    "inspect_current_security_decision": (
+        "authorization",
+        "reverse",
+        "verified_principal_effect_permission",
+    ),
+    "capability.resolve": ("binding", "forward", "research.skill_binding"),
+    "workspace.exec": ("submission", "forward", "owner.physical_job_spawned"),
+    "execution.resolve": ("inspection", "reverse", "owner.original_operation_resolved"),
+    "execution.inspect": ("inspection", "reverse", "owner.job_snapshot_observed"),
+    "execution.get": ("receipt", "reverse", "owner.physical_job_spawned"),
+    "runtime.release.get": ("receipt", "reverse", "runtime_release_admission_and_receipt"),
+    "artifact.read": ("artifact", "reverse", "artifact.bytes_retrievable"),
+    "work.get": ("resource", "forward", "host.specific_work_read_authorized"),
+    "verify_domain_evidence": ("acceptance", "reverse", "research.domain_accepted"),
 }
 
 
+def status_arguments(action: str) -> dict[str, Any]:
+    if action == "runtime.describe":
+        return {"schemaVersion": 1}
+    if action == "host.status":
+        return {"detail": "summary"}
+    raise ValueError("not an Owner status read")
+
+
+class RuntimeStatusArguments(TypedDict, closed=True):
+    schemaVersion: Annotated[StrictInt, Field(ge=1, le=1)]
+
+
+class HostStatusArguments(TypedDict, closed=True):
+    detail: Literal["summary"]
+
+
+class StatusParams[Name, Arguments](StrictModel):
+    name: Name
+    arguments: Arguments
+
+
+class OwnerStatusCall[Server, Name, Arguments](StrictModel):
+    server: Server
+    method: Literal["tools/call"]
+    params: StatusParams[Name, Arguments]
+
+
+RuntimeStatusServer = Literal["runtime.linux", "runtime.windows", "runtime.harness"]
+RuntimeProbe = OwnerStatusCall[
+    RuntimeStatusServer, Literal["runtime.describe"], RuntimeStatusArguments
+]
+HostProbe = OwnerStatusCall[
+    Literal["host", "host.read"], Literal["host.status"], HostStatusArguments
+]
+
+
+class GatewayToolsList(StrictModel):
+    server: Literal["gateway"] = "gateway"
+    method: Literal["tools/list"] = "tools/list"
+    params: dict[str, Any] = Field(default_factory=dict, max_length=0)
+
+
+ReadInput = Literal["operationRef", "requestId", "capability", "artifactId"]
+ReadEffect = Literal["read", "reconcile", "mayDispatch", "opaque"]
+
+
+class ExecutionOperation(StrictModel):
+    model_config = ConfigDict(frozen=True)
+    version: Annotated[StrictInt, Field(ge=1, le=1)] = 1
+    backend: Literal["gateway"] = "gateway"
+    effects: tuple[ReadEffect, ...]
+    verifiedHttpRequires: tuple[ReadInput, ...]
+
+
+# The same immutable contracts feed both tools/list and capability.inquire.
+_ORIGINAL = ("operationRef", "requestId", "capability")
+EXECUTION_READS = {
+    "execution.resolve": ExecutionOperation(
+        effects=("read",), verifiedHttpRequires=("requestId", "capability")
+    ),
+    "execution.inspect": ExecutionOperation(effects=("read",), verifiedHttpRequires=_ORIGINAL),
+    "execution.get": ExecutionOperation(
+        effects=("read", "reconcile", "mayDispatch", "opaque"), verifiedHttpRequires=_ORIGINAL
+    ),
+    "artifact.read": ExecutionOperation(
+        effects=("read",), verifiedHttpRequires=(*_ORIGINAL, "artifactId")
+    ),
+}
+
+
+_READ_CAPABILITIES = {
+    **{owner: owner.replace("runtime.", "execution.") for owner in get_args(RuntimeStatusServer)},
+    "runtime.dynamic": "artifact.runtime",
+}
+
+
+def _check_fields(action: str) -> dict[str, Any]:
+    purpose, direction, predicate = _CHECKS[action]
+    effect = (
+        "read_only"
+        if purpose in {"configuration", "status", "inspection"}
+        else "requires_authorized_context"
+    )
+    derived = {"purpose": purpose, "effect": effect, "direction": direction}
+    if predicate is not None:
+        derived["predicate"] = predicate
+    return derived
+
+
+def _check_schema(schema: dict[str, Any]) -> None:
+    # Publish the same implications used by classify_proposal to SDK consumers.
+    branches = []
+    for action in _CHECKS:
+        contract = EXECUTION_READS.get(action)
+        fields = {
+            "action": action,
+            **_check_fields(action),
+            "operation": contract.model_dump(mode="json") if contract else None,
+        }
+        props: dict[str, Any] = {k: {"const": v} for k, v in fields.items()}
+        branch: dict[str, Any] = {"properties": props}
+        if contract:
+            branch["required"] = ["operation"]
+            props["owner_id"] = {
+                "enum": [
+                    owner
+                    for owner, cap in _READ_CAPABILITIES.items()
+                    if cap.split(".")[0] == action.split(".")[0]
+                ]
+            }
+        branches.append(branch)
+    schema["oneOf"] = branches
+
+
+_STATUS_BINDINGS = {
+    **{owner: ((owner,), "runtime.describe") for owner in get_args(RuntimeStatusServer)},
+    "host": (("host", "host.read"), "host.status"),
+}
+
+
+def _inquiry_schema(schema: dict[str, Any]) -> None:
+    schema["allOf"] = [
+        {
+            "if": {
+                "properties": {
+                    "inquiry": {
+                        "properties": {
+                            "next_checks": {
+                                "contains": {
+                                    "required": ["operation"],
+                                    "properties": {
+                                        "owner_id": {"const": owner},
+                                        "operation": {"type": "object"},
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "then": {"properties": {"owner_id": {"const": owner}, "capability": {"const": cap}}},
+        }
+        for owner, cap in _READ_CAPABILITIES.items()
+    ]
+
+    # Apply one Owner constraint to both observations, never to a multi-Owner view.
+    other = {"properties": {"scope": {"not": {"const": "owner_status"}}}}
+    cases = [
+        {
+            "properties": {
+                "inquiry": other,
+                "verification": {"properties": {"initial_inquiry": other}},
+            }
+        }
+    ]
+    for owner, (servers, tool) in _STATUS_BINDINGS.items():
+        identity = {"const": owner}
+        method = {"const": tool}
+        rows = {"items": {"properties": {"owner_id": identity}}}
+        sample = {"owner_id": identity, "server": {"enum": list(servers)}, "tool_name": method}
+        view = {
+            "required": ["observations"],
+            "properties": {
+                "scope": {"const": "owner_status"},
+                "observations": {"minItems": 1, "items": {"properties": sample}},
+                "facts": rows,
+                "next_checks": rows,
+            },
+        }
+        receipt = {"properties": {"owner_id": identity, "action": method}}
+        cases.append(
+            {
+                "properties": {
+                    "owner_id": identity,
+                    "inquiry": view,
+                    "verification": {
+                        "properties": {
+                            "initial_inquiry": view,
+                            "receipts": {"items": receipt},
+                            "fact_changes": rows,
+                        }
+                    },
+                }
+            }
+        )
+    schema["oneOf"] = cases
+
+
 class ReadinessCheck(StrictModel):
+    model_config = ConfigDict(json_schema_extra=_check_schema)
     direction: Literal["forward", "reverse"]
     owner_id: str
     action: str
-    expected_evidence: str
+    predicate: str = Field(min_length=1)
+    expected_evidence: str = ""
     purpose: ReadinessPurpose
     effect: Literal["read_only", "requires_authorized_context"]
     execution_state: Literal["proposed_not_executed"] = "proposed_not_executed"
-    request: dict[str, Any] | None = None
+    request: dict[str, StrictInt | StrictStr] | None = None
+    probe: RuntimeProbe | HostProbe | GatewayToolsList | None
+    operation: ExecutionOperation | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -82,21 +286,42 @@ class ReadinessCheck(StrictModel):
         if not isinstance(data, dict):
             return data
         action = data.get("action")
-        if not isinstance(action, str) or action not in _CHECK_PURPOSE:
+        if not isinstance(action, str) or action not in _CHECKS:
             raise ValueError("unclassified readiness action")
-        purpose = _CHECK_PURPOSE[action]
-        effect = (
-            "read_only" if purpose in {"configuration", "status"} else "requires_authorized_context"
-        )
-        if data.get("purpose", purpose) != purpose or data.get("effect", effect) != effect:
+        derived = _check_fields(action)
+        if any(data.get(k, v) != v for k, v in derived.items()):
             raise ValueError("readiness proposal conflicts with action")
-        return {**data, "purpose": purpose, "effect": effect}
+        if derived["purpose"] != "status":
+            derived["probe"] = (
+                GatewayToolsList() if action == "inspect_installed_tools_list" else None
+            )
+        return {**derived, **data}
+
+    @model_validator(mode="after")
+    def validate_binding(self) -> ReadinessCheck:
+        if self.operation != EXECUTION_READS.get(self.action):
+            raise ValueError("operation contract does not match the proposed check")
+        if self.purpose == "status":
+            if not (
+                isinstance(self.probe, OwnerStatusCall)
+                and ("host" if self.probe.server == "host.read" else self.probe.server)
+                == self.owner_id
+                and self.probe.params.name == self.action
+                and self.probe.params.arguments == self.request == status_arguments(self.action)
+            ):
+                raise ValueError("unbound status request")
+        elif self.request is not None or self.probe != (
+            GatewayToolsList() if self.action == "inspect_installed_tools_list" else None
+        ):
+            raise ValueError("unexpected readiness request")
+        return self
 
 
 class ReadinessOwnerStatusWitness(StrictModel):
     """Digest of actual Owner status JSON; not Owner-signed truth."""
 
     owner_id: str
+    server: Literal["host", "host.read"] | RuntimeStatusServer
     tool_name: Literal["runtime.describe", "host.status"]
     disposition: Literal["response_received", "no_result", "skipped_unconfigured"]
     payload_digest: str | None = None
@@ -112,6 +337,26 @@ class ReadinessInquiry(StrictModel):
     unresolved_questions: list[str] = Field(default_factory=list)
     possible_explanations: list[str] = Field(default_factory=list)
     next_checks: list[ReadinessCheck] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_proposals(self) -> ReadinessInquiry:
+        gaps = {(f.owner_id, f.predicate, f.source) for f in self.facts if f.state != "supported"}
+        subjects = {(owner, predicate) for owner, predicate, _ in gaps}
+        observed = {
+            (w.owner_id, w.tool_name, w.server)
+            for w in self.observations
+            if w.disposition != "skipped_unconfigured"
+        }
+        for check in self.next_checks:
+            key = check.owner_id, check.predicate
+            if key not in subjects:
+                raise ValueError("check lacks an open fact for its Owner")
+            if isinstance(check.probe, OwnerStatusCall) and (
+                (*key, check.action) not in gaps
+                or (check.owner_id, check.action, check.probe.server) not in observed
+            ):
+                raise ValueError("status recheck lacks a matching Owner observation")
+        return self
 
 
 class CapabilityDescriptor(StrictModel):
@@ -187,6 +432,165 @@ class ReadinessVerification(StrictModel):
     ]
 
 
+class _ReadConstraints(StrictModel):
+    expectedRouteDigest: Annotated[StrictStr, Field(pattern=r"^sha256:[0-9a-f]{64}$")] | None = None
+    predicate: Annotated[StrictStr, Field(min_length=1, max_length=160)] | None = None
+    visibleActions: Annotated[
+        tuple[Annotated[StrictStr, Field(min_length=1, max_length=160)], ...], Field(max_length=512)
+    ]
+    effectBudget: Annotated[tuple[ReadEffect, ...], Field(max_length=4)]
+
+
+class ReadQuery(_ReadConstraints):
+    availableInputKeys: Annotated[tuple[ReadInput, ...], Field(max_length=4)]
+
+
+ReadArgument = Literal[ReadInput, "waitMs", "eventLimit", "offset", "maxBytes"]
+
+
+class ReadArgumentQuery(_ReadConstraints):
+    # Only public call inputs. The selector returns names of fields, never their values.
+    arguments: dict[ReadArgument, StrictStr | StrictInt | StrictBool | None]
+
+
+ReadAction = Annotated[StrictStr, Field(json_schema_extra={"enum": sorted(EXECUTION_READS)})]
+
+
+class BlockedRead(StrictModel):
+    action: ReadAction
+    visibility: Literal["present", "absent"]
+    missingInputs: tuple[ReadInput, ...]
+    excessEffects: tuple[ReadEffect, ...]
+    invalidInputs: tuple[ReadArgument, ...] = Field(
+        default=(), exclude_if=lambda fields: not fields
+    )
+
+
+# Bounds are (minimum matches, maximum matches, minimum blocked, maximum blocked).
+_N = len(EXECUTION_READS)
+_PARTITIONS = {
+    "route_changed": (0, 0, 0, 0),
+    "no_match": (0, 0, 0, 0),
+    "blocked": (0, 0, 1, _N),
+    "unique": (1, 1, 0, _N - 1),
+    "ambiguous": (2, _N, 0, _N - 2),
+}
+
+
+def _selection_schema(schema: dict[str, Any]) -> None:
+    schema["oneOf"] = [
+        {
+            "properties": {
+                "standing": {"const": state},
+                "matches": {"minItems": lo, "maxItems": hi, "uniqueItems": True},
+                "blocked": {"minItems": bmin, "maxItems": bmax, "uniqueItems": True},
+            }
+        }
+        for state, (lo, hi, bmin, bmax) in _PARTITIONS.items()
+    ]
+    schema["allOf"] = [
+        {
+            "properties": {
+                "blocked": {
+                    "contains": {"properties": {"action": {"const": action}}},
+                    "minContains": 0,
+                    "maxContains": 1,
+                }
+            },
+            "if": {"properties": {"matches": {"contains": {"const": action}}}},
+            "then": {
+                "properties": {
+                    "blocked": {"not": {"contains": {"properties": {"action": {"const": action}}}}}
+                }
+            },
+        }
+        for action in EXECUTION_READS
+    ]
+
+
+class ReadSelection(StrictModel):
+    model_config = ConfigDict(json_schema_extra=_selection_schema)
+    scope: Literal["verified_http_shape_only", "verified_http_arguments_only"] = (
+        "verified_http_shape_only"
+    )
+    standing: Literal["route_changed", "no_match", "blocked", "unique", "ambiguous"]
+    matches: list[ReadAction]
+    blocked: list[BlockedRead]
+
+    @model_validator(mode="after")
+    def validate_partition(self) -> ReadSelection:
+        lo, hi, bmin, bmax = _PARTITIONS[self.standing]
+        names = [*self.matches, *(r.action for r in self.blocked)]
+        if not (
+            lo <= len(self.matches) <= hi
+            and bmin <= len(self.blocked) <= bmax
+            and len(set(names)) == len(names)
+            and set(names) <= EXECUTION_READS.keys()
+        ):
+            raise ValueError("inconsistent read selection")
+        return self
+
+    @classmethod
+    def select(
+        cls,
+        projection: CapabilityInquiryProjection,
+        query: ReadQuery | ReadArgumentQuery,
+        validate: Callable[[str, dict], tuple[str, ...]] | None = None,
+    ) -> ReadSelection:
+        scope = "verified_http_shape_only"
+        if isinstance(query, ReadArgumentQuery):
+            if validate is None:
+                raise ValueError("argument validation is unavailable")
+            scope = "verified_http_arguments_only"
+            known = query.arguments.keys()
+        else:
+            known = query.availableInputKeys
+        if (
+            query.expectedRouteDigest is not None
+            and query.expectedRouteDigest != projection.route_digest
+        ):
+            return cls(scope=scope, standing="route_changed", matches=[], blocked=[])
+        matches: list[str] = []
+        blocked: list[BlockedRead] = []
+        visible = set(query.visibleActions)
+        for check in projection.inquiry.next_checks:
+            op = check.operation
+            if op is None or (query.predicate is not None and query.predicate != check.predicate):
+                continue
+            missing = tuple(k for k in op.verifiedHttpRequires if k not in known)
+            excess = tuple(e for e in op.effects if e not in query.effectBudget)
+            invalid = (
+                validate(check.action, query.arguments)
+                if isinstance(query, ReadArgumentQuery)
+                else ()
+            )
+            if check.action in visible and not missing and not excess and not invalid:
+                matches.append(check.action)
+            else:
+                blocked.append(
+                    BlockedRead(
+                        action=check.action,
+                        visibility="present" if check.action in visible else "absent",
+                        missingInputs=missing,
+                        invalidInputs=invalid,
+                        excessEffects=excess,
+                    )
+                )
+        if not matches:
+            return cls(
+                scope=scope,
+                standing="blocked" if blocked else "no_match",
+                matches=[],
+                blocked=blocked,
+            )
+        return cls(
+            scope=scope,
+            standing="unique" if len(matches) == 1 else "ambiguous",
+            matches=matches,
+            blocked=blocked,
+        )
+
+
 class CapabilityInquiryProjection(StrictModel):
     """Explicit investigation endpoint, keeping capability.describe ABI unchanged."""
 
@@ -202,6 +606,48 @@ class CapabilityInquiryProjection(StrictModel):
     projection_digest: str
     inquiry: ReadinessInquiry
     verification: ReadinessVerification | None = None
+    readSelection: ReadSelection | None = None
+    model_config = ConfigDict(json_schema_extra=_inquiry_schema)
+
+    @model_validator(mode="after")
+    def validate_operation_scope(self) -> CapabilityInquiryProjection:
+        views = [self.inquiry]
+        if self.verification:
+            views.append(self.verification.initial_inquiry)
+        if any(v.scope == "owner_status" for v in views):
+            binding = _STATUS_BINDINGS.get(self.owner_id)
+            if binding is None or any(
+                v.scope != "owner_status" or not v.observations for v in views
+            ):
+                raise ValueError("missing single Owner status witness")
+            servers, tool = binding
+            if any(
+                row.owner_id != self.owner_id for v in views for row in (*v.facts, *v.next_checks)
+            ) or (
+                self.verification
+                and any(row.owner_id != self.owner_id for row in self.verification.fact_changes)
+            ):
+                raise ValueError("readiness fact or proposal conflicts with inquiry Owner")
+            if any(
+                w.owner_id != self.owner_id or w.server not in servers or w.tool_name != tool
+                for v in views
+                for w in v.observations
+            ) or (
+                self.verification
+                and any(
+                    r.owner_id != self.owner_id or r.action != tool
+                    for r in self.verification.receipts
+                )
+            ):
+                raise ValueError("status observation conflicts with inquiry Owner")
+        for check in self.inquiry.next_checks:
+            if check.operation is not None and (
+                check.owner_id != self.owner_id
+                or _READ_CAPABILITIES.get(self.owner_id) != self.capability
+                or check.action.split(".")[0] != self.capability.split(".")[0]
+            ):
+                raise ValueError("operation conflicts with inquiry route")
+        return self
 
 
 MatchKind = Literal["exact", "prefix", "token", "substring"]
@@ -313,6 +759,35 @@ class ExecutionResolution(StrictModel):
     # Exact Runtime job.list workspace identity. None means unqualified legacy
     # resolution, not proof that the caller's requested workspace matches.
     workspace_id: str | None = None
+
+
+class InspectedAttempt(StrictModel):
+    model_config = ConfigDict(strict=True)
+    attempt_id: str = Field(pattern=r"\S")
+    state: str = Field(pattern=r"\S")
+    reservation_state: str = Field(pattern=r"\S")
+    result_available: bool
+    exit_code: int | None = None
+
+
+class ExecutionInspection(StrictModel):
+    """Runtime job.get snapshot. Summary counts do not identify Artifact members."""
+
+    model_config = ConfigDict(strict=True)
+    schema_version: Literal[1] = 1
+    kind: Literal["ordivon.gateway-execution-inspection"] = "ordivon.gateway-execution-inspection"
+    operation_ref: str
+    owner_id: str
+    native_id: str
+    workspace_id: str
+    generated_at_ms: int = Field(ge=0)
+    desired_state: str = Field(pattern=r"\S")
+    resolution: str | None = Field(default=None, pattern=r"\S")
+    mechanically_converged: bool
+    semantic_completion_evaluated: Literal[False]
+    attempts: list[InspectedAttempt]
+    attempts_truncated: bool
+    artifact_count: int = Field(ge=0)
 
 
 class ExecutionObservation(ExecutionReceipt):

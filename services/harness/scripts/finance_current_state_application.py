@@ -7,9 +7,13 @@ import json
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from anc_canonical import validate_json_value
+
+if TYPE_CHECKING:
+    from finance_readonly_observation import PagePolicy
+
 
 APPLICATION_REVISION = "finance-current-state-application-v2"
 CONSUMER_CLASSES = frozenset({"ordinary", "audit", "dogfood", "test"})
@@ -277,15 +281,20 @@ def run_finance_current_state_application(
     request_prefix: str,
     consumer_episode_ref: str,
     consumer_class: str,
+    page_policy: PagePolicy | None = None,
 ) -> dict[str, Any]:
+    options = {} if page_policy is None else {"page_policy": page_policy}
     composition_receipt = composition.run_finance_readonly_observation(
         client,
         finance_workspace_id=finance_workspace_id,
         finance_state_root=finance_state_root,
         finance_app_python=finance_app_python,
         request_prefix=request_prefix,
+        **options,
     )
-    status = str(composition_receipt.get("status"))
+    status = composition_receipt.get("status")
+    if status not in ("completed", "blocked_network_authority", "blocked_owner_error"):
+        status = "blocked_composition_status"
     base = {
         "schemaVersion": 1,
         "kind": "ordivon.application.finance-current-state-receipt",
@@ -307,7 +316,7 @@ def run_finance_current_state_application(
             "toolAuthorityExpanded": False,
         },
     }
-    if not status.startswith("completed"):
+    if status != "completed":
         return base
 
     env = composition._finance_env(finance_state_root, finance_app_python)
@@ -320,6 +329,7 @@ def run_finance_current_state_application(
         arguments={},
         client_request_id=f"{request_prefix}-finance-context-current",
         env=env,
+        **options,
     )
     if current.envelope.get("ok") is not True:
         base["status"] = "blocked_current_context"
@@ -367,9 +377,16 @@ def main() -> int:
         "--composition-script",
         default=str(Path(__file__).with_name("finance_readonly_observation.py")),
     )
+    parser.add_argument("--stdout-mode")
+    parser.add_argument("--stdout-page-bytes", type=int)
+    parser.add_argument("--stdout-max-pages", type=int)
     args = parser.parse_args()
 
     composition = _load_composition(Path(args.composition_script))
+    try:
+        policy = composition.PagePolicy.from_args(args)
+    except ValueError as error:
+        parser.error(str(error))
     raw_client = composition._runtime_client(
         Path(args.runtime_scripts), Path(args.runtime_environment_file), args.runtime_endpoint
     )
@@ -384,16 +401,21 @@ def main() -> int:
             finance_workspace_id=args.finance_workspace,
             client_request_id=f"{args.request_prefix}-finance-project-environment",
         )
-    receipt = run_finance_current_state_application(
-        client,
-        composition,
-        finance_workspace_id=args.finance_workspace,
-        finance_state_root=args.finance_state_root,
-        finance_app_python=args.finance_app_python,
-        request_prefix=args.request_prefix,
-        consumer_episode_ref=args.consumer_episode_ref,
-        consumer_class=args.consumer_class,
-    )
+    try:
+        receipt = run_finance_current_state_application(
+            client,
+            composition,
+            finance_workspace_id=args.finance_workspace,
+            finance_state_root=args.finance_state_root,
+            finance_app_python=args.finance_app_python,
+            request_prefix=args.request_prefix,
+            consumer_episode_ref=args.consumer_episode_ref,
+            consumer_class=args.consumer_class,
+            page_policy=policy,
+        )
+    except composition.StdoutEvidenceError as error:
+        print(json.dumps(error.as_dict(), sort_keys=True), file=sys.stderr)
+        return 2
     if project_environment is not None:
         receipt["projectEnvironmentPreparation"] = project_environment
     print(json.dumps(receipt, indent=2, sort_keys=True))

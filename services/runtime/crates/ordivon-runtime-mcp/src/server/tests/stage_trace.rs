@@ -5,7 +5,7 @@ use std::time::Duration;
 
 fn traced_server(sandbox: &Sandbox) -> (RuntimeServer, PathBuf) {
     let mut server = sandbox.server();
-    let path = sandbox.root.join("stage-trace.jsonl");
+    let path = sandbox.root.path().join("stage-trace.jsonl");
     Arc::get_mut(&mut server.state).unwrap().trace_path = Some(path.clone());
     (server, path)
 }

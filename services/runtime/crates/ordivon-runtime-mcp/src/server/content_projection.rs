@@ -156,7 +156,7 @@ pub(super) fn workspace_content_call_result(
             })?;
             let block = ContentBlock::image(
                 BASE64_STANDARD.encode(&result.bytes),
-                result.metadata.media_type.clone(),
+                result.metadata.media_type.as_str(),
             );
             let mut response = CallToolResult::success(vec![block]);
             response.structured_content = Some(structured);
@@ -173,6 +173,53 @@ mod tests {
     use ordivon_runtime_core::{ArtifactContentMetadata, WorkspaceFileMetadata};
     use serde_json::{json, Value};
     use sha2::{Digest, Sha256};
+
+    #[cfg(all(feature = "postgres-runtime", any(target_os = "linux", windows)))]
+    #[test]
+    fn image_header_evidence_separates_images_from_caller_declared_binary() {
+        use crate::server::{pg_effect_matches, PgEffect, PgRuntimeServer};
+
+        let inputs = ["workspaceId", "relativePath", "expectedDigest", "maxBytes"]
+            .map(String::from)
+            .into();
+        let common = [
+            "workspaceId",
+            "relativePath",
+            "digest",
+            "byteLength",
+            "mediaType",
+        ];
+        let mut required = std::collections::BTreeSet::from(common.map(String::from));
+        let mut tools = PgRuntimeServer::catalog();
+        tools.reverse();
+        for tool in &mut tools {
+            tool.description = None;
+            tool.annotations = None;
+        }
+        let select = |keys: &std::collections::BTreeSet<String>| {
+            pg_effect_matches(
+                &tools,
+                &[PgEffect::Read].into(),
+                None,
+                Some(&inputs),
+                Some(keys),
+            )
+            .into_iter()
+            .filter(|m| m.missing_inputs.as_ref().is_some_and(Vec::is_empty))
+            .map(|m| m.tool)
+            .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            select(&required),
+            ["workspace.file", "workspace.content"]
+                .map(String::from)
+                .into()
+        );
+        required.insert("imageHeaderEvidence".into());
+        assert_eq!(select(&required), ["workspace.content".to_owned()].into());
+        required.insert("mediaTypeStanding".into());
+        assert!(select(&required).is_empty());
+    }
 
     #[test]
     fn all_content_paths_preserve_the_same_error_without_fabricating_bytes() {
@@ -233,11 +280,14 @@ mod tests {
                     },
                     bytes: bytes.clone(),
                 }),
-                "application/octet-stream".into(),
+                "image/png".into(),
                 "CALLER_DECLARED_UNVERIFIED".into(),
             )
             .unwrap(),
         ];
+        let declared = responses[1].structured_content.as_ref().unwrap();
+        assert_eq!(declared["mediaType"], "image/png");
+        assert_eq!(declared["mediaTypeStanding"], "CALLER_DECLARED_UNVERIFIED");
         for response in responses {
             assert_eq!(response.is_error, Some(false));
             let wire = serde_json::to_value(&response.content[0]).unwrap();
@@ -248,6 +298,7 @@ mod tests {
             let actual = BASE64_STANDARD.decode(blob).unwrap();
             assert_eq!(actual, bytes);
             let metadata = response.structured_content.unwrap();
+            assert!(metadata.get("imageHeaderEvidence").is_none());
             assert_eq!(metadata.get("digest"), Some(&json!(digest)));
             assert_eq!(metadata.get("byteLength"), Some(&json!(bytes.len())));
             assert_eq!(metadata.get("resourceUri"), wire.pointer("/resource/uri"));

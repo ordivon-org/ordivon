@@ -1,6 +1,6 @@
 """Shared MCP wire vocabulary; no cross-domain owner state or cursor persistence."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 
 from pydantic import Field
 
@@ -15,3 +15,17 @@ NonnegativeHostInteger = Annotated[int, Field(strict=True, ge=0, le=HOST_WIRE_IN
 # Search ceilings are SQL selectors, not persisted or echoed JCS coordinates.
 PositivePostgresReadSelector = Annotated[int, Field(strict=True, ge=1, le=POSTGRES_BIGINT_MAX)]
 ExactCursorWire = NonnegativeHostInteger
+
+# Distinct $refs on tools/list. Coordinates retain their exact integer wire encoding.
+type AttentionChangeSequence = ExactCursorWire
+type TopicMessageSequence = ExactCursorWire
+
+
+class AttentionContinuation(TypedDict, closed=True):
+    actorRef: str
+    afterSequence: AttentionChangeSequence
+
+
+class TopicContinuation(TypedDict, closed=True):
+    topicRef: str
+    afterSequence: TopicMessageSequence

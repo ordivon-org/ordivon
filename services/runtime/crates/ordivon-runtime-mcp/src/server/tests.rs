@@ -5,7 +5,6 @@ use ordivon_runtime_core::{
 };
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
@@ -13,23 +12,15 @@ mod projection_contract;
 mod stage_trace;
 mod tool_catalog;
 struct Sandbox {
-    root: PathBuf,
+    root: tempfile::TempDir,
 }
 
 impl Sandbox {
     fn new(label: &str) -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::current_dir()
-            .unwrap()
-            .join("target/ordivon-tests")
-            .join(format!(
-                "ordivon-runtime-mcp-{label}-{}-{unique}",
-                std::process::id()
-            ));
-        fs::create_dir_all(&root).unwrap();
+        let root = tempfile::Builder::new()
+            .prefix(&format!("ordivon-runtime-mcp-{label}-"))
+            .tempdir()
+            .unwrap();
         Self { root }
     }
 
@@ -46,12 +37,12 @@ impl Sandbox {
                 runtime: RuntimeConfig {
                     node_id: "test-node".to_string(),
                     registry: RegistryConfig {
-                        db_path: self.root.join("registry/registry.sqlite3"),
-                        store_root: self.root.join("registry"),
+                        db_path: self.root.path().join("registry/registry.sqlite3"),
+                        store_root: self.root.path().join("registry"),
                         busy_timeout_ms: 5000,
                     },
                     executor: UniversalExecutorConfig {
-                        store_root: self.root.join("store"),
+                        store_root: self.root.path().join("store"),
                         workspace_root: None,
                         workspace_uid: None,
                         workspace_gid: None,
@@ -77,12 +68,6 @@ impl Sandbox {
             default_runtime_ms,
         )
         .unwrap()
-    }
-}
-
-impl Drop for Sandbox {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -977,7 +962,7 @@ fn tool_inputs_default_missing_schema_version_to_pinned_version() {
 #[test]
 fn structured_release_source_resolves_owner_commit_inside_monorepo() {
     let sandbox = Sandbox::new("release-owner-source");
-    let repo = sandbox.root.join("repo");
+    let repo = sandbox.root.path().join("repo");
     let owner = repo.join("services/runtime");
     fs::create_dir_all(&owner).unwrap();
     let run = |args: &[&str]| {
@@ -1422,7 +1407,9 @@ fn workspace_content_projects_native_image_with_digest_bound_structured_metadata
         workspace_id: "workspace:model-view".to_string(),
         relative_path: "out/contact-sheet.png".to_string(),
         digest: format!("sha256:{}", "a".repeat(64)),
-        media_type: "image/png".to_string(),
+        media_type: ordivon_runtime_core::WorkspaceImageMediaType::Png,
+        image_header_evidence:
+            ordivon_runtime_core::WorkspaceImageHeaderEvidence::ExtensionAndSignature,
         byte_length: png.len() as u64,
     };
     let response = workspace_content_call_result(ToolOutcome::Success(
@@ -1434,6 +1421,10 @@ fn workspace_content_projects_native_image_with_digest_bound_structured_metadata
     .unwrap();
     assert_eq!(response.is_error, Some(false));
     assert_eq!(response.content.len(), 1);
+    assert_eq!(
+        response.structured_content.as_ref().unwrap()["imageHeaderEvidence"],
+        "EXTENSION_AND_SIGNATURE"
+    );
     let encoded = serde_json::to_value(&response.content[0]).unwrap();
     assert_eq!(
         encoded.pointer("/type").and_then(Value::as_str),

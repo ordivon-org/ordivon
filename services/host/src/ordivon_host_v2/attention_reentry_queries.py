@@ -63,10 +63,4 @@ class AttentionReentryQueries:
             cursors = list_topic_cursors_in_tx(
                 conn, actor_ref=actor_ref, topic_refs=topic_refs
             )
-            return project_reentry(
-                delta,
-                actor_ref=actor_ref,
-                after_sequence=after_sequence,
-                cursors=cursors,
-                max_bytes=max_bytes,
-            )
+            return project_reentry(delta, cursors=cursors, max_bytes=max_bytes)

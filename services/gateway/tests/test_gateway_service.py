@@ -105,6 +105,7 @@ def test_windows_context_is_dynamic_data_not_gateway_schema_enum() -> None:
                 "execution.submit",
                 "execution.resolve",
                 "execution.get",
+                "execution.inspect",
                 "execution.cancel",
                 "runtime.release.apply",
                 "runtime.release.get",
@@ -583,6 +584,63 @@ def test_execution_get_reobserves_when_terminal_artifacts_lag_summary() -> None:
     assert observed.artifact_ids == ["a.stdout", "a.result"]
     assert observed.artifact_projection_complete is True
     assert [call[1] for call in caller.calls] == ["job.observe", "job.get", "job.observe"]
+
+
+@pytest.mark.parametrize(
+    ("refresh", "count", "complete"),
+    [
+        ({}, 2, True),
+        ({"artifactsAvailable": None}, 2, True),
+        ({"artifactInventoryCount": 3}, 3, False),
+        ({"artifactInventoryCount": True}, 2, None),
+        ({"attemptId": "attempt-B"}, 2, None),
+        ({"attemptId": "attempt-B", "artifactInventoryCount": 2}, 2, True),
+    ],
+)
+def test_refresh_projects_one_observation_and_bounds_legacy_count(refresh, count, complete):
+    caller = FakeOwnerCaller()
+    first = {
+        "jobId": "job-lag",
+        "attemptId": "attempt-A",
+        "status": "working",
+        "attemptState": "running",
+        "executionTerminal": False,
+        "deliveryDisposition": "in_progress",
+        "artifactsAvailable": True,
+        "artifacts": [{"artifactId": "x"}],
+    }
+    latest = {
+        **first,
+        "status": "succeeded",
+        "attemptState": "succeeded",
+        "executionTerminal": True,
+        "deliveryDisposition": "committed",
+        "executionDisposition": "succeeded",
+        "recoveryRequired": False,
+        "exitCode": 0,
+        "artifacts": [{"artifactId": "x"}, {"artifactId": "y"}],
+        **refresh,
+    }
+    caller.responses[("runtime.linux", "job.observe")] = [first, latest]
+    caller.responses[("runtime.linux", "job.get")] = {
+        "job": {"jobId": "job-lag"},
+        "artifacts": {"count": 2},
+    }
+    result = asyncio.run(
+        GatewayService(caller).execution_get("ordivon-exec:v1:runtime.linux:job-lag", wait_ms=7)
+    )
+    assert result.terminal and result.exit_code == 0
+    assert result.state == result.attempt_state == result.execution_disposition == "succeeded"
+    assert result.delivery_disposition == "committed" and result.recovery_required is False
+    assert result.attempt_id == latest["attemptId"]
+    assert result.artifact_ids == ["x", "y"]
+    assert result.artifacts_available is latest["artifactsAvailable"]
+    assert result.artifact_count == count and result.artifact_projection_complete is complete
+    assert [(name, args.get("waitMs")) for _, name, args in caller.calls] == [
+        ("job.observe", 7),
+        ("job.get", None),
+        ("job.observe", 0),
+    ]
 
 
 def test_execution_get_preserves_incomplete_artifact_projection_without_inventing_ids() -> None:

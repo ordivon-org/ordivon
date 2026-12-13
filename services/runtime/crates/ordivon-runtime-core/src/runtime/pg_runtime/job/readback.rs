@@ -8,8 +8,12 @@ impl PgRuntime {
         job: &str,
         event_limit: u32,
     ) -> RuntimeResult<RuntimeJobInspection> {
-        if event_limit > MAX_INSPECTION_EVENT_LIMIT {
-            return Err(RuntimeError::invalid("event limit exceeded", "eventLimit"));
+        crate::runtime::validate_logical_id(job, "jobId")?;
+        if !(1..=MAX_INSPECTION_EVENT_LIMIT).contains(&event_limit) {
+            return Err(RuntimeError::invalid(
+                "event limit out of range",
+                "eventLimit",
+            ));
         }
         let mut db = self.store()?;
         self.authorize(&mut db, job, principal)?;
