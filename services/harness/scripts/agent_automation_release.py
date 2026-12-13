@@ -121,6 +121,8 @@ RELEASE_PATHS = (
     "src/ordivon_harness/ordivon/__init__.py",
     "src/ordivon_harness/ordivon/tool_errors.py",
     "src/ordivon_harness/mcp_http_client.py",
+    "src/ordivon_harness/runtime_port.py",
+    "src/ordivon_harness/gateway_observation.py",
     "src/ordivon_harness/gateway_execution_port.py",
     "src/ordivon_harness/user_browser_gateway.py",
     "systemd/ordivon-agent-automation-mcp.service",
