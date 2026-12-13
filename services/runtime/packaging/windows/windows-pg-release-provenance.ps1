@@ -170,6 +170,53 @@ function Get-OrdivonWindowsPgReleaseProvenance {
 }
 
 
+# Correlate existing byte provenance to the very same Git selection used by
+# the PG release API. This does not verify a build attestation or grant release.
+function Get-OrdivonWindowsPgReleaseSourceBinding {
+    param(
+        [Parameter(Mandatory=$true)][string]$SourceRepository,
+        [Parameter(Mandatory=$true)][string]$ExpectedOwnerCommit,
+        [Parameter(Mandatory=$true)][string]$GitExecutable,
+        [Parameter(Mandatory=$true)]$PackageProof
+    )
+    if ($ExpectedOwnerCommit -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected Runtime owner commit must be exact.' }
+    if (-not [IO.Path]::IsPathRooted($GitExecutable) -or
+        -not (Test-Path -LiteralPath $GitExecutable -PathType Leaf)) { throw 'Use the existing absolute Git executable.' }
+    $root=(Resolve-Path -LiteralPath $SourceRepository -ErrorAction Stop).Path
+    $repo=[string]$PackageProof.sourceCommitClaim
+    function GitEvidence([string[]]$Arguments) {
+        $lines=@(& $GitExecutable --no-replace-objects --no-pager -C $root @Arguments)
+        if ($LASTEXITCODE -ne 0 -or $lines.Count -ne 1) { throw ('Git evidence missing: '+$Arguments[0]) }
+        return ([string]$lines[0]).Trim()
+    }
+    # The active execution context may inject GIT_DIR/GIT_WORK_TREE. Git evidence
+    # here describes the operator's selected native checkout, not that context.
+    $environment=@(Get-ChildItem Env:GIT_* -ErrorAction SilentlyContinue)
+    try {
+        foreach ($entry in $environment) { Remove-Item -LiteralPath ('Env:'+ $entry.Name) -ErrorAction Stop }
+        $top=GitEvidence -Arguments @('rev-parse','--show-toplevel')
+        $comparison=if ([IO.Path]::DirectorySeparatorChar -eq [char]92) {[StringComparison]::OrdinalIgnoreCase} else {[StringComparison]::Ordinal}
+        if (-not [string]::Equals([IO.Path]::GetFullPath($top),[IO.Path]::GetFullPath($root),$comparison)) { throw 'SourceRepository must be the Git top level.' }
+        if ((GitEvidence -Arguments @('rev-parse','--is-shallow-repository')) -cne 'false') { throw 'Runtime owner history must not be shallow.' }
+        if ((GitEvidence -Arguments @('rev-parse','--verify',("${repo}^{commit}"))) -cne $repo) { throw 'Repository commit differs.' }
+        $owner=GitEvidence -Arguments @('log','-1','--format=%H',$repo,'--','services/runtime')
+        if ($owner -cne $ExpectedOwnerCommit) { throw 'Runtime owner commit differs from the selected repository revision.' }
+        $tree=GitEvidence -Arguments @('rev-parse','--verify',("${repo}:services/runtime"))
+        $ownerTree=GitEvidence -Arguments @('rev-parse','--verify',("${owner}:services/runtime"))
+        if ((GitEvidence -Arguments @('cat-file','-t',$tree)) -cne 'tree' -or
+            $tree -cne $ownerTree -or $tree -cne $PackageProof.runtimeTree) {
+            throw 'Runtime tree differs between the package and the exact Git identity.'
+        }
+        [pscustomobject]@{
+            schemaVersion=1;repositoryCommit=$repo;ownerCommit=$owner;runtimeTree=$tree;
+            builderManifestSha256=$PackageProof.manifestSha256;dispatchAuthorized=$false
+        }
+    } finally {
+        foreach ($entry in $environment) { [Environment]::SetEnvironmentVariable($entry.Name,$entry.Value,'Process') }
+    }
+}
+
+
 # Materialize an immutable, complete candidate without touching SCM, PG,
 # credentials or the currently installed service. An operator-owned directory
 # is a precondition; this function neither grants permissions nor authorizes
@@ -182,7 +229,10 @@ function Stage-OrdivonWindowsPgReleaseCandidate {
         [Parameter(Mandatory=$true)][string]$ExpectedSourceCommit,
         [Parameter(Mandatory=$true)][string]$ExpectedManifestSha256,
         [Parameter(Mandatory=$true)][string]$ExpectedRuntimeSha256,
-        [Parameter(Mandatory=$true)][string]$ExpectedLauncherSha256
+        [Parameter(Mandatory=$true)][string]$ExpectedLauncherSha256,
+        [string]$SourceRepository,
+        [string]$ExpectedOwnerCommit,
+        [string]$GitExecutable
     )
     $ErrorActionPreference='Stop'
     $source=(Resolve-Path -LiteralPath $PackageRoot).Path
@@ -199,6 +249,23 @@ function Stage-OrdivonWindowsPgReleaseCandidate {
         ExpectedRuntimeSha256=$ExpectedRuntimeSha256;ExpectedLauncherSha256=$ExpectedLauncherSha256
     }
     $proof=Get-OrdivonWindowsPgReleaseProvenance @argsForProof
+    $binding=$null
+    if ($PSBoundParameters.ContainsKey('SourceRepository') -or
+        $PSBoundParameters.ContainsKey('ExpectedOwnerCommit') -or $PSBoundParameters.ContainsKey('GitExecutable')) {
+        if (-not $SourceRepository -or -not $ExpectedOwnerCommit -or -not $GitExecutable) {
+            throw 'Runtime source binding requires the repository, owner commit and Git executable together.'
+        }
+        $binding=Get-OrdivonWindowsPgReleaseSourceBinding -SourceRepository $SourceRepository -ExpectedOwnerCommit $ExpectedOwnerCommit -GitExecutable $GitExecutable -PackageProof $proof
+    }
+    # The package remains repository-commit keyed; do not publish a renamed
+    # builder manifest into the legacy owner-commit PG dispatcher namespace.
+    function New-StagedPackageReceipt($Package, [bool]$Replayed) {
+        $record=[ordered]@{candidatePath=$target;manifestSha256=$Package.manifestSha256;
+            sourceCommit=$Package.sourceCommitClaim;completePackageVerified=$true;
+            stagedFiles=(@($Package.packageFiles).Count+1);serviceChanged=$false;replayed=$Replayed}
+        if ($null -ne $binding) { $record.sourceBinding=$binding }
+        [pscustomobject]$record
+    }
     $target=Join-Path $destination $ExpectedSourceCommit
     function Get-StagedPackageProof([string]$Path) {
         $parameters=@{} + $argsForProof
@@ -212,9 +279,7 @@ function Stage-OrdivonWindowsPgReleaseCandidate {
         # Response-loss recovery is read-only. Existing different bytes must
         # not be replaced or be reported as an equivalent candidate.
         $existing=Get-StagedPackageProof $target
-        return [pscustomobject]@{candidatePath=$target;manifestSha256=$existing.manifestSha256;
-            sourceCommit=$existing.sourceCommitClaim;completePackageVerified=$true;
-            stagedFiles=(@($existing.packageFiles).Count+1);serviceChanged=$false;replayed=$true}
+        return (New-StagedPackageReceipt $existing $true)
     }
     $scratch=Join-Path $destination ('.staging-'+[Guid]::NewGuid().ToString('N'))
     if (Test-Path -LiteralPath $scratch) { throw 'Candidate staging collision.' }
@@ -228,7 +293,5 @@ function Stage-OrdivonWindowsPgReleaseCandidate {
     }
     $staged=Get-StagedPackageProof $scratch
     [IO.Directory]::Move($scratch,$target)
-    [pscustomobject]@{candidatePath=$target;manifestSha256=$staged.manifestSha256;
-        sourceCommit=$staged.sourceCommitClaim;completePackageVerified=$true;
-        stagedFiles=(@($staged.packageFiles).Count+1);serviceChanged=$false;replayed=$false}
+    New-StagedPackageReceipt $staged $false
 }
