@@ -25,13 +25,33 @@ SPEC.loader.exec_module(MODULE)
 
 
 class GatewayObservationSelectionTests(unittest.TestCase):
+    def test_gateway_tlc_suite_selects_exact_model_and_configuration_inputs(self):
+        # Use the tracked formal suite as the independent oracle. A removed
+        # input must still select the suite when present only in the diff.
+        files = subprocess.check_output(
+            ["git", "-C", str(MODULE_PATH.parents[2]), "ls-files", "-z", "--",
+             ":(glob)services/gateway/formal/*.tla",
+             ":(glob)services/gateway/formal/*.cfg"],
+            text=True,
+        ).strip("\0").split("\0")
+        self.assertTrue(any(path.endswith(".tla") for path in files))
+        self.assertTrue(any(path.endswith(".cfg") for path in files))
+        for path in files:
+            with self.subTest(path=path):
+                plan = MODULE.build_plan(changed_files=[path])
+                self.assertIs(plan["gatewayOwnerObservationFormal"], True)
+                self.assertEqual(plan["queueVerifyTasks"], ["gateway:verify"])
+
     def test_gateway_witness_runs_on_its_inputs_not_on_its_entire_owner(self):
         for path, want in (
             ("services/gateway/formal/GatewayOwnerObservationR1.reachability.cfg", True),
             ("services/gateway/src/ordivon_gateway/logic/runtime_status.py", True),
             ("services/runtime/formal/toolchain.lock.json", True),
             ("services/gateway/mcp-surface.json", False),
-            ("services/gateway/formal/GatewayRoutingR1.tla", False),
+            ("services/gateway/formal/GatewayRoutingR1.tla.bak", False),
+            ("services/gateway/formal/GatewayRoutingR1.unused.cfg", False),
+            ("services/gateway/formal/evidence/GatewayRoutingR1-20261107.json", False),
+            ("services/gateway/formal/Other.cfg", False),
             ("README.md", False),
         ):
             with self.subTest(path=path):
