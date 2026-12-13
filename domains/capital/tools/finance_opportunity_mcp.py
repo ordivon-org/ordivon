@@ -211,7 +211,7 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
         depth_fraction: Ratio = "1",
         max_gap_ms: TimeMs = 2000,
     ) -> Registration:
-        """Precommit a future public L2 simulation in PG. Times are Unix ms and depth_fraction is 0..1. Positive planned risk defines R, not a guaranteed loss limit. No orders."""
+        """Reserve public L2 capture and precommit Paper IOC in PG. A PG receipt alone cannot confirm capture. Inspect EFFECTS by opportunity after interruption. Times are Unix ms, depth_fraction is 0..1, planned risk defines R. No orders."""
         return Registration(
             **request(
                 "register",

@@ -28,6 +28,7 @@ from ordivon_capital.research.perp_experiment import (
     digest,
     validate_panel,
 )
+from ordivon_capital.research.registration_protocol import identity as _id
 from ordivon_capital.trading.usdm_protocol import require
 
 DDL = """
@@ -175,10 +176,6 @@ def _lock(db, oid):
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (oid,))
 
 
-def _id(spec):
-    return digest([spec[k] for k in ("experiment", "symbol", "side", "entry_ms")])
-
-
 def _event(db, oid, spec, timestamp, prior=None, evidence=None):
     seq = prior["sequence"] + 1 if prior else 0
     body = dict(
@@ -306,6 +303,8 @@ def register(
     )
     oid = _id(spec)
     with db.transaction():
+        if admit is not None:
+            db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         _lock(db, oid)
         rows = _heads(db, oid=oid)
         if rows:

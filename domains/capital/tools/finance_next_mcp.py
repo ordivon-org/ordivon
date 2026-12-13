@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, model_validator
 from ordivon_capital.markets.usdm_coverage import Coverage, CoverageState
 from ordivon_capital.markets.usdm_universe import Policy
 from ordivon_capital.research.opportunity_resume import ResumeAction
+from ordivon_capital.research.registration_protocol import binding
 
 Seconds = Annotated[int, Field(ge=1, le=300)]
 
@@ -64,7 +65,18 @@ class Recover(Model):
     revision: Key | None = None
 
 
-Query = Annotated[Overview | Depth | Trades | Paper | Recover, Field(discriminator="goal")]
+class Effects(Model):
+    goal: Literal["EFFECTS"]
+    experiment: Key | None = None
+    opportunity: Key | None = None
+    limit: Annotated[int, Field(ge=1, le=50)] = 10
+    offset: NonNegative = 0
+    revision: Key | None = None
+
+
+Query = Annotated[
+    Overview | Depth | Trades | Paper | Recover | Effects, Field(discriminator="goal")
+]
 
 
 class Ask(Model):
@@ -115,6 +127,7 @@ class Summary(Model):
     goal: Literal["OVERVIEW"]
     screen: Screen
     collectorRunning: bool
+    pendingCapture: NonNegative = 0
     selected: dict[Symbol, Selection]
     paperCandidates: list[Symbol]
     depthReady: list[Symbol]
@@ -154,6 +167,83 @@ class Head(Model):
     call: Annotated[ReadStatus | Settle, Field(discriminator="tool")]
 
 
+class EffectsArgs(Ask):
+    query: Effects
+
+
+class ReadEffects(ReadNext):
+    args: EffectsArgs
+
+
+ClaimState = Literal[
+    "PENDING_RECHECK", "CONFIRM_REQUIRED", "CONFIRMED", "MISSING_CAPTURE", "CONFLICTING", "EXPIRED"
+]
+
+
+WitnessDigest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
+OperationRef = Annotated[str, Field(pattern=r"^finance:ioc:[a-f0-9]{64}$")]
+EffectRef = Annotated[
+    str, Field(pattern=r"^effect:finance:ioc:[a-f0-9]{64}:(registration|capture)$")
+]
+
+
+class EffectWitness(Model):
+    operationRef: OperationRef
+    effects: dict[EffectRef, WitnessDigest]
+    observed: dict[EffectRef, WitnessDigest | None]
+    goalRefs: list[EffectRef] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def bound_roles(self):
+        expected = {f"effect:{self.operationRef}:{role}" for role in ("registration", "capture")}
+        if (
+            set(self.effects) != expected
+            or not set(self.observed) <= expected
+            or not set(self.goalRefs) <= expected
+            or len(self.goalRefs) != len(set(self.goalRefs))
+        ):
+            raise ValueError("EFFECT_BINDING_MISMATCH")
+        return self
+
+
+class Claim(Model):
+    opportunity: Key
+    specDigest: Key
+    symbol: Symbol
+    untilMs: TimeMs
+    phase: Literal["PENDING", "CONFIRMED", "MISSING"]
+    ledger: Literal["COMMITTED", "UNOBSERVED", "CONFLICTING"]
+    state: ClaimState
+    nextAction: Literal["WAIT_FOR_SWEEP", "REVIEW_BINDING", "NONE"]
+    receipt: Key | None
+    witness: EffectWitness | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def bound_witness(self):
+        if self.witness and self.witness.operationRef != "finance:ioc:" + self.opportunity:
+            raise ValueError("OPERATION_REF_MISMATCH")
+        return self
+
+
+class CaptureCounts(Model):
+    counts: dict[ClaimState, NonNegative]
+    legacyActive: NonNegative
+
+
+class CaptureSummary(CaptureCounts):
+    inspect: ReadEffects
+
+
+class EffectsPage(CaptureCounts):
+    goal: Literal["EFFECTS"]
+    revision: Key
+    nowMs: int
+    total: NonNegative
+    entries: list[Claim]
+    nextPage: ReadEffects | None
+    automaticRetryAdmissible: Literal[False]
+
+
 class Recovery(Model):
     goal: Literal["RECOVER"]
     revision: Key
@@ -163,6 +253,7 @@ class Recovery(Model):
     matched: int
     entries: list[Head]
     nextPage: ReadNext | None
+    capture: CaptureSummary | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class TapeArgs(Model):
@@ -196,8 +287,21 @@ class RegisterArgs(Terms):
 
 class Register(Model):
     tool: Literal["finance_opportunity_register"]
-    effect: Literal["RESEARCH_PG"]
+    effect: Literal["CAPTURE_AND_RESEARCH_PG"]
+    effects: tuple[Literal["PUBLIC_CAPTURE"], Literal["RESEARCH_PG"]]
     args: RegisterArgs
+
+
+class Operation(Model):
+    opportunity: Key
+    specDigest: Key
+    inspect: ReadEffects
+
+    @model_validator(mode="after")
+    def bound_inspection(self):
+        if self.inspect.args.query.opportunity != self.opportunity:
+            raise ValueError("OPPORTUNITY_MISMATCH")
+        return self
 
 
 class Reference(Model):
@@ -271,8 +375,20 @@ class Preview(Subject):
     state: Literal["PREVIEW"]
     quote: Reference
     call: Register
+    operation: Operation
     requestedEntryNotionalUSDT: str
     pgAdmission: Literal["RECHECK_ON_REGISTER"] = "RECHECK_ON_REGISTER"
+
+    @model_validator(mode="after")
+    def bound_terms(self):
+        expected = binding(self.call.args.model_dump())
+        if (self.symbol, self.operation.opportunity, self.operation.specDigest) != (
+            expected["symbol"],
+            expected["opportunity"],
+            expected["spec_digest"],
+        ):
+            raise ValueError("REGISTRATION_BINDING_MISMATCH")
+        return self
 
 
 class Unavailable(Model):
@@ -289,6 +405,7 @@ class Reply(Model):
     result: (
         Summary
         | Recovery
+        | EffectsPage
         | Unavailable
         | Held
         | NeedFocus
@@ -304,9 +421,9 @@ def register_next(server, request):
 
     @server.tool(annotations=read)
     def finance_next(query: Query | None = None) -> Reply:
-        """Start with no arguments. Follow result.calls via tool and args. Preview only; effects label the suggested call."""
+        """Read-only. Start with no arguments. EFFECTS checks capture claims against PG. Preview labels suggested effects without dispatch."""
         goal = query or Overview(goal="OVERVIEW")
-        op = "next_recovery" if goal.goal == "RECOVER" else "next_market"
+        op = "next_recovery" if goal.goal in {"RECOVER", "EFFECTS"} else "next_market"
         try:
             value = request(op, **goal.model_dump(exclude_none=True))
         except ValueError as exc:

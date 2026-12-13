@@ -12,6 +12,7 @@ from .interface_contract_r2 import (
     currentness_standing,
     evaluate_interface,
 )
+from .operation_contract_r1 import project_operation
 from .successor_contract_r1 import (
     compile_successor_contract,
     evaluate_successor_gates,
@@ -35,6 +36,7 @@ __all__ = [
     "evaluate_gate_results",
     "evaluate_interface",
     "evaluate_successor_gates",
+    "project_operation",
     "resolve_verifier_bindings",
     "select_source_readset_impacts",
     "validate_gate_result",

@@ -14,6 +14,7 @@ from ordivon_capital.markets.equity_perp_product import require
 from ordivon_capital.markets.usdm_coverage import coverage
 from ordivon_capital.research.opportunity_execution import plan
 from ordivon_capital.research.opportunity_resume import decision
+from ordivon_capital.research.registration_protocol import binding
 
 
 def follow(goal, **fields):
@@ -44,7 +45,7 @@ def describe(view, previous):
     )
 
 
-def overview(view, previous, seconds):
+def overview(view, previous, seconds, pending=0):
     ready = []
     depth = []
     ticks = []
@@ -74,6 +75,8 @@ def overview(view, previous, seconds):
         else:
             blocked.setdefault("trades", {})[symbol] = state
     calls = [follow("RECOVER")]
+    if pending:
+        calls.append(follow("EFFECTS"))
     if ready:
         calls.append(follow("PAPER_IOC", symbol=ready[0]))
     if depth:
@@ -86,6 +89,7 @@ def overview(view, previous, seconds):
         goal="OVERVIEW",
         screen=describe(view, previous),
         collectorRunning=view.running,
+        pendingCapture=pending,
         selected=view.selected,
         paperCandidates=ready,
         depthReady=depth,
@@ -192,10 +196,21 @@ def route(view, query):
         return result | dict(reasons=["PAST_DECISION"])
     with localcontext(prec=48):
         entry = format(Decimal(spec["entry_limit"]) * Decimal(spec["quantity"]), "f")
+    key = binding(spec)
     return result | dict(
+        operation=dict(
+            opportunity=key["opportunity"],
+            specDigest=key["spec_digest"],
+            inspect=follow("EFFECTS", opportunity=key["opportunity"]),
+        ),
         state="PREVIEW",
         requestedEntryNotionalUSDT=entry,
-        call=dict(tool="finance_opportunity_register", effect="RESEARCH_PG", args=spec),
+        call=dict(
+            tool="finance_opportunity_register",
+            effect="CAPTURE_AND_RESEARCH_PG",
+            effects=["PUBLIC_CAPTURE", "RESEARCH_PG"],
+            args=spec,
+        ),
     )
 
 
@@ -208,18 +223,56 @@ def market(root, query, running):
         view = Market.load(root, db, now, running)
         if query["goal"] == "OVERVIEW":
             previous = selection.latest(db, now // MS, view.snapshot["observedMs"] - 1)
+            pending = db.execute(
+                "SELECT count(*) FROM capture_claims WHERE phase='PENDING'"
+            ).fetchone()[0]
     if query["goal"] == "OVERVIEW":
-        return overview(view, previous, query.get("seconds", 30))
+        return overview(view, previous, query.get("seconds", 30), pending)
     return route(view, query)
 
 
 def recovery(db, query):
     from ordivon_capital.applications import opportunity_ledger as ledger
+    from ordivon_capital.applications.registration_claims import observations
 
-    rows = ledger._heads(db, eid=query.get("experiment"), oid=query.get("opportunity"))
-    if (query.get("opportunity") or query.get("experiment")) and not rows:
+    eid, oid = query.get("experiment"), query.get("opportunity")
+    rows = ledger._heads(db, eid=eid, oid=oid)
+    now = ledger._clock(db)
+    entries, legacy = observations(tape.ROOT, rows, now, eid=eid, oid=oid)
+    if (oid or eid) and not entries:
         return dict(goal="UNAVAILABLE", reason="NO_REGISTRATIONS")
-    return resume(rows, ledger._clock(db), query)
+    stats = dict(counts=dict(Counter(e["state"] for e in entries)), legacyActive=legacy)
+    if query["goal"] == "EFFECTS":
+        return effects_page(query, now, entries, stats)
+    result = resume(rows, now, query)
+    if result["goal"] == "RECOVER":
+        result["capture"] = stats | dict(
+            inspect=follow(
+                "EFFECTS", **{k: v for k, v in query.items() if k in ("experiment", "opportunity")}
+            )
+        )
+    return result
+
+
+def effects_page(query, now, entries, stats):
+    filters = {k: v for k, v in query.items() if k not in ("revision", "offset")}
+    revision = hashlib.sha256(
+        json.dumps([filters, entries, stats], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    offset = query.get("offset", 0)
+    if (offset or query.get("revision")) and query.get("revision") != revision:
+        return dict(goal="UNAVAILABLE", reason="REVISION_CHANGED", restart=follow(**filters))
+    end = offset + query.get("limit", 10)
+    return dict(
+        goal="EFFECTS",
+        revision=revision,
+        nowMs=now,
+        total=len(entries),
+        entries=entries[offset:end],
+        **stats,
+        automaticRetryAdmissible=False,
+        nextPage=follow(**filters, offset=end, revision=revision) if end < len(entries) else None,
+    )
 
 
 def resume(rows, now, query):

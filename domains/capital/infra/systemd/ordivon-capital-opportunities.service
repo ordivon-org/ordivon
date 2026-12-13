@@ -13,6 +13,7 @@ TimeoutStartSec=5min
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
+ReadWritePaths=/var/lib/ordivon-capital-tape
 ProtectHome=read-only
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

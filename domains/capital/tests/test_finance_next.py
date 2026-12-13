@@ -79,7 +79,7 @@ def test_overview_is_actionable_and_pure(warm):
     r = query("PAPER_IOC")
     assert r["state"] == "NEEDS_TERMS" and r["call"] is None
     preview = query("PAPER_IOC", terms=TERMS)
-    assert preview["state"] == "PREVIEW" and preview["call"]["effect"] == "RESEARCH_PG"
+    assert preview["state"] == "PREVIEW" and preview["call"]["effect"] == "CAPTURE_AND_RESEARCH_PG"
     assert Decimal(preview["requestedEntryNotionalUSDT"]) == Decimal("9.999")
     assert Decimal(preview["quote"]["minimumTicketUSDT"]) < Decimal("9.999")
     with closing(tape.reader(warm)) as db:

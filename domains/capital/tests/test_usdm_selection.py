@@ -78,6 +78,9 @@ def test_only_admit_qualified_warm_symbols_and_preserve_registered_windows(fixtu
     monkeypatch.setattr(p0, "owner_running", lambda p: True)
     monkeypatch.setattr(tape, "capacity", lambda p: True)
     spec = dict(
+        experiment="a" * 64,
+        planned_risk_usdt="1",
+        depth_fraction="1",
         symbol="CUSDT",
         entry_ms=NOW + 500,
         exit_ms=NOW + 300000,

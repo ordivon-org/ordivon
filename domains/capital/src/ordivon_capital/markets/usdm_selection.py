@@ -15,6 +15,14 @@ DDL = """
 CREATE TABLE IF NOT EXISTS screens(ns INTEGER PRIMARY KEY,digest TEXT NOT NULL,payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS focus(symbol TEXT PRIMARY KEY,until_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS holds(symbol TEXT PRIMARY KEY,until_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS capture_claims(
+ opportunity TEXT PRIMARY KEY, experiment TEXT NOT NULL,spec_digest TEXT NOT NULL,
+ symbol TEXT NOT NULL,until_ms INTEGER NOT NULL,
+ phase TEXT NOT NULL CHECK(phase IN ('PENDING','CONFIRMED')));
+CREATE INDEX IF NOT EXISTS claims_active ON capture_claims(until_ms,symbol);
+CREATE INDEX IF NOT EXISTS claims_pending ON capture_claims(phase,opportunity);
+CREATE VIEW IF NOT EXISTS experiment_holds AS
+ SELECT symbol,until_ms FROM holds UNION ALL SELECT symbol,until_ms FROM capture_claims;
 """
 
 
@@ -71,7 +79,7 @@ def leases(db, now):
     return dict(
         db.execute(
             """SELECT symbol,max(until_ms) FROM
-        (SELECT * FROM focus UNION ALL SELECT * FROM holds) WHERE until_ms>? GROUP BY symbol""",
+        (SELECT * FROM focus UNION ALL SELECT * FROM experiment_holds) WHERE until_ms>? GROUP BY symbol""",
             (now,),
         )
     )
@@ -97,7 +105,8 @@ def active(db, s, now):
         # in order of settlement, without deleting any unexpired claims.
         valid = {row["symbol"] for row in s["products"] if row["productValid"]}
         holds = db.execute(
-            "SELECT symbol FROM holds WHERE until_ms>? ORDER BY until_ms,symbol", (now,)
+            "SELECT symbol FROM experiment_holds WHERE until_ms>? GROUP BY symbol ORDER BY max(until_ms),symbol",
+            (now,),
         )
         priority = [symbol for (symbol,) in holds] + continuity + sorted(ends)
         kept = list(dict.fromkeys(sym for sym in priority if sym in valid))[:slots]

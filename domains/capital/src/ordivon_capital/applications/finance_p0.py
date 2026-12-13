@@ -12,6 +12,7 @@ from itertools import islice
 
 import psycopg
 
+from ordivon_capital.applications import registration_claims as claims
 from ordivon_capital.applications.usdm_readiness import Market
 from ordivon_capital.markets import usdm_prints as prints
 from ordivon_capital.markets import usdm_selection as selection
@@ -20,7 +21,6 @@ from ordivon_capital.markets.equity_perp_product import require
 from ordivon_capital.markets.usdm_public import DISK_RESERVE, valid_symbol
 from ordivon_capital.research.execution_realism import replay_ioc
 from ordivon_capital.research.opportunity_execution import plan
-from ordivon_capital.research.opportunity_resume import ready_ms
 
 MS = 1000000
 
@@ -232,12 +232,43 @@ def reserve(root, spec):
         checked = view.check(row, spec)
         if checked.action != "PAPER_IOC":
             raise ValueError(checked.reasons[0])
-        end = ready_ms(spec)
-        db.execute(
-            """INSERT INTO holds VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET
-                      until_ms=max(until_ms,excluded.until_ms)""",
-            (symbol, end),
-        )
+        claims.prepare(db, spec)
+
+
+def register(db, root, **spec):
+    from ordivon_capital.applications import opportunity_ledger as ledger
+
+    claims.require_independent(db)
+    prepared = None
+
+    def admit(plan):
+        nonlocal prepared
+        reserve(root, plan)
+        prepared = plan
+
+    try:
+        row = ledger.register(db, **spec, admit=admit)
+    except Exception:
+        if prepared:
+            # A lost PG acknowledgement is not proof of rollback.
+            try:
+                oid = ledger._id(prepared)
+                recovery = claims.reconcile(db, root, oid)
+                if recovery in {"CONFIRM", "RETAIN"}:
+                    # Acknowledgement may have been lost after the commit. Never resubmit.
+                    heads = ledger._heads(db, oid=oid)
+                    if heads and heads[0]["spec"] == prepared:
+                        return heads[0]
+            except Exception as failure:
+                raise ValueError("REGISTRATION_UNRESOLVED_CHECK_EFFECTS") from failure
+            require(recovery != "REVIEW", "REGISTRATION_EFFECT_CONFLICT")
+        raise
+    try:
+        state = claims.reconcile(db, root, row["opportunity"])
+    except Exception as failure:
+        raise ValueError("REGISTRATION_UNRESOLVED_CHECK_EFFECTS") from failure
+    require(state != "REVIEW", "REGISTRATION_EFFECT_CONFLICT")
+    return row
 
 
 def universe(
@@ -305,7 +336,7 @@ def sweep(db):
     from ordivon_capital.applications import opportunity_ledger as ledger
     from ordivon_capital.applications.research_lab import now_ms
 
-    results = []
+    results = claims.reconcile_pending(db, tape.ROOT)
     due = db.execute("""SELECT DISTINCT e.experiment FROM public.research_events e
           WHERE (e.seq=3 OR (e.body->>'action'='OBSERVE_PAPER' AND e.body->'data' ? 'forward'))
           AND NOT EXISTS (SELECT 1 FROM public.research_events n WHERE n.experiment=e.experiment
@@ -383,9 +414,7 @@ def execute(operation, p):
             query=ledger.query,
             list_registrations=ledger.list_registrations,
             inspect_registration=ledger.inspect_registration,
-            register=lambda db, **params: ledger.register(
-                db, **params, admit=lambda spec: reserve(tape.ROOT, spec)
-            ),
+            register=lambda db, **params: register(db, tape.ROOT, **params),
         )
         require(operation in ops, "UNKNOWN_OPERATION")
         return ops[operation](db, **p)
