@@ -1,4 +1,4 @@
-use super::terminal_event::terminal_events_coherent;
+use super::terminal_event::qualified_manifest;
 use super::types::{PgJobReadback, PgJobSnapshot};
 use crate::pg_admission::{require_pg_writer_epoch, PgAdmissionError, PgAdmissionStore};
 use crate::runtime::ReservationState;
@@ -71,6 +71,19 @@ impl PgAdmissionStore {
         job_id: &str,
         expected_source_sha256: &str,
     ) -> Result<PgJobReadback, PgAdmissionError> {
+        Ok(
+            match Self::observe_job_and_manifest(tx, job_id, expected_source_sha256)? {
+                Some((snapshot, _)) => PgJobReadback::Observed(snapshot),
+                None => PgJobReadback::Inconclusive,
+            },
+        )
+    }
+
+    pub(crate) fn observe_job_and_manifest(
+        tx: &mut Transaction<'_>,
+        job_id: &str,
+        expected_source_sha256: &str,
+    ) -> Result<Option<super::QualifiedJob>, PgAdmissionError> {
         if job_id.is_empty()
             || expected_source_sha256.len() != 64
             || !expected_source_sha256
@@ -98,14 +111,14 @@ impl PgAdmissionStore {
             "SELECT desired_state, resolution, current_attempt_id, row_version FROM jobs WHERE job_id=$1",
             &[&job_id],
         )? else {
-            return Ok(PgJobReadback::Inconclusive);
+            return Ok(None);
         };
         let Some(attempt) = tx.query_opt(
             "SELECT attempt_id, state, termination_intent, result_digest, finished_at_ms, row_version, started_at_ms \
              FROM attempts WHERE job_id=$1 ORDER BY attempt_number DESC LIMIT 1",
             &[&job_id],
         )? else {
-            return Ok(PgJobReadback::Inconclusive);
+            return Ok(None);
         };
         let attempt_id: String = attempt.get(0);
         // The selected Attempt cannot certify the whole Job while an older
@@ -123,10 +136,10 @@ impl PgAdmissionStore {
             &[&job_id, &attempt_id],
         )?.get(0);
         if unsettled_history {
-            return Ok(PgJobReadback::Inconclusive);
+            return Ok(None);
         }
         let Some(reservation) = Self::coherent_reservation(tx, &attempt_id)? else {
-            return Ok(PgJobReadback::Inconclusive);
+            return Ok(None);
         };
         let snapshot = PgJobSnapshot {
             job_id: job_id.to_owned(),
@@ -143,9 +156,9 @@ impl PgAdmissionStore {
             attempt_row_version: attempt.get(5),
             reservation_state: reservation.as_db().to_owned(),
         };
-        if !snapshot.lifecycle_coherent() || !terminal_events_coherent(tx, &snapshot)? {
-            return Ok(PgJobReadback::Inconclusive);
+        if !snapshot.lifecycle_coherent() {
+            return Ok(None);
         }
-        Ok(PgJobReadback::Observed(Box::new(snapshot)))
+        Ok(qualified_manifest(tx, &snapshot)?.map(|manifest| (Box::new(snapshot), manifest)))
     }
 }

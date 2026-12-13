@@ -37,6 +37,8 @@ class McpRpcError(McpProbeError):
 class McpToolError(McpProbeError):
     """Preserve native Runtime structured tool rejection as typed evidence."""
 
+    error_envelope_complete: bool = False
+
     def __init__(self, name: str, result: dict[str, Any]) -> None:
         super().__init__(f"tool {name} returned an error: {result}")
         self.tool_name = name
@@ -254,9 +256,10 @@ class McpClient:
                 )
                 response_headers = {key.lower(): value for key, value in response.headers.items()}
         except urllib.error.HTTPError as error:
-            status = int(error.code)
-            message = parse_mcp_response(error.headers.get("Content-Type", ""), _read_bounded_mcp_body(error))
-            response_headers = {key.lower(): value for key, value in error.headers.items()}
+            with error:
+                status = int(error.code)
+                message = parse_mcp_response(error.headers.get("Content-Type", ""), _read_bounded_mcp_body(error))
+                response_headers = {key.lower(): value for key, value in error.headers.items()}
         if request_id is not None:
             # We issue integer IDs. Python also considers True and 1.0 equal to 1.
             reply_id = message.get("id")
@@ -321,7 +324,9 @@ class McpClient:
             if not failed or len(structured) != 1:
                 raise McpProbeError(f"tool {name} returned conflicting outcome evidence")
         if failed:
-            raise McpToolError(name, result)
+            failure = McpToolError(name, result)
+            failure.error_envelope_complete = failure.error is not None
+            raise failure
         if not isinstance(structured, dict):
             raise McpProbeError(f"tool {name} omitted structuredContent")
         return structured

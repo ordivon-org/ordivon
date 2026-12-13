@@ -13,24 +13,40 @@ impl PgRuntime {
         principal: &str,
         request: &ArtifactReadRequest,
     ) -> RuntimeResult<ArtifactReadResult> {
-        if request.schema_version != 1
-            || request.max_bytes == 0
-            || request.max_bytes > 4 * 1024 * 1024
-        {
+        self.read_artifact_if_digest(principal, request, None)
+    }
+
+    pub fn read_artifact_if_digest(
+        &self,
+        principal: &str,
+        request: &ArtifactReadRequest,
+        expected_digest: Option<&str>,
+    ) -> RuntimeResult<ArtifactReadResult> {
+        Self::validate_artifact_read_bounds(request.schema_version, request.max_bytes)?;
+        if expected_digest.is_some_and(|d| !crate::runtime::types::is_sha256_digest(d)) {
             return Err(RuntimeError::invalid(
-                "invalid artifact read bounds",
-                "maxBytes",
+                "invalid SHA-256 digest",
+                "expectedDigest",
             ));
         }
         let mut db = self.store()?;
         self.authorize(&mut db, &request.job_id, principal)?;
-        let r=db.client.query_opt("SELECT a.bundle_path,r.relative_path,r.digest,r.byte_length,a.job_id FROM artifacts r JOIN attempts a ON a.attempt_id=r.attempt_id WHERE r.job_id=$1 AND r.artifact_id=$2", &[&request.job_id,&request.artifact_id]).map_err(io)?.ok_or_else(|| RuntimeError::new(
+        let r=db.client.query_opt("SELECT a.bundle_path,r.relative_path,r.digest,r.byte_length,a.job_id FROM artifacts r JOIN attempts a ON a.attempt_id=r.attempt_id WHERE r.job_id=$1 AND r.artifact_id=$2", &[&request.job_id,&request.artifact_id]).map_err(super::pg_read_error)?.ok_or_else(|| RuntimeError::new(
             RuntimeErrorCode::ArtifactNotFound,
             "Artifact not found for this Job",
             Some("artifactId"),
             false,
         ))?;
         require_pg_artifact_origin(&request.job_id, &r.get::<_, String>(4))?;
+        let digest: String = r.get(2);
+        if expected_digest.is_some_and(|expected| expected != digest) {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::ArtifactIdentityConflict,
+                "Artifact digest changed since selection",
+                Some("expectedDigest"),
+                false,
+            ));
+        }
         let bundle: PathBuf = r.get::<_, String>(0).into();
         let relative: String = r.get(1);
         universal::validate_relative_path(&relative, "artifactPath").map_err(io)?;
@@ -43,10 +59,15 @@ impl PgRuntime {
         use std::io::Read;
         let mut bytes = vec![];
         file.by_ref()
-            .take(self.config.executor.max_output_bytes.max(4 * 1024 * 1024) + 1)
+            .take(
+                self.config
+                    .executor
+                    .max_output_bytes
+                    .max(Self::MAX_ARTIFACT_READ_BYTES)
+                    + 1,
+            )
             .read_to_end(&mut bytes)
             .map_err(io)?;
-        let digest: String = r.get(2);
         require_pg_artifact_identity(&bytes, r.get::<_, i64>(3), &digest)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| {
             RuntimeError::new(
