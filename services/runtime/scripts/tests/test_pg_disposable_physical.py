@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 from itertools import permutations, product
 import os
 import tempfile
@@ -11,12 +10,8 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-SOURCE = Path(__file__).resolve().parents[1] / "pg_disposable_physical.py"
-spec = importlib.util.spec_from_file_location("pg_disposable_physical", SOURCE)
-assert spec and spec.loader
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
+with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2]), *sys.path]):
+    from scripts import pg_disposable_physical as module
 
 
 def inventory(*names: str) -> str:
@@ -118,16 +113,16 @@ class DisposablePg18Contract(unittest.TestCase):
         expected = module.listed_pg18_tests(listing)
         self.assertEqual(expected, frozenset(names))
         completed = (
-            "\n".join(f"test {name} ... ok" for name in names) + "\ntest result: ok. 23 passed; 0 failed; 0 ignored;"
+            "\n".join(f"test {name} ... ok" for name in names) + "\ntest result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
         )
-        self.assertEqual(module.exact_test_count(completed, expected), 23)
+        self.assertEqual(module.native.exact_test_count(completed, expected), 23)
 
     def test_exact_receipt_is_a_permutation_of_successes_and_one_clean_summary(self) -> None:
         # Independent, finite oracle: every possible row word of length 0..n+1.
         for names in (("old::a",), ("old::a", "new::b")):
             good = tuple(f"test {name} ... ok" for name in names)
             rows = (*good, "test moved::a ... ok", "test old::a ... FAILED", "test old::a ... ignored")
-            summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored;"
+            summary = f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
             failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored;"
             zero = "test result: ok. 0 passed; 0 failed; 2 ignored;"
             wrong = "test result: ok. 0 passed; 0 failed; 0 ignored;"
@@ -140,10 +135,10 @@ class DisposablePg18Contract(unittest.TestCase):
                         output = "\n".join((*word, *suffix))
                         with self.subTest(names=names, word=word, summaries=suffix):
                             if word in accepted and suffix == (summary,):
-                                self.assertEqual(module.exact_test_count(output, frozenset(names)), len(names))
+                                self.assertEqual(module.native.exact_test_count(output, frozenset(names)), len(names))
                             else:
                                 with self.assertRaises(ValueError):
-                                    module.exact_test_count(output, frozenset(names))
+                                    module.native.exact_test_count(output, frozenset(names))
 
     def test_single_witness_accepts_moved_module_but_not_ambiguous_leaf(self) -> None:
         for identity in (module.WINDOWS_PG_WITNESS_CASE, module.STAGE_CASE, module.QUINT_CASE):

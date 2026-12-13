@@ -116,12 +116,12 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
             )
             full_inventory = [*names, *separate]
             inventory = "\n".join(f"{case}: test" for case in full_inventory) + f"\n{len(full_inventory)} tests, 0 benchmarks"
-            output = "\n".join(f"test {case} ... ok" for case in names) + f"\ntest result: ok. {len(names)} passed; 0 failed; 0 ignored;"
+            output = "\n".join(f"test {case} ... ok" for case in names) + f"\ntest result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
             for label, listed, observed, code in (
                 ("positive", inventory, output, 0),
                 ("empty", "0 tests, 0 benchmarks", output, 0),
                 ("missing-row", inventory.replace(f"{len(full_inventory)} tests,", f"{len(full_inventory)+1} tests,"), output, 0),
-                ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored;", 0),
+                ("zero-executed", inventory, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s", 0),
                 ("wrong-identity", inventory, output.replace("module::", "other::"), 0),
                 ("duplicate", inventory, output + f"\ntest {qualified} ... ok", 0),
                 ("extra-failure", inventory, output + f"\ntest {qualified} ... FAILED", 0),
@@ -148,7 +148,7 @@ class PgPhysicalVerificationContractTests(unittest.TestCase):
                 with self.subTest(lane=lane, omitted=omitted):
                     remaining = [case for case in names if case != omitted]
                     listed = "\n".join(f"{case}: test" for case in remaining) + f"\n{len(remaining)} tests, 0 benchmarks"
-                    observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored;"
+                    observed = "\n".join(f"test {case} ... ok" for case in remaining) + f"\ntest result: ok. {len(remaining)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
                     result = self._run_stub_lane(task, variable, listed, observed)
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertNotIn("PHYSICAL_PG18_PASS=", result.stdout)

@@ -8,16 +8,19 @@ they never start a cluster and never fall back to another lane's DSN.
 
 from __future__ import annotations
 
-from collections import Counter
 import os
 import json
-import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+if __package__:
+    from . import verify_formal_trace as native
+else:
+    import verify_formal_trace as native
 
 ROOT = Path(__file__).resolve().parents[1]
 # One native Cargo build profile for every PG lane. Selection uses native inventory.
@@ -43,10 +46,6 @@ QUINT_CASE = "pg18_quint_connect_native_refinement"
 SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence"
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
-PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
-PG18_INVENTORY_TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
-PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. (.*)$", re.M)
-
 
 def fixture_environment(original: dict[str, str], socket_dir: Path, port: int) -> dict[str, str]:
     """Override even an inherited production DSN; never propagate stage authority."""
@@ -70,18 +69,6 @@ def cargo_environment(original: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def listed_native_tests(output: str) -> frozenset[str]:
-    """Check libtest's own count before selecting or excluding any lane."""
-    rows = PG18_LISTED_CASE.findall(output)
-    cases = frozenset(rows)
-    totals = [int(n) for n in PG18_INVENTORY_TOTAL.findall(output)]
-    if not cases or len(cases) != len(rows) or totals != [len(cases)]:
-        raise ValueError(
-            f"physical PG18 native inventory unqualified: rows={len(rows)} unique={len(cases)} totals={totals}"
-        )
-    return cases
-
-
 def listed_pg18_tests(output: str) -> frozenset[str]:
     """Partition the compiled ignored inventory, not a test-name prefix.
 
@@ -89,7 +76,7 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
     and systemd-only lanes. New ordinary ignored tests cannot silently
     escape by changing their names. Duplicate separate lanes fail closed.
     """
-    cases = listed_native_tests(output)
+    cases = native.listed_native_tests(output)
     excluded = [case for case in cases if case.rsplit("::", 1)[-1] in SEPARATE_LANES]
     if len(excluded) != len({case.rsplit("::", 1)[-1] for case in excluded}):
         raise ValueError("physical PG18 separate lane identity is ambiguous")
@@ -99,26 +86,8 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
     return expected
 
 
-def exact_test_count(output: str, expected: frozenset[str]) -> int:
-    """Require every natively listed test actually pass once, including new modules."""
-    # Do not discard failed or ignored rows, or a second, conflicting result.
-    observed = PG18_EXECUTED_CASE.findall(output)
-    summaries = [line for line in output.splitlines() if line.startswith("test result:")]
-    prefix = f"test result: ok. {len(expected)} passed; 0 failed; 0 ignored;"
-    if (
-        not expected
-        or Counter(observed) != Counter((name, "ok") for name in expected)
-        or len(summaries) != 1
-        or not summaries[0].startswith(prefix)
-    ):
-        raise ValueError(
-            f"physical PG18 result unqualified: expected={len(expected)} observed={len(observed)} summaries={summaries}"
-        )
-    return len(observed)
-
-
 def listed_single_case(output: str, identity: str) -> frozenset[str]:
-    cases = frozenset(case for case in listed_native_tests(output) if case.rsplit("::", 1)[-1] == identity)
+    cases = frozenset(case for case in native.listed_native_tests(output) if case.rsplit("::", 1)[-1] == identity)
     if len(cases) != 1:
         raise ValueError("physical native Cargo inventory must contain exactly the named witness")
     return cases
@@ -130,28 +99,18 @@ def required_pg_physical_witnesses(inventory: frozenset[str]) -> frozenset[str]:
     The general inventory remains dynamic; removing one required witness
     must not look green merely because the remaining selected tests pass.
     """
-    if __package__:
-        from .verify_formal_trace import TRACE, native_profile_trace, validate_pg_witnesses, _native_witness_name
-    else:
-        from verify_formal_trace import TRACE, native_profile_trace, validate_pg_witnesses, _native_witness_name
-
-    trace = json.loads(TRACE.read_text(encoding="utf-8"))
-    errors = validate_pg_witnesses(trace)
+    trace = json.loads(native.TRACE.read_text(encoding="utf-8"))
+    errors = native.validate_pg_witnesses(trace)
     if errors:
         raise ValueError("PG formal physical obligations unqualified: " + "; ".join(errors))
     return frozenset(
-        _native_witness_name(row, set(inventory))
-        for row in native_profile_trace(trace, "pg")["conditionalAcceptanceTests"]
+        native._native_witness_name(row, inventory)
+        for row in native.native_profile_trace(trace, "pg")["conditionalAcceptanceTests"]
     )
 
 
 def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = False) -> tuple[Path, str]:
     """Build once using Cargo's original artifact identity; no test DSN at build time."""
-    if __package__:
-        from .verify_formal_trace import _native_cargo_test_artifact, sha256
-    else:
-        from verify_formal_trace import _native_cargo_test_artifact, sha256
-
     build_env = dict(env)
     build_env.pop("ORDIVON_PG_TEST_DSN", None)
     build_env.pop("ORDIVON_PG_STAGE_TEST_DSN", None)
@@ -162,7 +121,7 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = Fal
     )
     if built.returncode:
         raise RuntimeError(f"native Cargo compilation failed (exit={built.returncode})")
-    artifact = _native_cargo_test_artifact(built.stdout, "pg")
+    artifact = native._native_cargo_test_artifact(built.stdout, "pg")
     expected_source = ROOT / "crates/ordivon-runtime-core/src/lib.rs"
     if Path(artifact["target"]["src_path"]).resolve() != expected_source.resolve():
         raise ValueError("Cargo emitted an unexpected PG artifact source module")
@@ -175,7 +134,7 @@ def compile_pg_test_binary(cargo: str, env: dict[str, str], *, quint: bool = Fal
         or not binary.resolve().is_relative_to(target.resolve())
     ):
         raise ValueError("Cargo emitted PG artifact outside qualified build target")
-    return binary, sha256(binary)
+    return binary, native.sha256(binary)
 
 
 def verify_native_selection(
@@ -183,11 +142,6 @@ def verify_native_selection(
     *, identity: str | None = None,
 ) -> int:
     """List and execute one Cargo-selected libtest artifact without rebuilding."""
-    if __package__:
-        from .verify_formal_trace import sha256
-    else:
-        from verify_formal_trace import sha256
-
     binary, digest = compiled
     # Keep upstream libtest capture enabled: test-body diagnostics are
     # not execution receipts. Ignore inherited opt-out as well as explicit flags.
@@ -195,7 +149,7 @@ def verify_native_selection(
     test_env.pop("RUST_TEST_NOCAPTURE", None)
 
     def unchanged() -> None:
-        if binary.is_symlink() or sha256(binary) != digest:
+        if binary.is_symlink() or native.sha256(binary) != digest:
             raise ValueError("PG native artifact changed after compilation")
 
     def run(*libtest_args: str) -> subprocess.CompletedProcess[str]:
@@ -225,7 +179,7 @@ def verify_native_selection(
             print(line[:230])
     if result.returncode:
         raise RuntimeError(f"native PostgreSQL test failed (exit={result.returncode})")
-    count = exact_test_count(result.stdout, expected)
+    count = native.exact_test_count(result.stdout, expected)
     print(f"PG_LIBTEST_ARTIFACT_SHA256={digest}")
     if required:
         print(f"PG_FORMAL_CONDITIONAL_WITNESSES_PASS={len(required)}/{len(required)}")
