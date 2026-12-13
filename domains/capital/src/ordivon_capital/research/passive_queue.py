@@ -192,7 +192,11 @@ def _fills(root, spec, e, proof, history, product, price, ahead, crossed):
     adverse = D(0)
     last_id = None
     end_mid = D(e["exit"]["decisionMid"])
-    with closing(flow._events(root, spec["symbol"], flow.AGG, start, stop, gap, proof)) as rows:
+    with closing(
+        flow._events(
+            root, spec["symbol"], flow.AGG, start, stop, gap, proof, as_of=min(now, stop + gap)
+        )
+    ) as rows:
         for row in rows:
             data = row["data"]
             event = data["T"] * MS

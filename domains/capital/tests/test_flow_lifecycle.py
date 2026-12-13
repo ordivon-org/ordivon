@@ -88,7 +88,10 @@ def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
     prepare(tmp_path, now[0])
     with psycopg.connect(dsn, autocommit=True) as db:
         db.execute(ledger.DDL)
-        q = dict(config={"cycles": 2}, allowedEffects=["PUBLIC_CAPTURE", "RESEARCH_PG"])
+        q = dict(
+            config={"cycles": 2, "probeRoutes": ["TAKER"]},
+            allowedEffects=["PUBLIC_CAPTURE", "RESEARCH_PG"],
+        )
         get = lambda q: loop.query(db, tmp_path, q, rev)
         proposal = get(q)
         assert proposal["market"]["ranked"]

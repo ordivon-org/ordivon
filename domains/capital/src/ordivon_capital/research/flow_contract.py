@@ -4,13 +4,17 @@ from ordivon_capital.markets import coverage_rotation as rotation_model
 from ordivon_capital.markets import flow_window
 from ordivon_capital.markets.usdm_universe import CaptureBudget
 from ordivon_capital.research import adaptive_paper as ap
+from ordivon_capital.research import execution_routing as routing
 from ordivon_capital.research import flow_credibility as cred
 from ordivon_capital.research import flow_lifecycle as life
 from ordivon_capital.research import flow_program
+from ordivon_capital.research import joint_execution as joint
 from ordivon_capital.trading.usdm_protocol import require
 
 
 class Config(life.Timing):
+    joint: NotRequired[joint.Policy]
+    probeRoutes: NotRequired[list[routing.Style]]
     adaptive: NotRequired[ap.Settings]
     rotation: NotRequired[rotation_model.Policy]
     program: flow_program.Policy
@@ -28,9 +32,19 @@ def normalize(raw):
     cred.validate(confidence)
     adaptive = x.pop("adaptive", ap.DEFAULT)
     rotation = rotation_model.validate(x.pop("rotation", rotation_model.DEFAULT))
+    routes = x.pop("probeRoutes", routing.PROBES)
+    require(
+        type(routes) is list
+        and 0 < len(routes) <= 10080
+        and all(v in ("TAKER", "MAKER") for v in routes),
+        "INVALID_PROBE_ROUTES",
+    )
+    cost = joint.validate(x.pop("joint", joint.DEFAULT))
     timing = life.validate(x)
     return Config(
         **timing,
+        joint=cost,
+        probeRoutes=list(routes),
         program=policy,
         credibility=confidence,
         adaptive=ap.validate(adaptive),

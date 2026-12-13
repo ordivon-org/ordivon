@@ -159,6 +159,8 @@ def test_invalid_orders_do_not_become_synthetic_fills(change):
         {"epoch": "B"},
         {"update_id": 200},
         {"event_ms": T0 - 3000},
+        {"event_ms": T0 + 201},
+        {"trade_ms": T0 + 201},
         {"symbol": "UVXYUSDT"},
         {"bids": [["200", "1"]]},
         {"bids": [["100", "1"], ["100.01", "1"]]},

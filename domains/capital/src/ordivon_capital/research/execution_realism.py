@@ -39,6 +39,7 @@ class BookFrame:
     bids: Levels
     asks: Levels
     previous_update_id: int | None = None
+    trade_ms: int | None = None
 
     def __post_init__(self):
         require(
@@ -162,7 +163,15 @@ class _Tape:
 
     def qualify(self, frame: BookFrame):
         require(
-            abs(frame.received_ns - frame.event_ms * 1000000) <= self.gap_ns,
+            0 <= frame.received_ns - frame.event_ms * 1000000 <= self.gap_ns
+            and (
+                frame.trade_ms is None
+                or (
+                    type(frame.trade_ms) is int
+                    and frame.trade_ms > 0
+                    and 0 <= frame.received_ns - frame.trade_ms * 1000000 <= self.gap_ns
+                )
+            ),
             "STALE_OR_FUTURE_EVENT",
         )
         for levels in (frame.bids, frame.asks):

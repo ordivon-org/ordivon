@@ -12,7 +12,7 @@ from ordivon_capital.research.opportunity_execution import plan
 NOW = 1790000000000
 
 
-def sample(root, quantity="31", side="LONG", change=None):
+def sample(root, quantity="31", side="LONG", change=None, expected="CLOSED"):
     prepare(root, NOW)
     buy = side == "LONG"
     spec = plan(
@@ -44,7 +44,7 @@ def sample(root, quantity="31", side="LONG", change=None):
                 rows.append(row)
             tape.commit(db, source, f"{source}-{NOW}", rows)
     evidence = replay(spec, root)
-    assert evidence["state"] == "CLOSED", evidence["reasons"]
+    assert evidence["state"] == expected, evidence["reasons"]
     return spec, evidence
 
 
@@ -131,7 +131,12 @@ def test_unknown_not_zero(tmp_path, case):
         if case == "causalDepth" and kind == DEPTH and i == 15:
             data["T"] = NOW + 1501
 
-    result = queue.compare(tmp_path, *sample(tmp_path, change=change))
+    spec, e = sample(
+        tmp_path, change=change, expected="INCOMPLETE" if case == "causalDepth" else "CLOSED"
+    )
+    if case == "causalDepth":
+        assert e["reasons"] == ["EXIT_STALE_OR_FUTURE_EVENT"]
+    result = queue.compare(tmp_path, spec, e)
     assert result["state"] == "UNAVAILABLE" and result["reasons"], result
     assert result["netUSDT"] is None and result["deltaUSDT"] is None
 

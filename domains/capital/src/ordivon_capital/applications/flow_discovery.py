@@ -113,7 +113,9 @@ def scan(root, config, now, visited, excluded=(), rotate=True) -> Scan:
             blocked[symbol] = ["EXCLUDED_BY_SCREEN"]
             continue
         try:
-            window = flow_window.read(root, symbol, end, config["seconds"], config["maxGapMs"])
+            window = flow_window.read(
+                root, symbol, end, config["seconds"], config["maxGapMs"], as_of_ms=now
+            )
             result["measured"].append(symbol)
             c = flow_program.evaluate(row, window, config["program"], row["takerFee"])
             if c["reasons"] or not c["side"]:

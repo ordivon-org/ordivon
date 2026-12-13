@@ -10,6 +10,8 @@ from pydantic import Field, model_validator
 
 from ordivon_capital.markets import coverage_rotation, usdm_universe
 from ordivon_capital.research import adaptive_paper as ap
+from ordivon_capital.research import execution_routing as routing
+from ordivon_capital.research import flow_wake
 from ordivon_capital.research.flow_contract import Config, Ranked, Scan, normalize
 from ordivon_capital.research.flow_credibility import Report
 from ordivon_capital.research.flow_lifecycle import BOUNDS
@@ -41,6 +43,20 @@ class FlowQuery(Model):
                 "RECOVER": "READ_EXISTING",
                 "RESUME": "ENABLE_SCHEDULE",
                 "PAUSE": "HALT_NEW_ROUNDS",
+            },
+            "x-execution": {
+                "TAKER": "REGISTER",
+                "MAKER": "QUEUE",
+                "ABSTAIN": "SAMPLE",
+                "probeRoutes": "REPEAT_IN_ORDER",
+                "basis": "REQUESTED_QUANTITY_X_DECISION_MID",
+                "makerFee": "ASSUMPTION",
+            },
+            "x-deadlines": {
+                "nextMs": "EARLIEST_ROUND",
+                "readyMs": "EARLIEST_WORK",
+                "workerActive": "NOTIFY",
+                "timerActive": "FALLBACK",
             },
             "x-ranking": "QUALIFIED_TRIMMED_AND_RECENT_STRESS_THEN_SCENARIO",
             "x-autoReduction": {
@@ -128,7 +144,7 @@ Resume = FlowResume
 
 class Round(Model):
     ordinal: int
-    action: Literal["REGISTER", "SAMPLE", "REFRESH"]
+    action: Literal["REGISTER", "QUEUE", "SAMPLE", "REFRESH"]
     atMs: int
     nextMs: int
     screen: Key | None
@@ -165,6 +181,7 @@ Step = Literal[
 class History(Model):
     round: Round
     decisionReceipt: Key
+    queue: routing.QueueReceipt | None = None
     errors: list[str]
     previous: Resume | None
     labels: ap.Labels | None = None
@@ -197,9 +214,10 @@ class FlowStatus(Model):
     preview: ap.Panel | None
     learning: ap.Learning
     residuals: list[ap.Residual]
-    pendingWork: list[Literal["IOC_SETTLEMENT", "SHADOW_REPLAY", "RESIDUAL"]]
+    pendingWork: list[Literal["IOC_SETTLEMENT", "SHADOW_REPLAY", "QUEUE_SETTLEMENT", "RESIDUAL"]]
     strategyCredibility: Report
     eligibilityBasis: Literal["SELECT_ONLY_OR_LEGACY"] = "SELECT_ONLY_OR_LEGACY"
+    strategyCostBasis: Literal["INTENDED_SIZE_MISSES_CHARGED_IN_STRESS", "LEGACY_IOC"]
     outcomes: dict[str, int]
     unregistered: int
     measuredSymbols: list[str]
@@ -213,6 +231,10 @@ class FlowStatus(Model):
     financialWrites: Literal[False]
     submissionAllowed: Literal[False]
     timerActive: bool
+    workerActive: bool
+    schedule: flow_wake.Schedule
+    researchComplete: bool
+    queueLedger: routing.QueueLedger
     mode: Literal["CONTINUOUS_L2_IOC_PAPER"] = "CONTINUOUS_L2_IOC_PAPER"
     fundingIncluded: Literal[False] = False
     enrollment: Literal["FREEZE_POLICY_RESCAN_EACH_ROUND"] = "FREEZE_POLICY_RESCAN_EACH_ROUND"
@@ -257,7 +279,14 @@ def register_flow(server, request):
                 ).returncode
                 == 0
             )
-            status = FlowStatus(**response, timerActive=active)
+            worker = (
+                subprocess.run(
+                    ["systemctl", "is-active", "--quiet", "ordivon-capital-opportunities.service"],
+                    timeout=3,
+                ).returncode
+                == 0
+            )
+            status = FlowStatus(**response, timerActive=active, workerActive=worker)
             if (
                 isinstance(q, Query)
                 and q.ordinal is not None

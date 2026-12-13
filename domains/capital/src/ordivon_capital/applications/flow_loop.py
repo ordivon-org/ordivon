@@ -10,6 +10,7 @@ from ordivon_capital.applications import (
     flow_discovery as discovery,
 )
 from ordivon_capital.applications import flow_learning as learning
+from ordivon_capital.applications import flow_scheduler
 from ordivon_capital.applications import (
     flow_store as store,
 )
@@ -17,6 +18,7 @@ from ordivon_capital.applications import (
     opportunity_ledger as ledger,
 )
 from ordivon_capital.markets import usdm_selection as selection
+from ordivon_capital.research import execution_routing as routing
 from ordivon_capital.research import flow_credibility as cred
 from ordivon_capital.research import flow_lifecycle as life
 from ordivon_capital.research.flow_contract import normalize
@@ -85,7 +87,7 @@ def cycle(db, root, run, revision):
         boundary = max(boundary, max(learning.ready_ms(t["plan"]) for t in panel["trials"]))
     r = dict(
         ordinal=run.rounds + 1,
-        action=step.name,
+        action="QUEUE" if panel["route"] == "MAKER" else step.name,
         atMs=at,
         nextMs=boundary,
         adaptive=panel,
@@ -110,6 +112,13 @@ def cycle(db, root, run, revision):
             p0.register(db, root, flow_receipt=run.receipt, **spec)
         except ValueError as error:
             run.append(db, "ERROR", p0.safe_reason(error))
+    if panel["trials"] and spec is None:
+        try:
+            focused = selection.focus(root, panel["signal"], 1, ledger._clock(db))
+            if focused["state"] != "REQUESTED":
+                run.append(db, "ERROR", "OBSERVATION_" + focused["state"])
+        except ValueError as exc:
+            run.append(db, "ERROR", p0.safe_reason(exc))
     if m["rotation"]:
         try:
             result = selection.focus(root, m["rotation"], cfg["rotationMinutes"], ledger._clock(db))
@@ -120,7 +129,7 @@ def cycle(db, root, run, revision):
     return (
         "REGISTRATION_FAILED"
         if spec and run.errors and not ledger._heads(db, oid=r["opportunity"])
-        else step.name
+        else r["action"]
     )
 
 
@@ -145,30 +154,82 @@ def scheduled(db, root):
             yield dict(flow=eid, error=p0.safe_reason(err))
 
 
-def evidence(heads, trials, policy, plans):
+def evidence(heads, trials, policy, plans, queued=None):
     samples = []
     with localcontext(prec=80):
         by_id = {h["opportunity"]: h for h in heads}
+        joint = queued[0].config.get("joint") if queued else None
         for oid in plans:
             h = by_id.get(oid)
-            if h and h["state"] == "NO_ENTRY":
+            if h and h["state"] == "NO_ENTRY" and not joint:
                 continue
-            if not h or h["state"] != "CLOSED":
+            if not h or h["state"] not in ("CLOSED", "NO_ENTRY"):
                 break
             s = h["spec"]
             e = h["evidence"]
-            ledger.evidence_trip(h["opportunity"], s, e)
-            extra = D(e["feesUSDT"]) + sum(
-                max(D(e[key]), 0) for key in ["spreadUSDT", "impactUSDT", "timingUSDT"]
-            )
+            extra = D(0)
+            if h["state"] == "CLOSED":
+                ledger.evidence_trip(h["opportunity"], s, e)
+                extra = D(e["feesUSDT"]) + sum(
+                    max(D(e[key]), 0) for key in ["spreadUSDT", "impactUSDT", "timingUSDT"]
+                )
+            if joint:
+                extra += (
+                    D(e["entry"]["decisionMid"])
+                    * (D(s["quantity"]) - D(e["entry"]["filled"]))
+                    * joint["missPenaltyBps"]
+                    / 10000
+                )
+            net = e["netUSDT"] or "0"
             samples.append(
                 cred.Sample(
                     startMs=s["entry_ms"],
                     endMs=s["exit_ms"] + s["latency_ms"] + s["max_gap_ms"],
-                    netUSDT=e["netUSDT"],
-                    stressedNetUSDT=format(D(e["netUSDT"]) - extra, "f"),
+                    netUSDT=net,
+                    stressedNetUSDT=format(D(net) - extra, "f"),
                     riskUSDT=s["planned_risk_usdt"],
                 )
+            )
+        if queued:
+            run, labels, rows = queued
+            until = min(
+                (
+                    s["entry_ms"]
+                    for oid, s in plans.items()
+                    if oid not in by_id or by_id[oid]["state"] not in {"CLOSED", "NO_ENTRY"}
+                ),
+                default=2**63,
+            )
+            for n, r in rows.items():
+                if r["mode"] != "SELECT":
+                    continue
+                panel = run.panels[n][1]
+                s = next(t["plan"] for t in panel["trials"] if t["holdMs"] == r["holdMs"])
+                if r["state"] in ("PENDING", "UNAVAILABLE"):
+                    until = min(until, s["entry_ms"])
+                    break
+                row = next(o for o in labels[n]["outcomes"] if o["holdMs"] == r["holdMs"])
+                p = row["passive"]
+                extra = (
+                    D(r["feesUSDT"])
+                    + max(0, D(p["adverseSelectionUSDT"]))
+                    + D(row["basisUSDT"])
+                    / D(r["requested"])
+                    * (D(r["requested"]) - D(r["filled"]))
+                    * run.config["joint"]["missPenaltyBps"]
+                    / 10000
+                )
+                samples.append(
+                    cred.Sample(
+                        startMs=s["entry_ms"],
+                        endMs=s["exit_ms"] + s["latency_ms"] + s["max_gap_ms"],
+                        netUSDT=r["netUSDT"],
+                        stressedNetUSDT=format(D(r["netUSDT"]) - extra, "f"),
+                        riskUSDT=s["planned_risk_usdt"],
+                    )
+                )
+            samples = sorted(
+                (s for s in samples if s["startMs"] < until), key=lambda x: x["startMs"]
             )
     return cred.assess(samples, max(1, trials), policy)
 
@@ -223,7 +284,7 @@ def project(db, root, q, revision):
         goal == "RESUME"
         and not run.enabled
         and run.revision == revision
-        and run.rounds < run.config["cycles"]
+        and (run.rounds < run.config["cycles"] or draining)
     ):
         action = "RESUME"
     effects = ["RESEARCH_PG"] if action == "PAUSE" else list(REQUIRED) if action else []
@@ -246,11 +307,13 @@ def project(db, root, q, revision):
             else None
         )
 
+    queue, receipts = routing.ledger(run.panels, labels)
     if run.record:
         oid = run.record["round"]["opportunity"]
         match = next((h for h in heads if h["opportunity"] == oid), None)
         run.record.update(
             labels=labels.get(ordinal),
+            queue=receipts.get(ordinal),
             previous=history_link(ordinal - 1),
             registered=link("finance_opportunity_status", opportunity=oid) if match else None,
             latestReceipt=match["receipt"] if match else None,
@@ -277,7 +340,7 @@ def project(db, root, q, revision):
         and not any(h["opportunity"] == last["opportunity"] for h in heads)
     ):
         reasons.append("REGISTRATION_NOT_OBSERVED")
-    if goal == "RESUME" and run.rounds >= run.config["cycles"]:
+    if goal == "RESUME" and run.rounds >= run.config["cycles"] and not draining:
         reasons.append("CYCLE_LIMIT")
     if last and last["action"] == "SAMPLE":
         reasons.extend(last.get("adaptive", {}).get("reasons", ["NO_READY_CANDIDATE"]))
@@ -287,13 +350,18 @@ def project(db, root, q, revision):
     ]
     complete = not review and not unregistered and all(h["state"] != "REGISTERED" for h in heads)
     report = evidence(heads, len(ids), run.config["credibility"], run.plans)
-    selected = evidence(heads, len(ids), run.config["credibility"], run.screened)
+    complete = complete and not queue["unresolved"] and not queue["pending"]
+    selected = evidence(
+        heads, len(ids), run.config["credibility"], run.screened, (run, labels, receipts)
+    )
     learning_state = learning.summary(run, labels)
     pending = []
     if any(h["state"] == "REGISTERED" for h in heads):
         pending.append("IOC_SETTLEMENT")
     if learning_state["pending"]:
         pending.append("SHADOW_REPLAY")
+    if queue["pending"]:
+        pending.append("QUEUE_SETTLEMENT")
     if any(row["state"] != "COMPENSATED" for row in residuals):
         pending.append("RESIDUAL")
     work_due = (
@@ -338,7 +406,13 @@ def project(db, root, q, revision):
         unregistered=unregistered,
         review=review,
         evidenceComplete=complete,
+        queueLedger=queue,
+        schedule=flow_scheduler.schedule(run, heads, labels, residuals, now, revision),
+        researchComplete=not pending and complete,
         strategyCredibility=selected,
+        strategyCostBasis="INTENDED_SIZE_MISSES_CHARGED_IN_STRESS"
+        if "joint" in run.config
+        else "LEGACY_IOC",
         residuals=residuals,
         pendingWork=pending,
         eligibility=selected["state"] if complete else "INCOMPLETE",
@@ -382,8 +456,15 @@ def apply(db, root, p, revision):
             require(run.seq >= 0 and run.receipt == p["expected"], "STALE_FLOW")
             require(run.enabled == (action == "PAUSE"), "FLOW_CONTROL_CONFLICT")
             if action == "RESUME":
+                draining = learning.pending(run, learning.read(db, run)) or any(
+                    row["state"] != "COMPENSATED"
+                    for row in learning.residuals(
+                        db, root, run, run.heads(db), ledger._clock(db), revision
+                    )
+                )
                 require(
-                    run.revision == revision and run.rounds < config["cycles"], "FLOW_NOT_RESUMABLE"
+                    run.revision == revision and (run.rounds < config["cycles"] or draining),
+                    "FLOW_NOT_RESUMABLE",
                 )
             run.append(db, action)
         return query(db, root, dict(goal="RECOVER", experiment=eid), revision)

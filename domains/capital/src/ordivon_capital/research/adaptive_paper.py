@@ -1,8 +1,10 @@
 from decimal import Decimal as D
 from enum import IntEnum
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from ordivon_capital.research import conditional_edge as edge
+from ordivon_capital.research import execution_routing as routing
+from ordivon_capital.research import joint_execution as joint
 from ordivon_capital.research import passive_queue as maker
 from ordivon_capital.research.flow_exit import Resume, State
 from ordivon_capital.research.opportunity_execution import Plan
@@ -95,6 +97,7 @@ def validate(x) -> Settings:
 
 
 class Trial(TypedDict):
+    joint: NotRequired[joint.Report]
     holdMs: int
     plan: Plan
     edge: edge.Report
@@ -102,6 +105,7 @@ class Trial(TypedDict):
 
 
 class Panel(TypedDict):
+    route: NotRequired[Literal["TAKER", "MAKER", "ABSTAIN"]]
     mode: Literal["SELECT", "PROBE", "SKIP"]
     signal: str | None
     holdMs: int | None
@@ -116,6 +120,8 @@ class Panel(TypedDict):
 
 
 class Outcome(TypedDict):
+    basisUSDT: NotRequired[str]
+    takerFillBps: NotRequired[str]
     bucket: edge.Bucket
     holdMs: int
     state: str
@@ -157,7 +163,6 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
     horizons = sorted({config["holdMs"], *params["holdsMs"]})
     horizons = [ms for ms in horizons if ms > config["latencyMs"]]
     rows = {ms: [] for ms in horizons}
-    missing = {ms: [] for ms in horizons}
     used = []
     labels = [b for b in labels if b["atMs"] <= cutoff and b["ordinal"] < ordinal]
     for bundle in labels:
@@ -169,12 +174,20 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
         used.append(digest(bundle))
         for result in bundle["outcomes"]:
             hold = result["holdMs"]
-            if result["sample"]:
-                rows[hold].append(result["sample"])
-            elif result["state"] != "NO_ENTRY":
-                missing[hold].append(result["bucket"])
+            rows[hold].append(
+                joint.Pair(
+                    atMs=bundle["atMs"],
+                    bucket=result["bucket"],
+                    state=result["state"],
+                    sample=result["sample"],
+                    passive=result.get("passive"),
+                    basisUSDT=result.get("basisUSDT"),
+                    takerFillBps=result.get("takerFillBps"),
+                )
+            )
     panel = Panel(
         mode="SKIP",
+        route="ABSTAIN",
         signal=None,
         holdMs=None,
         pressureBps=None,
@@ -195,8 +208,10 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
         c, w = item["candidate"], item["window"]
         tests = []
         for h in horizons:
-            report = edge.assess(c, w, rows[h], cutoff, params["edge"])
-            lost = missing[h].count(report["bucket"])
+            report = joint.assess(
+                c, w, rows[h], cutoff, params["edge"], config.get("joint", joint.DEFAULT)
+            )
+            lost = report["unresolved"]
             tests.append((h, report, lost))
             action = choice(
                 fresh,
@@ -221,7 +236,22 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
     subject = ranked[index]
     c, w = subject["candidate"], subject["window"]
     tests = options[index]
+    routes = config.get("probeRoutes", routing.PROBES)
+    chosen = next(v for horizon, v, _ in tests if horizon == h)
+    execution = routing.route(
+        fresh,
+        True,
+        effects,
+        effects,
+        chosen["state"] == "INSUFFICIENT",
+        action == Action.PROBE,
+        routes[(ordinal - 1) % len(routes)] == "MAKER",
+        chosen["route"] == "TAKER",
+        chosen["route"] == "MAKER",
+    )
+    require(bool(execution) == bool(action), "EXECUTION_DIVERGENCE")
     panel.update(
+        route=execution.name,
         mode=action.name,
         signal=c["symbol"],
         holdMs=h if action else None,
@@ -231,8 +261,6 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
     )
     if not action:
         panel["reasons"] = sorted({r for _, report, _ in tests for r in report["reasons"]})
-        if any(lost for _, _, lost in tests):
-            panel["reasons"].append("CENSORED_OUTCOMES")
         if not effects:
             panel["reasons"].append("EFFECT_OUTSIDE_GOAL")
     return panel, subject, tests

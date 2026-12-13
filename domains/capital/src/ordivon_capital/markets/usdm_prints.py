@@ -86,6 +86,12 @@ def _open(root: Path, symbols: Iterable[str] = SYMBOLS) -> sqlite3.Connection:
             resumeCount INTEGER NOT NULL DEFAULT 0,lastPageResumed INTEGER NOT NULL DEFAULT 0
         );
         INSERT OR IGNORE INTO print_metrics(symbol) SELECT symbol FROM stream;
+        CREATE TABLE IF NOT EXISTS print_polls(
+            symbol TEXT NOT NULL,received INTEGER NOT NULL,prior INTEGER NOT NULL,
+            highId INTEGER NOT NULL,pageHigh INTEGER NOT NULL,added INTEGER NOT NULL,
+            resumed INTEGER NOT NULL,failed INTEGER NOT NULL,
+            PRIMARY KEY(symbol,received)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS poll_gate(
             gate INTEGER PRIMARY KEY CHECK (gate=1),
             nextRequestNs INTEGER NOT NULL, blockUntilNs INTEGER NOT NULL, reason TEXT NOT NULL
@@ -244,6 +250,35 @@ def _diagnose(
     return resumed
 
 
+def _record_poll(
+    db: sqlite3.Connection,
+    previous: sqlite3.Row,
+    received: int,
+    high: int,
+    page_high: int,
+    added: int,
+    resumed: bool,
+) -> None:
+    # Keep the heartbeat even for identical pages. A timestamp collision cannot
+    # establish ordering, so retain all additions and invalidate the interval.
+    db.execute(
+        """INSERT INTO print_polls VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(symbol,received) DO UPDATE SET
+        highId=excluded.highId,pageHigh=excluded.pageHigh,
+        added=added+excluded.added,resumed=max(resumed,excluded.resumed),failed=1""",
+        (
+            previous["symbol"],
+            received,
+            previous["lastPollNs"],
+            high,
+            page_high,
+            added,
+            resumed,
+            previous["failures"] > 0,
+        ),
+    )
+
+
 def _store(
     db: sqlite3.Connection,
     s: str,
@@ -281,7 +316,7 @@ def _store(
         db.execute("BEGIN IMMEDIATE")
         st = db.execute("SELECT * FROM stream WHERE symbol=?", (s,)).fetchone()
         require(st is not None, "UNREGISTERED_SYMBOL")
-        require(st["lastPollNs"] <= received, "CLOCK_REGRESSION")
+        require(0 < received and st["lastPollNs"] <= received, "CLOCK_REGRESSION")
         have = {
             row[0]: row[1]
             for row in db.execute(
@@ -315,6 +350,7 @@ def _store(
         high = high if high is not None else ids[-1]
         first = min(ids[0], first) if first is not None else ids[0]
         db.executemany("INSERT INTO ticks VALUES(?,?,?,?,?)", new)
+        _record_poll(db, st, received, high, ids[-1], len(new), resumed)
         db.execute(
             """UPDATE stream SET firstId=?,lastId=?,lastTradeMs=?,count=count+?,backfillCount=backfillCount+?,
             lastPollNs=?,nextPollNs=?,weight1m=?,failures=0,state='OK' WHERE symbol=?""",
@@ -409,7 +445,12 @@ def _fetch(s: str) -> tuple[int, dict[str, str], bytes]:
     return code, parsed, body
 
 
-def _poll(db: sqlite3.Connection, s: str, root: Path, seen: dict[str, bytes] | None = None) -> None:
+def _poll(
+    db: sqlite3.Connection,
+    s: str,
+    root: Path,
+    seen: dict[str, tuple[bytes, int, int]] | None = None,
+) -> None:
     weight = None
     try:
         started = time.time_ns()
@@ -430,12 +471,21 @@ def _poll(db: sqlite3.Connection, s: str, root: Path, seen: dict[str, bytes] | N
             return
         else:
             key = hashlib.sha256(body).digest()
-            if seen is not None and seen.get(s) == key:
+            cached = seen.get(s) if seen is not None else None
+            if cached is not None and cached[0] == key:
                 # The same validated immutable response only changes the heartbeat.
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     previous = db.execute("SELECT * FROM stream WHERE symbol=?", (s,)).fetchone()
-                    _diagnose(db, previous, now)
+                    # Another writer may have changed this symbol since our
+                    # cached page. Replay in that case to revalidate overlap.
+                    if previous["lastPollNs"] != cached[1]:
+                        db.rollback()
+                        _store(db, s, json.loads(body), now, weight, started=started)
+                        seen[s] = (key, now, cached[2])
+                        return
+                    resumed = _diagnose(db, previous, now)
+                    _record_poll(db, previous, now, previous["lastId"], cached[2], 0, resumed)
                     updated = db.execute(
                         """UPDATE stream SET lastPollNs=?,nextPollNs=?,
                         weight1m=?,failures=0,state='OK' WHERE symbol=? AND lastPollNs<=?""",
@@ -444,10 +494,12 @@ def _poll(db: sqlite3.Connection, s: str, root: Path, seen: dict[str, bytes] | N
                     require(updated.rowcount == 1, "CLOCK_REGRESSION")
                     if weight is not None and weight >= WEIGHT_FLOOR:
                         _hold(db, "WEIGHT_BACKOFF", now + 62 * N)
+                seen[s] = (key, now, cached[2])
             else:
-                _store(db, s, json.loads(body), now, weight, started=started)
+                page = json.loads(body)
+                _store(db, s, page, now, weight, started=started)
                 if seen is not None:
-                    seen[s] = key
+                    seen[s] = (key, now, max(r["id"] for r in page))
     except OSError, subprocess.SubprocessError:
         _failure(db, s, "TRANSPORT_ERROR", time.time_ns())
     except RuntimeError:

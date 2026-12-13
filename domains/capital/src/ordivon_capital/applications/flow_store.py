@@ -90,8 +90,51 @@ class Run:
             if "adaptive" in x:
                 p = x["adaptive"]
                 self.panels[self.rounds] = (receipt, p)
+                style = p.get("route", "TAKER" if x["plan"] else "ABSTAIN")
+                if "joint" in self.config:
+                    from ordivon_capital.research.execution_routing import route
+
+                    require(
+                        style == p.get("route")
+                        and bool(x["plan"]) == (style == "TAKER")
+                        and bool(x["opportunity"]) == bool(x["plan"])
+                        and (x["action"] == "QUEUE") == (style == "MAKER")
+                        and (x["action"] == "REGISTER") == (style == "TAKER"),
+                        "FLOW_ROUTE_MISMATCH",
+                    )
+                    if style != "ABSTAIN":
+                        matches = [t for t in p["trials"] if t["holdMs"] == p["holdMs"]]
+                        require(
+                            len(matches) == 1 and not matches[0]["unresolved"],
+                            "FLOW_ROUTE_MISMATCH",
+                        )
+                        trial = matches[0]
+                        j = trial["joint"]
+                        routes = self.config["probeRoutes"]
+                        is_probe = p["mode"] == "PROBE"
+                        expected = route(
+                            not x["reasons"],
+                            True,
+                            "RESEARCH_PG" in self.allowed,
+                            "PUBLIC_CAPTURE" in self.allowed,
+                            j["state"] == "INSUFFICIENT",
+                            self.rounds <= self.config["adaptive"]["probeRounds"]
+                            and p["holdMs"] == self.config["holdMs"],
+                            routes[(self.rounds - 1) % len(routes)] == "MAKER",
+                            j["route"] == "TAKER",
+                            j["route"] == "MAKER",
+                        )
+                        require(
+                            expected.name == style
+                            and (j["state"] == "INSUFFICIENT") == is_probe
+                            and j["state"] in ("INSUFFICIENT", "QUALIFIED")
+                            and x["selection"]["window"]["endMs"] <= x["atMs"]
+                            and x["selection"]["window"]["digest"] == p["windowDigest"]
+                            and (style != "TAKER" or x["plan"] == trial["plan"]),
+                            "FLOW_ROUTE_MISMATCH",
+                        )
                 require(
-                    (p["mode"] in ("PROBE", "SELECT")) == bool(x["plan"])
+                    (p["mode"] in ("PROBE", "SELECT")) == (style != "ABSTAIN")
                     and all(
                         t["plan"]["experiment"] == self.eid
                         and t["plan"]["entry_ms"] > b["atMs"]

@@ -64,6 +64,7 @@ def replay(spec, root=tape.ROOT):
                 symbol=symbol,
                 received_ns=row["received_ns"],
                 event_ms=row["event_ms"],
+                trade_ms=data.get("T") or 0,
                 epoch=row["epoch"],
                 update_id=row["update_id"],
                 previous_update_id=data["pu"],
@@ -401,10 +402,14 @@ def execute(operation, p):
         return universe(tape.ROOT, **p)
     if operation == "focus":
         return selection.focus(tape.ROOT, now=time.time_ns() // MS, **p)
-    if operation == "read":
+    if operation in {"read", "print_continuity"}:
         args = dict(p)
         for k in ("start_ns", "end_ns"):
             args[k] = int(args[k])
+        if operation == "print_continuity":
+            from ordivon_capital.markets import print_continuity
+
+            return print_continuity.query(tape.ROOT, **args)
         return read_tape(tape.ROOT, **args)
     if operation == "replay":
         params = {"max_gap_ms": 2000, "depth_fraction": "1", "latency_ms": 0, **p}
@@ -425,6 +430,9 @@ def execute(operation, p):
 
             db.execute(ledger.DDL)
             db.execute(flow_exit.DDL)
+            from ordivon_capital.applications import flow_scheduler
+
+            db.execute(flow_scheduler.DDL)
             return dict(initialized=True)
         if operation == "flow_exit":
             from ordivon_capital.applications import flow_exit

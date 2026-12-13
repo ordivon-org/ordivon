@@ -115,6 +115,7 @@ def _settle(root, r, now):
                     symbol=symbol,
                     received_ns=row["received_ns"],
                     event_ms=row["event_ms"],
+                    trade_ms=data.get("T") or 0,
                     epoch=row["epoch"],
                     update_id=row["update_id"],
                     previous_update_id=data["pu"],

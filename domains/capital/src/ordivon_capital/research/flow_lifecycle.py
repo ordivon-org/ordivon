@@ -73,7 +73,7 @@ DEFAULT = Timing(
 )
 
 BOUNDS = dict(
-    intervalSec=(60, 3600),
+    intervalSec=(1, 3600),
     cycles=(1, 10080),
     seconds=(3, 120),
     lagMs=(1000, 15000),

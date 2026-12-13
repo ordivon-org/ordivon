@@ -91,7 +91,7 @@ def validate_leg(
         and type(leg["depthTruncated"]) is bool
         and decision - gap <= leg["decisionReceivedNs"] <= decision
         and decision + delay <= leg["receivedNs"] <= decision + delay + gap
-        and abs(leg["receivedNs"] - leg["eventMs"] * 1000000) <= gap,
+        and 0 <= leg["receivedNs"] - leg["eventMs"] * 1000000 <= gap,
         "IOC_LEG_MISMATCH",
     )
     sign = 1 if side == "BUY" else -1

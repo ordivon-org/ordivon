@@ -129,7 +129,15 @@ def request(operation, **params):
         PYTHONDONTWRITEBYTECODE="1",
         OPENBLAS_NUM_THREADS="1",
     )
-    if operation not in {"read", "status", "replay", "universe", "focus", "next_market"}:
+    if operation not in {
+        "read",
+        "status",
+        "replay",
+        "print_continuity",
+        "universe",
+        "focus",
+        "next_market",
+    }:
         if not os.getenv("ORDIVON_RESEARCH_DSN"):
             raise ValueError("RESEARCH_PG_UNCONFIGURED")
         env["ORDIVON_RESEARCH_DSN"] = os.environ["ORDIVON_RESEARCH_DSN"]
@@ -152,11 +160,13 @@ def request(operation, **params):
 
 
 def register_tape(server):
+    from finance_continuity_mcp import register_continuity
     from finance_exit_mcp import register_exit
     from finance_flow_mcp import register_flow
     from finance_next_mcp import register_next
     from finance_signal_mcp import register_signal
 
+    register_continuity(server, request)
     register_flow(server, request)
     register_exit(server, request)
     register_signal(server, request)

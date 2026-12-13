@@ -8,7 +8,7 @@ from contextlib import closing
 from decimal import Context, DecimalException, localcontext
 from decimal import Decimal as D
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.markets.equity_perp_product import require
@@ -42,6 +42,7 @@ class Window(TypedDict):
     lastTradeId: int
     tradeKind: Literal["aggTrade"]
     digest: str
+    quietIntervals: NotRequired[int]
 
 
 def closed(start: int, stop: int, now: int, public: int, market: int) -> bool:
@@ -104,7 +105,65 @@ def _encoded(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
 
 
-def _events(root, symbol, kind, start, end, gap, digest):
+def bridge(same, ordered_time, consecutive, contiguous, delivered, trade):
+    return same and ordered_time and consecutive and contiguous and delivered and trade
+
+
+def _quiet(a, b, gap, kind):
+    if a is None or b is None or kind != AGG:
+        return False
+    left, right = a["data"], b["data"]
+    first = left.get("f"), left.get("l"), right.get("f"), right.get("l")
+    if not all(type(x) is int for x in first):
+        return False
+    lo, hi, n, m = first
+    return bridge(
+        bool(a["epoch"]) and a["epoch"] == b["epoch"],
+        a["received_ns"] < b["received_ns"] and left["T"] <= right["T"],
+        a["update_id"] + 1 == b["update_id"],
+        0 <= lo <= hi and hi + 1 == n <= m,
+        all(
+            type(x["data"]["T"]) is int
+            and causal(x["received_ns"], x["event_ms"] * MS, x["data"]["T"] * MS, gap)
+            for x in (a, b)
+        ),
+        kind == AGG,
+    )
+
+
+def _edge(root, symbol, kind, start, end, left):
+    if kind != AGG or end <= start:
+        return None
+    with closing(tape.scan(root, symbol, kind, start, end)) as scan:
+        if not left:
+            return next(scan, None)
+        result = None
+        for result in scan:
+            pass
+        return result
+
+
+def _events(root, symbol, kind, start, end, gap, digest, as_of=None, quiet=None):
+    def prove(a, b):
+        require(_quiet(a, b, gap, kind), source + "_RECEIPT_GAP")
+        for x in (a, b):
+            data = x["data"]
+            digest.update(
+                _encoded(
+                    [
+                        "QUIET",
+                        x["epoch"],
+                        x["received_ns"],
+                        x["update_id"],
+                        data["T"],
+                        data["f"],
+                        data["l"],
+                    ]
+                )
+            )
+        if quiet is not None:
+            quiet.append(True)
+
     depth = kind == DEPTH
     source = "DEPTH" if depth else "AGG"
     prior = None
@@ -120,24 +179,30 @@ def _events(root, symbol, kind, start, end, gap, digest):
                 source + "_DELIVERY",
             )
             if prior is None:
-                require(stamp - start <= gap, source + "_RECEIPT_GAP")
+                if stamp - start > gap:
+                    prove(
+                        _edge(root, symbol, kind, max(1, start - (end - start)), start, True), row
+                    )
             else:
                 previous = prior["received_ns"]
                 same = epoch == prior["epoch"]
                 link = data["pu"] if depth else 0
                 if not ordered(previous, stamp, gap, same, depth, prior["update_id"], key, link):
                     require(same, source + "_EPOCH_BREAK")
-                    require(0 < stamp - previous <= gap, source + "_RECEIPT_GAP")
-                    raise ValueError(source + "_ID_GAP")
+                    if stamp <= previous or stamp - previous > gap:
+                        prove(prior, row)
+                    else:
+                        raise ValueError(source + "_ID_GAP")
             # Never hash whole blocks here: their tails can extend beyond the cut.
             digest.update(_encoded([epoch, stamp, data]))
             yield row
             prior = row
     require(prior is not None, source + "_EMPTY")
-    require(end - prior["received_ns"] <= gap, source + "_RECEIPT_GAP")
+    if end - prior["received_ns"] > gap:
+        prove(prior, _edge(root, symbol, kind, end, as_of or end, False))
 
 
-def _aggregate(root, symbol, start_ms, end_ms, gap_ms):
+def _aggregate(root, symbol, start_ms, end_ms, gap_ms, as_of=None):
     digest = hashlib.sha256(
         _encoded(["flow.window.v1", symbol, start_ms, end_ms, gap_ms, DEPTH, AGG])
     )
@@ -156,7 +221,8 @@ def _aggregate(root, symbol, start_ms, end_ms, gap_ms):
     depth = row
     buy = sell = D(0)
     last = None
-    for prints, row in enumerate(_events(root, symbol, AGG, *bounds), 1):
+    quiet = []
+    for prints, row in enumerate(_events(root, symbol, AGG, *bounds, as_of=as_of, quiet=quiet), 1):
         if prints == 1:
             first_trade = row["update_id"]
         data = row["data"]
@@ -201,11 +267,20 @@ def _aggregate(root, symbol, start_ms, end_ms, gap_ms):
         firstTradeId=first_trade,
         lastTradeId=row["update_id"],
         tradeKind=AGG,
+        quietIntervals=len(quiet),
         digest=digest.hexdigest(),
     )
 
 
-def read(root: Path, symbol: str, end_ms: int, seconds: int, max_gap_ms: int) -> Window:
+def read(
+    root: Path,
+    symbol: str,
+    end_ms: int,
+    seconds: int,
+    max_gap_ms: int,
+    *,
+    as_of_ms: int | None = None,
+) -> Window:
     require(
         valid_symbol(symbol)
         and all(type(v) is int and v > 0 for v in (end_ms, seconds, max_gap_ms))
@@ -216,7 +291,8 @@ def read(root: Path, symbol: str, end_ms: int, seconds: int, max_gap_ms: int) ->
     start_ms = end_ms - seconds * 1000
     end = end_ms * MS
     now = time.time_ns()
-    require(now >= end, "FLOW_NOT_CLOSED")
+    as_of = as_of_ms * MS if as_of_ms is not None else end
+    require(now >= as_of >= end, "FLOW_NOT_CLOSED")
     try:
         with closing(tape.reader(root)) as db:
             book, market = db.execute("""SELECT
@@ -225,7 +301,7 @@ def read(root: Path, symbol: str, end_ms: int, seconds: int, max_gap_ms: int) ->
         if not closed(start_ms * MS, end, now, book, market):
             raise ValueError("DEPTH_NOT_FLUSHED" if book < end else "AGG_NOT_FLUSHED")
         with localcontext(Context(prec=80)):
-            return _aggregate(root, symbol, start_ms, end_ms, max_gap_ms)
+            return _aggregate(root, symbol, start_ms, end_ms, max_gap_ms, as_of)
     except (sqlite3.Error, OSError) as exc:
         raise ValueError("FLOW_STORAGE_ERROR") from exc
     except ValueError as exc:

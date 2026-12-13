@@ -1,5 +1,5 @@
 [Unit]
-Description=Check newly due paper opportunity receipts each minute
+Description=Recover the paper deadline worker if inactive
 
 [Timer]
 OnCalendar=*-*-* *:*:20 UTC

@@ -37,15 +37,18 @@ def _outcome(root, panel, trial, policy):
         sample=None,
         passive=None,
     )
-    if e["state"] != "CLOSED":
+    if e["state"] not in {"CLOSED", "NO_ENTRY"}:
         return row
-    ledger.evidence_trip(identity(spec), spec, e)
+    if e["state"] == "CLOSED":
+        ledger.evidence_trip(identity(spec), spec, e)
     with localcontext(prec=72):
         extra = D(e["feesUSDT"]) + sum(
             max(0, D(e[k])) for k in ("spreadUSDT", "impactUSDT", "timingUSDT")
         )
-        net = D(e["netUSDT"])
-        basis = D(e["entry"]["notionalUSDT"])
+        net = D(e["netUSDT"] or "0")
+        basis = D(e["entry"]["decisionMid"]) * D(spec["quantity"])
+        row["basisUSDT"] = format(basis, "f")
+        row["takerFillBps"] = format(D(e["entry"]["filled"]) * 10000 / D(spec["quantity"]), "f")
         row["sample"] = dict(
             symbol=spec["symbol"],
             side=spec["side"],
@@ -56,7 +59,8 @@ def _outcome(root, panel, trial, policy):
             netBps=format(net * 10000 / basis, "f"),
             stressedBps=format((net - extra) * 10000 / basis, "f"),
         )
-    row["passive"] = passive_queue.compare(root, spec, e, policy)
+    if e["state"] == "CLOSED":
+        row["passive"] = passive_queue.compare(root, spec, e, policy)
     return row
 
 
@@ -140,9 +144,11 @@ def propose(run, m, labels, now, effects=True):
         plan = discovery.terms(
             run.eid, subject["candidate"], cfg | dict(holdMs=h), now + cfg["leadMs"]
         )
-        panel["trials"].append(ap.Trial(holdMs=h, plan=plan, edge=report, unresolved=lost))
+        panel["trials"].append(
+            ap.Trial(holdMs=h, plan=plan, edge=report["taker"], joint=report, unresolved=lost)
+        )
         if h == panel["holdMs"]:
-            chosen, spec = subject, plan
+            chosen, spec = subject, (plan if panel["route"] == "TAKER" else None)
     return panel, chosen, spec
 
 

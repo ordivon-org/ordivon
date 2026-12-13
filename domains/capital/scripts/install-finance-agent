@@ -31,6 +31,20 @@ test -r /etc/ordivon-capital-usdm/observer.conf
 test -r /etc/ordivon-capital-usdm/reader.conf
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src .venv/bin/python -c 'import ordivon_capital.applications.usdm_capture, ordivon_capital.markets.usdm_prints'
 test -r /etc/ordivon-capital-paper/public-binding.json
+# Drain an already running legacy oneshot before changing its loaded unit.
+# Stop timer activation across the switch so old and new drivers never overlap.
+paper=ordivon-capital-opportunities
+if [[ -r /etc/ordivon-capital-research/lab.conf && -e /etc/systemd/system/$paper.service ]]; then
+    if systemctl is-active --quiet "$paper.timer"; then
+        trap 'systemctl start "$paper.timer"' EXIT
+        systemctl stop "$paper.timer"
+    fi
+    while [[ "$(systemctl show "$paper.service" -p Type --value)" == oneshot &&
+          "$(systemctl show "$paper.service" -p ActiveState --value)" == activating ]]; do
+        sleep 0.2
+    done
+    systemctl stop "$paper.service"
+fi
 install -m 0644 "infra/systemd/$unit" "/etc/systemd/system/$unit"
 install -m 0644 infra/systemd/ordivon-capital-{tape.service,opportunities.timer,opportunities.service} /etc/systemd/system/
 ln -s "$release" "$prefix/new-$$"
@@ -49,6 +63,8 @@ if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
     systemctl enable --now "$forward.timer"
     systemctl start "$forward.service"
     systemd-analyze verify ordivon-capital-opportunities.{timer,service}
+    systemctl enable ordivon-capital-opportunities.service
+    systemctl restart ordivon-capital-opportunities.service
     systemctl enable --now ordivon-capital-opportunities.timer
-    systemctl start ordivon-capital-opportunities.service
+    trap - EXIT
 fi
