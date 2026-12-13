@@ -53,6 +53,7 @@ Choose the **current natural owner** by the fact or effect it controls; the repo
 | Control-plane plugin packaging | [control-plugin](extensions/ordivon-control-plane/) | Thin Tool carrier |
 | ChatGPT Skill MCP compatibility | [skills](extensions/chatgpt-skills-mcp/README.md) | Not Skill source authority |
 | Attendance session and browser action | [chaoxing-autosign](apps/chaoxing-autosign/README.md) | Application outcome |
+| Experiment history and analysis | [experimental-episode-store](studies/experimental-episodes/episode-store/README.md) | Analytical projections, not source records |
 
 The table is a human navigation view, not a new registry. The source of truth for ownership paths and verification tasks is [owners.toml](tools/repo/owners.toml). The canonical advisory [method router](.agents/skills/method-router/SKILL.md) and [Ordivon LEGO (OL)](.agents/skills/recursive-lego-calculus/SKILL.md) are separate from executable owner tools.
 
