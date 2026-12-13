@@ -239,6 +239,17 @@ def test_all_three_gate_queries_preserve_availability_and_exact_actions():
         "proof:gate:gate:gateway-owner-boundary",
         "proof:gate:gate:provider-gateway-identity",
     )
+    gates = dict(
+        zip(
+            universe,
+            (
+                "gate:authn-authz-separation",
+                "gate:gateway-owner-boundary",
+                "gate:provider-gateway-identity",
+            ),
+            strict=True,
+        )
+    )
     options = [frozenset(s) for k in range(1, 4) for s in combinations(universe, k)]
 
     def atoms(actions):
@@ -253,6 +264,14 @@ def test_all_three_gate_queries_preserve_availability_and_exact_actions():
                 previous_manifest=before,
                 current_manifest=after,
                 goal_alternatives=[sorted(group) for group in groups],
+            )
+            assert (
+                select_manifest_gate_impacts(
+                    previous_manifest=before,
+                    current_manifest=after,
+                    gate_alternatives=[[gates[g] for g in sorted(group)] for group in groups],
+                )
+                == result
             )
             nav = action_view(result)["goalNavigation"]
             kept = [frozenset(row["goalRefs"]) for row in nav["alternatives"]]
@@ -270,3 +289,77 @@ def test_all_three_gate_queries_preserve_availability_and_exact_actions():
                 extra = atoms(row["additionalActions"])
                 assert not (common & extra)
                 assert common | extra == expected
+
+
+def test_native_gate_groups_reuse_validated_manifest_inputs_and_identical_cli_view(
+    tmp_path, monkeypatch, capsys
+):
+    from ordivon_composition.verification_obligation_r1 import main
+
+    before = _two_gate_manifest()
+    after = copy.deepcopy(before)
+    other = "gate:unrelated-property"
+    after["gateRequirements"][0]["guarantee"] += " New guarantee."
+    for name, value in (
+        ("before", before),
+        ("after", after),
+        ("goals", {"alternatives": [[A], [B], [A, B]]}),
+    ):
+        (tmp_path / name).write_text(json.dumps(value))
+    base = [
+        "ordivon-verification-obligations",
+        "impact-manifests",
+        str(tmp_path / "before"),
+        str(tmp_path / "after"),
+    ]
+
+    def call(*args):
+        monkeypatch.setattr(sys, "argv", [*base, *args])
+        assert main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    for mode in ([], ["--actions-only"]):
+        expected = call("--goal-alternatives", str(tmp_path / "goals"), *mode)
+        got = call("--gate", GATE, other, "--gate", GATE, "--gate", other, *mode)
+        assert got == expected
+        assert got["goalNavigation"]["subsumedGoalSets"] == [[A, B]]
+    with pytest.raises(SystemExit):
+        call("--gate", GATE, "--goal-alternatives", str(tmp_path / "goals"))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        [],
+        [[]],
+        ["gate:candidate-contract"],
+        [[True]],
+        [[GATE, {}]],
+        [[A]],
+        [[GATE], ["gate:unrelated-property"]],
+    ],
+)
+def test_gate_groups_reject_unbound_even_inside_a_dominated_branch(invalid):
+    with pytest.raises(CircuitContractError):
+        select_manifest_gate_impacts(
+            previous_manifest=_two_gate_manifest(),
+            current_manifest=_manifest(),
+            gate_alternatives=invalid,
+        )
+
+
+def test_gate_names_cannot_be_misread_as_proof_references():
+    previous = _two_gate_manifest()
+    previous["gateRequirements"][1]["id"] = A
+    with pytest.raises(CircuitContractError):
+        select_manifest_gate_impacts(
+            previous_manifest=previous,
+            current_manifest=previous,
+            gate_alternatives=[[A]],
+            goal_alternatives=[[A]],
+        )
+    result = select_manifest_gate_impacts(
+        previous_manifest=previous, current_manifest=previous, gate_alternatives=[[A]]
+    )
+    (witness,) = result["goalNavigation"]["gateWitnesses"].values()
+    assert witness["gateId"] == A

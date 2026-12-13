@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -428,6 +429,7 @@ def select_manifest_gate_impacts(
     previous_binding_set: dict[str, Any] | None = None,
     current_binding_set: dict[str, Any] | None = None,
     goal_alternatives: list[list[str]] | None = None,
+    gate_alternatives: list[list[str]] | None = None,
 ) -> dict[str, Any]:
     """Compare exact task-local manifest property inputs through the existing selector.
 
@@ -576,6 +578,13 @@ def select_manifest_gate_impacts(
             "Verifier/artifact/native specification references are caller-authored; "
             "their digest equality or binding resolution is not a verified runtime readset."
         )
+    if gate_alternatives is not None:
+        if goal_alternatives is not None:
+            raise CircuitContractError("choose gate IDs or proof references, not both")
+        # Both namespaces permit colons. Resolve by exact lookup in this cut.
+        by_gate = {gate["gateId"]: ref for ref, gate in proof_gates.items()}
+        _validate_alternatives(gate_alternatives, by_gate, "gate IDs")
+        goal_alternatives = [[by_gate[gid] for gid in group] for group in gate_alternatives]
     if goal_alternatives is not None:
         projection["goalNavigation"] = _manifest_goal_navigation(
             obligations,
@@ -761,6 +770,20 @@ def load_goal_alternatives(path: Path) -> list[list[str]]:
     return document["alternatives"]
 
 
+def _validate_alternatives(
+    alternatives: list[list[str]], known: Collection[str], label: str
+) -> None:
+    if not isinstance(alternatives, list) or not alternatives:
+        raise CircuitContractError("goal alternatives must be a nonempty array")
+    for group in alternatives:
+        if (
+            not isinstance(group, list)
+            or not group
+            or any(not isinstance(ref, str) or ref not in known for ref in group)
+        ):
+            raise CircuitContractError(f"each goal alternative needs known {label}")
+
+
 def project_goal_navigation(
     obligations: list[dict[str, Any]],
     impact: dict[str, Any],
@@ -773,17 +796,8 @@ def project_goal_navigation(
     owner authority or permission to omit an actual effect reconciliation.
     """
     claims = {row["id"]: row for row in obligations}
-    if not isinstance(alternatives, list) or not alternatives:
-        raise CircuitContractError("goal alternatives must be a nonempty array")
-    groups: set[tuple[str, ...]] = set()
-    for group in alternatives:
-        if (
-            not isinstance(group, list)
-            or not group
-            or any(not isinstance(ref, str) or ref not in claims for ref in group)
-        ):
-            raise CircuitContractError("each goal alternative needs known obligation references")
-        groups.add(tuple(sorted(set(group))))
+    _validate_alternatives(alternatives, claims, "obligation references")
+    groups = {tuple(sorted(set(group))) for group in alternatives}
 
     closures: dict[tuple[str, ...], frozenset[str]] = {}
     for group in sorted(groups):
@@ -908,7 +922,17 @@ def _parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Show only goal actions, never proof acceptance",
         )
-        command.add_argument(
+        targets = command.add_mutually_exclusive_group()
+        if command is manifest_parser:
+            targets.add_argument(
+                "--gate",
+                dest="gate_alternatives",
+                action="append",
+                nargs="+",
+                metavar="GATE_ID",
+                help="Require all listed manifest gate IDs together. Repeat --gate for alternatives.",
+            )
+        targets.add_argument(
             "--goal-alternatives", type=Path, help="OR of AND groups of obligation IDs"
         )
 
@@ -919,7 +943,10 @@ def main() -> int:
     parser = _parser()
     args = parser.parse_args()
     if getattr(args, "actions_only", False) and not args.goal_alternatives:
-        parser.error("--actions-only requires --goal-alternatives")
+        if args.command != "impact-manifests":
+            parser.error("--actions-only requires --goal-alternatives")
+        if not args.gate_alternatives:
+            parser.error("--actions-only requires --gate or --goal-alternatives")
     try:
         if args.command == "compile-obligations":
             result = compile_verification_obligations(_load_json(args.manifest))
@@ -959,6 +986,7 @@ def main() -> int:
                 current_binding_set=(
                     None if args.current_bindings is None else _load_json(args.current_bindings)
                 ),
+                gate_alternatives=args.gate_alternatives,
                 goal_alternatives=(
                     load_goal_alternatives(args.goal_alternatives)
                     if args.goal_alternatives
