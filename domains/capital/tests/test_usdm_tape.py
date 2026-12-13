@@ -151,3 +151,13 @@ def test_fee_evidence_not_backdated(tmp_path):
         tape.contract_at(tmp_path, S, T * MS + 3600 * 10**9)
     result = replay(SPEC | dict(entry_ms=T - 100), tmp_path)
     assert result["state"] == "INCOMPLETE" and result["netUSDT"] is None
+
+
+def test_replay_accepts_bound_registration_or_standalone_spec(monkeypatch):
+    from ordivon_capital.applications import finance_p0
+
+    monkeypatch.setattr(finance_p0, "replay", lambda plan: plan)
+    assert finance_p0.execute("replay", SPEC)["experiment"] == "0" * 64
+    bound = finance_p0.execute("replay", SPEC | dict(experiment="a" * 64))
+    assert bound["experiment"] == "a" * 64
+    assert finance_p0.execute("replay", bound) == bound

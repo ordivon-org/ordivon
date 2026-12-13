@@ -245,10 +245,12 @@ def register_opportunities(server, request: Callable[..., dict]) -> None:
         latency_ms: NonNegative = 0,
         depth_fraction: Ratio = "1",
         max_gap_ms: TimeMs = 2000,
+        experiment: Key = "0" * 64,
     ) -> IOCEvidence:
-        """Simulate archived hedge LIMIT IOC fills at Unix ms using the first observed L2 after latency. Vary visible depth_fraction from 0 to 1. Execution only, no funding or orders."""
+        """Replay a registration spec including its experiment for digest comparison, or simulate a standalone hedge LIMIT IOC on archived L2. Unix ms, depth_fraction 0..1. No funding or orders."""
         return request(
             "replay",
+            experiment=experiment,
             symbol=symbol,
             side=side,
             quantity=quantity,

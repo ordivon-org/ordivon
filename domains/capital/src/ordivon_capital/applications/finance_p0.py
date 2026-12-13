@@ -14,9 +14,10 @@ import psycopg
 
 from ordivon_capital.markets import usdm_prints as prints
 from ordivon_capital.markets import usdm_tape as tape
+from ordivon_capital.markets.equity_perp_product import require
+from ordivon_capital.markets.usdm_public import DISK_RESERVE, SYMBOLS
 from ordivon_capital.research.execution_realism import replay_ioc
 from ordivon_capital.research.opportunity_execution import plan
-from ordivon_capital.trading.usdm_protocol import SYMBOLS, require
 
 MS = 1000000
 
@@ -164,7 +165,7 @@ def tape_status(root):
             latestContractNs=None,
             tapeBytes=0,
             freeBytes=0,
-            diskReserveBytes=16 << 30,
+            diskReserveBytes=DISK_RESERVE,
         )
         blocks.append("TAPE_UNINITIALIZED")
     else:
@@ -241,7 +242,8 @@ def execute(operation, p):
         return read_tape(tape.ROOT, **args)
     if operation == "replay":
         params = {"max_gap_ms": 2000, "depth_fraction": "1", "latency_ms": 0, **p}
-        return replay(plan(experiment="0" * 64, **params))
+        params.setdefault("experiment", "0" * 64)
+        return replay(plan(**params))
     from ordivon_capital.applications import opportunity_ledger as ledger
 
     with psycopg.connect(

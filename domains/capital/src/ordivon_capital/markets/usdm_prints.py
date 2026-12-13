@@ -13,20 +13,20 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from ordivon_capital.markets.equity_perp_paper_feed import AUTHORITY
+from ordivon_capital.markets.equity_perp_product import number, require
 from ordivon_capital.markets.paper_network_binding import load_public_binding
-from ordivon_capital.trading.usdm_protocol import SYMBOLS, decimal, require
+from ordivon_capital.markets.usdm_public import BINDING, DISK_RESERVE, SYMBOLS
 
 N = 10**9
 PERIOD = 5
 STALE = 20
 WEIGHT_FLOOR = 2000
-BINDING = Path("/etc/ordivon-capital-paper/public-binding.json")
 DB = "prints.sqlite"
 LOG = logging.getLogger(__name__)
 
 
 def _space(root: Path) -> bool:
-    return shutil.disk_usage(root).free > (16 << 30) + (16 << 20)
+    return shutil.disk_usage(root).free > DISK_RESERVE + (16 << 20)
 
 
 def _open(root: Path) -> sqlite3.Connection:
@@ -155,9 +155,9 @@ def _store(
             and 0 <= i < 2**63
             and type(r["time"]) is int
             and 0 < r["time"] < 2**63
-            and decimal(r["price"]) > 0
-            and decimal(r["qty"]) > 0
-            and decimal(r["quoteQty"]) >= 0
+            and number(r["price"]) > 0
+            and number(r["qty"]) > 0
+            and number(r["quoteQty"]) >= 0
             and type(r["isBuyerMaker"]) is bool
             and type(r.get("isRPITrade", False)) is bool,
             "INVALID_TRADE",

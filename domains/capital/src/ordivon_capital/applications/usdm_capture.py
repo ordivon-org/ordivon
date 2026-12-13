@@ -12,6 +12,7 @@ from websockets.sync.client import connect
 
 from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic
 from ordivon_capital.markets.paper_network_binding import load_public_binding
+from ordivon_capital.markets.usdm_public import BINDING, SYMBOLS
 from ordivon_capital.markets.usdm_tape import (
     CHANNELS,
     ROOT,
@@ -22,9 +23,7 @@ from ordivon_capital.markets.usdm_tape import (
     identity,
     writer,
 )
-from ordivon_capital.trading.usdm_protocol import SYMBOLS
 
-BINDING = Path("/etc/ordivon-capital-paper/public-binding.json")
 WS = ("binanceUsdmWs", "fstream.binance.com", "finance-binance-usdm-ws")
 
 

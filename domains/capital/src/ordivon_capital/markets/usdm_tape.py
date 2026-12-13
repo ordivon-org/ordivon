@@ -10,7 +10,8 @@ from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 
-from ordivon_capital.trading.usdm_protocol import SYMBOLS, require
+from ordivon_capital.markets.equity_perp_product import Rules, number, require
+from ordivon_capital.markets.usdm_public import DISK_RESERVE, SYMBOLS
 
 CHANNELS = {"public": ["depth20@100ms", "depth@100ms", "bookTicker"], "market": ["aggTrade"]}
 EVENTS = {
@@ -94,7 +95,7 @@ def health(db, source, state, detail=""):
 
 
 def capacity(root):
-    return shutil.disk_usage(root).free > 16 * 1024**3
+    return shutil.disk_usage(root).free > DISK_RESERVE
 
 
 def identity(source: str, packet: dict) -> tuple[str, str, dict, int]:
@@ -208,14 +209,12 @@ def scan(root: Path, symbol: str, kind: str, start_ns: int, end_ns: int):
 
 
 def archive_contracts(db, received_ns: int, records: dict):
-    from ordivon_capital.markets.equity_perp_product import Rules
-    from ordivon_capital.trading.usdm_protocol import decimal
 
     require(set(records) == SYMBOLS, "CONTRACT_SCOPE")
     for symbol, row in records.items():
         require(
             Rules.from_symbol(row["instrument"]).symbol == symbol
-            and 0 <= decimal(row["takerFee"]) < 1
+            and 0 <= number(row["takerFee"]) < 1
             and 0 < row["feeObservedMs"] <= received_ns // 1000000,
             "CONTRACT_BINDING",
         )
@@ -271,5 +270,5 @@ def status(root: Path, at_ns: int):
         latestContractNs=latest,
         tapeBytes=size,
         freeBytes=shutil.disk_usage(root).free,
-        diskReserveBytes=16 * 1024**3,
+        diskReserveBytes=DISK_RESERVE,
     )
