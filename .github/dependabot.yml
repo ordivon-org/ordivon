@@ -48,7 +48,7 @@ updates:
       - "/apps/web/experiments/solid-grants-r3"
       - "/capabilities/artifact/artifact-delivery/node"
       - "/capabilities/media"
-      - "/domains/capital/tools/okx_official_cli"
+      - "/domains/finance/tools/okx_official_cli"
       - "/domains/game"
       - "/platform/security/contracts/agent-request-verifier-v1"
       - "/platform/security/labs/agent-admission-rs"

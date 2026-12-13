@@ -268,18 +268,19 @@
       "wave": "S7"
     },
     {
-      "id": "capital",
+      "id": "finance",
       "mode": "move",
-      "owner": "capital",
+      "owner": "finance",
+      "renamedFrom": "domains/capital/",
       "semanticTypeClaim": "none",
       "sourcePaths": [
-        "domains/capital/"
+        "domains/finance/"
       ],
       "targetPaths": [
-        "packages/capital/"
+        "packages/finance/"
       ],
       "verifyTasks": [
-        "capital:verify"
+        "finance:verify"
       ],
       "wave": "S7"
     },
@@ -841,7 +842,7 @@
     {
       "id": "S7",
       "movesSource": true,
-      "purpose": "relocate game/capital"
+      "purpose": "relocate game/finance"
     },
     {
       "id": "S8",

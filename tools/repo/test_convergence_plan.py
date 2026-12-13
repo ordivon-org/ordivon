@@ -2319,10 +2319,10 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
 
     def test_capital_odps_change_requires_data_consumer_without_reverse_edge(self) -> None:
         upstream = MODULE.build_plan(
-            changed_files=["domains/capital/data-products/crypto-public-shadow-r2/odps.json"]
+            changed_files=["domains/finance/data-products/crypto-public-shadow-r2/odps.json"]
         )
-        self.assertEqual(upstream["directOwners"], ["capital"])
-        self.assertEqual(upstream["verificationOwners"], ["capital", "data"])
+        self.assertEqual(upstream["directOwners"], ["finance"])
+        self.assertEqual(upstream["verificationOwners"], ["data", "finance"])
         self.assertEqual(upstream["taskLocalTestConsumers"], ["data"])
         self.assertIn("data:verify", upstream["queueVerifyTasks"])
 
@@ -2330,22 +2330,22 @@ class DataProducerToConsumerImpactTests(unittest.TestCase):
             changed_files=["packages/data/src/ordivon_data/odps_projection.py"]
         )
         self.assertEqual(downstream["verificationOwners"], ["data"])
-        self.assertNotIn("capital", downstream["taskLocalTestConsumers"])
+        self.assertNotIn("finance", downstream["taskLocalTestConsumers"])
 
     def test_finance_composition_consumer_is_selected_only_for_its_actual_inputs(self) -> None:
         for source in (
-            "domains/capital/scripts/strategic_contribution_brief.py",
-            "domains/capital/src/ordivon_capital/portfolio/strategic_contribution.py",
-            "domains/capital/examples/strategic_contribution_r1.json",
-            "domains/capital/scripts/finance_lego.py",
-            "domains/capital/src/ordivon_capital/research/experiment_protocol.py",
+            "domains/finance/scripts/strategic_contribution_brief.py",
+            "domains/finance/src/ordivon_capital/portfolio/strategic_contribution.py",
+            "domains/finance/examples/strategic_contribution_r1.json",
+            "domains/finance/scripts/finance_lego.py",
+            "domains/finance/src/ordivon_capital/research/experiment_protocol.py",
         ):
             plan = MODULE.build_plan(changed_files=[source])
             self.assertIn("composition", plan["taskLocalTestConsumers"])
             self.assertIn("composition:verify", plan["queueVerifyTasks"])
 
         unrelated = MODULE.build_plan(
-            changed_files=["domains/capital/data-products/crypto-public-shadow-r2/odps.json"]
+            changed_files=["domains/finance/data-products/crypto-public-shadow-r2/odps.json"]
         )
         self.assertEqual(unrelated["taskLocalTestConsumers"], ["data"])
         self.assertNotIn("composition", unrelated["verificationOwners"])

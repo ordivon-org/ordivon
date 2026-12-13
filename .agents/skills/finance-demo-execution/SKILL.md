@@ -1,7 +1,7 @@
 ---
 name: finance-demo-execution
 description: Use the existing Capital Trading owner to read OKX Demo SPOT, submit one admitted Demo limit intent, recover UNKNOWN external effects by clOrdId, query fills/cancel, and reconcile with Accounting PostgreSQL. Never claim broker success from a Runtime exit code.
-compatibility: Ordivon domains/capital; Python; credential-bound Runtime; OKX Demo API v5
+compatibility: Ordivon domains/finance; Python; credential-bound Runtime; OKX Demo API v5
 metadata:
   source-authority: Ordivon Capital Trading, Governance and Accounting
 ---
@@ -11,7 +11,7 @@ metadata:
 This is an operational capability router, not a second Agent scheduler, OMS,
 portfolio optimizer or accounting system. Canonical operator:
 ordivon_capital.trading.okx_demo_execution. Native entrypoint:
-domains/capital/scripts/run-okx-demo-execution.
+domains/finance/scripts/run-okx-demo-execution.
 
 Use for real *Demo* external execution and recovery, not retrospective replay.
 Provider owns orders and fills, Trading owns normalized venue facts,
@@ -19,7 +19,7 @@ Accounting PostgreSQL owns journal truth, Runtime owns Job/Attempt recovery.
 
 ## Agent procedure — before any external POST
 
-1. Inspect domains/capital/config/demo_execution_policy.json and the latest
+1. Inspect domains/finance/config/demo_execution_policy.json and the latest
    provider account/instrument rules. The default source policy is
    PREPARED_NOT_ADMITTED and cannot qualify external effects by itself.
 2. Bind a separate Demo-only API credential with existing Runtime
@@ -28,7 +28,7 @@ Accounting PostgreSQL owns journal truth, Runtime owns Job/Attempt recovery.
 3. Bind exact instrument, order mode, limits, real cash, fees, and Risk /
    Governance authorization. Persist an immutable proposed intent with a
    unique clOrdId in the existing PostgreSQL owner before submitting any POST.
-4. Execute the native CLI from domains/capital:
+4. Execute the native CLI from domains/finance:
    scripts/run-okx-demo-execution --request request.json [--proxy-url URL]
    The versioned request is JSON with schemaVersion=1, operation,
    parameters. ACCOUNT_CONFIG and BALANCE use empty parameters.
@@ -132,7 +132,7 @@ PostgreSQL cluster. A missing test DSN produces skip, not PG proof.
 
 The Trading entrypoint selects --transport official by default. The exact
 external implementation is OKX Agent Trade Kit CLI 1.5.0, pinned in
-domains/capital/tools/okx_official_cli/package.json and pnpm-lock.yaml.
+domains/finance/tools/okx_official_cli/package.json and pnpm-lock.yaml.
 Run from Capital: mise run provider:okx:install, then
 mise run verify:provider:okx-official. The latter runs the physical
 official CLI binary against a loopback Demo protocol endpoint: signed

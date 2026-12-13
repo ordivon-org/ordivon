@@ -65,8 +65,8 @@ def _dependency_update_owner_violations(root, ecosystem, manifests, watch_roots)
 
 class DependencyUpdateOwnershipTests(unittest.TestCase):
     def test_unconsumed_opa_toolchain_pins_are_retired(self):
-        """Capital uses native Python; Artifact binds an external release OPA carrier."""
-        for owner in ("domains/capital", "capabilities/artifact"):
+        """Finance uses native Python; Artifact binds an external release OPA carrier."""
+        for owner in ("domains/finance", "capabilities/artifact"):
             manifest = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
             self.assertNotIn("opa", manifest["tools"], f"{owner} must not install unused OPA")
         # Do not confuse an unconsumed Mise version pin with Artifact's actual

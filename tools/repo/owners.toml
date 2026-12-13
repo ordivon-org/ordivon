@@ -91,9 +91,9 @@ root = "domains/game/"
 verify_task = "game:verify"
 
 [[owners]]
-name = "capital"
-root = "domains/capital/"
-verify_task = "capital:verify"
+name = "finance"
+root = "domains/finance/"
+verify_task = "finance:verify"
 
 [[owners]]
 name = "data"

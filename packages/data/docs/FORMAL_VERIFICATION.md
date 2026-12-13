@@ -200,7 +200,7 @@ registry, a PG implementation proof, or a physical lease/GC mechanism.
 
 Source-to-model witness (different layer): Finance Accounting's real
 PostgreSQL Paper tests under
-`domains/capital/tests/test_paper_head_readback.py` verify a transaction
+`domains/finance/tests/test_paper_head_readback.py` verify a transaction
 that writes receipts/ledger state before commit remains invisible, old
 repeatable-read snapshots persist after another writer commits, same-key
 concurrent writes conflict, an actual killed backend rolls back its

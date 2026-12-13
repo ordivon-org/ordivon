@@ -5,7 +5,7 @@
   "pep621": {
     "includePaths": [
       "catalogs/authorities/pyproject.toml",
-      "domains/capital/pyproject.toml",
+      "domains/finance/pyproject.toml",
       "packages/composition/pyproject.toml",
       "platform/workstation/pyproject.toml",
       "services/gateway/pyproject.toml",

@@ -85,8 +85,8 @@ class SQLDialectBoundaryTests(unittest.TestCase):
         self.assertFalse((ROOT / importer).exists())
         for path in (
             ledger, importer,
-            "domains/capital/src/ordivon_capital/accounting/postgres_ledger.py",
-            "domains/capital/src/ordivon_capital/accounting/sqlite_ledger.py",
+            "domains/finance/src/ordivon_capital/accounting/postgres_ledger.py",
+            "domains/finance/src/ordivon_capital/accounting/sqlite_ledger.py",
             "services/gateway/src/ordivon_gateway/external_worker.py",
         ):
             with self.subTest(path=path):

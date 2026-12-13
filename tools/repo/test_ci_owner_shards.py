@@ -508,12 +508,12 @@ class ShardQueueTests(unittest.TestCase):
             ci_owner_shards.shard_queue(tasks, ci_owner_shards.MAX_SHARDS + 1)
 
     def test_explicit_cost_scenario_changes_placement_not_obligations(self) -> None:
-        tasks = ["runtime:verify", "game:verify", "capital:verify"]
+        tasks = ["runtime:verify", "game:verify", "finance:verify"]
         weights = dict(zip(tasks, (100, 900, 300)))
         result = ci_owner_shards.shard_queue(tasks, 2, task_weights=weights)
         self.assertEqual(result["include"], [
             {"shard": 0, "tasks": ["game:verify"]},
-            {"shard": 1, "tasks": ["capital:verify", "runtime:verify"]},
+            {"shard": 1, "tasks": ["finance:verify", "runtime:verify"]},
         ])
         self.assertEqual(result, ci_owner_shards.shard_queue(
             list(reversed(tasks)) + ["formal:verify"], 2, task_weights=weights))
@@ -527,7 +527,7 @@ class ShardQueueTests(unittest.TestCase):
 
     def test_cost_frontier_known_dominance_and_empty_sentinel(self) -> None:
         from ci_owner_cost_frontier import cost_frontier
-        weights = {"runtime:verify": 285, "capital:verify": 89,
+        weights = {"runtime:verify": 285, "finance:verify": 89,
                    "harness:queue": 79, "host:queue": 54}
         report = cost_frontier(list(weights), weights, 93)
         self.assertEqual(report["frontierCaps"], [1, 2])
@@ -543,7 +543,7 @@ class ShardQueueTests(unittest.TestCase):
     def test_cost_frontier_independent_finite_oracle(self) -> None:
         from itertools import combinations_with_replacement, product
         from ci_owner_cost_frontier import cost_frontier
-        tasks = ["runtime:verify", "game:verify", "capital:verify", "host:queue"]
+        tasks = ["runtime:verify", "game:verify", "finance:verify", "host:queue"]
         # The independent optimum depends only on the cost multiset and lane
         # count: relabeling tasks bijects assignments, and fixed overhead adds
         # the same constant to every assignment. Keep every actual producer

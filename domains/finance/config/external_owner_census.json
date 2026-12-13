@@ -1,0 +1,1955 @@
+{
+  "schemaVersion": 1,
+  "kind": "ordivon.capital.external-owner-census",
+  "principle": "Standards define semantics; providers own external reality; mature external implementations are candidates for mechanics, not automatic winners. External existence or age is not substitution evidence. For a replaceable mechanism, Ordivon admits the external implementation only after a contract-equivalent comparative qualification against the smallest credible local baseline; Ordivon retains only the better mechanism plus cross-owner composition/authority/evidence/reconciliation seams.",
+  "standardsAndOwners": [
+    {
+      "id": "asset-management",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "ISO 55000 / ISO 55001",
+      "currentStanding": "ISO 55000:2024 and ISO 55001:2024 published",
+      "applicability": "REFERENCE_FOR_GENERAL_CAPITAL_ASSET_LIFECYCLE_NOT_CERTIFICATION",
+      "source": "https://www.iso.org/standard/83053.html"
+    },
+    {
+      "id": "enterprise-risk",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "ISO 31000",
+      "currentStanding": "ISO 31000:2018 remains the published edition; edition 3 is Committee Draft",
+      "applicability": "GENERAL_RISK_REFERENCE_NOT_COMPLIANCE_CLAIM",
+      "source": "https://www.iso.org/standard/65694.html"
+    },
+    {
+      "id": "risk-data",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "BCBS 239",
+      "currentStanding": "published Basel Committee principles",
+      "applicability": "RISK_DATA_REFERENCE_ONLY_NOT_BANK_REGULATORY_COMPLIANCE",
+      "source": "https://www.bis.org/bcbs/publ/d239.htm"
+    },
+    {
+      "id": "trading-semantics",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "FIX Trading Community standards / FIX Latest / Orchestra",
+      "currentStanding": "industry-maintained electronic trading and trade-processing standards",
+      "applicability": "MARKET_DOMAIN_SEMANTIC_OWNER",
+      "source": "https://fixtrading.org/"
+    },
+    {
+      "id": "financial-messaging",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "ISO 20022",
+      "currentStanding": "official repository provides current and previous message definitions and data dictionary",
+      "applicability": "FINANCIAL_MESSAGING_REFERENCE_WHERE_APPLICABLE",
+      "source": "https://www.iso20022.org/iso20022-repository/e-repository"
+    },
+    {
+      "id": "post-trade-finality",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "CPMI-IOSCO PFMI",
+      "currentStanding": "international standards for FMIs",
+      "applicability": "REFERENCE_ONLY_ORDIVON_IS_NOT_AN_FMI",
+      "source": "https://www.bis.org/committees/cpmi/pfmi/overview"
+    },
+    {
+      "id": "legal-entity-identity",
+      "ownerClass": "PROVIDER_OWNER",
+      "owner": "GLEIF / LEI / ISO 17442",
+      "currentStanding": "GLEIF Global LEI System",
+      "applicability": "AUTHORITATIVE_ORGANIZATIONAL_IDENTITY_REFERENCE",
+      "source": "https://www.gleif.org/en/organizational-identity/lei-vlei/the-legal-entity-identifier-lei"
+    },
+    {
+      "id": "accounting-mechanics",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "PostgreSQL 18.6 via psycopg 3 (native qualified consumer)",
+      "currentStanding": "NATIVE_PG_NONLIVE_CONSUMER_QUALIFIED_INSTALLED_CUTOVER_PENDING",
+      "applicability": "NATIVE_SERIALIZABLE_TRANSACTION_ACID_ACCOUNTING_ONLY_NOT_SETTLEMENT_OR_EXTERNAL_FUNDS",
+      "source": "https://www.postgresql.org/docs/current/transaction-iso.html"
+    },
+    {
+      "id": "financial-reporting",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "IFRS Accounting Standards / IFRS Accounting Taxonomy",
+      "currentStanding": "IFRS Accounting Taxonomy 2025 remains current for 2026 reporting",
+      "applicability": "REPORTING_REFERENCE_SUBJECT_TO_JURISDICTION",
+      "source": "https://www.ifrs.org/issued-standards/ifrs-taxonomy/"
+    },
+    {
+      "id": "policy-decision",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "Open Policy Agent 1.20.2",
+      "currentStanding": "HISTORICAL_CHALLENGER_LOCAL_DETERMINISTIC_POLICY_PREFERRED",
+      "applicability": "FUTURE_CANDIDATE_IF_A_REAL_INDEPENDENT_POLICY_DISTRIBUTION_OR_CROSS_PROCESS_AUTHORITY_CONTRACT_APPEARS",
+      "source": "https://www.openpolicyagent.org/"
+    },
+    {
+      "id": "lineage",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "OpenLineage",
+      "currentStanding": "DEFERRED_NO_ACTIVE_LINEAGE_EVENT_CONTRACT",
+      "applicability": "FUTURE_LINEAGE_STANDARD_CANDIDATE_NOT_CURRENT_OWNER",
+      "source": "https://openlineage.io/"
+    },
+    {
+      "id": "observability",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "Prometheus 3.14.0",
+      "currentStanding": "NO_ACTIVE_CAPITAL_OBSERVABILITY_CONTRACT",
+      "applicability": "FUTURE_CAPITAL_TSDB_PROMQL_ALERTING_CANDIDATE; LEGACY_MARKET_CAPITAL_OBSERVABILITY_SURFACE_RETIRED",
+      "source": "https://prometheus.io/"
+    },
+    {
+      "id": "compute-economics",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "FinOps Framework + OpenCost",
+      "currentStanding": "FinOps operating framework and vendor-neutral Kubernetes cost allocation specification",
+      "applicability": "FUTURE_COMPUTE_CAPITAL_DOMAIN_NOT_YET_INSTANTIATED",
+      "source": "https://www.finops.org/framework/"
+    },
+    {
+      "id": "investment-policy-and-mandate",
+      "ownerClass": "STANDARD_OWNER",
+      "owner": "CFA Institute investment policy statement / portfolio planning process",
+      "currentStanding": "2026 curriculum continues to treat the written IPS as the starting point for portfolio planning and construction",
+      "applicability": "REFERENCE_FOR_OWNER_OBJECTIVES_CONSTRAINTS_LIQUIDITY_TIME_HORIZON_AND_RISK_CAPACITY_NOT_CERTIFICATION",
+      "source": "https://www.cfainstitute.org/insights/professional-learning/refresher-readings/2026/basics-of-portfolio-planning-and-construction"
+    },
+    {
+      "id": "research-data-integration",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "OpenBB Open Data Platform",
+      "currentStanding": "OpenBB 4.7.x supports Python 3.14; Provider/Fetcher/standard-model extensions implement connect-once-consume-everywhere research-data integration",
+      "applicability": "CANDIDATE_RESEARCH_DATA_OWNER_NOT_PRIVATE_ACCOUNT_ORDER_OR_EXECUTION_REALITY; AGPL_BOUNDARY_REQUIRES_SEPARATE_DEPLOYMENT_REVIEW",
+      "source": "https://github.com/OpenBB-finance/OpenBB"
+    },
+    {
+      "id": "quant-research-workflow",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "Microsoft Qlib + RD-Agent",
+      "currentStanding": "Qlib provides loosely coupled data/model/workflow/strategy/executor components; RD-Agent automates quantitative R&D loops",
+      "applicability": "CANDIDATE_SEPARATE_RESEARCH_CAPABILITY_NOT_MARKET_CORE_DEPENDENCY; CURRENT_QLIB_DEPENDENCY_SET_CONFLICTS_WITH_CAPITAL_CORE_MLFLOW_AND_PYTHON_BASELINE",
+      "source": "https://github.com/microsoft/qlib"
+    },
+    {
+      "id": "portfolio-optimization",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "PyPortfolioOpt; Riskfolio-Lib for advanced optimization",
+      "currentStanding": "PyPortfolioOpt 1.6.0 supports Python 3.14 and owns conventional portfolio optimization; Riskfolio-Lib 7.3 provides a broader CVXPY-based advanced risk/optimization surface",
+      "applicability": "PREFERRED_EXTERNAL_OWNER_WHEN_AUTONOMOUS_PORTFOLIO_CONSTRUCTION_IS_INSTANTIATED; DO_NOT_REIMPLEMENT_OPTIMIZERS_IN_ORDIVON",
+      "source": "https://github.com/PyPortfolio/PyPortfolioOpt"
+    },
+    {
+      "id": "agent-investment-office-reference",
+      "ownerClass": "REFERENCE_IMPLEMENTATION",
+      "owner": "TradingAgents + ai-hedge-fund",
+      "currentStanding": "Active open-source reference implementations for multi-role investment research and mandate-driven fund cycles",
+      "applicability": "ARCHITECTURE_REFERENCE_FOR_RESEARCH_CIO_PORTFOLIO_RISK_ROLE_SEPARATION_NOT_AUTHORITY_OR_EXECUTION_OWNER",
+      "source": "https://github.com/TauricResearch/TradingAgents"
+    },
+    {
+      "id": "telemetry-pipeline",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "OpenTelemetry",
+      "currentStanding": "DEFERRED_NO_AUTHORITATIVE_COLLECTOR_OR_EXPORTER_PATH",
+      "applicability": "FUTURE_TRACE_LOG_METRIC_CONTEXT_PIPELINE_CANDIDATE",
+      "source": "https://opentelemetry.io/docs/"
+    },
+    {
+      "id": "observability-visualization",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "Grafana",
+      "currentStanding": "NO_LOCAL_GRAFANA_BINARY_OR_SERVICE_OBSERVED",
+      "applicability": "VISUALIZATION_CANDIDATE_WHEN_AN_ACTIVE_BACKEND_CONTRACT_EXISTS",
+      "source": "https://grafana.com/"
+    },
+    {
+      "id": "distributed-accounting-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "TigerBeetle 0.17.9",
+      "currentStanding": "HISTORICAL_CHALLENGER_NOT_REQUIRED_BY_CURRENT_SINGLE_HOST_CONTRACT",
+      "applicability": "FUTURE_CANDIDATE_IF_DISTRIBUTED_REPLICATION_HIGH_THROUGHPUT_OR_CLUSTER_RECOVERY_BECOMES_AN_ACTIVE_CONTRACT",
+      "source": "https://docs.tigerbeetle.com/"
+    },
+    {
+      "id": "historical-trading-engine",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "QuantConnect LEAN 985ef30",
+      "currentStanding": "FUNCTIONALLY_QUALIFIED_BUT_NOT_CORE_ADMITTED_SUPPLY_CHAIN_BLOCKED",
+      "applicability": "HISTORICAL_BACKTEST_FILL_SLIPPAGE_CALENDAR_AND_GENERAL_BUYING_POWER_CHALLENGER_ONLY",
+      "source": "https://github.com/QuantConnect/Lean"
+    },
+    {
+      "id": "fix44-implementation-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "QuickFIX/n 1.14.1",
+      "currentStanding": "DIFFERENTIAL_ORACLE_LOCAL_BOUNDED_PROJECTOR_PREFERRED",
+      "applicability": "FUTURE_FIX_SESSION_OR_BROADER_MESSAGE_ENGINE_CANDIDATE; NOT_CANONICAL_FOR_CURRENT_SESSIONLESS_TAGVALUE_PROJECTION",
+      "source": "https://quickfixn.org/"
+    },
+    {
+      "id": "websocket-client-mechanics",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "websockets 17.4",
+      "currentStanding": "WEBSOCKETS_17_4_LOCAL_QUALIFIED_LIVE_REQUALIFICATION_PENDING",
+      "historicalStanding": "REQUALIFIED_R17_ADMITTED_FOR_PUBLIC_ASYNC_WEBSOCKET_PROTOCOL_MECHANICS",
+      "applicability": "ASYNC_CLIENT_HANDSHAKE_TLS_PROXY_FRAMING_PING_PONG_CLOSE_MESSAGE_LIMITS_ONLY; VENUE_PAYLOAD_AND_NETWORK_ROUTE_REMAIN_EXTERNAL",
+      "source": "https://websockets.readthedocs.io/",
+      "qualificationContract": "contracts/websocket-client-mechanics-v1.json",
+      "latestStableObserved": "17.4",
+      "python3151ExecutableQualification": "PASS",
+      "historical17_1Python3147ExecutableQualification": "PASS"
+    },
+    {
+      "id": "okx-client-implementation-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "@okx_ai/okx-trade-cli 1.4.7",
+      "currentStanding": "DIFFERENTIAL_REFERENCE_LOCAL_GET_ONLY_CLIENT_PREFERRED",
+      "applicability": "REFERENCE_FOR_OKX_HMAC_AND_PRIVATE_READ_SHAPES; NOT_CANONICAL_READ_RUNTIME",
+      "source": "https://www.npmjs.com/package/@okx_ai/okx-trade-cli"
+    },
+    {
+      "id": "binance-spot-client-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "binance-sdk-spot 11.3.0",
+      "currentStanding": "PREFLIGHT_SURFACE_ONLY_PRIVATE_READ_NOT_ADMITTED",
+      "applicability": "FUTURE_BINANCE_SPOT_USER_DATA_CLIENT_CANDIDATE",
+      "source": "https://pypi.org/project/binance-sdk-spot/"
+    },
+    {
+      "id": "binance-usdm-client-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "binance-sdk-derivatives-trading-usds-futures 17.4.0 + binance-sdk-wallet 13.4.0",
+      "currentStanding": "PREFLIGHT_SURFACE_ONLY_PRIVATE_USER_DATA_PENDING",
+      "applicability": "FUTURE_BINANCE_USDM_USER_DATA_CLIENT_CANDIDATE",
+      "source": "https://pypi.org/project/binance-sdk-derivatives-trading-usds-futures/"
+    },
+    {
+      "id": "monitoring-schema-validation-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "Pandera 0.33.1",
+      "currentStanding": "LOCAL_BOUNDED_VALIDATOR_PREFERRED",
+      "applicability": "FUTURE_MULTI_SCHEMA_OR_COMPLEX_DATAFRAME_VALIDATION_CANDIDATE",
+      "source": "https://pandera.readthedocs.io/"
+    },
+    {
+      "id": "experiment-tracking-candidate",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "MLflow 3.16.1",
+      "currentStanding": "DEFERRED_NO_ACTIVE_EXPERIMENT_TRACKING_SEARCH_SERVER_OR_REGISTRY_CONTRACT",
+      "applicability": "FUTURE_EXPERIMENT_TRACKING_SEARCH_REGISTRY_CANDIDATE",
+      "source": "https://mlflow.org/"
+    },
+    {
+      "id": "parquet-materialization",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "PyArrow 25.0.1 / Apache Parquet",
+      "currentStanding": "REQUALIFIED_R16_ADMITTED_FOR_TYPED_COLUMNAR_MATERIALIZATION",
+      "applicability": "PARQUET_SCHEMA_AND_FILE_MATERIALIZATION_ONLY",
+      "source": "https://arrow.apache.org/",
+      "qualificationContract": "contracts/parquet-materialization-readback-v1.json",
+      "latestStableObserved": "25.0.1",
+      "python3147ExecutableQualification": "PASS"
+    },
+    {
+      "id": "independent-parquet-readback",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "DuckDB 1.5.5",
+      "currentStanding": "REQUALIFIED_R16_ADMITTED_FOR_INDEPENDENT_PARQUET_READBACK_AND_BOUNDED_ANALYTICAL_ASSERTIONS",
+      "applicability": "INDEPENDENT_ANALYTICAL_READBACK_ONLY",
+      "source": "https://duckdb.org/",
+      "qualificationContract": "contracts/parquet-materialization-readback-v1.json",
+      "latestStableObserved": "1.5.5",
+      "executableQualification": "PASS"
+    },
+    {
+      "id": "json-schema-validation",
+      "ownerClass": "IMPLEMENTATION_CANDIDATE",
+      "owner": "jsonschema 4.26.0",
+      "currentStanding": "R18_LOCAL_BOUNDED_VALIDATORS_PREFERRED",
+      "applicability": "HISTORICAL_DIFFERENTIAL_ORACLE_AND_FUTURE_CANDIDATE_IF_SCHEMA_CONTRACTS_REQUIRE_REFS_COMBINATORS_FORMATS_RECURSION_OR_BROADER_JSON_SCHEMA_SEMANTICS",
+      "source": "https://python-jsonschema.readthedocs.io/",
+      "qualificationEvidence": "tools/jsonschema_4_26_0/qualification-r18.json"
+    },
+    {
+      "id": "numerical-array-primitives",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "NumPy 2.5.5",
+      "currentStanding": "ADMITTED_FOR_ARRAY_VARIANCE_QUANTILE_CORRELATION_AND_VECTOR_ARITHMETIC",
+      "applicability": "NUMERICAL_PRIMITIVES_ONLY_NOT_MODEL_GOVERNANCE_OR_DECISION_AUTHORITY",
+      "source": "https://numpy.org/"
+    },
+    {
+      "id": "statistical-primitives",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "SciPy 1.18.1",
+      "currentStanding": "ADMITTED_FOR_LINREGRESS_KS_AND_WASSERSTEIN_STATISTICAL_MECHANICS",
+      "applicability": "STATISTICAL_ESTIMATOR_TEST_DISTANCE_MECHANICS_ONLY",
+      "source": "https://scipy.org/"
+    },
+    {
+      "id": "model-estimator-validation-primitives",
+      "ownerClass": "IMPLEMENTATION_OWNER",
+      "owner": "scikit-learn 1.9.1",
+      "currentStanding": "ADMITTED_FOR_LINEAR_HUBER_AND_TIME_SERIES_SPLIT_MECHANICS",
+      "applicability": "ESTIMATOR_FITTING_AND_WALK_FORWARD_SPLITTING_ONLY_NOT_MODEL_APPROVAL",
+      "source": "https://scikit-learn.org/"
+    }
+  ],
+  "responsibilities": [
+    {
+      "id": "capital-accounting-binding",
+      "sourcePatterns": [
+        "src/ordivon_capital/accounting/substrate.py",
+        "src/ordivon_capital/accounting/durable.py",
+        "src/ordivon_capital/accounting/postgres_ledger.py",
+        "src/ordivon_capital/accounting/paper_close.py",
+        "src/ordivon_capital/accounting/postgres_paper_close.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "PostgreSQL 18.6 native SERIALIZABLE, uniqueness, transactional DDL and advisory locks",
+        "SQLite disposable historical differential oracle and offline CI only",
+        "TigerBeetle 0.17.9 historical/future distributed challenger"
+      ],
+      "localStanding": "PG_NATIVE_ACCOUNTING_CONSUMER_QUALIFIED_LEGACY_SOURCE_RETIRED_PENDING_INSTALLED_CUTOVER",
+      "localResponsibility": "Bind capital reservation/post/void/idempotency onto native PostgreSQL SERIALIZABLE transactions with 40001 whole-transaction retries, exact U128 accounting identity and canonical PostgreSQL transaction readback. Nonlive matrix selects PostgreSQL only on explicit DSN. PostgreSQL alone owns durable writes; no alternate SQLite backend, historical importer or differential oracle is retained. No external fund movement or installed PG cutover is entailed.",
+      "admittedMechanicsOwners": [
+        "PostgreSQL 18.6 physically tested disposable cluster: native PG SERIALIZABLE with advisory transaction admission",
+        "SQLite 3.54 historical/offline regression only, not an expansion target"
+      ],
+      "candidateMechanics": [
+        "TigerBeetle 0.17.9 for a future distributed/replicated accounting contract"
+      ]
+    },
+    {
+      "id": "markets-binance-usdm-public",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/binance_usdm_public_capture.py",
+        "src/ordivon_capital/markets/binance_usdm_reference.py"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Binance authoritative USD-M and Wallet APIs",
+        "Network v2 transport"
+      ],
+      "localStanding": "PUBLIC_MARKET_REFERENCE_AND_CAPTURE_GLUE",
+      "localResponsibility": "normalize official public Binance USD-M reference/market observations without inventing venue rules; provider remains market truth owner",
+      "candidateMechanics": [
+        "binance-sdk-derivatives-trading-usds-futures 17.4.0",
+        "binance-sdk-wallet 13.4.0"
+      ],
+      "admittedMechanicsOwners": []
+    },
+    {
+      "id": "trading-binance-usdm-provider",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/binance_usdm_provider.py",
+        "src/ordivon_capital/trading/binance_usdm_private_capture.py"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Binance authoritative USD-M and Wallet APIs",
+        "Network v2 transport"
+      ],
+      "localStanding": "PROVIDER_GLUE_PRIVATE_USER_DATA_NOT_ADMITTED",
+      "localResponsibility": "qualify provider effect boundaries and normalize authenticated read-only account/order/trade observations; provider owns external truth and writes remain separately gated",
+      "candidateMechanics": [
+        "binance-sdk-derivatives-trading-usds-futures 17.4.0",
+        "binance-sdk-wallet 13.4.0"
+      ],
+      "admittedMechanicsOwners": []
+    },
+    {
+      "id": "markets-crypto-runtime",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/crypto_*.py",
+        "src/ordivon_capital/markets/websocket_proxy_lifecycle.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "websockets 17.4 for WebSocket protocol/client mechanics (local qualification; live requalification pending)",
+        "Network v2 for scoped proxy/failover transport mechanics",
+        "NautilusTrader for broader OMS/Risk/execution mechanics",
+        "authoritative venue APIs"
+      ],
+      "localStanding": "THIN_GLUE",
+      "localResponsibility": "qualification and fail-closed evidence across mature components",
+      "admittedMechanicsOwners": [
+        "websockets 17.4 for locally qualified async WebSocket handshake/framing/control-frame mechanics; live proxy/TLS requalification pending",
+        "Network v2 for scoped proxy/failover transport mechanics"
+      ],
+      "candidateMechanics": [
+        "NautilusTrader for broader OMS/Risk/execution mechanics"
+      ],
+      "providerOwners": [
+        "authoritative venue APIs"
+      ],
+      "currentWebsocketQualification": {
+        "version": "17.4",
+        "python": "3.15.1",
+        "standing": "PASS_LOCAL_WIRE_AND_CONSUMER_CONTRACTS_LIVE_PENDING",
+        "liveRequalification": "BLOCKED_BY_NETWORK_V2_TRANSPORT_CONFIG_DIGEST_DRIFT",
+        "localTestsPassed": 55,
+        "localSubtestsPassed": 28,
+        "externalFinancialWritesAttempted": false
+      },
+      "websocketQualification": {
+        "version": "17.1",
+        "python": "3.14.7",
+        "thirdPartyDependencies": 0,
+        "installedFootprintBytes": 829871,
+        "stdlibEquivalentWebSocketClient": false,
+        "currentPublishedGitHubAdvisories": 0,
+        "previousLivePublicEvidence": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+        "currentLiveRerun": {
+          "standing": "PASS_AFTER_DUAL_DNS_REMEDIATION_RUNNER_FIX_AND_HARDENED_TRANSPORT_BINDING",
+          "priorFailureRootCause": "Network v2 sing-box DNS lookup failure for both venue WebSocket hosts; context deadline exceeded / EOF",
+          "connectTlsRecheck": "PASS_BOTH_VENUES",
+          "r2FreshStanding": "PASS_STREAMING_REPEATED_PUBLIC_SHADOW_WITH_NETWORK_V2_FAILOVER",
+          "r3FreshStanding": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+          "okxReconnectLatencyMs": 689.337647,
+          "binanceReconnectLatencyMs": 5826.394629,
+          "okxConnectionErrorCount": 0,
+          "binanceConnectionErrorCount": 0,
+          "freshEvidence": "evidence/crypto-stream-resilience-r3-20260921.json",
+          "networkV2DnsStanding": "PASS_DUAL_PROVIDER_DNS_RESPONSE_RACE_WITH_INDEPENDENT_DNS1_DNS2_FAULT_SMOKE",
+          "transportBindingDigest": "sha256:f7b0cea37460acc239df6ba11db3dab302a6ebc9449a58101d35c8accf9b5b02",
+          "transportConfigDigest": "sha256:6be7389175a4c954f525ad9f43631bbfccbb515c9c2418f414e79f43470295d6",
+          "providerEndpointsDigest": "sha256:c404749643723f4ec47143f9084c9feb20cb37ab071fcd2c2be0c5348bb16e74",
+          "okxReconnectedGeneration": 2,
+          "binanceReconnectedGeneration": 2,
+          "priorTransientBinanceReconnectLatencyMs": 19659.252283,
+          "priorTransientBinanceGeneration": 4,
+          "r2FreshEvidence": "evidence/crypto-public-shadow-r2-20260921.json",
+          "canonicalSupersessionRequalification": {
+            "firstRunStanding": "PARTIAL_DUAL_VENUE_PUBLIC_STREAM_RECONNECT",
+            "firstRunDiagnosis": "upstream pre-connection callback defect plus ambient opening-handshake tail latency",
+            "postGuardFreshStanding": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+            "postGuardOkxReconnectLatencyMs": 803.063527,
+            "postGuardBinanceReconnectLatencyMs": 5672.391249,
+            "postGuardGeneration": 2,
+            "postGuardCallbackAttributeErrors": 0,
+            "openingHandshakeSoak": {
+              "okx": "5/5",
+              "binance": "5/5",
+              "okxMaxLatencyMs": 1065.3227769944351,
+              "binanceMaxLatencyMs": 1375.0417090050178
+            },
+            "r3EvidenceCorrection": "reconnect evidence now requires CONNECTED after INJECTED_DISCONNECT and generation > injectedGeneration"
+          },
+          "r2OpeningRetryRequalification": {
+            "standing": "PASS_STREAMING_REPEATED_PUBLIC_SHADOW_WITH_NETWORK_V2_FAILOVER",
+            "sessionDurationMs": 7404.068313,
+            "acceptedSnapshotCount": 4,
+            "allMeasuredQualified": true,
+            "samePersistentConnections": true,
+            "bindingDigest": "sha256:f7b0cea37460acc239df6ba11db3dab302a6ebc9449a58101d35c8accf9b5b02"
+          },
+          "liveVarianceSample": {
+            "r3Standing": "PARTIAL_DUAL_VENUE_PUBLIC_STREAM_RECONNECT",
+            "okx": {
+              "standing": "PASS_PUBLIC_STREAM_RECONNECT",
+              "reconnectLatencyMs": 20725.872155,
+              "measuredRoundCount": 3,
+              "injectedGeneration": 1,
+              "reconnectedGeneration": 4
+            },
+            "binance": {
+              "standing": "PARTIAL_PUBLIC_STREAM_RECONNECT",
+              "reconnectLatencyMs": 20058.17848,
+              "measuredRoundCount": 2,
+              "injectedGeneration": 1,
+              "reconnectedGeneration": 4
+            },
+            "callbackAttributeErrors": 0,
+            "interpretation": "live transport tail sample; retained as operational evidence, not rewritten as PASS"
+          }
+        },
+        "proxyTlsLifecycleGuard": {
+          "standing": "ADMITTED_NARROW_UPSTREAM_LIFECYCLE_GUARD",
+          "upstreamIssue": "python-websockets/websockets#1629",
+          "upstreamVersion": "17.1",
+          "scope": "HTTP proxy TLS transport loss after protocol handoff but before connection_made",
+          "mechanism": "documented create_connection subclass",
+          "implementation": "src/ordivon_capital/markets/websocket_proxy_lifecycle.py",
+          "normalProtocolDelegation": true,
+          "sitePackagePatch": false,
+          "deadlineRelaxed": false,
+          "deleteWhenUpstreamFixed": true
+        },
+        "r2OpeningHandshakeOwnership": {
+          "standing": "ADMITTED_EXTERNAL_RETRY_OWNER_BEFORE_MEASUREMENT",
+          "owner": "websockets async-iterator connect API",
+          "scope": "opening failures before first established connection per venue",
+          "measurementBoundary": "after first successful connection yield, any stream loss is fatal for that R2 run",
+          "samePersistentConnectionsClaimPreserved": true,
+          "outerDeadlineSeconds": 25,
+          "customReconnectLoop": false
+        },
+        "sourceAcceptanceBoundary": {
+          "deterministicSourceAcceptance": "tests/static/contracts/owner census/language/lock/effect-policy",
+          "liveTransportQualification": "separate operational evidence; PASS or PARTIAL must be recorded as observed",
+          "liveSampleNotDeterministicSourceGate": true,
+          "deadlineRelaxationAllowed": false
+        }
+      }
+    },
+    {
+      "id": "governance-execution-policy",
+      "sourcePatterns": [
+        "src/ordivon_capital/governance/*.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Open Policy Agent 1.20.2 historical challenger only"
+      ],
+      "localStanding": "BOUNDED_LOCAL_DETERMINISTIC_IMPLEMENTATION_PREFERRED",
+      "localResponsibility": "execute bounded NON_LIVE/external-write authorization and LIVE test-account qualification; Risk owns numeric limits, Portfolio owns scenario evidence completeness; fail closed for actual effects"
+    },
+    {
+      "id": "trading-execution-reconciliation",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/execution_reconciliation.py",
+        "tools/nautilus_rc4/nonlive_effect_qualification.py"
+      ],
+      "ownerClasses": [
+        "STANDARD_OWNER",
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "FIX lifecycle semantics",
+        "authoritative venue reports",
+        "NautilusTrader reconciliation candidate (not currently admitted)",
+        "SQLite accounting substrate downstream of the reconciliation decision"
+      ],
+      "localStanding": "RETAIN_BOUNDED_LOCAL_BASELINE_PENDING_EXTERNAL_ADMISSION",
+      "localResponsibility": "retain the current bounded fail-closed execution reconciliation baseline plus the cross-owner accounting-resolution seam; do not broaden it into a general OMS/recovery engine. Migrate execution-state ownership only after a current candidate passes the latest-stable language gate and the same executable fault/risk/recovery contract.",
+      "admittedMechanicsOwners": [],
+      "candidateMechanics": [
+        "NautilusTrader reconciliation"
+      ],
+      "providerOwners": [
+        "authoritative venue reports"
+      ],
+      "standardOwners": [
+        "FIX lifecycle semantics"
+      ],
+      "downstreamSubstrate": "SQLite accounting substrate after reconciliation disposition"
+    },
+    {
+      "id": "markets-provider-observation",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/okx_sensor_capture.py",
+        "src/ordivon_capital/markets/market_sensors.py"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "OKX",
+        "Binance",
+        "authoritative venue/account APIs"
+      ],
+      "localStanding": "DOMAIN_GLUE",
+      "localResponsibility": "normalize public provider market observations and compute explicitly registered non-model summaries; provider remains market reality owner",
+      "admittedMechanicsOwners": [],
+      "candidateMechanics": [
+        "@okx_ai/okx-trade-cli 1.4.7 as differential/reference client only",
+        "binance-sdk-spot 11.3.0 for future admitted Binance Spot USER_DATA reads",
+        "binance-sdk-derivatives-trading-usds-futures 17.4.0 + binance-sdk-wallet 13.4.0 for future admitted USD-M USER_DATA reads"
+      ],
+      "providerOwners": [
+        "OKX private/account APIs",
+        "Binance account/USER_DATA APIs"
+      ],
+      "localDependencies": [
+        "LOCAL_BOUNDED_OKX_READONLY_CLIENT for the three qualified OKX provider-capability-audit GETs",
+        "provider-response normalization only"
+      ],
+      "authorityBoundary": "OKX live-trade credential audit is separate from private-Reality observer admission; config/private_reality_policy.json remains authoritative for observer admission"
+    },
+    {
+      "id": "markets-paper-etf-snapshot-admission",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/etf_eod_snapshot.py"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "operator-authorized market-data source and action source",
+        "listing exchange session calendar"
+      ],
+      "localStanding": "RETAINED_IRREDUCIBLE_READONLY_GLUE",
+      "localResponsibility": "bind independently committed ETF closing-mark bytes to a paper decision and fail closed on incomplete marks, temporal leakage, or corporate actions outside R1; no provider or trading admission"
+    },
+    {
+      "id": "trading-private-reality",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/okx_readonly_client.py",
+        "src/ordivon_capital/trading/private_reality.py"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "OKX",
+        "Binance",
+        "authoritative venue/account APIs"
+      ],
+      "localStanding": "READONLY_PROVIDER_REALITY_NORMALIZATION",
+      "localResponsibility": "normalize authenticated read-only account/order/fill/position truth for reconciliation; provider remains external reality owner and this surface owns no write authority",
+      "admittedMechanicsOwners": [],
+      "candidateMechanics": [
+        "@okx_ai/okx-trade-cli 1.4.7 as differential/reference client only",
+        "binance-sdk-spot 11.3.0 for future admitted Binance Spot USER_DATA reads",
+        "binance-sdk-derivatives-trading-usds-futures 17.4.0 + binance-sdk-wallet 13.4.0 for future admitted USD-M USER_DATA reads"
+      ],
+      "providerOwners": [
+        "OKX private/account APIs",
+        "Binance account/USER_DATA APIs"
+      ],
+      "localDependencies": [
+        "LOCAL_BOUNDED_OKX_READONLY_CLIENT for the three qualified OKX provider-capability-audit GETs",
+        "provider-response normalization only"
+      ],
+      "authorityBoundary": "OKX live-trade credential audit is separate from private-Reality observer admission; config/private_reality_policy.json remains authoritative for observer admission"
+    },
+    {
+      "id": "risk-portfolio-observation-and-statistics",
+      "sourcePatterns": [
+        "src/ordivon_capital/risk/portfolio_risk.py",
+        "src/ordivon_capital/risk/broker_margin.py",
+        "src/ordivon_capital/risk/dependence_analysis.py",
+        "src/ordivon_capital/risk/tail_risk.py",
+        "src/ordivon_capital/risk/tail_report.py",
+        "src/ordivon_capital/risk/risk_values.py",
+        "src/ordivon_capital/risk/risk_budget_validation.py",
+        "src/ordivon_capital/risk/paper_close_risk.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "STANDARD_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "NumPy",
+        "SciPy",
+        "scikit-learn",
+        "PyPortfolioOpt candidate when a conventional optimization contract exists",
+        "Riskfolio-Lib candidate when an advanced optimization contract exists",
+        "ISO 31000 reference",
+        "SR 26-2 reference for model governance"
+      ],
+      "localStanding": "THIN_GLUE_AFTER_OWNER_AUDIT",
+      "localResponsibility": "normalize observed exposure and bind descriptive/model-validation evidence; library-owned estimators remain external. Current bounded risk-limit decisions are local deterministic rules. Future portfolio optimization requires a real contract and comparative qualification before any external optimizer is admitted. Exact portfolio-risk-budget document validation is a domain-local fail-closed contract bound to the active schema digest; it is not a general JSON Schema engine. The paper-account Risk consumer reconciles Accounting close receipt NAV, unsettled payables and operator-admitted Markets marks before delegating exposures and registered Governance risk limits; it never creates a second risk engine or supplies missing owner tolerance.",
+      "admittedMechanicsOwners": [
+        "NumPy 2.5.5 for vector arithmetic, sample variance, quantile, mean, correlation and array mechanics",
+        "SciPy 1.18.1 for linregress",
+        "scikit-learn 1.9.1 for LinearRegression, HuberRegressor and TimeSeriesSplit"
+      ],
+      "candidateMechanics": [
+        "PyPortfolioOpt for a future conventional portfolio-optimization contract",
+        "Riskfolio-Lib for a future advanced optimization/risk-measure contract"
+      ],
+      "standardOwners": [
+        "ISO 31000 reference",
+        "SR 26-2 model-governance reference"
+      ],
+      "primitiveOwnershipBoundary": {
+        "NumPy": "array/variance/quantile/mean/correlation mechanics",
+        "SciPy": "ordinary linear-regression summary mechanics used by dependence observation",
+        "scikit-learn": "walk-forward splitting and primary/robust estimator mechanics",
+        "Ordivon": "sample alignment, time-boundary enforcement, evidence composition, limitations, governance standing and no automatic decision"
+      }
+    },
+    {
+      "id": "portfolio-cashflow-matched-benchmark-replay",
+      "sourcePatterns": [
+        "src/ordivon_capital/portfolio/passive_benchmark.py",
+        "src/ordivon_capital/portfolio/paper_close_performance.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Authoritative benchmark/index providers own historical total-return facts",
+        "Asset custodian/broker and Capital Accounting own actual balances and cash flows"
+      ],
+      "localStanding": "RETAINED_BOUNDED_READONLY_CASHFLOW_COMPARISON",
+      "localResponsibility": "Compare caller-supplied strategy and passive benchmark terminal wealth under identical contributed capital and exact cost timing. No source truth, broker effects, generic optimizer, performance forecasting, time-weighted return, tax engine, or ledger implementation. Project existing Accounting close NAV and external contributions into a start-funded period summary, reusing admitted Markets snapshots and native Risk review; do not create a second valuation ledger or confuse cash inflows with investment profit.",
+      "admittedMechanicsOwners": [
+        "Python 3.15.1 standard-library Decimal for exact currency/fractional arithmetic"
+      ],
+      "candidateMechanics": [
+        "PyPortfolioOpt or Riskfolio-Lib only if future allocation optimization is actually consumed"
+      ],
+      "localDependencies": [
+        "Caller-supplied ordered period total returns, deposits and expense conventions"
+      ]
+    },
+    {
+      "id": "portfolio-algebraic-crra-scenario-optimization",
+      "sourcePatterns": [
+        "src/ordivon_capital/portfolio/algebraic_policy.py",
+        "src/ordivon_capital/portfolio/information_tree.py",
+        "src/ordivon_capital/portfolio/multistage_policy.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Human investor owns economic utility and actual investment horizon",
+        "Market-data and econometric owners supply conditional joint scenario probabilities",
+        "Broker/provider owns initial and maintenance margin, cash yield and actual borrowing quote"
+      ],
+      "localStanding": "CONDITIONAL_READONLY_ALGEBRAIC_SCENARIO_BINDING_NOT_BROKER_OR_PROSPECTIVE",
+      "localResponsibility": "Map caller-supplied utility, price-scenario distribution, contract financing and brokerage rules onto established SciPy numerical convex optimization; retain only domain algebra and evidence distinctions, not an Ordivon generic solver or second execution platform. No arbitrarily fixed drawdown, leverage or risk floor. Solves a caller-defined finite-scenario monthly 1r multistage terminal-CRRA subproblem with shared information-history decisions; this does not solve an unknown infinite-state real-world Bellman recursion or authenticate scenario probabilities. Uses an independent LP tangent upper bound to measure numerical concave optimization gap. No live trading or Paper booking.",
+      "admittedMechanicsOwners": [
+        "NumPy 2.5.5 numerical arrays",
+        "SciPy 1.18.1 HiGHS LP feasible point and SLSQP numerical optimizer",
+        "Upstream Merton CRRA stochastic-control mathematics"
+      ],
+      "candidateMechanics": [
+        "Cvxportfolio / Boyd multi-period convex trading only after actual predictive distribution and multi-period consumers are qualified"
+      ],
+      "localDependencies": [
+        "Caller-supplied normalized pretrade equity of 1r, distribution probabilities, positive CRRA gamma and asset maintenance contracts",
+        "Caller-supplied finite market information tree, observable state branches, period-wise financing/cost conditions, monthly contributions of exactly 1r and terminal wealth utility"
+      ]
+    },
+    {
+      "id": "portfolio-counterfactual-projection",
+      "sourcePatterns": [
+        "src/ordivon_capital/portfolio/portfolio_counterfactuals.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "LEAN or NautilusTrader if a future broader execution-pipeline contract requires them",
+        "Riskfolio-Lib if a future optimization/risk-measure contract requires it"
+      ],
+      "localStanding": "RETAINED_IRREDUCIBLE_READONLY_GLUE",
+      "localResponsibility": "mechanically project explicitly caller-supplied DE_RISK/HEDGE/DIVERSIFY/HOLD/RECONCILE scenarios without ranking, recommendation, optimization, execution authority, or autonomous sizing; mature optimizers/risk engines are not semantic substitutes for this read-only projection surface",
+      "admittedMechanicsOwners": [],
+      "candidateMechanics": [
+        "LEAN or NautilusTrader if a future broader execution-pipeline contract requires them",
+        "Riskfolio-Lib if a future optimization/risk-measure contract requires it"
+      ],
+      "localDependencies": [
+        "bounded local deterministic pre-trade policy",
+        "caller-supplied scenario facts"
+      ]
+    },
+    {
+      "id": "research-model-governance",
+      "sourcePatterns": [
+        "src/ordivon_capital/research/investment_candidate.py",
+        "src/ordivon_capital/research/model_monitoring.py",
+        "src/ordivon_capital/research/monitoring_persistence.py",
+        "src/ordivon_capital/research/monitoring_persistence_cli.py",
+        "src/ordivon_capital/research/okx_factor_observer.py",
+        "src/ordivon_capital/research/prospective_validation.py",
+        "src/ordivon_capital/research/quantitative_inventory_validation.py",
+        "src/ordivon_capital/research/standards_inventory.py",
+        "src/ordivon_capital/research/experiment_protocol.py",
+        "src/ordivon_capital/research/unit_r_dca.py",
+        "src/ordivon_capital/research/pit_joint_forecast.py",
+        "src/ordivon_capital/research/independent_policy_replay.py",
+        "src/ordivon_capital/research/etf_distribution_label_audit.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "MLflow",
+        "Pandera",
+        "Parquet/Arrow",
+        "DuckDB",
+        "NumPy/SciPy/scikit-learn",
+        "OpenBB for future standardized research-data integration",
+        "Qlib + RD-Agent for future autonomous quantitative R&D workflow",
+        "OpenLineage for any future actual lineage-event surface"
+      ],
+      "localStanding": "THIN_RESEARCH_BINDING_AFTER_MLFLOW_PANDERA_PANDAS_SUBTRACTION",
+      "localResponsibility": "retain only bounded Capital research evidence validation, manifest/hash binding, and model-monitoring composition. No local experiment platform, dataframe framework, lineage graph, generic Research/Data platform, optimizer, or agent R&D framework. Exact quantitative-component-inventory document validation is a domain-local fail-closed contract bound to the active schema digest; jsonschema is not a current owner. Precommitted experiment protocol supplies pure timeline and input-identity checks, not independent economic candidate evaluation, which remains investment_candidate.py.",
+      "admittedMechanicsOwners": [
+        "jsonschema 4.26.0 for Draft 2020-12 schema validation",
+        "PyArrow 25.0.1 / Apache Parquet for typed columnar materialization",
+        "DuckDB 1.5.5 for independent Parquet readback",
+        "NumPy 2.5.5 / SciPy 1.18.1 / scikit-learn 1.9.1 for numerical/model primitives"
+      ],
+      "candidateMechanics": [
+        "MLflow 3.16.1 for a future actual experiment-tracking/search/registry contract",
+        "Pandera 0.33.1 for future multi-schema or materially richer dataframe validation",
+        "OpenBB for future standardized research-data integration",
+        "Qlib + RD-Agent for future autonomous quantitative R&D workflow",
+        "OpenLineage for a future actual lineage-event contract"
+      ],
+      "localDependencies": [
+        "bounded explicit monitoring-row validation",
+        "content-addressed manifest construction",
+        "Frozen 6-ETF daily OHLCV manifest / monthly 1r cashflow / native Capital Risk expected-shortfall component (read-only historical proof-of-concept, never execution or accounting)"
+      ]
+    },
+    {
+      "id": "trading-execution-feasibility",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/execution_feasibility.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE",
+        "IMPLEMENTATION_CANDIDATE"
+      ],
+      "externalOwners": [
+        "QuantConnect LEAN 985ef30 differential-qualified reference only"
+      ],
+      "localStanding": "LOCAL_BOUNDED_US_EQUITY_SIZER_ADMITTED",
+      "localResponsibility": "size only the exact admitted empty-portfolio USD long US-equity whole-share validation contract with explicit free-portfolio buffer and frozen IB-style fee mechanics; fail closed outside that contract; do not grow a general buying-power/backtest engine"
+    },
+    {
+      "id": "trading-paper-fill-calendar",
+      "sourcePatterns": [
+        "src/ordivon_capital/accounting/paper_fill_calendar.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Exchange session notices",
+        "DTC settlement notices"
+      ],
+      "localStanding": "OPERATOR_BOUND_PAPER_CALENDAR",
+      "localResponsibility": "Validate bounded paper open fills and clearing dates against digest-bound operator evidence."
+    },
+    {
+      "id": "trading-fix44-projection",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/fix44_projection.py",
+        "scripts/run-crypto-fix-projection-r4",
+        "config/fix_order_semantics.json"
+      ],
+      "ownerClasses": [
+        "STANDARD_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "standardOwners": [
+        "FIX Trading Community FIX Latest / FIX Orchestra"
+      ],
+      "admittedMechanicsOwners": [],
+      "candidateMechanics": [
+        "QuickFIX/n 1.14.1 for any future real FIX session or broader message/dictionary contract"
+      ],
+      "localStanding": "LOCAL_BOUNDED_SESSIONLESS_TAGVALUE_PROJECTOR_PREFERRED",
+      "localResponsibility": "project only the qualified FIX 4.4 NewOrderSingle field sequence for mechanics evidence; no session, transport, BodyLength, CheckSum, resend, sequence recovery, dictionary negotiation, or broader FIX engine"
+    },
+    {
+      "id": "portfolio-strategic-contribution-only",
+      "sourcePatterns": [
+        "src/ordivon_capital/portfolio/strategic_contribution.py",
+        "src/ordivon_capital/portfolio/paper_contribution_plan.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Python standard-library exact integer arithmetic and bounded Hamilton apportionment",
+        "QuantConnect or NautilusTrader only if an actual future execution contract is qualified"
+      ],
+      "localStanding": "RETAINED_IRREDUCIBLE_READONLY_GLUE",
+      "localResponsibility": "Conserve caller-specified contribution cents while preserving an explicit cash reserve; allocate without sale, prediction, advice or execution effects. The actual Paper account consumer obtains a committed Accounting head, applies an operator-bound Markets snapshot and reuses Risk available cash before the same no-sell Portfolio projection; unsettled receivables and existing payables are not investable. Own only the exact cross-asset caller mandate composition, not optimization or a broker."
+    },
+    {
+      "id": "markets-github-historical-close-byte-admission",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/historical_close_snapshot.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Original market-data publisher owns historical close and adjustment validity (currently not independently attested)",
+        "GitHub owns mirrored commit and Git blob bytes, not original market-time truth",
+        "Python standard-library csv/hashlib/decimal own parsing and arithmetic mechanics"
+      ],
+      "localStanding": "RETAINED_BOUNDED_DATA_BYTE_ADMISSION",
+      "localResponsibility": "Validate an explicitly identified immutable GitHub-derived adjusted-close CSV for offline virtual research, reject false digest/missing partial prices/duplicate dates, and report all-no-quote days; no network data service, market-data ownership, or claim that upstream publication existed at historical time.",
+      "admittedMechanicsOwners": [
+        "Python 3.15 standard-library csv, hashlib, Decimal"
+      ],
+      "localDependencies": [
+        "Caller-supplied SHA-256 of separately fetched pinned GitHub blob; original provider licensing and history remain unverified"
+      ]
+    },
+    {
+      "id": "markets-xnys-public-equity-session-grid",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/equity_session_calendar.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "exchange_calendars 4.13.4 XNYS session rules; original listing exchange remains authoritative"
+      ],
+      "localStanding": "RETAINED_BOUNDED_READONLY_CALENDAR_ADAPTER",
+      "localResponsibility": "Reject invented, missing, duplicate, unordered and non-midnight session dates in caller-captured US stock and ETF historical research, before source data enters Qlib/TimeAdjuster or Riskfolio; alignment proves only the exchange calendar shape, never price, historical PIT, source rights, total return or trading authority.",
+      "admittedMechanicsOwners": [
+        "exchange_calendars 4.13.4 XNYS; pandas 3.1.2 explicit datetime/date indexing"
+      ],
+      "localDependencies": [
+        "Client-supplied provider-captured date labels, no publisher authentication or market-time vintage proof"
+      ]
+    },
+    {
+      "id": "markets-equity-ohlcv-bar-shape-before-hilo",
+      "sourcePatterns": [
+        "src/ordivon_capital/markets/equity_ohlcv_shape.py"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "OpenBB Cboe and primary original market venues remain the publishers of historical price fields; pandas and numpy own columnar comparison semantics"
+      ],
+      "localStanding": "RETAINED_BOUNDED_READONLY_SOURCE_QUALITY_GATE",
+      "localResponsibility": "Reject internally impossible OHLCV prices before high-low-derived native Qlib features enter historical training or evaluation; do not auto-repair any vendor bar, certify source price accuracy/adjustment/PIT, or duplicate training, risk, or portfolio logic.",
+      "admittedMechanicsOwners": [
+        "pandas 3.1.2 and NumPy 2.5.5 in Capital; isolated native Qlib research keeps its separately locked environment"
+      ],
+      "localDependencies": [
+        "Existing exact-hash source replay + Markets XNYS session date qualification + existing native Qlib HILO feature"
+      ]
+    },
+    {
+      "id": "portfolio-offline-virtual-capital-daily-mark",
+      "sourcePatterns": [
+        "src/ordivon_capital/portfolio/paper_investment.py",
+        "src/ordivon_capital/portfolio/paper_vintage.py"
+      ],
+      "ownerClasses": [
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Capital Portfolio existing cash-flow-matched passive benchmark comparison owns compound-return oracle",
+        "LEAN/NautilusTrader would own any future exchange fills or real paper brokerage effects",
+        "Original historical market-data provider owns the actual price and adjustment truth"
+      ],
+      "localStanding": "RETAINED_BOUNDED_SIMULATION_ONLY",
+      "localResponsibility": "Compose validated external historical price bytes and caller-frozen virtual allocation into daily descriptive NAV with passive index and cash comparisons. No broker trades, cash transfer, independent profit claim, optimizer, scheduler, alternative accounting registry or live authority. Compare two precisely byte-bound retrospective source vintages under one exact policy, refusing wealth deltas when priced session coverage differs; without provider point-in-time attestation or predictive inference.",
+      "admittedMechanicsOwners": [
+        "Existing Capital passive_benchmark replay and Python Decimal"
+      ],
+      "localDependencies": [
+        "Markets historical CSV admission and caller-frozen capital/weights/cost convention"
+      ]
+    },
+    {
+      "id": "trading-okx-demo-provider-wire",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/okx_demo_execution.py",
+        "scripts/run-okx-demo-execution"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "ORDIVON_GLUE",
+        "IMPLEMENTATION_CANDIDATE"
+      ],
+      "externalOwners": [
+        "OKX API v5 Demo provider order/account/fill authoritative reports",
+        "Existing Runtime CredentialAuthority for Demo-only encrypted credentials"
+      ],
+      "localStanding": "LOCAL_DEMO_WIRE_CANDIDATE_NOT_PROVIDER_ADMITTED",
+      "localResponsibility": "Provide bounded OKX SPOT cash Demo-only source effects and exact observed order/fill identity; leave external POST gating to current Governance admission and durable intent/effect to existing Trading/Accounting PostgreSQL. No proprietary OMS, no generic provider SDK, no live authority and no provider-real receipt yet.",
+      "candidateMechanics": [
+        "NautilusTrader OKXExecutionClient latest-stable candidate, requires exact-version owner qualification"
+      ],
+      "admittedMechanicsOwners": []
+    },
+    {
+      "id": "trading-postgres-demo-intent",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/postgres_demo_intent.py"
+      ],
+      "ownerClasses": [
+        "IMPLEMENTATION_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "PostgreSQL 18.6 native transactional and uniqueness authority",
+        "OKX authoritative provider account/order/fill reports"
+      ],
+      "localStanding": "NATIVE_PG_DEMO_INTENT_QUALIFIED_PROVIDER_EFFECT_UNVERIFIED",
+      "localResponsibility": "Trading owner precommits one exact immutable Demo order with PostgreSQL compare-and-set effect claim, separate cancel claim, and restart readback. At-most-one claim after durable reservation. No second Accounting Ledger. Provider remains sole order/fill authority and external effects are unverified.",
+      "admittedMechanicsOwners": [
+        "PostgreSQL 18.6 via psycopg3"
+      ]
+    },
+    {
+      "id": "trading-okx-official-cli-v1p5",
+      "sourcePatterns": [
+        "src/ordivon_capital/trading/okx_official_cli.py",
+        "tools/okx_official_cli/package.json",
+        "tools/okx_official_cli/pnpm-lock.yaml"
+      ],
+      "ownerClasses": [
+        "PROVIDER_OWNER",
+        "IMPLEMENTATION_OWNER",
+        "ORDIVON_GLUE"
+      ],
+      "externalOwners": [
+        "Official OKX Agent Trade Kit @okx_ai/okx-trade-cli 1.5.2 (MIT)",
+        "OKX API v5 authoritative Demo order/account/fill events",
+        "Node.js and pnpm upstream execution mechanics"
+      ],
+      "localStanding": "QUALIFIED_OFFICIAL_DEMO_PROTOCOL_MECHANICS_PROVIDER_ACCOUNT_EFFECT_PENDING",
+      "localResponsibility": "Delegate OKX SPOT Demo-only signed REST and CLI event parsing to pinned upstream executable; Ordivon retains route/identity/UNKNOWN effect glue plus precommitted PostgreSQL Trading intent. Physical localhost proof is not exchange evidence. Python REST remains differential fallback pending actual Demo account effect.",
+      "admittedMechanicsOwners": [
+        "Official OKX Agent Trade Kit 1.5.2, bounded Demo protocol only"
+      ],
+      "candidateMechanics": [
+        "Future version upgrade requires exact pinned differential qualification"
+      ]
+    }
+  ],
+  "notInstantiatedDomains": [
+    {
+      "domain": "compute",
+      "externalOwners": [
+        "FinOps Framework",
+        "OpenCost",
+        "cloud-provider billing APIs"
+      ],
+      "standing": "NO_LOCAL_DOMAIN_CODE"
+    },
+    {
+      "domain": "treasury",
+      "externalOwners": [
+        "ERP/TMS/bank APIs/ISO 20022 as applicable"
+      ],
+      "standing": "NO_LOCAL_DOMAIN_CODE"
+    },
+    {
+      "domain": "enterprise",
+      "externalOwners": [
+        "ERP/EPM/accounting systems"
+      ],
+      "standing": "NO_LOCAL_DOMAIN_CODE"
+    },
+    {
+      "domain": "human",
+      "externalOwners": [
+        "HRIS/workforce systems where needed"
+      ],
+      "standing": "NO_LOCAL_DOMAIN_CODE"
+    },
+    {
+      "domain": "distribution",
+      "externalOwners": [
+        "CRM/CDP/marketing and sales systems where needed"
+      ],
+      "standing": "NO_LOCAL_DOMAIN_CODE"
+    }
+  ],
+  "retainedCompatibilityContracts": [
+    {
+      "id": "tigerbeetle-market-capital-stable-provider-ids",
+      "surface": "market-capital:tigerbeetle:* and market-capital:nonlive-effect:* stable ID seeds",
+      "standing": "HISTORICAL_EVIDENCE_IDENTITY_ONLY",
+      "owner": "historical TigerBeetle qualification evidence",
+      "reason": "old TigerBeetle-specific ID seeds remain frozen only inside historical qualification artifacts; current PostgreSQL Accounting uses provider-neutral ordivon-capital:accounting:* identities"
+    },
+    {
+      "id": "wave-a-frozen-target-fixture",
+      "surface": "wave_b/fixtures/wave_a_target_portfolio.json and its historical method payload",
+      "standing": "RETAINED_FROZEN_FIXTURE_IDENTITY",
+      "owner": "Wave-B regression/execution-mechanics evidence boundary",
+      "reason": "the generator is retired but the exact frozen fixture remains an admitted historical input; rewriting it would change evidence identity"
+    }
+  ],
+  "comparativeQualifications": [
+    {
+      "contractId": "execution-state-reconciliation",
+      "scope": "venue order/fill/position state -> internally reconciled execution state",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/trading/execution_reconciliation.py",
+        "sourceLoc": 168,
+        "directTestCount": 6,
+        "strength": "small exact fail-closed snapshot reconciler",
+        "limitation": "does not own startup/continuous event-sourced order/fill/position recovery"
+      },
+      "externalCandidate": {
+        "name": "NautilusTrader",
+        "versions": {
+          "2.0.0rc4": {
+            "python": "3.12.13",
+            "languageGate": "FAIL_CURRENT_PYTHON_BASELINE",
+            "effectMatrix": "PASS_NAUTILUS_NONLIVE_EFFECT_RECONCILIATION_MATRIX",
+            "frozenAtTheOpen": "BLOCKED_UNSUPPORTED_TIF",
+            "standing": "HISTORICAL_EVIDENCE_ONLY"
+          },
+          "1.231.0": {
+            "python": "3.14.7",
+            "languageGate": "PASS",
+            "apiAdaptationObserved": [
+              "import/module relocation",
+              "StrategyConfig identifier type",
+              "report surface moved to trader",
+              "cancel_order argument changed from ClientOrderId to Order"
+            ],
+            "effectMatrixObserved": {
+              "FILL": "POST_PENDING_TRANSFER",
+              "PARTIAL_FILL_SLICES": "POST_PENDING_TRANSFER",
+              "CANCEL": "VOID_PENDING_TRANSFER",
+              "DENY": "POST_PENDING_TRANSFER",
+              "UNKNOWN_AFTER_SUBMISSION": "NO_MUTATION"
+            },
+            "expectedDeny": "VOID_PENDING_TRANSFER",
+            "runtimeFailure": "AccountBalanceNegative(balance=-125150.125, currency=USDT)",
+            "standing": "FAIL_EXACT_RISK_EFFECT_CONTRACT"
+          },
+          "2.0.0rc5": {
+            "upstreamLanguageMatrix": "Python 3.12-3.14 / Rust 1.98.1",
+            "releaseStanding": "PRE_RELEASE",
+            "localExecutableQualification": "NOT_COMPLETED_DOWNLOAD_TIMEOUT",
+            "standing": "CHALLENGER_NOT_ADMITTED"
+          }
+        }
+      },
+      "evidence": {
+        "localAdvantages": [
+          "168 LOC bounded fail-closed baseline",
+          "exact reservation-safe semantics",
+          "independent read-only venue witness"
+        ],
+        "localRisks": [
+          "does not own full startup/continuous event-sourced recovery"
+        ],
+        "externalPotentialAdvantages": [
+          "broader startup/continuous reconciliation state space",
+          "order/fill/position report model",
+          "external-order and missing-event recovery"
+        ],
+        "externalBlockingEvidence": [
+          "rc4 fails latest Python baseline",
+          "stable 1.231.0 fails the exact DENY/risk-effect matrix after thin API adaptation",
+          "rc5 is pre-release and not locally executable-qualified"
+        ]
+      },
+      "standing": "NO_CURRENT_EXTERNAL_CANDIDATE_ADMITTED",
+      "codeDeletionAllowed": false,
+      "decision": "No current Nautilus version wins all gates. Retain the bounded local baseline and accounting seam. Treat future Nautilus versions as challengers; deletion remains forbidden until a latest-language stable candidate passes the same effect/risk/recovery matrix."
+    },
+    {
+      "contractId": "capital-reservation-resolution",
+      "scope": "qualified reconciliation standing -> bounded accounting reservation resolution",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/trading/execution_reconciliation.py::reservation_resolution_for_standing",
+        "ownerRole": "cross-owner seam"
+      },
+      "externalCandidate": {
+        "name": "NautilusTrader",
+        "semanticSubstitute": false
+      },
+      "standing": "LOCAL_CROSS_OWNER_SEAM_RETAIN",
+      "codeDeletionAllowed": false,
+      "decision": "Nautilus reconciliation cannot own Ordivon capital-reservation semantics. Retain the thin NO_MUTATION / VOID_PENDING_TRANSFER / POST_PENDING_TRANSFER mapping independent of the accounting substrate."
+    },
+    {
+      "contractId": "historical-expected-shortfall",
+      "scope": "descriptive empirical one-period VaR/expected-shortfall statistic from an explicit return sequence",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/risk/tail_risk.py::historical_expected_shortfall",
+        "primitiveOwner": "NumPy",
+        "character": "thin deterministic calculation"
+      },
+      "externalCandidate": {
+        "name": "Riskfolio-Lib",
+        "semanticSubstitute": "BROADER_THAN_CONTRACT",
+        "dependencySurface": "CVXPY plus solvers and broad statistics/optimization stack"
+      },
+      "standing": "LOCAL_THIN_COMPOSITION_PREFERRED",
+      "codeDeletionAllowed": false,
+      "decision": "Do not add an optimization framework merely to replace a small descriptive statistic already owned numerically by NumPy."
+    },
+    {
+      "contractId": "autonomous-portfolio-optimization",
+      "scope": "generate portfolio weights from views/objectives/constraints",
+      "localBaseline": null,
+      "externalCandidates": [
+        "PyPortfolioOpt",
+        "Riskfolio-Lib"
+      ],
+      "standing": "NO_ACTIVE_CONTRACT_NO_ADOPTION",
+      "codeDeletionAllowed": false,
+      "decision": "Freeze the real portfolio-construction contract first. No optimizer dependency is admitted until there is an actual local requirement and a minimal baseline to compare."
+    },
+    {
+      "contractId": "broad-research-data-integration",
+      "scope": "standardized multi-provider public/research financial data access",
+      "localBaseline": null,
+      "externalCandidates": [
+        "OpenBB ODP"
+      ],
+      "standing": "NO_ACTIVE_CONTRACT_NO_ADOPTION",
+      "codeDeletionAllowed": false,
+      "decision": "OpenBB remains a research-data candidate. It is not a substitute for private account/order/execution truth and is not integrated merely because its provider surface is broad."
+    },
+    {
+      "contractId": "autonomous-quant-rd-workflow",
+      "scope": "hypothesis -> factor/model experiment -> evaluation -> iteration",
+      "localBaseline": null,
+      "externalCandidates": [
+        "Microsoft Qlib",
+        "Microsoft RD-Agent"
+      ],
+      "standing": "REJECTED_CURRENT_LANGUAGE_BASELINE",
+      "codeDeletionAllowed": false,
+      "decision": "Neither Qlib nor RD-Agent currently supplies sufficient Python 3.14 qualification evidence, so neither enters the adopted set. A local port competes as a local implementation.",
+      "languageGate": {
+        "pythonRequired": "3.14.7",
+        "Qlib": {
+          "declaredClassifiersThrough": "3.12",
+          "standing": "FAIL"
+        },
+        "RD-Agent": {
+          "declaredTestedRange": "3.10-3.11",
+          "standing": "FAIL"
+        }
+      }
+    },
+    {
+      "contractId": "bounded-market-policy-decision",
+      "scope": "execution-lane admission + live-test account admission + named risk-budget statuses + pre-trade evidence gate statuses",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/governance/policy_decision.py",
+        "runtime": "Python 3.14.7",
+        "character": "direct deterministic bounded rules; no generic policy framework"
+      },
+      "externalCandidate": {
+        "name": "Open Policy Agent",
+        "version": "1.20.2",
+        "integration": "local subprocess per decision against repository-local Rego",
+        "historicalPolicy": "tools/opa_1_20_2/market_controls.rego"
+      },
+      "evidence": {
+        "differentialCases": 354,
+        "differentialMismatches": 0,
+        "representativeOpaSubprocessMs": 19.2322338,
+        "representativeLocalBooleanRuleMicroseconds": 0.14393566,
+        "independentAuthorityBoundary": false,
+        "candidateAdvantages": [
+          "mature general-purpose policy language and ecosystem",
+          "useful future option for distributed/cross-process policy authority"
+        ],
+        "candidateDisadvantages": [
+          "current exact contract is small deterministic local state",
+          "current integration shells out to a local binary for each decision",
+          "no independent policy distribution or remote authority boundary exists"
+        ]
+      },
+      "standing": "LOCAL_DETERMINISTIC_POLICY_PREFERRED",
+      "externalOwnerAdmitted": false,
+      "decision": "Remove OPA from the current core policy decision path. Retain OPA 1.20.2 Rego only as historical differential evidence and a future challenger if the contract grows into a true independent policy-distribution boundary."
+    },
+    {
+      "contractId": "bounded-us-equity-execution-feasibility",
+      "scope": "empty USD portfolio; positive long US equities; one-share lot; explicit free-portfolio reserve; default LEAN IB-style equity fee mechanics",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/trading/execution_feasibility.py",
+        "runtime": "Python 3.14.7",
+        "character": "small deterministic fee-aware sizing function with explicit fail-closed scope"
+      },
+      "externalCandidate": {
+        "name": "QuantConnect LEAN",
+        "commit": "985ef30",
+        "sourceDate": "2026-09-18",
+        "dotnetSdk": "10.0.401",
+        "dotnetRuntime": "10.0.12"
+      },
+      "evidence": {
+        "latestBuild": "PASS",
+        "latestFunctionalLanes": {
+          "M1": "PASS_BOUNDED_HISTORICAL_FIXTURE",
+          "M2": "PASS_BOUNDED_FEASIBILITY",
+          "M3": "PASS_BOUNDED_PROVIDER_ORIGIN_DATA_NON_CAUSAL",
+          "M4": "PASS_BOUNDED_FIX44_ORDER_SEMANTICS",
+          "M6": "SHADOW_ORDER_PRECOMMIT_FROZEN"
+        },
+        "naiveLocalDifferential": {
+          "symbolComparisons": 57,
+          "mismatches": 1
+        },
+        "feeAwareLocalDifferential": {
+          "symbolComparisons": 57,
+          "mismatches": 0
+        },
+        "feeAwareMechanism": "free-portfolio buffer + whole-share truncation + iterative default US-equity InteractiveBrokersFeeModel commission adjustment",
+        "supplyChain": {
+          "standing": "BLOCKED_KNOWN_CRITICAL_HIGH_NUGET_ADVISORIES",
+          "warningLines": 112,
+          "critical": [
+            "System.Drawing.Common 4.7.0 / GHSA-rxg9-xrhp-64gj"
+          ],
+          "high": [
+            "System.Net.Http.WinHttpHandler 4.4.0 / GHSA-6xh7-4v2w-36q6",
+            "System.Private.ServiceModel 4.4.0 / GHSA-jc8g-xhw5-6x46",
+            "System.ServiceModel.Primitives 4.4.0 / GHSA-jc8g-xhw5-6x46"
+          ]
+        }
+      },
+      "standing": "LOCAL_BOUNDED_SIZER_PREFERRED_LEAN_NOT_CORE_ADMITTED",
+      "leanOwnerAdmitted": false,
+      "decision": "Use the local bounded sizer for the exact current feasibility contract. Preserve LEAN as an isolated historical/general trading-engine challenger; do not use it as a canonical core gate while its latest candidate fails the supply-chain qualification."
+    },
+    {
+      "contractId": "capital-observability-consumer",
+      "scope": "Capital metric scrape, time-series retention, PromQL evaluation, and safety alerting",
+      "localBaseline": {
+        "implementation": null,
+        "standing": "RETIRED_NO_ACTIVE_CONSUMER",
+        "activeTimeSeriesConsumer": false
+      },
+      "externalCandidate": {
+        "name": "Prometheus",
+        "version": "3.14.0",
+        "latestStableObserved": true
+      },
+      "runtimeEvidence": {
+        "networkV2Prometheus": {
+          "listen": "127.0.0.1:29090",
+          "active": true,
+          "marketDomainTargetPresent": false,
+          "loadedRuleGroups": 0,
+          "marketMetricQuerySeries": 0
+        },
+        "sharedPrometheus": {
+          "configuredListen": "127.0.0.1:29091",
+          "active": false
+        },
+        "nodeExporter": {
+          "packageVersion": "1.12.1",
+          "configuredListen": "127.0.0.1:29100",
+          "active": false,
+          "marketTextfilePresent": false
+        },
+        "marketRules": {
+          "configured": 0,
+          "promtoolValidation": "PASS",
+          "activelyLoaded": false
+        }
+      },
+      "standing": "RETIRED_NO_ACTIVE_CONSUMER",
+      "prometheusOwnerAdmitted": false,
+      "decision": "Retire the stale Market-Capital renderer/rules/textfile/drop-in because no active consumer exists. If a future Capital observability contract becomes real, requalify Prometheus from a fresh domain-correct surface rather than restoring compatibility aliases."
+    },
+    {
+      "contractId": "bounded-sessionless-fix44-new-order-single-projection",
+      "scope": "sessionless deterministic FIX 4.4 NewOrderSingle TagValue projection for mechanics-only evidence; no network session and no complete wire framing",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/trading/fix44_projection.py",
+        "runtime": "Python 3.14.7",
+        "character": "small deterministic 14-tag projector with explicit fail-closed scope"
+      },
+      "externalCandidate": {
+        "name": "QuickFIX/n",
+        "version": "1.14.1",
+        "targetFramework": "net10.0",
+        "knownVulnerablePackages": "NONE_REPORTED_BY_DOTNET_LIST_PACKAGE_2026_09_21",
+        "assemblySurfaceBytes": 3543136,
+        "transitiveAbstractions": [
+          "Microsoft.Extensions.DependencyInjection.Abstractions 8.0.2",
+          "Microsoft.Extensions.Logging.Abstractions 8.0.3"
+        ]
+      },
+      "evidence": {
+        "cases": 120,
+        "byteExactMatches": 120,
+        "mismatches": 0,
+        "dimensions": [
+          "BUY/SELL",
+          "DAY/GTC/IOC",
+          "decimal scale",
+          "symbols",
+          "destinations",
+          "sequence numbers",
+          "sub-second timestamps"
+        ],
+        "quickfixSessionlessToStringOmitsBodyLengthAndChecksum": true
+      },
+      "standing": "LOCAL_BOUNDED_PROJECTOR_PREFERRED_QUICKFIX_ORACLE_ONLY",
+      "quickfixOwnerAdmitted": false,
+      "decision": "Keep FIX Trading Community semantics as the standard owner. Use the local bounded projector for the exact current sessionless projection contract; retain QuickFIX/n 1.14.1 only as a differential oracle and as the preferred candidate if a real FIX session/broader message engine becomes active."
+    },
+    {
+      "contractId": "public-async-websocket-protocol-client",
+      "scope": "public OKX/Binance WebSocket client handshake, TLS via proxy, RFC framing/control frames, async receive, close, ping/pong, and bounded message size",
+      "localBaseline": {
+        "standing": "NO_CREDIBLE_CONTRACT_EQUIVALENT_STDLIB_BASELINE",
+        "stdlibWebSocketClientAvailable": false,
+        "reason": "Python 3.14 stdlib exposes asyncio/socket/TLS/HTTP primitives but no RFC 6455 client; a local substitute would need to implement and maintain handshake validation, masking, fragmentation/control frames, ping/pong, close semantics, message limits, and proxy/TLS integration"
+      },
+      "externalCandidate": {
+        "name": "websockets",
+        "version": "17.1",
+        "pythonRequires": ">=3.11",
+        "python314Supported": true,
+        "thirdPartyDependencies": 0,
+        "installedFootprintBytes": 829900,
+        "securityPolicy": "LATEST_VERSION_ONLY",
+        "publishedGitHubAdvisoriesObserved": 0,
+        "latestStableObserved": true,
+        "python3147ExecutableQualification": "PASS"
+      },
+      "evidence": {
+        "directImportSites": [
+          "src/ordivon_capital/markets/crypto_public_streaming.py",
+          "src/ordivon_capital/markets/crypto_stream_resilience.py"
+        ],
+        "configuredMechanics": [
+          "explicit proxy",
+          "open timeout",
+          "Ping/Pong interval and timeout",
+          "close timeout",
+          "1 MiB max message",
+          "async iteration"
+        ],
+        "historicalLiveReconnectEvidence": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+        "currentRerun": "HISTORICAL_FAILURE: simultaneous venue failures were traced to the former single-provider-DNS Network v2 path; superseded by dual-provider DNS response-race remediation and hardened-binding fresh recovery evidence.",
+        "currentFreshRecovery": {
+          "standing": "PASS_HARDENED_TRANSPORT_BOUND",
+          "failureAttribution": "original simultaneous failure traced to Network v2 single-provider-DNS path; dual-provider DNS race is now live and fault-qualified",
+          "r2": "PASS_STREAMING_REPEATED_PUBLIC_SHADOW_WITH_NETWORK_V2_FAILOVER",
+          "r3": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+          "okxReconnectLatencyMs": 689.337647,
+          "binanceReconnectLatencyMs": 5826.394629,
+          "runnerFixes": [
+            "canonical run-capability-python module execution",
+            "always-run-both-venues aggregation",
+            "per-venue return/error retention"
+          ],
+          "transportBindingDigest": "sha256:f7b0cea37460acc239df6ba11db3dab302a6ebc9449a58101d35c8accf9b5b02",
+          "transportConfigDigest": "sha256:6be7389175a4c954f525ad9f43631bbfccbb515c9c2418f414e79f43470295d6",
+          "okxReconnectedGeneration": 2,
+          "binanceReconnectedGeneration": 2,
+          "okxConnectionErrorCount": 0,
+          "binanceConnectionErrorCount": 0,
+          "priorTransientBinanceReconnectLatencyMs": 19659.252283,
+          "priorTransientBinanceGeneration": 4
+        },
+        "proxyTlsLifecycleGuard": {
+          "standing": "ADMITTED_NARROW_UPSTREAM_LIFECYCLE_GUARD",
+          "upstreamIssue": "python-websockets/websockets#1629",
+          "upstreamVersion": "17.1",
+          "scope": "HTTP proxy TLS transport loss after protocol handoff but before connection_made",
+          "mechanism": "documented create_connection subclass",
+          "implementation": "src/ordivon_capital/markets/websocket_proxy_lifecycle.py",
+          "normalProtocolDelegation": true,
+          "sitePackagePatch": false,
+          "deadlineRelaxed": false,
+          "deleteWhenUpstreamFixed": true
+        },
+        "canonicalSupersessionRequalification": {
+          "firstRunStanding": "PARTIAL_DUAL_VENUE_PUBLIC_STREAM_RECONNECT",
+          "firstRunDiagnosis": "upstream pre-connection callback defect plus ambient opening-handshake tail latency",
+          "postGuardFreshStanding": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+          "postGuardOkxReconnectLatencyMs": 803.063527,
+          "postGuardBinanceReconnectLatencyMs": 5672.391249,
+          "postGuardGeneration": 2,
+          "postGuardCallbackAttributeErrors": 0,
+          "openingHandshakeSoak": {
+            "okx": "5/5",
+            "binance": "5/5",
+            "okxMaxLatencyMs": 1065.3227769944351,
+            "binanceMaxLatencyMs": 1375.0417090050178
+          },
+          "r3EvidenceCorrection": "reconnect evidence now requires CONNECTED after INJECTED_DISCONNECT and generation > injectedGeneration"
+        },
+        "r2OpeningHandshakeOwnership": {
+          "standing": "ADMITTED_EXTERNAL_RETRY_OWNER_BEFORE_MEASUREMENT",
+          "owner": "websockets async-iterator connect API",
+          "scope": "opening failures before first established connection per venue",
+          "measurementBoundary": "after first successful connection yield, any stream loss is fatal for that R2 run",
+          "samePersistentConnectionsClaimPreserved": true,
+          "outerDeadlineSeconds": 25,
+          "customReconnectLoop": false
+        },
+        "sourceAcceptanceBoundary": {
+          "deterministicSourceAcceptance": "tests/static/contracts/owner census/language/lock/effect-policy",
+          "liveTransportQualification": "separate operational evidence; PASS or PARTIAL must be recorded as observed",
+          "liveSampleNotDeterministicSourceGate": true,
+          "deadlineRelaxationAllowed": false
+        },
+        "liveVarianceSample": {
+          "r3Standing": "PARTIAL_DUAL_VENUE_PUBLIC_STREAM_RECONNECT",
+          "okx": {
+            "standing": "PASS_PUBLIC_STREAM_RECONNECT",
+            "reconnectLatencyMs": 20725.872155,
+            "measuredRoundCount": 3,
+            "injectedGeneration": 1,
+            "reconnectedGeneration": 4
+          },
+          "binance": {
+            "standing": "PARTIAL_PUBLIC_STREAM_RECONNECT",
+            "reconnectLatencyMs": 20058.17848,
+            "measuredRoundCount": 2,
+            "injectedGeneration": 1,
+            "reconnectedGeneration": 4
+          },
+          "callbackAttributeErrors": 0,
+          "interpretation": "live transport tail sample; retained as operational evidence, not rewritten as PASS"
+        },
+        "r17RawWireFalsification": {
+          "implementationIndependence": "RAW_ASYNCIO_TCP_PEER_NOT_WEBSOCKETS_SERVER",
+          "upgradeHeaders": true,
+          "clientTextMasked": true,
+          "serverTextReceived": true,
+          "automaticPong": true,
+          "closeHandshake": true,
+          "cleanCloseObserved": true,
+          "maxSizeFailClosed": true,
+          "invalidHandshakeStatusRejected": true,
+          "openingHandshakeTimeout": true
+        }
+      },
+      "standing": "WEBSOCKETS_17_1_REQUALIFIED_R17_RETAIN_AS_NARROW_PROTOCOL_OWNER",
+      "currentCandidate": {
+        "version": "17.4",
+        "python3151ExecutableQualification": "PASS",
+        "standing": "PASS_LOCAL_WIRE_AND_CONSUMER_CONTRACTS_LIVE_PENDING"
+      },
+      "externalOwnerAdmitted": true,
+      "decision": "Historical R17: retain websockets 17.1 only for bounded WebSocket protocol/client mechanics. R17 independently falsified wire behavior with a raw asyncio TCP peer; existing live Network v2 evidence remains the proxy/TLS/reconnect qualification. Ordivon continues to own venue semantics, health policy, route authority, and evidence.",
+      "qualificationContract": "contracts/websocket-client-mechanics-v1.json"
+    },
+    {
+      "contractId": "okx-bounded-authenticated-read-client",
+      "scope": "authenticated GET-only OKX account config, trading-account balance, and open Spot orders through exact Network v2 proxy authority",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/trading/okx_readonly_client.py",
+        "runtime": "Python 3.14.7 stdlib only",
+        "allowedMethods": [
+          "GET"
+        ],
+        "allowedEndpointCount": 3,
+        "writeMethodsImplemented": false,
+        "transportRetry": {
+          "attempts": 3,
+          "backoffSeconds": 0.25,
+          "scope": "GET-only transient transport failures",
+          "httpErrorsRetried": false,
+          "providerRejectionsRetried": false
+        }
+      },
+      "externalCandidate": {
+        "name": "@okx_ai/okx-trade-cli",
+        "version": "1.4.7",
+        "license": "MIT",
+        "nodeRequires": ">=18",
+        "directDependencies": [
+          "undici ^6.0.0",
+          "yauzl ^3.2.1"
+        ],
+        "packageFootprintApprox": "2.5 MB package directory",
+        "npmAuditVulnerabilities": 0,
+        "broaderWriteSurfacePresent": true
+      },
+      "evidence": {
+        "signingDifferential": {
+          "cases": 120,
+          "mismatches": 0
+        },
+        "liveStructuralDifferential": {
+          "methods": 3,
+          "mismatches": 0,
+          "accountConfigRows": [
+            1,
+            1
+          ],
+          "balanceRows": [
+            1,
+            1
+          ],
+          "openOrderRows": [
+            0,
+            0
+          ],
+          "permissionsMatch": true,
+          "fieldSetsMatch": true
+        },
+        "sensitiveValuesDisclosed": false,
+        "externalFinancialWriteAttempted": false
+      },
+      "standing": "LOCAL_GET_ONLY_CLIENT_PREFERRED_OKX_CLI_REFERENCE_ONLY",
+      "externalOwnerAdmitted": false,
+      "decision": "Keep OKX APIs as authoritative provider truth. Use the stdlib local GET-only client for the exact provider-capability audit read contract because it matches signing and live structural facts while making client-side write methods structurally absent. The exercised credential still has provider Trade permission, so this qualification does not admit it as the canonical private-Reality observer. The dedicated observer lane remains pending fresh provider-permission verification.",
+      "authorityLane": "PROVIDER_CAPABILITY_AUDIT_NOT_PRIVATE_REALITY_ADMISSION",
+      "credentialClass": "ORDER_CAPABLE_LIVE_PROVIDER_CREDENTIAL",
+      "privateRealityAdmissionGranted": false
+    },
+    {
+      "contractId": "binance-spot-private-read-client",
+      "scope": "future Binance Spot USER_DATA account/order/fill reads",
+      "localBaseline": null,
+      "externalCandidates": [
+        "binance-sdk-spot 11.3.0"
+      ],
+      "standing": "NO_ACTIVE_PRIVATE_READ_CONTRACT_NO_OWNER",
+      "codeDeletionAllowed": false,
+      "decision": "The official SDK remains a preflight candidate. Method-surface existence does not create implementation ownership while private account data admission remains NOT_ADMITTED."
+    },
+    {
+      "contractId": "binance-usdm-private-read-client",
+      "scope": "future Binance USD-M USER_DATA account/position/order/trade/risk reads plus Wallet permission truth",
+      "localBaseline": null,
+      "externalCandidates": [
+        "binance-sdk-derivatives-trading-usds-futures 17.4.0",
+        "binance-sdk-wallet 13.4.0"
+      ],
+      "standing": "PRIVATE_USER_DATA_PENDING_NO_IMPLEMENTATION_OWNER",
+      "codeDeletionAllowed": false,
+      "decision": "Official SDKs remain current-language candidates only. Freeze and admit the private-read contract before any implementation owner is selected."
+    },
+    {
+      "contractId": "bounded-monitoring-row-validation",
+      "scope": "one fixed 11-field flattened model-monitoring row schema with numeric coercion and four bounded non-negativity/range constraints",
+      "localBaseline": {
+        "implementation": "src/ordivon_capital/research/monitoring_persistence.py::monitoring_rows",
+        "runtime": "Python 3.14.7 stdlib",
+        "character": "explicit bounded validation only"
+      },
+      "externalCandidate": {
+        "name": "Pandera",
+        "version": "0.33.1",
+        "historicalRole": "single DataFrameSchema"
+      },
+      "evidence": {
+        "randomizedDifferentialCases": 400,
+        "panderaAccepted": 320,
+        "localAccepted": 320,
+        "mismatches": 0
+      },
+      "standing": "LOCAL_BOUNDED_VALIDATOR_PREFERRED",
+      "externalOwnerAdmitted": false,
+      "decision": "Use the local bounded validator for the single current schema. Reconsider Pandera if multiple evolving schemas, dataframe-wide reusable contracts, lazy error aggregation, or materially richer validation becomes active."
+    },
+    {
+      "contractId": "market-experiment-tracking",
+      "scope": "run search, experiment comparison, tracking server, registry, UI, or durable experiment identity",
+      "localBaseline": null,
+      "externalCandidates": [
+        "MLflow 3.16.1"
+      ],
+      "standing": "NO_ACTIVE_CONTRACT_NO_ADOPTION",
+      "codeDeletionAllowed": true,
+      "decision": "Historical MLflow run evidence remains historical. The current Capital Research domain has no MLflow server/UI/search/registry consumer, so MLflow is not a current implementation owner or dependency."
+    },
+    {
+      "contractId": "typed-parquet-materialization",
+      "scope": "materialize the validated monitoring table to typed Apache Parquet",
+      "localBaseline": {
+        "standing": "NO_CREDIBLE_CONTRACT_EQUIVALENT_LOCAL_FORMAT_IMPLEMENTATION",
+        "sameEnginePyarrowReadbackContractEquivalent": false,
+        "reason": "a Python-local replacement would need to implement Apache Parquet binary-format/schema semantics; replacing Parquet with JSON/CSV changes the contract, while PyArrow self-readback violates the independent-engine rule"
+      },
+      "externalCandidate": {
+        "name": "PyArrow",
+        "version": "25.0.1",
+        "latestStableObserved": true,
+        "python3147ExecutableQualification": "PASS",
+        "latestStableObservedAsOf": "2026-09-21",
+        "cp314ManylinuxX8664WheelSha256": "9171748cdf796972d85a4b60157c279913e242992e350c90c7450182a9838b2a"
+      },
+      "evidence": {
+        "r16Standing": "PASS_RETAIN_PYARROW_AND_DUCKDB_BOUNDED_OWNERS",
+        "producerConsumerRoundTrip": "PASS_PYARROW_TO_DUCKDB",
+        "reverseRoundTrip": "PASS_DUCKDB_TO_PYARROW",
+        "unicodeRoundTrip": true,
+        "int64Above53BitRoundTrip": true,
+        "nullableRoundTrip": true,
+        "explicitTypeMismatchRejected": true,
+        "truncatedParquetRejectedByBoth": true,
+        "garbageParquetRejectedByBoth": true,
+        "pyarrowInstalledFileCount": 755,
+        "pyarrowInstalledFootprintBytes": 157189802,
+        "duckdbLauncherSha256": "9268d6c7b8853d3b78a38c806da4b6c3905bbdb76d76429ca0994af3eae4b2d0",
+        "duckdbEngineSha256": "02f1b93ff8b0dc40f3600b04d55b5f2ca4e968ef22e8c1a3cc49dcf34f880a06",
+        "duckdbPackageSha256": "81a5ec42e26876ba0161fde1a29b6b7bf822ccbbc08bb063a05842016a728136",
+        "duckdbPackageSignatureSha256": "d912cb65f4268911b03879b6b947c9e4055e91a9ad8366f0a65df379e0727ddd",
+        "duckdbPackageSignatureVerification": "PASS_REVERIFIED_VIA_PACMAN_KEY_2026-09-21",
+        "multiRowGroupStressRows": 513,
+        "multiRowGroups": 9,
+        "parquetRequiredOptionalFidelity": true,
+        "parquetSchemaTypeFidelity": true,
+        "describeNullabilityIsNotSchemaAuthority": true,
+        "provenanceCorrection": "R19_LAUNCHER_ENGINE_IDENTITY_SPLIT"
+      },
+      "standing": "PYARROW_REQUALIFIED_R16_RETAIN_AS_PARQUET_MATERIALIZATION_OWNER",
+      "externalOwnerAdmitted": true,
+      "qualificationContract": "contracts/parquet-materialization-readback-v1.json",
+      "decision": "Retain PyArrow for the bounded typed-Parquet producer contract. The qualification is based on current Python 3.14.7 executable support, cross-engine interoperability with DuckDB, typed edge cases, and corruption rejection; not on project maturity alone."
+    },
+    {
+      "contractId": "independent-parquet-readback",
+      "scope": "independently read Parquet and execute bounded row-count/min/max analytical assertions outside PyArrow",
+      "localBaseline": {
+        "standing": "NO_CREDIBLE_CONTRACT_EQUIVALENT_INDEPENDENT_LOCAL_READER",
+        "sameEnginePyarrowReadbackContractEquivalent": false,
+        "pythonArithmeticAfterPyarrowReadContractEquivalent": false,
+        "reason": "the contract requires a distinct Parquet implementation for readback; local arithmetic after producer-side PyArrow parsing does not independently validate the file"
+      },
+      "externalCandidate": {
+        "name": "DuckDB",
+        "version": "1.5.5",
+        "latestStableObserved": true,
+        "latestStableObservedAsOf": "2026-09-21"
+      },
+      "standing": "DUCKDB_REQUALIFIED_R16_RETAIN_AS_INDEPENDENT_READBACK_OWNER",
+      "externalOwnerAdmitted": true,
+      "qualificationContract": "contracts/parquet-materialization-readback-v1.json",
+      "evidence": {
+        "r16Standing": "PASS_RETAIN_PYARROW_AND_DUCKDB_BOUNDED_OWNERS",
+        "independentImplementation": true,
+        "pyarrowProducedParquetRead": "PASS",
+        "duckdbProducedParquetPyarrowRead": "PASS",
+        "boundedSqlAssertions": [
+          "row_count",
+          "min_overlap",
+          "max_overlap"
+        ],
+        "truncatedParquetRejected": true,
+        "garbageParquetRejected": true,
+        "duckdbLauncherSha256": "9268d6c7b8853d3b78a38c806da4b6c3905bbdb76d76429ca0994af3eae4b2d0",
+        "duckdbEngineSha256": "02f1b93ff8b0dc40f3600b04d55b5f2ca4e968ef22e8c1a3cc49dcf34f880a06",
+        "duckdbPackageSha256": "81a5ec42e26876ba0161fde1a29b6b7bf822ccbbc08bb063a05842016a728136",
+        "duckdbPackageSignatureSha256": "d912cb65f4268911b03879b6b947c9e4055e91a9ad8366f0a65df379e0727ddd",
+        "duckdbPackageSignatureVerification": "PASS_REVERIFIED_VIA_PACMAN_KEY_2026-09-21",
+        "multiRowGroupStressRows": 513,
+        "multiRowGroups": 9,
+        "parquetRequiredOptionalFidelity": true,
+        "parquetSchemaTypeFidelity": true,
+        "describeNullabilityIsNotSchemaAuthority": true,
+        "provenanceCorrection": "R19_LAUNCHER_ENGINE_IDENTITY_SPLIT"
+      },
+      "decision": "Retain DuckDB only for independent Parquet parsing/readback and bounded SQL assertions. It is not a generic Research platform owner."
+    },
+    {
+      "contractId": "json-schema-draft-2020-12-validation",
+      "scope": "validate exactly the current portfolio-risk-budget v2 and quantitative-component-inventory documents; schema bytes are SHA-256 bound and any schema drift requires requalification",
+      "localBaseline": {
+        "implementations": [
+          "src/ordivon_capital/risk/risk_budget_validation.py",
+          "src/ordivon_capital/research/quantitative_inventory_validation.py"
+        ],
+        "character": "two explicit domain-local validators; not a general JSON Schema engine",
+        "physicalSourceLines": 277,
+        "functionSourceLines": 212,
+        "schemaIdentityBinding": "SHA256_FAIL_CLOSED"
+      },
+      "externalCandidate": {
+        "name": "jsonschema",
+        "version": "4.26.0",
+        "latestStableObserved": true,
+        "python3147Qualification": "PASS_ISOLATED_ORACLE",
+        "isolatedTool": "tools/jsonschema_4_26_0/run-differential-r18"
+      },
+      "standing": "LOCAL_BOUNDED_DOCUMENT_VALIDATORS_PREFERRED",
+      "externalOwnerAdmitted": false,
+      "evidence": {
+        "frozen": "tools/jsonschema_4_26_0/qualification-r18.json"
+      },
+      "decision": "Remove jsonschema from the current Capital runtime. Two fixed schemas are fully covered by small domain-local fail-closed validators with exact schema-digest binding and the referenced historical differential evidence. Retain jsonschema 4.26.0 only as an isolated differential oracle and future candidate if schema semantics materially expand."
+    },
+    {
+      "contractId": "market-numerical-array-primitives",
+      "scope": "array conversion, differences, variance, quantile, mean, absolute value, correlation, and vectorized residual arithmetic used by bounded risk/model monitoring",
+      "localBaseline": {
+        "standing": "NO_NET_ADVANTAGE_TO_LOCAL_REIMPLEMENTATION",
+        "reason": "NumPy is already required by SciPy/scikit-learn and owns the shared ndarray/numerical substrate; replacing individual primitives would not remove the dependency and would duplicate semantics"
+      },
+      "externalCandidate": {
+        "name": "NumPy",
+        "version": "2.5.5",
+        "releaseDate": "2026-11-15"
+      },
+      "standing": "NUMPY_RETAIN_AS_NUMERICAL_PRIMITIVE_OWNER",
+      "externalOwnerAdmitted": true
+    },
+    {
+      "contractId": "market-statistical-primitives",
+      "scope": "linear regression summaries, two-sample KS statistics/p-values, and Wasserstein distances",
+      "localBaseline": {
+        "standing": "NO_CONTRACT_EQUIVALENT_SMALL_BASELINE",
+        "reason": "closed-form fragments could reproduce isolated values, but a contract-equivalent replacement would need stable edge-case semantics for regression, KS exact/approximate behavior, and Wasserstein distances while SciPy remains a dependency of scikit-learn"
+      },
+      "externalCandidate": {
+        "name": "SciPy",
+        "version": "1.18.1",
+        "releaseDate": "2026-08-21"
+      },
+      "standing": "SCIPY_RETAIN_AS_STATISTICAL_PRIMITIVE_OWNER",
+      "externalOwnerAdmitted": true
+    },
+    {
+      "contractId": "market-model-estimator-and-walk-forward-primitives",
+      "scope": "LinearRegression, HuberRegressor robust challenger, and TimeSeriesSplit walk-forward mechanics",
+      "localBaseline": {
+        "standing": "NO_CREDIBLE_COMPLETE_LOCAL_BASELINE",
+        "reason": "ordinary least squares alone is small, but robust Huber optimization plus split/gap semantics is the active contract; reimplementing only OLS would not substitute the external owner"
+      },
+      "externalCandidate": {
+        "name": "scikit-learn",
+        "version": "1.9.1",
+        "releaseDate": "2026-09-10",
+        "python314Wheel": true,
+        "pypiProvenanceAttested": true
+      },
+      "standing": "SCIKIT_LEARN_RETAIN_AS_ESTIMATOR_VALIDATION_OWNER",
+      "externalOwnerAdmitted": true,
+      "decision": "Retain scikit-learn for estimator/split mechanics. Ordivon continues to own sample chronology, model-use restrictions, evidence interpretation, and governance; estimator availability does not grant model approval or trading authority."
+    }
+  ],
+  "languageAdmissionPolicy": {
+    "standing": "HARD_GATE",
+    "baseline": "config/language_baseline.json",
+    "rule": "External candidates that cannot execute and pass qualification on the latest stable language baseline are not admitted, regardless of maturity, popularity, feature breadth, or historical qualification on older runtimes."
+  },
+  "capitalDomainTaxonomy": {
+    "standing": "ACTIVE_SOURCE_OWNER_TAXONOMY",
+    "authority": "config/capital_domain_taxonomy.json",
+    "domains": [
+      "markets",
+      "trading",
+      "portfolio",
+      "risk",
+      "research",
+      "governance",
+      "accounting"
+    ],
+    "retiredPackage": "ordivon_capital.market",
+    "compatibilityShim": false,
+    "protocolIdentityMigration": "ACCEPTED_V2_NO_RUNTIME_V1_SHIM",
+    "freshOperationalRequalification": {
+      "asOfDate": "2026-09-21",
+      "r2": {
+        "standing": "PASS_STREAMING_REPEATED_PUBLIC_SHADOW_WITH_NETWORK_V2_FAILOVER",
+        "elapsedMs": 7008.008124,
+        "acceptedSnapshotCount": 4,
+        "allMeasuredQualified": true,
+        "samePersistentConnections": true,
+        "transportBindingDigest": "sha256:f7b0cea37460acc239df6ba11db3dab302a6ebc9449a58101d35c8accf9b5b02",
+        "externalFinancialWritesAttempted": false
+      },
+      "r3": {
+        "standing": "PASS_DUAL_VENUE_PUBLIC_STREAM_RECONNECT_WITH_NETWORK_V2_FAILOVER",
+        "transportBindingDigest": "sha256:f7b0cea37460acc239df6ba11db3dab302a6ebc9449a58101d35c8accf9b5b02",
+        "okx": {
+          "error": null,
+          "measuredRoundCount": 3,
+          "reconnectLatencyMs": 661.760304,
+          "reconnectedGeneration": 2,
+          "returnCode": 0,
+          "standing": "PASS_PUBLIC_STREAM_RECONNECT"
+        },
+        "binance": {
+          "error": null,
+          "measuredRoundCount": 3,
+          "reconnectLatencyMs": 5628.069997,
+          "reconnectedGeneration": 2,
+          "returnCode": 0,
+          "standing": "PASS_PUBLIC_STREAM_RECONNECT"
+        },
+        "externalFinancialWritesAttempted": false
+      }
+    },
+    "protocolIdentityRegistry": "config/protocol_identity_migration_v2.json",
+    "currentProtocolSchemaVersion": 2,
+    "legacyV1Replay": "HISTORICAL_SOURCE_REVISION_OR_BUNDLE_ONLY",
+    "protocolV2Qualification": {
+      "standing": "PASS_DETERMINISTIC_R3_OPERATIONAL_PASS_R2_SAMPLE_PARTIAL",
+      "registry": "config/protocol_identity_migration_v2.json",
+      "currentBindingDigest": "sha256:d88a5ac5b2165dbb9829d0ea0352da1884a3fee6b5846f03f8929e9619f9f14e",
+      "transportConfigDigest": "sha256:6be7389175a4c954f525ad9f43631bbfccbb515c9c2418f414e79f43470295d6"
+    }
+  },
+  "retiredCompatibilitySurfaces": [
+    {
+      "id": "prometheus-market-capital-observability",
+      "surface": "ordivon_market_capital_* metric family, market-capital-crypto rule/textfile, Capital-specific node-exporter drop-in/env",
+      "standing": "RETIRED_NO_ACTIVE_CONSUMER",
+      "reason": "2026-09-21 live census: prometheus-node-exporter.service inactive, prometheus.service inactive, active Network v2 Prometheus on 127.0.0.1:29090 exposes zero ordivon_market_capital_* series and does not scrape the legacy node exporter",
+      "futureRule": "if Capital later needs TSDB/PromQL/alerting, qualify a fresh Capital observability contract instead of restoring the legacy prefix"
+    },
+    {
+      "id": "capital-standalone-source-carrier",
+      "surface": "/root/projects/ordivon-market-capital-next",
+      "standing": "RETIRED_ARCHIVED_SOURCE_COORDINATE",
+      "owner": "monorepo domains/finance is current source owner; archive owns historical recovery",
+      "reason": "Runtime and Host claimant census reached zero, linked workspaces were closed, non-Git residuals were archived, all refs and unreachable Git objects were recovery-tested, and the physical standalone carrier was deleted",
+      "researchProvenanceRule": "frozen Research/Paper1 records keep the historical absolute coordinate unchanged; exact-path source re-entry is satisfied by restoring the verified archive on demand rather than by a permanent duplicate repository or symlink",
+      "recovery": {
+        "backupRoot": "/root/ordivon-migration-backups/2026-09-21-capital-standalone-retirement-r8/source",
+        "allRefsBundleSha256": "sha256:2f69f5a8e9d2877afdb832f726633a3f2d9cb2cba74110e0ca589aeff5363ba8",
+        "gitDirectoryTarSha256": "sha256:98376f7d89e330881805a5b34cb1ee4689daa29ce68bf20890f7365a6fb708eb",
+        "ignoredNonVenvPayloadTarSha256": "sha256:6ce3769ec2e338ffe3d3539f3ce8dba3b2d0717f805550fe014864afea8dbc2b",
+        "sndkResidualTarSha256": "sha256:7fe9433e6b9583a66c4cdd0305ac2b6476bfdc54becc4bc0055e0f42acdadac4",
+        "refs": 50,
+        "commits": 94,
+        "unreachableObjectsPreserved": 30,
+        "ignoredNonVenvFilesPreserved": 322,
+        "exactFullTreeRestoreValidated": true,
+        "excludedRegenerablePayload": [
+          ".venv"
+        ]
+      }
+    }
+  ],
+  "standaloneCarrierRetirement": {
+    "standing": "RETIRED_ARCHIVED",
+    "path": "/root/projects/ordivon-market-capital-next",
+    "runtimeWorkspaceClaimantsAfterDelete": 0,
+    "hostNonterminalClaimantsBeforeClose": 0,
+    "currentSourceOwner": "monorepo domains/finance",
+    "recovery": {
+      "backupRoot": "/root/ordivon-migration-backups/2026-09-21-capital-standalone-retirement-r8/source",
+      "allRefsBundleSha256": "sha256:2f69f5a8e9d2877afdb832f726633a3f2d9cb2cba74110e0ca589aeff5363ba8",
+      "gitDirectoryTarSha256": "sha256:98376f7d89e330881805a5b34cb1ee4689daa29ce68bf20890f7365a6fb708eb",
+      "ignoredNonVenvPayloadTarSha256": "sha256:6ce3769ec2e338ffe3d3539f3ce8dba3b2d0717f805550fe014864afea8dbc2b",
+      "sndkResidualTarSha256": "sha256:7fe9433e6b9583a66c4cdd0305ac2b6476bfdc54becc4bc0055e0f42acdadac4",
+      "refs": 50,
+      "commits": 94,
+      "unreachableObjectsPreserved": 30,
+      "ignoredNonVenvFilesPreserved": 322,
+      "exactFullTreeRestoreValidated": true,
+      "excludedRegenerablePayload": [
+        ".venv"
+      ]
+    }
+  }
+}
