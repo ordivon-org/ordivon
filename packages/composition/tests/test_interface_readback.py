@@ -173,3 +173,64 @@ def test_native_receipts_survive_the_public_json_boundary(tmp_path):
     assert evaluate_readback(inv, lock)["requirementsMet"]
     assert not evaluate_readback(inv, dict(lock, requires=["envSynchronized"]))["requirementsMet"]
     assert not absent.exists()
+
+    from ordivon_composition import qualify_readbacks
+
+    receipt.write_text(
+        json.dumps(
+            dict(
+                schemaVersion=2,
+                migrationVersion=0,
+                generatedAtMs=3,
+                attempts=[],
+                attemptsTruncated=False,
+                job=dict(
+                    jobId="j",
+                    workspaceId="ws",
+                    clientRequestId="call",
+                    createdAtMs=2,
+                    sourceRevision="head",
+                    workspaceSourceDigest=source,
+                    operationDigest=source,
+                    semanticCompletionEvaluated=False,
+                    mechanicallyConverged=True,
+                    resolution="succeeded",
+                ),
+            )
+        )
+    )
+    job = read(runtime, "job.get", "j", str(receipt), "--platform", "linux")
+    observations = {"run": job, "workspace": clean, "uv": inv}
+    roles = {
+        "run": dict(
+            binding=job["binding"],
+            facts={"mechanicallyConverged": "supported", "attemptsTruncated": "refuted"},
+        ),
+        "workspace": dict(
+            binding=clean["binding"],
+            facts={"activeJobs": "refuted", "dirty": "refuted", "blockersObserved": "refuted"},
+        ),
+        "uv": dict(
+            binding=inv["binding"],
+            facts={"lockEntry": "supported", "environmentPresent": "refuted"},
+        ),
+    }
+    bundle = dict(kind="ordivon.readback-demand", schemaVersion=1, roles=roles)
+    result = qualify_readbacks(bundle, observations)
+    assert result["requirementsMet"] and not result["authorityGranted"]
+    changed = qualify_readbacks(bundle, dict(observations, workspace=blocked))
+    assert not changed["requirementsMet"]
+    assert changed["roles"]["workspace"]["bindingMismatches"] == ["sample"]
+    assert changed["roles"]["workspace"]["facts"]["dirty"]["standing"] == "unbound"
+    assert changed["roles"]["run"] == result["roles"]["run"]
+    for role, fact in [
+        ("run", "claimReleased"),
+        ("workspace", "closeAuthorized"),
+        ("uv", "consumerPassed"),
+    ]:
+        roles[role]["facts"][fact] = "refuted"
+        refused = qualify_readbacks(bundle, observations)
+        assert not refused["requirementsMet"]
+        assert refused["roles"][role]["facts"][fact]["nextCheck"] == "seek_owner_evidence"
+        del roles[role]["facts"][fact]
+    assert not absent.exists()

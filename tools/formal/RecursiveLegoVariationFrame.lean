@@ -882,3 +882,77 @@ theorem read_reachable :
 #print axioms full_navigation_is_not_acceptance
 
 end OrdivonR21.ObservationBoundary.Readback
+
+namespace OrdivonR21.ObservationBoundary.Readback.Qualification
+
+inductive Demand where
+  | positive | negative
+  deriving DecidableEq
+
+def required : Demand → Standing
+  | .positive => .supported
+  | .negative => .refuted
+
+-- The adapter expands each role into nonempty checks. A binding includes
+-- all six coordinates, including the digest of the original sample.
+structure Check (B : Type) where
+  expected : B
+  actual : Option B
+  effects : List Effect
+  demand : Demand
+  observed : Option Standing
+
+variable {B : Type} [DecidableEq B]
+
+def matchesCheck (c : Check B) : Bool :=
+  decide (c.actual = some c.expected) && decide (c.effects = [.read]) &&
+    decide (c.observed = some (required c.demand))
+
+def meets (cs : List (Check B)) : Bool := !cs.isEmpty && cs.all matchesCheck
+
+theorem matches_iff (c : Check B) :
+    matchesCheck c = true ↔ c.actual = some c.expected ∧ c.effects = [.read] ∧
+      c.observed = some (required c.demand) := by
+  simp [matchesCheck, and_assoc]
+
+theorem explicit_negative (c : Check B) (h : c.demand = .negative) :
+    matchesCheck c = true ↔ c.actual = some c.expected ∧ c.effects = [.read] ∧
+      c.observed = some .refuted := by
+  rw [matches_iff, h, required]
+
+theorem meets_iff (cs : List (Check B)) :
+    meets cs = true ↔ cs ≠ [] ∧ ∀ c ∈ cs, c.actual = some c.expected ∧
+      c.effects = [.read] ∧ c.observed = some (required c.demand) := by
+  cases cs <;> simp [meets, List.all_eq_true, matches_iff]
+
+theorem mismatch_blocks {cs : List (Check B)} {c : Check B}
+    (hc : c ∈ cs) (wrong : c.actual ≠ some c.expected) : meets cs = false := by
+  apply Bool.eq_false_iff.mpr
+  intro h
+  exact wrong (((meets_iff cs).mp h).2 c hc).1
+
+theorem independent_product (xs ys : List (Check B)) (hx : xs ≠ []) (hy : ys ≠ []) :
+    meets (xs ++ ys) = (meets xs && meets ys) := by
+  cases xs <;> cases ys <;> simp_all [meets, List.all_append, Bool.and_assoc]
+
+theorem repeated_origin (xs : List (Check B)) : meets (xs ++ xs) = meets xs := by
+  by_cases h : xs = []
+  · simp [h]
+  · simp [independent_product xs xs h h]
+
+theorem positive_agreement {F : Type} (a b : B) (effects : List Effect)
+    (needs : List F) (facts : F → Option Standing) :
+    meets (needs.map fun f => (⟨a, some b, effects, .positive, facts f⟩ : Check B)) =
+      qualifies a b effects needs facts := by
+  apply Bool.eq_iff_iff.mpr
+  rw [meets_iff, qualifies_iff]
+  cases needs <;> simp [required] <;> grind
+
+#print axioms explicit_negative
+#print axioms meets_iff
+#print axioms mismatch_blocks
+#print axioms independent_product
+#print axioms repeated_origin
+#print axioms positive_agreement
+
+end OrdivonR21.ObservationBoundary.Readback.Qualification
