@@ -540,15 +540,16 @@ def main() -> None:
     source = ROOT / "RecursiveLegoRefinement.lean"
     variation = ROOT / "RecursiveLegoVariationFrame.lean"
     retirement_challenge = ROOT / "RecursiveLegoRetirementChallenge.lean"
+    claim_support = REPO / "packages/composition/formal/ClaimSupport.lean"
     media_proof = REPO / "capabilities/media/formal/MediaNativeProcessingAdmission.lean"
     media_library_proof = REPO / "capabilities/media/formal/CreativeLibraryAcceptance.lean"
     media_timed_text_proof = REPO / "capabilities/media/formal/TimedTextDeliveryPrecision.lean"
     media_output_proof = REPO / "capabilities/media/formal/ProductionOutputByteIdentity.lean"
     media_dependency_proof = REPO / "capabilities/media/formal/ProductionDependencyImpact.lean"
     media_archive_visual_proof = REPO / "capabilities/media/formal/ArchiveVisualSourcePreservation.lean"
-    for proof_file in (source, variation, retirement_challenge, media_proof, media_library_proof,
-                       media_output_proof, media_dependency_proof, media_archive_visual_proof,
-                       media_timed_text_proof):
+    for proof_file in (source, variation, retirement_challenge, claim_support, media_proof,
+                       media_library_proof, media_output_proof, media_dependency_proof,
+                       media_archive_visual_proof, media_timed_text_proof):
         if re.search(r"\b(sorry|admit|axiom)\b", proof_file.read_text()):
             raise AssertionError("Unproved Lean shortcut in source")
     with tempfile.TemporaryDirectory(prefix="ordivon-formal-falsifiers-") as d:
@@ -593,6 +594,17 @@ def main() -> None:
         probes.append(run(
             "Leanchecker replays R2.1 variation declarations",
             [executable("leanchecker"), "RecursiveLegoVariationFrame"],
+            env_overlay=checker_env, timeout=40,
+        ))
+        probes.append(run(
+            "Lean kernel Composition claim support and withdrawal",
+            [executable("lean"), "-DwarningAsError=true", f"--root={claim_support.parent}",
+             "-o", str(tmp / "ClaimSupport.olean"), str(claim_support)],
+            env_overlay=checker_env,
+        ))
+        probes.append(run(
+            "Leanchecker replays Composition claim support",
+            [executable("leanchecker"), "ClaimSupport"],
             env_overlay=checker_env, timeout=40,
         ))
         # Actual known dishonest proof: elaborator's skipKernelTC and
