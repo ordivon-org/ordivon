@@ -51,7 +51,9 @@ def toolchain_probe(toolchain, *, offline):
     )
 
 
-def publish_release_archive(destination, commit, files, commitments, manifest_bytes):
+def publish_release_archive(
+    destination, commit, files, commitments, manifest_bytes, *, owner_commit=None, owner_tree=None,
+):
     """Publish the verified ZIP and checksum together; failures leave no final directory."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
@@ -73,7 +75,27 @@ def publish_release_archive(destination, commit, files, commitments, manifest_by
                 if actual != item["sha256"] or package.getinfo(item["path"]).file_size != item["size"]:
                     raise SystemExit(f"Windows release archive commitment mismatch: {item['path']}")
         checksum = digest(archive)
-        (staged / "subjects.sha256").write_bytes(f"{checksum}  {archive.name}\n".encode("ascii"))
+        subjects = f"{checksum}  {archive.name}\n"
+        # The protected source gate resolves the owner in full Git history.
+        # Isolated builds intentionally publish only the unsigned archive.
+        if owner_commit is not None or owner_tree is not None:
+            source = json.loads(manifest_bytes)["source"]
+            if (not re.fullmatch("[a-f0-9]{40}", owner_commit or "")
+                    or not re.fullmatch("[a-f0-9]{40}", owner_tree or "")
+                    or source["commit"] != commit or source["runtimeTree"] != owner_tree):
+                raise ValueError("Protected Runtime owner does not match the Windows package.")
+            descriptor = staged / "candidate-manifest.json"
+            descriptor.write_bytes((json.dumps({
+                "schemaVersion": 1,
+                "kind": "ordivon.windows-pg-deployment-manifest",
+                "commit": owner_commit,
+                "repositoryCommit": commit,
+                "runtimeTree": owner_tree,
+                "windowsArchiveSha256": checksum,
+                "windowsBuilderManifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            }, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii"))
+            subjects += f"{digest(descriptor)}  {descriptor.name}\n"
+        (staged / "subjects.sha256").write_bytes(subjects.encode("ascii"))
         # Same-volume directory rename; on Windows it refuses an existing target.
         staged.rename(destination)
         return destination / archive.name, checksum
@@ -155,7 +177,8 @@ def prepare(args):
         }
         manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode()
         archive, checksum = publish_release_archive(
-            destination, args.commit, files, commitments, manifest_bytes
+            destination, args.commit, files, commitments, manifest_bytes,
+            owner_commit=args.owner_commit, owner_tree=args.owner_tree,
         )
         print(json.dumps({"archive": str(archive), "sha256": checksum, "commit": args.commit}))
 
@@ -163,6 +186,8 @@ def prepare(args):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--commit", required=True)
+    cli.add_argument("--owner-commit", help="Runtime owner resolved by the protected source job")
+    cli.add_argument("--owner-tree", help="Runtime tree resolved by the protected source job")
     cli.add_argument("--output", required=True, type=Path)
     cli.add_argument("--cargo-target-directory", type=Path)
     cli.add_argument("--jobs", type=int, default=2)
