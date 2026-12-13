@@ -359,3 +359,66 @@ def test_schema_cli_and_negative_controls(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         invoke("--reads", req)
     assert not capsys.readouterr().out
+
+
+def test_read_inputs_are_linear_and_bound_to_exact_bytes(tmp_path, monkeypatch, capsys):
+    import io
+    from types import SimpleNamespace
+
+    monkeypatch.chdir(tmp_path)
+    documents = [REQUEST, INSPECTION, dict(RESOLUTION, workspace_id="task")]
+    old = {"capability": "execution.windows", "requestId": "old"}
+    (tmp_path / "-").write_text(json.dumps(old))
+    for i, doc in enumerate(documents):
+        (tmp_path / str(i)).write_text(json.dumps(doc))
+
+    def invoke(args, stream):
+        monkeypatch.setattr(sys, "argv", ["frontier", "--reads", *args])
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stream))
+        return main()
+
+    for mask in product([False, True], repeat=3):
+        locations = ["-" if flag else str(i) for i, flag in enumerate(mask)]
+        argv = [*locations[:2], "--resolved-by", locations[2]]
+        stream = io.BytesIO(json.dumps(documents[mask.index(True)] if any(mask) else {}).encode())
+        if sum(mask) > 1:
+            with pytest.raises(SystemExit) as exc:
+                invoke(argv, stream)
+            assert exc.value.code == 2 and stream.tell() == 0
+            assert not capsys.readouterr().out
+        else:
+            assert invoke(argv, stream) == 0
+            assert json.loads(capsys.readouterr().out) == project_execution_reads(
+                REQUEST, INSPECTION, resolved_by=documents[2]
+            )
+            assert bool(stream.tell()) == any(mask)
+
+    assert invoke(["./-"], io.BytesIO(b"{}")) == 0
+    assert json.loads(capsys.readouterr().out) == project_execution_reads(old)
+    for bad in [b"", b"\xff", b'{"requestId":"duplicate",' + json.dumps(REQUEST).encode()[1:]]:
+        with pytest.raises(SystemExit) as exc:
+            invoke(["-"], io.BytesIO(bad))
+        assert json.loads(exc.value.code)["error"] == "invalid_read_input"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--reads", "-", "--reads", "old"],
+        ["--reads", "old", "--reads", "-"],
+        ["--reads", "-", "a", "--resolved-by", "b", "--resolved-by", "c"],
+        *[
+            ["a", "b", "--expected-operation-ref", OP, flag, "x", flag, "y"]
+            for flag in [
+                "--expected-operation-ref",
+                "--previous-observation",
+                "--goal-alternatives",
+            ]
+        ],
+    ],
+)
+def test_duplicate_binding_is_rejected_before_reading(flags, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["frontier", *flags])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2

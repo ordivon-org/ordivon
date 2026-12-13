@@ -12,12 +12,12 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from jsonschema import Draft202012Validator
 
 from .cognitive_circuit_r1 import CircuitContractError, _load_json
+from .json_evidence import JSON_INPUT_HELP, json_operand, parse_json_args
 from .verification_obligation_r1 import (
     action_view,
     load_goal_alternatives,
@@ -379,23 +379,35 @@ def compare_execution_effect_navigation(
     return current
 
 
+class _BindOnce(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "duplicate binding")
+        setattr(namespace, self.dest, values)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read-only external-effect frontier")
-    parser.add_argument("gateway_observation", type=Path, nargs="?")
-    parser.add_argument("proof_graph", type=Path, nargs="?")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--expected-operation-ref")
-    mode.add_argument("--reads", type=Path, metavar="REQUEST")
-    mode.add_argument("--reads-schema", action="store_true")
-    parser.add_argument("--resolved-by", type=Path, metavar="RESOLUTION")
-    parser.add_argument(
-        "--goal-alternatives", type=Path, help="JSON object with alternatives array"
+    parser = argparse.ArgumentParser(
+        description="Read-only external-effect frontier", epilog=JSON_INPUT_HELP
     )
-    parser.add_argument("--previous-observation", type=Path)
+    parser.add_argument("gateway_observation", type=json_operand, nargs="?")
+    parser.add_argument("proof_graph", type=json_operand, nargs="?")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--expected-operation-ref", action=_BindOnce)
+    mode.add_argument("--reads", action=_BindOnce, type=json_operand, metavar="REQUEST")
+    mode.add_argument("--reads-schema", action="store_true")
+    parser.add_argument("--resolved-by", action=_BindOnce, type=json_operand, metavar="RESOLUTION")
+    parser.add_argument(
+        "--goal-alternatives",
+        action=_BindOnce,
+        type=json_operand,
+        help="JSON object with alternatives array",
+    )
+    parser.add_argument("--previous-observation", action=_BindOnce, type=json_operand)
     parser.add_argument(
         "--actions-only", action="store_true", help="Keep operation read and goal actions only"
     )
-    args = parser.parse_args()
+    args = parse_json_args(parser)
     if args.resolved_by and not (args.reads and args.gateway_observation):
         parser.error("--resolved-by requires --reads REQUEST INSPECTION")
     if args.reads_schema or args.reads:
@@ -417,7 +429,7 @@ def main() -> int:
                     resolved_by=_load_json(args.resolved_by) if args.resolved_by else None,
                 )
             )
-        except (OSError, CircuitContractError) as exc:
+        except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
             raise SystemExit(
                 json.dumps({"error": "invalid_read_input", "detail": str(exc)})
             ) from exc

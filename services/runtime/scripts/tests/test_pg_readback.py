@@ -1,4 +1,8 @@
 import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -269,3 +273,47 @@ class ProposalTests(unittest.TestCase):
         for key in ARGUMENTS:
             with self.assertRaises(ValueError):
                 preview(dict(PROPOSED, arguments={k: v for k, v in ARGUMENTS.items() if k != key}))
+
+
+class ReceiptInputTests(unittest.TestCase):
+    def test_stdin_and_explicit_dash_file_have_distinct_bindings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "-").write_text(json.dumps(BLOCKED), encoding="utf-8")
+
+            def read(arg, data, code=0, *extra):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        SPEC.origin,
+                        "workspace.get",
+                        "ws",
+                        arg,
+                        "--platform",
+                        "linux",
+                        "--capture",
+                        "get1",
+                        *extra,
+                    ],
+                    cwd=directory,
+                    input=data,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                return json.loads(result.stdout)
+
+            clean = json.dumps(CLEAN).encode()
+            self.assertEqual(read("-", clean), project("workspace.get", "ws", CLEAN))
+            self.assertEqual(read("./-", clean), project("workspace.get", "ws", BLOCKED))
+            error = {"error": "INVALID_PG_READBACK"}
+            for option, value in (("--capture", "other"), ("--platform", "windows")):
+                self.assertEqual(read("-", clean, 2, option, value), error)
+            for data in (b"", b"\xff", b'{"dirty":true,' + clean[1:]):
+                self.assertEqual(read("-", data, 2), error)
+            for value in (b"NaN", b"1e999", rb'"\ud800"'):
+                data = b'{"ignored":' + value + b"," + clean[1:]
+                (Path(directory) / "bad.json").write_bytes(data)
+                self.assertEqual(read("-", data, 2), error)
+                self.assertEqual(read("bad.json", clean, 2), error)

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 
 
@@ -218,13 +219,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=["job.get", "workspace.get"])
     parser.add_argument("subject")
-    parser.add_argument("receipt", type=Path)
-    parser.add_argument("--platform", choices=["linux", "windows"], required=True)
-    parser.add_argument("--capture", required=True)
+    parser.add_argument("receipt", help="UTF-8 JSON path or - for stdin")
+    parser.add_argument("--platform", choices=["linux", "windows"], required=True, action="append")
+    parser.add_argument("--capture", required=True, action="append")
     args = parser.parse_args()
     try:
-        row = json.loads(args.receipt.read_bytes().decode(), object_pairs_hook=unique)
-        result = project(args.operation, args.subject, row, platform=args.platform, capture=args.capture)
+        require(len(args.platform) == len(args.capture) == 1)
+        raw = sys.stdin.buffer.read() if args.receipt == "-" else Path(args.receipt).read_bytes()
+        row = json.loads(raw.decode(), object_pairs_hook=unique)
+        digest(row)  # Validate finite numbers and UTF-8 even in fields omitted by the projection.
+        result = project(args.operation, args.subject, row, platform=args.platform[0], capture=args.capture[0])
     except ValueError, KeyError, TypeError, OSError, RecursionError:
         print(json.dumps({"error": "INVALID_PG_READBACK"}))
         return 2

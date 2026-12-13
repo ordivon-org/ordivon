@@ -148,6 +148,10 @@ def test_cli_schema_and_strict_json(tmp_path):
     Draft202012Validator.check_schema(schema)
     q = request()
     Draft202012Validator(schema).validate(q)
+    streamed = subprocess.check_output(
+        [*cmd, "explain-claim", "-"], input=json.dumps(q).encode(), cwd=tmp_path
+    )
+    assert json.loads(streamed) == explain_claim(q)
     path = tmp_path / "q.json"
     path.write_text(json.dumps(q))
     assert json.loads(subprocess.check_output([*cmd, "explain-claim", str(path)])) == explain_claim(
