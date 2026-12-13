@@ -713,3 +713,72 @@ theorem reference_only_not_adequate :
 #print axioms reference_only_not_adequate
 
 end OrdivonR21.GoalNavigation
+
+namespace OrdivonR21.ObservationBoundary
+
+open OrdivonR21.SemanticQueryKey
+
+variable {World Owner Predicate Value Key : Type}
+
+-- A consumer may forget a distinction exactly when every requested read can.
+theorem joint_adequacy (key : World → Key) (read : Owner → Predicate → World → Value) :
+    Adequate key (fun w o p => read o p w) ↔ ∀ o p, Adequate key (read o p) := by
+  constructor
+  · intro h o p x y eq
+    exact congrFun (congrFun (h x y eq) o) p
+  · intro h x y eq
+    funext o p
+    exact h o p x y eq
+
+-- A fact about one Owner cannot discharge the same predicate on another.
+theorem predicate_alone_insufficient :
+    ¬ Adequate (fun w : Bool → Bool => w false) (fun w => w true) := by
+  intro h
+  have nope : false = true := h (fun _ => false) id rfl
+  cases nope
+
+structure Evidence where
+  ready : Bool
+  permitted : Bool
+  delivered : Bool
+  accepted : Bool
+
+theorem route_does_not_decide_permission :
+    ¬ Adequate Evidence.ready Evidence.permitted := by
+  intro h
+  have nope : false = true := h ⟨true, false, false, false⟩ ⟨true, true, false, false⟩ rfl
+  cases nope
+
+theorem process_does_not_decide_acceptance :
+    ¬ Adequate (fun e : Evidence => (e.ready, e.permitted, e.delivered)) Evidence.accepted := by
+  intro h
+  have nope : false = true := h ⟨true, true, true, false⟩ ⟨true, true, true, true⟩ rfl
+  cases nope
+
+inductive Delivery where
+  | unresolved | inProgress | committed
+
+inductive NextRead where
+  | reconcile | observe | verify
+
+def project : Bool → Bool → Delivery → NextRead
+  | true, false, .inProgress => .observe
+  | true, true, .committed => .verify
+  | _, _, _ => .reconcile
+
+theorem observe_iff (clear terminal : Bool) (d : Delivery) :
+    project clear terminal d = .observe ↔ clear = true ∧ terminal = false ∧ d = .inProgress := by
+  cases clear <;> cases terminal <;> cases d <;> simp [project]
+
+theorem verify_iff (clear terminal : Bool) (d : Delivery) :
+    project clear terminal d = .verify ↔ clear = true ∧ terminal = true ∧ d = .committed := by
+  cases clear <;> cases terminal <;> cases d <;> simp [project]
+
+#print axioms joint_adequacy
+#print axioms predicate_alone_insufficient
+#print axioms route_does_not_decide_permission
+#print axioms process_does_not_decide_acceptance
+#print axioms observe_iff
+#print axioms verify_iff
+
+end OrdivonR21.ObservationBoundary
