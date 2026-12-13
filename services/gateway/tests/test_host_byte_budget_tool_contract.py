@@ -183,7 +183,11 @@ def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
                     fields.extend([("participantLimit", 1, 200), ("topicLimit", 1, 200)])
                 else:
                     fields.append(
-                        ("limit", 1, 200 if name in {"space.list", "message.search", "work.list"} else 500)
+                        (
+                            "limit",
+                            1,
+                            200 if name in {"space.list", "message.search", "work.list"} else 500,
+                        )
                     )
                 for field, low, high in fields:
                     spec = tools[name].input_schema["properties"][field]
