@@ -98,6 +98,8 @@ class Experiment(Entry):
     forwardPaper: Evaluation | None = None
     financialWrites: Literal[False] = False
     submissionAllowed: Literal[False] = False
+    forwardTimerActive: bool | None = None
+    executionAdapter: Literal["SIGNED_DIRECTIONAL", "UNBOUND"] = "UNBOUND"
 
 
 class Reproduction(BaseModel):
@@ -137,6 +139,20 @@ def request(operation, **params):
         raise ValueError("LAB_UNAVAILABLE_CHECK_STATUS_BEFORE_RETRY") from None
     if "error" in result:
         raise ValueError(result["error"])
+    if "hypothesis" in result:
+        result["executionAdapter"] = (
+            "SIGNED_DIRECTIONAL" if result["hypothesis"] == Hypothesis.CURRENT else "UNBOUND"
+        )
+        try:
+            result["forwardTimerActive"] = (
+                subprocess.run(
+                    ["systemctl", "is-active", "--quiet", "ordivon-capital-research-paper.timer"],
+                    timeout=3,
+                ).returncode
+                == 0
+            )
+        except OSError, subprocess.SubprocessError:
+            result["forwardTimerActive"] = None
     return result
 
 

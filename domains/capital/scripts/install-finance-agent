@@ -9,7 +9,7 @@ release="$prefix/releases/$rev"
 install -d -m 0755 "$prefix/releases"
 if [[ ! -e "$release" ]]; then
     stage="$(mktemp -d "$prefix/releases/.stage.XXXXXXXX")"
-    git -C "$root" archive "$rev" -- domains/capital/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit} \
+    git -C "$root" archive "$rev" -- domains/capital/{tools,scripts,src,config,contracts,pyproject.toml,uv.lock,infra/systemd/$unit,infra/systemd/ordivon-capital-research-paper.{service,timer}} \
         platform/network/consumers/finance/config | tar -xC "$stage"
     echo "$rev" > "$stage/domains/capital/REVISION"
     chmod 0755 "$stage"
@@ -34,3 +34,11 @@ systemctl daemon-reload
 systemd-analyze verify "$unit"
 systemctl enable "$unit"
 systemctl restart "$unit"
+if [[ -r /etc/ordivon-capital-research/lab.conf ]]; then
+    forward=ordivon-capital-research-paper
+    install -m 0644 infra/systemd/$forward.{timer,service} /etc/systemd/system/
+    systemctl daemon-reload
+    systemd-analyze verify "$forward.timer" "$forward.service"
+    systemctl enable --now "$forward.timer"
+    systemctl start "$forward.service"
+fi

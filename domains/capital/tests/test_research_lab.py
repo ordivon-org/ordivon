@@ -154,12 +154,26 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
     assert head["phase"] == "PAPER"
     wait = step("OBSERVE_PAPER")
     assert wait["receipt"] == head["receipt"] and wait["reasons"] == ["WAIT_FOR_CLOSED_UTC_DAY"]
+    import runpy
+    from pathlib import Path
+
+    sweep = runpy.run_path(str(Path(__file__).parents[1] / "tools/finance_forward_paper.py"))[
+        "sweep"
+    ]
+
+    def tick():
+        with psycopg.connect(dsn, autocommit=True) as db:
+            return [r for r in sweep(db, REV) if r["experiment"] == eid]
+
+    assert tick()[0]["receipt"] == head["receipt"]
     at = CUT + 3 * e.DAY
+    assert tick()[0]["paperDays"] == 2
     head = step("OBSERVE_PAPER")
     assert head["paperDays"] == 2 and head["phase"] == "PAPER"
     at = CUT + 15 * e.DAY
     head = step("OBSERVE_PAPER")
     assert head["paperDays"] == 14 and head["phase"] == "LIVE_REVIEW"
+    assert tick() == []
     assert step("REVIEW_LIVE")["reasons"] == blocks
     blocks = []
     head = step("REVIEW_LIVE")
