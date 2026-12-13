@@ -8,6 +8,7 @@ they never start a cluster and never fall back to another lane's DSN.
 
 from __future__ import annotations
 
+from collections import Counter
 import os
 import json
 import re
@@ -43,8 +44,8 @@ SYSTEMD_ONLY_CASE = "native_systemctl_missing_unit_is_explicit_negative_evidence
 SEPARATE_LANES = frozenset({STAGE_CASE, WINDOWS_PG_WITNESS_CASE, SYSTEMD_ONLY_CASE})
 
 PG18_LISTED_CASE = re.compile(r"^(\S+): test$", re.M)
-PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. ok$", re.M)
-PG18_RESULT = re.compile(r"^test result: ok\. (\d+) passed; 0 failed; 0 ignored;", re.M)
+PG18_INVENTORY_TOTAL = re.compile(r"^(\d+) tests?, \d+ benchmarks?$", re.M)
+PG18_EXECUTED_CASE = re.compile(r"^test (\S+) \.\.\. (.*)$", re.M)
 
 
 def fixture_environment(original: dict[str, str], socket_dir: Path, port: int) -> dict[str, str]:
@@ -69,6 +70,18 @@ def cargo_environment(original: dict[str, str]) -> dict[str, str]:
     return result
 
 
+def listed_native_tests(output: str) -> frozenset[str]:
+    """Check libtest's own count before selecting or excluding any lane."""
+    rows = PG18_LISTED_CASE.findall(output)
+    cases = frozenset(rows)
+    totals = [int(n) for n in PG18_INVENTORY_TOTAL.findall(output)]
+    if not cases or len(cases) != len(rows) or totals != [len(cases)]:
+        raise ValueError(
+            f"physical PG18 native inventory unqualified: rows={len(rows)} unique={len(cases)} totals={totals}"
+        )
+    return cases
+
+
 def listed_pg18_tests(output: str) -> frozenset[str]:
     """Partition the compiled ignored inventory, not a test-name prefix.
 
@@ -76,9 +89,7 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
     and systemd-only lanes. New ordinary ignored tests cannot silently
     escape by changing their names. Duplicate separate lanes fail closed.
     """
-    cases = PG18_LISTED_CASE.findall(output)
-    if not cases or len(cases) != len(set(cases)):
-        raise ValueError("physical PG18 native inventory missing or duplicate")
+    cases = listed_native_tests(output)
     excluded = [case for case in cases if case.rsplit("::", 1)[-1] in SEPARATE_LANES]
     if len(excluded) != len({case.rsplit("::", 1)[-1] for case in excluded}):
         raise ValueError("physical PG18 separate lane identity is ambiguous")
@@ -90,14 +101,15 @@ def listed_pg18_tests(output: str) -> frozenset[str]:
 
 def exact_test_count(output: str, expected: frozenset[str]) -> int:
     """Require every natively listed test actually pass once, including new modules."""
+    # Do not discard failed or ignored rows, or a second, conflicting result.
     observed = PG18_EXECUTED_CASE.findall(output)
-    summaries = [int(n) for n in PG18_RESULT.findall(output)]
+    summaries = [line for line in output.splitlines() if line.startswith("test result:")]
+    prefix = f"test result: ok. {len(expected)} passed; 0 failed; 0 ignored;"
     if (
         not expected
-        or len(observed) != len(expected)
-        or len(observed) != len(set(observed))
-        or set(observed) != expected
-        or summaries != [len(expected)]
+        or Counter(observed) != Counter((name, "ok") for name in expected)
+        or len(summaries) != 1
+        or not summaries[0].startswith(prefix)
     ):
         raise ValueError(
             f"physical PG18 result unqualified: expected={len(expected)} observed={len(observed)} summaries={summaries}"
@@ -106,10 +118,10 @@ def exact_test_count(output: str, expected: frozenset[str]) -> int:
 
 
 def listed_single_case(output: str, identity: str) -> frozenset[str]:
-    cases = PG18_LISTED_CASE.findall(output)
-    if len(cases) != 1 or cases[0].rsplit("::", 1)[-1] != identity:
+    cases = frozenset(case for case in listed_native_tests(output) if case.rsplit("::", 1)[-1] == identity)
+    if len(cases) != 1:
         raise ValueError("physical native Cargo inventory must contain exactly the named witness")
-    return frozenset(cases)
+    return cases
 
 
 def required_pg_physical_witnesses(inventory: frozenset[str]) -> frozenset[str]:
@@ -198,7 +210,7 @@ def verify_native_selection(
 
     # Discover all ignored cases of this exact binary before partitioning.
     # The explicit historical-stage/Windows witness remains a single lane.
-    listed = run(*([identity] if identity is not None else []), "--ignored", "--list")
+    listed = run("--ignored", "--list")
     if listed.returncode:
         raise RuntimeError(f"native libtest inventory failed (exit={listed.returncode})")
     expected = (
@@ -256,6 +268,7 @@ def run_checked(command: list[str], *, timeout: int = 90) -> None:
 def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict[str, str]:
     """Resolve the real Harness source fixture without using a global Python site."""
     env = dict(original)
+    harness = ROOT.parent / "harness"
     python = env.get("HARNESS_PG_PYTHON", "").strip()
     if not python:
         uv = shutil.which("uv", path=env.get("PATH"))
@@ -264,7 +277,7 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
         project_env = private_root / "venv"
         sync_env = {**env, "UV_PROJECT_ENVIRONMENT": str(project_env)}
         result = subprocess.run(
-            [uv, "sync", "--project", str(ROOT.parent / "harness"), "--locked",
+            [uv, "sync", "--project", str(harness), "--locked",
              "--no-default-groups", "--no-install-project"],
             env=sync_env, capture_output=True, text=True, timeout=120,
         )
@@ -274,11 +287,13 @@ def prepare_harness_python(original: dict[str, str], private_root: Path) -> dict
                 f"{result.stderr[-1500:]}"
             )
         python = str(project_env / "bin" / "python")
-    # The original fixture supplies its own source PYTHONPATH. Qualify the
-    # actual dependencies in isolation before creating a PostgreSQL instance.
+    # Match issuer_cases.rs source resolution. Load the actual imports without
+    # invoking the issuer's __main__ or inheriting an operator test DSN.
+    probe_env = {k: v for k, v in env.items() if k not in ("ORDIVON_PG_TEST_DSN", "ORDIVON_PG_STAGE_TEST_DSN")}
     result = subprocess.run(
-        [python, "-I", "-c", "import jsonschema, psycopg, httpx"],
-        env=env, capture_output=True, text=True, timeout=20,
+        [python, "-I", "-B", "-c", "import runpy, sys; sys.path[:0] = sys.argv[1:3]; runpy.run_path(sys.argv[3])",
+         str(harness / "src"), str(harness), str(harness / "tests/original_pg_issuer_native_fixture.py")],
+        env=probe_env, capture_output=True, text=True, timeout=20,
     )
     if result.returncode:
         raise RuntimeError(

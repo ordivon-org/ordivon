@@ -11119,6 +11119,60 @@ fn pg_job_get_binds_a_verified_read_without_reconciliation() {
     );
     assert_eq!(proposal["retainedBytes"], 9);
     assert_eq!(proposal["truncated"], false);
+    // A single retained Artifact has two different projections. The full
+    // resource limit is not the text-page limit; both bind the same bytes.
+    let artifact_id = &proposal["arguments"]["artifactId"];
+    let mut projections = Vec::new();
+    for limit in [1, 4, 8, 9, 32] {
+        let whole = call(
+            &ro,
+            "artifact.content",
+            json!({"jobId":job,"artifactId":artifact_id,"maxBytes":limit}),
+        );
+        if limit < 9 {
+            let error = &whole["structuredContent"]["error"];
+            assert_eq!(whole["isError"], true, "{whole}");
+            assert_eq!(error["code"], "INVALID_REQUEST");
+            assert_eq!(error["field"], "maxBytes");
+            projections.push(json!([limit, "whole_rejected", error["code"]]));
+        } else {
+            assert_ne!(whole["isError"], true, "{whole}");
+            let body = &whole["structuredContent"];
+            assert_eq!(body["jobId"], job);
+            assert_eq!(&body["artifactId"], artifact_id);
+            assert_eq!(body["digest"], proposal["arguments"]["expectedDigest"]);
+            assert_eq!(body["byteLength"], 9);
+            assert_eq!(body["truncated"], false);
+            assert_eq!(whole["content"][0]["resource"]["blob"], "8J+NjkHmsYla");
+            projections.push(json!([limit, "whole_verified", body["byteLength"]]));
+        }
+        let text = call(
+            &ro,
+            "artifact.read",
+            json!({
+            "jobId":job,"artifactId":artifact_id,"offset":0,"maxBytes":limit,
+            "expectedDigest":proposal["arguments"]["expectedDigest"]}),
+        );
+        if limit == 1 {
+            assert_eq!(text["isError"], true, "{text}");
+            assert_eq!(text["structuredContent"]["error"]["field"], "maxBytes");
+            projections.push(json!([limit, "text_rejected"]));
+        } else {
+            assert_ne!(text["isError"], true, "{text}");
+            let body = &text["structuredContent"];
+            let (expected, end, eof) = match limit {
+                4 => ("🍎", 4, false),
+                8 => ("🍎A汉", 8, false),
+                _ => ("🍎A汉Z", 9, true),
+            };
+            assert_eq!(body["content"], expected);
+            assert_eq!(body["nextOffset"], end);
+            assert_eq!(body["eof"], eof);
+            assert_eq!(body["digest"], proposal["arguments"]["expectedDigest"]);
+            projections.push(json!([limit, "text_verified", expected, end, eof]));
+        }
+    }
+    eprintln!("NATIVE_ARTIFACT_PROJECTIONS={}", json!(projections));
     let mut large = args.clone();
     large["artifactRead"]["maxBytes"] = json!(4194304);
     let bound = call(&ro, "job.get", large);
@@ -11161,6 +11215,12 @@ fn pg_job_get_binds_a_verified_read_without_reconciliation() {
     for denied in [
         call(&other, "job.get", args.clone()),
         call(&other, "artifact.read", proposal["arguments"].clone()),
+        call(
+            &other,
+            "artifact.content",
+            json!({"jobId":job,
+            "artifactId":artifact_id,"maxBytes":32}),
+        ),
     ] {
         assert_eq!(denied["isError"], true, "{denied}");
         assert!(denied["structuredContent"].get("artifactRead").is_none());
@@ -11184,6 +11244,10 @@ fn pg_job_get_binds_a_verified_read_without_reconciliation() {
             consume(&stale)["structuredContent"]["error"]["code"],
             "INVALID_REQUEST"
         );
+    }
+    let unchanged = call(&ro, "job.get", base.clone());
+    for key in ["job", "attempts", "episodes", "artifacts", "timeline"] {
+        assert_eq!(unchanged["structuredContent"][key], prior[key], "{key}");
     }
     let original = proposal["arguments"]["artifactId"].as_str().unwrap();
     f.db.execute("INSERT INTO artifacts(artifact_id,job_id,attempt_id,kind,relative_path,digest,byte_length)
