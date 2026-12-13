@@ -1,11 +1,41 @@
 """Read-only projection of the owner policy for Paper and external financial effects."""
 
 import json
-import subprocess
+from functools import cache
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
+
+
+@cache
+def current_clock():
+    from ordivon_capital.governance.session_clock import SessionClock
+
+    return SessionClock()
+
+
+class SourceTime(BaseModel):
+    rttMs: int
+    offsetMinMs: int
+    offsetMaxMs: int
+    ageMs: int
+
+
+class ClockEvidence(BaseModel):
+    standing: Literal["FRESH", "RECHECK_REQUIRED"]
+    observedAtMs: int
+    hostHealthy: bool
+    sources: dict[str, SourceTime]
+    privateExecutionTimingAllowed: bool
+    overallPrivateExecutionAllowed: Literal[False]
+
+
+def finance_clock_refresh() -> ClockEvidence:
+    """Measure both exchange clocks and host synchronization for this process only."""
+    clock = current_clock()
+    clock.refresh()
+    return ClockEvidence(**clock.evidence)
 
 
 class EffectPolicy(BaseModel):
@@ -36,17 +66,7 @@ def effect_policy(root: Path) -> EffectPolicy:
 
     p = json.loads((root / "config/live_test_account_policy.json").read_text())
     governance = evaluate_execution_policy(root, root / "config/execution_policy.json")
-    try:
-        clock = json.loads(
-            subprocess.check_output(
-                ["/usr/bin/bash", str(root / "scripts/check-clock-quality-gate")],
-                stderr=subprocess.DEVNULL,
-                timeout=3,
-            )
-        )
-        timing = "FRESH" if clock["privateExecutionTimingAllowed"] is True else "RECHECK_REQUIRED"
-    except ValueError, KeyError, OSError, subprocess.SubprocessError:
-        timing = "UNKNOWN"
+    timing = "FRESH" if current_clock().valid() else "RECHECK_REQUIRED"
     return EffectPolicy(
         sessionClock=timing,
         spotPaperStream="finance-eth-spot-hourly-v1",

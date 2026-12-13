@@ -12,7 +12,7 @@ from typing import Annotated, Literal, get_args
 
 from finance_agent_catalog import finance_list_instruments
 from finance_catalog_ops import finance_catalog_status
-from finance_effect_policy import EffectPolicy, effect_policy
+from finance_effect_policy import EffectPolicy, effect_policy, finance_clock_refresh
 from finance_equity_perp_mcp import finance_equity_perp_paper_recovery, registered_equity_perpetuals
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
@@ -28,6 +28,54 @@ catalog_read = ToolAnnotations(
 server.tool(annotations=catalog_read)(finance_list_instruments)
 server.tool(annotations=catalog_read)(finance_catalog_status)
 server.tool(annotations=catalog_read)(finance_equity_perp_paper_recovery)
+server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))(
+    finance_clock_refresh
+)
+
+
+class UsdmRecovery(BaseModel):
+    phase: Literal[
+        "UNCONFIGURED", "UNAVAILABLE", "EMPTY", "DISCONNECTED", "RECONCILE", "READY", "OPEN"
+    ]
+    cursorMs: int | None = None
+    ownerPresent: bool = False
+    unknownOrders: int | None = None
+    pendingFills: int | None = None
+    financialWrites: Literal[False] = False
+    resume: Literal[
+        "CONFIGURE_PG", "CHECK_PG", "BOOTSTRAP_FLAT", "RECONNECT_AND_RECONCILE", "OBSERVE_OWNER"
+    ]
+
+
+@server.tool(annotations=catalog_read)
+def finance_usdm_recovery() -> UsdmRecovery:
+    """Read the last committed Binance USD-M observation and restart cursor. READY refers only to reconciliation."""
+    if not os.getenv("ORDIVON_CAPITAL_USDM_PG_DSN"):
+        return UsdmRecovery(phase="UNCONFIGURED", resume="CONFIGURE_PG")
+    try:
+        raw = subprocess.check_output(
+            [
+                str(ROOT / ".venv/bin/python"),
+                str(ROOT / "tools/usdm_account_session.py"),
+                "--status",
+            ],
+            env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+            stderr=subprocess.DEVNULL,
+            timeout=9,
+        )
+        facts = json.loads(raw)
+        resume = (
+            "OBSERVE_OWNER"
+            if facts.get("ownerPresent")
+            else {"UNAVAILABLE": "CHECK_PG", "EMPTY": "BOOTSTRAP_FLAT"}.get(
+                facts["phase"], "RECONNECT_AND_RECONCILE"
+            )
+        )
+        return UsdmRecovery(**facts, resume=resume)
+    except OSError, ValueError, KeyError, subprocess.SubprocessError:
+        return UsdmRecovery(phase="UNAVAILABLE", resume="CHECK_PG")
+
+
 Product = Literal["spot", "bstock", "usd_m", "equity_perp", "us_equity", "options", "coin_m"]
 Action = Literal[
     "account_read",

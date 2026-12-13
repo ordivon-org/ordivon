@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ "${1:-}" == "--fresh" ]]; then
+    PYTHONPATH="$repo/src" exec python3 -m ordivon_capital.governance.session_clock
+fi
 python3 - "$repo/config/clock_quality_gate.json" "$repo" <<'PY'
 import json,sys
 from datetime import datetime, timezone

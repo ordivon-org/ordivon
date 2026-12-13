@@ -58,7 +58,7 @@ def _open_observer(
             proxy={"protocol": "http", "host": usdm_proxy_host, "port": usdm_proxy_port},
         )
     ).rest_api
-    if retries == 0:  # Only the one-operation read-access observer uses the no-retry constructor.
+    if retries == 0:
         # The locked upstream account client shares this requests.Session with its account API.
         # Reject redirections before a second send; do not accept ambient HTTP proxy or CA overrides.
         api._session.max_redirects = 0

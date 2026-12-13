@@ -1,0 +1,78 @@
+"""Run a bounded Binance private stream observation and reconcile local PG receipts."""
+
+import argparse
+import json
+import logging
+import os
+import time
+
+from ordivon_capital.applications.usdm_session import Session, session_status
+
+
+def monitor(dsn, duration, attempts=3):
+    from ordivon_capital.applications.binance_usdm_gateway import BinanceGateway
+
+    # Transport exceptions can contain private URLs. Only emit typed states.
+    logging.getLogger("websockets").setLevel(logging.CRITICAL)
+    for attempt in range(attempts):
+        phase = "BINDING"
+        try:
+            venue = BinanceGateway()
+            with Session(dsn, "binance-primary", venue, limit="1") as book:
+                phase = "PRIVATE_STREAM"
+                with venue.stream():
+                    phase = "SNAPSHOT"
+                    view = book.recover()
+                    until = time.monotonic() + duration
+                    received = 0
+                    while time.monotonic() < until:
+                        phase = "PRIVATE_STREAM"
+                        event = venue.receive(min(15, max(0, until - time.monotonic())))
+                        # Coalesce queued events before fetching an account-wide snapshot.
+                        for n in range(128):
+                            if event is None:
+                                break
+                            received += 1
+                            book.observe(event)
+                            if n < 127:
+                                event = venue.receive(0)
+                        phase = "RECOVERY"
+                        view = book.recover()
+                    return {
+                        "connected": True,
+                        "phase": view["phase"],
+                        "reasons": view["reasons"],
+                        "clock": venue.clock.evidence,
+                        "cursorMs": view["cursor_ms"],
+                        "events": received,
+                        "reconnects": attempt,
+                        "financialWrites": False,
+                    }
+        except Exception as err:
+            result = {
+                "connected": False,
+                "failedAt": phase,
+                "error": type(err).__name__,
+                "financialWrites": False,
+            }
+            if attempt + 1 < attempts:
+                time.sleep(2**attempt)
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seconds", type=int, default=15)
+    parser.add_argument("--status", action="store_true")
+    args = parser.parse_args()
+    if args.status:
+        try:
+            print(json.dumps(session_status(os.environ["ORDIVON_CAPITAL_USDM_PG_DSN"])))
+        except Exception:
+            print(json.dumps({"phase": "UNAVAILABLE"}))
+        raise SystemExit(0)
+    if args.seconds < 1:
+        parser.error("positive duration required")
+    result = monitor(os.environ["ORDIVON_CAPITAL_USDM_PG_DSN"], args.seconds)
+    print(json.dumps(result))
+    raise SystemExit(0 if result.get("phase") in ("READY", "OPEN") else 3)

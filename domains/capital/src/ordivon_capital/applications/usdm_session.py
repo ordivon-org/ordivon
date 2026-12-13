@@ -1,0 +1,539 @@
+"""Single-owner USD-M intent log, trade receipts and PG accounting recovery."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import asdict
+from decimal import Decimal as D
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from ordivon_capital.accounting.postgres_ledger import PostgresAccountingLedger
+from ordivon_capital.accounting.substrate import (
+    AccountingAccount,
+    LedgerApplyStatus,
+    stable_accounting_id,
+)
+from ordivon_capital.trading.usdm_protocol import (
+    OPEN,
+    TERMINAL,
+    Fill,
+    Funding,
+    Intent,
+    Report,
+    canonical,
+    decimal,
+    minor,
+    require,
+)
+
+
+def plan_intent(config, plan, cid: str) -> Intent:
+    """Bind the entire requested clip. Only venue receipts can determine filled quantity."""
+    require(
+        config.signed and plan.rules.symbol == config.symbol, "directional equity plan required"
+    )
+    plan.expected_fill(config)
+    return Intent(
+        config.symbol,
+        cid,
+        "BUY" if plan.side == 1 else "SELL",
+        "LONG" if plan.position_side == 1 else "SHORT",
+        format(decimal(config.lot) * plan.requested_lots, "f"),
+        plan.book.ask if plan.side == 1 else plan.book.bid,
+    )
+
+
+def project(events):
+    positions = {}
+    fees = realized = funding = trades = 0
+    for item in sorted(events, key=lambda r: (r.ts, int(r.tid))):
+        if isinstance(item, Funding):
+            funding += minor(item.amount)
+            continue
+        key = item.symbol, item.leg
+        qty, entry = positions.get(key, (D(0), D(0)))
+        size, price = decimal(item.quantity), decimal(item.price)
+        if (item.side == "BUY") == (item.leg == "LONG"):
+            require(minor(item.realized) == 0, "opening realized pnl")
+            positions[key] = (qty + size, (entry * qty + price * size) / (qty + size))
+        else:
+            require(size <= qty, "unbacked hedge reduction")
+            expected = (price - entry) * size * (1 if item.leg == "LONG" else -1)
+            require(
+                abs(expected - decimal(item.realized)) <= D("0.00000001"),
+                "venue realized pnl mismatch",
+            )
+            positions[key] = (qty - size, entry)
+        trades += 1
+        realized += minor(item.realized)
+        fees += minor(item.commission)
+    return (
+        {k: v for k, v in positions.items() if v[0]},
+        dict(fills=trades, fees_minor=fees, realized_minor=realized, funding_minor=funding),
+    )
+
+
+DDL = """
+CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_sessions(
+ scope text PRIMARY KEY, origin bigint NOT NULL, cursor_ms bigint NOT NULL,
+ seed numeric(39,0) NOT NULL, phase text NOT NULL);
+CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_orders(
+ scope text NOT NULL REFERENCES ordivon_capital.usdm_sessions, cid text NOT NULL,
+ terms jsonb NOT NULL, status text NOT NULL, oid text, executed text, cancel_claimed boolean NOT NULL DEFAULT false,
+ PRIMARY KEY(scope,cid));
+CREATE UNIQUE INDEX IF NOT EXISTS usdm_symbol_order ON ordivon_capital.usdm_orders(scope,(terms->>'symbol'),oid);
+CREATE TABLE IF NOT EXISTS ordivon_capital.usdm_facts(
+ scope text NOT NULL REFERENCES ordivon_capital.usdm_sessions,
+ identity text NOT NULL, body jsonb NOT NULL, confirmed boolean NOT NULL,
+ PRIMARY KEY(scope,identity));
+"""
+
+
+def owner_key(scope):
+    return int.from_bytes(
+        hashlib.sha256(("usdm:" + scope).encode()).digest()[:8], "big", signed=True
+    )
+
+
+def session_status(dsn):
+    scope = "LIVE:binance-primary"
+    key = owner_key(scope)
+    with psycopg.connect(
+        dsn,
+        connect_timeout=3,
+        options="-c default_transaction_read_only=on -c statement_timeout=3000",
+    ) as db:
+        if not db.execute("SELECT to_regclass('ordivon_capital.usdm_sessions')").fetchone()[0]:
+            return {"phase": "EMPTY"}
+        row = db.execute(
+            """
+            SELECT phase,cursor_ms,EXISTS(
+                SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objsubid=1 AND granted
+                AND mode='ExclusiveLock' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                AND classid=%s AND objid=%s),
+                (SELECT count(*) FROM ordivon_capital.usdm_orders WHERE scope=%s AND status='UNKNOWN'),
+                (SELECT count(*) FROM ordivon_capital.usdm_facts WHERE scope=%s AND NOT confirmed)
+            FROM ordivon_capital.usdm_sessions WHERE scope=%s
+        """,
+            ((key >> 32) & 0xFFFFFFFF, key & 0xFFFFFFFF, scope, scope, scope),
+        ).fetchone()
+        if not row:
+            return {"phase": "EMPTY"}
+        phase, cursor, owned, unknown, pending = row
+        return dict(
+            phase=phase if owned else "DISCONNECTED",
+            cursorMs=cursor,
+            ownerPresent=owned,
+            unknownOrders=unknown,
+            pendingFills=pending,
+        )
+
+
+class Session:
+    def __init__(self, dsn, account, venue, *, limit="100"):
+        require(account and decimal(limit) > 0, "account and risk limit required")
+        self.venue = venue
+        self.limit = decimal(limit)
+        self.live = getattr(venue, "external", False)
+        require(not self.live or account == "binance-primary", "account binding mismatch")
+        self.lock = None
+        self.scope = ("LIVE:" if self.live else "PAPER:") + account
+        self.ledger = PostgresAccountingLedger(dsn)
+        self.db = psycopg.connect(dsn, autocommit=True)
+        self.phase = "DISCONNECTED"
+        self.positions = {}
+        self.open = set()
+        self.wallet = stable_accounting_id("usdm:wallet", self.scope)
+        self.contra = stable_accounting_id("usdm:contra", self.scope)
+
+    def __enter__(self):
+        try:
+            lock = owner_key(self.scope)
+            require(
+                self.db.execute("SELECT pg_try_advisory_lock(%s)", (lock,)).fetchone()[0],
+                "session already owned",
+            )
+            self.lock = lock
+            self.db.execute(DDL)
+            self.disconnect()
+            return self
+        except BaseException:
+            self.db.close()
+            raise
+
+    def __exit__(self, *_):
+        try:
+            if not self.db.closed:
+                self.disconnect()
+        finally:
+            self.db.close()
+
+    def _atomic(self, fn):
+        def owned(db):
+            key = self.lock
+            require(
+                key is not None
+                and db.execute(
+                    """
+                SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objsubid=1 AND granted
+                AND mode='ExclusiveLock' AND pid=pg_backend_pid() AND classid=%s AND objid=%s
+            """,
+                    ((key >> 32) & 0xFFFFFFFF, key & 0xFFFFFFFF),
+                ).fetchone(),
+                "session owner lost",
+            )
+            return fn(db)
+
+        return self.ledger._atomic(owned, owner=self.db)
+
+    def _phase(self, phase):
+        self.phase = phase
+        self._atomic(
+            lambda db: db.execute(
+                "UPDATE ordivon_capital.usdm_sessions SET phase=%s WHERE scope=%s",
+                (phase, self.scope),
+            )
+        )
+
+    def disconnect(self):
+        self._phase("DISCONNECTED")
+
+    def _orders(self):
+        return [
+            (Intent(**r[0]), *r[1:])
+            for r in self.db.execute(
+                "SELECT terms,status,oid,cancel_claimed FROM ordivon_capital.usdm_orders WHERE scope=%s",
+                (self.scope,),
+            )
+        ]
+
+    def _cash(self, db, key, amount):
+        if not amount:
+            return
+        debit, credit = (self.contra, self.wallet) if amount > 0 else (self.wallet, self.contra)
+        result = self.ledger._apply_in_transaction(
+            db,
+            transfer_id=stable_accounting_id("usdm:cash", self.scope, key),
+            debit_account_id=debit,
+            credit_account_id=credit,
+            amount=abs(amount),
+            operation="IMMEDIATE",
+            pending_id=0,
+        )
+        require(result == LedgerApplyStatus.CREATED, "cash receipt conflict")
+
+    def _bootstrap(self, snapshot):
+        require(not snapshot.positions and not snapshot.open_orders, "unowned positions or orders")
+
+        def seed(db):
+            cash = minor(snapshot.cash)
+            require(cash >= 0, "negative opening collateral")
+            for account in (self.wallet, self.contra):
+                require(
+                    self.ledger._create_account_in_transaction(db, AccountingAccount(account))
+                    == LedgerApplyStatus.CREATED,
+                    "orphan account",
+                )
+            db.execute(
+                "INSERT INTO ordivon_capital.usdm_sessions VALUES(%s,%s,%s,%s,'RECONCILE')",
+                (self.scope, snapshot.ts, snapshot.ts, cash),
+            )
+            self._cash(db, "opening", cash)
+
+        self._atomic(seed)
+
+    def _fact(self, db, item, confirmed):
+        trade = isinstance(item, Fill)
+        key = ("trade:" if trade else "funding:") + item.symbol + ":" + item.tid
+        row = db.execute(
+            "SELECT body,confirmed FROM ordivon_capital.usdm_facts WHERE scope=%s AND identity=%s FOR UPDATE",
+            (self.scope, key),
+        ).fetchone()
+        if row:
+            require(row[0] == asdict(item), "conflicting economic event")
+            if row[1] or not confirmed:
+                return
+            db.execute(
+                "UPDATE ordivon_capital.usdm_facts SET confirmed=true WHERE scope=%s AND identity=%s",
+                (self.scope, key),
+            )
+        else:
+            db.execute(
+                "INSERT INTO ordivon_capital.usdm_facts VALUES(%s,%s,%s,%s)",
+                (self.scope, key, Jsonb(asdict(item)), confirmed),
+            )
+        if confirmed:
+            if trade:
+                self._cash(db, key + ":fee", -minor(item.commission))
+                self._cash(db, key + ":realized", minor(item.realized))
+            else:
+                self._cash(db, key, minor(item.amount))
+
+    def observe(self, message):
+        kind = message["e"]
+        if kind == "listenKeyExpired":
+            self.disconnect()
+            return
+        self._phase("RECONCILE")
+        if kind != "ORDER_TRADE_UPDATE":
+            return
+        r = message["o"]
+        intent, _, oid, _ = next(
+            (row for row in self._orders() if row[0].cid == r["c"]), (None, None, None, None)
+        )
+        require(intent is not None and (not oid or oid == str(r["i"])), "foreign private order")
+        require(
+            (intent.symbol, intent.side, intent.leg) == (r["s"], r["S"], r["ps"]),
+            "private order mismatch",
+        )
+        if r["x"] == "TRADE":
+            fill = Fill.stream(r)
+            fill.validate(intent, str(r["i"]))
+            self._atomic(lambda db: self._fact(db, fill, False))
+
+    def _view(self, db, seed, history, start, end):
+        facts = db.execute(
+            "SELECT identity,body,confirmed FROM ordivon_capital.usdm_facts WHERE scope=%s",
+            (self.scope,),
+        ).fetchall()
+        events = [
+            (Fill if k.startswith("trade:") else Funding)(**body)
+            for k, body, confirmed in facts
+            if confirmed
+        ]
+        for k, body, confirmed in facts:
+            expected = (
+                ("trade:" if "oid" in body else "funding:") + body["symbol"] + ":" + body["tid"]
+            )
+            require(k == expected, "invalid event key")
+        by_order = {}
+        for event in events:
+            if isinstance(event, Fill):
+                by_order.setdefault((event.symbol, event.oid), []).append(event)
+        for terms, status, oid, executed in db.execute(
+            "SELECT terms,status,oid,executed FROM ordivon_capital.usdm_orders WHERE scope=%s",
+            (self.scope,),
+        ):
+            intent = Intent(**terms)
+            if status == "UNKNOWN":
+                require(oid is None and executed is None, "invalid unknown order")
+                continue
+            Report(oid, status, executed, by_order.pop((intent.symbol, oid), [])).validate(intent)
+        require(not by_order, "orphaned settlement")
+        receipts = set()
+
+        def expect(key, amount):
+            if amount:
+                debit, credit = (
+                    (self.contra, self.wallet) if amount > 0 else (self.wallet, self.contra)
+                )
+                receipts.add(
+                    (
+                        str(stable_accounting_id("usdm:cash", self.scope, key)),
+                        str(debit),
+                        str(credit),
+                        abs(amount),
+                        "IMMEDIATE",
+                        "POSTED",
+                        None,
+                    )
+                )
+
+        expect("opening", seed)
+        for item in events:
+            if isinstance(item, Fill):
+                key = "trade:" + item.symbol + ":" + item.tid
+                expect(key + ":fee", -minor(item.commission))
+                expect(key + ":realized", minor(item.realized))
+            else:
+                expect("funding:" + item.symbol + ":" + item.tid, minor(item.amount))
+        rows = db.execute(
+            """SELECT id,debit_id,credit_id,amount,operation,status,pending_id
+              FROM ordivon_capital.transfers WHERE debit_id=%s OR credit_id=%s""",
+            (str(self.wallet), str(self.wallet)),
+        )
+        require(set(rows) == receipts, "transfer receipt mismatch")
+        if history is not None:
+            require(
+                set(history) == {e for e in events if isinstance(e, Fill) and start <= e.ts <= end},
+                "unmatched account trades",
+            )
+        pos, view = project(events)
+        cash = seed + view["funding_minor"] + view["realized_minor"] - view["fees_minor"]
+        w, c = (self.ledger._account_in_transaction(db, k) for k in (self.wallet, self.contra))
+        require(
+            not any((w.credits_pending, w.debits_pending, c.credits_pending, c.debits_pending))
+            and w.credits_posted == c.debits_posted
+            and w.debits_posted == c.credits_posted
+            and cash == w.credits_posted - w.debits_posted,
+            "wallet ledger mismatch",
+        )
+        return pos, dict(
+            view,
+            wallet_minor=cash,
+            positions={":".join(k): canonical(str(v[0])) for k, v in pos.items()},
+            unconfirmed=sum(not confirmed for _, _, confirmed in facts),
+        )
+
+    def recover(self):
+        self._phase("RECONCILE")
+        snap = self.venue.snapshot()
+
+        def cursor():
+            return self.db.execute(
+                "SELECT origin,cursor_ms,seed FROM ordivon_capital.usdm_sessions WHERE scope=%s",
+                (self.scope,),
+            ).fetchone()
+
+        if not cursor():
+            self._bootstrap(snap)
+        origin, last, seed = cursor()
+        require(snap.ts >= last, "venue clock regression")
+        # An inclusive overlap catches late funding. Never advance a disputed interval.
+        start = max(origin, last - 3600000)
+        rates = self.venue.funding(start, snap.ts)
+        history = (
+            self.venue.history(start, snap.ts)
+            if self.live or hasattr(self.venue, "history")
+            else None
+        )
+        updates = []
+        unknown = []
+        opened = set()
+        for order, status, oid, canceled in self._orders():
+            if status in TERMINAL:
+                continue
+            report = self.venue.lookup(order)
+            if report is None:
+                unknown.append(order.cid)
+                continue
+            require(oid is None or report.oid == oid, "venue identity changed")
+            trades = report.validate(order)
+            require(all(t.ts >= origin for t in trades), "trade predates stream")
+            if report.status in OPEN:
+                opened.add((order.symbol, order.cid))
+            updates.append((order, report, trades))
+
+        def settle(db):
+            for order, report, trades in updates:
+                for trade in trades:
+                    self._fact(db, trade, True)
+                recorded = db.execute(
+                    """SELECT body FROM ordivon_capital.usdm_facts WHERE scope=%s
+                        AND body->>'symbol'=%s AND body->>'oid'=%s""",
+                    (self.scope, order.symbol, report.oid),
+                ).fetchall()
+                require(
+                    {Fill(**r[0]) for r in recorded} == set(trades),
+                    "missing or regressive trade history",
+                )
+                db.execute(
+                    "UPDATE ordivon_capital.usdm_orders SET status=%s,oid=%s,executed=%s WHERE scope=%s AND cid=%s",
+                    (report.status, report.oid, report.executed, self.scope, order.cid),
+                )
+            for rate in rates:
+                require(origin <= rate.ts <= snap.ts, "foreign funding window")
+                self._fact(db, rate, True)
+            pos, view = self._view(db, int(seed), history, start, snap.ts)
+            reasons = []
+            if unknown:
+                reasons.append("ORDER_UNKNOWN")
+            if opened != snap.open_orders:
+                reasons.append("OPEN_ORDER_DRIFT")
+            if view["unconfirmed"]:
+                reasons.append("UNCONFIRMED_TRADE")
+            if any(t.ts > snap.ts for _, _, ts in updates for t in ts):
+                reasons.append("STALE_SNAPSHOT")
+            if minor(snap.cash) != view["wallet_minor"]:
+                reasons.append("WALLET_DRIFT")
+            if {k: v[0] for k, v in pos.items()} != snap.positions:
+                reasons.append("POSITION_DRIFT")
+            if snap.entries is not None and any(
+                k not in snap.entries or abs(v[1] - snap.entries[k]) > D("0.00000001")
+                for k, v in pos.items()
+            ):
+                reasons.append("ENTRY_DRIFT")
+            if not self.venue.clock_ok():
+                reasons.append("CLOCK_RECHECK_REQUIRED")
+            phase = "RECONCILE" if reasons else "OPEN" if opened else "READY"
+            watermark = last if reasons else snap.ts
+            db.execute(
+                "UPDATE ordivon_capital.usdm_sessions SET phase=%s,cursor_ms=%s WHERE scope=%s",
+                (phase, watermark, self.scope),
+            )
+            return pos, dict(
+                view, phase=phase, reasons=reasons, unknown=unknown, cursor_ms=watermark
+            )
+
+        self.positions, view = self._atomic(settle)
+        self.open = opened
+        self.phase = view["phase"]
+        return view
+
+    def _dispatch(self, order, cancel):
+        # Persist the irreversible claim before crossing the network boundary.
+        def claim(db):
+            if cancel:
+                count = db.execute(
+                    """UPDATE ordivon_capital.usdm_orders SET cancel_claimed=true
+                      WHERE scope=%s AND cid=%s AND NOT cancel_claimed""",
+                    (self.scope, order.cid),
+                ).rowcount
+            else:
+                count = db.execute(
+                    """INSERT INTO ordivon_capital.usdm_orders(scope,cid,terms,status)
+                      VALUES(%s,%s,%s,'UNKNOWN') ON CONFLICT DO NOTHING""",
+                    (self.scope, order.cid, Jsonb(asdict(order))),
+                ).rowcount
+            require(count == 1, "intent already claimed")
+            db.execute(
+                "UPDATE ordivon_capital.usdm_sessions SET phase='RECONCILE' WHERE scope=%s",
+                (self.scope,),
+            )
+
+        require(self.venue.clock_ok(), "stale session clock")
+        if self.live:
+            self.venue.preflight(order, cancel=cancel, limit=self.limit)
+        self.phase = "RECONCILE"
+        self._atomic(claim)
+        try:
+            (self.venue.cancel if cancel else self.venue.send)(order)
+        except Exception:
+            return dict(phase=self.phase, receipt="UNKNOWN")
+        return dict(phase=self.phase, receipt="ACK_REQUIRES_LOOKUP")
+
+    def submit(self, order: Intent):
+        require(self.phase == "READY", "reconciliation required")
+        key = order.symbol, order.leg
+        if order.opening:
+            risk = sum(q * p for q, p in self.positions.values()) + decimal(order.price) * decimal(
+                order.quantity
+            )
+            require(risk <= self.limit, "gross exposure exceeds limit")
+            require(
+                not any(sym == order.symbol and leg != order.leg for sym, leg in self.positions),
+                "flatten opposing leg first",
+            )
+        else:
+            require(
+                self.positions.get(key, (D(0),))[0] >= decimal(order.quantity),
+                "reduction exceeds leg",
+            )
+        return self._dispatch(order, False)
+
+    def cancel(self, cid):
+        order = next(
+            (
+                o
+                for o, status, _, claimed in self._orders()
+                if o.cid == cid and status in OPEN and not claimed
+            ),
+            None,
+        )
+        require(
+            order and self.phase == "OPEN" and (order.symbol, cid) in self.open,
+            "unconfirmed or already canceled order",
+        )
+        return self._dispatch(order, True)
