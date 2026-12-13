@@ -130,33 +130,37 @@ def test_native_sdk_scoped_cursor_preserves_owner_binding(name, field, other):
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             schema = tools[name].input_schema
             validator = Draft202012Validator(schema)
-            base = {field: f"{field}:fixture"}
+            base = {field: f"{field.removesuffix('Ref')}:fixture"}
             cursor = {**base, "afterSequence": 1}
-            for payload in (
-                {**base, "afterSequence": 0},
-                {**base, "afterSequence": cursor},
-                {**base, "afterSequence": {**cursor, "afterSequence": SAFE}},
-            ):
-                assert validator.is_valid(payload)
-                result = await client.call_tool(name, payload)
-                assert not result.is_error
-                owner_id, forwarded, arguments = owner.calls.pop()
-                assert (owner_id, forwarded) == ("host", name)
-                assert arguments[field] == payload[field]
-                assert arguments["afterSequence"] == payload["afterSequence"]
+            for position in (0, 1, SAFE // 2, SAFE - 1, SAFE):
+                for value in (position, {**base, "afterSequence": position}):
+                    payload = {**base, "afterSequence": value}
+                    assert validator.is_valid(payload)
+                    result = await client.call_tool(name, payload)
+                    assert not result.is_error and len(owner.calls) == 1, (name, value)
+                    owner_id, forwarded, arguments = owner.calls.pop()
+                    assert (owner_id, forwarded) == ("host", name)
+                    assert arguments[field] == base[field]
+                    actual = arguments["afterSequence"]
+                    assert actual == value and type(actual) is type(value)
+                    assert type(actual if type(actual) is int else actual["afterSequence"]) is int
             invalid = [
                 {other: "foreign:fixture", "afterSequence": 1},
                 {**cursor, "extra": 1},
-                {field: base[field]},
-                {**cursor, "afterSequence": True},
-                {**cursor, "afterSequence": -1},
-                {**cursor, "afterSequence": SAFE + 1},
-                {**cursor, "afterSequence": "1"},
+                base,
+                {"afterSequence": 1},
+                *(
+                    {**base, "afterSequence": bad}
+                    for bad in (True, False, -1, SAFE + 1, "1", 1.5, None)
+                ),
             ]
             for bad in invalid:
                 payload = {**base, "afterSequence": bad}
                 assert not validator.is_valid(payload)
                 assert (await client.call_tool(name, payload)).is_error
+            # JSON Schema treats 1.0 as integral; Host wire requires an exact int.
+            integral_float = {**base, "afterSequence": {**cursor, "afterSequence": 1.0}}
+            assert (await client.call_tool(name, integral_float)).is_error
             assert not owner.calls
             # A structurally valid but differently scoped cursor is not
             # normalized or used as a new resource selector by the Gateway.
