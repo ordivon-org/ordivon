@@ -16,6 +16,9 @@ from jsonschema import Draft202012Validator as Validator
 from mcp.types import CallToolResult
 
 NAMES = (
+    "finance_flow",
+    "finance_flow_apply",
+    "finance_universe",
     "finance_goal",
     "finance_signal",
     "finance_signal_register",
@@ -93,7 +96,11 @@ async def dispatch(server, request):
         assert not index.is_error
         entry = OPAQUE[index.structured_content["goalEntry"]]
         return dict(
-            entry=entry, inputSchema=erase(specs[entry].input_schema), operations=sorted(specs)
+            entry=entry,
+            inputSchema=erase(specs[entry].input_schema),
+            operations=sorted(specs),
+            flowEntry=OPAQUE[index.structured_content["flowEntry"]],
+            universe=OPAQUE[index.structured_content["paperIocDiscovery"]],
         )
     op = request["tool"]
     tool = specs[op]

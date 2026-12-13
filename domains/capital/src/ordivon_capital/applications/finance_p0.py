@@ -215,7 +215,7 @@ def tape_status(root):
     )
 
 
-def reserve(root, spec):
+def reserve(root, spec, screen=None):
     symbol = spec["symbol"]
     require(owner_running(root), "COLLECTOR_OFFLINE")
     with (
@@ -230,13 +230,14 @@ def reserve(root, spec):
         view = Market.load(root, db, now, True)
         row = next((r for r in view.snapshot["products"] if r["symbol"] == symbol), None)
         require(row, "EXCLUDED_BY_SCREEN")
+        require(not screen or view.snapshot["snapshotDigest"] == screen, "FLOW_SCREEN_CHANGED")
         checked = view.check(row, spec)
         if checked.action != "PAPER_IOC":
             raise ValueError(checked.reasons[0])
         claims.prepare(db, spec)
 
 
-def register(db, root, *, signal_proof=None, **spec):
+def register(db, root, *, signal_proof=None, flow_receipt=None, **spec):
     from ordivon_capital.applications import opportunity_ledger as ledger
 
     claims.require_independent(db)
@@ -244,7 +245,10 @@ def register(db, root, *, signal_proof=None, **spec):
 
     def admit(plan):
         nonlocal prepared
-        reserve(root, plan)
+        from ordivon_capital.applications.flow_store import check_registration
+
+        screen = check_registration(db, plan, flow_receipt)
+        reserve(root, plan, screen)
         prepared = plan
 
     try:
@@ -360,6 +364,9 @@ def sweep(db):
             results.append(dict(experiment=eid, receipt=row["receipt"]))
         except Exception as exc:
             results.append(dict(experiment=eid, error=safe_reason(exc)))
+    from ordivon_capital.applications import flow_loop
+
+    results.extend(flow_loop.scheduled(db, tape.ROOT))
     return dict(
         results=results, ok=not any("error" in row for row in results), financialWrites=False
     )
@@ -412,6 +419,12 @@ def execute(operation, p):
             return dict(initialized=True)
         if operation == "sweep":
             return sweep(db)
+        if operation in {"flow", "flow_apply"}:
+            from ordivon_capital.applications import flow_loop
+
+            revision = (Path(__file__).resolve().parents[3] / "REVISION").read_text().strip()
+            fn = flow_loop.query if operation == "flow" else flow_loop.apply
+            return fn(db, tape.ROOT, p, revision)
         if operation in {"signal", "signal_register"}:
             from ordivon_capital.applications import signal_bridge
 
@@ -420,6 +433,7 @@ def execute(operation, p):
             return fn(db, tape.ROOT, p, revision)
         if operation == "register":
             require("signal_proof" not in p, "SIGNAL_ENTRY_REQUIRED")
+            require("flow_receipt" not in p, "FLOW_ENTRY_REQUIRED")
         if operation == "settle":
             return ledger.settle(db, p["opportunity"], replay)
         ops = dict(

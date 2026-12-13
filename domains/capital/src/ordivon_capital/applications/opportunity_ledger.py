@@ -40,6 +40,12 @@ from ordivon_capital.research.signal_admission import SignalProof, check_proof
 from ordivon_capital.trading.usdm_protocol import require
 
 DDL = """
+
+CREATE TABLE IF NOT EXISTS public.research_flow_events (
+ experiment text NOT NULL, seq int NOT NULL, receipt text NOT NULL UNIQUE, body jsonb NOT NULL,
+ PRIMARY KEY (experiment,seq));
+CREATE INDEX IF NOT EXISTS flow_control ON public.research_flow_events (experiment,seq DESC)
+ WHERE body->>'kind' IN ('START','RESUME','PAUSE');
 CREATE TABLE IF NOT EXISTS public.research_opportunities(
  experiment text NOT NULL, segment text NOT NULL, source_receipt text NOT NULL,
  ledger_digest text NOT NULL, body jsonb NOT NULL,

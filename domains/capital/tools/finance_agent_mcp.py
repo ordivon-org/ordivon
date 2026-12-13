@@ -150,6 +150,7 @@ class Catalog(EffectPolicy):
     actions: list[Action]
     paperEquityPerpetuals: list[PaperRun]
     goalEntry: Literal["finance_goal"] = "finance_goal"
+    flowEntry: Literal["finance_flow"] = "finance_flow"
     signalEntry: Literal["finance_signal"] = "finance_signal"
     researchEntry: Literal["finance_next"] = "finance_next"
     paperIocDiscovery: Literal["finance_universe"] = "finance_universe"

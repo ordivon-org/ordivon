@@ -1,0 +1,244 @@
+import subprocess
+from typing import Annotated, Literal, TypedDict, get_type_hints
+
+from finance_goal_mcp import Failure, Model
+from finance_lab_mcp import Key
+from finance_signal_mcp import Effects, Ledger, Recover
+from mcp.types import ToolAnnotations
+from pydantic import Field, model_validator
+
+from ordivon_capital.research.flow_contract import Config, Ranked, Scan, normalize
+from ordivon_capital.research.flow_credibility import Report
+from ordivon_capital.research.flow_lifecycle import BOUNDS
+from ordivon_capital.research.ioc_journal import ExecutionLedger
+from ordivon_capital.research.opportunity_execution import Plan
+from ordivon_capital.research.signal_admission import REQUIRED, permits
+
+
+def options():
+    fields = get_type_hints(Config, include_extras=True)
+    for k, (lo, hi) in BOUNDS.items():
+        fields[k] = Annotated[int, Field(ge=lo, le=hi, strict=True)]
+    fields["depthFraction"] = Literal["0.1", "0.25", "0.5", "1"]
+    t = TypedDict("FlowOptions", fields, total=False)
+    t.__pydantic_config__ = {"strict": True, "extra": "forbid"}
+    return t
+
+
+Options = options()
+
+
+class Query(Model):
+    model_config = {
+        "json_schema_extra": {
+            "x-mode": "CONTINUOUS_L2_IOC_PAPER",
+            "x-defaults": normalize({}),
+            "x-actions": {
+                "DISCOVER": "SCAN_AND_PREVIEW",
+                "RECOVER": "READ_EXISTING",
+                "RESUME": "ENABLE_SCHEDULE",
+                "PAUSE": "HALT_NEW_ROUNDS",
+            },
+            "x-ranking": "ABS_PRESSURE_TIMES_SCENARIO_PAYOFF",
+            "x-dispatch": "call",
+            "x-permissions": {
+                "START": list(REQUIRED),
+                "RESUME": list(REQUIRED),
+                "PAUSE": ["RESEARCH_PG"],
+            },
+            "if": {
+                "properties": {"goal": {"enum": ["RECOVER", "PAUSE", "RESUME"]}},
+                "required": ["goal"],
+            },
+            "then": {"required": ["experiment"], "properties": {"experiment": {"type": "string"}}},
+        }
+    }
+    goal: Literal["DISCOVER", "RECOVER", "PAUSE", "RESUME"] = "DISCOVER"
+    experiment: Key | None = None
+    config: Options | None = None
+    allowedEffects: Effects = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check(self):
+        permits(self.allowedEffects)
+        normalize(self.config or {})
+        if self.goal != "DISCOVER" and not self.experiment:
+            raise ValueError("MISSING_EXPERIMENT")
+        return self
+
+
+class Commit(Model):
+    action: Literal["START", "PAUSE", "RESUME"]
+    experiment: Key
+    expected: Key
+    config: Config
+    allowedEffects: Effects
+
+    @model_validator(mode="after")
+    def check(self):
+        normalize(self.config)
+        if self.allowedEffects != (["RESEARCH_PG"] if self.action == "PAUSE" else list(REQUIRED)):
+            raise ValueError("EFFECT_OUTSIDE_GOAL")
+        return self
+
+
+class Call(Model):
+    tool: Literal["finance_flow_apply"]
+    args: Commit
+    effects: Effects
+
+
+class Resume(Model):
+    tool: Literal["finance_flow"]
+    args: Query
+    effects: tuple[Literal["READ"]]
+
+
+class Round(Model):
+    ordinal: int
+    action: Literal["REGISTER", "SAMPLE", "REFRESH"]
+    atMs: int
+    nextMs: int
+    screen: Key | None
+    total: int
+    eligible: int
+    selected: dict[str, str]
+    measured: list[str]
+    blocked: dict[str, list[str]]
+    ranked: list[str]
+    selection: Ranked | None
+    plan: Plan | None
+    opportunity: Key | None
+    rotation: str | None
+    reasons: list[str]
+
+
+Step = Literal[
+    "DENIED",
+    "START",
+    "PAUSED",
+    "VERSION",
+    "RECOVER",
+    "COMPLETE",
+    "WAIT",
+    "REFRESH",
+    "SAMPLE",
+    "REGISTER",
+]
+
+
+class Status(Model):
+    experiment: Key
+    revision: str
+    receipt: Key
+    sequence: int
+    config: Config
+    exists: bool
+    enabled: bool
+    cycles: int
+    nextMs: int | None
+    step: Step
+    state: Step | Literal["OFFERED"]
+    call: Call | None
+    missingEffects: Effects
+    reasons: list[str]
+    readbacks: list[Ledger | Recover]
+    resume: Resume
+    registered: list[Key]
+    last: Round | None
+    market: Scan | None
+    outcomes: dict[str, int]
+    unregistered: int
+    measuredSymbols: list[str]
+    rotationAttempts: list[str]
+    serviceEffects: Effects
+    eligibility: Literal["INCOMPLETE", "INSUFFICIENT", "REJECTED", "PAPER_ONLY"]
+    review: list[Key]
+    evidenceComplete: bool
+    credibility: Report
+    executionLedger: ExecutionLedger | None
+    financialWrites: Literal[False]
+    submissionAllowed: Literal[False]
+    timerActive: bool
+    mode: Literal["CONTINUOUS_L2_IOC_PAPER"] = "CONTINUOUS_L2_IOC_PAPER"
+    fundingIncluded: Literal[False] = False
+    enrollment: Literal["FREEZE_POLICY_RESCAN_EACH_ROUND"] = "FREEZE_POLICY_RESCAN_EACH_ROUND"
+    stress: Literal["DOUBLE_FEE_AND_ADVERSE_SPREAD_IMPACT_TIMING"] = (
+        "DOUBLE_FEE_AND_ADVERSE_SPREAD_IMPACT_TIMING"
+    )
+    sampleBasis: Literal["CLOSED_PREFIX_EXCLUDES_NO_ENTRY"] = "CLOSED_PREFIX_EXCLUDES_NO_ENTRY"
+    automaticRetryAdmissible: Literal[False] = False
+
+    @model_validator(mode="after")
+    def bound(self):
+        if self.experiment != self.resume.args.experiment or (self.call is not None) != (
+            self.state == "OFFERED"
+        ):
+            raise ValueError("FLOW_RESPONSE_MISMATCH")
+        if self.call:
+            a = self.call.args
+            if (a.experiment, a.expected, a.config, a.allowedEffects) != (
+                self.experiment,
+                self.receipt,
+                self.config,
+                self.call.effects,
+            ):
+                raise ValueError("FLOW_BINDING_MISMATCH")
+        return self
+
+
+class Result(Model):
+    version: Literal["finance.flow.v1"] = "finance.flow.v1"
+    result: Status | Failure
+
+
+def register_flow(server, request):
+    def execute(operation, q):
+        try:
+            data = q.model_dump(exclude_none=True)
+            response = request(operation, **data)
+            active = (
+                subprocess.run(
+                    ["systemctl", "is-active", "--quiet", "ordivon-capital-opportunities.timer"],
+                    timeout=3,
+                ).returncode
+                == 0
+            )
+            status = Status(**response, timerActive=active)
+            if q.experiment and q.experiment != status.experiment:
+                raise ValueError("FLOW_RESPONSE_MISMATCH")
+            if status.call and set(status.call.effects) - set(q.allowedEffects):
+                raise ValueError("FLOW_EFFECT_MISMATCH")
+            return Result(result=status)
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            code = str(error)
+            return Result(
+                result=Failure(reason=code if code.isidentifier() else "FLOW_READBACK_REQUIRED")
+            )
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+    def finance_flow(query: Query) -> Result:
+        return execute("flow", query)
+
+    @server.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        )
+    )
+    def finance_flow_apply(
+        action: Literal["START", "PAUSE", "RESUME"],
+        experiment: Key,
+        expected: Key,
+        config: Config,
+        allowedEffects: Effects,
+    ) -> Result:
+        return execute(
+            "flow_apply",
+            Commit(
+                action=action,
+                experiment=experiment,
+                expected=expected,
+                config=config,
+                allowedEffects=allowedEffects,
+            ),
+        )
