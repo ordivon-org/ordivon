@@ -232,12 +232,15 @@ def test_lost_lock_stops_claim_before_any_send():
     assert not v.sent
 
 
-def test_gateway_never_grants_authority_from_stream():
-    from ordivon_capital.applications.binance_usdm_gateway import BinanceGateway, authorized
+def test_gateway_never_grants_authority_from_stream(monkeypatch):
+    from ordivon_capital.applications.binance_usdm_gateway import BinanceGateway
 
     g = BinanceGateway.__new__(BinanceGateway)
     g.permit = None
-    assert not authorized()
+    g.bound = None
+    monkeypatch.setattr(
+        "ordivon_capital.applications.binance_usdm_gateway.live_cap", lambda _: D(0)
+    )
     with pytest.raises(ValueError, match="disabled"):
         g.preflight(opening, cancel=False, limit=D(1))
     for action in (g.send, g.cancel):
@@ -354,3 +357,76 @@ def test_terminal_receipt_checked_again_on_restart():
     with Session(DSN, scope, v) as s:
         with pytest.raises(ValueError, match="incomplete trade coverage"):
             s.recover()
+
+
+def test_live_mandate_requires_exact_local_binding_and_scope(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from ordivon_capital.governance import policy_decision as policy
+    from ordivon_capital.trading.usdm_protocol import SYMBOLS
+
+    root = Path(__file__).resolve().parents[1]
+    scope = json.loads((root / "config/execution_policy.json").read_text())["binanceUsdm"]
+    grant = tmp_path / "local.json"
+    account = tmp_path / "fixture"
+    monkeypatch.setattr(policy, "USDM_MANDATE", grant)
+
+    def check():
+        return policy.usdm_cap(root, account, SYMBOLS)
+
+    assert check() == 0
+    for mutation in (
+        {"riskQuote": "101"},
+        {"symbols": ["QQQUSDT"]},
+        {"executionLane": "NON_LIVE"},
+        {"orderSubmissionAdmission": "NOT_ADMITTED"},
+        {"transferAuthorized": True},
+        {"withdrawalAuthorized": True},
+        {"account": "other"},
+        {},
+    ):
+        grant.write_text(json.dumps(dict(binding=str(account), binanceUsdm={**scope, **mutation})))
+        assert check() == (0 if mutation else 100)
+    assert policy.usdm_cap(root, tmp_path / "other", SYMBOLS) == 0
+    grant.write_text("{")
+    assert check() == 0
+
+
+def test_shared_budget_marks_both_legs_and_never_compounds():
+    from ordivon_capital.risk.risk_limit_evaluation import opening_capacity
+
+    q = (Q, "LONG")
+    s = ("SPYUSDT", "SHORT")
+    u = ("UVXYUSDT", "LONG")
+    size = {q: D(".05"), s: D(".1"), u: D(1)}
+    entry = {q: D(600), s: D(400), u: D(10)}
+    mark = {q: D(560), s: D(420), u: D(10)}
+    assert opening_capacity(D(100), 0, size, entry, mark) == 16
+    assert opening_capacity(D(100), -100000000, size, entry, mark) == 15
+    assert opening_capacity(D(100), 1000000000, size, entry, mark) == 20
+    assert opening_capacity(D(100), -10000000000, {}, {}, {}) == 0
+
+
+@pg
+def test_restart_preserves_spent_budget_from_fee_and_funding():
+    from ordivon_capital.risk.risk_limit_evaluation import opening_capacity
+
+    key = uuid4().hex
+    v = Paper()
+    with Session(DSN, key, v) as s:
+        s.recover()
+        s.submit(opening)
+        v.now += 25
+        v.reports["go-1"] = Report("42", "EXPIRED", "0.02", [trade])
+        v.cash = "99.994"
+        v.rates = [fee]
+        v.positions = {(Q, "LONG"): D(".02")}
+        assert s.recover()["phase"] == "READY"
+    with Session(DSN, key, v) as s:
+        assert s.recover()["phase"] == "READY"
+        assert s.settled_minor == -600000
+        prices = {(Q, "LONG"): D("600")}
+        assert opening_capacity(s.limit, s.settled_minor, v.positions, prices, prices) == D(
+            "87.994"
+        )

@@ -123,6 +123,7 @@ Reason = Literal[
     "PROBE_FAILED",
     "NO_ACTION_SPECIFIC_PROBE",
     "GENERAL_ORDER_NOT_ADMITTED",
+    "SESSION_RECONCILIATION_REQUIRED",
     "PROVIDER_WRITER_UNBOUND",
     "EFFECT_VERIFIER_UNAVAILABLE",
     "WRITE_AUTHORITY_UNVERIFIED",
@@ -248,6 +249,9 @@ def finance_observe_account(
 
 
 class Reachability(BaseModel):
+    executionLane: str | None = None
+    orderSubmissionAdmission: str | None = None
+    standingCapQuote: str | None = None
     product: Product
     action: Action
     referenceSymbol: str | None
@@ -416,11 +420,25 @@ def finance_reachability(
         count = out.openOrderCount if action == "cancel_order" else out.algoOrderCount
         if count == 0:
             out.reasons.append("NO_OBSERVED_OPEN_ORDER")
-    if policy.generalOrderAdmission != "ADMITTED":
+    scoped = (
+        family == "usdm"
+        and symbol in policy.binanceUsdm.symbols
+        and action in ("open_long", "open_short", "close_long", "close_short", "cancel_order")
+    )
+    out.executionLane = policy.binanceUsdm.executionLane if scoped else policy.executionLane
+    out.orderSubmissionAdmission = (
+        policy.binanceUsdm.orderSubmissionAdmission if scoped else policy.generalOrderAdmission
+    )
+    out.standingCapQuote = policy.binanceUsdm.sharedRiskUSDT if scoped else policy.standingCapQuote
+    if out.orderSubmissionAdmission != "ADMITTED":
         out.reasons.append("GENERAL_ORDER_NOT_ADMITTED")
-    if not policy.providerWriterBound:
+    if scoped and out.orderSubmissionAdmission == "ADMITTED":
+        recovery = finance_usdm_recovery()
+        if not recovery.ownerPresent or recovery.phase != ("OPEN" if canceling else "READY"):
+            out.reasons.append("SESSION_RECONCILIATION_REQUIRED")
+    if not scoped and not policy.providerWriterBound:
         out.reasons.append("PROVIDER_WRITER_UNBOUND")
-    if policy.effectVerifier != "IMPLEMENTED_BOUND_CURRENT":
+    if not scoped and policy.effectVerifier != "IMPLEMENTED_BOUND_CURRENT":
         out.reasons.append("EFFECT_VERIFIER_UNAVAILABLE")
     if out.providerTradeFlag is False:
         out.reasons.append("TRADE_GRANT_DISABLED")
@@ -438,7 +456,7 @@ def finance_reachability(
         out.reasons.append("POSITION_SIDE_REQUIRED")
     if out.hedgeMode and out.positionSides is not None and action in ("close_long", "close_short"):
         out.hasInventoryOrPosition = action.split("_")[1].upper() in out.positionSides
-    if not closing and not canceling and quote_budget > Decimal(policy.standingCapQuote):
+    if not closing and not canceling and quote_budget > Decimal(out.standingCapQuote):
         out.reasons.append("ABOVE_STANDING_OWNER_CAP")
     spot_product = family == "spot" and product != "us_equity"
     if (

@@ -105,6 +105,8 @@ class WireTest(unittest.TestCase):
                         incomeType="FUNDING_FEE",
                     )
                 ]
+            elif route == "/fapi/v1/premiumIndex":
+                payload = dict(symbol=order.symbol, markPrice="100.00", time=200)
             elif route == "/fapi/v1/exchangeInfo":
                 payload = {
                     "symbols": [
@@ -118,6 +120,7 @@ class WireTest(unittest.TestCase):
                             orderTypes=["LIMIT"],
                             timeInForce=["IOC"],
                             filters=[
+                                dict(filterType="MIN_NOTIONAL", notional="5"),
                                 dict(
                                     filterType="LOT_SIZE", minQty=".01", maxQty="10", stepSize=".01"
                                 ),
@@ -141,7 +144,7 @@ class WireTest(unittest.TestCase):
 
         with (
             patch.object(g.api._session, "send", side_effect=respond),
-            patch.object(gateway, "authorized", return_value=True),
+            patch.object(gateway, "live_cap", return_value=Decimal("100")),
             patch.object(gateway, "probe_or_unavailable", return_value={}),
             patch.object(
                 gateway,
@@ -150,7 +153,21 @@ class WireTest(unittest.TestCase):
             ),
             patch.object(g, "snapshot", side_effect=lambda: g.checked),
         ):
-            g.preflight(order, cancel=False, limit=Decimal(1))
+            previous = g.checked
+            buy = Intent(order.symbol, "opening", "BUY", "LONG", "1.00", "100.00")
+            g.available = Decimal(100)
+            g.marks = {}
+            g.checked = Snapshot(200, "100", {}, set(), {})
+            g.preflight(buy, cancel=False, limit=Decimal(100), settled_minor=0)
+            with patch.object(gateway, "live_cap", return_value=Decimal(0)):
+                with self.assertRaisesRegex(ValueError, "authority"):
+                    g.send(buy)
+            with self.assertRaisesRegex(ValueError, "exhausted"):
+                g.preflight(buy, cancel=False, limit=Decimal(100), settled_minor=-1)
+            with self.assertRaisesRegex(ValueError, "mandate"):
+                g.preflight(buy, cancel=False, limit=Decimal(101), settled_minor=0)
+            g.checked = previous
+            g.preflight(order, cancel=False, limit=Decimal(1), settled_minor=-10000000000)
             g.send(order)
             with self.assertRaises(ValueError):
                 g.send(order)

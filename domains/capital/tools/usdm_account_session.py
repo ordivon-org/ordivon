@@ -18,7 +18,7 @@ def monitor(dsn, duration, attempts=3):
         phase = "BINDING"
         try:
             venue = BinanceGateway()
-            with Session(dsn, "binance-primary", venue, limit="1") as book:
+            with Session(dsn, "binance-primary", venue, limit="100") as book:
                 phase = "PRIVATE_STREAM"
                 with venue.stream():
                     phase = "SNAPSHOT"

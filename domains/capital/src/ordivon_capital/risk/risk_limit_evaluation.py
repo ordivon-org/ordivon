@@ -151,3 +151,23 @@ def evaluate_risk_limits(
         "checks": checks,
         "breachedChecks": breached,
     }
+
+
+def opening_capacity(
+    cap: Decimal, settled_minor: int, positions: dict, entries: dict, marks: dict
+) -> Decimal:
+    """One account-wide budget. Profits never raise the owner ceiling."""
+    if not cap.is_finite() or cap <= 0 or type(settled_minor) is not int:
+        raise ValueError("invalid risk budget")
+    gross = Decimal(0)
+    pnl = Decimal(settled_minor) / 100000000
+    for key, qty in positions.items():
+        _, leg = key
+        entry, mark = entries[key], marks[key]
+        if leg not in ("LONG", "SHORT") or not all(
+            v.is_finite() and v > 0 for v in (entry, mark, qty)
+        ):
+            raise ValueError("invalid position terms")
+        gross += qty * mark
+        pnl += qty * (mark - entry) * (1 if leg == "LONG" else -1)
+    return max(Decimal(0), cap + min(Decimal(0), pnl) - gross)

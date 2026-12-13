@@ -70,6 +70,30 @@ class FinanceReachabilityTest(unittest.TestCase):
                 reasons.append(result.reasons)
             self.assertEqual(*reasons)
 
+    def test_live_cap_is_specific_to_three_named_hedge_contracts(self):
+        with patch(
+            "ordivon_capital.governance.policy_decision.usdm_cap", return_value=Decimal(100)
+        ):
+            policy = finance.finance_discover()
+            self.assertEqual(policy.binanceUsdm.orderSubmissionAdmission, "ADMITTED")
+            self.assertTrue(policy.paperLaneAdmitted)
+            self.assertFalse(policy.transferAuthorized or policy.withdrawalAuthorized)
+            query = lambda n: finance.finance_reachability(
+                "equity_perp", "open_short", Decimal(n), symbol="QQQUSDT"
+            )
+            self.assertNotIn("GENERAL_ORDER_NOT_ADMITTED", query(100).reasons)
+            self.assertNotIn("ABOVE_STANDING_OWNER_CAP", query(100).reasons)
+            self.assertIn("ABOVE_STANDING_OWNER_CAP", query("100.01").reasons)
+            for product, symbol, action in [
+                ("spot", "QQQUSDT", "buy"),
+                ("usd_m", "BTCUSDT", "open_long"),
+                ("equity_perp", "QQQUSDT", "cancel_algo"),
+            ]:
+                self.assertIn(
+                    "GENERAL_ORDER_NOT_ADMITTED",
+                    finance.finance_reachability(product, action, symbol=symbol).reasons,
+                )
+
     def test_symbol_and_leg_scoping(self):
         self.assertEqual(
             finance.finance_reachability("equity_perp", "open").reasons, ["SYMBOL_REQUIRED"]

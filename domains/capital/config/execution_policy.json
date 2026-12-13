@@ -3,6 +3,21 @@
   "decisionImplementation": "LOCAL_DETERMINISTIC_PYTHON",
   "externalWritePolicyInputContract": "contracts/external-write-policy-input-v2.json",
   "kind": "ordivon.capital.governance.execution-policy",
-  "rule": "Bounded deterministic policy rules are evaluated directly in the canonical Python runtime; external financial writes remain fail-closed and not implemented.",
-  "schemaVersion": 2
+  "rule": "Default lane covers Paper and unscoped requests. Only a matching local Binance USD-M mandate admits the named live route.",
+  "schemaVersion": 2,
+  "binanceUsdm": {
+    "executionLane": "LIVE",
+    "orderSubmissionAdmission": "ADMITTED",
+    "account": "binance-primary",
+    "symbols": [
+      "QQQUSDT",
+      "SPYUSDT",
+      "UVXYUSDT"
+    ],
+    "orderType": "HEDGE_LIMIT_IOC",
+    "riskQuote": "100",
+    "asset": "USDT",
+    "transferAuthorized": false,
+    "withdrawalAuthorized": false
+  }
 }

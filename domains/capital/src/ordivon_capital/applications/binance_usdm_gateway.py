@@ -12,8 +12,9 @@ from websockets.protocol import State
 from websockets.sync.client import connect
 
 from ordivon_capital.binance_sdk import unwrap_sdk_oneof
-from ordivon_capital.governance.policy_decision import evaluate_execution_policy
+from ordivon_capital.governance.policy_decision import usdm_cap
 from ordivon_capital.governance.session_clock import ROOT, SessionClock, routes
+from ordivon_capital.risk.risk_limit_evaluation import opening_capacity
 from ordivon_capital.trading.binance_key_permission import (
     account_binding,
     permission_facts,
@@ -38,15 +39,10 @@ def data(response):
     return unwrap_sdk_oneof(response.data())
 
 
-def authorized():
-    cfg = json.loads((ROOT / "config/live_test_account_policy.json").read_text())
-    decision = evaluate_execution_policy(ROOT, ROOT / "config/execution_policy.json")
-    return (
-        decision["allowExternalWrite"]
-        and cfg["orderSubmissionAllowed"] is True
-        and cfg["productionTradingAuthorized"] is True
-        and cfg["orderSubmissionAdmission"] == "ADMITTED"
-    )
+def live_cap(binding):
+    if binding != account_binding(ROOT):
+        return D(0)
+    return usdm_cap(ROOT, binding, SYMBOLS)
 
 
 def check_rules(order, record):
@@ -160,6 +156,7 @@ class BinanceGateway:
         self.can_trade = cfg["can_trade"]
         positions = {}
         entries = {}
+        self.marks = {}
         for row in data(self.api.position_information_v3(recv_window=5000)):
             qty = decimal(row["position_amt"])
             if qty:
@@ -170,6 +167,7 @@ class BinanceGateway:
                 )
                 positions[row["symbol"], leg] = abs(qty)
                 entries[row["symbol"], leg] = decimal(row["entry_price"])
+                self.marks[row["symbol"], leg] = decimal(row["mark_price"])
         orders = {
             (r["symbol"], r["client_order_id"])
             for r in data(self.api.current_all_open_orders(recv_window=5000))
@@ -264,15 +262,11 @@ class BinanceGateway:
             str(row["order_id"]), row["status"], row["executed_qty"], [Fill.rest(t) for t in rows]
         )
 
-    def preflight(self, order: Intent, *, cancel, limit):
+    def preflight(self, order: Intent, *, cancel, limit, settled_minor=None):
         self.permit = None
-        require(authorized(), "external writes disabled")
+        cap = live_cap(self.bound)
+        require(cap > 0 and order.symbol in SYMBOLS, "external writes disabled")
         require(self.clock_ok() and self.checked is not None, "stale private state")
-        cap = decimal(
-            json.loads((ROOT / "config/live_test_account_policy.json").read_text())[
-                "maxTestNotionalQuote"
-            ]
-        )
         if not cancel and order.opening:
             require(
                 limit <= cap and decimal(order.quantity) * decimal(order.price) <= limit,
@@ -303,9 +297,21 @@ class BinanceGateway:
         if cancel:
             require((order.symbol, order.cid) in fresh.open_orders, "order no longer open")
         elif order.opening:
+            price = data(self.api.mark_price(symbol=order.symbol))
+            mark = decimal(price["mark_price"])
             require(
-                not fresh.open_orders
-                and self.available >= decimal(order.price) * decimal(order.quantity),
+                price["symbol"] == order.symbol
+                and mark > 0
+                and abs(price["time"] - fresh.ts) <= 5000,
+                "invalid mark",
+            )
+            cost = max(mark, decimal(order.price)) * decimal(order.quantity)
+            remaining = opening_capacity(
+                limit, settled_minor, fresh.positions, fresh.entries, self.marks
+            )
+            require(cost <= remaining, "shared risk budget exhausted")
+            require(
+                not fresh.open_orders and self.available >= cost,
                 "insufficient collateral",
             )
         else:
@@ -313,7 +319,7 @@ class BinanceGateway:
                 fresh.positions.get((order.symbol, order.leg), D(0)) >= decimal(order.quantity),
                 "close exceeds position",
             )
-        self.permit = (order, cancel, time.monotonic())
+        self.permit = (order, cancel, time.monotonic(), cap)
 
     def _consume(self, order, cancel):
         permit, self.permit = self.permit, None
@@ -323,7 +329,7 @@ class BinanceGateway:
             and time.monotonic() - permit[2] < 2
             and self.clock_ok()
             and self.checked is not None
-            and authorized(),
+            and live_cap(self.bound) == permit[3],
             "order has no current dispatch authority",
         )
 

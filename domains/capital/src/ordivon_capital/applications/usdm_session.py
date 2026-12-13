@@ -468,6 +468,7 @@ class Session:
             )
 
         self.positions, view = self._atomic(settle)
+        self.settled_minor = view["realized_minor"] + view["funding_minor"] - view["fees_minor"]
         self.open = opened
         self.phase = view["phase"]
         return view
@@ -495,9 +496,16 @@ class Session:
 
         require(self.venue.clock_ok(), "stale session clock")
         if self.live:
-            self.venue.preflight(order, cancel=cancel, limit=self.limit)
+            self.venue.preflight(
+                order, cancel=cancel, limit=self.limit, settled_minor=self.settled_minor
+            )
         self.phase = "RECONCILE"
-        self._atomic(claim)
+        try:
+            self._atomic(claim)
+        except BaseException:
+            if self.live:
+                self.venue.permit = None
+            raise
         try:
             (self.venue.cancel if cancel else self.venue.send)(order)
         except Exception:

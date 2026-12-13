@@ -38,7 +38,19 @@ def finance_clock_refresh() -> ClockEvidence:
     return ClockEvidence(**clock.evidence)
 
 
+class UsdmPolicy(BaseModel):
+    executionLane: Literal["LIVE", "NON_LIVE"]
+    orderSubmissionAdmission: Literal["ADMITTED", "NOT_ADMITTED"]
+    account: Literal["binance-primary"] = "binance-primary"
+    symbols: list[str]
+    orderType: Literal["HEDGE_LIMIT_IOC"] = "HEDGE_LIMIT_IOC"
+    sharedRiskUSDT: str
+    transferAuthorized: Literal[False] = False
+    withdrawalAuthorized: Literal[False] = False
+
+
 class EffectPolicy(BaseModel):
+    binanceUsdm: UsdmPolicy
     spotPaperStream: str
     paperEffect: Literal["SIMULATED_ONLY"]
     sessionClock: Literal["FRESH", "RECHECK_REQUIRED", "UNKNOWN"]
@@ -59,15 +71,22 @@ class EffectPolicy(BaseModel):
 
 
 def effect_policy(root: Path) -> EffectPolicy:
-    from ordivon_capital.governance.policy_decision import evaluate_execution_policy
+    from ordivon_capital.governance.policy_decision import evaluate_execution_policy, usdm_cap
     from ordivon_capital.trading.binance_key_permission import account_binding
+    from ordivon_capital.trading.usdm_protocol import SYMBOLS
 
-    account_binding(root)
+    cap = usdm_cap(root, account_binding(root), SYMBOLS)
 
     p = json.loads((root / "config/live_test_account_policy.json").read_text())
     governance = evaluate_execution_policy(root, root / "config/execution_policy.json")
     timing = "FRESH" if current_clock().valid() else "RECHECK_REQUIRED"
     return EffectPolicy(
+        binanceUsdm=UsdmPolicy(
+            executionLane="LIVE" if cap else "NON_LIVE",
+            orderSubmissionAdmission="ADMITTED" if cap else "NOT_ADMITTED",
+            symbols=sorted(SYMBOLS),
+            sharedRiskUSDT=str(cap),
+        ),
         sessionClock=timing,
         spotPaperStream="finance-eth-spot-hourly-v1",
         paperEffect="SIMULATED_ONLY",
