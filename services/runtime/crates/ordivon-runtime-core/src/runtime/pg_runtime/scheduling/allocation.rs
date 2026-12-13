@@ -93,11 +93,8 @@ impl PgRuntime {
                 unspent_native_allocation(&group, &resources)
                     .map_err(|e| e.with_operation_id(&a.job_id))?
             };
-            // Until a qualified JobObject usage read is available, reserve the
-            // whole existing request; conservative double-counting is not
-            // an assertion of zero Windows usage or a new capacity authority.
             #[cfg(windows)]
-            let (memory, pids) = (resources.memory_bytes, u64::from(resources.pids));
+            let (memory, pids) = super::native_capacity::unspent_windows_allocation(&resources);
             unspent_memory = unspent_memory.saturating_add(memory);
             unspent_pids = unspent_pids.saturating_add(pids);
         }

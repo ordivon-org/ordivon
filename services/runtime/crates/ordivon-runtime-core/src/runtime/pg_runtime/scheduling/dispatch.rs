@@ -182,6 +182,12 @@ pub(super) fn observe_active_preflight(
         let attempt_id: String = row.get(2);
         let workspace_id: String = row.get(4);
         preflight.active_attempts.insert(attempt_id);
+        #[cfg(windows)]
+        {
+            let (memory, pids) = super::native_capacity::unspent_windows_allocation(&r);
+            preflight.unspent_memory = preflight.unspent_memory.saturating_add(memory);
+            preflight.unspent_pids = preflight.unspent_pids.saturating_add(pids);
+        }
         if let Some(id) = &r.exclusive_gpu_uuid {
             preflight.gpu_leases.insert(id.clone());
         }

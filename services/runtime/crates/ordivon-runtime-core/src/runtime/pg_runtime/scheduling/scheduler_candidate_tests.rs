@@ -219,14 +219,14 @@ fn preflight_accounts_for_new_claims_not_yet_visible_in_native_snapshot() {
     let mut preflight = SchedulerPreflight::default();
     assert!(preflight.allows(&first, &node));
     assert!(preflight.record_allocation(&first));
-    assert_eq!(preflight.newly_reserved_memory, 600 * 1024 * 1024);
+    assert_eq!(preflight.unspent_memory, 600 * 1024 * 1024);
     // No second PG claim/cgroup scan for a capacity estimate already
     // contradicted by allocations made since the OS snapshot.
     assert!(!preflight.allows(&second, &node));
     // An already admitted Attempt must still resume idempotently.
     assert!(preflight.allows(&first, &node));
     assert!(!preflight.record_allocation(&first));
-    assert_eq!(preflight.newly_reserved_memory, 600 * 1024 * 1024);
+    assert_eq!(preflight.unspent_memory, 600 * 1024 * 1024);
 
     let mut fresh = SchedulerPreflight::default();
     fresh.active_attempts.insert(first.attempt_id.clone());
@@ -248,11 +248,11 @@ fn preflight_accounts_for_unobserved_pid_reservations() {
     let mut preflight = SchedulerPreflight::default();
     assert!(preflight.allows(&first, &node));
     assert!(preflight.record_allocation(&first));
-    assert_eq!(preflight.newly_reserved_pids, 6_000);
+    assert_eq!(preflight.unspent_pids, 6_000);
     assert!(!preflight.allows(&second, &node));
     assert!(preflight.allows(&first, &node));
     assert!(!preflight.record_allocation(&first));
-    assert_eq!(preflight.newly_reserved_pids, 6_000);
+    assert_eq!(preflight.unspent_pids, 6_000);
 }
 
 #[test]
@@ -458,6 +458,61 @@ fn native_pg_scheduling_uses_current_attempt_not_highest_attempt_number() {
     assert_eq!(missing.get::<_, Option<String>>(6), None);
     assert_eq!(missing.get::<_, Option<i64>>(7), None);
     assert_eq!(missing.get::<_, Option<i64>>(8), None);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires explicit disposable ORDIVON_PG_TEST_DSN"]
+fn windows_preflight_respects_active_pg_memory_and_recovers() {
+    use crate::resource_scheduling::{CapacityBlocker, PreflightBlocker};
+    let dsn = std::env::var("ORDIVON_PG_TEST_DSN").unwrap();
+    let client = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
+    let mut db = PgAdmissionStore { client };
+    db.client.batch_execute(
+        "CREATE TEMP TABLE jobs(job_id text PRIMARY KEY,workspace_id text);
+         CREATE TEMP TABLE attempts(attempt_id text PRIMARY KEY,job_id text);
+         CREATE TEMP TABLE job_allocations(attempt_id text PRIMARY KEY,owner text,resources_json text,workspace_access_json text,state text);
+         INSERT INTO jobs VALUES ('job-0','other');
+         INSERT INTO attempts VALUES ('attempt-0','job-0');"
+    ).unwrap();
+    let mut n = realistic_node();
+    n.kernel_low_memory = Some(false);
+    n.pids_available = None;
+    n.pid_capacity = None;
+    let pending = candidate("pending", 0, 1);
+    let r = &pending.spec.resources;
+    let reserve = n.memory_total_bytes / 20;
+    n.memory_available_bytes = reserve + 2 * r.memory_bytes - 1;
+    let access = serde_json::to_string(&WorkspaceAccess::default()).unwrap();
+    db.client
+        .execute(
+            "INSERT INTO job_allocations VALUES ('attempt-0','other',$1,$2,'active')",
+            &[&serde_json::to_string(r).unwrap(), &access],
+        )
+        .unwrap();
+    let (mut p, usage) = dispatch::observe_active_preflight(&mut db).unwrap();
+    assert_eq!(usage["other"].1, r.memory_bytes);
+    let claim = n.capacity_decision(r.cpu_millis.into(), r, r.memory_bytes, 0);
+    assert!(matches!(claim, Err(CapacityBlocker::Fit(_))));
+    assert_eq!(
+        p.decision(&pending, &n),
+        claim.map_err(PreflightBlocker::Capacity)
+    );
+    assert!(p.allows(&candidate("other", 0, 0), &n));
+    n.memory_available_bytes += 1;
+    n.kernel_low_memory = Some(true);
+    assert!(!p.allows(&pending, &n));
+    n.kernel_low_memory = Some(false);
+    assert!(p.allows(&pending, &n));
+    assert!(p.record_allocation(&pending));
+    assert!(!p.record_allocation(&pending));
+    assert_eq!(p.unspent_memory, 2 * r.memory_bytes);
+    db.client
+        .execute("UPDATE job_allocations SET state='released'", &[])
+        .unwrap();
+    n.memory_available_bytes -= 1;
+    let (released, _) = dispatch::observe_active_preflight(&mut db).unwrap();
+    assert!(released.allows(&pending, &n));
 }
 
 #[test]

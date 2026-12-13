@@ -24,12 +24,11 @@ pub(super) struct PendingCandidate {
 #[derive(Default)]
 pub(super) struct SchedulerPreflight {
     pub(super) reserved_cpu: u64,
-    // Claims made after the single native node observation this scheduling
-    // pass are not yet reflected in MemAvailable / pids.current. Existing
-    // allocations are already included in that OS observation and must not
-    // be charged again here.
-    pub(super) newly_reserved_memory: u64,
-    pub(super) newly_reserved_pids: u64,
+    // New claims are not yet reflected in the native snapshot. Windows also
+    // charges active PG reservations in full, matching claim_resources. Linux
+    // reads per-cgroup usage only under the authoritative transaction.
+    pub(super) unspent_memory: u64,
+    pub(super) unspent_pids: u64,
     pub(super) active_attempts: BTreeSet<String>,
     pub(super) leases: BTreeMap<String, Vec<WorkspaceAccess>>,
     pub(super) gpu_leases: BTreeSet<String>,
@@ -60,8 +59,8 @@ impl SchedulerPreflight {
         node.capacity_decision(
             self.reserved_cpu,
             &candidate.spec.resources,
-            self.newly_reserved_memory,
-            self.newly_reserved_pids,
+            self.unspent_memory,
+            self.unspent_pids,
         )
         .map_err(PreflightBlocker::Capacity)?;
         if self
@@ -103,11 +102,11 @@ impl SchedulerPreflight {
         self.reserved_cpu = self
             .reserved_cpu
             .saturating_add(u64::from(candidate.spec.resources.cpu_millis));
-        self.newly_reserved_memory = self
-            .newly_reserved_memory
+        self.unspent_memory = self
+            .unspent_memory
             .saturating_add(candidate.spec.resources.memory_bytes);
-        self.newly_reserved_pids = self
-            .newly_reserved_pids
+        self.unspent_pids = self
+            .unspent_pids
             .saturating_add(u64::from(candidate.spec.resources.pids));
         self.leases
             .entry(candidate.workspace_id.clone())
@@ -334,15 +333,15 @@ mod property_tests {
             prop_assert!(preflight.record_allocation(&candidate));
             let before = (
                 preflight.reserved_cpu,
-                preflight.newly_reserved_memory,
-                preflight.newly_reserved_pids,
+                preflight.unspent_memory,
+                preflight.unspent_pids,
             );
             prop_assert!(!preflight.record_allocation(&candidate));
             prop_assert_eq!(
                 (
                     preflight.reserved_cpu,
-                    preflight.newly_reserved_memory,
-                    preflight.newly_reserved_pids,
+                    preflight.unspent_memory,
+                    preflight.unspent_pids,
                 ),
                 before
             );
@@ -417,12 +416,12 @@ mod property_tests {
                 }
             }
             prop_assert_eq!(preflight.reserved_cpu, cpu);
-            prop_assert_eq!(preflight.newly_reserved_memory, memory);
-            prop_assert_eq!(preflight.newly_reserved_pids, pids);
+            prop_assert_eq!(preflight.unspent_memory, memory);
+            prop_assert_eq!(preflight.unspent_pids, pids);
             prop_assert!(preflight.reserved_cpu <= node.cpu_millis);
-            prop_assert!(preflight.newly_reserved_memory <= node.memory_available_bytes);
+            prop_assert!(preflight.unspent_memory <= node.memory_available_bytes);
             if let Some(available) = node.pids_available {
-                prop_assert!(preflight.newly_reserved_pids <= available);
+                prop_assert!(preflight.unspent_pids <= available);
             }
         }
 
