@@ -150,7 +150,9 @@ def request(operation, **params):
 
 def register_tape(server):
     from finance_next_mcp import register_next
+    from finance_signal_mcp import register_signal
 
+    register_signal(server, request)
     register_next(server, request)
     register_universe(server, request)
     register_opportunities(server, request)

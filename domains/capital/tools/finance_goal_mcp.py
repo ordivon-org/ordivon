@@ -2,11 +2,12 @@
 
 from typing import Annotated, Literal
 
-from finance_lab_mcp import Hypothesis, Key, Phase, request
+from finance_lab_mcp import Hypothesis, Key, Phase, ProgramInput, request
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field, model_validator
 
 from ordivon_capital.research.freeze_evidence import Source
+from ordivon_capital.research.independent_windows import Attestation
 from ordivon_capital.research.paper_goal import WRITE, Effect, Step, Target, effects
 from ordivon_capital.research.paper_intent import Intent
 from ordivon_capital.research.perp_experiment import FORWARD
@@ -28,9 +29,53 @@ class Query(Model):
             ],
             "if": {"properties": {"target": {"const": "PAPER"}}},
             "then": {"properties": {"closedDays": {"const": 1}}},
+            "allOf": [
+                {
+                    "if": {"required": ["program"], "properties": {"program": {"type": "object"}}},
+                    "then": {
+                        "required": ["hypothesis"],
+                        "properties": {"hypothesis": {"const": "PROGRAM_V1"}},
+                    },
+                },
+                {
+                    "if": {
+                        "required": ["hypothesis"],
+                        "properties": {"hypothesis": {"const": "PROGRAM_V1"}},
+                    },
+                    "then": {
+                        "anyOf": [
+                            {"required": [k], "properties": {k: {"type": t}}}
+                            for k, t in (("program", "object"), ("experiment", "string"))
+                        ]
+                    },
+                },
+            ],
+            "x-program": {
+                "notation": "POSTFIX",
+                "input": "CLOSED_HOURLY_CLOSE",
+                "finalStackDepth": 1,
+                "arity": {
+                    "ABOVE": 0,
+                    "BELOW": 0,
+                    "BREAK_HIGH": 0,
+                    "BREAK_LOW": 0,
+                    "Z_ABOVE": 0,
+                    "Z_BELOW": 0,
+                    "NOT": 1,
+                    "AND": 2,
+                    "OR": 2,
+                },
+                "comparison": "STRICT",
+                "deviation": {"ddof": 0, "includeCurrent": True},
+                "breakoutIncludesCurrent": False,
+                "warmup": "FLAT_UNTIL_ALL_WINDOWS",
+                "rebalance": "(i+1)%rebalanceHours==0",
+                "indexOrigin": 0,
+            },
         }
     }
     hypothesis: Hypothesis | None = None
+    program: ProgramInput | None = None
     experiment: Key | None = None
     target: Target
     allowedEffects: list[Effect] = Field(
@@ -40,6 +85,10 @@ class Query(Model):
 
     @model_validator(mode="after")
     def validate_goal(self):
+        if self.hypothesis == Hypothesis.PROGRAM and self.program is None and not self.experiment:
+            raise ValueError("MISSING_PROGRAM")
+        if self.hypothesis != Hypothesis.PROGRAM and self.program is not None:
+            raise ValueError("UNEXPECTED_PROGRAM")
         if not (self.hypothesis or self.experiment):
             raise ValueError("MISSING_SUBJECT")
         if len(set(self.allowedEffects)) != len(self.allowedEffects):
@@ -60,6 +109,7 @@ class Resume(Model):
 
 
 class ProposeArgs(Model):
+    program: ProgramInput | None = None
     hypothesis: Hypothesis
     expected_experiment: Key
 
@@ -111,6 +161,12 @@ class Distribution(Model):
     effects: tuple[Literal["READ"]] = ("READ",)
 
 
+class Signals(Model):
+    tool: Literal["finance_signal"] = "finance_signal"
+    args: Experiment
+    effects: tuple[Literal["READ"]] = ("READ",)
+
+
 class Plan(Model):
     dispatchField: Literal["call"] = "call"
     metricsTradesUnit: Literal["NONZERO_QUANTITY_CHANGE"] = "NONZERO_QUANTITY_CHANGE"
@@ -144,6 +200,7 @@ class Plan(Model):
     snapshotDigest: Key | None
     modelDigest: Key | None
     replayMatched: bool
+    independent: Attestation | None = None
     dataSource: Source | None
     validationSeal: Key | None
     testSeal: Key | None
@@ -155,7 +212,7 @@ class Plan(Model):
     submissionAllowed: Literal[False]
     automaticRetryAdmissible: Literal[False]
 
-    readbacks: list[Inspect | Distribution]
+    readbacks: list[Inspect | Distribution | Signals]
 
     @model_validator(mode="after")
     def bound(self):
@@ -184,6 +241,7 @@ class Plan(Model):
                     step == Step.PROPOSE
                     and args.expected_experiment == self.experiment
                     and args.hypothesis == self.hypothesis
+                    and args.program == q.program
                 )
             else:
                 valid = (args.experiment, args.expected) == (self.experiment, self.receipt)
@@ -236,13 +294,15 @@ def register_goal(server):
         except ValueError as exc:
             return Result(result=Failure(reason=str(exc)))
         subject = Experiment(experiment=raw["experiment"])
-        links: list[Inspect | Distribution] = []
+        links: list[Inspect | Distribution | Signals] = []
         if raw["receipt"]:
             links.append(Inspect(tool="finance_lab_status", args=subject))
         if raw["replayMatched"]:
             links.append(Inspect(tool="finance_lab_replay", args=subject))
             for window in ("validation", "historicalOOS"):
                 links.append(Distribution(args=Book(experiment=subject.experiment, window=window)))
+        if raw["phase"] == Phase.PAPER:
+            links.append(Signals(args=subject))
         if raw["ledgerDigest"]:
             links.append(Distribution(args=Book(experiment=subject.experiment)))
         plan = Plan(**raw, readbacks=links)
@@ -252,6 +312,7 @@ def register_goal(server):
             != (query.target, query.closedDays, query.allowedEffects)
             or (query.experiment and query.experiment != q.experiment)
             or (query.hypothesis and query.hypothesis != q.hypothesis)
+            or (query.program is not None and query.program != q.program)
         ):
             raise ValueError("GOAL_BINDING_MISMATCH")
         return Result(result=plan)

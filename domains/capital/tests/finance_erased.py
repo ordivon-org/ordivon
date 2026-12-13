@@ -7,6 +7,11 @@ from mcp.types import CallToolResult
 
 NAMES = (
     "finance_goal",
+    "finance_signal",
+    "finance_signal_register",
+    "finance_opportunity_status",
+    "finance_opportunity_settle",
+    "finance_next",
     "finance_lab_propose",
     "finance_lab_advance",
     "finance_lab_status",
@@ -56,6 +61,8 @@ async def dispatch(server, request):
     if "args" not in request:
         return erase(dict(inputSchema=tool.input_schema, outputSchema=tool.output_schema))
     args = request["args"]
+    if tool.name == "finance_next" and args.get("query", {}).get("goal") != "RECOVER":
+        raise ValueError("NOT_IN_SURFACE")
     if args.get("action") == "REVIEW_LIVE":
         raise ValueError("NOT_IN_SURFACE")
     Validator(erase(tool.input_schema)).validate(args)

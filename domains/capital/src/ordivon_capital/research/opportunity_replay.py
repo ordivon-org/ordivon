@@ -56,7 +56,9 @@ def _replay(spec, panel, record, model, source):
         paths[s] = (
             rate,
             size,
-            targets(spec["hypothesis"], panel[s][: last + 1], model.get(s), rate),
+            targets(
+                spec.get("program", spec["hypothesis"]), panel[s][: last + 1], model.get(s), rate
+            ),
         )
     active = {}
     orders = []

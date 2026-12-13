@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
+from ordivon_capital.research import strategy_program as lang
 from ordivon_capital.research.freeze_evidence import DataEvidence
+from ordivon_capital.research.independent_windows import Attestation
 from ordivon_capital.research.perp_experiment import (
     EDGES,
     FORWARD,
@@ -26,6 +28,9 @@ from ordivon_capital.research.perp_experiment import (
 
 ROOT = Path(__file__).resolve().parents[1]
 Key = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
+
+
+ProgramInput = Annotated[lang.Program, BeforeValidator(lang.normalize)]
 
 
 class Edge(BaseModel):
@@ -81,6 +86,8 @@ class Index(BaseModel):
 
 
 class Experiment(Entry):
+    program: lang.Program | None = None
+    programDigest: Key | None = None
     dataEvidence: DataEvidence | None = None
     protocol: Literal["finance.experiment.v1"] | None = None
     validationSeal: Key | None = None
@@ -139,6 +146,7 @@ class Breakdown(BaseModel):
 
 
 class Audit(Entry):
+    independent: Attestation
     hypothesis: Hypothesis
     revision: str
     currentRevision: str
@@ -235,6 +243,7 @@ def register_lab(server):
         return Catalog(
             universe=UNIVERSE,
             hypotheses={
+                Hypothesis.PROGRAM: "PROGRAM_V1",
                 Hypothesis.RIDGE: "Six-hour standardized return features predict subsequent direction above two-sided costs. Train-only ridge.",
                 Hypothesis.CHANNEL: "72h breakouts persist until a 24h channel exit.",
                 Hypothesis.REVERT: "Two-sigma deviations from a 24h window reverse over six hours.",
@@ -262,13 +271,16 @@ def register_lab(server):
 
     @server.tool(annotations=commit)
     def finance_lab_propose(
-        hypothesis: Hypothesis, expected_experiment: Key | None = None
+        hypothesis: Hypothesis,
+        expected_experiment: Key | None = None,
+        program: ProgramInput | None = None,
     ) -> Experiment:
         """Precommit one family over the three contracts. Same family, revision and UTC cut resume the same experiment."""
         return Experiment(
             **request(
                 "propose",
                 hypothesis=hypothesis,
+                **({"program": program} if program is not None else {}),
                 **({"expected_experiment": expected_experiment} if expected_experiment else {}),
             )
         )

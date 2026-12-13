@@ -22,6 +22,7 @@ class Hypothesis(StrEnum):
     CHANNEL = "BREAKOUT_72H"
     REVERT = "REVERSAL_24H"
     CURRENT = BENCHMARK
+    PROGRAM = "PROGRAM_V1"
 
 
 class Phase(StrEnum):
@@ -127,6 +128,10 @@ def fit(hypothesis, panel):
 
 
 def targets(strategy, rows, model, fee):
+    if isinstance(strategy, dict):
+        from ordivon_capital.research import strategy_program
+
+        return strategy_program.targets(strategy, rows)
     if strategy == "HOLD":
         return [1] * len(rows)
     prices = [D(row[2]) for row in rows]

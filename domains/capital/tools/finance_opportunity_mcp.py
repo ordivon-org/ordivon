@@ -24,6 +24,7 @@ from ordivon_capital.research.ioc_journal import ExecutionLedger
 from ordivon_capital.research.opportunity import Side, Window
 from ordivon_capital.research.opportunity_execution import Plan
 from ordivon_capital.research.opportunity_resume import ResumeAction, decision
+from ordivon_capital.research.signal_admission import SignalProof
 
 Key = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
 Amount = Annotated[str, Field(pattern=r"^[0-9]{1,12}(\.[0-9]{1,8})?$")]
@@ -41,6 +42,7 @@ class IOCEvidence(Replay):
 
 
 class Registration(BaseModel, extra="allow"):
+    signalProof: SignalProof | None = None
     window: Literal["executionPaper"] = "executionPaper"
     experiment: Key
     opportunity: Key

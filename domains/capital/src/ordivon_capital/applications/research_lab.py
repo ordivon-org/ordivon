@@ -16,6 +16,7 @@ from ordivon_capital.applications.equity_perp_paper_product import RunConfig
 from ordivon_capital.markets.equity_perp_paper_feed import BinancePerpPublic
 from ordivon_capital.research import experiment_gate as gate
 from ordivon_capital.research import freeze_evidence as frozen
+from ordivon_capital.research import independent_windows, strategy_program
 from ordivon_capital.research.experiment_protocol import freeze_experiment_plan
 from ordivon_capital.research.perp_experiment import (
     DAY,
@@ -104,6 +105,9 @@ def contract():
         "src/ordivon_capital/applications/equity_perp_paper_product.py",
         "src/ordivon_capital/markets/equity_perp_product.py",
         "src/ordivon_capital/trading/usdm_protocol.py",
+        "src/ordivon_capital/research/strategy_program.py",
+        "src/ordivon_capital/research/strategy_oracle.py",
+        "src/ordivon_capital/research/independent_windows.py",
         gate.SOURCE_FILE,
         "src/ordivon_capital/research/experiment_rules.py",
     )
@@ -116,9 +120,17 @@ def contract():
     )
 
 
-def proposal(hypothesis, now, revision):
+def proposal(hypothesis, now, revision, *, program=None):
+    extra = {}
+    if hypothesis == Hypothesis.PROGRAM:
+        require(program is not None, "MISSING_PROGRAM")
+        frozen_program = strategy_program.normalize(program)
+        extra = dict(program=frozen_program, programDigest=digest(frozen_program))
+    else:
+        require(program is None, "UNEXPECTED_PROGRAM")
     spec = contract()
     return dict(
+        **extra,
         protocol=gate.VERSION,
         hypothesis=Hypothesis(hypothesis).value,
         cut=now // DAY * DAY,
@@ -140,7 +152,8 @@ def freeze_plan(spec, panel, accepted, source=frozen.PUBLIC):
         dict(
             schemaVersion=1,
             kind="ordivon.capital.research.plan",
-            hypothesisId=spec["hypothesis"],
+            hypothesisId=spec["hypothesis"]
+            + (":" + spec["programDigest"] if "programDigest" in spec else ""),
             effectBoundary="RESEARCH_ONLY",
             frozenAt=stamp(accepted),
             codeRevision=spec["revision"],
@@ -271,6 +284,8 @@ def checkpoint(rows, extra=()):
     )
     if "protocol" in spec:
         result["protocol"] = spec["protocol"]
+        if "program" in spec:
+            result.update(programDigest=spec["programDigest"], program=spec["program"])
         if len(data) > 2:
             result["validationSeal"] = data[2]["validationSeal"]
         if len(data) > 3:
@@ -386,7 +401,7 @@ def reproduce(rows):
     require(snap["snapshotDigest"] == digest(snap["panel"]), "SNAPSHOT_CHANGED")
     validate_panel(snap["panel"], spec["cut"] - HISTORY * DAY, HISTORY)
     config = spec["contract"]["configs"]
-    family = spec["hypothesis"]
+    family = spec.get("program", spec["hypothesis"])
     model = data[2]["model"]
     v, t = replay(snap["panel"], config, family, model)
     require(
@@ -408,6 +423,7 @@ def reproduce(rows):
                     == record["metrics"],
                     "PAPER_MISMATCH",
                 )
+    independent_windows.attest(rows)
     return gate.proof(rows[0][2]["experiment"], rows[-1][1], t)
 
 
@@ -440,7 +456,7 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
         "CONTRACT_CHANGED",
     )
     config = spec["contract"]["configs"]
-    family = spec["hypothesis"]
+    family = spec.get("program", spec["hypothesis"])
     verify_obs(rows)
     if action == Action.FREEZE:
         require(now // DAY * DAY == spec["cut"], "EXPIRED_CUT_PROPOSE_TODAY")
@@ -459,12 +475,15 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
     snap = data[1]
     history = snap["panel"]
     if action == Action.VALIDATE:
-        return Phase.VALIDATED, validation_record(history, config, family, rows[1][1])
+        record = validation_record(history, config, family, rows[1][1])
+        independent_windows.check(spec, history, record["metrics"], record["model"])
+        return Phase.VALIDATED, record
     model = data[2]["model"]
     if action == Action.TEST:
         expected = validation_record(history, config, family, rows[1][1])
         require(digest(expected) == digest(data[2]), "VALIDATION_REPLAY_MISMATCH")
         metrics = evaluate(history, config, family, model, VALID, HISTORY)
+        independent_windows.check(spec, history, metrics, model)
         reasons = verdict(data[2]["metrics"], metrics)
         return (Phase.ELIMINATED if reasons else Phase.OOS_PASSED), dict(
             metrics=metrics, reasons=reasons, testSeal=gate.test_seal(rows[2][1], metrics, reasons)
@@ -490,6 +509,7 @@ def advance(rows, action, now, live_checks=None, archived_proof=None):
         metrics = evaluate(
             panel, config, family, model, HISTORY + offset, HISTORY + offset + elapsed
         )
+        independent_windows.check(spec, panel, metrics, model)
         reasons = verdict(data[3]["metrics"], metrics) if elapsed == FORWARD else []
         state = (
             Phase.PAPER if elapsed < FORWARD else Phase.ELIMINATED if reasons else Phase.LIVE_REVIEW
@@ -571,6 +591,7 @@ def audit(db, eid, revision):
         hypothesis=spec["hypothesis"],
         matched=True,
         independentCandidate=bool(reports),
+        independent=independent_windows.attest(rows),
         attribution=reports,
         snapshotDigest=snap["snapshotDigest"],
         registeredAtSameCut=trials,
@@ -590,7 +611,7 @@ def execute(db, operation, request, revision, live_reader=None):
             ]
         )
     if operation == "propose":
-        spec = proposal(request["hypothesis"], now, revision)
+        spec = proposal(request["hypothesis"], now, revision, program=request.get("program"))
         eid = digest(spec)
         require(request.get("expected_experiment", eid) == eid, "PROPOSAL_BINDING_CHANGED")
     else:

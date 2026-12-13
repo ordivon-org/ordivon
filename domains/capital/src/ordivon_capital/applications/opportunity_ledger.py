@@ -36,6 +36,7 @@ from ordivon_capital.research.perp_experiment import (
     validate_panel,
 )
 from ordivon_capital.research.registration_protocol import identity as _id
+from ordivon_capital.research.signal_admission import SignalProof, check_proof
 from ordivon_capital.trading.usdm_protocol import require
 
 DDL = """
@@ -186,7 +187,7 @@ def _lock(db, oid):
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (oid,))
 
 
-def _event(db, oid, spec, timestamp, prior=None, evidence=None):
+def _event(db, oid, spec, timestamp, prior=None, evidence=None, *, signal_proof=None):
     seq = prior["sequence"] + 1 if prior else 0
     body = dict(
         experiment=spec["experiment"],
@@ -201,6 +202,10 @@ def _event(db, oid, spec, timestamp, prior=None, evidence=None):
         evidence=evidence,
         financialWrites=False,
     )
+    proof = prior.get("signalProof") if prior else signal_proof
+    if proof is not None:
+        check_proof(proof, spec)
+        body["signalProof"] = proof
     receipt = digest(body)
     db.execute(
         """INSERT INTO public.research_ioc_events
@@ -221,6 +226,7 @@ def _heads(db, *, eid=None, oid=None) -> list[dict]:
     for key, identifier, seq, receipt, body in records:
         prev = heads.get(identifier)
         spec = body["spec"]
+        check_proof(body.get("signalProof"), spec)
         require(
             body["experiment"] == spec["experiment"] == key
             and _id(spec) == identifier == body["opportunity"]
@@ -246,6 +252,7 @@ def _heads(db, *, eid=None, oid=None) -> list[dict]:
                 and body["previous"] == prev["receipt"]
                 and body["registeredMs"] == prev["registeredMs"]
                 and spec == prev["spec"]
+                and body.get("signalProof") == prev.get("signalProof")
                 and body["settledMs"] >= max(ready_ms(spec), prev["settledMs"] or 0)
                 and body["state"] == body["evidence"]["state"],
                 "ILLEGAL_IOC_TRANSITION",
@@ -297,6 +304,7 @@ def register(
     max_gap_ms: int = 2000,
     *,
     admit: Callable[[Plan], None] | None = None,
+    signal_proof: SignalProof | None = None,
 ) -> dict:
     spec = plan(
         experiment,
@@ -319,13 +327,27 @@ def register(
         _lock(db, oid)
         rows = _heads(db, oid=oid)
         if rows:
-            require(spec == rows[0]["spec"], "REGISTRATION_CONFLICT")
+            require(
+                spec == rows[0]["spec"]
+                and (signal_proof is None or signal_proof == rows[0].get("signalProof")),
+                "REGISTRATION_CONFLICT",
+            )
             return rows[0]
+        if signal_proof is not None:
+            check_proof(signal_proof, spec)
+            _lock(db, experiment)
+            source = lab.read_rows(db, experiment)
+            require(
+                source
+                and source[-1][1] == signal_proof["experimentReceipt"]
+                and source[-1][2]["phase"] == "PAPER",
+                "STALE_RECEIPT",
+            )
         if admit:
             admit(spec)
         at = _clock(db)
         require(at < entry_ms, "PAST_DECISION")
-        return _event(db, oid, spec, at)
+        return _event(db, oid, spec, at, signal_proof=signal_proof)
 
 
 def settle(db: Connection, opportunity: str, reader: Callable[[Plan], dict]) -> dict:

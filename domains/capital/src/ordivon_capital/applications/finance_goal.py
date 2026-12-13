@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from ordivon_capital.applications import opportunity_ledger as ledger
 from ordivon_capital.applications import research_lab as lab
+from ordivon_capital.research import independent_windows, strategy_program
 from ordivon_capital.research.opportunity import CASH, total
 from ordivon_capital.research.opportunity_replay import reconstruct
 from ordivon_capital.research.paper_goal import WRITE, Facts, Step, effects, limit, resolve
@@ -39,10 +40,12 @@ def ledger_witness(db, eid, rows):
     return doc["ledgerDigest"]
 
 
-def call(step, hypothesis, eid, receipt):
+def call(step, hypothesis, eid, receipt, program=None):
     if step == Step.PROPOSE:
         tool = "finance_lab_propose"
         args = dict(hypothesis=hypothesis, expected_experiment=eid)
+        if program is not None:
+            args["program"] = program
     elif step == Step.SYNC:
         tool = "finance_opportunity_sync"
         args = dict(experiment=eid, expected=receipt)
@@ -66,7 +69,14 @@ def project(db, query, revision):
     now = lab.now_ms()
     family = Hypothesis(query["hypothesis"]) if query.get("hypothesis") else None
     require(family or query.get("experiment"), "MISSING_SUBJECT")
-    draft = lab.proposal(family, now, revision) if family else None
+    program = query.get("program")
+    require(program is None or family == Hypothesis.PROGRAM, "UNEXPECTED_PROGRAM")
+    draft = (
+        lab.proposal(family, now, revision, program=program)
+        if family
+        and (family != Hypothesis.PROGRAM or program is not None or not query.get("experiment"))
+        else None
+    )
     candidate = digest(draft) if draft else None
     eid = query.get("experiment") or candidate
     rows = lab.read_rows(db, eid)
@@ -77,6 +87,11 @@ def project(db, query, revision):
         spec = rows[0][2]["data"]
         require(family is None or spec["hypothesis"] == family, "HYPOTHESIS_MISMATCH")
         family = Hypothesis(spec["hypothesis"])
+        if program is not None:
+            require(
+                digest(strategy_program.normalize(program)) == spec.get("programDigest"),
+                "PROGRAM_MISMATCH",
+            )
         head = lab.execute(db, "status", dict(experiment=eid), revision)
         require(head["receipt"] == rows[-1][1] and head["experiment"] == eid, "RECEIPT_CHANGED")
         phase = Phase(head["phase"])
@@ -110,7 +125,7 @@ def project(db, query, revision):
     requested = resolve(f)
     action = limit(requested, allowed)
     receipt = head.get("receipt")
-    proposal = call(action, family, eid, receipt) if action in WRITE else None
+    proposal = call(action, family, eid, receipt, spec.get("program")) if action in WRITE else None
     state = (
         "OFFERED" if proposal else "BLOCKED" if action in (Step.STOP, Step.DENIED) else action.name
     )
@@ -130,7 +145,10 @@ def project(db, query, revision):
             allowedEffects=allowed,
         )
     )
+    if spec.get("program") is not None:
+        resume["query"]["program"] = spec["program"]
     return dict(
+        independent=independent_windows.attest(rows) if proof else None,
         target=target,
         experiment=eid,
         hypothesis=family,

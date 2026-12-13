@@ -13,6 +13,7 @@ from ordivon_capital.research.perp_experiment import (
     Hypothesis,
     digest,
 )
+from ordivon_capital.research.strategy_program import Program
 
 
 class Instrument(TypedDict):
@@ -71,12 +72,19 @@ class Stress(TypedDict):
     funding: Literal[1]
 
 
+class Formula(TypedDict):
+    family: Literal["PROGRAM_V1"]
+    program: Program
+    programDigest: str
+    firstEligibleIndex: int
+
+
 class Intent(TypedDict):
     stressMultipliers: Stress
     directionalBenchmark: Directional
     contractDigest: str
     cutExclusiveMs: int
-    signal: Reversal | Directional | Breakout | Ridge
+    signal: Reversal | Directional | Breakout | Ridge | Formula
     instruments: dict[str, Instrument]
     windowsDays: Windows
     gates: list[rules.Gate]
@@ -142,12 +150,23 @@ def intent(spec: dict) -> Intent:
         )
         for s, c in contract["configs"].items()
     }
+    if spec["hypothesis"] == Hypothesis.PROGRAM:
+        from ordivon_capital.research.strategy_program import warmup
+
+        rule = Formula(
+            family="PROGRAM_V1",
+            program=spec["program"],
+            programDigest=spec["programDigest"],
+            firstEligibleIndex=warmup(spec["program"]),
+        )
+    else:
+        rule = signal(Hypothesis(spec["hypothesis"]))
     return Intent(
         stressMultipliers=Stress(fees=2, slippage=2, funding=1),
         directionalBenchmark=signal(Hypothesis.CURRENT),
         contractDigest=digest(contract),
         cutExclusiveMs=spec["cut"],
-        signal=signal(Hypothesis(spec["hypothesis"])),
+        signal=rule,
         instruments=instruments,
         windowsDays=Windows(
             train=TRAIN, validation=VALID - TRAIN, historicalOOS=HISTORY - VALID, forward=FORWARD

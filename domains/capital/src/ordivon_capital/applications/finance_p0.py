@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import closing
 from itertools import islice
+from pathlib import Path
 
 import psycopg
 
@@ -235,7 +236,7 @@ def reserve(root, spec):
         claims.prepare(db, spec)
 
 
-def register(db, root, **spec):
+def register(db, root, *, signal_proof=None, **spec):
     from ordivon_capital.applications import opportunity_ledger as ledger
 
     claims.require_independent(db)
@@ -247,7 +248,7 @@ def register(db, root, **spec):
         prepared = plan
 
     try:
-        row = ledger.register(db, **spec, admit=admit)
+        row = ledger.register(db, **spec, admit=admit, signal_proof=signal_proof)
     except Exception:
         if prepared:
             # A lost PG acknowledgement is not proof of rollback.
@@ -257,7 +258,11 @@ def register(db, root, **spec):
                 if recovery in {"CONFIRM", "RETAIN"}:
                     # Acknowledgement may have been lost after the commit. Never resubmit.
                     heads = ledger._heads(db, oid=oid)
-                    if heads and heads[0]["spec"] == prepared:
+                    if (
+                        heads
+                        and heads[0]["spec"] == prepared
+                        and (signal_proof is None or heads[0].get("signalProof") == signal_proof)
+                    ):
                         return heads[0]
             except Exception as failure:
                 raise ValueError("REGISTRATION_UNRESOLVED_CHECK_EFFECTS") from failure
@@ -407,6 +412,14 @@ def execute(operation, p):
             return dict(initialized=True)
         if operation == "sweep":
             return sweep(db)
+        if operation in {"signal", "signal_register"}:
+            from ordivon_capital.applications import signal_bridge
+
+            revision = (Path(__file__).resolve().parents[3] / "REVISION").read_text().strip()
+            fn = signal_bridge.preview if operation == "signal" else signal_bridge.commit
+            return fn(db, tape.ROOT, p, revision)
+        if operation == "register":
+            require("signal_proof" not in p, "SIGNAL_ENTRY_REQUIRED")
         if operation == "settle":
             return ledger.settle(db, p["opportunity"], replay)
         ops = dict(

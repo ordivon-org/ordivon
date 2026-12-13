@@ -324,6 +324,12 @@ done
 description = "Check opportunity invariants, public tape, execution and PG receipts"
 run = '''
 set -eu
+result="$(z3 -smt2 formal/StrategyOracleR1.smt2)"
+test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat\nsat\nunsat')"
+result="$(z3 -smt2 formal/SignalExecutionR1.smt2)"
+test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat\nsat')"
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-strategy-program.py
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-signal-admission.py
 result="$(z3 -smt2 formal/FinanceFreezeR1.smt2)"
 test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat')"
 result="$(z3 -smt2 formal/FinanceExperimentR1.smt2)"
@@ -338,5 +344,5 @@ result="$(z3 -smt2 formal/LinearPerpetualUniverseR1.smt2)"
 test "$result" = "$(printf 'unsat\nunsat\nsat\nunsat')"
 result="$(z3 -smt2 formal/OpportunityReceiptR1.smt2)"
 test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat\nunsat\nunsat')"
-uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_usdm_universe.py tests/test_usdm_selection.py tests/test_usdm_capacity.py tests/test_usdm_coverage.py tests/test_finance_next.py tests/test_opportunity_resume.py tests/test_registration_atomicity.py tests/test_finance_freeze.py tests/test_experiment_gate.py tests/test_research_lab.py tests/test_finance_conservation.py tests/test_finance_goal.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
+uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_usdm_universe.py tests/test_usdm_selection.py tests/test_usdm_capacity.py tests/test_usdm_coverage.py tests/test_finance_next.py tests/test_opportunity_resume.py tests/test_registration_atomicity.py tests/test_finance_freeze.py tests/test_experiment_gate.py tests/test_research_lab.py tests/test_finance_conservation.py tests/test_finance_goal.py tests/test_program_path.py tests/test_strategy_program.py tests/test_strategy_oracle.py tests/test_signal_execution.py tests/test_signal_market.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
 '''

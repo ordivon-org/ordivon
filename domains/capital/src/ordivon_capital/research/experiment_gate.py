@@ -72,6 +72,16 @@ def verify(rows: list) -> None:
         and spec["cut"] == rows[0][2]["recordedMs"] // DAY * DAY,
         "INVALID_PROPOSAL",
     )
+    if spec["hypothesis"] == Hypothesis.PROGRAM:
+        from ordivon_capital.research.strategy_program import normalize
+
+        require(
+            "src/ordivon_capital/research/strategy_program.py" in spec["contract"]["sources"]
+            and digest(normalize(spec.get("program"))) == spec.get("programDigest"),
+            "PROGRAM_MISMATCH",
+        )
+    else:
+        require("program" not in spec and "programDigest" not in spec, "UNEXPECTED_PROGRAM")
     if len(rows) < 3:
         return
     validation = rows[2][2]["data"]

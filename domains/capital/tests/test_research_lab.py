@@ -69,7 +69,10 @@ def test_decisions_are_prefix_causal_and_fit_does_not_see_validation():
     fit = e.fit(e.Hypothesis.RIDGE, panel)
     assert fit == e.fit(e.Hypothesis.RIDGE, changed)
     symbol = e.UNIVERSE[0]
-    for strategy in e.Hypothesis:
+    from test_program_path import PROGRAM
+
+    for family in e.Hypothesis:
+        strategy = PROGRAM if family == e.Hypothesis.PROGRAM else family
 
         def path(p):
             return e.targets(strategy, p[symbol], fit[symbol], D("0.0004"))

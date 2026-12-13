@@ -113,7 +113,12 @@ def test_first_contact_exposes_the_costed_hypothesis_before_proposal(monkeypatch
     monkeypatch.setattr(lab, "now_ms", lambda: CUT + 1)
     monkeypatch.setattr(lab, "read_rows", lambda *a: [])
     for family in Hypothesis:
-        plan = finance_goal.project(None, dict(target="PAPER", hypothesis=family), "d" * 40)
+        q = dict(target="PAPER", hypothesis=family)
+        if family == Hypothesis.PROGRAM:
+            from test_program_path import PROGRAM
+
+            q["program"] = PROGRAM
+        plan = finance_goal.project(None, q, "d" * 40)
         assert plan["state"] == "BLOCKED" and not plan["call"]
         contract = lab.contract()
         intent = plan["intent"]
