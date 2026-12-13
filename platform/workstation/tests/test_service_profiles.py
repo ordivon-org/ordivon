@@ -32,7 +32,7 @@ class ServiceProfileTests(unittest.TestCase):
         env = Environment(undefined=StrictUndefined)
         cold = {
             "netdata.service", "loki.service", "vector.service",
-            "prometheus.service", "prometheus-node-exporter.service",
+            "prometheus.service",
             "ordivon-gatus.service", "ordivon-tempo.service",
         }
         expected = {name: ("stopped", False) for name in cold}
@@ -71,10 +71,20 @@ class ServiceProfileTests(unittest.TestCase):
                     effects[name] = (service.get("state"), enabled)
             self.assertEqual(effects, {} if check_mode else expected)
 
+    def test_network_exporter_is_installed_but_not_reconfigured_by_workstation(self) -> None:
+        ansible = ROOT / "ansible"
+        bootstrap = yaml.safe_load((ansible / "bootstrap.yml").read_text())[0]
+        self.assertIn("prometheus-node-exporter", bootstrap["vars"]["operations_v2_packages"])
+        for filename in ("workstation-service-profiles.yml", "observability-metrics.yml"):
+            play = yaml.safe_load((ansible / filename).read_text())[0]
+            for task in [*play["tasks"], *play.get("handlers", [])]:
+                destination = task.get("ansible.builtin.copy", {}).get("dest")
+                self.assertNotEqual(destination, "/etc/conf.d/prometheus-node-exporter", task)
+
     def test_observability_slice_playbooks_preserve_cold_lifecycle(self) -> None:
         slices = {
             "observability-metrics.yml": {
-                "netdata.service", "prometheus-node-exporter.service", "prometheus.service",
+                "netdata.service", "prometheus.service",
             },
             "observability-logs.yml": {"loki.service", "vector.service"},
         }
