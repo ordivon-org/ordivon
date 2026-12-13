@@ -25,6 +25,7 @@
       "tests/test_successor_contract_r1.py",
       "src/ordivon_composition/effect_reconciliation_r1.py",
       "tests/test_effect_reconciliation_r1.py",
+      "tests/test_effect_reads.py",
       "formal/EffectReplayFence.tla",
       "formal/EffectReplayFence.cfg",
       "scripts/verify_effect_replay_formal.sh",
@@ -279,9 +280,11 @@
       "state": "IMPLEMENTED",
       "inputs": [
         "Gateway ExecutionObservation-shaped record with exact operationRef/nativeId/ownerId",
-        "expected exact operationRef and current task-local proof dependency graph"
+        "expected exact operationRef and current task-local proof dependency graph for impact",
+        "original request coordinates and optional Gateway evidence for snapshot reattachment"
       ],
       "outputs": [
+        "read-only execution.resolve or execution.inspect arguments, or an explicit stop",
         "OBSERVE_ORIGINAL_OPERATION, RECONCILE_ORIGINAL_OPERATION or VERIFY_DOMAIN_EFFECT_WITH_OWNER readback recommendation",
         "scoped unknown effect reference with existing C04 proof impact projection; malformed inputs produce CircuitContractError"
       ],
@@ -293,6 +296,7 @@
       "evidence": [
         "src/ordivon_composition/effect_reconciliation_r1.py",
         "tests/test_effect_reconciliation_r1.py",
+        "tests/test_effect_reads.py",
         "formal/EffectReplayFence.tla",
         "formal/EffectReplayFence.cfg",
         "formal/EffectReplayFence.ReconciliationDeliveryIsUnreachable.cfg",
