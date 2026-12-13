@@ -5,6 +5,8 @@ import importlib.util
 import json
 from typing import Any
 
+import httpx2
+
 from .mcp_http_client import HarnessMcpClient, LoopbackMcpEndpoint, OfficialMcpClient
 from .runtime_reattachment import ReattachmentError, SubmissionRef
 from .runtime_stdout import PagePolicy, PinnedStdout, StdoutEvidenceError, resume_stdout
@@ -23,9 +25,7 @@ class _ReadPort:
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name not in {"job.get", "runtime.describe", "artifact.read"}:
             raise RuntimeError("not a stdout read")
-        # This port consumes the optional official MCP SDK, whose native
-        # transport is httpx2. Keep the base wheel importable without the extra.
-        import httpx2
+        # Only the protocol SDK remains optional; the transport is shared.
         from mcp import MCPError
 
         try:

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import os
 import stat
+import ssl
 import threading
 import urllib.parse
 from collections.abc import Mapping
@@ -11,7 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-import httpx
+import certifi
+import httpx2
 
 from anc_canonical import (
     JsonValue,
@@ -265,7 +267,7 @@ class _HttpxPostHandle:
         self._error: Exception | None = None
         self._thread = threading.Thread(
             target=self._run,
-            name="ordivon-deepseek-httpx",
+            name="ordivon-deepseek-http",
             daemon=True,
         )
         self._thread.start()
@@ -306,9 +308,10 @@ class _HttpxPostHandle:
                 failure_code=AgentTurnFailureCode.FAILED,
             )
         headers = {**self._headers, "Accept-Encoding": "identity"}
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             proxy=self._https_proxy,
-            timeout=httpx.Timeout(self._timeout_seconds),
+            verify=ssl.create_default_context(cafile=certifi.where()),
+            timeout=httpx2.Timeout(self._timeout_seconds),
             trust_env=False,
             follow_redirects=False,
             http1=True,
@@ -370,13 +373,13 @@ class _HttpxPostHandle:
             self._error.__cause__ = error
         except AgentTurnAdapterError as error:
             self._error = error
-        except httpx.TimeoutException as error:
+        except httpx2.TimeoutException as error:
             self._error = AgentTurnAdapterError(
                 "DeepSeek request timed out",
                 failure_code=AgentTurnFailureCode.TIMEOUT,
             )
             self._error.__cause__ = error
-        except httpx.RequestError as error:
+        except httpx2.RequestError as error:
             self._error = AgentTurnAdapterError(
                 f"DeepSeek connection failed: {error}",
                 failure_code=AgentTurnFailureCode.TRANSPORT_FAILED,
@@ -400,10 +403,10 @@ class _HttpxPostHandle:
 
 
 class HttpClientDeepSeekTransport:
-    """One-request-per-handle HTTPX transport with active task cancellation.
+    """One-request-per-handle HTTPX2 transport with active task cancellation.
 
     The optional proxy is deliberately restricted to a Workstation-owned IPv4
-    loopback CONNECT endpoint. HTTPX establishes an HTTP tunnel and performs
+    loopback CONNECT endpoint. HTTPX2 establishes an HTTP tunnel and performs
     end-to-end TLS with the target; inherited proxy state is disabled.
     """
 
