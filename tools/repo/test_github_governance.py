@@ -813,6 +813,8 @@ exit 0
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" == --cd && "$3" == config && "$4" == ls ]]; then '
                 'exec "$MISE_NATIVE_FOR_CONFIG" "$@"; fi\n'
+                'if [[ "$1" == where && "$2" == github:verus-lang/verus ]]; then\n'
+                '  echo "$FORMAL_FAKE_BINARY_DIR"; exit 0; fi\n'
                 'if [[ "$1" == which ]]; then\n'
                 '  if [[ "$2" == --version && -f "$FORMAL_FAKE_BINARY_DIR/$3" ]]; then\n'
                 '    printf "fixture\\n"; exit 0; fi\n'
@@ -833,7 +835,10 @@ exit 0
             # The real CI installs pinned Verus rustup tooling. Tests must
             # not mutate the host toolchain or download from the network.
             fake_rustup = folder / "bin/rustup"
-            fake_rustup.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_rustup.write_text(
+                '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$RUNNER_TEMP/rustup.args"\n',
+                encoding="utf-8",
+            )
             fake_rustup.chmod(0o755)
             with fake.open("a", encoding="utf-8") as script:
                 script.write(
@@ -846,6 +851,16 @@ exit 0
                     ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
                 ).strip(), folder / "fake-formal-tool-binaries",
             )), encoding="utf-8")
+            import tomllib
+            manifest = tomllib.loads((ROOT / "tools/formal/mise.toml").read_text())
+            version = manifest["tools"]["github:verus-lang/verus"]["version"]
+            target = "1.88.9-x86_64-unknown-linux-gnu"  # deliberately not Runtime
+            sidecar = folder / "fake-formal-tool-binaries/version.json"
+            sidecar.write_text(json.dumps({"verus": {
+                "version": version, "profile": "release", "toolchain": target,
+                "platform": {"os": "linux", "arch": "x86_64"},
+                "commit": version.rsplit(".", 1)[-1].ljust(40, "0"),
+            }}), encoding="utf-8")
             tasks = folder / "ordivon-affected-tasks.txt"
             log = folder / "mise.log"
             env = os.environ.copy()
@@ -898,6 +913,10 @@ exit 0
                 timeout=60, check=False,
             )
             self.assertEqual(dedicated.returncode, 0, dedicated.stderr)
+            self.assertEqual(
+                (folder / "rustup.args").read_text().splitlines(),
+                ["toolchain", "install", target, "--profile", "minimal"],
+            )
             published = json.loads((folder / "ordivon-core-formal-report.json").read_text())
             origin = published["githubExecutionOrigin"]
             self.assertEqual(origin["sourceCut"], source_cut)
@@ -910,6 +929,22 @@ exit 0
                 ["run runtime:verify", "run host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
+
+            # Invalid metadata must stop before any rustup or proof invocation.
+            valid_metadata = sidecar.read_text()
+            sidecar.write_text(valid_metadata.replace(target, "stable"))
+            (folder / "rustup.args").unlink()
+            log.write_text("")
+            rejected = subprocess.run(
+                ["/usr/bin/bash", "-c", formal_step["run"]],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+                timeout=60, check=False,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Expected one exact stable Linux Verus toolchain", rejected.stderr)
+            self.assertFalse((folder / "rustup.args").exists())
+            self.assertEqual(log.read_text().splitlines(), ["install"])
+            sidecar.write_text(valid_metadata)
 
             # An unsuccessful Kani cold bootstrap cannot execute a real
             # proof or produce any apparently valid Formal receipt.
