@@ -116,6 +116,9 @@ def test_native_receipts_survive_the_public_json_boundary(tmp_path):
     source = "sha256:" + "c" * 64
     wire = {
         "workspaceId": "ws",
+        "createdAtMs": 1,
+        "sourceRepo": "/src",
+        "headMode": "detached",
         "sourceRevision": "base",
         "currentHeadRevision": "head",
         "sourceStateDigest": source,
@@ -139,6 +142,10 @@ def test_native_receipts_survive_the_public_json_boundary(tmp_path):
     clean = workspace()
     expected = {"binding": clean["binding"], "requires": ["recheckAtClose"]}
     assert evaluate_readback(clean, expected)["requirementsMet"]
+    wire["createdAtMs"] = 2
+    rebuilt = evaluate_readback(workspace(), expected)
+    assert not rebuilt["requirementsMet"] and rebuilt["bindingMismatches"] == ["sample"]
+    wire["createdAtMs"] = 1
     wire.update(
         closeBlockedPaths=["delivery.bin"],
         closeObservation={

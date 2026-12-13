@@ -14,6 +14,9 @@ def project(operation, target, row):
 DIGEST = "sha256:" + "a" * 64
 WORKSPACE = dict(
     workspaceId="ws",
+    createdAtMs=1,
+    sourceRepo="/src",
+    headMode="detached",
     sourceRevision="base",
     currentHeadRevision="head",
     sourceStateDigest=DIGEST,
@@ -37,6 +40,7 @@ class ReadbackTests(unittest.TestCase):
     def test_get_keeps_the_original_request_and_attempt(self):
         job = dict(
             clientRequestId="r",
+            createdAtMs=0,
             jobId="j",
             workspaceId="ws",
             operationDigest=DIGEST,
@@ -60,6 +64,7 @@ class ReadbackTests(unittest.TestCase):
             self.assertEqual(result["facts"][key], "unsupported")
         for other in (
             dict(wire, generatedAtMs=2),
+            dict(wire, job=dict(job, createdAtMs=1)),
             dict(wire, job=dict(job, clientRequestId="s")),
             dict(wire, attempts=[{"attemptId": "b"}]),
         ):
@@ -124,3 +129,21 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(win["facts"]["recheckAtClose"], "supported")
         newer = MODULE.project("workspace.get", "ws", CLEAN, platform="linux", capture="get2")
         self.assertNotEqual(newer["binding"]["sample"], project("workspace.get", "ws", CLEAN)["binding"]["sample"])
+
+    def test_same_capture_and_content_do_not_identify_a_workspace_generation(self):
+        original = project("workspace.get", "ws", CLEAN)
+        for key, changed in (("createdAtMs", 2), ("sourceRepo", "/other"), ("headMode", "branch")):
+            with self.subTest(key=key):
+                other = project("workspace.get", "ws", {**CLEAN, key: changed})
+                self.assertNotEqual(original["binding"]["sample"], other["binding"]["sample"])
+                with self.assertRaises(KeyError):
+                    project("workspace.get", "ws", {k: v for k, v in CLEAN.items() if k != key})
+        for changes in (
+            {"createdAtMs": None},
+            {"createdAtMs": True},
+            {"createdAtMs": -1},
+            {"headMode": ""},
+            {"sourceRepo": ""},
+        ):
+            with self.assertRaises(ValueError):
+                project("workspace.get", "ws", dict(CLEAN, **changes))

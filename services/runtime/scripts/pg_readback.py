@@ -44,6 +44,12 @@ def names(value):
     return value
 
 
+def created_at(row):
+    created = row["createdAtMs"]
+    require(type(created) is int and created >= 0)
+    return created
+
+
 def job_readback(row, target):
     require(type(row["schemaVersion"]) is int and row["schemaVersion"] == 2)
     require(type(row["migrationVersion"]) is int and row["migrationVersion"] == 0)
@@ -59,6 +65,7 @@ def job_readback(row, target):
     attempts = names([item["attemptId"] for item in row["attempts"]])
     values = {
         "generatedAtMs": row["generatedAtMs"],
+        "createdAtMs": created_at(job),
         "workspaceId": text(job["workspaceId"]),
         "clientRequestId": text(job["clientRequestId"]),
         "workspaceSourceDigest": source,
@@ -78,7 +85,13 @@ def job_readback(row, target):
 def workspace_readback(row, target, platform):
     require(text(row["workspaceId"]) == target)
     jobs = names(row["activeJobIds"])
-    values = {"activeJobIds": jobs, "sourceRevision": text(row["sourceRevision"])}
+    values = {
+        "activeJobIds": jobs,
+        "sourceRevision": text(row["sourceRevision"]),
+        "createdAtMs": created_at(row),
+        "sourceRepo": text(row["sourceRepo"]),
+        "headMode": text(row["headMode"]),
+    }
     facts = {
         "dirty": status(row["dirty"]),
         "activeJobs": status(bool(jobs)),
