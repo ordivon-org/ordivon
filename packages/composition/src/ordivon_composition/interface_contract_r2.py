@@ -159,6 +159,19 @@ def evaluate_interface(
 READBACK_SCHEMA = ROOT / "schemas" / "interface-readback-v1.schema.json"
 
 
+def readback_standing(observed: str | None, expected: str) -> str:
+    """Interpret one observed fact relative to the requested polarity, without granting trust."""
+    if expected not in ("supported", "refuted"):
+        raise CircuitContractError("invalid readback polarity")
+    if observed is None:
+        return "unknown"
+    if observed in ("unknown", "stale", "unsupported", "conflict"):
+        return observed
+    if observed not in ("supported", "refuted"):
+        raise CircuitContractError("invalid readback standing")
+    return "supported" if observed == expected else "refuted"
+
+
 def evaluate_readback(observation: dict[str, Any], expectation: dict[str, Any]) -> dict[str, Any]:
     """Qualify one pinned sample. Intentionally independent of R2 interface currentness."""
     _validate_schema(
@@ -208,11 +221,44 @@ def _parser() -> argparse.ArgumentParser:
     readback.add_argument("observation", type=Path)
     readback.add_argument("expectation", type=Path)
     sub.add_parser("readback-schema")
+    qualify = sub.add_parser("qualify-readbacks")
+    qualify.add_argument("demand", type=Path)
+    qualify.add_argument("observations", type=Path)
+    sub.add_parser("qualify-readbacks-schema")
     return parser
 
 
 def main() -> int:
+    from .readback_qualification import QualificationError, qualification_schema, qualify_readbacks
+
     args = _parser().parse_args()
+    if args.command == "qualify-readbacks-schema":
+        print(json.dumps(qualification_schema(), sort_keys=True))
+        return 0
+    if args.command == "qualify-readbacks":
+        path = ["demand"]
+        try:
+            demand = _load_json(args.demand)
+            path = ["observations"]
+            observations = _load_json(args.observations)
+            result = qualify_readbacks(demand, observations)
+        except (OSError, json.JSONDecodeError, CircuitContractError) as exc:
+            reason = "invalid_input"
+            if isinstance(exc, QualificationError):
+                reason, path = exc.reason, exc.path
+            print(
+                json.dumps(
+                    {
+                        "error": "INVALID_READBACK_DEMAND",
+                        "requirementsMet": False,
+                        "reason": reason,
+                        "path": path,
+                    }
+                )
+            )
+            return 2
+        print(json.dumps(result, sort_keys=True))
+        return 0
     try:
         if args.command == "readback-schema":
             print(READBACK_SCHEMA.read_text(encoding="utf-8"))
