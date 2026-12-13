@@ -134,7 +134,7 @@ def resolve(db, root, query, revision):
             ready,
             depth,
             "RESEARCH_PG" in allowed,
-            "CAPTURE_LEASE" in allowed,
+            "PUBLIC_CAPTURE" in allowed,
         )
 
     if existing:
@@ -189,6 +189,10 @@ def preview(db, root, query, revision):
 
 
 def commit(db, root, params, revision):
+    require(
+        set(params) == {"experiment", "config", "allowedEffects", "expected", "binding"},
+        "CALL_BINDING_CHANGED",
+    )
     require(permits(params["allowedEffects"]), "EFFECT_OUTSIDE_GOAL")
     query = {k: params[k] for k in ("experiment", "config", "allowedEffects")}
     for head in ledger._heads(db, eid=query["experiment"]):

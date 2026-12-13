@@ -2,6 +2,16 @@
 
 import hashlib
 
+from finance_next_mcp import (
+    Ask,
+    Effects,
+    EffectsPage,
+    ReadNext,
+    Recover,
+    Recovery,
+    Reply,
+    Unavailable,
+)
 from jsonschema import Draft202012Validator as Validator
 from mcp.types import CallToolResult
 
@@ -45,6 +55,35 @@ def erase(value):
     return value
 
 
+class RecoveryQuery(Ask):
+    query: Recover | Effects
+
+
+class ReadRecovery(ReadNext):
+    args: RecoveryQuery
+
+
+class RecoveryPage(Recovery):
+    nextPage: ReadRecovery | None
+
+
+class Retry(Unavailable):
+    restart: ReadRecovery | None = None
+
+
+class RecoveryReply(Reply):
+    result: RecoveryPage | EffectsPage | Retry
+
+
+def schema(tool):
+    if tool.name == "finance_next":
+        return dict(
+            inputSchema=RecoveryQuery.model_json_schema(),
+            outputSchema=RecoveryReply.model_json_schema(),
+        )
+    return dict(inputSchema=tool.input_schema, outputSchema=tool.output_schema)
+
+
 async def dispatch(server, request):
     specs = {OPAQUE[t.name]: t for t in await server.list_tools() if t.name in OPAQUE}
     if len(specs) != len(NAMES):
@@ -58,17 +97,16 @@ async def dispatch(server, request):
         )
     op = request["tool"]
     tool = specs[op]
+    spec = erase(schema(tool))
     if "args" not in request:
-        return erase(dict(inputSchema=tool.input_schema, outputSchema=tool.output_schema))
+        return spec
     args = request["args"]
-    if tool.name == "finance_next" and args.get("query", {}).get("goal") != "RECOVER":
-        raise ValueError("NOT_IN_SURFACE")
     if args.get("action") == "REVIEW_LIVE":
         raise ValueError("NOT_IN_SURFACE")
-    Validator(erase(tool.input_schema)).validate(args)
+    Validator(spec["inputSchema"]).validate(args)
     result = await server.call_tool(tool.name, args)
     if result.is_error or not isinstance(result, CallToolResult):
         raise ValueError("CALL_FAILED")
     out = erase(result.structured_content)
-    Validator(erase(tool.output_schema)).validate(out)
+    Validator(spec["outputSchema"]).validate(out)
     return out

@@ -11,7 +11,7 @@ from ordivon_capital.research.opportunity_execution import Plan
 from ordivon_capital.research.signal_admission import REQUIRED, SignalProof, permits
 from ordivon_capital.research.signal_execution import Config
 
-Effect = Literal["CAPTURE_LEASE", "RESEARCH_PG"]
+Effect = Literal["PUBLIC_CAPTURE", "RESEARCH_PG"]
 Effects = Annotated[list[Effect], Field(max_length=2, json_schema_extra={"uniqueItems": True})]
 Grant = Annotated[
     list[Effect], Field(min_length=2, max_length=2, json_schema_extra={"uniqueItems": True})

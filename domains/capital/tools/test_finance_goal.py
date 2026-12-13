@@ -26,7 +26,7 @@ class GoalTests(TestCase):
     def test_erased_discovery_yields_a_legal_bound_call(self):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
         try:
-            from finance_erased import ERASE, dispatch
+            from finance_erased import ERASE, OPAQUE, dispatch
         finally:
             sys.path.pop(0)
 
@@ -34,6 +34,10 @@ class GoalTests(TestCase):
             return asyncio.run(dispatch(finance_agent_mcp.server, data))
 
         first = run({})
+        recovery = run(dict(tool=OPAQUE["finance_next"]))
+        shape = json.dumps(recovery)
+        assert '"PAPER_IOC"' not in shape and '"OVERVIEW"' not in shape
+        assert '"RECOVER"' in shape and '"EFFECTS"' in shape
         encoded = json.dumps(first)
         assert all(json.dumps(k) + ":" not in encoded for k in ERASE)
         assert "finance_lab_" not in encoded and "finance_goal" not in encoded
@@ -98,6 +102,12 @@ class GoalTests(TestCase):
             call=None,
             intent=None,
             replayMatched=True,
+            independent=dict(
+                matched=True,
+                scope="FULL",
+                windows=dict(validation=eid, historicalOOS=eid),
+                digest=eid,
+            ),
         )
         with patch("finance_goal_mcp.request", return_value=archived):
             state = run(dict(tool=first["entry"], args=dict(query=q)))["result"]
@@ -108,6 +118,8 @@ class GoalTests(TestCase):
             }
             assert state["metricsTradesUnit"] == "NONZERO_QUANTITY_CHANGE"
             assert state["ledgerTradeCountUnit"] == "CLOSED_ROUND_TRIP"
+        with self.assertRaises(ValidationError):
+            Plan(**(archived | dict(readbacks=[], independent=None)))
         data["readbacks"] = []
         with self.assertRaises(ValidationError):
             Plan(**(data | dict(call=data["call"] | dict(effects=[]))))

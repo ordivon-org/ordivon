@@ -103,6 +103,10 @@ def test_roundtrip_and_oracle_refusal(experiment, monkeypatch):
     from ordivon_capital.research import strategy_oracle
 
     db, rev, answer, _ = experiment
+    replay = lab.execute(db, "replay", dict(experiment=answer["experiment"]), rev)
+    assert replay["independentReproduction"] is True
+    assert replay["independent"] == answer["independent"]
+    assert replay["independent"]["scope"] == "FULL"
 
     def invalid(*a, **kwargs):
         raise ValueError("INDEPENDENT_DIVERGENCE")
@@ -125,7 +129,7 @@ def test_signal_paper_fence_recovery_and_cash(experiment, tmp_path, monkeypatch)
     req = dict(
         experiment=done["experiment"],
         config=config,
-        allowedEffects=["CAPTURE_LEASE", "RESEARCH_PG"],
+        allowedEffects=["PUBLIC_CAPTURE", "RESEARCH_PG"],
     )
     monkeypatch.setattr(p0.time, "time_ns", lambda: clock[0] * p0.MS + 300)
     monkeypatch.setattr(ledger, "_clock", lambda db: clock[0])
@@ -142,12 +146,13 @@ def test_signal_paper_fence_recovery_and_cash(experiment, tmp_path, monkeypatch)
     view = read(dict(experiment=done["experiment"]))
     assert view["targets"]["UVXYUSDT"] == -1
     assert view["source"] == "UNATTESTED" and view["state"] == "CONFIG_REQUIRED"
-    for effects in ([], ["RESEARCH_PG"], ["CAPTURE_LEASE"]):
+    for effects in ([], ["RESEARCH_PG"], ["PUBLIC_CAPTURE"]):
         denied = read(req | {"allowedEffects": effects})
         assert not denied["call"] and denied["state"] == "INSPECT"
     assert read(req | dict(config=config | dict(entry_ms=end + 2000)))["state"] == "BLOCKED"
     offered = read(req)
     assert offered["state"] == "REGISTER" and offered["plan"]["quantity"] == "1"
+    assert offered["call"]["effects"] == ["PUBLIC_CAPTURE", "RESEARCH_PG"]
     params = offered["call"]["args"]
     for change in [
         dict(expected="0" * 64),

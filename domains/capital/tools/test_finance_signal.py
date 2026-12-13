@@ -33,7 +33,7 @@ class SignalTests(TestCase):
                 )
             assert not query.called
         args = dict(experiment=eid, config=cfg, expected=eid, binding=eid)
-        for effects in ([], ["RESEARCH_PG"], ["CAPTURE_LEASE"], ["RESEARCH_PG", "RESEARCH_PG"]):
+        for effects in ([], ["RESEARCH_PG"], ["PUBLIC_CAPTURE"], ["RESEARCH_PG", "RESEARCH_PG"]):
             try:
                 asyncio.run(
                     server.call_tool("finance_signal_register", args | dict(allowedEffects=effects))

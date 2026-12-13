@@ -393,7 +393,14 @@ def verify_decisions(rows):
         )
 
 
-def reproduce(rows):
+def replay_report(rows, proof):
+    independent = independent_windows.attest(rows)
+    return proof | dict(
+        independent=independent, independentReproduction=independent["scope"] == "FULL"
+    )
+
+
+def reproduce(rows, *, report=False):
     data = payloads(rows)
     require(len(data) >= 4, "TEST_REQUIRED")
     spec, snap = data[:2]
@@ -423,8 +430,11 @@ def reproduce(rows):
                     == record["metrics"],
                     "PAPER_MISMATCH",
                 )
+    proof = gate.proof(rows[0][2]["experiment"], rows[-1][1], t)
+    if report:
+        return replay_report(rows, proof)
     independent_windows.attest(rows)
-    return gate.proof(rows[0][2]["experiment"], rows[-1][1], t)
+    return proof
 
 
 def validation_record(history, config, family, frozen_receipt):
@@ -590,8 +600,9 @@ def audit(db, eid, revision):
         archivedEngine=digest(contract()) != spec["contractDigest"],
         hypothesis=spec["hypothesis"],
         matched=True,
-        independentCandidate=bool(reports),
-        independent=independent_windows.attest(rows),
+        independentCandidate=check["independentReproduction"],
+        independentAttribution=bool(reports),
+        independent=check["independent"],
         attribution=reports,
         snapshotDigest=snap["snapshotDigest"],
         registeredAtSameCut=trials,
@@ -649,6 +660,7 @@ def execute(db, operation, request, revision, live_reader=None):
                     require(
                         reply["receipt"] == rows[-1][1] and reply["matched"], "REPLAY_HEAD_CHANGED"
                     )
+                    return replay_report(rows, reply)
                 return reply
     if operation in ("propose", "advance"):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (eid,))
@@ -659,7 +671,7 @@ def execute(db, operation, request, revision, live_reader=None):
     if operation == "status":
         return checkpoint(rows)
     if operation == "replay":
-        return reproduce(rows)
+        return reproduce(rows, report=True)
     require(operation == "advance", "UNKNOWN_OPERATION")
     action = Action(request["action"])
     if request["expected"] != rows[-1][1]:

@@ -50,6 +50,7 @@ class Query(Model):
                     },
                 },
             ],
+            "x-preview": {"allowedEffects": [], "intent": "PRECOMMIT", "dispatch": False},
             "x-program": {
                 "notation": "POSTFIX",
                 "input": "CLOSED_HOURLY_CLOSE",
@@ -216,6 +217,8 @@ class Plan(Model):
 
     @model_validator(mode="after")
     def bound(self):
+        if self.replayMatched != bool(self.independent):
+            raise ValueError("INDEPENDENT_PROOF_MISMATCH")
         step = Step[self.step]
         q = self.resume.args.query
         if (q.target, q.experiment, q.hypothesis) != (

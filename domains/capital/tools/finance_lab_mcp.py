@@ -123,7 +123,8 @@ class Reproduction(BaseModel):
     receipt: Key
     matched: bool
     historicalDigest: Key
-    independentReproduction: Literal[False]
+    independentReproduction: bool
+    independent: Attestation
     financialWrites: Literal[False]
 
 
@@ -155,6 +156,7 @@ class Audit(Entry):
     matched: bool
     registeredAtSameCut: int
     independentCandidate: bool
+    independentAttribution: bool
     attribution: dict[str, Breakdown]
     paperMode: Literal["FORWARD_BAR_SIMULATION"] = "FORWARD_BAR_SIMULATION"
     financialWrites: Literal[False]
@@ -304,7 +306,7 @@ def register_lab(server):
 
     @server.tool(annotations=read)
     def finance_lab_replay(experiment: Key) -> Reproduction:
-        """After TEST, refit from frozen PG inputs, recompute benchmarks and verify the verdict offline. Same-engine reproduction."""
+        """Verify frozen inputs and reconcile all measured windows with the independent interpreter."""
         return Reproduction(**request("replay", experiment=experiment))
 
     @server.tool(annotations=read)

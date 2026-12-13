@@ -165,7 +165,8 @@ def test_pg_restart_idempotent_receipts_and_forward_only_promotion(monkeypatch, 
     assert call("replay", experiment=eid)["matched"]
     assert not head["financialWrites"]
     audit = call("audit", experiment=eid)
-    assert audit["matched"] and audit["independentCandidate"] is (not win)
+    assert audit["matched"] and audit["independentCandidate"]
+    assert audit["independentAttribution"] is (not win)
     assert audit["receipt"] == head["receipt"]
     if not win:
         assert head["phase"] == "ELIMINATED" and not head["nextAction"]

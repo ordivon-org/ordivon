@@ -35,7 +35,7 @@ def permits(effects):
     return set(REQUIRED) <= set(effects)
 
 
-REQUIRED = ("RESEARCH_PG", "CAPTURE_LEASE")
+REQUIRED = ("PUBLIC_CAPTURE", "RESEARCH_PG")
 
 
 class SignalProof(TypedDict):

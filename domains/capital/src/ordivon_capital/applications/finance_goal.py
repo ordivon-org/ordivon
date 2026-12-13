@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from ordivon_capital.applications import opportunity_ledger as ledger
 from ordivon_capital.applications import research_lab as lab
-from ordivon_capital.research import independent_windows, strategy_program
+from ordivon_capital.research import strategy_program
 from ordivon_capital.research.opportunity import CASH, total
 from ordivon_capital.research.opportunity_replay import reconstruct
 from ordivon_capital.research.paper_goal import WRITE, Facts, Step, effects, limit, resolve
@@ -148,7 +148,7 @@ def project(db, query, revision):
     if spec.get("program") is not None:
         resume["query"]["program"] = spec["program"]
     return dict(
-        independent=independent_windows.attest(rows) if proof else None,
+        independent=proof["independent"] if proof else None,
         target=target,
         experiment=eid,
         hypothesis=family,
