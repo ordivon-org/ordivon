@@ -1,4 +1,5 @@
 from http.client import IncompleteRead
+from itertools import combinations_with_replacement, product
 import json
 import unittest
 from urllib.error import URLError
@@ -14,8 +15,11 @@ class PageLoss(Native):
         self.failure = failure or IncompleteRead(b"private-partial")
         self.mutate = mutate
         self.offsets = list(offsets)
+        self.discovery = []
 
     def call_tool(self, name, args):
+        if name == "runtime.describe":
+            self.discovery.append((args.get("projection"), args["effectBudget"], args["requiredEffects"]))
         result = super().call_tool(name, args)
         if name == "artifact.read" and self.offsets and self.offsets[0] == args["offset"]:
             self.offsets.pop(0)
@@ -32,17 +36,50 @@ class PageLoss(Native):
 
 
 class ResumeBoundPages(unittest.TestCase):
-    def test_exact_page_only_after_same_receipt_and_fresh_discovery(self):
-        for cause in [IncompleteRead(b"private"), URLError(TimeoutError()), ConnectionResetError()]:
-            with self.subTest(cause=type(cause).__name__):
-                client = PageLoss(cause)
-                checked = client.resume()
-                self.assertEqual(checked.text, TEXT)
-                self.assertEqual(checked.ref.evidence()["reattachedOffsets"], [5])
-                self.assertEqual(client.reads[1], client.reads[2])
-                self.assertEqual([p["offset"] for p in client.reads], [0, 5, 5, 10])
-                sequence = ["job.get", "runtime.describe", "artifact.read", "artifact.read"]
-                self.assertEqual(client.calls, sequence * 2)
+    def test_reattachment_trace_matches_the_eligible_prefix_of_losses(self):
+        transport = (
+            TimeoutError, BrokenPipeError, ConnectionAbortedError, ConnectionResetError,
+            lambda: IncompleteRead(b"private-partial"), lambda: URLError(TimeoutError("private")),
+        )
+        # A first-page loss has no checked prefix, so its suffix is unobservable.
+        schedules = ((0,), (5,), (10,), *combinations_with_replacement((5, 10), 2))
+        for factory, mode, limit, losses in product(
+            (*transport, PermissionError, RuntimeError), ("bound", "selection", "discover"),
+            range(3), schedules,
+        ):
+            error = factory()
+            with self.subTest(cause=type(error).__name__, mode=mode, limit=limit, losses=losses):
+                client = PageLoss(error, offsets=losses)
+                resumed = losses[:limit] if factory in transport and losses[0] else ()
+                if resumed == losses:
+                    checked = client.resume(limit, mode)
+                    self.assertEqual(checked.text, TEXT)
+                    evidence = checked.ref.evidence()
+                    last = 10
+                else:
+                    with self.assertRaises(api.StdoutEvidenceError) as blocked:
+                        client.resume(limit, mode)
+                    evidence = blocked.exception.as_dict()
+                    self.assertEqual(
+                        (evidence["reason"], evidence["readDecision"]), ("UNAVAILABLE", "stop")
+                    )
+                    self.assertNotIn("private", json.dumps(evidence))
+                    last = losses[len(resumed)]
+                self.assertEqual(evidence.get("reattachedOffsets", []), list(resumed))
+                self.assertEqual(evidence["readRetries"], [])
+
+                # One original read per reached page, one requalified resend per recovery.
+                calls = ["job.get"] + ([] if mode == "bound" else ["runtime.describe"])
+                for offset in range(0, last + 1, 5):
+                    calls.append("artifact.read")
+                    calls.extend(["job.get", "runtime.describe", "artifact.read"] * resumed.count(offset))
+                self.assertEqual(client.calls, calls)
+                probe = ("selection" if mode == "selection" else None, ["read"], ["read"])
+                self.assertEqual(client.discovery, [probe] * calls.count("runtime.describe"))
+                self.assertEqual(client.reads, [
+                    {**client.args, "offset": pos, "maxBytes": min(5, len(TEXT) - pos)}
+                    for pos in sorted((*range(0, last + 1, 5), *resumed))
+                ])
 
     def test_each_authoritative_change_invalidates_the_prefix(self):
         def new_attempt(c):
@@ -70,22 +107,10 @@ class ResumeBoundPages(unittest.TestCase):
                 self.assertEqual(client.calls.count("job.get"), 2)
                 self.assertEqual(len(client.reads), 2)
 
-    def test_no_implicit_retry_or_budget_reset(self):
+    def test_reject_invalid_reattachment_budgets(self):
         for limit in [False, -1, 1.0]:
             with self.assertRaises(ValueError):
                 api.PagePolicy(max_reattachments=limit)
-        for cause, offsets, limit, reads in [
-            (PermissionError(), (5,), 1, 2), (RuntimeError(), (5,), 1, 2),
-            (TimeoutError(), (0,), 1, 1), (TimeoutError(), (5,), 0, 2),
-            (TimeoutError(), (5, 10), 1, 4), (TimeoutError(), (5, 5), 1, 3),
-        ]:
-            client = PageLoss(cause, offsets=offsets)
-            with self.assertRaises(api.StdoutEvidenceError) as blocked:
-                client.resume(limit)
-            self.assertEqual(len(client.reads), reads)
-            self.assertNotIn("private", json.dumps(blocked.exception.as_dict()))
-        client = PageLoss(offsets=(5, 10))
-        self.assertEqual(client.resume(2).ref.evidence()["reattachedOffsets"], [5, 10])
 
     def test_revoked_read_and_corrupt_prefix_cannot_be_accepted(self):
         class Revoke(PageLoss):

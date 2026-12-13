@@ -11,7 +11,8 @@ uv = "latest"
 run = """
 set -euo pipefail
 (cd ../../tools/formal && mise exec -- lean -DwarningAsError=true ../../services/harness/formal/ArtifactResume.lean)
-uv run --locked python -W error::ResourceWarning -m pytest -q tests/test_runtime_stdout.py
+uv run --locked python -W error::ResourceWarning -m pytest -q \
+    tests/test_runtime_stdout.py tests/test_inspect_stdout_sdk_transport.py
 """
 
 [tasks."formal:source-refinement"]

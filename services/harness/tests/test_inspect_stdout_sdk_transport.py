@@ -44,6 +44,8 @@ def test_native_transport_classification(failure, expected):
 
 
 def test_real_sdk_transport_timeout_after_checked_prefix(monkeypatch):
+    for key in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(key, "127.0.0.1")
     body = "A汉🙂BCéD"
     raw = body.encode()
     digest = "sha256:" + hashlib.sha256(raw).hexdigest()
