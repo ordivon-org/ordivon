@@ -5,8 +5,6 @@ import importlib.util
 import json
 from typing import Any
 
-import httpx
-
 from .mcp_http_client import HarnessMcpClient, LoopbackMcpEndpoint, OfficialMcpClient
 from .runtime_reattachment import ReattachmentError, SubmissionRef
 from .runtime_stdout import PagePolicy, PinnedStdout, StdoutEvidenceError, resume_stdout
@@ -25,16 +23,21 @@ class _ReadPort:
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name not in {"job.get", "runtime.describe", "artifact.read"}:
             raise RuntimeError("not a stdout read")
+        # This port consumes the optional official MCP SDK, whose native
+        # transport is httpx2. Keep the base wheel importable without the extra.
+        import httpx2
+        from mcp import MCPError
+
         try:
             failed, data = self.client.call_tool(name, arguments)
-        except httpx.ReadTimeout:
+        except httpx2.ReadTimeout:
             raise TimeoutError from None
         except ExceptionGroup as group:
             # A grouped HTTP status or protocol failure is not a lost response.
-            if group.split(httpx.ReadTimeout)[1] is None:
+            if group.split(httpx2.ReadTimeout)[1] is None:
                 raise TimeoutError from None
             raise RuntimeError("inconclusive SDK failure") from None
-        except httpx.HTTPError:
+        except (httpx2.HTTPError, httpx2.StreamError, MCPError):
             raise RuntimeError("read unavailable") from None
         if type(failed) is not bool or not isinstance(data, dict):
             raise RuntimeError("missing structured outcome")

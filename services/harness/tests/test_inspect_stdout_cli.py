@@ -175,7 +175,7 @@ def test_read_failed_job_verifies_bytes_without_replaying_or_leaking_them(capsys
 
 
 def test_optional_sdk_obligation_and_missing_transport_are_not_native_rejection(capsys):
-    import httpx
+    import httpx2
 
     with (
         patch("importlib.util.find_spec", return_value=None),
@@ -184,10 +184,10 @@ def test_optional_sdk_obligation_and_missing_transport_are_not_native_rejection(
         assert invoke(capsys)["missing"] == ["ordivon-harness[mcp]"]
         call.assert_not_called()
     for exception, should_recheck in [
-        (httpx.ReadTimeout("secret"), True),
-        (ExceptionGroup("secret", [httpx.ReadTimeout("secret")]), True),
-        (ExceptionGroup("secret", [httpx.ReadTimeout("secret"), ValueError("secret")]), False),
-        (httpx.ConnectError("secret"), False),
+        (httpx2.ReadTimeout("secret"), True),
+        (ExceptionGroup("secret", [httpx2.ReadTimeout("secret")]), True),
+        (ExceptionGroup("secret", [httpx2.ReadTimeout("secret"), ValueError("secret")]), False),
+        (httpx2.ConnectError("secret"), False),
     ]:
         with patch.object(OfficialMcpClient, "call_tool", side_effect=exception) as call:
             result = invoke(capsys)
