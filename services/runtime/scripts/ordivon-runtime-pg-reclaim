@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PG Runtime workspace lifecycle adapter: systemd schedules, Runtime closes.
 
-Use the already deployed Runtime workspace.get/workspace.close contract. Never
+Use the PG Runtime workspace.get/workspace.close contract. Never
 delete physical Workspace files directly or infer domain acceptance from Job exit.
 
 The packaged sweep requires an exact operator release disposition for legacy
@@ -13,19 +13,25 @@ Native Close remains the final authority.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
+from enum import StrEnum
 import re
 import fcntl
 import json
 import os
 import stat
 from pathlib import Path
+from random import randrange
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 from urllib.parse import quote
 import time
 
-from mcp_probe import connect_compatible, load_environment_file
+from mcp_probe import (
+    McpClient, McpProbeError, McpRpcError, McpToolError, connect_compatible, load_environment_file,
+)
 
 # This is the *installed* PG Workspace carrier, not the retired SQLite
 # registry. The existing operator-owned retention policy is read-only input:
@@ -206,6 +212,7 @@ def _git(repo: Path, *args: str, timeout: float = 10) -> subprocess.CompletedPro
     # does not override inherited GIT_DIR / GIT_OBJECT_DIRECTORY and friends.
     clean_env = {key: value for key, value in os.environ.items()
                  if not key.startswith("GIT_")}
+    clean_env["GIT_OPTIONAL_LOCKS"] = "0"
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         capture_output=True, text=True, timeout=timeout, check=False,
@@ -420,6 +427,217 @@ def _job_candidate_blocker(
     return None
 
 
+class InspectionGoal(StrEnum):
+    EVIDENCE = "evidence"
+    RECHECK = "recheck"
+
+
+class NativeObservation(StrEnum):
+    LOCAL_GATE = "not_queried_local_gate"
+    CONNECTION_FAILED = "connection_failed"
+    DISCOVERY_FAILED = "discovery_failed"
+    READ_FAILED = "read_failed"
+    IDENTITY_MISMATCH = "identity_mismatch"
+    OBSERVED = "observed"
+
+
+class Selection(StrEnum):
+    SELECTED = "selected"
+    UNOBSERVED = "unobserved"
+    NO_MATCH = "no_match"
+    OUTSIDE = "outside_ceiling"
+    AMBIGUOUS = "ambiguous"
+    CONFLICT = "contract_conflict"
+    MISSING = "missing_inputs"
+    REJECTED = "rejected"
+    UNAVAILABLE = "unavailable"
+
+
+class Operation(NamedTuple):
+    name: str
+    effects: tuple[str, ...]
+    outputs: tuple[str, ...]
+
+    def classify(self, description: dict) -> Selection:
+        ceiling = description.get("effectCeiling")
+        if ceiling is not None:
+            if not isinstance(ceiling, list) or not all(isinstance(e, str) for e in ceiling):
+                return Selection.CONFLICT
+            if not all(e in ceiling for e in self.effects):
+                return Selection.OUTSIDE
+        if "effectMatches" not in description:
+            return Selection.UNOBSERVED
+        rows = description["effectMatches"]
+        if not isinstance(rows, list):
+            return Selection.CONFLICT
+        if not rows:
+            return Selection.NO_MATCH
+        if len(rows) != 1:
+            return Selection.AMBIGUOUS
+        row = rows[0]
+        if (not isinstance(row, dict) or row.get("tool") != self.name
+                or row.get("requiredInputs") != ["workspaceId"]):
+            return Selection.CONFLICT
+        effects = row.get("effects")
+        if (not isinstance(effects, list) or len(effects) != len(self.effects)
+                or not all(e in effects for e in self.effects)):
+            return Selection.CONFLICT
+        missing = row.get("missingInputs")
+        if not isinstance(missing, list):
+            return Selection.CONFLICT
+        if missing:
+            return Selection.MISSING
+        if ("inputKeySelection" in description and description["inputKeySelection"]
+                != {"kind": "unique_key_match", "tool": self.name}):
+            return Selection.CONFLICT
+        return Selection.SELECTED
+
+    def select(self, client: McpClient, report: dict, *, compact: bool = False) -> bool:
+        # Query the same endpoint once per batch. A response can disqualify
+        # this bound operation, never substitute another method or grant access.
+        query = {"effectBudget": list(self.effects), "requiredEffects": list(self.effects),
+                 "availableInputKeys": ["workspaceId"], "requiredSuccessKeys": list(self.outputs)}
+        if compact:
+            query["projection"] = "selection"
+        check = {"operation": self.name, "query": query}
+        try:
+            reply = client.call_tool("runtime.describe", query)
+            if compact and not {"effectCeiling", "inputKeySelection", "effectMatches"} <= reply.keys():
+                status = Selection.CONFLICT
+            else:
+                status = self.classify(reply)
+        except McpRpcError as exc:
+            check["rpcCode"] = exc.code
+            status = Selection.REJECTED
+            match exc.data:
+                case {"kind": "outside_ceiling", "tool": "runtime.describe",
+                      "commitState": "not_started", "missing": ["read"],
+                      "effectCeiling": list(limit)} if (
+                    exc.code == -32602 and all(isinstance(e, str) for e in limit)
+                    and "read" not in limit
+                ):
+                    status = Selection.OUTSIDE
+                    check["rejection"] = {"tool": "runtime.describe", "commitState": "not_started",
+                                          "missing": ["read"]}
+                case {"kind": "outside_ceiling"}:
+                    status = Selection.CONFLICT
+        except McpToolError as exc:
+            status = Selection.REJECTED
+            check.update(_rejection(exc))
+        except (McpProbeError, OSError, ValueError) as exc:
+            status = Selection.UNAVAILABLE
+            check["errorType"] = type(exc).__name__
+        check["status"] = status
+        report["discovery"].append(check)
+        if status is Selection.SELECTED:
+            return True
+        report["errors"].append({
+            "operation": self.name, "selection": status, "nativeCloseRequested": False,
+            "physicalCloseStanding": "NOT_REQUESTED", "recoveryRequired": False,
+            "nextProtocolStep": {
+                Selection.OUTSIDE: "REVIEW_EFFECT_CEILING",
+                Selection.REJECTED: "CHECK_DISCOVERY_REJECTION",
+                Selection.UNAVAILABLE: "RECHECK_DISCOVERY",
+                Selection.MISSING: "CHECK_REQUIRED_INPUTS",
+            }.get(status, "CHECK_RUNTIME_CONTRACT"),
+        })
+        return False
+
+
+GET = Operation("workspace.get", ("read",), (
+    "workspaceId", "sourceRepo", "currentHeadRevision", "createdAtMs", "activeJobIds",
+    "sourceStateDigest", "dirty", "closeBlockedPaths", "closeObservation", "deferredCloseChecks",
+))
+CLOSE = Operation("workspace.close", ("read", "write", "releaseResource", "removeWorkspace"),
+                  ("workspaceId", "closureDisposition", "removed"))
+DEFERRED = ("dependent_workspaces", "retirement_policy", "source_preservation", "systemd_consumers")
+
+
+def _rejection(error: Exception) -> dict:
+    if not isinstance(error, McpToolError) or not error.error:
+        return {}
+    return {"rejection": {key: v for key in ("code", "origin", "commitState", "retryClass")
+                          if isinstance(v := error.error.get(key), str) and re.fullmatch(r"[A-Za-z_0-9]{1,96}", v)}}
+
+
+class InvalidCloseReceipt(ValueError):
+    pass
+
+
+def _confirmed_removal(reply: dict, workspace_id: str, digest: str) -> bool:
+    match reply:
+        case {"workspaceId": target, "sourceStateDigest": observed,
+              "closureDisposition": disposition, "removed": removed} if (
+            target == workspace_id and observed == digest
+        ):
+            if disposition == "removed" and removed is True:
+                return True
+            if disposition in ("already_closed", "recovered_missing") and removed is False:
+                return False
+    raise InvalidCloseReceipt
+
+
+class CloseEvidence(NamedTuple):
+    blockers: tuple[str, ...]
+    missingEvidence: tuple[str, ...]
+    invalidEvidence: tuple[str, ...]
+    pathsTruncated: bool | None
+
+    @property
+    def can_recheck(self) -> bool:
+        return self.pathsTruncated is False and not (
+            self.blockers or self.missingEvidence or self.invalidEvidence
+        )
+
+
+def close_evidence(workspace: dict) -> CloseEvidence:
+    """Decode a bound PG get. Even a complete observation only permits further checks."""
+    missing = tuple(key for key in ("activeJobIds", "closeBlockedPaths", "closeObservation", "deferredCloseChecks", "dirty")
+                    if key not in workspace)
+    invalid: set[str] = set()
+    blockers: set[str] = set()
+    truncated = None
+    if "deferredCloseChecks" in workspace:
+        checks = workspace["deferredCloseChecks"]
+        if (not isinstance(checks, list) or len(checks) != len(DEFERRED)
+                or not all(check in checks for check in DEFERRED)):
+            invalid.add("deferredCloseChecks")
+    if "dirty" in workspace:
+        if workspace["dirty"] is True:
+            blockers.add("dirty")
+        elif workspace["dirty"] is not False:
+            invalid.add("dirty")
+    for key, reason in (("activeJobIds", "protected_job"), ("closeBlockedPaths", "residual_paths")):
+        if key not in workspace:
+            continue
+        items = workspace[key]
+        if not isinstance(items, list) or not all(isinstance(x, str) and x for x in items):
+            invalid.add(key)
+        elif items:
+            blockers.add(reason)
+
+    if "closeObservation" in workspace:
+        match workspace["closeObservation"]:
+            case {"kind": "recheck_at_close", **extra}:
+                if extra or blockers:
+                    invalid.add("closeObservation")
+                elif workspace.get("closeBlockedPaths") == []:
+                    truncated = False
+            case {"kind": "blocked", "blockers": list(reasons), "pathsTruncated": bool(flag), **extra}:
+                truncated = flag
+                known = {"protected_job", "held_claim", "tracked_paths", "untracked_paths", "ignored_paths"}
+                if extra or not reasons:
+                    invalid.add("closeObservation")
+                for reason in reasons:
+                    if isinstance(reason, str) and reason in known:
+                        blockers.add(reason)
+                    else:
+                        invalid.add("closeObservation")
+            case _:
+                invalid.add("closeObservation")
+    return CloseEvidence(tuple(sorted(blockers)), missing, tuple(sorted(invalid)), truncated)
+
+
 def eligible(
     *,
     now_ms: int,
@@ -485,7 +703,53 @@ def _effective_environment(args: argparse.Namespace) -> dict[str, str]:
     return env
 
 
+def _candidate_batch(candidates: list, limit: int) -> list:
+    # A persistent blocker at the front must not exclude the tail forever.
+    # A uniform cyclic start gives each candidate min(1, limit / count)
+    # inclusion probability without an extra read, cursor or write authority.
+    count = len(candidates)
+    if count <= limit:
+        return candidates
+    start = randrange(count)
+    return [candidates[(start + i) % count] for i in range(limit)]
+
+
+def _unregistered_inventory(results: dict, repo: Path, root: Path, registered_ids: set[str]) -> None:
+    # Directories without a Git worktree identity are NOT deletion candidates.
+    # Report their cardinality so persistent orphans cannot disappear from
+    # resource-cost accounting just because this adapter cannot close them.
+    unregistered = sorted(
+        path.name for path in root.iterdir()
+        if path.is_dir() and not path.is_symlink()
+        and path.name not in registered_ids
+    )
+    other_managed = _other_repo_managed_workspaces(repo, root, unregistered)
+    other_ids = set(other_managed)
+    unknown = [workspace_id for workspace_id in unregistered
+               if workspace_id not in other_ids]
+    # Preserve the existing per-sourceRepo inventory contract. Its "outside
+    # this repo" count includes other valid Git authorities, not just unknowns.
+    results["unregisteredDirectoryCount"] = len(unregistered)
+    results["unregisteredDirectorySample"] = unregistered[:10]
+    results["otherSourceRepoManagedWorkspaceCount"] = len(other_managed)
+    results["otherSourceRepoManagedWorkspaceSample"] = other_managed[:10]
+    results["unclassifiedDirectoryCount"] = len(unknown)
+    results["unclassifiedDirectorySample"] = unknown[:10]
+    results["unregisteredDirectoryTruthBoundary"] = (
+        "outside this sourceRepo Git worktree inventory; other managed repos "
+        "classified separately; unclassified is UNKNOWN, not proven orphan; "
+        "never auto-delete"
+    )
+
+
 def run(args: argparse.Namespace) -> dict:
+    requested = getattr(args, "inspect", None)
+    inspect = InspectionGoal(requested) if requested else None
+    target = getattr(args, "workspace_id", None)
+    if target is not None and not inspect:
+        raise ValueError("workspace selector requires inspect")
+    if inspect and args.apply:
+        raise ValueError("conflicting operation modes")
     env = _effective_environment(args)
     repo, root = args.source_repo.resolve(), args.workspace_root.resolve()
     integration_ref = args.integration_ref
@@ -527,64 +791,67 @@ def run(args: argparse.Namespace) -> dict:
         # paused Run. Surface bounded, actionable release questions instead
         # of silently accumulating them or granting deletion by age.
         "needsOwnerDisposition": [],
+        "closeDeferrals": [],
+        "mode": "apply" if args.apply else "inspect" if inspect else "inventory",
+        "discovery": [], "observations": [],
+        "removed": [],
         "disposableIdleCandidates": 0,
     }
-    def skip(why: str) -> None:
+    local_blockers = {}
+
+    def skip(why: str, workspace_id: str | None = None) -> None:
+        if inspect and workspace_id is not None:
+            local_blockers[workspace_id] = why
         results["skipped"][why] = results["skipped"].get(why, 0) + 1
     worktrees = _worktrees(repo, root)
     registered_ids = {path.name for path, _ in worktrees}
-    projection = _job_projection(env, sorted(registered_ids), durable=True) if native_age24 else {}
+    if inspect:
+        worktrees = _candidate_batch(
+            [(p, h) for p, h in worktrees if target is None or p.name == target], args.limit
+        )
+        results["inspectionGoal"] = inspect
+        results["inspectionTargets"] = [p.name for p, _ in worktrees]
+        if target is not None and not worktrees:
+            results["errors"].append({
+                "operation": "git.worktree", "workspaceId": target,
+                "selection": "not_in_git_inventory", "nativeCloseRequested": False,
+                "nextProtocolStep": "CHECK_WORKTREE_REGISTRATION",
+            })
+            return results
+    selected_ids = sorted(p.name for p, _ in worktrees)
+    projection = _job_projection(env, selected_ids, durable=True) if native_age24 else {}
     recent = (
         {k: (v[4], v[1], v[2]) for k, v in projection.items()}
-        if native_age24 else _jobs(env, sorted(registered_ids))
+        if native_age24 else _jobs(env, selected_ids)
     )
     results["nativeAge24"] = native_age24
-    # Directories without a Git worktree identity are NOT deletion candidates.
-    # Report their cardinality so persistent orphans cannot disappear from
-    # resource-cost accounting just because this adapter cannot close them.
-    unregistered = sorted(
-        path.name for path in root.iterdir()
-        if path.is_dir() and not path.is_symlink()
-        and path.name not in registered_ids
-    )
-    other_managed = _other_repo_managed_workspaces(repo, root, unregistered)
-    other_ids = set(other_managed)
-    unknown = [workspace_id for workspace_id in unregistered
-               if workspace_id not in other_ids]
-    # Preserve the existing per-sourceRepo inventory contract. Its "outside
-    # this repo" count includes other valid Git authorities, not just unknowns.
-    results["unregisteredDirectoryCount"] = len(unregistered)
-    results["unregisteredDirectorySample"] = unregistered[:10]
-    results["otherSourceRepoManagedWorkspaceCount"] = len(other_managed)
-    results["otherSourceRepoManagedWorkspaceSample"] = other_managed[:10]
-    results["unclassifiedDirectoryCount"] = len(unknown)
-    results["unclassifiedDirectorySample"] = unknown[:10]
-    results["unregisteredDirectoryTruthBoundary"] = (
-        "outside this sourceRepo Git worktree inventory; other managed repos "
-        "classified separately; unclassified is UNKNOWN, not proven orphan; "
-        "never auto-delete"
-    )
+    if target is None:
+        _unregistered_inventory(results, repo, root, registered_ids)
     candidates = []
     for path, head in worktrees:
         results["checked"] += 1
         if any(item == str(path) or item.startswith(str(path)+"/") for item in cwd):
-            skip("process_cwd_active");continue
+            skip("process_cwd_active", path.name)
+            continue
         retention_ms, unintegrated_allowed = _workspace_retention(
             policy, path.name, args.min_age_hours
         )
         if retention_ms is None:
-            skip("policy_pinned");continue
+            skip("policy_pinned", path.name)
+            continue
         # Linux ctime is only a cheap age filter. A no-Job Workspace has no
         # Job outcome to infer; Runtime OPEN record, source, outputs, and
         # native close decide the actual physical effect after this scan.
         try:
             changed_at_ms = path.stat().st_ctime * 1000
         except FileNotFoundError:
-            skip("workspace_disappeared");continue
+            skip("workspace_disappeared", path.name)
+            continue
         if native_age24 and not (release_driven and _operator_attests_consumer_release(policy, path.name)):
             retention_ms = max(retention_ms, 86_400_000)
         if not native_age24 and changed_at_ms > now - retention_ms:
-            skip("directory_recently_changed");continue
+            skip("directory_recently_changed", path.name)
+            continue
         # No Job and definite failed/timed-out/cancelled Jobs should not leak
         # forever purely because "succeeded" was never written. This scan
         # never grants deletion: the Git, output, process and NativeClose gates
@@ -593,19 +860,24 @@ def run(args: argparse.Namespace) -> dict:
         last_ms,resolution,protected = info
         blocker = _job_candidate_blocker(last_ms, resolution, protected, now - retention_ms)
         if blocker is not None:
-            skip(blocker);continue
+            skip(blocker, path.name)
+            continue
         unintegrated = _unintegrated_head(repo, head, integration_ref)
         if unintegrated is None:
-            skip("git_membership_unknown");continue
+            skip("git_membership_unknown", path.name)
+            continue
         if unintegrated and not unintegrated_allowed:
-            skip("head_not_in_main");continue
+            skip("head_not_in_main", path.name)
+            continue
         if unintegrated and resolution != "succeeded":
             # Without successful execution, even a policy allowing unmerged
             # HEAD retirement cannot assume non-successful source was delivered.
-            skip("non_success_head_not_in_main");continue
+            skip("non_success_head_not_in_main", path.name)
+            continue
         status = _git(path, "status", "--porcelain=v1", "--untracked-files=normal")
         if status.returncode or status.stdout.strip():
-            skip("dirty_or_git_error");continue
+            skip("dirty_or_git_error", path.name)
+            continue
         # A non-forced Git worktree removal can delete ignored files too.
         # Do not infer that generated-looking files are disposable.
         ignored = _git(
@@ -613,7 +885,8 @@ def run(args: argparse.Namespace) -> dict:
             "--exclude-standard", "--directory", "-z",
         )
         if ignored.returncode or ignored.stdout:
-            skip("ignored_files_or_git_error");continue
+            skip("ignored_files_or_git_error", path.name)
+            continue
         if _needs_owner_disposition(
             policy, path.name, resolution, require_owner_disposition=require_owner_disposition,
             native_age24=native_age24,
@@ -623,41 +896,102 @@ def run(args: argparse.Namespace) -> dict:
             # evidence of the owner's relinquishment.
             if len(results["needsOwnerDisposition"]) < args.limit:
                 results["needsOwnerDisposition"].append(path.name)
-            skip("needs_owner_disposition");continue
+            skip("needs_owner_disposition", path.name)
+            continue
         if _disposable_idle_policy(policy, path.name, native_age24=native_age24):
             results["disposableIdleCandidates"] += 1
         candidates.append((path, head, info, retention_ms, unintegrated))
     results["unregisteredDirectoryDeletionEnabled"] = False
-    if not args.apply:
-        results["eligible"] = len(candidates)
-        results["eligibleUnintegrated"] = sum(item[4] for item in candidates)
-        results["candidates"] = [p.name for p,_,_,_,_ in candidates[:args.limit]]
+    batch = _candidate_batch(candidates, args.limit)
+    results["eligible"] = len(candidates)
+    results["eligibleUnintegrated"] = sum(item[4] for item in candidates)
+    results["candidates"] = [item[0].name for item in batch]
+    def defer(wid: str, state: NativeObservation, **fields) -> None:
+        results["closeDeferrals"].append({
+            "workspaceId": wid, "nativeObservation": state,
+            "localBlocker": local_blockers.get(wid), **fields,
+        })
+
+    compact = inspect is InspectionGoal.RECHECK
+    if compact:
+        for wid in local_blockers:
+            defer(wid, NativeObservation.LOCAL_GATE)
+    # Keep the original bounded sample. A locally excluded member never
+    # contributes to the recheck set, but its native diagnostics cost a read.
+    targets = worktrees if inspect is InspectionGoal.EVIDENCE else [(p, head) for p, head, *_ in batch]
+    if not targets or not (args.apply or inspect):
         return results
     os.environ["no_proxy"] = "127.0.0.1,localhost"
-    client = connect_compatible(
-        "http://" + env["ORDIVON_PG_BIND"] + "/mcp",
-        env["ORDIVON_PG_TOKEN"],
-        client_name="ordivon-runtime-pg-reclaim",
-        timeout=20.0,
-    )
-    for path, head, (last_ms, resolution, protected), retention_ms, unintegrated in candidates[:args.limit]:
-        close_requested = False
+    try:
+        client = connect_compatible(
+            "http://" + env["ORDIVON_PG_BIND"] + "/mcp",
+            env["ORDIVON_PG_TOKEN"],
+            client_name="ordivon-runtime-pg-reclaim",
+            timeout=20.0,
+        )
+    except (McpProbeError, OSError, ValueError) as exc:
+        if not inspect:
+            raise
+        results["errors"].append({
+            "operation": "mcp.connect", "errorType": type(exc).__name__,
+            "nativeCloseRequested": False, "nextProtocolStep": "CHECK_RUNTIME_CONNECTION",
+        })
+        for path, _ in targets:
+            defer(path.name, NativeObservation.CONNECTION_FAILED)
+        return results
+    if not GET.select(client, results, compact=compact):
+        if inspect:
+            for path, _ in targets:
+                defer(path.name, NativeObservation.DISCOVERY_FAILED)
+        return results
+    close_selected = False
+    policies = {p: (jobs, age, keep) for p, _, jobs, age, keep in batch}
+    for path, head in targets:
+        stage = GET.name
+        pending_close = None
         try:
-            workspace = client.call_tool("workspace.get", {"workspaceId":path.name,"schemaVersion":1})
-            if (workspace.get("workspaceId") != path.name or workspace.get("dirty") is not False
-                or workspace.get("activeJobIds") != []
+            workspace = client.call_tool(GET.name, {"workspaceId":path.name,"schemaVersion":1})
+            if (workspace.get("workspaceId") != path.name
                 or workspace.get("sourceRepo") != str(repo)
-                or workspace.get("currentHeadRevision") != head
-                or not eligible(
-                    now_ms=now,created_ms=workspace.get("createdAtMs"),
-                    latest_job_ms=last_ms, latest_resolution=resolution,
-                    unresolved=protected, min_age_ms=retention_ms,
-                )):
-                skip("runtime_authority_not_eligible");continue
-            digest=workspace.get("sourceStateDigest")
-            if not isinstance(digest,str) or not digest.startswith("sha256:"):
-                skip("missing_source_digest");continue
+                or workspace.get("currentHeadRevision") != head):
+                defer(path.name, NativeObservation.IDENTITY_MISMATCH, reason="identity_mismatch")
+                skip("runtime_authority_not_eligible")
+                continue
+            evidence = close_evidence(workspace)
+            if path.name in local_blockers or not evidence.can_recheck:
+                defer(path.name, NativeObservation.OBSERVED, **evidence._asdict())
+                if path.name not in local_blockers:
+                    skip("runtime_authority_not_eligible")
+                continue
+            (last_ms, resolution, protected), retention_ms, unintegrated = policies[path]
+            if not eligible(
+                now_ms=now, created_ms=workspace.get("createdAtMs"),
+                latest_job_ms=last_ms, latest_resolution=resolution,
+                unresolved=protected, min_age_ms=retention_ms,
+            ):
+                defer(path.name, NativeObservation.OBSERVED, reason="activity_not_eligible")
+                skip("runtime_authority_not_eligible")
+                continue
+            digest = workspace.get("sourceStateDigest")
+            if not isinstance(digest, str) or not RETAINED_HEAD_REF.fullmatch(digest):
+                defer(path.name, NativeObservation.OBSERVED, reason="missing_source_digest")
+                skip("missing_source_digest")
+                continue
+            if inspect:
+                results["observations"].append({
+                    "workspaceId": path.name, "sourceRepo": str(repo), "currentHeadRevision": head,
+                    "createdAtMs": workspace["createdAtMs"], "sourceStateDigest": digest,
+                    "deferredCloseChecks": workspace["deferredCloseChecks"],
+                    "nextProtocolStep": "RECHECK_AT_CLOSE",
+                })
+                continue
+            stage = "runtime.describe"
+            if not close_selected:
+                if not CLOSE.select(client, results):
+                    return results
+                close_selected = True
             # Recheck Git and never force. Runtime checks held Jobs/dependents.
+            stage = "source.recheck"
             currently_unintegrated = _unintegrated_head(repo, head, integration_ref)
             if currently_unintegrated is None:
                 skip("git_membership_unknown");continue
@@ -703,10 +1037,12 @@ def run(args: argparse.Namespace) -> dict:
             # An unmerged HEAD is valuable source. Preserve it in the
             # existing Git retention namespace BEFORE any native close effect.
             if currently_unintegrated:
+                stage = "git.preserve"
                 result = _preserve_unintegrated_head(
                     repo, path.name, head, digest
                 )
                 results["preserved"].append(result)
+            stage = "activity.recheck"
             close_params = {"schemaVersion": 1, "workspaceId": path.name,
                             "force": False, "consumerReleased": explicit_release,
                             "expectedSourceStateDigest": digest}
@@ -721,12 +1057,17 @@ def run(args: argparse.Namespace) -> dict:
                 last_ms, resolution, protected
             ):
                 skip("job_activity_changed_at_close");continue
-            close_requested = True
-            closed = client.call_tool("workspace.close", close_params)
-            if closed.get("closureDisposition") not in ("removed","already_closed"):
-                raise RuntimeError("Runtime did not confirm closed disposition")
+            stage = CLOSE.name
+            pending_close = close_params
+            closed = client.call_tool(CLOSE.name, close_params)
+            stage = "receipt.validate"
+            if _confirmed_removal(closed, path.name, digest):
+                results["removed"].append(path.name)
             results["closed"].append(path.name)
         except Exception as error:
+            if inspect:
+                defer(path.name, NativeObservation.READ_FAILED)
+            close_requested = pending_close is not None
             # Source preservation may have succeeded even when transport
             # fails. A post-request error cannot prove native removal did
             # NOT happen. Publish an actionable truthful receipt; never
@@ -734,17 +1075,17 @@ def run(args: argparse.Namespace) -> dict:
             results["errors"].append({
                 "workspaceId": path.name,
                 "errorType": type(error).__name__,
+                "operation": stage,
+                **_rejection(error),
                 "nativeCloseRequested": close_requested,
                 "physicalCloseStanding": "UNKNOWN" if close_requested else "NOT_REQUESTED",
                 "recoveryRequired": close_requested,
-                **({"closeRequest": close_params} if close_requested and native_age24 else {}),
+                **({"closeRequest": pending_close} if close_requested else {}),
                 "nextProtocolStep": (
                     "RECONCILE_NATIVE_WORKSPACE_GET_OR_CLOSED_TOMBSTONE"
                     if close_requested else "RECHECK_SOURCE_AND_POLICY"
                 ),
             })
-    results["eligible"] = len(candidates)
-    results["eligibleUnintegrated"] = sum(item[4] for item in candidates)
     return results
 
 def main() -> int:
@@ -760,8 +1101,8 @@ def main() -> int:
         help="canonical Git main ref; local main only for repositories without remotes",
     )
     parser.add_argument("--workspace-root",required=True,type=Path)
-    parser.add_argument("--receipt-root",required=True,type=Path)
-    parser.add_argument("--lock-file",required=True,type=Path)
+    parser.add_argument("--receipt-root",type=Path)
+    parser.add_argument("--lock-file",type=Path)
     parser.add_argument("--min-age-hours", type=float, default=24,
                         help="0 with exact operator disposition: no age delay for released Workspaces")
     parser.add_argument(
@@ -775,17 +1116,29 @@ def main() -> int:
     )
     parser.add_argument("--native-age24", action="store_true",
                         help="Require native PG generation fence; with explicit zero-age release, keep generation CAS without age delay")
-    parser.add_argument("--apply",action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true")
+    mode.add_argument("--inspect", nargs="?", type=InspectionGoal,
+                      choices=list(InspectionGoal), const=InspectionGoal.EVIDENCE)
+    parser.add_argument("--workspace-id")
     args=parser.parse_args()
+    if args.workspace_id is not None and not args.inspect:
+        parser.error("--workspace-id requires --inspect")
     if not 1<=args.limit<=100:
         parser.error("limit must be 1..100")
-    args.lock_file.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with args.lock_file.open("a+") as lock:
-        try:
-            fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(json.dumps({"status":"already_running"}))
-            return 0
+    if args.apply and args.receipt_root is None:
+        parser.error("--apply requires --receipt-root")
+    if not args.inspect:
+        if args.lock_file is None:
+            parser.error("--lock-file required outside --inspect")
+        args.lock_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with nullcontext() if args.inspect else args.lock_file.open("a+") as lock:
+        if lock is not None:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(json.dumps({"status":"already_running"}))
+                return 0
         try:
             report=run(args)
             report.update({"schemaVersion":1,"kind":"ordivon.pg-native-workspace-reclaim",

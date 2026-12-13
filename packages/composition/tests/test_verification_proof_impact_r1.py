@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import pytest
-from verification_fixtures import _digest, _impact, _manifest, _statuses
+from verification_fixtures import _digest, _impact, _manifest, _statuses, assert_impact_model
 
 from ordivon_composition.cognitive_circuit_r1 import CircuitContractError
 from ordivon_composition.verification_obligation_r1 import (
@@ -448,35 +448,12 @@ def test_impact_relation_delta_matches_independent_full_graph_closure_randomized
     for _ in range(1200):
         old = graph()
         current = graph()
+        before = {"authorityRefs": list(reversed(roots)), "obligations": old}
+        after = {"authorityRefs": roots, "obligations": current}
         projection = select_impacted_obligations(
-            authority_refs=roots,
-            obligations=current,
-            changed_refs=[],
-            previous_graph={"authorityRefs": list(reversed(roots)), "obligations": old},
+            authority_refs=roots, obligations=current, changed_refs=[], previous_graph=before
         )
-        old_index = {row["id"]: row for row in old}
-        changed_proofs = {
-            row["id"]
-            for row in current
-            if (
-                set(row["dependsOn"]) != set(old_index[row["id"]]["dependsOn"])
-                or row["dependenciesComplete"] != old_index[row["id"]]["dependenciesComplete"]
-            )
-        }
-        impacted = set(changed_proofs)
-        while True:
-            next_impact = impacted | {
-                row["id"] for row in current if any(d in impacted for d in row["dependsOn"])
-            }
-            if next_impact == impacted:
-                break
-            impacted = next_impact
-        actual = {
-            ref for ref, status in _statuses(projection).items() if status == "RECHECK_REQUIRED"
-        }
-        assert actual == impacted
-        assert set(projection["derivedRelationChangedRefs"]) == changed_proofs
-        assert projection["proofReuseAdmissible"] is False
+        assert_impact_model(projection, before, after)
 
 
 def test_impact_real_compiler_guarantee_digest_delta_rechecks_downstream_without_edge_delta():

@@ -378,6 +378,8 @@ jobs:
               "Lean kernel consumer-owned R2.1 retirement closure challenge": 0,
               "Leanchecker replays consumer-owned retirement challenge": 0,
               "Leanchecker replays R2.1 variation declarations": 0,
+              "Lean kernel Composition claim support and withdrawal": 0,
+              "Leanchecker replays Composition claim support": 0,
               "Lean compiler accepts forged axiom-free proof when kernel skipped": 0,
               "Leanchecker rejects forged false declaration": 1,
               "Lean kernel Media processing admission model": 0,
@@ -707,7 +709,7 @@ jobs:
       paper_postgres:
         # Native GitHub service admission: only these explicit DSN consumers
         # need this ephemeral service. Empty image means no container.
-        image: ${{ (contains(matrix.tasks, 'capital:verify') || contains(matrix.tasks, 'harness:queue')) && 'postgres:18.7' || '' }}
+        image: ${{ (contains(matrix.tasks, 'finance:verify') || contains(matrix.tasks, 'harness:queue')) && 'postgres:18.7' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_DB: ordivon_paper
@@ -846,7 +848,7 @@ jobs:
             python3 "$witness"
             # A missing service port cannot fall back to libpq's default port.
             case "$task" in
-              capital:verify|harness:queue)
+              finance:verify|harness:queue)
                 if ! [[ "${PAPER_PG_PORT:-}" =~ ^[1-9][0-9]{0,4}$ ]] ||
                    (( PAPER_PG_PORT > 65535 )); then
                   echo "ERROR: selected Owner requires its native CI PostgreSQL service port" >&2
@@ -855,7 +857,7 @@ jobs:
                 ;;
             esac
             # The selected task must not consume the following queue entries.
-            if [[ "$task" == "capital:verify" ]]; then
+            if [[ "$task" == "finance:verify" ]]; then
               # A positive Paper DSN causes all database consumers to run;
               # failed connection is a failing test, never a hidden skip.
               # Container and credentials exist only in this GitHub job.
@@ -870,7 +872,7 @@ jobs:
               # not. Fail if its physical PG consumer would be silently skipped.
               ORDIVON_CAPITAL_PAPER_PG_TEST_DSN="dbname=ordivon_paper user=postgres password=${{ github.run_id }} host=127.0.0.1 port=$PAPER_PG_PORT connect_timeout=10" \
               ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG=1 \
-              mise --cd domains/capital run verify:nonlive:nautilus </dev/null
+              mise --cd domains/finance run verify:nonlive:nautilus </dev/null
             elif [[ "$task" == "harness:queue" ]]; then
               # Reuse disposable CI PostgreSQL, admitting only isolated Harness
               # test schemas; no production state or SQLite migration.

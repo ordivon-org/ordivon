@@ -35,9 +35,10 @@ pub use types::{
     WorkspaceChangePageResult, WorkspaceCloseRequest, WorkspaceCloseResult,
     WorkspaceClosureDisposition, WorkspaceContentMetadata, WorkspaceContentReadResult,
     WorkspaceContentRequest, WorkspaceDiffRequest, WorkspaceFileMetadata, WorkspaceFileReadResult,
-    WorkspaceFileRequest, WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation,
-    WorkspaceMutationMode, WorkspaceMutationResult, WorkspaceReadRequest,
-    WorkspaceReadSliceRequest, WorkspaceRenamedPath, MAX_WORKSPACE_CHANGE_PAGE_ENTRIES,
+    WorkspaceFileRequest, WorkspaceImageHeaderEvidence, WorkspaceImageMediaType,
+    WorkspaceMutateRequest, WorkspaceMutateResult, WorkspaceMutation, WorkspaceMutationMode,
+    WorkspaceMutationResult, WorkspaceReadRequest, WorkspaceReadSliceRequest, WorkspaceRenamedPath,
+    MAX_WORKSPACE_CHANGE_PAGE_ENTRIES,
 };
 pub(crate) use types::{
     WorkspaceDiffResult, WorkspaceReadResult, WorkspaceReadSliceResult, WorkspaceRecord,
@@ -84,6 +85,8 @@ pub(crate) use types::{
 };
 #[cfg(feature = "runtime-contract")]
 pub(crate) use workspace::resolve_workspace_cwd;
+#[cfg(feature = "postgres-registry-admission")]
+pub(crate) use workspace::MAX_DIRTY_PATHS;
 pub(crate) use workspace::{
     list_open_workspace_record_inventory, preflight_workspace_write_path, remove_workspace_file,
     resolve_existing_workspace_path, workspace_cleanup_dependents, workspace_dirty_paths,

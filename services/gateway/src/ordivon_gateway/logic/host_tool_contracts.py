@@ -1,4 +1,4 @@
-"""Shared Host MCP wire byte-budget boundaries and public action identity."""
+"""Shared Host MCP pagination boundaries and public action identity."""
 
 from __future__ import annotations
 
@@ -31,8 +31,13 @@ def current_public_tool_call() -> tuple[str, Mapping[str, Any]] | None:
     return _PUBLIC_TOOL_CALL.get()
 
 
-HostCollectionBytes = Annotated[int, Field(ge=16_384, le=4_194_304)]
-HostMessageBytes = Annotated[int, Field(ge=131_072, le=4_194_304)]
+# Non-authoritative projection of the Host owner wire. Native SDK tests exercise
+# the exact integer domain; no coercion before forwarding to the owner.
+HostCollectionBytes = Annotated[int, Field(strict=True, ge=16_384, le=4_194_304)]
+HostMessageBytes = Annotated[int, Field(strict=True, ge=131_072, le=4_194_304)]
+HostSpaceBytes = Annotated[int, Field(strict=True, ge=1_048_576, le=4_194_304)]
+HostSmallPageLimit = Annotated[int, Field(strict=True, ge=1, le=200)]
+HostPageLimit = Annotated[int, Field(strict=True, ge=1, le=500)]
 
 
 # Single static allowlist for Host semantic tools. Security authorization remains separate.

@@ -13,8 +13,14 @@ from .attention_contracts import (
     SubscriptionResponse,
 )
 from .attention_store import AttentionStore
-from .mcp_domain_errors import _project_domain_errors
-from .wire_common import ExactCursorWire
+from .collection_pagination import DEFAULT_COLLECTION_MAX_BYTES
+from .mcp_domain_errors import _project_domain_errors, bound_sequence
+from .wire_common import (
+    AttentionContinuation,
+    ExactCursorWire,
+    HostCollectionBytes,
+    HostPageLimit,
+)
 
 
 def register_attention_tools(
@@ -46,8 +52,8 @@ def register_attention_tools(
         targetKind: Literal["work", "space", "topic"] | None = None,
         afterTargetKind: str | None = None,
         afterTargetRef: str | None = None,
-        limit: int = 200,
-        maxBytes: int = 262_144,
+        limit: HostPageLimit = 200,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> SubscriptionListResponse:
         return attention.list_subscriptions(
             actorRef,
@@ -76,30 +82,31 @@ def register_attention_tools(
     @mcp.tool(name="attention.get")
     @_project_domain_errors
     def attention_get(
-        actorRef: str, limit: int = 100, maxBytes: int = 262_144
+        actorRef: str, limit: HostPageLimit = 100, maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES
     ) -> AttentionDeltaResponse:
         return attention.get(actorRef, limit=limit, max_bytes=maxBytes)
 
     @mcp.tool(name="attention.delta")
     @_project_domain_errors
     def attention_delta(
-        actorRef: str, afterSequence: ExactCursorWire, limit: int = 100, maxBytes: int = 262_144
+        actorRef: str,
+        afterSequence: ExactCursorWire | AttentionContinuation,
+        limit: HostPageLimit = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionDeltaResponse:
-        return attention.delta(
-            actorRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
-        )
+        position = bound_sequence(afterSequence, "actorRef", actorRef)
+        return attention.delta(actorRef, after_sequence=position, limit=limit, max_bytes=maxBytes)
 
     @mcp.tool(name="attention.reentry")
     @_project_domain_errors
     def attention_reentry(
         actorRef: str,
-        afterSequence: ExactCursorWire | None = None,
-        limit: int = 100,
-        maxBytes: int = 262_144,
+        afterSequence: ExactCursorWire | AttentionContinuation | None = None,
+        limit: HostPageLimit = 100,
+        maxBytes: HostCollectionBytes = DEFAULT_COLLECTION_MAX_BYTES,
     ) -> AttentionReentryResponse:
-        return attention.reentry(
-            actorRef, after_sequence=afterSequence, limit=limit, max_bytes=maxBytes
-        )
+        position = None if afterSequence is None else bound_sequence(afterSequence, "actorRef", actorRef)
+        return attention.reentry(actorRef, after_sequence=position, limit=limit, max_bytes=maxBytes)
 
     @mcp.tool(name="attention.ack")
     @_project_domain_errors

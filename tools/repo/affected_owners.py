@@ -124,6 +124,11 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     names are not new owners. Only an exact deployed move whose origin is
     absent and whose target matches a current Owner can qualify old paths.
     """
+    if __package__:
+        from .selector_source_contract import deployed_source_moves
+    else:
+        from selector_source_contract import deployed_source_moves
+
     root = MANIFEST_PATH.resolve().parents[2]
     mapping = json.loads(
         (root / "docs/architecture/structure-r2-transition-r1.json").read_text(encoding="utf-8")
@@ -131,23 +136,13 @@ def _deployed_relocation_origins(owners: tuple[Owner, ...]) -> tuple[tuple[str, 
     by_root = {owner.root: owner for owner in owners}
     aliases: list[tuple[str, Owner]] = []
     for row in mapping["mappings"]:
-        if row.get("mode") != "move" or row.get("standing") != "DEPLOYED":
-            continue
-        sources = row.get("sourcePaths")
-        targets = row.get("targetPaths")
-        if not isinstance(sources, list) or not isinstance(targets, list):
-            continue
-        if len(sources) != 1 or len(targets) != 1:
-            continue
-        old, new = sources[0], targets[0]
-        if not isinstance(old, str) or not isinstance(new, str):
-            continue
-        owner = by_root.get(new)
-        if owner is None or owner.name != row.get("owner"):
-            continue
-        if (root / old).exists() or not (root / new).is_dir():
-            continue
-        aliases.append((old, owner))
+        for old, new in deployed_source_moves(row):
+            owner = by_root.get(new)
+            if owner is None or owner.name != row.get("owner"):
+                continue
+            if (root / old).exists() or not (root / new).is_dir():
+                continue
+            aliases.append((old, owner))
     return tuple(aliases)
 
 

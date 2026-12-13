@@ -24,9 +24,9 @@ from ordivon_composition import (
 from ordivon_composition.cognitive_circuit_r1 import compile_manifest
 
 REPO = Path(__file__).resolve().parents[3]
-CLI = REPO / "domains/capital/scripts/finance_lego.py"
+CLI = REPO / "domains/finance/scripts/finance_lego.py"
 CAPITAL = CLI.parent.parent
-SOURCE = REPO / "domains/capital/src/ordivon_capital/research/experiment_protocol.py"
+SOURCE = REPO / "domains/finance/src/ordivon_capital/research/experiment_protocol.py"
 SHA = "sha256:" + "a" * 64
 PROTOCOL_SCOPE = "real Finance CLI freeze/assess identity, effect-free protocol only"
 ECONOMIC_SCOPE = "prospective investment validity requires an externally qualified witness"
@@ -103,7 +103,7 @@ def _manifest(plan: dict) -> dict:
             {
                 "id": "capability:capital-research-cli",
                 "capability": "capital.research.freeze-assess",
-                "ownerId": "capital",
+                "ownerId": "finance",
                 "sourceKind": "direct-owner",
                 "bindingDigest": source_digest,
                 "truthBoundary": "Caller-supplied unverified research; no external effect authority.",
@@ -112,7 +112,7 @@ def _manifest(plan: dict) -> dict:
         "stages": [
             {
                 "id": "stage:research",
-                "ownerId": "capital",
+                "ownerId": "finance",
                 "responsibility": "Run real Finance freeze/assess research CLI.",
                 "dependsOn": [],
                 "methodBindings": [],

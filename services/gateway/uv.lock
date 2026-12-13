@@ -492,7 +492,7 @@ wheels = [
 
 [[package]]
 name = "ordivon-gateway"
-version = "0.10.25"
+version = "0.10.35"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },

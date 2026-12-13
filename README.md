@@ -46,7 +46,7 @@ Choose the **current natural owner** by the fact or effect it controls; the repo
 | Package and deliver products | [distribution](capabilities/distribution/README.md) | Destination receipts |
 | Retention/archive/restore | [preservation](capabilities/preservation/README.md) | Preservation and recoverability |
 | Media input/assets/render/encode | [media](capabilities/media/README.md) | Media output |
-| Financial research/portfolio/risk/simulation | [capital](domains/capital/README.md) | Financial domain, paper and live separated |
+| Financial research/portfolio/risk/simulation | [finance](domains/finance/README.md) | Financial domain, paper and live separated |
 | ECS, gameplay, Agent play and replay | [game](domains/game/README.md) | Playable game state |
 | Contracts, LEGO ports and composition | [composition](packages/composition/README.md) | Portable combination semantics |
 | Product Web interface | [web](apps/web/README.md) | UI projection only |

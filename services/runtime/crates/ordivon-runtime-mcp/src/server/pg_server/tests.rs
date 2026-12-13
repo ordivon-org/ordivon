@@ -218,3 +218,606 @@ mod direct_implicit_execution_profile_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod pg_operation_contract_tests {
+    use super::PgRuntimeServer;
+
+    #[test]
+    fn missing_key_options_equal_exhaustive_replay() {
+        use super::super::{PgEffect, PgEffectMatch, PgInputKeyCompletion};
+        use std::collections::{BTreeMap, BTreeSet};
+        let names = ["a", "b", "c"];
+        let keys = |mask: u8| {
+            ["x", "y", "z"]
+                .into_iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1 << bit) != 0)
+                .map(|(_, key)| key)
+                .collect::<BTreeSet<_>>()
+        };
+        let mut counts = [0; 4];
+        // Independent oracle: execute the coverage rule on every possible input
+        // supplement, without using the producer's set grouping algorithm.
+        for a in 1u8..8 {
+            for b in 1u8..8 {
+                for c in 1u8..8 {
+                    let need = [a, b, c];
+                    let covered = |s: u8| {
+                        (0..3)
+                            .filter(|&i| need[i] & !s == 0)
+                            .map(|i| names[i])
+                            .collect::<BTreeSet<_>>()
+                    };
+                    let mut want = BTreeMap::new();
+                    for s in 1u8..8 {
+                        let matches = covered(s);
+                        if !matches.is_empty()
+                            && (0..3).all(|i| s & (1 << i) == 0 || covered(s & !(1 << i)).is_empty())
+                        {
+                            want.insert(keys(s), matches);
+                        }
+                    }
+                    let mut rows: Vec<_> = names
+                        .iter()
+                        .zip(need)
+                        .map(|(name, mask)| {
+                            let required_inputs: Vec<_> =
+                                keys(mask).into_iter().map(str::to_owned).collect();
+                            PgEffectMatch {
+                                tool: name.to_string(),
+                                effects: vec![PgEffect::Read],
+                                missing_inputs: Some(required_inputs.clone()),
+                                required_inputs,
+                                non_null_input_by_success_key: Default::default(),
+                            }
+                        })
+                        .collect();
+                    let unique = want.values().filter(|set| set.len() == 1).count();
+                    counts[unique] += 1;
+                    for _ in 0..2 {
+                        let got = PgInputKeyCompletion::alternatives(&rows).unwrap();
+                        assert_eq!(got.len(), want.len());
+                        assert_eq!(
+                            got.into_iter()
+                                .map(|entry| (entry.add_input_keys, entry.matching_tools))
+                                .collect::<BTreeMap<_, _>>(),
+                            want,
+                            "{need:?}"
+                        );
+                        rows.reverse();
+                    }
+                }
+            }
+        }
+        assert_eq!(counts, [43, 144, 144, 12]);
+    }
+
+    #[test]
+    fn key_selection_agrees_with_finite_input_coverage() {
+        use super::super::{pg_effect_matches, PgEffect, PgInputKeySelection as Choice};
+        use serde_json::json;
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let mut base = PgRuntimeServer::catalog_for_route(true, false)
+            .into_iter()
+            .find(|t| t.name == "workspace.get")
+            .unwrap();
+        base.description = None;
+        base.annotations = None;
+        let keys = |mask: usize| {
+            ["x", "y"]
+                .into_iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1 << bit) != 0)
+                .map(|(_, name)| name.to_owned())
+                .collect::<BTreeSet<_>>()
+        };
+        let names = ["a", "b", "c", "d"];
+        let tools: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(mask, name)| {
+                let mut tool = base.clone();
+                tool.name = (*name).into();
+                tool.input_schema = Arc::new(
+                    json!({"type":"object","required":keys(mask)})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+                tool
+            })
+            .collect();
+        let budget = BTreeSet::from([PgEffect::Read]);
+        let mut classes = [0; 5];
+        for visible in 0usize..16 {
+            let mut route: Vec<_> = (0..4)
+                .filter(|i| visible & (1 << i) != 0)
+                .map(|i| tools[i].clone())
+                .collect();
+            for available in [None, Some(0usize), Some(1), Some(2), Some(3)] {
+                let bindings = available.map(keys);
+                let expected: Vec<_> = (0usize..4)
+                    .filter(|i| visible & (1 << i) != 0 && available.is_some_and(|k| i & !k == 0))
+                    .map(|i| names[i])
+                    .collect();
+                let (index, choice) = match expected.as_slice() {
+                    _ if visible == 0 => (0, Choice::NoVisibleMatch),
+                    _ if available.is_none() => (1, Choice::KeysUnspecified),
+                    [] => (2, Choice::MissingKeys),
+                    [tool] => (3, Choice::UniqueKeyMatch { tool }),
+                    _ => (
+                        4,
+                        Choice::AmbiguousKeyMatches {
+                            tools: expected.clone(),
+                        },
+                    ),
+                };
+                classes[index] += 1;
+                for _ in 0..2 {
+                    let rows = pg_effect_matches(&route, &budget, None, bindings.as_ref(), None, None);
+                    assert_eq!(
+                        Choice::from_matches(&rows),
+                        choice,
+                        "{visible} {available:?}"
+                    );
+                    route.reverse();
+                }
+            }
+        }
+        assert_eq!(classes, [5, 15, 13, 28, 19]);
+    }
+
+    #[test]
+    fn pg_effect_contract_survives_rmcp_without_prose() {
+        let tools = PgRuntimeServer::catalog_for_route(true, false);
+        let wire =
+            serde_json::to_vec(&rmcp::model::ListToolsResult::with_all_items(tools)).unwrap();
+        let listed: rmcp::model::ListToolsResult = serde_json::from_slice(&wire).unwrap();
+        let mut contracts = std::collections::BTreeMap::new();
+        for mut tool in listed.tools {
+            tool.title = None;
+            tool.description = None;
+            tool.annotations = None;
+            let row = serde_json::to_value(&tool).unwrap();
+            let bound = &row["_meta"]["org.ordivon/operation"];
+            assert_eq!(bound["version"], 1, "{}", tool.name);
+            assert_eq!(bound["backend"], "postgres");
+            let effects = bound["effects"].as_array().expect("nonempty effect bound");
+            assert!(!effects.is_empty());
+            assert!(
+                contracts
+                    .insert(tool.name.to_string(), effects.clone())
+                    .is_none()
+            );
+        }
+        assert_eq!(contracts["job.get"], ["read"]);
+        assert_eq!(contracts["release.get"], ["read"]);
+        assert!(contracts["job.observe"].iter().any(|v| v == "reconcile"));
+        assert!(!contracts["job.observe"].iter().any(|v| v == "mayDispatch"));
+        assert_ne!(contracts["job.cancel"], contracts["workspace.close"]);
+        assert_ne!(contracts["job.observe"], contracts["release.apply"]);
+        for name in ["workspace.exec", "workspace.execPlan"] {
+            assert!(contracts[name].iter().any(|v| v == "opaque"));
+        }
+    }
+
+    #[test]
+    fn effect_budget_is_closed_and_scoped_to_visible_tools() {
+        use super::super::{
+            ExecutionProfile, PG_OPERATION, PgDescribeRequest, PgEffect, pg_effect_matches,
+            restrict_new_effect_catalog,
+        };
+        use serde_json::json;
+        use std::collections::BTreeSet;
+
+        let within = |tools: &[rmcp::model::Tool], budget: &BTreeSet<PgEffect>| {
+            pg_effect_matches(tools, budget, None, None, None, None)
+        };
+        let mut tools = PgRuntimeServer::catalog_for_route(true, false);
+        let read = BTreeSet::from([PgEffect::Read]);
+        assert!(within(&tools, &BTreeSet::new()).is_empty());
+        let candidates = within(&tools, &read);
+        let get = candidates.iter().find(|row| row.tool == "job.get").unwrap();
+        assert_eq!(get.required_inputs, ["jobId"]);
+        assert!(!candidates.iter().any(|row| row.tool == "job.observe"));
+
+        // Each finite bound must fit itself but fail after removing any member.
+        // A delegated program is not bounded even by a budget naming opaque.
+        for tool in &tools {
+            let op = &tool.meta.as_ref().unwrap().0[PG_OPERATION];
+            let budget: BTreeSet<PgEffect> = serde_json::from_value(op["effects"].clone()).unwrap();
+            let one = std::slice::from_ref(tool);
+            assert_eq!(
+                within(one, &budget).len(),
+                usize::from(!budget.contains(&PgEffect::Opaque)),
+                "{}",
+                tool.name
+            );
+            for e in &budget {
+                let mut less = budget.clone();
+                less.remove(e);
+                assert!(within(one, &less).is_empty(), "{}", tool.name);
+            }
+        }
+        let deploy = BTreeSet::from([
+            PgEffect::Read,
+            PgEffect::Write,
+            PgEffect::AdmitRelease,
+            PgEffect::MayDeploy,
+        ]);
+        assert!(
+            within(&tools, &deploy)
+                .iter()
+                .any(|r| r.tool == "release.apply")
+        );
+        restrict_new_effect_catalog(&mut tools, Some(ExecutionProfile::ContainedLocal));
+        let constrained = within(&tools, &deploy);
+        assert!(!constrained.iter().any(|r| r.tool == "release.apply"));
+        assert!(constrained.iter().any(|r| r.tool == "release.get"));
+
+        let tool = tools.iter_mut().find(|t| t.name == "job.get").unwrap();
+        for bad in [
+            json!([]),
+            json!(["read", "read"]),
+            json!(["future"]),
+            json!(["read", "opaque"]),
+            json!(null),
+        ] {
+            tool.meta.as_mut().unwrap().0.get_mut(PG_OPERATION).unwrap()["effects"] = bad;
+            assert!(within(std::slice::from_ref(tool), &read).is_empty());
+        }
+        tool.meta = None;
+        assert!(within(std::slice::from_ref(tool), &read).is_empty());
+
+        for invalid in [
+            json!({"effectBudget":["read","read"]}),
+            json!({"unexpected": true}),
+            json!({"effectBudget":["future"]}),
+            json!({"schemaVersion":1,"effectBudget":"read"}),
+        ] {
+            assert!(serde_json::from_value::<PgDescribeRequest>(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn success_key_selection_uses_the_visible_contract_not_its_name_or_branch_order() {
+        use super::super::{pg_effect_matches, PgEffect};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let read = BTreeSet::from([PgEffect::Read]);
+        let mut tool = PgRuntimeServer::catalog_for_route(true, false)
+            .into_iter()
+            .find(|t| t.name == "workspace.get")
+            .unwrap();
+        let matches = |entry: &rmcp::model::Tool, field: &str| {
+            !pg_effect_matches(
+                std::slice::from_ref(entry),
+                &read,
+                None,
+                None,
+                Some(&BTreeSet::from([field.to_owned()])),
+                None,
+            )
+            .is_empty()
+        };
+        tool.name = "operation_1".into();
+        tool.description = None;
+        tool.annotations = None;
+        let mut schema = tool.output_schema.as_deref().unwrap().clone();
+        schema
+            .get_mut("oneOf")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        tool.output_schema = Some(Arc::new(schema.clone()));
+        assert!(matches(&tool, "closeObservation"));
+        assert!(!matches(&tool, "error"));
+        assert!(!matches(&tool, "blockers"));
+        let result = schema
+            .get_mut("$defs")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .find(|entry| entry["properties"]["closeObservation"].is_object())
+            .unwrap();
+        result["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|field| field != "closeObservation");
+        tool.output_schema = Some(Arc::new(schema));
+        assert!(!matches(&tool, "closeObservation"));
+        assert!(matches(&tool, "sourceStateDigest"));
+        tool.output_schema = None;
+        assert!(!matches(&tool, "sourceStateDigest"));
+    }
+
+    #[test]
+    fn every_single_key_refinement_and_only_those_keys_yield_a_single_candidate() {
+        use super::super::{pg_effect_matches, PgEffect, PgInputKeySelection as Choice};
+        use serde_json::json;
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+        let mut base = PgRuntimeServer::catalog_for_route(false, false)
+            .into_iter()
+            .find(|tool| tool.name == "workspace.get")
+            .unwrap();
+        base.description = None;
+        base.annotations = None;
+        let mut route = Vec::new();
+        for (name, outputs) in [
+            ("a", vec!["x", "y"]),
+            ("b", vec!["y", "z"]),
+            ("c", vec!["x", "z"]),
+        ] {
+            let mut tool = base.clone();
+            tool.name = name.into();
+            tool.output_schema = Some(Arc::new(
+                json!({
+                    "oneOf":[{"type":"object","required":outputs},{"$ref":"#/$defs/ToolErrorEnvelope"}]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ));
+            route.push(tool);
+        }
+        let read = BTreeSet::from([PgEffect::Read]);
+        let keys = BTreeSet::from(["workspaceId".to_owned()]);
+        for visible in 0usize..8 {
+            let surface: Vec<_> = route
+                .iter()
+                .enumerate()
+                .filter(|(bit, _)| visible & (1 << bit) != 0)
+                .map(|(_, tool)| tool.clone())
+                .collect();
+            let run = |success: &BTreeSet<String>| {
+                pg_effect_matches(&surface, &read, None, Some(&keys), Some(success), None)
+            };
+            let rows = run(&BTreeSet::new());
+            let choice = Choice::from_matches(&rows);
+            let suggestions = choice.unique_by_additional_success_key(&surface);
+            assert_eq!(suggestions.is_some(), visible.count_ones() > 1);
+            if let Some(suggestions) = suggestions {
+                for key in ["x", "y", "z", "error", "absent"] {
+                    let refined = run(&BTreeSet::from([key.to_owned()]));
+                    let actual = match refined.as_slice() {
+                        [one] => Some(one.tool.as_str()),
+                        _ => None,
+                    };
+                    assert_eq!(suggestions.get(key).copied(), actual, "{visible} {key}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pg_ceiling_has_no_implicit_fallback_or_opaque_grant() {
+    use serde_json::json;
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!("read"),
+        json!(["read", "read"]),
+        json!(["future"]),
+    ] {
+        assert!(serde_json::from_value::<PgEffectCeiling>(invalid).is_err());
+    }
+    let cap: PgEffectCeiling = serde_json::from_value(json!(["read", "opaque"])).unwrap();
+    let mut tool = PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "job.get")
+        .unwrap();
+    assert!(pg_bounded_effects(&tool, &cap.0).is_ok());
+    let op = &mut tool.meta.as_mut().unwrap().0;
+    let original = op[PG_OPERATION].clone();
+    for (k, value) in [
+        ("version", json!(2)),
+        ("backend", json!("other")),
+        ("effects", json!([])),
+        ("effects", json!(["read", "read"])),
+        ("effects", json!(["read", "future"])),
+        ("effects", json!(["read", "opaque"])),
+    ] {
+        let mut changed = original.clone();
+        changed[k] = value;
+        let mut altered = tool.clone();
+        altered
+            .meta
+            .as_mut()
+            .unwrap()
+            .0
+            .insert(PG_OPERATION.into(), changed);
+        assert!(pg_bounded_effects(&altered, &cap.0).is_err());
+    }
+    tool.meta = None;
+    assert!(pg_bounded_effects(&tool, &cap.0).is_err());
+}
+
+#[test]
+fn stable_templates_do_not_share_caller_or_route_mutations() {
+    let first = PgRuntimeServer::unscoped_catalog();
+    let next = PgRuntimeServer::unscoped_catalog();
+    assert!(
+        std::ptr::eq(&first[0], &next[0]),
+        "rebuilding static schemas on every call"
+    );
+    let mut local = PgRuntimeServer::catalog_for_route(false, false);
+    let find = |t: &&Tool| t.name.as_ref() == "job.get";
+    let old = first.iter().find(find).unwrap();
+    local.iter_mut().find(|t| t.name == "job.get").unwrap().meta = None;
+    let ready = PgRuntimeServer::catalog_for_route(true, false);
+    assert!(ready.iter().any(|t| t.name == "release.apply"));
+    assert!(!local.iter().any(|t| t.name == "release.apply"));
+    assert_eq!(ready.iter().find(find).unwrap().meta, old.meta);
+    assert!(old.meta.is_some());
+}
+
+#[test]
+fn goal_key_query_is_distinct_from_a_success_guarantee() {
+    use serde_json::json;
+    let mut q = json!({
+        "projection":"selection", "effectBudget":["read"],
+        "availableInputKeys":["workspaceId"],
+        "goalSuccessKeys":["closeProposal"]
+    });
+    let parse = |q| serde_json::from_value::<super::PgDescribeRequest>(q);
+    parse(q.clone()).expect("native conditional output goal");
+    q["goalSuccessKeys"] = json!(["closeProposal", "closeProposal"]);
+    assert!(parse(q.clone()).is_err());
+    q["goalSuccessKeys"] = json!([true]);
+    assert!(parse(q).is_err());
+}
+
+#[test]
+fn goal_key_coverage_is_derived_from_visible_typed_schemas() {
+    use super::{pg_effect_matches, PgEffect, PgInputKeyCompletion, PgInputKeySelection};
+    use std::collections::BTreeSet;
+    let read = BTreeSet::from([PgEffect::Read]);
+    let keyset = |k: &str| BTreeSet::from([k.to_owned()]);
+    for (operation, base, input, goal) in [
+        (
+            "workspace.get",
+            "workspaceId",
+            "closeIntent",
+            "closeProposal",
+        ),
+        ("job.get", "jobId", "artifactRead", "artifactRead"),
+    ] {
+        let mut tool = PgRuntimeServer::catalog()
+            .into_iter()
+            .find(|t| t.name == operation)
+            .unwrap();
+        tool.name = "operation_0".into();
+        tool.description = None;
+        tool.annotations = None;
+        let required = keyset(goal);
+        let route = std::slice::from_ref(&tool);
+        assert!(pg_effect_matches(route, &read, None, None, Some(&required), None).is_empty());
+        assert!(
+            pg_effect_matches(route, &read, None, None, Some(&required), Some(&required))
+                .is_empty()
+        );
+        assert!(pg_effect_matches(&[], &read, None, None, None, Some(&required)).is_empty());
+        assert!(
+            pg_effect_matches(route, &BTreeSet::new(), None, None, None, Some(&required))
+                .is_empty()
+        );
+        assert!(
+            pg_effect_matches(route, &read, None, None, None, Some(&keyset("error"))).is_empty()
+        );
+        assert!(
+            pg_effect_matches(route, &read, None, None, None, Some(&keyset("kind"))).is_empty()
+        );
+        for mask in 0u8..4 {
+            let (have, missing): (BTreeSet<_>, BTreeSet<_>) = [base, input]
+                .into_iter()
+                .map(str::to_owned)
+                .partition(|s| mask & if s == base { 1 } else { 2 } != 0);
+            let old = pg_effect_matches(route, &read, None, Some(&have), None, None);
+            assert!(!serde_json::to_value(&old[0])
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("nonNullInputBySuccessKey"));
+            let rows = pg_effect_matches(route, &read, None, Some(&have), None, Some(&required));
+            let [m] = rows.as_slice() else {
+                panic!("{operation} {mask}")
+            };
+            assert_eq!(
+                m.non_null_input_by_success_key.as_ref().unwrap()[goal],
+                input
+            );
+            assert_eq!(
+                m.missing_inputs
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .collect::<BTreeSet<_>>(),
+                missing
+            );
+            if mask == 3 {
+                assert!(matches!(
+                    PgInputKeySelection::from_matches(&rows),
+                    PgInputKeySelection::UniqueKeyMatch { .. }
+                ));
+            } else {
+                let alternatives = PgInputKeyCompletion::alternatives(&rows).unwrap();
+                assert_eq!(alternatives.len(), 1);
+                assert_eq!(
+                    alternatives[0].add_input_keys,
+                    missing.iter().map(String::as_str).collect::<BTreeSet<_>>()
+                );
+            }
+        }
+        std::sync::Arc::make_mut(&mut tool.input_schema)
+            .get_mut("properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(input);
+        assert!(pg_effect_matches(&[tool], &read, None, None, None, Some(&required)).is_empty());
+    }
+}
+
+#[test]
+fn goal_key_schema_accepts_plain_legacy_rows() {
+    let desc = PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "runtime.describe")
+        .unwrap();
+    let schema = desc.output_schema.unwrap();
+    let item = &schema["properties"]["effectMatches"]["items"];
+    let field = "nonNullInputBySuccessKey";
+    assert!(item["properties"].get(field).is_some());
+    assert!(!item["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| k == field));
+}
+
+#[test]
+fn goal_key_conjunction_respects_empty_and_malformed_required() {
+    use super::{pg_effect_matches, PgEffect};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    let mut t = PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "job.get")
+        .unwrap();
+    let matches = |t: &rmcp::model::Tool, keys: &[&str]| {
+        pg_effect_matches(
+            std::slice::from_ref(t),
+            &BTreeSet::from([PgEffect::Read]),
+            None,
+            None,
+            None,
+            Some(&keys.iter().map(|s| s.to_string()).collect()),
+        )
+    };
+    let rows = matches(&t, &["job", "artifactRead"]);
+    assert_eq!(rows.len(), 1);
+    let bindings = rows[0].non_null_input_by_success_key.as_ref().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings["artifactRead"], "artifactRead");
+    assert!(matches(&t, &["job", "artifactRead", "unknown"]).is_empty());
+    let mut schema = json!({"oneOf":[{"$ref":"#/$defs/ToolErrorEnvelope"}, {
+        "type":"object","properties":{"artifactRead":{"x-ordivon-if-non-null-input":"artifactRead"}}
+    }]});
+    t.output_schema = Some(std::sync::Arc::new(schema.as_object().unwrap().clone()));
+    assert_eq!(matches(&t, &["artifactRead"]).len(), 1);
+    assert!(matches(&t, &["job", "artifactRead"]).is_empty());
+    for invalid in [json!(false), json!([1]), json!(["job", "job"])] {
+        schema["oneOf"][1]["required"] = invalid;
+        t.output_schema = Some(std::sync::Arc::new(schema.as_object().unwrap().clone()));
+        assert!(matches(&t, &["artifactRead"]).is_empty());
+    }
+}

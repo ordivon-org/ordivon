@@ -295,3 +295,54 @@ function Stage-OrdivonWindowsPgReleaseCandidate {
     [IO.Directory]::Move($scratch,$target)
     New-StagedPackageReceipt $staged $false
 }
+
+# Read-only join of separately verified release subjects and the existing
+# stage receipt. The caller owns signature checks, the configured owner root
+# and the original PG plan. Never invent a Workspace revision from Git HEAD.
+function Get-OrdivonWindowsPgDeploymentBinding {
+    param(
+        [Parameter(Mandatory=$true)][string]$DescriptorPath,
+        [Parameter(Mandatory=$true)][string]$ExpectedDescriptorSha256,
+        [Parameter(Mandatory=$true)][string]$ObservedArchiveSha256,
+        [Parameter(Mandatory=$true)]$StagedSourceBinding
+    )
+    $s=$StagedSourceBinding
+    if (($s.schemaVersion -isnot [int] -and $s.schemaVersion -isnot [long]) -or $s.schemaVersion -ne 1 -or
+        $s.dispatchAuthorized -isnot [bool] -or $s.dispatchAuthorized -or
+        $s.ownerCommit -isnot [string] -or $s.repositoryCommit -isnot [string] -or
+        $s.runtimeTree -isnot [string] -or $s.builderManifestSha256 -isnot [string] -or
+        $s.ownerCommit -cnotmatch '^[0-9a-f]{40}\z' -or $s.repositoryCommit -cnotmatch '^[0-9a-f]{40}\z' -or
+        $s.runtimeTree -cnotmatch '^[0-9a-f]{40}\z' -or $s.builderManifestSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+        $ObservedArchiveSha256 -cnotmatch '^[0-9a-f]{64}\z' -or $ExpectedDescriptorSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+        throw 'Invalid Windows PG release subject commitments.'
+    }
+    $file=Get-Item -LiteralPath $DescriptorPath -Force -ErrorAction Stop
+    if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Windows PG descriptor must be a regular file.'
+    }
+    $reader=[IO.BinaryReader]::new($file.OpenRead())
+    try { $bytes=$reader.ReadBytes(4097) } finally { $reader.Dispose() }
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $digest=([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    if ($bytes.Length -gt 4096 -or $digest -cne $ExpectedDescriptorSha256) {
+        throw 'Windows PG deployment descriptor bytes differ.'
+    }
+    # Compare the complete canonical seven-field output of publish_release_archive.
+    # Keep the observed bytes, including its terminal LF, for windows_pair.
+    $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+    $expected=[ordered]@{
+        commit=$s.ownerCommit;kind='ordivon.windows-pg-deployment-manifest'
+        repositoryCommit=$s.repositoryCommit;runtimeTree=$s.runtimeTree;schemaVersion=1
+        windowsArchiveSha256=$ObservedArchiveSha256;windowsBuilderManifestSha256=$s.builderManifestSha256
+    }
+    if ($raw -cne (($expected | ConvertTo-Json -Compress)+"`n")) {
+        throw 'Windows PG deployment descriptor differs from the archive or staged source.'
+    }
+    [pscustomobject]@{
+        commit=$s.ownerCommit;candidateManifestDigest=('sha256:'+$digest)
+        candidateManifestRelativePath=('target/ordivon-release-candidates/'+$s.ownerCommit+'/release/ordivon-deployment-manifest.json')
+        deploymentManifestJson=$raw;observedArchiveSha256=$ObservedArchiveSha256
+        dispatchAuthorized=$false;published=$false
+    }
+}

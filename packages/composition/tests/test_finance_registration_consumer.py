@@ -8,11 +8,11 @@ from pathlib import Path
 from ordivon_composition import project_operation
 
 VERIFIER = (
-    Path(__file__).resolve().parents[3] / "domains/capital/scripts/verify-registration-model.py"
+    Path(__file__).resolve().parents[3] / "domains/finance/scripts/verify-registration-model.py"
 )
 PROTOCOL = (
     Path(__file__).resolve().parents[3]
-    / "domains/capital/src/ordivon_capital/research/registration_protocol.py"
+    / "domains/finance/src/ordivon_capital/research/registration_protocol.py"
 )
 OP = "finance:ioc:e765d38cba13e8ad0f42b57ab5fb1d8af094dc14aaf135f491e4366242802fe1"
 

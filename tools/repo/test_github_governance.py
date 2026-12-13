@@ -84,6 +84,8 @@ _FORMAL_PROBE_ORACLES = (
     ("Lean kernel consumer-owned R2.1 retirement closure challenge", 0),
     ("Leanchecker replays consumer-owned retirement challenge", 0),
     ("Leanchecker replays R2.1 variation declarations", 0),
+    ("Lean kernel Composition claim support and withdrawal", 0),
+    ("Leanchecker replays Composition claim support", 0),
     ("Lean compiler accepts forged axiom-free proof when kernel skipped", 0),
     ("Leanchecker rejects forged false declaration", 1),
     ("Lean kernel Media processing admission model", 0),
@@ -538,19 +540,19 @@ exit 0
             delays.write_text("")
             record.write_text("")
             env["ALWAYS_FAIL"] = "0"
-            env["OWNER_TASKS_JSON"] = json.dumps(["capital:verify"])
+            env["OWNER_TASKS_JSON"] = json.dumps(["finance:verify"])
             nested = subprocess.run(
                 ["/usr/bin/bash", "-c", script], cwd=ROOT, env=env,
                 capture_output=True, text=True, timeout=18,
             )
             self.assertEqual(nested.returncode, 0, nested.stderr)
-            # Native Capital task source invokes ../../tools/formal: missing
+            # Native Finance task source invokes ../../tools/formal: missing
             # Github-backed Lean/Z3/Quint/Alloy tools must be preinstalled by
             # the exact selected consumer, not installed by mise exec with a
             # 3-second release-metadata timeout during proof execution.
             self.assertEqual(
                 record.read_text().splitlines()[-2:],
-                ["2,45,token,domains/capital", "2,45,token,tools/formal"],
+                ["2,45,token,domains/finance", "2,45,token,tools/formal"],
             )
             record.write_text("")
             env["OWNER_TASKS_JSON"] = json.dumps(["network:ci"])
@@ -1629,24 +1631,24 @@ exit 0
     def test_capital_current_native_verify_replaces_unreachable_nested_ci(self) -> None:
         """A nested historic workflow is not GitHub Actions for this monorepo.
 
-        Root queue selection and Capital's actual mise task are the only
+        Root queue selection and Finance's actual mise task are the only
         claimed source-level route; this is not a provider/live admission.
         """
         import tomllib
         import yaml
 
-        nested = ROOT / "domains/capital/.github/workflows/ci.yml"
-        self.assertFalse(nested.exists(), "obsolete nested Capital workflow persists")
+        nested = ROOT / "domains/finance/.github/workflows/ci.yml"
+        self.assertFalse(nested.exists(), "obsolete nested Finance workflow persists")
         owners = tomllib.loads((ROOT / "tools/repo/owners.toml").read_text())
-        rows = [x for x in owners["owners"] if x["name"] == "capital"]
+        rows = [x for x in owners["owners"] if x["name"] == "finance"]
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["root"], "domains/capital/")
-        self.assertEqual(rows[0]["verify_task"], "capital:verify")
-        self.assertEqual(rows[0].get("queue_verify_task", "capital:verify"), "capital:verify")
+        self.assertEqual(rows[0]["root"], "domains/finance/")
+        self.assertEqual(rows[0]["verify_task"], "finance:verify")
+        self.assertEqual(rows[0].get("queue_verify_task", "finance:verify"), "finance:verify")
 
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        self.assertEqual(root_tasks["capital:verify"]["depends"], ["//domains/capital:verify"])
-        capital_mise = tomllib.loads((ROOT / "domains/capital/mise.toml").read_text())
+        self.assertEqual(root_tasks["finance:verify"]["depends"], ["//domains/finance:verify"])
+        capital_mise = tomllib.loads((ROOT / "domains/finance/mise.toml").read_text())
         self.assertEqual(capital_mise["tools"]["python"], "3.15.1")
         verify = capital_mise["tasks"]["verify"]["run"]
         for check in ("uv lock --check", "uv sync --locked --group test",
@@ -1665,12 +1667,12 @@ exit 0
         self.assertIn("mise run", verified)
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/repo/affected_owners.py"),
-             "--changed-file", "domains/capital/.github/workflows/ci.yml",
+             "--changed-file", "domains/finance/.github/workflows/ci.yml",
              "--format", "queue-tasks"],
             cwd=ROOT, capture_output=True, text=True, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "capital:verify")
+        self.assertEqual(result.stdout.strip(), "finance:verify")
 
     def test_host_queue_replaces_non_discovered_nested_host_ci(self) -> None:
         """Root GitHub Actions must consume the Host's native current queue.
@@ -3013,7 +3015,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
         # Native matrix predicate is intentionally restricted to the two
         # branches which consume the dynamically assigned service port.
         condition, image_value = image.split(" && ", 1)
-        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'capital:verify') || "
+        self.assertEqual(condition, "$" + "{{ (contains(matrix.tasks, 'finance:verify') || "
                          "contains(matrix.tasks, 'harness:queue'))")
         # Verify the selection contract rather than freeze a historical PG version.
         self.assertRegex(image_value, r"^'postgres:[0-9][^'\s]*' \|\| '' \}\}$")
@@ -3063,10 +3065,10 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 'set -euo pipefail\n'
                 'if [[ "$1" == --cd && "$3" == config && "$4" == ls ]]; then '
                 'exec "$NATIVE_MISE" "$@"; fi\n'
-                'if [[ "$*" == "run capital:verify" ]]; then\n'
+                'if [[ "$*" == "run finance:verify" ]]; then\n'
                 '  [[ "$ORDIVON_CAPITAL_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 '  [[ "$ORDIVON_CAPITAL_PAPER_PG_TEST_DSN" == *" port=45432 "* ]]\n'
-                'elif [[ "$*" == "--cd domains/capital run verify:nonlive:nautilus" ]]; then\n'
+                'elif [[ "$*" == "--cd domains/finance run verify:nonlive:nautilus" ]]; then\n'
                 '  [[ "$ORDIVON_CAPITAL_PAPER_PG_TEST_DSN" == *" port=45432 "* ]]\n'
                 '  [[ "$ORDIVON_FINANCE_REQUIRE_PHYSICAL_PG" == 1 ]]\n'
                 'elif [[ "$*" == "run harness:queue" ]]; then\n'
@@ -3088,7 +3090,7 @@ class ParallelRootVerificationTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=15)
                 return result, trace.read_text().splitlines()
 
-            for task in ("capital:verify", "harness:queue"):
+            for task in ("finance:verify", "harness:queue"):
                 for invalid in ("", "0", "65536", "bad"):
                     with self.subTest(task=task, port=invalid):
                         result, calls = run(task, invalid)
@@ -3097,8 +3099,8 @@ class ParallelRootVerificationTests(unittest.TestCase):
                 result, calls = run(task, "45432")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 expected = ["run " + task]
-                if task == "capital:verify":
-                    expected.append("--cd domains/capital run verify:nonlive:nautilus")
+                if task == "finance:verify":
+                    expected.append("--cd domains/finance run verify:nonlive:nautilus")
                 self.assertEqual(calls, expected)
             result, calls = run("runtime:verify", "")
             self.assertEqual(result.returncode, 0, result.stderr)

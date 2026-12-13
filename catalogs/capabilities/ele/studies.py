@@ -51,7 +51,7 @@ SOURCES = (
     ),
     (
         "finance_qualification",
-        "domains/capital/docs/ORDIVON_CAPITAL_EXTERNAL_OWNER_CENSUS_R1.md",
+        "domains/finance/docs/ORDIVON_CAPITAL_EXTERNAL_OWNER_CENSUS_R1.md",
     ),
     (
         "research_qualification",

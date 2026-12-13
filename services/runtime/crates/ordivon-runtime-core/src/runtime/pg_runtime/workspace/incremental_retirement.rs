@@ -499,19 +499,14 @@ impl PgRuntime {
                 "incremental cache lacks a settled successful Job witness",
             ));
         }
-        let witness = self.get_workspace_projected(
-            &RuntimeWorkspaceGetRequest {
-                schema_version: 1,
-                workspace_id: workspace.into(),
-            },
-            true,
-            Some(vec![]),
-            None,
-            None,
-        )?;
-        if witness["currentHeadRevision"].as_str() != Some(head)
-            || witness["sourceStateDigest"].as_str() != Some(source_digest)
-        {
+        let record = universal::load_workspace_record(&self.config.executor, workspace)
+            .map_err(super::super::super::error::map_universal_error)?;
+        let (observed_head, _, _) =
+            universal::workspace_head_and_dirty_at(Path::new(&record.workspace_path))
+                .map_err(super::super::super::error::map_universal_error)?;
+        let digest = universal::workspace_source_state_digest(&self.config.executor, workspace)
+            .map_err(io)?;
+        if observed_head != head || digest != source_digest {
             return Err(uncertain("Workspace source witness changed"));
         }
         observe_no_external_consumers(&build)?;

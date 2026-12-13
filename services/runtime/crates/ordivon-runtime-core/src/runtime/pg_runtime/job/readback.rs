@@ -8,11 +8,25 @@ impl PgRuntime {
         job: &str,
         event_limit: u32,
     ) -> RuntimeResult<RuntimeJobInspection> {
-        if event_limit > MAX_INSPECTION_EVENT_LIMIT {
-            return Err(RuntimeError::invalid("event limit exceeded", "eventLimit"));
+        self.get_with_artifact(principal, job, event_limit, None)
+            .map(|(inspection, _)| inspection)
+    }
+
+    pub fn get_with_artifact(
+        &self,
+        principal: &str,
+        job: &str,
+        event_limit: u32,
+        kind: Option<&str>,
+    ) -> RuntimeResult<(RuntimeJobInspection, Option<PgArtifactMatch>)> {
+        crate::runtime::validate_logical_id(job, "jobId")?;
+        if !(1..=MAX_INSPECTION_EVENT_LIMIT).contains(&event_limit) {
+            return Err(RuntimeError::invalid(
+                "event limit out of range",
+                "eventLimit",
+            ));
         }
         let mut db = self.store()?;
-        self.authorize(&mut db, job, principal)?;
         let mut tx = db
             .client
             .build_transaction()
@@ -20,31 +34,49 @@ impl PgRuntime {
             .read_only(true)
             .start()
             .map_err(pg_read_error)?;
-        let snapshot = self.qualified_snapshot(&mut tx, job)?;
-        let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
-        let j = tx
-            .query_one(
-                "SELECT client_request_id,created_at_ms,EXISTS(SELECT 1 FROM attempts WHERE job_id=$1 AND attempt_id<>$2) FROM jobs WHERE job_id=$1",
-                &[&job,&snapshot.attempt_id],
+        // Authorize the same repeatable-read cut used by the claim, plan and manifest.
+        // A qualified Job selects exactly one Attempt. A second row means omitted history.
+        let row = tx
+            .query_opt(
+                "SELECT principal,client_request_id,created_at_ms,workspace_id,
+                    EXISTS(SELECT 1 FROM attempts WHERE job_id=$1 OFFSET 1) AS history
+                 FROM jobs WHERE job_id=$1",
+                &[&job],
             )
             .map_err(pg_read_error)?;
+        let j = Self::owned_job(row, principal)?;
+        let (snapshot, manifest) = self.qualified_job(&mut tx, job)?;
+        let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
+        if j.get::<_, &str>("workspace_id") != p.workspace_id {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::ReconciliationRequired,
+                "PG Job and execution plan disagree on Workspace identity",
+                Some("workspaceId"),
+                false,
+            )
+            .with_operation_id(job));
+        }
         let (artifacts, current) = read_artifact_summary(&mut tx, job, &snapshot.attempt_id)?;
-        let created = j.get::<_, i64>(1) as u64;
+        let created = j.get::<_, i64>("created_at_ms") as u64;
         let (episodes, timeline, events_truncated) =
             event_projection::read_job_events(&mut tx, job, created, event_limit)?;
+        let selected = kind.map(|k| match snapshot.resolution {
+            None => PgArtifactMatch::Pending,
+            Some(_) => match_artifact(manifest, &snapshot.attempt_id, k),
+        });
         tx.commit().map_err(pg_read_error)?;
         let settlement = PgSettlement::qualify(
             &snapshot,
             current.results,
             current.complete_digest.as_deref(),
         );
-        Ok(RuntimeJobInspection {
+        let inspection = RuntimeJobInspection {
             schema_version: 2,
             generated_at_ms: now()? as u64,
             migration_version: 0,
             job: RuntimeInspectionJob {
                 job_id: job.into(),
-                client_request_id: j.get(0),
+                client_request_id: j.get("client_request_id"),
                 operation_digest: operation,
                 workspace_id: p.workspace_id,
                 source_revision: p.source_revision,
@@ -80,12 +112,36 @@ impl PgRuntime {
                 artifact_bytes: current.bytes,
                 truncated_artifacts: current.truncated,
             }],
-            attempts_truncated: j.get(2),
+            attempts_truncated: j.get("history"),
             artifacts,
             episodes,
             timeline,
             events_truncated,
-        })
+        };
+        Ok((inspection, selected))
+    }
+}
+
+// The summary spans all Attempts. Only the selected Attempt's validated
+// terminal manifest can supply identity. Never select an arbitrary first row.
+fn match_artifact(
+    manifest: Vec<PgArtifactRegistration>,
+    attempt: &str,
+    kind: &str,
+) -> PgArtifactMatch {
+    let mut matches = manifest.into_iter().filter(|a| a.kind == kind);
+    match (matches.next(), matches.next()) {
+        (None, _) => PgArtifactMatch::Missing,
+        (Some(_), Some(_)) => PgArtifactMatch::Ambiguous,
+        (Some(a), None) => PgArtifactMatch::Unique(ArtifactDescriptor {
+            artifact_id: a.artifact_id,
+            attempt_id: attempt.into(),
+            kind: a.kind,
+            digest: a.digest,
+            retained_bytes: a.byte_length as u64,
+            dropped_bytes: None,
+            truncated: a.truncated,
+        }),
     }
 }
 
@@ -155,6 +211,45 @@ fn read_artifact_summary(
 #[cfg(test)]
 mod artifact_summary_tests {
     use super::*;
+
+    #[test]
+    fn qualified_manifest_selection_depends_on_cardinality_not_order() {
+        for n in 0..=6 {
+            for mask in 0..1usize << n {
+                let manifest: Vec<_> = (0..n)
+                    .map(|i| PgArtifactRegistration {
+                        artifact_id: format!("id-{i}"),
+                        kind: (if mask & (1 << i) == 0 {
+                            "stderr"
+                        } else {
+                            "stdout"
+                        })
+                        .into(),
+                        relative_path: format!("p-{i}"),
+                        digest: format!("sha256:{i:064x}"),
+                        media_type: "text/plain".into(),
+                        byte_length: i,
+                        truncated: i & 1 == 0,
+                        created_at_ms: i,
+                    })
+                    .collect();
+                for rows in [manifest.clone(), manifest.into_iter().rev().collect()] {
+                    match (mask.count_ones(), match_artifact(rows, "attempt", "stdout")) {
+                        (0, PgArtifactMatch::Missing) | (2.., PgArtifactMatch::Ambiguous) => {}
+                        (1, PgArtifactMatch::Unique(a)) => {
+                            let i = mask.trailing_zeros();
+                            assert_eq!(a.attempt_id, "attempt");
+                            assert_eq!(a.artifact_id, format!("id-{i}"));
+                            assert_eq!(a.digest, format!("sha256:{i:064x}"));
+                            assert_eq!(a.retained_bytes, u64::from(i));
+                            assert_eq!(a.truncated, i & 1 == 0);
+                        }
+                        other => panic!("unexpected selection: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires isolated native PostgreSQL fixture"]

@@ -161,7 +161,7 @@ workspaces or an implicit redistribution permission.
 repo="$(git rev-parse --show-toplevel)"
 uv run --project packages/data --locked ordivon-project-owned-products --repo-root "$PWD" \
   --bind-local d14d7457-c9aa-59e0-8bf5-7783cea39c1c \
-    public-shadow-json sourceRelativePath sourceSha256 "$repo/domains/capital" \
+    public-shadow-json sourceRelativePath sourceSha256 "$repo/domains/finance" \
   --bind-local 4b2a0b92-e9d6-5f31-8157-a1c16e4ef34b \
     episode-corpus-manifest-json corpusManifestRelativePath corpusManifestSha256 "$repo" \
   > /tmp/ordivon-qualified-products.jsonld

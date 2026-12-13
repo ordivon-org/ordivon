@@ -165,7 +165,7 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
                    'sha256:' || repeat('a',64),42);"
             ).unwrap();
         }
-        let get = rt.get(principal, job, 0).unwrap();
+        let get = rt.get(principal, job, 1).unwrap();
         let list = rt
             .list(
                 principal,
@@ -248,9 +248,37 @@ fn pg18_settlement_keeps_attempt_result_and_held_capacity_distinct() {
         }
         assert!(compatible(&first.unwrap()), "{key}");
         assert!(compatible(&repeat.unwrap()), "{key}");
-        let inspected = rt.get(principal, job, 0).unwrap();
+        let inspected = rt.get(principal, job, 1).unwrap();
         assert_eq!(inspected.episodes.stop_requests, u64::from(held));
         assert_eq!(inspected.episodes.dispatches, 0);
+        if exact {
+            // The plan and the request index must bind the same Workspace.
+            let mut change = |workspace: &str| {
+                assert_eq!(
+                    scratch
+                        .admin
+                        .execute(
+                            "UPDATE jobs SET workspace_id=$2 WHERE job_id=$1",
+                            &[job, &workspace]
+                        )
+                        .unwrap(),
+                    1
+                );
+            };
+            change("workspace-foreign");
+            assert!(matches!(
+                rt.get("outside-actor", job, 1),
+                Err(ref error) if error.code == crate::RuntimeErrorCode::JobNotFound
+            ));
+            assert!(matches!(
+                rt.get_with_artifact(principal, job, 1, Some("execution_result")),
+                Err(ref error) if error.code == crate::RuntimeErrorCode::ReconciliationRequired
+            ));
+            change(&input.workspace_id);
+            let recovered = rt.get(principal, job, 1).unwrap();
+            assert_eq!(recovered.job.workspace_id, input.workspace_id);
+            assert_eq!(recovered.episodes.dispatches, 0);
+        }
         if key == "orphan-allocated" {
             scratch.admin.execute(
                 "UPDATE job_allocations SET state='released',released_at_ms=1234569 WHERE attempt_id=$1",

@@ -62,6 +62,173 @@ fn workspace_consumer_sql(select: &str, scope: &str, order_by: &str) -> String {
     ) SELECT {select} FROM scoped_jobs j WHERE {WORKSPACE_ACTIVE_OR_HELD}{order_by}")
 }
 
+// Shared by the exact observation and the authoritative in-transaction check.
+// The advisory read does not obtain or transfer a Claim.
+const HELD_WORKSPACE_CLAIM: &str = "SELECT EXISTS (
+    SELECT 1 FROM workspace_consumer_claims
+    WHERE workspace_id=$1 AND store_root=$2 AND state='held'
+)";
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceIdentity {
+    workspace_id: String,
+    source_repo: String,
+    source_revision: String,
+    current_head_revision: String,
+    created_at_ms: u128,
+    head_mode: String,
+    dirty: bool,
+    active_job_ids: Vec<String>,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum CloseBlocker {
+    ProtectedJob,
+    HeldClaim,
+    TrackedPaths,
+    UntrackedPaths,
+    IgnoredPaths,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum CloseObservation {
+    RecheckAtClose,
+    Blocked {
+        #[schemars(length(min = 1), extend("uniqueItems" = true))]
+        blockers: Vec<CloseBlocker>,
+        #[serde(rename = "pathsTruncated")]
+        paths_truncated: bool,
+    },
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum DeferredCloseCheck {
+    DependentWorkspaces,
+    RetirementPolicy,
+    SourcePreservation,
+    #[cfg(target_os = "linux")]
+    SystemdConsumers,
+}
+
+const DEFERRED_CLOSE_CHECKS: &[DeferredCloseCheck] = &[
+    DeferredCloseCheck::DependentWorkspaces,
+    DeferredCloseCheck::RetirementPolicy,
+    DeferredCloseCheck::SourcePreservation,
+    #[cfg(target_os = "linux")]
+    DeferredCloseCheck::SystemdConsumers,
+];
+
+// Constrain facts derived from the same sample. The separate Git head/dirty
+// probe may race that sample. Distinct byte paths may render as equal strings.
+fn blocked_evidence_schema() -> serde_json::Value {
+    use serde_json::json;
+    use CloseBlocker::*;
+    let matches = |field: &str, reasons: &[CloseBlocker]| {
+        let present = json!({"properties":{"closeObservation":{"properties":{
+            "blockers":{"contains":{"enum":reasons}}
+        }}}});
+        json!({
+            "if":{"properties":{(field):{"minItems":1}}},
+            "then":present,
+            "else":{"not":present}
+        })
+    };
+    json!({"allOf":[
+        matches("activeJobIds", &[ProtectedJob]),
+        matches("closeBlockedPaths", &[TrackedPaths, UntrackedPaths, IgnoredPaths]),
+        {
+            "if":{"properties":{"closeObservation":{"properties":{"pathsTruncated":{"const":true}}}}},
+            "then":{"properties":{"closeBlockedPaths":{"minItems":universal::MAX_DIRTY_PATHS}}}
+        }
+    ]})
+}
+
+/// Exact read only. Job and claim protection share one PG snapshot. Git
+/// samples, dependencies, continuation and preservation require live checks.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend(
+    "if" = serde_json::json!({"properties": {
+        "closeObservation": {"properties": {"kind": {"const": "recheck_at_close"}}}
+    }}),
+    "then" = serde_json::json!({"properties": {
+        "activeJobIds": {"maxItems": 0},
+        "closeBlockedPaths": {"maxItems": 0}
+    }}),
+    "else" = blocked_evidence_schema()
+))]
+pub struct PgWorkspaceGetResult {
+    #[serde(flatten)]
+    workspace: WorkspaceIdentity,
+    source_state_digest: String,
+    #[schemars(extend("maxItems" = universal::MAX_DIRTY_PATHS))]
+    close_blocked_paths: Vec<String>,
+    close_observation: CloseObservation,
+    #[schemars(extend("minItems" = DEFERRED_CLOSE_CHECKS.len(), "uniqueItems" = true))]
+    deferred_close_checks: &'static [DeferredCloseCheck],
+    #[serde(skip)]
+    #[schemars(skip)]
+    activity_fence: Option<universal::WorkspaceAge24Fence>,
+}
+
+impl WorkspaceIdentity {
+    fn from_record(
+        record: universal::WorkspaceRecord,
+        (head, head_mode, dirty): (String, universal::WorkspaceHeadMode, bool),
+        active_job_ids: Vec<String>,
+    ) -> Self {
+        WorkspaceIdentity {
+            workspace_id: record.workspace_id,
+            source_repo: record.source_repo,
+            source_revision: record.source_revision,
+            current_head_revision: head,
+            created_at_ms: record.created_unix_ms,
+            head_mode: head_mode.as_str().to_owned(),
+            dirty,
+            active_job_ids,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PgCloseBinding {
+    #[schemars(length(min = universal::WORKSPACE_ID_MIN_LENGTH, max = universal::WORKSPACE_ID_MAX_LENGTH), regex(pattern = universal::WORKSPACE_ID_PATTERN))]
+    pub workspace_id: String,
+    #[serde(deserialize_with = "decode_close_activity")]
+    pub age24_fence: universal::WorkspaceAge24Fence,
+    #[schemars(length(min = 71, max = 71), regex(pattern = "^sha256:[0-9a-f]{64}$"))]
+    pub source_state_digest: String,
+}
+
+// Tagged/flattened Serde inputs buffer values; their content deserializer
+// does not support u128. Reuse the native JSON deserializer for this field.
+fn decode_close_activity<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<universal::WorkspaceAge24Fence, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
+impl PgWorkspaceGetResult {
+    pub fn close_binding(&self) -> Option<PgCloseBinding> {
+        if self.workspace.dirty
+            || !matches!(self.close_observation, CloseObservation::RecheckAtClose)
+        {
+            return None;
+        }
+        Some(PgCloseBinding {
+            workspace_id: self.workspace.workspace_id.clone(),
+            age24_fence: self.activity_fence.clone()?,
+            source_state_digest: self.source_state_digest.clone(),
+        })
+    }
+}
+
 impl PgRuntime {
     /// Common qualified, lock-ordered transaction for every Workspace write.
     /// Do not take a SERIALIZABLE/REPEATABLE READ snapshot while *waiting* on
@@ -131,19 +298,44 @@ impl PgRuntime {
     pub fn executor_config(&self) -> UniversalExecutorConfig {
         self.config.executor.clone()
     }
-    /// Read-only, source-bound projection. A list page has its own batched
-    /// PostgreSQL readback; an exact get retains its own authoritative lookup.
-    /// The cheap list projection must never compute a digest and then discard it.
-    fn get_workspace_projected(
+    fn project_inventory_workspace(
+        &self,
+        observed: &universal::WorkspaceRecord,
+        git: Result<(String, universal::WorkspaceHeadMode, bool), universal::UniversalExecError>,
+        jobs: Vec<String>,
+        include_digest: bool,
+    ) -> RuntimeResult<serde_json::Value> {
+        let record =
+            universal::load_workspace_record(&self.config.executor, &observed.workspace_id)
+                .map_err(super::super::error::map_universal_error)?;
+        if &record != observed {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::WorkspaceStateMismatch,
+                "Workspace identity changed between physical list inventory and Git projection",
+                Some("workspaceId"),
+                true,
+            ));
+        }
+        let mut row = json!(WorkspaceIdentity::from_record(
+            record,
+            git.map_err(super::super::error::map_universal_error)?,
+            jobs
+        ));
+        if include_digest {
+            row["sourceStateDigest"] = json!(universal::workspace_source_state_digest(
+                &self.config.executor,
+                &observed.workspace_id
+            )
+            .map_err(io)?);
+        }
+        Ok(row)
+    }
+
+    pub fn observe_workspace(
         &self,
         request: &RuntimeWorkspaceGetRequest,
-        include_source_state_digest: bool,
-        known_active_jobs: Option<Vec<String>>,
-        known_git: Option<
-            Result<(String, universal::WorkspaceHeadMode, bool), universal::UniversalExecError>,
-        >,
-        inventory_record: Option<&universal::WorkspaceRecord>,
-    ) -> RuntimeResult<serde_json::Value> {
+        include_activity: bool,
+    ) -> RuntimeResult<PgWorkspaceGetResult> {
         if request.schema_version != 1 {
             return Err(RuntimeError::invalid(
                 "schemaVersion must be 1",
@@ -152,78 +344,80 @@ impl PgRuntime {
         }
         let record = universal::load_workspace_record(&self.config.executor, &request.workspace_id)
             .map_err(super::super::error::map_universal_error)?;
-        if let Some(observed) = inventory_record {
-            // The page's Git probe may run concurrently with a close/reopen.
-            // Never attach HEAD/dirty from that earlier physical identity to
-            // a new durable Workspace record with the same public ID.
-            if &record != observed {
-                return Err(RuntimeError::new(
-                    RuntimeErrorCode::WorkspaceStateMismatch,
-                    "Workspace identity changed between physical list inventory and Git projection",
-                    Some("workspaceId"),
-                    true,
-                ));
-            }
-        }
-        let (head, head_mode, dirty) = known_git
-            .unwrap_or_else(|| {
-                universal::workspace_head_and_dirty_at(Path::new(&record.workspace_path))
-            })
+        let git = universal::workspace_head_and_dirty_at(Path::new(&record.workspace_path))
             .map_err(super::super::error::map_universal_error)?;
-        let jobs = if let Some(known) = known_active_jobs {
-            known
-        } else {
-            let mut db = self.store()?;
-            db.client
-                .query(
-                    &workspace_consumer_sql(
-                        "j.job_id",
-                        "j.workspace_id=$1",
-                        " ORDER BY j.created_at_ms DESC",
-                    ),
-                    &[&record.workspace_id],
-                )
-                .map_err(io)?
-                .iter()
-                .map(|row| row.get::<_, String>(0))
-                .collect::<Vec<_>>()
-        };
-        let mut result = json!({
-            "workspaceId":record.workspace_id,
-            "sourceRepo":record.source_repo,
-            "sourceRevision":record.source_revision,
-            "currentHeadRevision":head,
-            "createdAtMs":record.created_unix_ms,
-            "headMode":head_mode.as_str(),
-            "dirty":dirty,
-            "activeJobIds":jobs,
-        });
-        if include_source_state_digest {
-            result["sourceStateDigest"] = json!(universal::workspace_source_state_digest(
-                &self.config.executor,
-                &request.workspace_id
+        let jobs = workspace_consumer_sql(
+            "j.job_id",
+            "j.workspace_id=$1",
+            " ORDER BY j.created_at_ms DESC",
+        );
+        let root = self.config.executor.canonical_store_root().map_err(io)?;
+        // An action-intent observation binds PG protection and the durable
+        // admission witness in the same statement snapshot. Plain reads keep
+        // the original query and do not depend on the optional migration.
+        let query = if include_activity {
+            format!(
+                "SELECT ARRAY({jobs}), ({HELD_WORKSPACE_CLAIM}), activity.* FROM ({}) activity",
+                retirement::WORKSPACE_ACTIVITY_SQL
             )
-            .map_err(io)?);
-        }
-        // The exact get reuses the file-side close predicate. A page
-        // inventory remains lightweight; neither projection authorizes close.
-        if inventory_record.is_none() {
-            result["closeBlockedPaths"] = json!(universal::workspace_dirty_paths(Path::new(
-                &record.workspace_path
-            ))
-            .map_err(super::super::error::map_universal_error)?);
-        }
-        Ok(result)
+        } else {
+            format!("SELECT ARRAY({jobs}), ({HELD_WORKSPACE_CLAIM})")
+        };
+        let protection = self
+            .store()?
+            .client
+            .query_one(
+                &query,
+                &[&request.workspace_id, &root.to_string_lossy().into_owned()],
+            )
+            .map_err(io)?;
+        let active_job_ids: Vec<String> = protection.get(0);
+        let activity_fence = include_activity
+            .then(|| {
+                retirement::WorkspaceActivityObservation::from_row(&protection, 2)
+                    .map(|activity| activity.fence(record.created_unix_ms))
+            })
+            .transpose()?;
+        let source_state_digest =
+            universal::workspace_source_state_digest(&self.config.executor, &request.workspace_id)
+                .map_err(io)?;
+        let files = universal::workspace_dirty_paths(Path::new(&record.workspace_path))
+            .map_err(super::super::error::map_universal_error)?;
+        let blockers: Vec<_> = [
+            (!active_job_ids.is_empty(), CloseBlocker::ProtectedJob),
+            (protection.get(1), CloseBlocker::HeldClaim),
+            (files.tracked, CloseBlocker::TrackedPaths),
+            (files.untracked, CloseBlocker::UntrackedPaths),
+            (files.ignored, CloseBlocker::IgnoredPaths),
+        ]
+        .into_iter()
+        .filter_map(|(present, reason)| present.then_some(reason))
+        .collect();
+        let close_observation = if blockers.is_empty() {
+            CloseObservation::RecheckAtClose
+        } else {
+            CloseObservation::Blocked {
+                blockers,
+                paths_truncated: files.truncated,
+            }
+        };
+        Ok(PgWorkspaceGetResult {
+            workspace: WorkspaceIdentity::from_record(record, git, active_job_ids),
+            source_state_digest,
+            close_blocked_paths: files.sample,
+            close_observation,
+            deferred_close_checks: DEFERRED_CLOSE_CHECKS,
+            activity_fence,
+        })
     }
 
-    /// Precise get retains the complete source digest and the exact PG
-    /// unresolved-or-held consumer readback used to protect close/mutate.
     pub fn get_workspace(
         &self,
         request: &RuntimeWorkspaceGetRequest,
     ) -> RuntimeResult<serde_json::Value> {
-        self.get_workspace_projected(request, true, None, None, None)
+        serde_json::to_value(self.observe_workspace(request, false)?).map_err(io)
     }
+
     /// Fresh PG workspaces only; historical SQLite Workspace registries are deliberately absent.
     pub fn list_workspaces(
         &self,
@@ -369,15 +563,11 @@ impl PgRuntime {
         for (record, git) in records.into_iter().zip(live_git) {
             let workspace_id = record.workspace_id.clone();
             let jobs = active_jobs.remove(&workspace_id).unwrap_or_default();
-            match self.get_workspace_projected(
-                &RuntimeWorkspaceGetRequest {
-                    schema_version: 1,
-                    workspace_id: workspace_id.clone(),
-                },
+            match self.project_inventory_workspace(
+                &record,
+                git,
+                jobs,
                 request.include_source_state_digest,
-                Some(jobs),
-                Some(git),
-                Some(&record),
             ) {
                 Ok(value) => {
                     workspaces.push(value);

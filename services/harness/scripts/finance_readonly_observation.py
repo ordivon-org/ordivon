@@ -7,13 +7,17 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
+
+from runtime_reattachment import (
+    LossMode, ReattachmentError, RuntimeClient, SubmissionRef, original, submit_once,
+)
+from runtime_stdout import (
+    PagePolicy, PinnedStdout, StdoutEvidenceError, StdoutGoal, StdoutRef,
+    _OWNER_STDOUT_LIMIT_BYTES, _complete_owner_stdout, resume_stdout,
+)
 
 REVISION = "finance-readonly-observation-v2"
-
-
-class RuntimeClient(Protocol):
-    def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,90 +28,40 @@ class OwnerCall:
     runtime_attempt_id: str | None
     runtime_status: str
     envelope: dict[str, Any]
+    stdout: StdoutRef | None = None
+    submission: SubmissionRef | None = None
 
 
-_OWNER_STDOUT_LIMIT_BYTES = 3_000_000
-_ARTIFACT_READ_MAX_BYTES = 1_048_576
+def _unique_fields(entries: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(entries)
+    if len(obj) != len(entries):
+        raise ValueError("duplicate submission field")
+    return obj
 
 
-def _complete_owner_stdout(
-    client: RuntimeClient,
-    result: dict[str, Any],
-    *,
-    owner: str,
-    operation: str,
-) -> str:
-    stdout = result.get("stdoutTail")
-    artifacts = result.get("artifacts")
-    stdout_artifacts = (
-        [
-            artifact
-            for artifact in artifacts
-            if isinstance(artifact, dict) and artifact.get("kind") == "stdout"
-        ]
-        if isinstance(artifacts, list)
-        else []
-    )
-    if len(stdout_artifacts) > 1:
-        raise RuntimeError(f"{owner} {operation} Runtime result has multiple stdout artifacts")
-    if not stdout_artifacts:
-        if not isinstance(stdout, str) or not stdout.strip():
-            raise RuntimeError(f"{owner} {operation} Runtime result omitted owner stdout")
-        return stdout
-
-    artifact = stdout_artifacts[0]
-    dropped_bytes = artifact.get("droppedBytes")
-    if artifact.get("truncated") is True or (
-        isinstance(dropped_bytes, int) and dropped_bytes > 0
-    ):
-        raise RuntimeError(f"{owner} {operation} stdout exceeded runner retention bound")
-
-    retained_bytes = artifact.get("retainedBytes")
-    tail_bytes = len(stdout.encode("utf-8")) if isinstance(stdout, str) else 0
-    if (
-        isinstance(retained_bytes, int)
-        and retained_bytes <= tail_bytes
-        and isinstance(stdout, str)
-        and stdout.strip()
-    ):
-        return stdout
-
-    job_id = result.get("jobId")
-    artifact_id = artifact.get("artifactId")
-    if not isinstance(job_id, str) or not job_id:
-        raise RuntimeError(f"{owner} {operation} Runtime result omitted Job identity")
-    if not isinstance(artifact_id, str) or not artifact_id:
-        raise RuntimeError(f"{owner} {operation} Runtime result omitted stdout Artifact identity")
-
-    chunks: list[str] = []
-    offset = 0
-    while True:
-        chunk = client.call_tool(
-            "artifact.read",
-            {
-                "jobId": job_id,
-                "artifactId": artifact_id,
-                "offset": offset,
-                "maxBytes": _ARTIFACT_READ_MAX_BYTES,
-            },
-        )
-        content = chunk.get("content")
-        if not isinstance(content, str):
-            raise TypeError(f"{owner} {operation} stdout Artifact read omitted content")
-        chunks.append(content)
-        if chunk.get("eof") is True:
-            break
-        next_offset = chunk.get("nextOffset")
-        if not isinstance(next_offset, int) or next_offset <= offset:
-            raise RuntimeError(f"{owner} {operation} stdout Artifact read did not advance")
-        offset = next_offset
-
-    complete = "".join(chunks)
-    if not complete.strip():
-        raise RuntimeError(f"{owner} {operation} stdout Artifact was empty")
-    if isinstance(retained_bytes, int) and len(complete.encode("utf-8")) != retained_bytes:
-        raise RuntimeError(f"{owner} {operation} stdout Artifact byte length mismatched Runtime")
-    return complete
+def resume_cli(args: argparse.Namespace, policy: PagePolicy) -> int:
+    try:
+        if len(args.resume_stdout) > 8192:
+            raise ValueError("oversized submission")
+        submission = SubmissionRef.parse(json.loads(args.resume_stdout, object_pairs_hook=_unique_fields))
+    except (ValueError, RecursionError):
+        print(json.dumps({"kind": "ordivon.harness.invalid-submission", "field": "submission"}), file=sys.stderr)
+        return 2
+    client = _runtime_client(Path(args.runtime_scripts), Path(args.runtime_environment_file), args.runtime_endpoint)
+    try:
+        checked = resume_stdout(client, submission, policy)
+    except (ReattachmentError, StdoutEvidenceError) as error:
+        print(json.dumps(error.as_dict(), sort_keys=True), file=sys.stderr)
+        return 2
+    if not isinstance(checked.ref, PinnedStdout):
+        raise RuntimeError("unbound stdout")
+    print(json.dumps({
+        "schemaVersion": 1, "kind": "ordivon.harness.verified-stdout",
+        "submission": submission.as_dict(), "attemptId": checked.ref.attempt_id,
+        "executionDisposition": checked.ref.outcome, "stdoutEvidence": checked.ref.evidence(),
+        "submissionReplayed": False, "semanticCompletionEvaluated": False,
+    }, sort_keys=True))
+    return 0
 
 
 def _domain_exec(
@@ -120,9 +74,11 @@ def _domain_exec(
     arguments: dict[str, Any],
     client_request_id: str,
     env: dict[str, str] | None = None,
+    page_policy: PagePolicy = PagePolicy(),
+    on_response_loss: LossMode = "lookup",
 ) -> OwnerCall:
-    result = client.call_tool(
-        "workspace.exec",
+    result = submit_once(
+        client,
         {
             "clientRequestId": client_request_id,
             "execution": {
@@ -146,25 +102,33 @@ def _domain_exec(
             "stdoutTailBytes": 65536,
             "stderrTailBytes": 16384,
         },
+        owner=owner, operation=operation, on_response_loss=on_response_loss,
     )
-    if result.get("semanticCompletionEvaluated") is not False:
-        raise RuntimeError("Runtime must not claim domain semantic completion")
-    stdout = _complete_owner_stdout(client, result, owner=owner, operation=operation)
+    submission = original(workspace_id, client_request_id, result)
     try:
-        envelope = json.loads(stdout)
+        stdout = _complete_owner_stdout(client, result, owner=owner, operation=operation, policy=page_policy)
+    except StdoutEvidenceError as error:
+        error.submission = submission
+        raise
+    try:
+        envelope = json.loads(stdout.text)
     except json.JSONDecodeError as error:
         raise RuntimeError(f"{owner} {operation} emitted non-JSON owner stdout") from error
     if not isinstance(envelope, dict):
         raise TypeError(f"{owner} {operation} owner envelope must be an object")
+    if result["status"] == "failed" and envelope.get("ok") is not False:
+        raise StdoutEvidenceError(owner, operation, "status", "MISMATCH")
+    if envelope.get("operation") != operation:
+        raise RuntimeError(f"{owner} {operation} owner envelope differs")
     return OwnerCall(
         owner=owner,
         operation=operation,
-        runtime_job_id=str(result.get("jobId")),
-        runtime_attempt_id=(
-            str(result.get("attemptId")) if result.get("attemptId") is not None else None
-        ),
-        runtime_status=str(result.get("status")),
+        runtime_job_id=stdout.ref.job_id,
+        runtime_attempt_id=stdout.ref.attempt_id,
+        runtime_status=result["status"],
         envelope=envelope,
+        stdout=stdout.ref,
+        submission=submission,
     )
 
 
@@ -184,6 +148,7 @@ def _prepare_finance_project_environment(
     *,
     finance_workspace_id: str,
     client_request_id: str,
+    on_response_loss: LossMode = "lookup",
 ) -> dict[str, Any]:
     """Realize the Finance Python lockfile from the already-local uv cache only.
 
@@ -192,8 +157,8 @@ def _prepare_finance_project_environment(
     or package-acquisition authority. `--locked --offline` fails closed instead
     of consulting the network or rewriting the lockfile.
     """
-    result = client.call_tool(
-        "workspace.exec",
+    result = submit_once(
+        client,
         {
             "clientRequestId": client_request_id,
             "execution": {
@@ -219,14 +184,18 @@ def _prepare_finance_project_environment(
             "stdoutTailBytes": 16384,
             "stderrTailBytes": 16384,
         },
+        owner="ordivon-finance", operation="finance.project.prepare", on_response_loss=on_response_loss,
     )
-    if result.get("semanticCompletionEvaluated") is not False:
-        raise RuntimeError("Runtime must not claim project-environment semantic completion")
-    if result.get("status") != "succeeded" or result.get("executionTerminal") is not True or result.get("exitCode") != 0:
-        raise RuntimeError(
-            "Finance Python project environment is not available from the exact locked offline closure"
-        )
+    submission = original(finance_workspace_id, client_request_id, result)
+    goal = StdoutGoal("ordivon-finance", "finance.project.prepare")
+    try:
+        job, attempt = goal.terminal_attempt(result)
+        goal.require(result["status"] == "succeeded", "status", "REJECTED")
+    except StdoutEvidenceError as error:
+        error.submission = submission
+        raise
     return {
+        **({"submission": submission.as_dict()} if submission else {}),
         "schemaVersion": 1,
         "kind": "ordivon.first-interface.project-environment-preparation",
         "owner": "ordivon-finance",
@@ -234,8 +203,8 @@ def _prepare_finance_project_environment(
         "mode": "finance-python-lock-offline",
         "provider": "mise:selected-owner-uv",
         "args": ["sync", "--locked", "--offline"],
-        "runtimeJobId": str(result.get("jobId")),
-        "runtimeAttemptId": str(result.get("attemptId")) if result.get("attemptId") is not None else None,
+        "runtimeJobId": job,
+        "runtimeAttemptId": attempt,
         "networkAcquisitionAllowed": False,
         "lockfileMutationAllowed": False,
         "agentToolAuthorityGranted": False,
@@ -261,7 +230,8 @@ def _validate_finance_observation(call: OwnerCall) -> None:
     if call.owner != "ordivon-finance" or call.operation != "finance.observe":
         raise RuntimeError("Finance observation owner/operation binding differs")
     if (
-        call.envelope.get("schemaVersion") != 1
+        type(call.envelope.get("schemaVersion")) is not int
+        or call.envelope.get("schemaVersion") != 1
         or call.envelope.get("kind") != "ordivon.finance.runtime-domain-result"
         or call.envelope.get("domain") != "finance"
         or call.envelope.get("operation") != "finance.observe"
@@ -283,7 +253,7 @@ def _validate_finance_observation(call: OwnerCall) -> None:
         "financialSubmission": False,
         "authorityMutation": False,
     }.items():
-        if effect.get(key) != value:
+        if type(effect.get(key)) is not type(value) or effect[key] != value:
             raise RuntimeError(f"Finance observation violated {key}={value!r}")
 
 
@@ -294,6 +264,8 @@ def run_finance_readonly_observation(
     finance_state_root: str,
     finance_app_python: str | None,
     request_prefix: str,
+    page_policy: PagePolicy = PagePolicy(),
+    on_response_loss: LossMode = "lookup",
     initial_finance_envelope: dict[str, Any] | None = None,
     initial_finance_runtime_job_id: str | None = None,
 ) -> dict[str, Any]:
@@ -310,6 +282,8 @@ def run_finance_readonly_observation(
             arguments={},
             client_request_id=f"{request_prefix}-finance-observe",
             env=env,
+            page_policy=page_policy,
+            on_response_loss=on_response_loss,
         )
     else:
         if initial_finance_runtime_job_id is None:
@@ -346,11 +320,15 @@ def _receipt(
         "status": status,
         "ownerCalls": [
             {
+                **({"submission": call.submission.as_dict()} if call.submission else {}),
                 "owner": call.owner,
                 "operation": call.operation,
                 "runtimeJobId": call.runtime_job_id,
                 "runtimeAttemptId": call.runtime_attempt_id,
                 "runtimeStatus": call.runtime_status,
+                "stdoutEvidence": (
+                    call.stdout.evidence() if call.stdout else {"kind": "captured"}
+                ),
                 "ownerOk": call.envelope.get("ok"),
                 "ownerErrorCode": _owner_error_code(call),
             }
@@ -387,13 +365,16 @@ def _runtime_client(runtime_scripts: Path, environment_file: Path, endpoint: str
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--finance-workspace", required=True)
-    parser.add_argument("--finance-state-root", required=True)
+    parser.add_argument("--finance-workspace")
+    parser.add_argument("--finance-state-root")
     parser.add_argument(
         "--finance-app-python",
         help="expert override for an already-admitted Finance interpreter; default prepares and uses the exact Finance Workspace .venv",
     )
-    parser.add_argument("--request-prefix", required=True)
+    intent = parser.add_mutually_exclusive_group(required=True)
+    intent.add_argument("--request-prefix")
+    intent.add_argument("--resume-stdout")
+    parser.add_argument("--on-response-loss", choices=("lookup", "stop"), default="lookup")
     parser.add_argument("--initial-finance-envelope", type=Path)
     parser.add_argument("--initial-finance-runtime-job-id")
     parser.add_argument("--runtime-endpoint", default="http://127.0.0.1:8897/mcp")
@@ -403,7 +384,18 @@ def main() -> int:
     parser.add_argument(
         "--runtime-scripts", default="/usr/local/libexec/ordivon"
     )
+    PagePolicy.add_arguments(parser)
     args = parser.parse_args()
+    try:
+        policy = PagePolicy.from_args(args)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.resume_stdout is not None:
+        return resume_cli(args, policy)
+    if policy.max_reattachments:
+        parser.error("--stdout-max-reattachments requires --resume-stdout")
+    if not (args.finance_workspace and args.finance_state_root):
+        parser.error("missing application binding")
     client = _runtime_client(
         Path(args.runtime_scripts), Path(args.runtime_environment_file), args.runtime_endpoint
     )
@@ -420,6 +412,7 @@ def main() -> int:
             client,
             finance_workspace_id=args.finance_workspace,
             client_request_id=f"{args.request_prefix}-finance-project-environment",
+            on_response_loss=args.on_response_loss,
         )
     receipt = run_finance_readonly_observation(
         client,
@@ -427,14 +420,20 @@ def main() -> int:
         finance_state_root=args.finance_state_root,
         finance_app_python=args.finance_app_python,
         request_prefix=args.request_prefix,
+        page_policy=policy,
+        on_response_loss=args.on_response_loss,
         initial_finance_envelope=initial_finance_envelope,
         initial_finance_runtime_job_id=args.initial_finance_runtime_job_id,
     )
     if project_environment is not None:
         receipt["projectEnvironmentPreparation"] = project_environment
     print(json.dumps(receipt, indent=2, sort_keys=True))
-    return 0 if receipt["status"].startswith("completed") else 2
+    return 0 if receipt["status"] == "completed" else 2
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (ReattachmentError, StdoutEvidenceError) as error:
+        print(json.dumps(error.as_dict(), sort_keys=True), file=sys.stderr)
+        raise SystemExit(2) from None

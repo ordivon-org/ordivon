@@ -390,6 +390,10 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     };
     let clean = rt.get_workspace(&state_request).unwrap();
     assert_eq!(clean["dirty"], false);
+    assert_eq!(
+        clean["closeObservation"],
+        serde_json::json!({"kind":"recheck_at_close"})
+    );
     let checkout = config.workspace_path(workspace_id);
     for name in [".pytest_cache", "ignored_results"] {
         fs::create_dir(checkout.join(name)).unwrap();
@@ -397,6 +401,12 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     }
     let blocked = rt.get_workspace(&state_request).unwrap();
     assert_eq!(blocked["dirty"], false);
+    assert_eq!(
+        blocked["closeObservation"],
+        serde_json::json!({
+            "kind":"blocked", "blockers":["ignored_paths"], "pathsTruncated":false
+        })
+    );
     assert_eq!(blocked["sourceStateDigest"], clean["sourceStateDigest"]);
     let paths = blocked["closeBlockedPaths"]
         .as_array()
@@ -415,12 +425,60 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
     assert!(rejected.message.contains(".pytest_cache/"));
     assert!(rejected.message.contains("ignored_results/"));
     assert!(checkout.join("ignored_results/result").is_file());
+    // Exactly twenty is a full sample. An ellipsis is also a legal filename.
+    for i in 0..17 {
+        fs::write(checkout.join(format!("sample-{i}")), "").unwrap();
+    }
+    fs::write(checkout.join("…"), "").unwrap();
+    let full = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(full["closeBlockedPaths"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        full["closeObservation"],
+        serde_json::json!({
+            "kind":"blocked", "blockers":["untracked_paths","ignored_paths"], "pathsTruncated":false
+        })
+    );
+    fs::write(checkout.join("sample-17"), "").unwrap();
+    let more = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(more["closeBlockedPaths"].as_array().unwrap().len(), 20);
+    assert_eq!(more["closeObservation"]["pathsTruncated"], true);
+    for i in 0..18 {
+        fs::remove_file(checkout.join(format!("sample-{i}"))).unwrap();
+    }
+    fs::remove_file(checkout.join("…")).unwrap();
     fs::remove_dir_all(checkout.join(".pytest_cache")).unwrap();
     fs::remove_dir_all(checkout.join("ignored_results")).unwrap();
     assert_eq!(
         rt.get_workspace(&state_request).unwrap()["closeBlockedPaths"],
         serde_json::json!([])
     );
+
+    // Staged data can differ even when the working copy equals HEAD.
+    let path = checkout.join("README.md");
+    let original = fs::read(&path).unwrap();
+    fs::write(&path, "index-only edit").unwrap();
+    git(&checkout, &["add", "README.md"]);
+    fs::write(&path, original).unwrap();
+    let staged = rt.get_workspace(&state_request).unwrap();
+    assert_eq!(staged["dirty"], true);
+    assert_eq!(
+        staged["closeObservation"]["blockers"],
+        serde_json::json!(["tracked_paths"])
+    );
+    assert_eq!(
+        staged["closeBlockedPaths"],
+        serde_json::json!(["README.md"])
+    );
+    let staged_close = WorkspaceCloseRequest {
+        expected_source_state_digest: Some(staged["sourceStateDigest"].as_str().unwrap().into()),
+        ..close_probe.clone()
+    };
+    assert_eq!(
+        rt.close_workspace(&staged_close).unwrap_err().code,
+        RuntimeErrorCode::WorkspaceDirty
+    );
+    assert_eq!(git(&checkout, &["show", ":README.md"]), "index-only edit");
+    git(&checkout, &["restore", "--staged", "--", "README.md"]);
 
     let req = WorkspaceClaimReserveRequest {
         schema_version: 1,
@@ -433,6 +491,28 @@ fn runtime_owned_pin_prevents_close_and_rejects_postclose_birth() {
         .reserve_workspace_claim("disposable-principal", &req)
         .unwrap();
     assert_eq!(claim.state, "held");
+    let pinned = rt.get_workspace(&state_request).unwrap();
+    for field in [
+        "dirty",
+        "sourceStateDigest",
+        "activeJobIds",
+        "closeBlockedPaths",
+    ] {
+        assert_eq!(pinned[field], clean[field]);
+    }
+    assert_eq!(
+        pinned["closeObservation"],
+        serde_json::json!({
+            "kind":"blocked", "blockers":["held_claim"], "pathsTruncated":false
+        })
+    );
+    assert!(matches!(
+        rt.close_workspace(&close_probe),
+        Err(RuntimeError {
+            code: RuntimeErrorCode::ConcurrencyLimit,
+            ..
+        })
+    ));
     let replay = rt
         .reserve_workspace_claim("disposable-principal", &req)
         .unwrap();

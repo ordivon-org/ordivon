@@ -22,7 +22,7 @@ config_roots = [
   "capabilities/distribution",
   "capabilities/media",
   "domains/game",
-  "domains/capital",
+  "domains/finance",
   "apps/web",
 ]
 lockfile = false
@@ -210,8 +210,8 @@ depends = ["//capabilities/media:verify"]
 [tasks."game:verify"]
 depends = ["//domains/game:verify"]
 
-[tasks."capital:verify"]
-depends = ["//domains/capital:verify"]
+[tasks."finance:verify"]
+depends = ["//domains/finance:verify"]
 
 [tasks."network:verify"]
 run = """

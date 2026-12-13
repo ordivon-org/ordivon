@@ -1,3 +1,5 @@
+use super::{WorkspaceImageHeaderEvidence, WorkspaceImageMediaType};
+
 fn classify_workspace_root_open_error(error: &std::io::Error) -> UniversalExecErrorCode {
     // Unsupported secure-open primitives are not evidence of an ACL/path denial.
     // Keep the no-follow contract fail-closed while projecting truthful readiness.
@@ -110,14 +112,16 @@ pub(crate) fn read_workspace_text(
 fn verified_workspace_image_media_type(
     relative_path: &str,
     bytes: &[u8],
-) -> Result<&'static str, UniversalExecError> {
+) -> Result<WorkspaceImageMediaType, UniversalExecError> {
     let extension = Path::new(relative_path)
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase);
     match extension.as_deref() {
-        Some("png") if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok("image/png"),
-        Some("jpg" | "jpeg") if bytes.starts_with(&[0xff, 0xd8, 0xff]) => Ok("image/jpeg"),
+        Some("png") if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok(WorkspaceImageMediaType::Png),
+        Some("jpg" | "jpeg") if bytes.starts_with(&[0xff, 0xd8, 0xff]) => {
+            Ok(WorkspaceImageMediaType::Jpeg)
+        }
         Some("png" | "jpg" | "jpeg") => Err(UniversalExecError::new(
             UniversalExecErrorCode::InvalidRequest,
             "workspace image bytes do not match the file extension",
@@ -189,7 +193,8 @@ pub fn read_workspace_content(
             workspace_id: file.metadata.workspace_id,
             relative_path: file.metadata.relative_path,
             digest: file.metadata.digest,
-            media_type: media_type.to_string(),
+            media_type,
+            image_header_evidence: WorkspaceImageHeaderEvidence::ExtensionAndSignature,
             byte_length: file.metadata.byte_length,
         },
         bytes: file.bytes,

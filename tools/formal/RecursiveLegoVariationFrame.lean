@@ -782,3 +782,297 @@ theorem verify_iff (clear terminal : Bool) (d : Delivery) :
 #print axioms verify_iff
 
 end OrdivonR21.ObservationBoundary
+
+namespace OrdivonR21.ObservationBoundary.Readback
+
+open SemanticQueryKey
+
+inductive Standing where
+  | supported | refuted | unknown | unsupported | conflict | stale
+  deriving DecidableEq
+
+inductive Effect where
+  | read | reconcile | write | openTail
+  deriving DecidableEq
+
+-- A binding includes producer, backend/operation, subject, source, context and
+-- the pinned sample. Equality and the adapter's fidelity are separate obligations.
+def qualifies {Binding Fact : Type} [DecidableEq Binding]
+    (expected actual : Binding) (effects : List Effect) (needs : List Fact)
+    (facts : Fact → Option Standing) : Bool :=
+  decide (expected = actual) && decide (effects = [.read]) && !needs.isEmpty &&
+    needs.all (fun f => decide (facts f = some .supported))
+
+theorem qualifies_iff {B F : Type} [DecidableEq B] (a b : B) (e : List Effect)
+    (n : List F) (p : F → Option Standing) :
+    qualifies a b e n p = true ↔ a = b ∧ e = [.read] ∧ n ≠ [] ∧
+      ∀ f ∈ n, p f = some .supported := by
+  cases n <;> simp [qualifies, List.all_eq_true, and_assoc]
+
+theorem recovery_identity {B F : Type} [DecidableEq B] (a b : B)
+    (e : List Effect) (n : List F) (p : F → Option Standing)
+    (different : a ≠ b) : qualifies a b e n p = false := by
+  simp [qualifies, different]
+
+theorem effect_open_tail {B F : Type} [DecidableEq B] (a : B)
+    (e : List Effect) (n : List F) (p : F → Option Standing)
+    (openEffect : Effect.openTail ∈ e) : qualifies a a e n p = false := by
+  have h : e ≠ [.read] := by
+    intro eq
+    simp [eq] at openEffect
+  simp [qualifies, h]
+
+theorem exact_demand {B F : Type} [DecidableEq B] (a b : B)
+    (e : List Effect) (n : List F) (p q : F → Option Standing)
+    (agree : ∀ f ∈ n, p f = q f) :
+    qualifies a b e n p = qualifies a b e n q := by
+  apply Bool.eq_iff_iff.mpr
+  rw [qualifies_iff, qualifies_iff]
+  simp only [and_congr_right_iff]
+  intros
+  exact forall_congr' fun f => forall_congr' fun h => by rw [agree f h]
+
+-- Process convergence, current blockers and acceptance are independent.
+-- Reading a clear snapshot still leaves the owner's final checks outstanding.
+inductive Closure where
+  | unavailable | blocked | recheck
+  deriving DecidableEq
+
+structure Sample where
+  revision : Nat
+  converged : Bool
+  operation : Nat
+  blockers : Option Bool
+  accepted : Bool
+
+def closure (s : Sample) : Closure :=
+  match s.blockers with
+  | none => .unavailable
+  | some true => .blocked
+  | some false => .recheck
+
+def coarse (s : Sample) := (s.revision, s.converged)
+
+theorem same_commit_loses_recovery : ¬ Adequate coarse Sample.operation := by
+  intro h
+  have bad : (1 : Nat) = 2 :=
+    h ⟨0, true, 1, none, false⟩ ⟨0, true, 2, none, false⟩ rfl
+  cases bad
+
+theorem same_commit_loses_blockers : ¬ Adequate coarse closure := by
+  intro h
+  have bad : Closure.recheck = .blocked :=
+    h ⟨0, true, 1, some false, false⟩ ⟨0, true, 1, some true, false⟩ rfl
+  cases bad
+
+theorem full_navigation_is_not_acceptance :
+    ¬ Adequate (fun s => (coarse s, s.operation, closure s)) Sample.accepted := by
+  intro h
+  have bad : false = true :=
+    h ⟨0, true, 1, some false, false⟩ ⟨0, true, 1, some false, true⟩ rfl
+  cases bad
+
+theorem read_reachable :
+    qualifies 0 0 [.read] [true] (fun _ => some .supported) = true := by decide
+
+#print axioms qualifies_iff
+#print axioms exact_demand
+#print axioms same_commit_loses_recovery
+#print axioms same_commit_loses_blockers
+#print axioms full_navigation_is_not_acceptance
+
+end OrdivonR21.ObservationBoundary.Readback
+
+namespace OrdivonR21.ObservationBoundary.Readback.Qualification
+
+inductive Demand where
+  | positive | negative
+  deriving DecidableEq
+
+def required : Demand → Standing
+  | .positive => .supported
+  | .negative => .refuted
+
+-- The adapter expands each role into nonempty checks. A binding includes
+-- all six coordinates, including the digest of the original sample.
+structure Check (B : Type) where
+  expected : B
+  actual : Option B
+  effects : List Effect
+  demand : Demand
+  observed : Option Standing
+
+variable {B : Type} [DecidableEq B]
+
+def matchesCheck (c : Check B) : Bool :=
+  decide (c.actual = some c.expected) && decide (c.effects = [.read]) &&
+    decide (c.observed = some (required c.demand))
+
+def meets (cs : List (Check B)) : Bool := !cs.isEmpty && cs.all matchesCheck
+
+theorem matches_iff (c : Check B) :
+    matchesCheck c = true ↔ c.actual = some c.expected ∧ c.effects = [.read] ∧
+      c.observed = some (required c.demand) := by
+  simp [matchesCheck, and_assoc]
+
+theorem explicit_negative (c : Check B) (h : c.demand = .negative) :
+    matchesCheck c = true ↔ c.actual = some c.expected ∧ c.effects = [.read] ∧
+      c.observed = some .refuted := by
+  rw [matches_iff, h, required]
+
+theorem meets_iff (cs : List (Check B)) :
+    meets cs = true ↔ cs ≠ [] ∧ ∀ c ∈ cs, c.actual = some c.expected ∧
+      c.effects = [.read] ∧ c.observed = some (required c.demand) := by
+  cases cs <;> simp [meets, List.all_eq_true, matches_iff]
+
+theorem mismatch_blocks {cs : List (Check B)} {c : Check B}
+    (hc : c ∈ cs) (wrong : c.actual ≠ some c.expected) : meets cs = false := by
+  apply Bool.eq_false_iff.mpr
+  intro h
+  exact wrong (((meets_iff cs).mp h).2 c hc).1
+
+theorem independent_product (xs ys : List (Check B)) (hx : xs ≠ []) (hy : ys ≠ []) :
+    meets (xs ++ ys) = (meets xs && meets ys) := by
+  cases xs <;> cases ys <;> simp_all [meets, List.all_append, Bool.and_assoc]
+
+theorem repeated_origin (xs : List (Check B)) : meets (xs ++ xs) = meets xs := by
+  by_cases h : xs = []
+  · simp [h]
+  · simp [independent_product xs xs h h]
+
+theorem positive_agreement {F : Type} (a b : B) (effects : List Effect)
+    (needs : List F) (facts : F → Option Standing) :
+    meets (needs.map fun f => (⟨a, some b, effects, .positive, facts f⟩ : Check B)) =
+      qualifies a b effects needs facts := by
+  apply Bool.eq_iff_iff.mpr
+  rw [meets_iff, qualifies_iff]
+  cases needs <;> simp [required] <;> grind
+
+#print axioms explicit_negative
+#print axioms meets_iff
+#print axioms mismatch_blocks
+#print axioms independent_product
+#print axioms repeated_origin
+#print axioms positive_agreement
+
+end OrdivonR21.ObservationBoundary.Readback.Qualification
+
+namespace OrdivonR21.ObservationBoundary.WheelRoot
+
+open SemanticQueryKey Readback
+
+-- One expected digest for each declared, non-relocated member of the wheel.
+-- A missing installed member cannot contribute positive evidence.
+def compareRoot {Path Digest : Type} [DecidableEq Digest]
+    (metadata : Standing) (comparable : Bool)
+    (members : List (Path × Digest)) (installed : Path → Option Digest) : Standing :=
+  if !comparable then .unsupported
+  else if metadata ≠ .supported then metadata
+  else if members.isEmpty then .unknown
+  else if members.all (fun m => decide (installed m.1 = some m.2)) then .supported
+  else .refuted
+
+theorem supported_iff {P D : Type} [DecidableEq D]
+    (s : Standing) (ok : Bool) (ms : List (P × D)) (actual : P → Option D) :
+    compareRoot s ok ms actual = .supported ↔
+      ok = true ∧ s = .supported ∧ ms ≠ [] ∧ ∀ m ∈ ms, actual m.1 = some m.2 := by
+  cases ok <;> cases s <;> by_cases h : ms = [] <;>
+    simp [compareRoot, h, List.all_eq_true]
+
+theorem missing_blocks {P D : Type} [DecidableEq D]
+    {ms : List (P × D)} {m : P × D} {actual : P → Option D}
+    (member : m ∈ ms) (missing : actual m.1 = none) :
+    compareRoot .supported true ms actual ≠ .supported := by
+  intro supported
+  have h := ((supported_iff _ _ _ _).mp supported).2.2.2 m member
+  rw [missing] at h
+  cases h
+
+structure Sample where
+  version : Nat
+  member : Nat
+  consumed : Bool
+
+def bytes (s : Sample) := (s.version, s.member)
+
+def witness (s : Sample) :=
+  compareRoot .supported true [(0, 1)] (fun _ => some s.member)
+
+theorem version_loses_content :
+    ¬ Adequate Sample.version witness := by
+  intro h
+  have bad : Standing.supported = .refuted := h ⟨1, 1, false⟩ ⟨1, 2, false⟩ rfl
+  cases bad
+
+theorem bytes_lose_consumption :
+    ¬ Adequate bytes Sample.consumed := by
+  intro h
+  have bad : true = false := h ⟨1, 1, true⟩ ⟨1, 1, false⟩ rfl
+  cases bad
+
+#print axioms supported_iff
+#print axioms missing_blocks
+#print axioms version_loses_content
+#print axioms bytes_lose_consumption
+
+end OrdivonR21.ObservationBoundary.WheelRoot
+
+namespace OrdivonR21.ObservationBoundary.Reattachment
+
+open SemanticQueryKey
+
+-- For one original (capability, requestId), after wire and owner checks.
+-- A legacy receipt carries an operation but no matching request witness.
+inductive Evidence (Op : Type) where
+  | missing
+  | legacy (op : Op)
+  | linked (op : Op)
+  | stop
+  deriving DecidableEq
+
+inductive Read (Op : Type) where
+  | resolve
+  | inspect (op : Op)
+  deriving DecidableEq
+
+variable {Op : Type} [DecidableEq Op]
+
+def nextRead (pin : Option Op) (e : Evidence Op) : Option (Read Op) :=
+  match pin, e with
+  | _, .stop => none
+  | none, .linked op => some (.inspect op)
+  | none, _ => some .resolve
+  | some op, .missing => some (.inspect op)
+  | some op, .legacy x | some op, .linked x =>
+    if x = op then some (.inspect op) else none
+
+theorem inspect_iff (p : Option Op) (e : Evidence Op) (op : Op) :
+    nextRead p e = some (.inspect op) ↔
+      (p = some op ∧ (e = .missing ∨ e = .legacy op ∨ e = .linked op)) ∨
+      (p = none ∧ e = .linked op) := by
+  cases p <;> cases e <;> simp [nextRead] <;> grind
+
+theorem resolve_iff (p : Option Op) (e : Evidence Op) :
+    nextRead p e = some .resolve ↔
+      p = none ∧ (e = .missing ∨ ∃ x, e = .legacy x) := by
+  cases p <;> cases e <;> simp [nextRead] <;> split <;> simp
+
+theorem visible_only_removes (p : Option Op) (e : Evidence Op)
+    (visible : Read Op → Bool) (r : Read Op) :
+    (nextRead p e).filter visible = some r ↔ nextRead p e = some r ∧ visible r := by
+  cases nextRead p e <;> simp [Option.filter] <;> grind
+
+-- Identical native coordinates do not establish request membership.
+theorem operation_alone_loses_binding :
+    ¬ Adequate (fun x : Nat × Bool => x.1)
+      (fun x => nextRead none (if x.2 then .linked x.1 else .legacy x.1)) := by
+  intro h
+  have bad : some (Read.inspect 1) = some .resolve := h (1, true) (1, false) rfl
+  cases bad
+
+#print axioms inspect_iff
+#print axioms resolve_iff
+#print axioms visible_only_removes
+#print axioms operation_alone_loses_binding
+
+end OrdivonR21.ObservationBoundary.Reattachment

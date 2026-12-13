@@ -15,12 +15,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..contracts import (
+    EXECUTION_READS,
     CapabilityDescriptor,
     CapabilityRoute,
     ReadinessCheck,
     ReadinessFact,
     ReadinessInquiry,
     ReadinessOwnerStatusWitness,
+    status_arguments,
 )
 from .runtime_status import (
     valid_runtime_execution_context_inventory,
@@ -38,42 +40,32 @@ def status_witness(
     *,
     configured: bool,
     observation: OwnerObservation,
+    server: str | None = None,
 ) -> ReadinessOwnerStatusWitness:
     """Bind native result bytes without returning unchecked/sensitive Owner JSON."""
-    response, _error = observation
+    binding = dict(owner_id=owner_id, tool_name=tool_name, server=server or owner_id)
     if not configured:
-        return ReadinessOwnerStatusWitness(
-            owner_id=owner_id,
-            tool_name=tool_name,  # type: ignore[arg-type]
-            disposition="skipped_unconfigured",
-        )
-    if response is None:
-        return ReadinessOwnerStatusWitness(
-            owner_id=owner_id,
-            tool_name=tool_name,  # type: ignore[arg-type]
-            disposition="no_result",
-        )
-    try:
-        payload = json.dumps(
-            response,
-            sort_keys=True,
-            allow_nan=False,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    except TypeError, ValueError, OverflowError:
-        return ReadinessOwnerStatusWitness(
-            owner_id=owner_id,
-            tool_name=tool_name,  # type: ignore[arg-type]
-            disposition="no_result",
-        )
-    return ReadinessOwnerStatusWitness(
-        owner_id=owner_id,
-        tool_name=tool_name,  # type: ignore[arg-type]
-        disposition="response_received",
-        payload_digest="sha256:" + hashlib.sha256(payload).hexdigest(),
-        payload_bytes=len(payload),
-    )
+        return ReadinessOwnerStatusWitness(**binding, disposition="skipped_unconfigured")
+    response, _error = observation
+    if response is not None:
+        try:
+            payload = json.dumps(
+                response,
+                sort_keys=True,
+                allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        except TypeError, ValueError, OverflowError:
+            pass
+        else:
+            return ReadinessOwnerStatusWitness(
+                **binding,
+                disposition="response_received",
+                payload_digest="sha256:" + hashlib.sha256(payload).hexdigest(),
+                payload_bytes=len(payload),
+            )
+    return ReadinessOwnerStatusWitness(**binding, disposition="no_result")
 
 
 def _fact(owner_id: str, predicate: str, state: str, source: str) -> ReadinessFact:
@@ -89,16 +81,30 @@ def _check(
     direction: str,
     owner_id: str,
     action: str,
-    predicate: str,
+    expected_evidence: str,
     *,
-    request: dict[str, Any] | None = None,
+    predicate: str | None = None,
+    server: str | None = None,
 ) -> ReadinessCheck:
+    fields: dict[str, Any] = {}
+    if predicate is not None:
+        arguments = status_arguments(action)
+        fields = dict(
+            predicate=predicate,
+            request=arguments,
+            probe={
+                "server": server or owner_id,
+                "method": "tools/call",
+                "params": {"name": action, "arguments": arguments},
+            },
+        )
     return ReadinessCheck(
-        direction=direction,  # type: ignore[arg-type]
+        direction=direction,
         owner_id=owner_id,
         action=action,
-        expected_evidence=predicate,
-        request=request,
+        expected_evidence=expected_evidence,
+        operation=EXECUTION_READS.get(action),
+        **fields,
     )
 
 
@@ -159,7 +165,7 @@ def _runtime_facts(
                 owner_id,
                 "runtime.describe",
                 "Independent owner status response with target inventory",
-                request={"schemaVersion": 1},
+                predicate="owner.status_observed",
             )
         )
         return
@@ -174,7 +180,7 @@ def _runtime_facts(
                 owner_id,
                 "runtime.describe",
                 "Native Runtime schemaVersion=1 status contract",
-                request={"schemaVersion": 1},
+                predicate="owner.status_envelope_valid",
             )
         )
         return
@@ -251,20 +257,24 @@ def _runtime_facts(
 
     if len(matches) > 16:
         unresolved.append(f"{owner_id}: additional target rows omitted from bounded inquiry")
-    if (
-        (target_name is not None and not matches)
-        or duplicates
-        or any(f.state in {"invalid", "contradictory"} and f.owner_id == owner_id for f in facts)
-    ):
-        checks.append(
-            _check(
-                "reverse",
-                owner_id,
-                "runtime.describe",
-                "Confirm target identity and strict boolean/status contract",
-                request={"schemaVersion": 1},
+    for fact in facts:
+        if fact.owner_id == owner_id and (
+            fact.state in {"invalid", "contradictory"}
+            or (
+                fact.state == "refuted"
+                and fact.predicate == f"owner.target_advertised:{target_name}"
             )
-        )
+        ):
+            checks.append(
+                _check(
+                    "reverse",
+                    owner_id,
+                    "runtime.describe",
+                    "Confirm target identity and strict boolean/status contract",
+                    predicate=fact.predicate,
+                )
+            )
+            break
 
 
 def _record_invalid_payload_witness(
@@ -285,9 +295,8 @@ def _record_invalid_payload_witness(
                 witness.owner_id,
                 witness.tool_name,
                 "Canonicalizable native status JSON",
-                request={"detail": "summary"}
-                if witness.tool_name == "host.status"
-                else {"schemaVersion": 1},
+                predicate=predicate,
+                server=witness.server,
             )
         )
 
@@ -298,6 +307,7 @@ def project_readiness_inquiry(
     *,
     owner_configurations: Mapping[str, OwnerConfiguration],
     owner_observations: Mapping[str, OwnerObservation],
+    host_transport: str = "host",
 ) -> ReadinessInquiry:
     """Produce a bounded evidence trail, not a second readiness classifier."""
     observations: list[ReadinessOwnerStatusWitness] = []
@@ -354,35 +364,61 @@ def project_readiness_inquiry(
                         predicate,
                     )
                 )
-        elif descriptor.readiness_state == "ready":
+        else:
+            # A new Job and a read of an existing Job have different preconditions.
             facts.append(
                 _fact(
                     owner_id,
-                    "owner.physical_job_spawned",
+                    "owner.job_snapshot_observed",
                     "unobserved",
-                    "status_read_is_not_execution",
+                    "status_read_is_not_inspection",
                 )
             )
-            checks.append(
-                _check(
-                    "forward",
+            facts.append(
+                _fact(
                     owner_id,
-                    "workspace.exec",
-                    "A particular authorized Job is accepted and physically observed",
+                    "owner.original_operation_resolved",
+                    "unobserved",
+                    "status_read_is_not_resolution",
                 )
             )
-            checks.append(
-                _check(
-                    "reverse",
-                    owner_id,
-                    "execution.get",
-                    "Existing OperationRef resolves to native Job/Attempt and process evidence",
+            if owner_configurations.get(owner_id, (False, None))[0]:
+                checks.append(
+                    _check(
+                        "reverse", owner_id, "execution.resolve", "Exact original request binding"
+                    )
                 )
-            )
+                checks.append(
+                    _check("reverse", owner_id, "execution.inspect", "Existing operation snapshot")
+                )
+            if descriptor.readiness_state == "ready":
+                facts.append(
+                    _fact(
+                        owner_id,
+                        "owner.physical_job_spawned",
+                        "unobserved",
+                        "status_read_is_not_execution",
+                    )
+                )
+                checks.append(
+                    _check(
+                        "forward",
+                        owner_id,
+                        "workspace.exec",
+                        "A particular authorized Job is accepted and physically observed",
+                    )
+                )
+                checks.append(
+                    _check(
+                        "reverse",
+                        owner_id,
+                        "execution.get",
+                        "Existing OperationRef resolves to native Job/Attempt and process evidence",
+                    )
+                )
 
     elif route.category == "artifact":
         scope = "multi_owner_status"
-        ready_owners = 0
         for owner_id in ("runtime.linux", "runtime.windows"):
             observations.append(
                 status_witness(
@@ -402,20 +438,11 @@ def project_readiness_inquiry(
                 checks,
                 candidates,
             )
-            response, error = owner_observations.get(owner_id, (None, None))
-            if response is not None and error is None:
-                targets = response.get("targets")
-                if (
-                    valid_runtime_target_inventory(targets)
-                    and targets
-                    and any(t["available"] and t["configured"] for t in targets)
-                ):
-                    ready_owners += 1
         facts.append(
             _fact(
                 "runtime.dynamic",
                 "owner.any_runtime_target_ready",
-                "supported" if ready_owners else "unobserved",
+                "supported" if descriptor.available else "unobserved",
                 "runtime.describe",
             )
         )
@@ -442,6 +469,7 @@ def project_readiness_inquiry(
             status_witness(
                 "host",
                 "host.status",
+                server=host_transport,
                 configured=owner_configurations.get("host", (False, None))[0],
                 observation=owner_observations.get("host", (None, None)),
             )
@@ -514,7 +542,8 @@ def project_readiness_inquiry(
                     "host",
                     "host.status",
                     "Valid versioned Host response",
-                    request={"detail": "summary"},
+                    predicate="host.status_envelope_valid",
+                    server=host_transport,
                 )
             )
         facts.append(
@@ -534,41 +563,6 @@ def project_readiness_inquiry(
             )
         )
 
-    elif route.category == "research":
-        scope = "route_metadata"
-        facts.append(
-            _fact(
-                "research.composition",
-                "gateway.recipe_metadata_defined",
-                "supported",
-                "research.routes",
-            )
-        )
-        facts.append(
-            _fact(
-                "research.composition",
-                "research.provider_effect_ready",
-                "unobserved",
-                "route_metadata",
-            )
-        )
-        unresolved.append("Research provider/tool and scientific completion are not observed")
-        checks.append(
-            _check(
-                "forward",
-                "skills",
-                "capability.resolve",
-                "Advisory exact Skill/recipe binding, not research completion",
-            )
-        )
-        checks.append(
-            _check(
-                "reverse",
-                "research.composition",
-                "verify_domain_evidence",
-                "Research Owner verifies method, data and output",
-            )
-        )
     else:
         scope = "route_metadata"
         facts.append(

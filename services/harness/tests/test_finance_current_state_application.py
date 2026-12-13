@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import unittest
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from anc_canonical import validate_json_value
 
@@ -123,12 +126,143 @@ class FakeComposition:
         self.domain_calls.append(kwargs)
         return SimpleNamespace(
             envelope={"ok": True, "result": context_result()},
+            stdout=None,
             runtime_job_id="job-current-context",
             runtime_attempt_id="attempt-current-context",
         )
 
 
 class FinanceCurrentStateApplicationTests(unittest.TestCase):
+    def test_only_completed_permits_context_compilation(self):
+        for status in ("completed_unknown", "completed_current_state", None, True):
+            with self.subTest(status=status):
+                composition = FakeComposition(status=status)
+                receipt = module.run_finance_current_state_application(
+                    object(), composition, finance_workspace_id="finance-ws",
+                    finance_state_root="/tmp/state", finance_app_python=None,
+                    request_prefix="test", consumer_episode_ref="episode", consumer_class="test",
+                )
+                self.assertEqual(composition.domain_calls, [])
+                self.assertIsNone(receipt["currentState"])
+                self.assertEqual(receipt["status"], "blocked_composition_status")
+
+    def test_cli_uses_one_policy_for_both_owner_calls_and_blocks_on_second_denial(self):
+        from test_finance_readonly_observation import (
+            FINANCE_EFFECT, DiscoveryTests, completed, owner, page,
+        )
+
+        comp = module._load_composition(SCRIPT.with_name("finance_readonly_observation.py"))
+        argv = [
+            str(SCRIPT), "--finance-workspace", "fixture", "--finance-state-root", "/tmp/state",
+            "--finance-app-python", "/tmp/fixture", "--request-prefix", "fixture",
+            "--consumer-class", "test", "--consumer-episode-ref", "episode",
+            "--stdout-mode", "discover", "--stdout-page-bytes", "137",
+            "--stdout-max-retries", "1", "--stdout-max-retry-wait-ms", "0",
+        ]
+        for deny in (False, True):
+            client = Mock()
+            job = None
+            queries = 0
+            faults = set()
+
+            def respond(name, args):
+                nonlocal job, queries, payload
+                if name == "workspace.exec":
+                    self.assertIn("foreignReferences", args["execution"])
+                    op = args["execution"]["args"][3]
+                    payload = json.dumps(owner(True, op, effect=FINANCE_EFFECT, result=context_result()))
+                    job = completed(payload, queries + 1)
+                    job.pop("stdoutTail")
+                    return job
+                self.assertNotIn("foreignReferences", args)
+                if name == "runtime.describe":
+                    queries += 1
+                    if queries == 2 and deny:
+                        return {"error": {"code": "ACCESS_DENIED", "message": "private"}}
+                    return {
+                        "effectMatches": [DiscoveryTests.row],
+                        "inputKeySelection": {"kind": "unique_key_match", "tool": "artifact.read"},
+                    }
+                self.assertEqual(name, "artifact.read")
+                self.assertEqual(args["jobId"], f"job-{queries}")
+                if queries not in faults:
+                    faults.add(queries)
+                    return {"error": {
+                        "code": "IO_ERROR", "origin": "runtime_core", "retryable": True,
+                        "commitState": "not_committed", "retryClass": "safe_same_request",
+                    }}
+                pos = args["offset"]
+                self.assertEqual(args["maxBytes"], min(137, len(payload) - pos))
+                chunk = payload[pos:pos + 137]
+                return page(job, pos, chunk, pos + len(chunk) == len(payload))
+
+            payload = ""
+            client.call_tool.side_effect = respond
+            with (
+                self.subTest(deny=deny),
+                patch.object(module, "_load_composition", return_value=comp),
+                patch.object(comp, "_runtime_client", return_value=client),
+                patch.object(sys, "argv", argv),
+                patch.object(sys, "stdout", StringIO()) as out,
+                patch.object(sys, "stderr", StringIO()) as err,
+            ):
+                self.assertEqual(module.main(), 2 if deny else 0)
+                self.assertEqual(queries, 2)
+                self.assertEqual(sum(c.args[0] == "workspace.exec" for c in client.call_tool.call_args_list), 2)
+                if deny:
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertEqual(json.loads(err.getvalue())["ownerCode"], "ACCESS_DENIED")
+                    self.assertNotIn("private", err.getvalue())
+                    self.assertEqual(client.call_tool.call_args.args[0], "runtime.describe")
+                else:
+                    receipt = json.loads(out.getvalue())
+                    self.assertEqual(receipt["status"], "completed_current_state")
+                    self.assertEqual(receipt["currentContextRuntimeJobId"], "job-2")
+                    for evidence in (receipt["currentContextStdoutEvidence"],
+                                     receipt["composition"]["ownerCalls"][0]["stdoutEvidence"]):
+                        self.assertEqual(evidence["readRetries"], [
+                            {"tool": "artifact.read", "offset": 0, "code": "IO_ERROR", "delayMs": 0}
+                        ])
+                    self.assertNotIn("readRetries", json.dumps(receipt["modelView"]))
+                    self.assertNotIn("stdoutEvidence", receipt["modelView"])
+
+    def test_cli_preparation_loss_and_resume_never_fall_through_to_new_work(self):
+        from test_runtime_reattachment import BINDING, Native
+
+        comp = module._load_composition(SCRIPT.with_name("finance_readonly_observation.py"))
+        for mode in ("lookup", "stop", "resume", "invalid"):
+            client = Native()
+            resume = mode in ("resume", "invalid")
+            args = ["--resume-stdout", json.dumps(BINDING if mode == "resume" else {})] if resume else [
+                "--request-prefix", "p", "--finance-state-root", "/tmp/state",
+                "--finance-workspace", "ws", "--consumer-class", "test",
+                "--consumer-episode-ref", "episode", "--on-response-loss", mode,
+            ]
+            with (
+                self.subTest(mode=mode),
+                patch.object(module, "_load_composition", return_value=comp),
+                patch.object(comp, "_runtime_client", return_value=client),
+                patch.object(sys, "argv", [str(SCRIPT), *args]),
+                patch.object(sys, "stdout", StringIO()) as out,
+                patch.object(sys, "stderr", StringIO()) as err,
+            ):
+                self.assertEqual(module.main(), 0 if mode == "resume" else 2)
+                if resume:
+                    self.assertNotIn("workspace.exec", client.calls)
+                    if mode == "invalid":
+                        self.assertEqual(client.calls, [])
+                    else:
+                        evidence = json.loads(out.getvalue())
+                        self.assertEqual(evidence["kind"], "ordivon.harness.verified-stdout")
+                        self.assertEqual(evidence["submission"], BINDING)
+                        self.assertIs(evidence["semanticCompletionEvaluated"], False)
+                        self.assertNotIn("modelView", evidence)
+                        self.assertNotIn("private", out.getvalue())
+                else:
+                    self.assertEqual(client.calls, ["workspace.exec"] + (["job.list"] if mode == "lookup" else []))
+                    self.assertEqual(json.loads(err.getvalue())["operation"], "finance.project.prepare")
+                    self.assertNotIn("private", err.getvalue())
+
     def test_projection_exposes_only_obligation_backed_current_affordance(self):
         value = module.compact_current_finance_context(context_result())
         self.assertEqual(value["decision"]["standing"], "abstain")

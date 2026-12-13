@@ -187,7 +187,20 @@ class FormalSourceConsumerContractTests(unittest.TestCase):
         )
         self.assertEqual(set(json.loads(source)), set(formal.qualified_source_cut()["sourceBlobs"]))
         self.assertEqual(set(tools), set(formal.TOOL_NAMES) | {"leanchecker"})
+        # Every literal native run must have a corresponding consumer duty.
+        # Keep CI's independent expectations for negative and dynamic probes.
+        producer = ast.parse((FORMAL / "verify.py").read_text(encoding="utf-8"))
+        for call in ast.walk(producer):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "run" and call.args
+                    and isinstance(call.args[0], ast.Constant)):
+                label = call.args[0].value
+                rc = next((ast.literal_eval(k.value) for k in call.keywords
+                           if k.arg == "expected_rc"), 0)
+                self.assertEqual(probes.get(label), rc, label)
         for label, rc in {
+            "Lean kernel Composition claim support and withdrawal": 0,
+            "Leanchecker replays Composition claim support": 0,
             "Lean kernel consumer-owned R2.1 retirement closure challenge": 0,
             "Leanchecker replays R2.1 core declarations": 0,
             "Leanchecker replays R2.1 variation declarations": 0,

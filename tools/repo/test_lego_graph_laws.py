@@ -73,14 +73,14 @@ def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_b
     """The Gateway's generic R1 has distinct owner routing, observations and effects.
 
     The Windows GW* R2 carrier is a deployment profile, not another source
-    identity for G00-G08. These source anchors do not assert live effects.
+    identity for G00-G07. These source anchors do not assert live effects.
     """
     relative = "services/gateway/planning/lego-plan-r1.json"
     plan = json.loads((ROOT / relative).read_text(encoding="utf-8"))
     module.validate_owner_lego_graph(plan)
     module.validate_owner_lego_dependencies(plan, "services/gateway")
     identities = {item["id"] for item in plan["nodes"]}
-    assert identities == {"G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07", "G08"}
+    assert identities == {"G00", "G01", "G02", "G03", "G04", "G05", "G06", "G07"}
     assert plan["truthRole"] == "planning-projection-not-project-truth"
     checks = {
         "G01": ("routing.py", "test_gateway_service.py"),
@@ -90,7 +90,6 @@ def test_gateway_recursive_source_contracts_are_non_authoritative_and_consumer_b
         "G05": ("service.py", "test_gateway_service.py"),
         "G06": ("capability_authz.py", "test_capability_authz_middleware.py"),
         "G07": ("access_auth.py", "test_access_auth.py"),
-        "G08": ("research_routes.py", "test_research_capability_resolution.py"),
     }
     for node in plan["nodes"]:
         assert all(node.get(field) for field in (

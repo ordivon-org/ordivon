@@ -65,8 +65,8 @@ def _dependency_update_owner_violations(root, ecosystem, manifests, watch_roots)
 
 class DependencyUpdateOwnershipTests(unittest.TestCase):
     def test_unconsumed_opa_toolchain_pins_are_retired(self):
-        """Capital uses native Python; Artifact binds an external release OPA carrier."""
-        for owner in ("domains/capital", "capabilities/artifact"):
+        """Finance uses native Python; Artifact binds an external release OPA carrier."""
+        for owner in ("domains/finance", "capabilities/artifact"):
             manifest = tomllib.loads((ROOT / owner / "mise.toml").read_text(encoding="utf-8"))
             self.assertNotIn("opa", manifest["tools"], f"{owner} must not install unused OPA")
         # Do not confuse an unconsumed Mise version pin with Artifact's actual
@@ -120,6 +120,10 @@ class DependencyUpdateOwnershipTests(unittest.TestCase):
         entries = [item for item in config["updates"] if item["package-ecosystem"] == "uv"]
         self.assertEqual(len(entries), 1)
         native = entries[0]
+        # Omission restores GitHub's release-age delay. YAML false is not integer zero.
+        cooldown = native.get("cooldown", {})
+        self.assertEqual(cooldown, {"default-days": 0})
+        self.assertIs(type(cooldown["default-days"]), int)
         self.assertEqual(native["schedule"]["interval"], "weekly")
         self.assertEqual(native["groups"]["same-dependency"]["group-by"], "dependency-name")
 

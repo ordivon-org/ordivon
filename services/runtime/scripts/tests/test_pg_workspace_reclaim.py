@@ -1,6 +1,7 @@
 """PG lifecycle: integrated source + value/consumer fences, not Job success alone."""
 from __future__ import annotations
 
+import json
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -18,6 +19,31 @@ loader.exec_module(mod)
 
 
 class PgWorkspaceReclaimTests(unittest.TestCase):
+    def test_close_evidence_preserves_independent_observations_without_prose(self):
+        from itertools import combinations, product
+
+        base = {"dirty": False, "activeJobIds": [], "sourceStateDigest": "sha256:" + "f" * 64,
+                "deferredCloseChecks": list(mod.DEFERRED)}
+        recheck = {"kind": "recheck_at_close"}
+        clean = dict(base, closeObservation=recheck, closeBlockedPaths=[])
+        self.assertTrue(mod.close_evidence(clean).can_recheck)
+        for key in ("dirty", "activeJobIds", "closeObservation", "closeBlockedPaths"):
+            partial = {k: v for k, v in clean.items() if k != key}
+            self.assertEqual(mod.close_evidence(partial).missingEvidence, (key,))
+            for invalid in (partial, dict(clean, **{key: None}), dict(clean, **{key: 0})):
+                self.assertFalse(mod.close_evidence(invalid).can_recheck)
+        reasons = ("protected_job", "held_claim", "tracked_paths", "untracked_paths", "ignored_paths")
+        for n in range(1, len(reasons) + 1):
+            for subset, truncated in product(combinations(reasons, n), (False, True)):
+                blocked = {"kind": "blocked", "blockers": list(subset), "pathsTruncated": truncated}
+                observed = dict(base, closeObservation=blocked, closeBlockedPaths=["delivery.bin"])
+                decision = mod.close_evidence(observed)
+                self.assertFalse(decision.can_recheck)
+                self.assertTrue(set(subset).issubset(decision.blockers))
+                self.assertIs(decision.pathsTruncated, truncated)
+                blocked["blockers"].reverse()
+                self.assertEqual(decision, mod.close_evidence(dict(observed, message="success", help="close")))
+
     def test_advisory_blocker_distinguishes_wait_from_unknown_and_protection(self):
         from itertools import product
 
@@ -303,7 +329,13 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                           require_owner_disposition: bool = False,
                           native_age24: bool = False,
                           disposable: bool = False, release_driven: bool = False,
-                          held_claim: bool = False, limit: int = 25):
+                          held_claim: bool = False, limit: int = 25,
+                          inspect: bool | str = False, discovery: list | None = None,
+                          get_override: dict | Exception | None = None,
+                          connect_error: Exception | None = None,
+                          workspace_id: str | None = None,
+                          close_fields: dict | None = None,
+                          close_reply: dict | None = None, replay: bool = False):
         import argparse
         from unittest.mock import patch
         import time
@@ -333,7 +365,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             workspace_root=self.workspaces,
             min_age_hours=0 if release_driven else 4,
             limit=limit,
-            apply=apply,
+            apply=apply, inspect="evidence" if inspect is True else inspect, workspace_id=workspace_id,
             policy_file=policy_path,
             integration_ref=integration_ref,
             require_owner_disposition=require_owner_disposition,
@@ -345,12 +377,33 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             def __init__(self, enclosing):
                 self.enclosing = enclosing
                 self.calls = []
+                self.discovery = []
 
             def call_tool(self, name, parameters):
+                if name == "runtime.describe":
+                    self.discovery.append(parameters)
+                    reply = discovery.pop(0) if discovery else None
+                    if isinstance(reply, Exception):
+                        raise reply
+                    if reply is not None:
+                        return reply
+                    read = "closeObservation" in parameters["requiredSuccessKeys"]
+                    return {"effectCeiling": None,
+                            "inputKeySelection": {"kind": "unique_key_match",
+                                                  "tool": "workspace.get" if read else "workspace.close"},
+                            "effectMatches": [{
+                        "tool": "workspace.get" if read else "workspace.close",
+                        "requiredInputs": ["workspaceId"], "missingInputs": [],
+                        "effects": ["read"] if read else ["removeWorkspace", "read", "releaseResource", "write"],
+                    }]}
                 self.calls.append(name)
                 workspace_id = parameters["workspaceId"]
                 workspace_path = self.enclosing.workspaces / workspace_id
                 if name == "workspace.get":
+                    if isinstance(get_override, Exception):
+                        raise get_override
+                    if get_override is not None:
+                        return get_override
                     if process_enters_during_get:
                         process_cwd_after_get.append(str(self.enclosing.workspace / "source"))
                     if ignored_emerges_during_get:
@@ -376,6 +429,11 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         "currentHeadRevision": self.enclosing.head,
                         "createdAtMs": future_ms - (7200 if recent else (111_600_000 if native_age24 or disposable else 25_200_000)),
                         "sourceStateDigest": "sha256:" + "f" * 64,
+                        "deferredCloseChecks": ["systemd_consumers", "retirement_policy",
+                                                "dependent_workspaces", "source_preservation"],
+                        **(close_fields if close_fields is not None and workspace_path == self.enclosing.workspace else {
+                            "closeBlockedPaths": [], "closeObservation": {"kind": "recheck_at_close"},
+                        }),
                     }
                 if name == "workspace.close":
                     assert parameters["force"] is False
@@ -394,10 +452,16 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                         raise RuntimeError("native generation CAS rejected changed admission")
                     if close_transport_uncertain:
                         raise TimeoutError("the test transport has no effect receipt")
+                    if close_reply is not None:
+                        return close_reply
                     self.enclosing.git(
                         "worktree", "remove", str(workspace_path),
                     )
-                    return {"closureDisposition": "removed"}
+                    return {
+                        "workspaceId": workspace_id, "removed": not replay,
+                        "sourceStateDigest": parameters["expectedSourceStateDigest"],
+                        "closureDisposition": "already_closed" if replay else "removed",
+                    }
                 raise AssertionError("unexpected call")
 
         client = RecordingRuntimeClient(self)
@@ -434,16 +498,258 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
             patch.object(mod, "_active_process_cwds",
                          side_effect=lambda _: process_cwd_after_get.copy()),
             patch.object(mod.time, "time", return_value=future_ms / 1000),
-            patch.object(mod, "connect_compatible", return_value=client),
+            patch.object(mod, "connect_compatible", return_value=client, side_effect=connect_error),
         ):
             report = mod.run(args)
-        if native_age24:
+        if native_age24 or (workspace_id is not None and workspace_id not in {self.workspace.name, second.name}):
             jobs_projection.assert_not_called()
         else:
             self.assertGreaterEqual(jobs_projection.call_count, 1)
             for call in jobs_projection.call_args_list[1:]:
                 self.assertEqual(len(call.args[1]), 1)
         return report, client
+
+    def test_inspect_reports_retained_workspace_with_ignored_output(self):
+        (self.repo / ".git/info/exclude").write_text("ignored-cache/\n")
+        cache = self.workspace / "ignored-cache"
+        cache.mkdir()
+        (cache / "result").write_text("keep")
+        report, client = self.run_operator_plan(
+            allow=True, inspect=True, workspace_id=self.workspace.name,
+            close_fields={"closeBlockedPaths": ["ignored-cache/result"],
+                          "closeObservation": {"kind": "blocked", "blockers": ["ignored_paths"],
+                                               "pathsTruncated": False}},
+        )
+        self.assertEqual(report["candidates"], [])
+        self.assertEqual(client.calls, ["workspace.get"])
+        [defer] = report["closeDeferrals"]
+        self.assertEqual(defer["localBlocker"], "ignored_files_or_git_error")
+        self.assertIn("ignored_paths", defer["blockers"])
+        self.assertEqual(defer["workspaceId"], self.workspace.name)
+        self.assertFalse(report["observations"])
+        self.assertEqual((cache / "result").read_text(), "keep")
+
+    def test_inspect_cannot_redirect_or_silently_ignore_absent_target(self):
+        report, client = self.run_operator_plan(allow=True, inspect=True, workspace_id="../missing")
+        self.assertEqual(report["inspectionTargets"], [])
+        self.assertEqual(report["errors"][0]["selection"], "not_in_git_inventory")
+        self.assertEqual(client.calls + client.discovery, [])
+        with self.assertRaises(ValueError):
+            self.run_operator_plan(allow=True, apply=True, workspace_id=self.workspace.name)
+
+    def test_visibility_never_substitutes_an_action_or_adds_an_effect(self):
+        from itertools import combinations, product
+
+        effects = ("read", "write", "releaseResource", "removeWorkspace")
+        ceilings = [list(c) for n in range(5) for c in combinations(effects, n)]
+        operations = ((mod.GET, "workspace.get", {"read"}), (mod.CLOSE, "workspace.close", set(effects)))
+        for op, name, need in operations:
+            for limit, offered, tool, count, missing in product(
+                ceilings, ceilings, ("workspace.get", "workspace.close"), range(3), ([], ["workspaceId"]),
+            ):
+                row = {"tool": tool, "effects": offered, "requiredInputs": ["workspaceId"],
+                       "missingInputs": missing}
+                actual = op.classify({"effectCeiling": limit, "effectMatches": [row] * count})
+                legal = (need <= set(limit) and set(offered) == need
+                         and name == tool and count == 1 and not missing)
+                self.assertEqual(actual == "selected", legal, (op, limit, row, count))
+
+    def test_only_a_bound_ingress_refusal_is_a_ceiling_decision(self):
+        import json
+        from unittest.mock import patch
+        data = {"tool": "runtime.describe", "kind": "outside_ceiling", "commitState": "not_started",
+                "effectCeiling": [], "missing": ["read"]}
+        for updates, expected in (
+            ({}, "outside_ceiling"), ({"tool": "workspace.close"}, "contract_conflict"),
+            ({"effectCeiling": ["read"]}, "contract_conflict"), ({"missing": []}, "contract_conflict"),
+            ({"commitState": "committed"}, "contract_conflict"),
+        ):
+            with self.subTest(update=updates):
+                rpc = {"jsonrpc": "2.0", "id": 1, "error": {
+                    "code": -32602, "data": data | updates, "message": "ignored"}}
+                client = mod.McpClient("http://127.0.0.1:1/mcp", "fixture", "test")
+                report = {"discovery": [], "errors": []}
+                with patch.object(client, "exchange", return_value=(200, rpc, {})) as send:
+                    self.assertFalse(mod.GET.select(client, report))
+                send.assert_called_once()
+                self.assertEqual(report["discovery"][0]["status"], expected)
+                self.assertNotIn("ignored", json.dumps(report))
+
+    def test_preclose_failure_is_not_a_read_failure(self):
+        from unittest.mock import patch
+        with patch.object(mod, "_preserve_unintegrated_head", side_effect=OSError):
+            report, client = self.run_operator_plan(allow=True, apply=True)
+        [error] = report["errors"]
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(error["operation"], "git.preserve")
+        self.assertFalse(error["nativeCloseRequested"])
+
+    def test_authority_and_contract_boundaries_survive_prose_erasure(self):
+        read = {"tool": "workspace.get", "effects": ["read"], "requiredInputs": ["workspaceId"],
+                "missingInputs": []}
+        success = {"effectMatches": [read],
+                   "inputKeySelection": {"kind": "unique_key_match", "tool": "workspace.get"}}
+        self.assertEqual(mod.GET.classify(dict(success, effectCeiling=["read"])), "selected")
+        denial = mod.McpToolError("runtime.describe", {"structuredContent": {"error": {
+            "code": "PERMISSION_DENIED", "origin": "mcp_adapter", "message": "untrusted"}}})
+        for reply, status in (
+            (dict(success, effectCeiling=[]), "outside_ceiling"),
+            (dict(success, effectCeiling="read"), "contract_conflict"),
+            (dict(success, inputKeySelection={"kind": "unique_key_match", "tool": "workspace.close"}),
+             "contract_conflict"),
+            (denial, "rejected"), (TimeoutError(), "unavailable"),
+        ):
+            with self.subTest(status=status):
+                report, client = self.run_operator_plan(allow=True, apply=True, discovery=[reply])
+                [check] = report["discovery"]
+                self.assertEqual(check["status"], status)
+                if reply is denial:
+                    self.assertEqual(check["rejection"], {"code": "PERMISSION_DENIED", "origin": "mcp_adapter"})
+                self.assertEqual(client.calls, [])
+
+    def test_inspection_partitions_targets_even_when_discovery_is_refused(self):
+        (self.repo / ".git/info/exclude").write_text("ignored-cache/\n")
+        cache = self.workspace / "ignored-cache"
+        cache.mkdir()
+        (cache / "result").write_text("keep")
+        report, client = self.run_operator_plan(
+            allow=True, inspect="evidence", second_success=True, discovery=[{"effectCeiling": []}],
+        )
+        self.assertEqual(client.calls, [])
+        rows = report["closeDeferrals"]
+        self.assertCountEqual([row["workspaceId"] for row in rows], report["inspectionTargets"])
+        self.assertEqual({x["nativeObservation"] for x in rows}, {"discovery_failed"})
+        self.assertEqual({x["localBlocker"] for x in rows}, {None, "ignored_files_or_git_error"})
+        self.assertEqual(report["errors"][0]["selection"], "outside_ceiling")
+
+    def test_recheck_elides_only_the_bound_local_negatives(self):
+        (self.repo / ".git/info/exclude").write_text("ignored-cache/\n")
+        cache = self.workspace / "ignored-cache"
+        cache.mkdir()
+        (cache / "result").write_text("keep")
+        from unittest.mock import patch
+        with patch.object(mod.time, "time", return_value=mod.time.time()):
+            complete, full = self.run_operator_plan(allow=True, inspect=True, second_success=True)
+            reduced, short = self.run_operator_plan(allow=True, inspect="recheck", second_success=True)
+        self.assertEqual(full.calls, ["workspace.get", "workspace.get"])
+        self.assertEqual(short.calls, ["workspace.get"])
+        self.assertEqual(short.discovery[0]["projection"], "selection")
+        self.assertEqual(complete["observations"], reduced["observations"])
+        self.assertEqual(reduced["observations"][0]["workspaceId"], "ws-z-success")
+        [defer] = reduced["closeDeferrals"]
+        self.assertEqual(defer["workspaceId"], self.workspace.name)
+        self.assertEqual(defer["nativeObservation"], "not_queried_local_gate")
+        self.assertNotIn("pathsTruncated", defer)
+        self.assertEqual(reduced["inspectionGoal"], "recheck")
+        self.assertEqual(complete["inspectionGoal"], "evidence")
+
+    def test_short_circuit_does_not_refill_a_bounded_batch(self):
+        from unittest.mock import patch
+        (self.repo / ".git/info/exclude").write_text("ignored-cache/\n")
+        cache = self.workspace / "ignored-cache"
+        cache.mkdir()
+        (cache / "result").write_text("keep")
+        with patch.object(mod, "randrange", return_value=0):
+            report, client = self.run_operator_plan(
+                allow=True, inspect="recheck", second_success=True, limit=1,
+            )
+        self.assertEqual(report["inspectionTargets"], [self.workspace.name])
+        self.assertEqual(client.discovery + client.calls, [])
+        self.assertEqual(report["observations"], [])
+        self.assertEqual(report["closeDeferrals"][0]["nativeObservation"], "not_queried_local_gate")
+
+    def test_bound_inspection_preserves_local_blocker_on_failed_read(self):
+        for value, expected in ((TimeoutError(), "read_failed"),
+                                ({"workspaceId": "w-other"}, "identity_mismatch")):
+            with self.subTest(expected=expected):
+                report, client = self.run_operator_plan(
+                    allow=True, inspect=True, pinned=True, get_override=value,
+                )
+                [defer] = report["closeDeferrals"]
+                self.assertEqual(defer["localBlocker"], "policy_pinned")
+                self.assertEqual(defer["nativeObservation"], expected)
+                self.assertEqual(defer["workspaceId"], self.workspace.name)
+                self.assertNotIn("blockers", defer)
+                self.assertEqual(client.calls, ["workspace.get"])
+
+    def test_failed_connection_retains_per_target_decisions(self):
+        report, client = self.run_operator_plan(
+            allow=True, inspect=True, pinned=True, second_success=True, connect_error=TimeoutError(),
+        )
+        self.assertEqual(client.calls + client.discovery, [])
+        self.assertEqual(report["errors"][0]["operation"], "mcp.connect")
+        self.assertCountEqual([d["workspaceId"] for d in report["closeDeferrals"]], report["inspectionTargets"])
+        self.assertEqual({d["nativeObservation"] for d in report["closeDeferrals"]}, {"connection_failed"})
+
+    def test_compact_selection_cannot_downgrade_to_unbound_get(self):
+        row = {"tool": "workspace.get", "effects": ["read"], "requiredInputs": ["workspaceId"],
+               "missingInputs": []}
+        for reply in ({"effectMatches": [row]}, {"effectMatches": [row], "effectCeiling": None}):
+            report, client = self.run_operator_plan(allow=True, inspect="recheck", discovery=[reply])
+            self.assertEqual(client.calls, [])
+            self.assertEqual(report["errors"][0]["selection"], "contract_conflict")
+            self.assertEqual(report["closeDeferrals"][0]["nativeObservation"], "discovery_failed")
+
+    def test_inspect_discovers_once_for_the_batch_without_writes(self):
+        before = self.git("show-ref")
+        report, client = self.run_operator_plan(
+            allow=True, inspect=True, second_success=True,
+        )
+        self.assertEqual(client.calls, ["workspace.get", "workspace.get"])
+        [query] = client.discovery
+        self.assertEqual(query["effectBudget"], ["read"])
+        self.assertEqual(query["availableInputKeys"], ["workspaceId"])
+        self.assertIn("deferredCloseChecks", query["requiredSuccessKeys"])
+        self.assertEqual(report["mode"], "inspect")
+        self.assertEqual(report["preserved"] + report["closed"] + report["errors"], [])
+        self.assertEqual([row["workspaceId"] for row in report["observations"]], report["candidates"])
+        self.assertTrue(all(row["deferredCloseChecks"] for row in report["observations"]))
+        self.assertEqual(self.git("show-ref"), before)
+        self.assertTrue(self.workspace.exists())
+
+    def test_invalid_discovery_never_issues_a_target_call(self):
+        read = {"tool": "workspace.get", "effects": ["read"], "requiredInputs": ["workspaceId"],
+                "missingInputs": []}
+        for reply in (
+            {}, {"effectMatches": []}, {"effectMatches": [read, read]},
+            {"effectMatches": [dict(read, tool="workspace.close")]},
+            {"effectMatches": [dict(read, effects=["read", "write"])]},
+            {"effectMatches": [dict(read, effects=[])]},
+            {"effectMatches": [dict(read, requiredInputs=[])]},
+            {"effectMatches": [dict(read, missingInputs=["workspaceId"])]},
+            {"effectMatches": [dict(read, missingInputs=None)]},
+            TimeoutError("no reply"),
+        ):
+            with self.subTest(reply=reply):
+                report, client = self.run_operator_plan(allow=True, apply=True, discovery=[reply])
+                self.assertEqual(client.calls, [])
+                self.assertEqual(report["closed"] + report["preserved"], [])
+                [error] = report["errors"]
+                self.assertEqual(error["operation"], "workspace.get")
+                self.assertFalse(error["nativeCloseRequested"])
+                self.assertTrue(self.workspace.exists())
+
+    def test_discovery_cannot_promote_observation_to_removal(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, second_success=True, discovery=[None, {"effectMatches": []}],
+        )
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(len(client.discovery), 2)
+        self.assertEqual(report["errors"][0]["operation"], "workspace.close")
+        self.assertEqual(report["closed"] + report["preserved"], [])
+        self.assertTrue(self.workspace.exists())
+
+    def test_missing_deferred_check_is_not_a_recheck_proposal(self):
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, close_fields={
+                "closeBlockedPaths": [], "closeObservation": {"kind": "recheck_at_close"},
+                "deferredCloseChecks": ["retirement_policy"],
+            },
+        )
+        self.assertEqual(client.calls, ["workspace.get"])
+        self.assertEqual(len(client.discovery), 1)
+        self.assertEqual(report["closed"] + report["preserved"], [])
+        self.assertIn("deferredCloseChecks", report["closeDeferrals"][0]["invalidEvidence"])
 
     def test_job_admitted_and_finished_after_scan_blocks_close(self):
         report, client = self.run_operator_plan(
@@ -738,6 +1044,101 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
                 self.assertEqual(client.calls, [])
                 self.assertTrue(self.workspace.exists())
 
+    def test_mismatched_receipt_requires_reconciliation_without_retry(self):
+        receipt = {"workspaceId": self.workspace.name, "sourceStateDigest": "sha256:" + "f" * 64,
+                   "closureDisposition": "removed", "removed": True}
+        for reply in (
+            dict(receipt, workspaceId="elsewhere"), dict(receipt, sourceStateDigest="sha256:" + "a" * 64),
+            dict(receipt, removed=1), dict(receipt, removed=False),
+            dict(receipt, closureDisposition="already_closed"),
+            {"closureDisposition": "already_closed", "removed": False},
+            dict(receipt, closureDisposition="recovered_missing"),
+            dict(receipt, closureDisposition="recovered_missing", removed=False, workspaceId="elsewhere"),
+            dict(receipt, closureDisposition="recovered_missing", removed=False, sourceStateDigest=None),
+            dict(receipt, closureDisposition="recovered_missing", removed=0),
+        ):
+            with self.subTest(reply=reply):
+                report, client = self.run_operator_plan(
+                    allow=True, apply=True, native_age24=True, close_reply=reply,
+                )
+                self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+                self.assertEqual(report["closed"], [])
+                self.assertEqual(report["removed"], [])
+                [error] = report["errors"]
+                self.assertEqual(error["errorType"], "InvalidCloseReceipt")
+                self.assertTrue(error["recoveryRequired"])
+                self.assertEqual(error["physicalCloseStanding"], "UNKNOWN")
+                self.assertEqual(error["closeRequest"]["workspaceId"], self.workspace.name)
+
+    def test_matching_recovered_missing_proves_closure_without_new_removal(self):
+        receipt = {"workspaceId": self.workspace.name, "sourceStateDigest": "sha256:" + "f" * 64,
+                   "closureDisposition": "recovered_missing", "removed": False}
+        report, client = self.run_operator_plan(
+            allow=True, apply=True, native_age24=True, close_reply=receipt,
+        )
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["closed"], [self.workspace.name])
+        self.assertEqual(report["removed"], [])
+
+    def test_matching_tombstone_proves_closure_without_new_removal(self):
+        report, client = self.run_operator_plan(allow=True, apply=True, replay=True)
+        self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
+        self.assertEqual(report["closed"], [self.workspace.name])
+        self.assertEqual(report["removed"], [])
+        self.assertFalse(self.workspace.exists())
+
+    def test_bad_source_binding_stops_before_preservation(self):
+        for bad in ({"workspaceId": "foreign"}, {"currentHeadRevision": "0" * 40},
+                    {"sourceRepo": "other"}, {"sourceStateDigest": "sha256:"}):
+            with self.subTest(bad=bad):
+                report, client = self.run_operator_plan(
+                    allow=True, apply=True, close_fields={
+                        "closeBlockedPaths": [], "closeObservation": {"kind": "recheck_at_close"}, **bad,
+                    },
+                )
+                self.assertEqual(client.calls, ["workspace.get"])
+                self.assertEqual(report["preserved"], [])
+                self.assertEqual(report["errors"], [])
+
+    def test_exact_get_deferrals_skip_preservation_and_native_close(self):
+        blocked = {"kind": "blocked", "blockers": ["held_claim"], "pathsTruncated": False}
+        recheck = {"kind": "recheck_at_close"}
+        cases = (
+            ({}, [], ["closeBlockedPaths", "closeObservation"], []),
+            ({"closeBlockedPaths": []}, [], ["closeObservation"], []),
+            ({"closeObservation": recheck}, [], ["closeBlockedPaths"], []),
+            ({"closeBlockedPaths": ["…"]}, ["residual_paths"], ["closeObservation"], []),
+            ({"closeObservation": blocked, "closeBlockedPaths": []}, ["held_claim"], [], []),
+            ({"closeObservation": dict(blocked, blockers=["ignored_paths"], pathsTruncated=True),
+              "closeBlockedPaths": ["cache"]}, ["ignored_paths", "residual_paths"], [], []),
+            ({"closeObservation": dict(blocked, blockers=["held_claim", "protected_job"]),
+              "activeJobIds": ["job-live"]}, ["held_claim", "protected_job"], ["closeBlockedPaths"], []),
+            ({"closeObservation": recheck, "closeBlockedPaths": ["cache"]},
+             ["residual_paths"], [], ["closeObservation"]),
+            ({"closeObservation": dict(recheck, pathsTruncated=True), "closeBlockedPaths": []},
+             [], [], ["closeObservation"]),
+            ({"closeObservation": recheck, "closeBlockedPaths": None}, [], [], ["closeBlockedPaths"]),
+            ({"closeObservation": dict(blocked, blockers=[]), "closeBlockedPaths": []},
+             [], [], ["closeObservation"]),
+            ({"closeObservation": dict(blocked, blockers=["held_claim", "future"]), "closeBlockedPaths": []},
+             ["held_claim"], [], ["closeObservation"]),
+        )
+        for fields, blockers, missing, invalid in cases:
+            with self.subTest(fields=fields):
+                report, client = self.run_operator_plan(allow=True, apply=True, close_fields=fields)
+                self.assertEqual(client.calls, ["workspace.get"])
+                self.assertEqual(report["preserved"], [])
+                self.assertEqual(report["closed"], [])
+                self.assertTrue(self.workspace.exists())
+                [decision] = json.loads(json.dumps(report))["closeDeferrals"]
+                self.assertEqual(decision["workspaceId"], self.workspace.name)
+                self.assertEqual(decision["blockers"], blockers)
+                self.assertEqual(decision["missingEvidence"], missing)
+                self.assertEqual(decision["invalidEvidence"], invalid)
+                if "ignored_paths" in blockers:
+                    self.assertIs(decision["pathsTruncated"], True)
+
     def test_new_job_observed_by_runtime_get_blocks_candidate(self):
         self.git("update-ref", "refs/remotes/origin/main", self.head)
         report, client = self.run_operator_plan(
@@ -995,6 +1396,20 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         self.assertEqual(report["skipped"].get("retention_policy_changed"), 1)
         self.assertTrue(self.workspace.exists())
 
+    def test_deferred_prefix_cannot_monopolize_bounded_gets(self):
+        from unittest.mock import patch
+
+        options = dict(allow=True, apply=True, second_success=True, limit=1, close_fields={})
+        with patch.object(mod, "randrange", side_effect=[0, 1]):
+            first, initial = self.run_operator_plan(**options)
+            second, next_batch = self.run_operator_plan(**options)
+        self.assertEqual(initial.calls, ["workspace.get"])
+        self.assertEqual(next_batch.calls, ["workspace.get", "workspace.close"])
+        self.assertEqual(first["candidates"], [self.workspace.name])
+        self.assertEqual(second["candidates"], ["ws-z-success"])
+        self.assertEqual(second["removed"], ["ws-z-success"])
+        self.assertTrue(self.workspace.exists())
+
     def test_held_consumer_does_not_occupy_bounded_close_batch(self):
         report, client = self.run_operator_plan(
             allow=True, apply=True, held_claim=True, second_success=True, limit=1,
@@ -1008,6 +1423,7 @@ class PgOperatorRetentionPolicyTests(unittest.TestCase):
         report, client = self.run_operator_plan(allow=True, apply=True)
         self.assertEqual(report["closed"], [self.workspace.name])
         self.assertEqual(report["eligibleUnintegrated"], 1)
+        self.assertEqual(report["removed"], [self.workspace.name])
         self.assertEqual(client.calls, ["workspace.get", "workspace.close"])
         self.assertFalse(self.workspace.exists())
         self.assertEqual(len(report["preserved"]), 1)

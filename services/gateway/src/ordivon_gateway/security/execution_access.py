@@ -14,10 +14,11 @@ from typing import TYPE_CHECKING
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
-from ..logic.execution_refs import GatewayError
+from ..logic.execution_refs import GatewayError, parse_execution_ref
 from .ingress_identity import identity_from_state, tool_context_state
 
 if TYPE_CHECKING:
+    from ..contracts import ExecutionResolution
     from ..service import GatewayService
 
 
@@ -70,10 +71,17 @@ async def qualify_gateway_operation_ref(
     capability: str | None,
     public_request_id: str | None,
     context: Context | None,
-) -> None:
+) -> ExecutionResolution | None:
     """Match observe/cancel/read against the submitting Principal's exact request."""
+    if capability is not None:
+        try:
+            owner, _ = parse_execution_ref(operation_ref)
+            if gateway.execution_owner(capability) != owner:
+                raise GatewayError("execution route mismatch")
+        except GatewayError as exc:
+            raise ToolError("operationRef cannot be qualified for this principal") from exc
     if verified_execution_scope(context) is None:
-        return  # Legacy stdio remains unchanged.
+        return
     if not isinstance(public_request_id, str) or not public_request_id:
         raise ToolError("verified operation requires original requestId")
     if not isinstance(capability, str) or not capability:
@@ -87,3 +95,4 @@ async def qualify_gateway_operation_ref(
         raise ToolError("operationRef cannot be qualified for this principal") from exc
     if recovered.resolution != "found" or recovered.operation_ref != operation_ref:
         raise ToolError("operationRef cannot be qualified for this principal")
+    return recovered

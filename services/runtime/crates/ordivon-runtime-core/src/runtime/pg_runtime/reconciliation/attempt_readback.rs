@@ -2,8 +2,8 @@
 //! No historical MAX(attempt) guessing and no new native launch authority.
 
 use super::{
-    error, io, pg, pg_read_error, AttemptRecord, PgAdmissionStore, PgJobReadback, PgJobSnapshot,
-    PgRuntime, RuntimeError, RuntimeErrorCode, RuntimeExecutionPlan, RuntimeResult,
+    error, io, pg, pg_read_error, AttemptRecord, PgAdmissionStore, PgJobSnapshot, PgRuntime,
+    RuntimeError, RuntimeErrorCode, RuntimeExecutionPlan, RuntimeResult,
 };
 use serde_json::json;
 use std::path::Path;
@@ -72,11 +72,19 @@ impl PgRuntime {
         tx: &mut postgres::Transaction<'_>,
         job: &str,
     ) -> RuntimeResult<Box<PgJobSnapshot>> {
-        match PgAdmissionStore::observe_job_snapshot(tx, job, &self.config.source_sha256)
+        self.qualified_job(tx, job).map(|(snapshot, _)| snapshot)
+    }
+
+    pub(in crate::runtime::pg_runtime) fn qualified_job(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        job: &str,
+    ) -> RuntimeResult<crate::pg_readback::QualifiedJob> {
+        match PgAdmissionStore::observe_job_and_manifest(tx, job, &self.config.source_sha256)
             .map_err(pg)?
         {
-            PgJobReadback::Observed(snapshot) => Ok(snapshot),
-            PgJobReadback::Inconclusive => Err(RuntimeError::new(
+            Some(qualified) => Ok(qualified),
+            None => Err(RuntimeError::new(
                 RuntimeErrorCode::ReconciliationRequired,
                 "committed PG Job lacks coherent exact lifecycle evidence",
                 Some("jobId"),

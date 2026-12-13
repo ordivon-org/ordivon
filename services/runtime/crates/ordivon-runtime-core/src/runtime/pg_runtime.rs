@@ -5,7 +5,7 @@ use super::*;
 use crate::pg_admission::*;
 use crate::universal::{self, RunnerRequest, RunnerStartEvidence};
 use crate::{
-    CompactWorkspaceOpenResult, GitWorkspaceCreateRequest, PgJobReadback, UniversalExecutorConfig,
+    CompactWorkspaceOpenResult, GitWorkspaceCreateRequest, UniversalExecutorConfig,
     WorkspaceCloseRequest, WorkspaceCloseResult, WorkspaceMutateRequest, WorkspaceMutateResult,
 };
 use serde_json::json;
@@ -245,6 +245,15 @@ mod artifact;
 mod claim;
 mod executable_roots;
 mod job;
+
+/// Cardinality of the requested kind on the exact inspected Attempt.
+#[derive(Debug)]
+pub enum PgArtifactMatch {
+    Pending,
+    Missing,
+    Unique(ArtifactDescriptor),
+    Ambiguous,
+}
 mod native_stop;
 mod node_query;
 mod reconciliation;
@@ -255,6 +264,7 @@ mod windows_native;
 mod workspace;
 pub use claim::{WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest};
 pub use executable_roots::{normalize_executable_roots, ExecutableRootsPolicy};
+pub use workspace::{PgCloseBinding, PgWorkspaceGetResult};
 
 impl PgRuntime {
     pub fn new(config: PgRuntimeConfig) -> RuntimeResult<Self> {
@@ -421,12 +431,16 @@ impl PgRuntime {
         job: &str,
         principal: &str,
     ) -> RuntimeResult<()> {
-        match db
+        let row = db
             .client
             .query_opt("SELECT principal FROM jobs WHERE job_id=$1", &[&job])
-            .map_err(io)?
-        {
-            Some(r) if r.get::<_, String>(0) == principal => Ok(()),
+            .map_err(io)?;
+        Self::owned_job(row, principal).map(|_| ())
+    }
+
+    fn owned_job(row: Option<postgres::Row>, principal: &str) -> RuntimeResult<postgres::Row> {
+        match row {
+            Some(r) if r.get::<_, &str>("principal") == principal => Ok(r),
             _ => Err(RuntimeError::new(
                 RuntimeErrorCode::JobNotFound,
                 "Job not found for principal",
