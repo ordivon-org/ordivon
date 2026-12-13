@@ -395,7 +395,7 @@ class CatalogProjectionTests(TestCase):
                     with self.assertRaisesRegex(ValueError, "duplicate JSON member|non-finite JSON number"):
                         inspect_catalog(path, verify_local=True, allowed_roots=(root,))
                     result = subprocess.run(
-                        [sys.executable, str(DATA_ROOT / "scripts/inspect_federation.py"),
+                        [sys.executable, "-I", "-B", "-m", "ordivon_data.inspect_federation", "--repo-root", str(REPO_ROOT),
                          "--catalog", str(path), "--allow-root", str(root),
                          "--verify-local", "--require-verified"],
                         capture_output=True, text=True, check=False, timeout=10,
@@ -427,7 +427,7 @@ class CatalogProjectionTests(TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate distribution identity"):
                 inspect_catalog(path, verify_local=True, allowed_roots=(root,))
             result = subprocess.run(
-                [sys.executable, str(DATA_ROOT / "scripts/inspect_federation.py"),
+                [sys.executable, "-I", "-B", "-m", "ordivon_data.inspect_federation", "--repo-root", str(REPO_ROOT),
                  "--catalog", str(path), "--allow-root", str(root), "--verify-local",
                  "--require-verified"], capture_output=True, text=True, check=False, timeout=10,
             )
@@ -468,11 +468,10 @@ class CatalogProjectionTests(TestCase):
                 ),
                 encoding="utf-8",
             )
-            script = DATA_ROOT / "scripts" / "inspect_federation.py"
 
             def invoke(*options: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
-                    [sys.executable, str(script), "--catalog", str(catalog), *options],
+                    [sys.executable, "-I", "-B", "-m", "ordivon_data.inspect_federation", "--repo-root", str(REPO_ROOT), "--catalog", str(catalog), *options],
                     capture_output=True,
                     text=True,
                     check=False,
