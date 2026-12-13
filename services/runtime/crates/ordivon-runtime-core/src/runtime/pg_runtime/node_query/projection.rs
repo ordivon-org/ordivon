@@ -1,7 +1,5 @@
 //! PG-qualified Job row read-only view: malformed frozen Plan stays row-local UNKNOWN.
-use super::super::{
-    decode, now, pg_delivery_disposition, PgRuntime, RuntimeExecutionPlan, RuntimeResult,
-};
+use super::super::{decode, now, PgRuntime, PgSettlement, RuntimeExecutionPlan, RuntimeResult};
 use serde_json::json;
 use std::path::Path;
 
@@ -35,6 +33,29 @@ impl PgRuntime {
                 .unwrap_or_else(|_| ".".into())
         });
         let desired: String = r.get(5);
+        // List stays row-local and never authorizes an effect. Reuse the
+        // same lifecycle relation as get/observe for its bounded page.
+        let reservation_state: Option<String> = r.get(18);
+        let lifecycle = || {
+            Some(crate::PgJobSnapshot {
+                job_id: r.get(0),
+                desired_state: desired.clone(),
+                resolution: resolution.clone(),
+                current_attempt_id: r.get(20),
+                attempt_id: r.get::<_, Option<String>>(7)?,
+                attempt_state: attempt_state.clone()?,
+                termination_intent: r.get::<_, Option<String>>(9)?,
+                reservation_state: reservation_state.clone()?,
+                result_digest: r.get(19),
+                started_at_ms: r.get(11),
+                finished_at_ms: r.get(12),
+                job_row_version: r.get(21),
+                attempt_row_version: r.get::<_, Option<i64>>(22)?,
+            })
+        };
+        let settlement = lifecycle().map_or(PgSettlement::Unqualified, |s| {
+            PgSettlement::qualify(&s, r.get(15), r.get::<_, Option<&str>>(23))
+        });
         let scheduling = plan
             .as_ref()
             .and_then(|plan| self.scheduling_contract(plan).ok())
@@ -47,10 +68,6 @@ impl PgRuntime {
                     r.get::<_, bool>(16),
                 )
             });
-        let delivery = pg_delivery_disposition(
-            resolution.as_deref(),
-            finished.is_some() && r.get::<_, bool>(15),
-        );
         Ok(json!({
             "jobId":r.get::<_,String>(0),
             "operationDigest":r.get::<_,String>(1),
@@ -58,17 +75,17 @@ impl PgRuntime {
             "workspaceId":r.get::<_,String>(3),
             "createdAtMs":at,
             "desiredState":desired,
-            "status":resolution.clone().or_else(||attempt_state.clone()).unwrap_or_else(||"accepted".into()),
+            "status":resolution.clone().or_else(||attempt_state.clone()).unwrap_or_else(||"unknown".into()),
             "attemptId":r.get::<_,Option<String>>(7),
             "attemptState":attempt_state,
             "terminationIntent":r.get::<_,Option<String>>(9),
             "exitCode":r.get::<_,Option<i32>>(10),
             "startedAtMs":started,"finishedAtMs":finished,
-            "executionTerminal":resolution.is_some(),
-            "executionDisposition":resolution,
+            "executionTerminal":settlement.resolution().is_some(),
+            "executionDisposition":settlement.resolution(),
             "executionReasonCode":r.get::<_,Option<String>>(17),
-            "deliveryDisposition":delivery,
-            "recoveryRequired":finished.is_none() && r.get::<_,Option<String>>(8).as_deref().is_some_and(|state| matches!(state,"starting"|"stopping"|"recovering")),
+            "deliveryDisposition":settlement.delivery(),
+            "recoveryRequired":settlement.recovery_required(),
             "semanticCompletionEvaluated":false,
             "sourceRevision":plan.as_ref().map(|plan| &plan.source_revision),
             "executableName":plan.as_ref().map(|plan| {
@@ -77,7 +94,7 @@ impl PgRuntime {
             }),
             "cwdRelative":cwd_relative,
             "durationMs":end.saturating_sub(started.unwrap_or(at)),
-            "resultAvailable":finished.is_some() && r.get::<_,bool>(15),
+            "resultAvailable":settlement.result_available(),
             "scheduling":scheduling,
             "artifactsAvailable":count>0,"artifactCount":count,
         }))

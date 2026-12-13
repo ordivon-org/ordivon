@@ -25,6 +25,7 @@ const SCHEMA: &str = include_str!(concat!(
 struct Scratch {
     admin: Client,
     name: String,
+    test_reader: Option<String>,
 }
 impl Scratch {
     fn new(dsn: &str) -> Self {
@@ -48,7 +49,11 @@ impl Scratch {
                 &[&"a".repeat(64)],
             )
             .expect("non-authority fixture");
-        Self { admin, name }
+        Self {
+            admin,
+            name,
+            test_reader: None,
+        }
     }
     fn qualify(&mut self) {
         self.admin.execute(
@@ -84,6 +89,9 @@ impl Drop for Scratch {
             "SET search_path TO public; DROP SCHEMA IF EXISTS \"{}\" CASCADE",
             self.name
         ));
+        if let Some(role) = self.test_reader.take() {
+            let _ = self.admin.batch_execute(&format!("DROP ROLE {role}"));
+        }
     }
 }
 fn allocate_fixture(scratch: &mut Scratch, input: &PgAdmissionInput) {
@@ -125,3 +133,4 @@ mod stateful_model_cases;
 mod windows_native_cases;
 
 mod history_cases;
+mod settlement_projection_cases;

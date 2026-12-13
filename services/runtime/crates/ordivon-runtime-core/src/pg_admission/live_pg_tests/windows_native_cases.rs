@@ -468,7 +468,22 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         stdout_limit_bytes: 4096,
         stderr_limit_bytes: 4096,
     };
+    let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+        .join("System32")
+        .join("cmd.exe");
+    assert!(exe.is_file());
+    let workspace = tempfile::tempdir().unwrap();
+    let rt = super::settlement_projection_cases::projection_runtime(
+        &mut scratch,
+        store_root.path(),
+        workspace.path(),
+        &launcher,
+    );
     input.execution_plan_json = serde_json::json!({
+        "schemaVersion":1, "workspaceId":input.workspace_id, "workspacePath":workspace.path(),
+        "sourceRevision":"isolated", "cwd":bundle,"executable":exe,
+        "executableDigest":crate::universal::sha256_file(&exe).unwrap(), "timeoutMs":17000,
+        "principal":input.principal, "executionTarget":"windows_native",
         "stdoutLimitBytes":id.stdout_limit_bytes,
         "stderrLimitBytes":id.stderr_limit_bytes,
     })
@@ -529,10 +544,6 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
         store_root.path()
     )
     .unwrap());
-    let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
-        .join("System32")
-        .join("cmd.exe");
-    assert!(exe.is_file());
     let stdout = bundle.join("launcher-piped-stdout.txt");
     let stderr = bundle.join("launcher-piped-stderr.txt");
     // The Launcher now opens its owner before starting the target. PID+1
@@ -750,16 +761,32 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
                 && snapshot.attempt_state == "stopping"
                 && snapshot.reservation_state == "active"
         ));
-        // Test the original launcher carrier only AFTER durable PG intent.
-        // Normal PG MCP must eventually invoke this same physical handoff.
-        crate::universal::write_json_atomic(
-            &bundle.join("cancel-requested.json"),
-            &serde_json::json!({"schemaVersion":1,"jobId":job,"attemptId":attempt}),
-        )
-        .unwrap();
+        // Recovery after the intent commits uses the real public Runtime
+        // cancel path, not a test-authored marker or another dispatch.
+        let observed = rt
+            .cancel(
+                &input.principal,
+                &crate::runtime::JobCancelRequest {
+                    schema_version: 1,
+                    job_id: job.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(observed.attempt_id.as_deref(), Some(attempt.as_str()));
+        assert!(observed.recovery_required || observed.execution_terminal);
         db = reopened;
     }
     let deadline = Instant::now() + Duration::from_secs(35);
+    let await_exit = |child: &mut std::process::Child| loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "native Launcher did not exit by its deadline"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     let mut committed = false;
     let mut rejected_peer = false;
     while Instant::now() < deadline {
@@ -787,7 +814,9 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
-                assert!(child.wait().unwrap().success());
+                assert!(await_exit(&mut child).success());
+                let cut = rt.get(&input.principal, &job, 0).unwrap();
+                assert!(!cut.job.mechanically_converged && !cut.attempts[0].result_available);
                 let root = store_root.path().to_owned();
                 let key = job.clone();
                 let principal = input.principal.clone();
@@ -825,7 +854,7 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
             Err(e) => panic!("native WindowsPG owner/journal/terminal: {e}"),
         }
     }
-    let exit = child.wait().expect("native launcher process exit");
+    let exit = await_exit(&mut child);
     if force_wrong_peer {
         assert!(
             rejected_peer,
@@ -895,6 +924,60 @@ fn run_winpg_native_real_attempt(force_wrong_peer: bool, cancel_after_start: boo
                    && snapshot.current_attempt_id.is_none()
         ),
         "real same PG Job terminal lacks verified readback"
+    );
+    let cut = rt.get(&input.principal, &job, 0).unwrap();
+    assert!(cut.job.mechanically_converged && cut.attempts[0].result_available);
+    assert_eq!(cut.episodes.dispatches, 1);
+    assert_eq!(cut.artifacts.count, 3);
+    let page = rt
+        .list(
+            &input.principal,
+            &crate::runtime::RuntimeJobListRequest {
+                limit: 1,
+                cursor: None,
+                workspace_id: None,
+                client_request_id: Some(input.client_request_id.clone()),
+            },
+        )
+        .unwrap();
+    assert_eq!(page["jobs"][0]["executionDisposition"], expected_terminal);
+    assert_eq!(page["jobs"][0]["deliveryDisposition"], "committed");
+    let observation = rt
+        .observe(
+            &input.principal,
+            &crate::runtime::JobObserveRequest {
+                schema_version: 1,
+                job_id: job.clone(),
+                wait_ms: 0,
+                wait_until: crate::runtime::JobObserveWaitUntil::Terminal,
+                stdout_tail_bytes: 4096,
+                stderr_tail_bytes: 4096,
+                stdout_offset: None,
+                stderr_offset: None,
+            },
+        )
+        .unwrap();
+    let replay = rt
+        .cancel(
+            &input.principal,
+            &crate::runtime::JobCancelRequest {
+                schema_version: 1,
+                job_id: job.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(replay, observation);
+    assert_eq!(replay.execution_disposition, cut.job.resolution);
+    assert!(replay.result_available && !replay.recovery_required);
+    assert_eq!(
+        replay.delivery_disposition,
+        crate::runtime::RuntimeDeliveryDisposition::Committed
+    );
+    assert_eq!(replay.artifact_inventory_count, Some(3));
+    assert!(replay.stdout_tail.contains("WINPG_TRUE_SINGLE_JOB_R50"));
+    assert_eq!(
+        scratch.count("job_events WHERE event_type='STOP_REQUESTED'"),
+        i64::from(cancel_after_start)
     );
     let rows = db
         .client

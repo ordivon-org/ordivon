@@ -20,26 +20,24 @@ impl PgRuntime {
             .read_only(true)
             .start()
             .map_err(pg_read_error)?;
-        let snapshot =
-            match PgAdmissionStore::observe_job_snapshot(&mut tx, job, &self.config.source_sha256)
-                .map_err(pg)?
-            {
-                PgJobReadback::Observed(s) => s,
-                _ => return Err(error("inconclusive PG lifecycle")),
-            };
+        let snapshot = self.qualified_snapshot(&mut tx, job)?;
         let (a, p, operation, exit) = self.readback_attempt(&mut tx, &snapshot)?;
         let j = tx
             .query_one(
-                "SELECT client_request_id,created_at_ms FROM jobs WHERE job_id=$1",
-                &[&job],
+                "SELECT client_request_id,created_at_ms,EXISTS(SELECT 1 FROM attempts WHERE job_id=$1 AND attempt_id<>$2) FROM jobs WHERE job_id=$1",
+                &[&job,&snapshot.attempt_id],
             )
             .map_err(pg_read_error)?;
-        let artifacts = read_artifact_summary(&mut tx, job)?;
+        let (artifacts, current) = read_artifact_summary(&mut tx, job, &snapshot.attempt_id)?;
         let created = j.get::<_, i64>(1) as u64;
         let (episodes, timeline, events_truncated) =
             event_projection::read_job_events(&mut tx, job, created, event_limit)?;
         tx.commit().map_err(pg_read_error)?;
-        let terminal = snapshot.resolution.is_some();
+        let settlement = PgSettlement::qualify(
+            &snapshot,
+            current.results,
+            current.complete_digest.as_deref(),
+        );
         Ok(RuntimeJobInspection {
             schema_version: 2,
             generated_at_ms: now()? as u64,
@@ -57,12 +55,8 @@ impl PgRuntime {
                 } else {
                     JobDesiredState::Cancelled
                 },
-                resolution: snapshot
-                    .resolution
-                    .as_deref()
-                    .map(JobResolution::parse)
-                    .transpose()?,
-                mechanically_converged: terminal,
+                resolution: settlement.resolution(),
+                mechanically_converged: settlement.mechanically_converged(),
                 semantic_completion_evaluated: false,
             },
             attempts: vec![RuntimeInspectionAttempt {
@@ -78,15 +72,15 @@ impl PgRuntime {
                 // Do not invent physical duration from mixed clock semantics.
                 duration_ms: None,
                 exit_code: exit,
-                result_available: terminal && artifacts.by_kind.contains_key("execution_result"),
+                result_available: settlement.result_available(),
                 reservation_state: ReservationState::parse(&snapshot.reservation_state)?,
                 reservation_release_reason: None,
                 conditions: vec![],
-                artifact_count: artifacts.count,
-                artifact_bytes: artifacts.bytes,
-                truncated_artifacts: artifacts.truncated,
+                artifact_count: current.count,
+                artifact_bytes: current.bytes,
+                truncated_artifacts: current.truncated,
             }],
-            attempts_truncated: false,
+            attempts_truncated: j.get(2),
             artifacts,
             episodes,
             timeline,
@@ -95,19 +89,33 @@ impl PgRuntime {
     }
 }
 
+struct AttemptArtifacts {
+    count: u64,
+    bytes: u64,
+    truncated: u64,
+    results: i64,
+    complete_digest: Option<String>,
+}
+
 // Count and classification are observations of the same statement snapshot.
 // The empty grouping set guarantees a zero total even without any artifacts.
 fn read_artifact_summary(
     client: &mut impl postgres::GenericClient,
     job: &str,
-) -> RuntimeResult<RuntimeInspectionArtifactSummary> {
+    attempt: &str,
+) -> RuntimeResult<(RuntimeInspectionArtifactSummary, AttemptArtifacts)> {
     let rows = client
         .query(
             "SELECT kind,count(*),COALESCE(sum(byte_length),0)::bigint,
-                    count(*) FILTER(WHERE truncated),GROUPING(kind)
+                    count(*) FILTER(WHERE truncated),GROUPING(kind),
+                    count(*) FILTER(WHERE attempt_id=$2),
+                    COALESCE(sum(byte_length) FILTER(WHERE attempt_id=$2),0)::bigint,
+                    count(*) FILTER(WHERE attempt_id=$2 AND truncated),
+                    count(*) FILTER(WHERE attempt_id=$2 AND kind='execution_result'),
+                    min(digest) FILTER(WHERE attempt_id=$2 AND kind='execution_result' AND NOT truncated)
              FROM artifacts WHERE job_id=$1
              GROUP BY GROUPING SETS ((),(kind))",
-            &[&job],
+            &[&job,&attempt],
         )
         .map_err(pg_read_error)?;
     let mut total = None;
@@ -119,18 +127,29 @@ fn read_artifact_summary(
                 count,
                 row.get::<_, i64>(2) as u64,
                 row.get::<_, i64>(3) as u64,
+                AttemptArtifacts {
+                    count: row.get::<_, i64>(5) as u64,
+                    bytes: row.get::<_, i64>(6) as u64,
+                    truncated: row.get::<_, i64>(7) as u64,
+                    results: row.get(8),
+                    complete_digest: row.get(9),
+                },
             ));
         } else {
             by_kind.insert(row.get::<_, String>(0), count);
         }
     }
-    let (count, bytes, truncated) = total.ok_or_else(|| error("missing artifact summary"))?;
-    Ok(RuntimeInspectionArtifactSummary {
-        count,
-        bytes,
-        truncated,
-        by_kind,
-    })
+    let (count, bytes, truncated, current) =
+        total.ok_or_else(|| error("missing artifact summary"))?;
+    Ok((
+        RuntimeInspectionArtifactSummary {
+            count,
+            bytes,
+            truncated,
+            by_kind,
+        },
+        current,
+    ))
 }
 
 #[cfg(test)]
@@ -143,19 +162,20 @@ mod artifact_summary_tests {
         let dsn = std::env::var("ORDIVON_PG_TEST_DSN").expect("disposable PG DSN");
         let mut db = postgres::Client::connect(&dsn, postgres::NoTls).unwrap();
         db.batch_execute(
-            "CREATE TEMP TABLE artifacts(job_id text NOT NULL, kind text NOT NULL,
+            "CREATE TEMP TABLE artifacts(job_id text NOT NULL, attempt_id text NOT NULL, digest text NOT NULL, kind text NOT NULL,
                 byte_length bigint NOT NULL CHECK(byte_length>=0), truncated boolean NOT NULL);
              INSERT INTO artifacts VALUES
-                ('j','stdout',0,false),('j','stdout',12,true),('j','stderr',3,false),
-                ('other','stdout',99,true);",
+                ('j','a','d','stdout',0,false),('j','b','d','stdout',12,true),('j','a','d','stderr',3,false),
+                ('other','c','d','stdout',99,true);",
         )
         .unwrap();
-        let got = read_artifact_summary(&mut db, "j").unwrap();
+        let (got, current) = read_artifact_summary(&mut db, "j", "a").unwrap();
+        assert_eq!((current.count, current.bytes, current.truncated), (2, 3, 0));
         assert_eq!((got.count, got.bytes, got.truncated), (3, 15, 1));
         assert_eq!(got.by_kind.get("stdout"), Some(&2));
         assert_eq!(got.by_kind.get("stderr"), Some(&1));
         assert_eq!(got.by_kind.values().sum::<u64>(), got.count);
-        let empty = read_artifact_summary(&mut db, "missing").unwrap();
+        let (empty, _) = read_artifact_summary(&mut db, "missing", "a").unwrap();
         assert_eq!((empty.count, empty.bytes, empty.truncated), (0, 0, 0));
         assert!(empty.by_kind.is_empty());
     }

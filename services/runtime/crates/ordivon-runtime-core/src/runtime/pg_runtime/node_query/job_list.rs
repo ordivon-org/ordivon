@@ -59,14 +59,35 @@ impl PgRuntime {
         // Filter and order depend only on Job; materialize limit+1 before
         // enriching it, then retain the same final order and null semantics.
         let rows=tx.query_typed(
-            "WITH page AS MATERIALIZED (SELECT j.* FROM jobs j WHERE j.principal=$1              AND ($2::text IS NULL OR j.client_request_id=$2::text)              AND ($3::text IS NULL OR j.workspace_id=$3::text)              AND ($4::bigint IS NULL OR (j.created_at_ms,j.job_id)<($4::bigint,$5::text)) ORDER BY j.created_at_ms DESC,j.job_id DESC LIMIT $6)
-              SELECT j.job_id,j.operation_digest,j.client_request_id,j.workspace_id,j.created_at_ms,              j.desired_state,j.resolution,a.attempt_id,a.state,a.termination_intent,a.exit_code,              a.started_at_ms,a.finished_at_ms,j.execution_plan_json,              (SELECT count(*) FROM artifacts r WHERE r.job_id=j.job_id), EXISTS(SELECT 1 FROM artifacts z WHERE z.job_id=j.job_id AND z.attempt_id=a.attempt_id AND z.kind='execution_result'), EXISTS(SELECT 1 FROM job_allocations x WHERE x.attempt_id=a.attempt_id AND x.state='active'),
-              CASE WHEN j.resolution IS NOT NULL AND a.state=j.resolution AND a.finished_at_ms IS NOT NULL
-              THEN (SELECT CASE WHEN count(*)=1 AND count(*) FILTER (WHERE e.origin='SYSTEM_DERIVED' AND e.new_state=j.resolution)=1
-                   THEN min(NULLIF(e.reason_code,'')) END
-                   FROM job_events e WHERE e.job_id=j.job_id AND e.attempt_id=a.attempt_id AND e.event_type='JOB_TERMINAL')
-              END              FROM page j LEFT JOIN attempts a ON a.attempt_id=COALESCE(j.current_attempt_id,              (SELECT last.attempt_id FROM attempts last WHERE last.job_id=j.job_id              ORDER BY last.attempt_number DESC LIMIT 1)) AND a.job_id=j.job_id
-              ORDER BY j.created_at_ms DESC,j.job_id DESC",
+            "WITH page AS MATERIALIZED (
+                SELECT j.* FROM jobs j WHERE j.principal=$1
+                AND ($2::text IS NULL OR j.client_request_id=$2::text)
+                AND ($3::text IS NULL OR j.workspace_id=$3::text)
+                AND ($4::bigint IS NULL OR (j.created_at_ms,j.job_id)<($4::bigint,$5::text))
+                ORDER BY j.created_at_ms DESC,j.job_id DESC LIMIT $6
+             )
+             SELECT j.job_id,j.operation_digest,j.client_request_id,j.workspace_id,j.created_at_ms,
+                j.desired_state,j.resolution,a.attempt_id,a.state,a.termination_intent,a.exit_code,
+                a.started_at_ms,a.finished_at_ms,j.execution_plan_json,art.total,art.results,
+                EXISTS(SELECT 1 FROM job_allocations x WHERE x.attempt_id=a.attempt_id AND x.state='active'),
+                CASE WHEN j.resolution IS NOT NULL AND a.state=j.resolution AND a.finished_at_ms IS NOT NULL
+                THEN (SELECT CASE WHEN count(*)=1 AND count(*) FILTER (WHERE e.origin='SYSTEM_DERIVED' AND e.new_state=j.resolution)=1
+                      THEN min(NULLIF(e.reason_code,'')) END
+                      FROM job_events e WHERE e.job_id=j.job_id AND e.attempt_id=a.attempt_id AND e.event_type='JOB_TERMINAL')
+                END,c.state,a.result_digest,j.current_attempt_id,j.row_version,a.row_version,art.complete_digest
+             FROM page j
+             LEFT JOIN attempts a ON a.job_id=j.job_id AND a.attempt_id=
+                CASE WHEN j.resolution IS NULL THEN j.current_attempt_id ELSE
+                    (SELECT last.attempt_id FROM attempts last WHERE last.job_id=j.job_id
+                     ORDER BY last.attempt_number DESC LIMIT 1) END
+             LEFT JOIN concurrency_reservations c ON c.attempt_id=a.attempt_id
+             CROSS JOIN LATERAL (
+                SELECT count(*) AS total,
+                    count(*) FILTER(WHERE attempt_id=a.attempt_id AND kind='execution_result') AS results,
+                    min(digest) FILTER(WHERE attempt_id=a.attempt_id AND kind='execution_result' AND NOT truncated) AS complete_digest
+                FROM artifacts WHERE job_id=j.job_id
+             ) art
+             ORDER BY j.created_at_ms DESC,j.job_id DESC",
             &[
                 (&principal, Type::TEXT),
                 (&request.client_request_id, Type::TEXT),
