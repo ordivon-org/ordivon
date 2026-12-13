@@ -3,10 +3,13 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import tomllib
 from email.parser import BytesHeaderParser
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+from zlib import error as ZlibError
 
 
 def digest(value):
@@ -150,7 +153,80 @@ def pnpm(root, name, version, rows):
     return digest(roots[0]), facts, values
 
 
-def uv(root, name, version, environment):
+def wheel_root(
+    path: Path, name: str, version: str, site: Path | None, metadata: str
+) -> tuple[str, dict]:
+    # Compare only declared root files. Installers rewrite RECORD and relocate .data.
+    info = f"{name.replace('-', '_')}-{version}.dist-info"
+    with path.open("rb") as stream:
+        artifact = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        with ZipFile(stream) as archive:
+            files = {}
+            keys = set()
+            for entry in archive.infolist():
+                member = text(entry.filename)
+                parts = member.removesuffix("/").split("/")
+                require(entry.orig_filename == member and "\\" not in member)
+                require(
+                    all(
+                        p not in ("", ".", "..") and ":" not in p and p.rstrip(" .") == p
+                        for p in parts
+                    )
+                )
+                key = os.path.normcase(member.removesuffix("/"))
+                require(key not in keys)
+                keys.add(key)
+                if not entry.is_dir():
+                    files[member] = entry
+            require(
+                {m.split("/")[0] for m in files if m.split("/")[0].endswith(".dist-info")} == {info}
+            )
+            headers = BytesHeaderParser().parsebytes(archive.read(files[info + "/METADATA"]))
+            require(len(headers.get_all("Name", [])) == len(headers.get_all("Version", [])) == 1)
+            require(
+                re.sub(r"[-_.]+", "-", text(headers["Name"]).lower()) == name
+                and text(headers["Version"]) == version
+            )
+            flags = BytesHeaderParser().parsebytes(archive.read(files[info + "/WHEEL"]))
+            require(flags.get_all("Wheel-Version") == ["1.0"])
+            pure = flags.get_all("Root-Is-Purelib")
+            require(pure in (["true"], ["false"]))
+            del files[info + "/RECORD"]
+            values = {"sha256": artifact, "memberCount": len(files)}
+            if pure != ["true"] or any(m.split("/")[0].endswith(".data") for m in files):
+                return "unsupported", values
+            if metadata != "supported":
+                return metadata, values
+            require(site is not None)
+            expected = {}
+            for member in sorted(files):
+                with archive.open(files[member]) as content:
+                    expected[member] = hashlib.file_digest(content, "sha256").hexdigest()
+        stream.seek(0)
+        require(artifact == "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest())
+    actual = {}
+    changed = []
+    missing = []
+    for member, want in expected.items():
+        target = (site / member).resolve()
+        require(target.is_relative_to(site))
+        if not target.is_file():
+            missing.append(member)
+            continue
+        with target.open("rb") as content:
+            actual[member] = hashlib.file_digest(content, "sha256").hexdigest()
+        if actual[member] != want:
+            changed.append(member)
+    values.update(
+        expectedDigest=digest(expected),
+        observedDigest=digest(actual),
+        changed=changed,
+        missing=missing,
+    )
+    return status(actual == expected), values
+
+
+def uv(root, name, version, environment, wheel=None):
     # Exact lock entry and dist-info metadata are weaker than solver or sync receipts.
     lock = (root / "uv.lock").read_bytes()
     data = tomllib.loads(lock.decode())
@@ -171,6 +247,7 @@ def uv(root, name, version, environment):
         "requiresPython": data.get("requires-python"),
         "environment": str(environment),
     }
+    site = None
     try:
         config = (environment / "pyvenv.cfg").read_bytes()
     except FileNotFoundError:
@@ -187,8 +264,11 @@ def uv(root, name, version, environment):
             if p.is_dir()
         ]
         if len(sites) == 1:
+            site = sites[0].resolve()
+            if wheel is not None:
+                require(site.is_relative_to(environment))
             found = []
-            for path in sites[0].glob(name.replace("-", "_") + "-*.dist-info/METADATA"):
+            for path in site.glob(name.replace("-", "_") + "-*.dist-info/METADATA"):
                 if not path.resolve().is_relative_to(environment):
                     continue
                 headers = BytesHeaderParser().parsebytes(path.read_bytes())
@@ -199,25 +279,25 @@ def uv(root, name, version, environment):
                 facts["distributionMatches"] = (
                     status(found == [version]) if len(found) == 1 else "conflict"
                 )
-    return (
-        digest(
-            {"lock": hashlib.sha256(lock).hexdigest(), "project": source(root, "pyproject.toml")}
-        ),
-        facts,
-        values,
-    )
+    inputs = {"lock": hashlib.sha256(lock).hexdigest(), "project": source(root, "pyproject.toml")}
+    if wheel is not None:
+        facts["wheelRootMatches"], values["wheel"] = wheel_root(
+            wheel, name, version, site, facts["distributionMatches"]
+        )
+        inputs["wheel"] = values["wheel"]["sha256"]
+    return digest(inputs), facts, values
 
 
-def project(manager, root, name, version, capture, receipt=None, environment=None):
+def project(manager, root, name, version, capture, receipt=None, environment=None, *, wheel=None):
     root = root.resolve(strict=True)
     require(root.is_dir())
     text(name)
     text(version)
     if manager == "uv":
         require(receipt is None and environment is not None)
-        identity, facts, values = uv(root, name, version, environment.resolve())
+        identity, facts, values = uv(root, name, version, environment.resolve(), wheel)
     else:
-        require(environment is None and receipt is not None)
+        require(wheel is None and environment is None and receipt is not None)
         identity, facts, values = {"mise": mise, "cargo": cargo, "pnpm": pnpm}[manager](
             root, name, version, receipt
         )
@@ -249,6 +329,7 @@ def main():
     parser.add_argument("version")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--capture", required=True)
+    parser.add_argument("--wheel", type=Path)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--receipt", type=Path)
     inputs.add_argument("--environment", type=Path)
@@ -256,9 +337,26 @@ def main():
     try:
         row = load(args.receipt) if args.receipt else None
         result = project(
-            args.manager, args.root, args.name, args.version, args.capture, row, args.environment
+            args.manager,
+            args.root,
+            args.name,
+            args.version,
+            args.capture,
+            row,
+            args.environment,
+            wheel=args.wheel,
         )
-    except ValueError, KeyError, TypeError, OSError, RecursionError, AttributeError:
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        OSError,
+        RuntimeError,
+        AttributeError,
+        BadZipFile,
+        ZlibError,
+        EOFError,
+    ):
         print(json.dumps({"error": "INVALID_INVENTORY_READBACK"}))
         return 2
     print(json.dumps(result, sort_keys=True))
