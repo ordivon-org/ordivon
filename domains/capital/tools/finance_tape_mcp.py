@@ -11,6 +11,8 @@ from finance_universe_mcp import Counts, Selection, Symbol, register_universe
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from ordivon_capital.markets.usdm_universe import CaptureBudget
+
 ROOT = Path(__file__).resolve().parents[1]
 Kind = Literal["depth20@100ms", "depth@100ms", "bookTicker", "aggTrade", "trade"]
 Timestamp = Annotated[str, Field(pattern=r"^[0-9]{1,19}$")]
@@ -74,6 +76,7 @@ class Status(BaseModel, extra="allow"):
     collectorRunning: bool
     streams: dict[str, Stream]
     trades: dict[str, Poll]
+    capture: CaptureBudget | None = None
     selected: dict[str, Selection]
     screenState: str
     screenCounts: Counts | None
@@ -149,11 +152,13 @@ def request(operation, **params):
 
 
 def register_tape(server):
+    from finance_exit_mcp import register_exit
     from finance_flow_mcp import register_flow
     from finance_next_mcp import register_next
     from finance_signal_mcp import register_signal
 
     register_flow(server, request)
+    register_exit(server, request)
     register_signal(server, request)
     register_next(server, request)
     register_universe(server, request)

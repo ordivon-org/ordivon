@@ -18,6 +18,8 @@ from mcp.types import CallToolResult
 NAMES = (
     "finance_flow",
     "finance_flow_apply",
+    "finance_flow_exit",
+    "finance_flow_exit_apply",
     "finance_universe",
     "finance_goal",
     "finance_signal",
@@ -99,6 +101,7 @@ async def dispatch(server, request):
             entry=entry,
             inputSchema=erase(specs[entry].input_schema),
             operations=sorted(specs),
+            residualEntry=OPAQUE[index.structured_content["residualEntry"]],
             flowEntry=OPAQUE[index.structured_content["flowEntry"]],
             universe=OPAQUE[index.structured_content["paperIocDiscovery"]],
         )

@@ -20,6 +20,7 @@ from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.markets.equity_perp_product import require
 from ordivon_capital.markets.usdm_public import DISK_RESERVE, valid_symbol
+from ordivon_capital.markets.usdm_universe import capture_budget
 from ordivon_capital.research.execution_realism import replay_ioc
 from ordivon_capital.research.opportunity_execution import plan
 
@@ -185,11 +186,12 @@ def tape_status(root):
             k: v for k, v in result["streams"].items() if k.split("@")[0].upper() in selected
         }
         result["workers"] = {k: v for k, v in result["workers"].items() if ":" not in k}
-    trade = prints.status(root, selected)
+    budget = capture_budget(snapshot, selected) if snapshot else None
+    trade = prints.status(root, budget["restTrades"]) if budget else {}
     if not snapshot or snapshot["state"] != "CURRENT":
         blocks.append("UNIVERSE_UNAVAILABLE")
     for symbol in sorted(selected):
-        if trade[symbol]["state"] != "OK":
+        if symbol in trade and trade[symbol]["state"] != "OK":
             blocks.append(symbol + ":" + trade[symbol]["state"])
         for suffix in tape.EVENTS:
             key = symbol.lower() + "@" + suffix
@@ -204,6 +206,7 @@ def tape_status(root):
         nowNs=str(now),
         collectorRunning=running,
         trades=trade,
+        capture=budget,
         selected=selected,
         screenState=snapshot["state"] if snapshot else "UNAVAILABLE",
         screenCounts=snapshot["counts"] if snapshot else None,
@@ -296,7 +299,11 @@ def universe(
         db.execute("BEGIN")
         view = Market.load(root, db, now, at_ms is None and owner_running(root), at_ms)
         snap, selected, leases = view.snapshot, view.selected, view.leases
-    trades = prints.status(root, selected) if view.running else {}
+    trades = {}
+    if view.running:
+        budget = capture_budget(snap, selected)
+        trades = prints.status(root, budget["restTrades"])
+        trades.update({s: {"state": "WS_ONLY"} for s in budget["websocketOnly"]})
     rows = []
     for r in snap["products"]:
         s = r["symbol"]
@@ -414,8 +421,15 @@ def execute(operation, p):
         )
         db.execute("SET lock_timeout='5s'")
         if operation == "initialize":
+            from ordivon_capital.applications import flow_exit
+
             db.execute(ledger.DDL)
+            db.execute(flow_exit.DDL)
             return dict(initialized=True)
+        if operation == "flow_exit":
+            from ordivon_capital.applications import flow_exit
+
+            return flow_exit.execute(db, tape.ROOT, p)
         if operation == "sweep":
             return sweep(db)
         if operation in {"flow", "flow_apply"}:

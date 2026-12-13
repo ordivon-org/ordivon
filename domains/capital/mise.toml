@@ -299,7 +299,7 @@ run = "bash scripts/run-finance-agent-mcp"
 
 [tasks."finance:agent:check"]
 description = "Check Finance capability decisions using the MCP host interpreter"
-run = '"${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" -m unittest discover -s tools -p "test_finance_agent_*.py"'
+run = 'PYTHONPATH=src:tools "${ORDIVON_FINANCE_MCP_PYTHON:-/usr/local/lib/hermes-agent-v0.23.6/venv314/bin/python}" -m unittest discover -s tools -p "test_finance*.py"'
 
 [tasks."finance:agent:catalog:refresh"]
 description = "Dispatch the catalog maintenance tick (normally scheduled by systemd)"
@@ -325,6 +325,11 @@ description = "Check opportunity invariants, public tape, execution and PG recei
 run = '''
 set -eu
 PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-flow-window.py
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-flow-exit.py
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-passive-queue.py
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-coverage-rotation.py
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-conditional-edge.py
+PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-adaptive-paper.py
 PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-flow-lifecycle.py
 PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-flow-program.py
 PYTHONPATH=src uv run --isolated --locked --group test python scripts/verify-flow-credibility.py
@@ -348,5 +353,5 @@ result="$(z3 -smt2 formal/LinearPerpetualUniverseR1.smt2)"
 test "$result" = "$(printf 'unsat\nunsat\nsat\nunsat')"
 result="$(z3 -smt2 formal/OpportunityReceiptR1.smt2)"
 test "$result" = "$(printf 'sat\nunsat\nunsat\nunsat\nsat\nunsat\nunsat')"
-uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_usdm_universe.py tests/test_usdm_selection.py tests/test_usdm_capacity.py tests/test_usdm_coverage.py tests/test_finance_next.py tests/test_opportunity_resume.py tests/test_registration_atomicity.py tests/test_finance_freeze.py tests/test_experiment_gate.py tests/test_research_lab.py tests/test_finance_conservation.py tests/test_finance_goal.py tests/test_program_path.py tests/test_flow_lifecycle.py tests/test_flow_program.py tests/test_flow_window.py tests/test_flow_credibility.py tests/test_strategy_program.py tests/test_strategy_oracle.py tests/test_signal_execution.py tests/test_signal_market.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
+uv run --isolated --locked --group test python -m pytest -q tests/test_usdm_tape.py tests/test_usdm_prints.py tests/test_usdm_universe.py tests/test_usdm_selection.py tests/test_usdm_capacity.py tests/test_usdm_coverage.py tests/test_finance_next.py tests/test_opportunity_resume.py tests/test_registration_atomicity.py tests/test_finance_freeze.py tests/test_experiment_gate.py tests/test_research_lab.py tests/test_finance_conservation.py tests/test_finance_goal.py tests/test_program_path.py tests/test_flow_lifecycle.py tests/test_flow_exit.py tests/test_adaptive_paper.py tests/test_passive_queue.py tests/test_coverage_rotation.py tests/test_conditional_edge.py tests/test_flow_program.py tests/test_flow_window.py tests/test_flow_credibility.py tests/test_strategy_program.py tests/test_strategy_oracle.py tests/test_signal_execution.py tests/test_signal_market.py tests/test_execution_realism.py tests/test_opportunity_ledger.py
 '''

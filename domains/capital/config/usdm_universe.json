@@ -8,7 +8,8 @@
   "maxTickerAgeMs": 180000,
   "refreshSec": 300,
   "maxAgeSec": 900,
-  "slots": 10,
+  "slots": 16,
+  "restSlots": 10,
   "continuity": [
     "QQQUSDT",
     "SPYUSDT",

@@ -6,10 +6,17 @@ from dataclasses import asdict, dataclass
 from decimal import ROUND_CEILING, DecimalException
 from decimal import Decimal as D
 from pathlib import Path
+from typing import TypedDict
 
 from ordivon_capital.markets.equity_perp_product import number, require
 from ordivon_capital.markets.market_sensors import qualified_public_bbo
+from ordivon_capital.markets.usdm_prints import PERIOD, REQUEST_INTERVAL_NS, N
 from ordivon_capital.markets.usdm_public import Product, parse_product, valid_symbol
+from ordivon_capital.markets.usdm_tape import CHANNELS
+
+MAX_WS_STREAMS = 1024
+MAX_WS_SLOTS = MAX_WS_STREAMS // max(map(len, CHANNELS.values()))
+MAX_REST_SLOTS = PERIOD * N // REQUEST_INTERVAL_NS
 
 ROOT = Path(__file__).resolve().parents[3] / "config"
 
@@ -28,6 +35,7 @@ class Policy:
     slots: int
     continuity: list[str]
     paperTakerFee: str
+    restSlots: int = MAX_REST_SLOTS
 
     def __post_init__(self):
         require(
@@ -43,7 +51,9 @@ class Policy:
                 )
             )
             and self.maxAgeSec >= self.refreshSec >= 60
-            and len(self.continuity) < self.slots <= 10
+            and len(self.continuity) < self.slots <= MAX_WS_SLOTS
+            and type(self.restSlots) is int
+            and len(self.continuity) <= self.restSlots <= MAX_REST_SLOTS
             and len(set(self.continuity)) == len(self.continuity)
             and all(map(valid_symbol, self.continuity)),
             "INVALID_CAPACITY_POLICY",
@@ -225,3 +235,46 @@ def select(snapshot: dict, leases: dict[str, int], now_ms: int) -> dict[str, str
         if row["eligible"]:
             chosen.setdefault(row["symbol"], "RANKED")
     return chosen
+
+
+class CaptureBudget(TypedDict):
+    wsSlots: int
+    restSlots: int
+    wsMaxSlots: int
+    restMaxSlots: int
+    wsStreams: dict[str, int]
+    restIntervalMs: int
+    restTargetPeriodMs: int
+    websocket: list[str]
+    restTrades: list[str]
+    websocketOnly: list[str]
+
+
+def capture_budget(snapshot: dict, selected: dict[str, str]) -> CaptureBudget:
+    c = snapshot["policy"]
+    ws = c["slots"]
+    limit = min(ws, c.get("restSlots", MAX_REST_SLOTS))
+    require(
+        0 <= limit <= MAX_REST_SLOTS and len(selected) <= ws <= MAX_WS_SLOTS,
+        "INVALID_CAPTURE_BUDGET",
+    )
+    pinned = [s for s in c["continuity"] if s in selected]
+    # Screen order is eligibility, listing validity, descending quote volume, then symbol.
+    names = list(
+        dict.fromkeys(
+            pinned + [r["symbol"] for r in snapshot["products"] if r["symbol"] in selected]
+        )
+    )
+    require(len(names) == len(selected) and len(pinned) <= limit, "INVALID_CAPTURE_BINDING")
+    return CaptureBudget(
+        wsSlots=ws,
+        restSlots=limit,
+        wsMaxSlots=MAX_WS_SLOTS,
+        restMaxSlots=MAX_REST_SLOTS,
+        wsStreams={k: len(v) * len(names) for k, v in CHANNELS.items()},
+        restIntervalMs=REQUEST_INTERVAL_NS // 1000000,
+        restTargetPeriodMs=PERIOD * 1000,
+        websocket=names,
+        restTrades=names[:limit],
+        websocketOnly=names[limit:],
+    )

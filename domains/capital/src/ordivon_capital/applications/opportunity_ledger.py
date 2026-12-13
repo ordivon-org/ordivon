@@ -46,6 +46,9 @@ CREATE TABLE IF NOT EXISTS public.research_flow_events (
  PRIMARY KEY (experiment,seq));
 CREATE INDEX IF NOT EXISTS flow_control ON public.research_flow_events (experiment,seq DESC)
  WHERE body->>'kind' IN ('START','RESUME','PAUSE');
+CREATE TABLE IF NOT EXISTS public.research_flow_labels (
+ experiment text NOT NULL, ordinal int NOT NULL, receipt text NOT NULL UNIQUE, body jsonb NOT NULL,
+ PRIMARY KEY (experiment,ordinal));
 CREATE TABLE IF NOT EXISTS public.research_opportunities(
  experiment text NOT NULL, segment text NOT NULL, source_receipt text NOT NULL,
  ledger_digest text NOT NULL, body jsonb NOT NULL,

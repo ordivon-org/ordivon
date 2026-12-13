@@ -89,7 +89,7 @@ def test_symbol_grammar_is_a_single_exchange_stream_component():
     "override",
     [
         dict(slots=0),
-        dict(slots=11),
+        dict(restSlots=11),
         dict(slots=True),
         dict(slots=1, continuity=["XUSDT"]),
         dict(continuity=["XUSDT", "XUSDT"]),

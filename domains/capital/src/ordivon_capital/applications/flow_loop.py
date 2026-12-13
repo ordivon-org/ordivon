@@ -9,6 +9,7 @@ from ordivon_capital.applications import (
 from ordivon_capital.applications import (
     flow_discovery as discovery,
 )
+from ordivon_capital.applications import flow_learning as learning
 from ordivon_capital.applications import (
     flow_store as store,
 )
@@ -38,7 +39,7 @@ def progress(run, heads, now, revision, market=None, allowed=()):
     )
     spent = run.rounds >= run.config["cycles"]
     due = not run.last or run.last["nextMs"] <= now
-    effects = REQUIRED if run.seq >= 0 and run.enabled else allowed
+    effects = run.allowed if run.seq >= 0 and run.enabled else allowed
     return life.advance(
         run.seq >= 0,
         run.enabled,
@@ -53,34 +54,40 @@ def progress(run, heads, now, revision, market=None, allowed=()):
     )
 
 
-def inspect_market(run, heads, root, now):
-    excluded = {
-        h["spec"]["symbol"] for h in heads if decision(h, now)["nextAction"] == "REVIEW_REMAINDER"
-    }
+def inspect_market(run, residuals, root, now):
+    excluded = {r["symbol"] for r in residuals if r["state"] != "COMPENSATED"}
     return discovery.scan(root, run.config, now, run.visited, excluded, run.rotationUntil <= now)
 
 
 def cycle(db, root, run, revision):
     heads = run.heads(db)
+    labels = learning.read(db, run)
+    if run.enabled and run.revision == revision:
+        learning.mature(db, root, run, labels)
+    now = ledger._clock(db)
+    residuals = learning.residuals(db, root, run, heads, now, revision, advance=True)
     now = ledger._clock(db)
     step = progress(run, heads, now, revision)
     if step != life.Step.SAMPLE:
         return step.name
-    m = inspect_market(run, heads, root, now)
+    m = inspect_market(run, residuals, root, now)
     at = ledger._clock(db)
     cfg = run.config
     if m["ranked"] and (at >= m["expiresMs"] or at - now > cfg["maxGapMs"]):
         m.update(ranked=[], reasons=["SCAN_EXPIRED"], rotation=None)
-    step = progress(run, heads, at, revision, m)
-    chosen = m["ranked"][0] if step == life.Step.REGISTER else None
-    spec = (
-        discovery.terms(run.eid, chosen["candidate"], cfg, at + cfg["leadMs"]) if chosen else None
-    )
+    panel, chosen, spec = learning.propose(run, m, labels, at)
+    step = progress(run, heads, at, revision, m | dict(ranked=bool(chosen)))
+    boundary = next_slot(run.last["nextMs"] if run.last else now, at, cfg["intervalSec"])
+    if panel["trials"]:
+        boundary = max(boundary, max(learning.ready_ms(t["plan"]) for t in panel["trials"]))
     r = dict(
         ordinal=run.rounds + 1,
         action=step.name,
         atMs=at,
-        nextMs=next_slot(run.last["nextMs"] if run.last else now, at, cfg["intervalSec"]),
+        nextMs=boundary,
+        adaptive=panel,
+        coverage=m["coverage"],
+        capture=m["capture"],
         measured=m["measured"],
         screen=m["screen"],
         total=m["total"],
@@ -193,7 +200,14 @@ def project(db, root, q, revision):
     heads = run.heads(db)
     now = ledger._clock(db)
     step = progress(run, heads, now, revision, allowed=allowed)
-    market = inspect_market(run, heads, root, now) if goal == "DISCOVER" else None
+    residuals = learning.residuals(db, root, run, heads, now, revision)
+    market = inspect_market(run, residuals, root, now) if goal == "DISCOVER" else None
+    labels = learning.read(db, run)
+    preview = None
+    if market is not None and "adaptive" in run.config:
+        preview = learning.propose(
+            run, market, labels, now, run.enabled or set(REQUIRED) <= set(allowed)
+        )[0]
     action = None
     if not exists:
         action = "START"
@@ -230,6 +244,7 @@ def project(db, root, q, revision):
         oid = run.record["round"]["opportunity"]
         match = next((h for h in heads if h["opportunity"] == oid), None)
         run.record.update(
+            labels=labels.get(ordinal),
             previous=history_link(ordinal - 1),
             registered=link("finance_opportunity_status", opportunity=oid) if match else None,
             latestReceipt=match["receipt"] if match else None,
@@ -259,13 +274,19 @@ def project(db, root, q, revision):
     if goal == "RESUME" and run.rounds >= run.config["cycles"]:
         reasons.append("CYCLE_LIMIT")
     if last and last["action"] == "SAMPLE":
-        reasons.append("NO_READY_CANDIDATE")
+        reasons.extend(last.get("adaptive", {}).get("reasons", ["NO_READY_CANDIDATE"]))
     unregistered = len(run.plans) - len(heads)
     review = [
         h["opportunity"] for h in heads if h["state"] not in ("CLOSED", "NO_ENTRY", "REGISTERED")
     ]
     complete = not review and not unregistered and all(h["state"] != "REGISTERED" for h in heads)
     report = evidence(heads, len(ids), run.config["credibility"], run.plans)
+    selected = evidence(heads, len(ids), run.config["credibility"], run.screened)
+    learning_state = learning.summary(run, labels)
+    draining = bool(
+        learning_state["pending"]
+        or any(r["nextAction"] != "REVIEW" or r["state"] == "WAIT" for r in residuals)
+    )
     return dict(
         experiment=eid,
         revision=run.revision,
@@ -297,15 +318,19 @@ def project(db, root, q, revision):
         registered=list(ids),
         last=last,
         market=market,
+        preview=preview,
+        learning=learning_state,
         outcomes=dict(Counter(h["state"] for h in heads)),
         unregistered=unregistered,
         review=review,
         evidenceComplete=complete,
-        eligibility=report["state"] if complete else "INCOMPLETE",
+        strategyCredibility=selected,
+        residuals=residuals,
+        eligibility=selected["state"] if complete else "INCOMPLETE",
         measuredSymbols=sorted(run.measured),
         rotationAttempts=sorted(run.attempts),
-        serviceEffects=list(REQUIRED)
-        if run.enabled and step not in (life.Step.VERSION, life.Step.COMPLETE)
+        serviceEffects=list(run.allowed)
+        if run.enabled and run.revision == revision and (step != life.Step.COMPLETE or draining)
         else [],
         credibility=report,
         executionLedger=ledger.execution_ledger(heads) if heads else None,
@@ -329,7 +354,9 @@ def apply(db, root, p, revision):
     )
     with store.fence(db, eid):
         run = store.load(db, eid, revision, config)
-        require(config == run.config, "FLOW_CONFIG_MISMATCH")
+        require(
+            (p["config"] if action == "PAUSE" else config) == run.config, "FLOW_CONFIG_MISMATCH"
+        )
         if action == "START":
             require(p["expected"] == eid and eid == store.key(revision, config), "STALE_FLOW")
             if run.seq < 0:

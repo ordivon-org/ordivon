@@ -23,15 +23,23 @@ from ordivon_capital.markets.usdm_tape import (
     identity,
     writer,
 )
+from ordivon_capital.markets.usdm_universe import capture_budget
 
 WS = ("binanceUsdmWs", "fstream.binance.com", "finance-binance-usdm-ws")
 
 
 class Roster:
-    names: frozenset[str] = frozenset()
+    _plan: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
 
-    def __call__(self):
-        return self.names
+    def adopt(self, snapshot: dict, selected: dict[str, str]) -> None:
+        plan = capture_budget(snapshot, selected)
+        self._plan = frozenset(plan["websocket"]), frozenset(plan["restTrades"])
+
+    def __call__(self) -> frozenset[str]:
+        return self._plan[0]
+
+    def rest(self) -> frozenset[str]:
+        return self._plan[1]
 
 
 def contracts(root, stop, active):
@@ -46,12 +54,12 @@ def contracts(root, stop, active):
             continue
         current = selection.latest(db, now)
         if current:
-            active.names = frozenset(selection.active(db, current, now))
+            active.adopt(current, selection.active(db, current, now))
         if time.monotonic() >= due:
             try:
                 ns, snapshot, records = discover()
                 selection.publish(db, ns, snapshot, records)
-                active.names = frozenset(selection.active(db, snapshot, ns // 1000000))
+                active.adopt(snapshot, selection.active(db, snapshot, ns // 1000000))
                 health(db, "contracts", "READY")
                 due = time.monotonic() + snapshot["policy"]["refreshSec"]
             except Exception as exc:
@@ -74,6 +82,9 @@ def capture(root, source, stop, active):
             health(db, source, "WAITING_FOR_UNIVERSE")
             stop.wait(1)
             continue
+        # Bootstrap one symbol. The normal subscription diff joins the rest without
+        # encoding an unbounded roster in the HTTP upgrade request.
+        symbols = frozenset({min(symbols)})
         url = f"wss://fstream.binance.com/{source}/stream?streams=" + quote(
             "/".join(channels(symbols, source)), safe="/@"
         )
@@ -193,7 +204,9 @@ def main():
 
         jobs.append(threading.Thread(target=contracts, args=(ROOT, stop, active)))
         jobs.append(
-            threading.Thread(target=collect, args=(ROOT, stop, active), kwargs={"parallelism": 3})
+            threading.Thread(
+                target=collect, args=(ROOT, stop, active.rest), kwargs={"parallelism": 3}
+            )
         )
         for job in jobs:
             job.start()

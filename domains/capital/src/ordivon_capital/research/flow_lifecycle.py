@@ -46,12 +46,6 @@ def advance(known, active, version, pending, spent, due, fresh, candidate, pg, c
     return Step.REGISTER if candidate else Step.SAMPLE
 
 
-def rotate(eligible, selected, visited):
-    return min(
-        (s for s in eligible if s not in selected), key=lambda s: visited.get(s, -1), default=None
-    )
-
-
 class Timing(TypedDict):
     intervalSec: int
     cycles: int

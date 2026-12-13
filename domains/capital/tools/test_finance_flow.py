@@ -44,6 +44,8 @@ class FlowTests(TestCase):
             return asyncio.run(dispatch(finance_agent_mcp.server, x))
 
         d = run({})
+        residual = run(dict(tool=d["residualEntry"]))
+        assert "finance_flow" not in json.dumps(residual) and "opportunity" in json.dumps(residual)
         schema = run(dict(tool=d["flowEntry"]))
         assert "finance_flow" not in json.dumps(schema)
         for name in (
@@ -51,6 +53,12 @@ class FlowTests(TestCase):
             "minPressureBps",
             "alphaPpm",
             "rotationMinutes",
+            "probeRounds",
+            "holdsMs",
+            "minSamples",
+            "makerFee",
+            "queueBps",
+            "moveWeight",
             "PUBLIC_CAPTURE",
             "RESEARCH_PG",
         ):

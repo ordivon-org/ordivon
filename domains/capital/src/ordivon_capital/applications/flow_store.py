@@ -41,6 +41,8 @@ class Run:
     stamp: int = 0
     receipt: str = ""
     enabled: bool = False
+    allowed: tuple = ()
+    screened: dict = field(default_factory=dict)
     last: dict | None = None
     rounds: int = 0
     visited: dict = field(default_factory=dict)
@@ -48,6 +50,7 @@ class Run:
     rotationUntil: int = 0
     errors: list = field(default_factory=list)
     measured: set = field(default_factory=set)
+    panels: dict = field(default_factory=dict)
     attempts: set = field(default_factory=set)
     requested: int | None = None
     record: dict | None = None
@@ -66,6 +69,7 @@ class Run:
             require(
                 b.get("allowedEffects") == ["PUBLIC_CAPTURE", "RESEARCH_PG"], "MISSING_FLOW_EFFECTS"
             )
+            self.allowed = tuple(b["allowedEffects"])
         if seq == 0:
             require(
                 kind == "START" and self.eid == key(b["revision"], b["config"]), "FLOW_IDENTITY"
@@ -83,6 +87,32 @@ class Run:
             )
             self.rounds += 1
             self.last = x
+            if "adaptive" in x:
+                p = x["adaptive"]
+                self.panels[self.rounds] = (receipt, p)
+                require(
+                    (p["mode"] in ("PROBE", "SELECT")) == bool(x["plan"])
+                    and all(
+                        t["plan"]["experiment"] == self.eid
+                        and t["plan"]["entry_ms"] > b["atMs"]
+                        and t["plan"]["symbol"] == p["signal"]
+                        and t["plan"]["exit_ms"] - t["plan"]["entry_ms"] == t["holdMs"]
+                        for t in p["trials"]
+                    ),
+                    "FLOW_PANEL_MISMATCH",
+                )
+                if x["plan"]:
+                    require(
+                        any(
+                            t["plan"] == x["plan"]
+                            and t["holdMs"] == p["holdMs"]
+                            and not t["unresolved"]
+                            and t["edge"]["state"]
+                            == ("INSUFFICIENT" if p["mode"] == "PROBE" else "QUALIFIED")
+                            for t in p["trials"]
+                        ),
+                        "FLOW_PANEL_MISMATCH",
+                    )
             self.errors = []
             if self.requested == self.rounds:
                 self.record = dict(round=x, decisionReceipt=receipt, errors=self.errors)
@@ -102,6 +132,8 @@ class Run:
                     "FLOW_PLAN_MISMATCH",
                 )
                 self.plans[x["opportunity"]] = spec
+                if x.get("adaptive", {}).get("mode", "SELECT") == "SELECT":
+                    self.screened[x["opportunity"]] = spec
         elif kind == "ERROR":
             require(self.last is not None, "FLOW_MISSING_ROUND")
             self.errors.append(b["value"])

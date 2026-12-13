@@ -6,7 +6,7 @@ import pytest
 
 from ordivon_capital.applications import flow_loop as loop
 from ordivon_capital.applications import opportunity_ledger as ledger
-from ordivon_capital.research.flow_lifecycle import advance, rotate, validate
+from ordivon_capital.research.flow_lifecycle import advance, validate
 
 
 def test_recovery_and_permissions():
@@ -29,13 +29,6 @@ def test_recovery_and_permissions():
     ):
         with pytest.raises(ValueError):
             validate(patch)
-
-
-def test_rotation_across_churn_preserves_claims():
-    rows = ["A", "B", "C", "D", "E"]
-    assert rotate(rows, {"A", "B"}, {"C": 3, "D": 1}) == "E"
-    assert rotate(rows, {"A", "B"}, {"C": 3, "D": 1, "E": 5}) == "D"
-    assert rotate(["A"], {"A", "B"}, {}) is None
 
 
 @pytest.mark.skipif(not os.getenv("ORDIVON_CAPITAL_PG_TEST_DSN"), reason="disposable PG")
@@ -130,6 +123,7 @@ def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
             p0.register(db, tmp_path, **(spec | dict(entry_ms=spec["entry_ms"] + 1)))
         if crash == "BEFORE":
             assert head["unregistered"] == 1 and head["outcomes"] == {}
+            deliver(tmp_path, head["last"]["adaptive"]["trials"][-1]["plan"])
         else:
             assert head["state"] == "RECOVER" and loop.tick(db, tmp_path, eid, rev) == "RECOVER"
             settle(head)
@@ -156,6 +150,9 @@ def test_continuous_book_recovery(tmp_path, monkeypatch, crash):
         assert done["executionLedger"]["fillCount"] == trades * 2
         assert done["evidenceComplete"] == (crash != "BEFORE")
         assert not done["submissionAllowed"]
+        assert done["strategyCredibility"]["sampleCount"] == 0 and done["learning"]["modes"] == {
+            "PROBE": 2
+        }
 
 
 def test_cadence_does_not_drift_or_catch_up():

@@ -3,10 +3,9 @@ from decimal import Decimal
 
 from ordivon_capital.applications import finance_p0 as p0
 from ordivon_capital.applications.usdm_readiness import Market
-from ordivon_capital.markets import flow_window
+from ordivon_capital.markets import coverage_rotation, flow_window, usdm_universe
 from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.markets import usdm_tape as tape
-from ordivon_capital.research import flow_lifecycle as life
 from ordivon_capital.research import flow_program
 from ordivon_capital.research.flow_contract import Ranked, Scan
 from ordivon_capital.research.opportunity_execution import plan
@@ -46,6 +45,8 @@ def scan(root, config, now, visited, excluded=(), rotate=True) -> Scan:
         blocked={},
         ranked=[],
         rotation=None,
+        coverage=None,
+        capture=None,
         reasons=[],
     )
 
@@ -58,7 +59,12 @@ def scan(root, config, now, visited, excluded=(), rotate=True) -> Scan:
         with closing(tape.reader(root)) as db:
             db.execute("BEGIN")
             m = Market.load(root, db, now * 1000000, p0.owner_running(root))
-        s = m.snapshot
+            s = m.snapshot
+            previous = (
+                selection.latest(db, now, s["observedMs"] - 1)
+                if rotate and config["rotationMinutes"]
+                else None
+            )
         counts = s["counts"]
         result.update(
             screen=s["snapshotDigest"],
@@ -69,6 +75,7 @@ def scan(root, config, now, visited, excluded=(), rotate=True) -> Scan:
             byType=counts["eligibleByType"],
             exclusions=counts["exclusions"],
             selected=m.selected,
+            capture=usdm_universe.capture_budget(s, m.selected),
         )
         if s["state"] != "CURRENT":
             return fail("STALE_SCREEN")
@@ -83,9 +90,19 @@ def scan(root, config, now, visited, excluded=(), rotate=True) -> Scan:
         return fail(p0.safe_reason(error))
 
     if rotate and config["rotationMinutes"]:
-        sym = life.rotate(products, set(m.selected) | set(excluded), visited)
-        if sym and selection.can_reserve(s, m.leases, sym, now):
-            result["rotation"] = sym
+        report = coverage_rotation.choose(
+            s,
+            m.selected,
+            m.leases,
+            visited,
+            now,
+            set(excluded),
+            config.get("rotation", coverage_rotation.DEFAULT),
+            previous,
+        )
+        result.update(
+            coverage=report, rotation=report["symbol"] if report["state"] == "ROTATE" else None
+        )
     blocked = result["blocked"]
     for symbol in m.selected:
         if symbol in excluded:

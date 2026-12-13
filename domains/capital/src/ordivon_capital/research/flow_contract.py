@@ -1,6 +1,9 @@
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
+from ordivon_capital.markets import coverage_rotation as rotation_model
 from ordivon_capital.markets import flow_window
+from ordivon_capital.markets.usdm_universe import CaptureBudget
+from ordivon_capital.research import adaptive_paper as ap
 from ordivon_capital.research import flow_credibility as cred
 from ordivon_capital.research import flow_lifecycle as life
 from ordivon_capital.research import flow_program
@@ -8,6 +11,8 @@ from ordivon_capital.trading.usdm_protocol import require
 
 
 class Config(life.Timing):
+    adaptive: NotRequired[ap.Settings]
+    rotation: NotRequired[rotation_model.Policy]
     program: flow_program.Policy
     credibility: cred.Policy
 
@@ -21,7 +26,16 @@ def normalize(raw):
     policy = flow_program.validate(x.pop("program", flow_program.DEFAULT))
     confidence = x.pop("credibility", cred.DEFAULT)
     cred.validate(confidence)
-    return Config(**life.validate(x), program=policy, credibility=confidence)
+    adaptive = x.pop("adaptive", ap.DEFAULT)
+    rotation = rotation_model.validate(x.pop("rotation", rotation_model.DEFAULT))
+    timing = life.validate(x)
+    return Config(
+        **timing,
+        program=policy,
+        credibility=confidence,
+        adaptive=ap.validate(adaptive),
+        rotation=rotation,
+    )
 
 
 class Ranked(TypedDict):
@@ -46,4 +60,6 @@ class Scan(TypedDict):
     blocked: dict[str, list[str]]
     ranked: list[Ranked]
     rotation: str | None
+    coverage: rotation_model.Report | None
+    capture: CaptureBudget | None
     reasons: list[str]

@@ -8,6 +8,8 @@ from finance_signal_mcp import Status as Inspect
 from mcp.types import ToolAnnotations
 from pydantic import Field, model_validator
 
+from ordivon_capital.markets import coverage_rotation, usdm_universe
+from ordivon_capital.research import adaptive_paper as ap
 from ordivon_capital.research.flow_contract import Config, Ranked, Scan, normalize
 from ordivon_capital.research.flow_credibility import Report
 from ordivon_capital.research.flow_lifecycle import BOUNDS
@@ -29,7 +31,7 @@ def options():
 Options = options()
 
 
-class Query(Model):
+class FlowQuery(Model):
     model_config = {
         "json_schema_extra": {
             "x-mode": "CONTINUOUS_L2_IOC_PAPER",
@@ -40,7 +42,23 @@ class Query(Model):
                 "RESUME": "ENABLE_SCHEDULE",
                 "PAUSE": "HALT_NEW_ROUNDS",
             },
-            "x-ranking": "ABS_PRESSURE_TIMES_SCENARIO_PAYOFF",
+            "x-ranking": "QUALIFIED_TRIMMED_AND_RECENT_STRESS_THEN_SCENARIO",
+            "x-autoReduction": {
+                "actions": ["PLAN", "SETTLE"],
+                "ledger": "SEPARATE",
+                "disable": {"reduceAttempts": 0},
+            },
+            "x-trials": {
+                "basis": "PROSPECTIVE_SHADOW_IOC",
+                "ledger": "EXCLUDED",
+                "missing": "VETO_SAME_BUCKET_HORIZON",
+                "maker": "COUNTERFACTUAL",
+                "probe": "SPARSE_ONLY",
+                "minHoldMs": 2000,
+                "maxHoldMs": 30000,
+                "maxAlternativeHolds": 6,
+                "probeRounds": [0, 10080],
+            },
             "x-dispatch": "call",
             "x-permissions": {
                 "START": list(REQUIRED),
@@ -71,6 +89,9 @@ class Query(Model):
         return self
 
 
+Query = FlowQuery
+
+
 class Commit(Model):
     action: Literal["START", "PAUSE", "RESUME"]
     experiment: Key
@@ -96,10 +117,13 @@ class FlowArgs(Model):
     query: Query
 
 
-class Resume(Model):
+class FlowResume(Model):
     tool: Literal["finance_flow"]
     args: FlowArgs
     effects: tuple[Literal["READ"]]
+
+
+Resume = FlowResume
 
 
 class Round(Model):
@@ -118,6 +142,9 @@ class Round(Model):
     plan: Plan | None
     opportunity: Key | None
     rotation: str | None
+    coverage: coverage_rotation.Report | None = None
+    capture: usdm_universe.CaptureBudget | None = None
+    adaptive: ap.Panel | None = None
     reasons: list[str]
 
 
@@ -140,6 +167,7 @@ class History(Model):
     decisionReceipt: Key
     errors: list[str]
     previous: Resume | None
+    labels: ap.Labels | None = None
     registered: Inspect | None
     latestReceipt: Key | None
 
@@ -166,6 +194,11 @@ class FlowStatus(Model):
     registered: list[Key]
     last: Round | None
     market: Scan | None
+    preview: ap.Panel | None
+    learning: ap.Learning
+    residuals: list[ap.Residual]
+    strategyCredibility: Report
+    eligibilityBasis: Literal["SELECT_ONLY_OR_LEGACY"] = "SELECT_ONLY_OR_LEGACY"
     outcomes: dict[str, int]
     unregistered: int
     measuredSymbols: list[str]
