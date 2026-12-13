@@ -42,6 +42,162 @@ RESOLUTION = {
 }
 
 
+INSPECTION = {
+    "kind": "ordivon.gateway-execution-inspection",
+    "schema_version": 1,
+    "owner_id": "runtime.linux",
+    "native_id": "one",
+    "operation_ref": OP,
+    "workspace_id": "task",
+    "generated_at_ms": 0,
+    "desired_state": "run",
+    "mechanically_converged": False,
+    "semantic_completion_evaluated": False,
+    "attempts": [],
+    "attempts_truncated": False,
+    "artifact_count": 0,
+}
+
+
+@pytest.mark.parametrize("node", ["linux", "windows", "harness"])
+def test_resolution_inspection_join(node):
+    # Exact join of request, resolution and inspection, independent of visibility or progress.
+    owner = "runtime." + node
+    capability = "execution." + node
+    op = f"ordivon-exec:v1:{owner}:one"
+    other = f"ordivon-exec:v1:{owner}:two"
+    for pin, workspace, inspected, converged, visible in product(
+        [None, op, other],
+        [None, "task", "other"],
+        [op, other],
+        [True, False],
+        [[], [RESOLVE, INSPECT]],
+    ):
+        req = dict(REQUEST, capability=capability, visibleActions=visible)
+        if pin is not None:
+            req["operationRef"] = pin
+        resolved = dict(
+            RESOLUTION,
+            capability=capability,
+            owner_id=owner,
+            operation_ref=op,
+            workspace_id=workspace,
+        )
+        shot = dict(
+            INSPECTION,
+            owner_id=owner,
+            operation_ref=inspected,
+            native_id=inspected.split(":")[-1],
+            mechanically_converged=converged,
+        )
+        result = project_execution_reads(req, shot, resolved_by=resolved)
+        if len({op, inspected, pin} - {None}) != 1:
+            expected = ("conflict", "operation_ref")
+        elif workspace is None:
+            expected = ("unbound", "workspace_id")
+        elif workspace != shot["workspace_id"]:
+            expected = ("conflict", "workspace_id")
+        else:
+            expected = ("snapshot_supplied", None)
+            assert result == project_execution_reads(dict(req, operationRef=op), shot)
+        assert (result["standing"], result["blockedOn"]) == expected
+        assert result["actions"] == [] and result["recommendedNextRead"] is None
+        assert result["effects"] == ["read"]
+        assert all(
+            result[key] is False
+            for key in (
+                "authorityGranted",
+                "automaticRetryAdmissible",
+                "providerEffectEstablished",
+                "currentnessEstablished",
+                "domainAcceptanceEstablished",
+            )
+        )
+
+
+def test_join_preserves_unresolved_and_rejects_conflicting_identities():
+    for outcome in ["absent", "ambiguous"]:
+        unresolved = dict(RESOLUTION, resolution=outcome, operation_ref=None, native_id=None)
+        result = project_execution_reads(PIN, INSPECTION, resolved_by=unresolved)
+        assert result["standing"] == outcome and not result["actions"]
+    for record in (RESOLUTION, INSPECTION):
+        for field, mismatch in {
+            "request_id": "different",
+            "capability": "execution.windows",
+            "owner_id": "runtime.windows",
+            "native_id": "other",
+        }.items():
+            altered = {**record, field: mismatch}
+            resolution = altered if record is RESOLUTION else RESOLUTION
+            snapshot = altered if record is INSPECTION else INSPECTION
+            result = project_execution_reads(REQUEST, snapshot, resolved_by=resolution)
+            assert result["standing"] == "conflict" and not result["actions"]
+    for patch in [
+        {"workspace_id": []},
+        {"workspace_id": " "},
+        {"schema_version": True},
+        {"native_id": "bad:id"},
+    ]:
+        with pytest.raises(CircuitContractError):
+            project_execution_reads(REQUEST, INSPECTION, resolved_by={**RESOLUTION, **patch})
+        with pytest.raises(CircuitContractError):
+            project_execution_reads(REQUEST, {**INSPECTION, **patch}, resolved_by=RESOLUTION)
+    for invalid in [
+        None,
+        RECEIPT,
+        RESOLUTION,
+        dict(INSPECTION, semantic_completion_evaluated=True),
+    ]:
+        with pytest.raises(CircuitContractError):
+            project_execution_reads(REQUEST, invalid, resolved_by=RESOLUTION)
+    with pytest.raises(CircuitContractError):
+        project_execution_reads(REQUEST, INSPECTION, resolved_by=RECEIPT)
+
+
+def test_resolved_by_cli(tmp_path, monkeypatch, capsys):
+    request, receipt, snapshot = (tmp_path / x for x in ["original", "resolution", "inspection"])
+    request.write_text(json.dumps(dict(REQUEST, visibleActions=[])))
+    snapshot.write_text(json.dumps(INSPECTION))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ordivon-effect-frontier",
+            "--reads",
+            str(request),
+            str(snapshot),
+            "--resolved-by",
+            str(receipt),
+        ],
+    )
+    for resolution, expected in [
+        (RESOLUTION, "unbound"),
+        (dict(RESOLUTION, workspace_id="task"), "snapshot_supplied"),
+        (dict(RESOLUTION, workspace_id="unrelated"), "conflict"),
+    ]:
+        receipt.write_text(json.dumps(resolution))
+        assert main() == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["standing"] == expected and result["actions"] == []
+    receipt.write_text(json.dumps(RECEIPT))
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert json.loads(exc.value.code)["error"] == "invalid_read_input"
+    assert not capsys.readouterr().out
+    for mode in [["--reads-schema"], ["--expected-operation-ref", OP, str(snapshot), str(request)]]:
+        monkeypatch.setattr(
+            sys, "argv", ["ordivon-effect-frontier", *mode, "--resolved-by", str(receipt)]
+        )
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 2 and not capsys.readouterr().out
+    defs = read_request_schema()["$defs"]
+    for key, sample in [("resolvedBy", RESOLUTION), ("inspection", INSPECTION)]:
+        validator = Draft202012Validator(defs[key])
+        validator.validate(sample)
+        assert not validator.is_valid(RECEIPT)
+
+
 @pytest.mark.parametrize("node", ["linux", "windows", "harness"])
 def test_exact_read_relation(node):
     # Independent relational oracle for Reattachment.inspect_iff and resolve_iff.
@@ -96,21 +252,7 @@ def test_loss_resolution_inspection_stops_without_dispatch():
     found = project_execution_reads(REQUEST, RESOLUTION)
     assert found["actions"] == [{"name": INSPECT, "arguments": PIN}]
     assert found == project_execution_reads(PIN, RECEIPT)
-    inspection = {
-        "kind": "ordivon.gateway-execution-inspection",
-        "schema_version": 1,
-        "owner_id": "runtime.linux",
-        "native_id": "one",
-        "operation_ref": OP,
-        "workspace_id": "task",
-        "generated_at_ms": 0,
-        "desired_state": "run",
-        "mechanically_converged": False,
-        "semantic_completion_evaluated": False,
-        "attempts": [],
-        "attempts_truncated": False,
-        "artifact_count": 0,
-    }
+    inspection = INSPECTION
     after = project_execution_reads(found["actions"][0]["arguments"], inspection)
     assert after["standing"] == "snapshot_supplied" and after["actions"] == []
     assert project_execution_reads(REQUEST, inspection)["actions"] == start["actions"]

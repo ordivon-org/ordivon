@@ -82,6 +82,62 @@ def job_readback(row, target):
     return text(job["sourceRevision"]), sha(job["operationDigest"]), facts, values
 
 
+def proposal_activity(binding, row, source_key):
+    require(binding["workspaceId"] == row["workspaceId"])
+    require(binding[source_key] == row["sourceStateDigest"])
+    fence = binding["age24Fence"]
+    require(isinstance(fence, dict) and fence.keys() <= {"createdMs", "activityGeneration", "lastCreatedMs"})
+    created, generation, last = fence.get("createdMs"), fence.get("activityGeneration"), fence.get("lastCreatedMs")
+    require(type(created) is int and created == row["createdAtMs"] and 0 <= created < 2**128)
+    require(type(generation) is int and 0 <= generation < 2**63)
+    require((generation == 0) == (last is None))
+    require(last is None or (type(last) is int and 0 <= last < 2**63))
+    return dict(createdMs=created, activityGeneration=generation, lastCreatedMs=last)
+
+
+def project_close_proposal(row, facts, values):
+    """Preserve the native advisory decision, never its callable arguments."""
+    proposal = row["closeProposal"]
+    require(isinstance(proposal, dict) and "closeObservation" in row)
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", row["workspaceId"]))
+    kind = proposal.get("kind")
+    clear = not row["dirty"] and row["closeObservation"]["kind"] == "recheck_at_close"
+    if kind != "not_visible":
+        require((kind == "blocked") != clear)
+    if kind == "requires_consumer_release":
+        require(proposal.keys() == {"kind", "binding"})
+        binding = proposal["binding"]
+        require(isinstance(binding, dict) and binding.keys() == {"workspaceId", "sourceStateDigest", "age24Fence"})
+        values["age24Fence"] = proposal_activity(binding, row, "sourceStateDigest")
+    elif kind == "proposed":
+        require(proposal.keys() == {"kind", "name", "arguments"} and proposal["name"] == "workspace.close")
+        args = proposal["arguments"]
+        require(
+            isinstance(args, dict)
+            and args.keys()
+            == {"workspaceId", "schemaVersion", "force", "consumerReleased", "expectedSourceStateDigest", "age24Fence"}
+        )
+        require(type(args["schemaVersion"]) is int and args["schemaVersion"] == 1)
+        require(args["force"] is False and args["consumerReleased"] is True)
+        values["age24Fence"] = proposal_activity(args, row, "expectedSourceStateDigest")
+    else:
+        require(proposal.keys() == {"kind"} and kind in ("not_visible", "blocked", "stale_binding"))
+    values["closeProposalKind"] = kind
+
+    # Only a proposal witnessed both release and a binding comparison.
+    def gate(tag):
+        return status(kind == tag) if kind in (tag, "proposed") else "unsupported"
+
+    facts.update(
+        closeActionVisible=status(kind != "not_visible"),
+        closeProposalBlocked=status(kind == "blocked") if kind != "not_visible" else "unsupported",
+        closeBindingStale=gate("stale_binding"),
+        consumerReleaseRequired=gate("requires_consumer_release"),
+        closeProposed=status(kind == "proposed"),
+        closeActivityObserved=status("age24Fence" in values),
+    )
+
+
 def workspace_readback(row, target, platform):
     require(text(row["workspaceId"]) == target)
     jobs = names(row["activeJobIds"])
@@ -126,6 +182,8 @@ def workspace_readback(row, target, platform):
             blocked = True
         facts.update(blockersObserved=status(blocked), recheckAtClose=status(not blocked))
         values.update({k: row[k] for k in fields})
+    if "closeProposal" in row:
+        project_close_proposal(row, facts, values)
     return sha(row["sourceStateDigest"]), text(row["currentHeadRevision"]), facts, values
 
 

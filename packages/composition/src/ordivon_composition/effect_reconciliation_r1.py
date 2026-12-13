@@ -105,7 +105,7 @@ def _next_read(observation: dict[str, Any], expected_operation_ref: str) -> str:
 
 
 type Standing = Literal[
-    "proposed", "hidden", "conflict", "absent", "ambiguous", "snapshot_supplied"
+    "proposed", "hidden", "conflict", "absent", "ambiguous", "snapshot_supplied", "unbound"
 ]
 type ReadName = Literal["execution.inspect", "execution.resolve"]
 
@@ -118,7 +118,47 @@ class ReadCall(TypedDict):
 def read_request_schema() -> dict[str, Any]:
     """The original public coordinates, never the executable or its environment."""
     text = {"type": "string", "pattern": r"\S", "not": {"pattern": r"[\x00-\x1f\x7f-\x9f]"}}
+    # Only the fields observed by the resolution/inspection join.
+    optional = {"anyOf": [text, {"type": "null"}]}
+    identity = {"schema_version": {"const": 1}, "owner_id": text}
+    operation = {"operation_ref": text, "native_id": text}
     return {
+        "$defs": {
+            "resolvedBy": {
+                "type": "object",
+                "required": [*identity, "kind", "request_id", "capability", "resolution"],
+                "properties": {
+                    **identity,
+                    "kind": {"const": "ordivon.gateway-execution-resolution"},
+                    "request_id": text,
+                    "capability": text,
+                    "resolution": {"enum": ["found", "absent", "ambiguous"]},
+                    "workspace_id": optional,
+                },
+                "if": {"properties": {"resolution": {"const": "found"}}},
+                "then": {"required": list(operation), "properties": operation},
+                "else": {"properties": {k: {"type": "null"} for k in (*operation, "workspace_id")}},
+            },
+            "inspection": {
+                "type": "object",
+                "required": [
+                    *identity,
+                    *operation,
+                    "kind",
+                    "workspace_id",
+                    "mechanically_converged",
+                    "semantic_completion_evaluated",
+                ],
+                "properties": {
+                    **identity,
+                    **operation,
+                    "kind": {"const": "ordivon.gateway-execution-inspection"},
+                    "workspace_id": text,
+                    "mechanically_converged": {"type": "boolean"},
+                    "semantic_completion_evaluated": {"const": False},
+                },
+            },
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": False,
@@ -168,10 +208,14 @@ def _reads(
 
 
 def project_execution_reads(
-    request: dict[str, Any], evidence: dict[str, Any] | None = None
+    request: dict[str, Any],
+    evidence: dict[str, Any] | None = None,
+    *,
+    resolved_by: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reattach a snapshot read to one original request, without a proof graph."""
-    if not Draft202012Validator(read_request_schema()).is_valid(request):
+    schema = read_request_schema()
+    if not Draft202012Validator(schema).is_valid(request):
         raise CircuitContractError("invalid original request coordinates")
     cap, rid = request["capability"], request["requestId"]
     owner = cap.replace("execution.", "runtime.")
@@ -179,7 +223,13 @@ def project_execution_reads(
     if pin is not None and not _native_id(pin.rsplit(":", 1)[1]):
         raise CircuitContractError("invalid original operationRef")
     recommendation = None
-    if evidence is not None:
+    records = () if evidence is None else (evidence,)
+    if resolved_by is not None:
+        for role, record in (("resolvedBy", resolved_by), ("inspection", evidence)):
+            if not Draft202012Validator(schema["$defs"][role]).is_valid(record):
+                raise CircuitContractError(f"invalid {role}")
+        records = (resolved_by, evidence)
+    for evidence in records:
         if (
             not isinstance(evidence, dict)
             or type(evidence.get("schema_version")) is not int
@@ -219,6 +269,12 @@ def project_execution_reads(
                 or type(evidence.get("mechanically_converged")) is not bool
             ):
                 raise CircuitContractError("invalid Gateway inspection")
+            if resolved_by is not None:
+                workspace = resolved_by.get("workspace_id")
+                if workspace is None:
+                    return _reads("unbound", blocked_on="workspace_id")
+                if workspace != evidence["workspace_id"]:
+                    return _reads("conflict", blocked_on="workspace_id")
             if pin is not None:
                 return _reads("snapshot_supplied")
         else:
@@ -331,6 +387,7 @@ def main() -> int:
     mode.add_argument("--expected-operation-ref")
     mode.add_argument("--reads", type=Path, metavar="REQUEST")
     mode.add_argument("--reads-schema", action="store_true")
+    parser.add_argument("--resolved-by", type=Path, metavar="RESOLUTION")
     parser.add_argument(
         "--goal-alternatives", type=Path, help="JSON object with alternatives array"
     )
@@ -339,6 +396,8 @@ def main() -> int:
         "--actions-only", action="store_true", help="Keep operation read and goal actions only"
     )
     args = parser.parse_args()
+    if args.resolved_by and not (args.reads and args.gateway_observation):
+        parser.error("--resolved-by requires --reads REQUEST INSPECTION")
     if args.reads_schema or args.reads:
         if (
             args.proof_graph
@@ -355,6 +414,7 @@ def main() -> int:
                 else project_execution_reads(
                     _load_json(args.reads),
                     _load_json(args.gateway_observation) if args.gateway_observation else None,
+                    resolved_by=_load_json(args.resolved_by) if args.resolved_by else None,
                 )
             )
         except (OSError, CircuitContractError) as exc:

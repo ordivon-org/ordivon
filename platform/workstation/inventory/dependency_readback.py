@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tomllib
 from email.parser import BytesHeaderParser
 from pathlib import Path
@@ -226,6 +227,62 @@ def wheel_root(
     return status(actual == expected), values
 
 
+def metadata_record(path: Path, environment: Path, name: str) -> dict[str, str]:
+    record = {"path": path.relative_to(environment).as_posix()}
+    if not path.resolve().is_relative_to(environment):
+        return record | {"issue": "outside_environment"}
+    try:
+        if not stat.S_ISDIR(path.parent.stat().st_mode):
+            return record | {"issue": "not_directory"}
+        if not stat.S_ISREG(path.stat().st_mode):
+            return record | {"issue": "not_regular"}
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return record | {"issue": "missing"}
+    except OSError:
+        return record | {"issue": "unreadable"}
+    record["sha256"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    headers = BytesHeaderParser().parsebytes(data)
+    for field in ("Name", "Version"):
+        if len(headers.get_all(field, [])) > 1:
+            return record | {"issue": f"duplicate_{field.lower()}"}
+    if headers.defects:
+        return record | {"issue": "incomplete"}
+    try:
+        observed = re.sub(r"[-_.]+", "-", text(headers["Name"]).lower())
+        version = text(headers["Version"])
+    except ValueError:
+        return record | {"issue": "incomplete"}
+    if observed != name:
+        return record | {"issue": "name_mismatch"}
+    return record | {"version": version}
+
+
+def read_metadata(
+    site: Path, environment: Path, name: str, version: str
+) -> tuple[list[dict[str, str]], str, str]:
+    records = []
+    for entry in sorted(site.iterdir(), key=lambda path: path.name):
+        if not entry.name.endswith(".dist-info"):
+            continue
+        package, _, suffix = entry.name.removesuffix(".dist-info").rpartition("-")
+        if suffix and re.sub(r"[-_.]+", "-", package.lower()) == name:
+            records.append(metadata_record(entry / "METADATA", environment, name))
+    issues = {r["issue"] for r in records if "issue" in r}
+    versions = [r["version"] for r in records if "version" in r]
+    present = status(any("sha256" in r for r in records))
+    if present == "refuted" and issues - {"missing"}:
+        present = "unknown"
+    matches = "unknown"
+    if len(versions) > 1 or issues & {"duplicate_name", "duplicate_version", "name_mismatch"}:
+        matches = "conflict"
+    # The predicate concerns a single readable METADATA. An empty directory
+    # contributes no competing headers. An unreadable record leaves doubt.
+    elif len(versions) == 1 and not issues - {"missing"}:
+        matches = status(versions == [version])
+    return records, present, matches
+
+
 def uv(root, name, version, environment, wheel=None):
     # Exact lock entry and dist-info metadata are weaker than solver or sync receipts.
     lock = (root / "uv.lock").read_bytes()
@@ -239,6 +296,7 @@ def uv(root, name, version, environment, wheel=None):
         "lockEntry": status(version in locked),
         "lockCurrent": "unsupported",
         "environmentPresent": "unknown",
+        "metadataPresent": "unknown",
         "distributionMatches": "unknown",
         "envSynchronized": "unknown",
     }
@@ -246,6 +304,7 @@ def uv(root, name, version, environment, wheel=None):
         "lockedVersions": locked,
         "requiresPython": data.get("requires-python"),
         "environment": str(environment),
+        "metadata": {"sites": [], "records": []},
     }
     site = None
     try:
@@ -263,22 +322,16 @@ def uv(root, name, version, environment, wheel=None):
             ]
             if p.is_dir()
         ]
+        values["metadata"]["sites"] = sorted(p.relative_to(environment).as_posix() for p in sites)
         if len(sites) == 1:
             site = sites[0].resolve()
-            if wheel is not None:
-                require(site.is_relative_to(environment))
-            found = []
-            for path in site.glob(name.replace("-", "_") + "-*.dist-info/METADATA"):
-                if not path.resolve().is_relative_to(environment):
-                    continue
-                headers = BytesHeaderParser().parsebytes(path.read_bytes())
-                if re.sub(r"[-_.]+", "-", text(headers["Name"]).lower()) == name:
-                    found.append(text(headers["Version"]))
-            values["versions"] = sorted(found)
-            if found:
-                facts["distributionMatches"] = (
-                    status(found == [version]) if len(found) == 1 else "conflict"
-                )
+            if site.is_relative_to(environment):
+                records, present, matches = read_metadata(site, environment, name, version)
+                values["metadata"]["records"] = records
+                values["versions"] = sorted(r["version"] for r in records if "version" in r)
+                facts.update(metadataPresent=present, distributionMatches=matches)
+            else:
+                require(wheel is None)
     inputs = {"lock": hashlib.sha256(lock).hexdigest(), "project": source(root, "pyproject.toml")}
     if wheel is not None:
         facts["wheelRootMatches"], values["wheel"] = wheel_root(

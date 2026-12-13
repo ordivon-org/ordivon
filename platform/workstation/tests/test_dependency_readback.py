@@ -231,3 +231,103 @@ def test_uv_wheel_identity_and_cli(tmp_path):
     result = subprocess.run(cmd, capture_output=True)
     assert result.returncode == 2
     assert json.loads(result.stdout) == {"error": "INVALID_INVENTORY_READBACK"}
+
+
+def test_uv_metadata_evidence_product(tmp_path):
+    """Exhaust the single-site fixture over absent, damaged and conflicting records."""
+    from itertools import product
+
+    wheel, members = wheel_fixture(tmp_path)
+    env = tmp_path / "env"
+    site = env / "Lib/site-packages"
+    site.mkdir(parents=True)
+    (env / "pyvenv.cfg").write_text("home=.")
+    subject = "test_lib-1.dist-info/METADATA"
+    paths = [site / subject, site / "test_lib-2.dist-info/METADATA"]
+    for name, data in members.items():
+        path = site / name
+        path.parent.mkdir(exist_ok=True)
+        if path != paths[0]:
+            path.write_bytes(data)
+    states = {
+        "missing": None,
+        "incomplete": b"Name: test-lib\n",
+        "defective": members[subject] + b"bad\nVersion: 2\n",
+        "one": members[subject],
+        "two": b"Name: test-lib\nVersion: 2\n",
+        "duplicate": members[subject] + b"Version: 2\n",
+        "other": b"Name: other\nVersion: 1\n",
+    }
+    samples = set()
+    for pair in product(states, repeat=2):
+        for key, path in zip(pair, paths, strict=True):
+            path.parent.mkdir(exist_ok=True)
+            if states[key] is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(states[key])
+        row = project("uv", tmp_path, "test-lib", "1", "s", environment=env, wheel=wheel)
+        facts = row["facts"]
+        # At most one decisive installed version, and no contradictory or incomplete record.
+        present = [x for x in pair if x != "missing"]
+        versions = [x for x in pair if x in {"one", "two"}]
+        expected = "unknown"
+        if set(pair) & {"duplicate", "other"} or len(versions) > 1:
+            expected = "conflict"
+        elif len(versions) == 1 and not set(pair) & {"incomplete", "defective"}:
+            expected = "supported" if "one" in versions else "refuted"
+        assert facts["distributionMatches"] == expected, pair
+        assert facts["metadataPresent"] == ("supported" if present else "refuted")
+        # A stale empty dist-info directory cannot hide missing wheel bytes.
+        assert facts["wheelRootMatches"] == (
+            "refuted" if expected == "supported" and pair[0] == "missing" else expected
+        )
+        assert facts["lockEntry"] == "supported" and facts["envSynchronized"] == "unknown"
+        assert facts["consumerPassed"] == "unsupported"
+        samples.add(row["binding"]["sample"])
+    assert len(samples) == len(states) ** 2
+
+
+def test_uv_metadata_separates_unknown_missing_and_duplicate(tmp_path):
+    env = tmp_path / "env"
+    wheel, _ = wheel_fixture(tmp_path)
+
+    def read():
+        return project("uv", tmp_path, "test-lib", "1", "s", environment=env, wheel=wheel)
+
+    assert read()["facts"]["metadataPresent"] == "unknown"
+    env.mkdir()
+    (env / "pyvenv.cfg").write_text("home=.")
+    assert read()["facts"]["metadataPresent"] == "unknown"
+    site = env / "Lib/site-packages"
+    site.mkdir(parents=True)
+    absent = read()
+    assert absent["facts"]["metadataPresent"] == "refuted"
+    assert absent["facts"]["distributionMatches"] == "unknown"
+    other = site / "other-1.dist-info/METADATA"
+    other.parent.mkdir()
+    other.write_text("not even a header")
+    assert read() == absent
+    path = site / "test_lib-1.dist-info/METADATA"
+    path.parent.write_text("not a directory")
+    assert read()["facts"]["metadataPresent"] == "unknown"
+    assert read()["facts"]["lockEntry"] == "supported"
+    assert read()["values"]["metadata"]["records"][0]["issue"] == "not_directory"
+    path.parent.unlink()
+    path.parent.mkdir()
+    assert read()["values"]["metadata"]["records"][0]["issue"] == "missing"
+    path.mkdir()
+    assert read()["facts"]["metadataPresent"] == "unknown"
+    assert read()["values"]["metadata"]["records"][0]["issue"] == "not_regular"
+    path.rmdir()
+    path.write_text("Name: test-lib\nName: other\nVersion: 1\n\nprivate-body")
+    result = read()
+    assert result["facts"]["distributionMatches"] == "conflict"
+    record = result["values"]["metadata"]["records"][0]
+    assert record["path"] == "Lib/site-packages/test_lib-1.dist-info/METADATA"
+    assert record["issue"] == "duplicate_name"
+    assert "private-body" not in json.dumps(result)
+    (env / "lib/python3.15/site-packages").mkdir(parents=True)
+    ambiguous = read()
+    assert ambiguous["facts"]["metadataPresent"] == "unknown"
+    assert len(ambiguous["values"]["metadata"]["sites"]) == 2
