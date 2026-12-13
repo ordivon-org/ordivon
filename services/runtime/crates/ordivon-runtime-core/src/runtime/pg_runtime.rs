@@ -264,7 +264,7 @@ mod windows_native;
 mod workspace;
 pub use claim::{WorkspaceClaimKeyRequest, WorkspaceClaimProjection, WorkspaceClaimReserveRequest};
 pub use executable_roots::{normalize_executable_roots, ExecutableRootsPolicy};
-pub use workspace::PgWorkspaceGetResult;
+pub use workspace::{PgCloseBinding, PgWorkspaceGetResult};
 
 impl PgRuntime {
     pub fn new(config: PgRuntimeConfig) -> RuntimeResult<Self> {
