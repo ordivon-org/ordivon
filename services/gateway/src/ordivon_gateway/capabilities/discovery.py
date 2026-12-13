@@ -10,7 +10,6 @@ from ..contracts import (
     CapabilityDescriptor,
     CapabilityInquiryProjection,
     CapabilityProjection,
-    CapabilityResolution,
     CapabilityRoute,
     CapabilitySearchProjection,
     OwnerDescriptor,
@@ -35,7 +34,6 @@ from ..logic.readiness_confirmation import (
 from ..logic.readiness_inquiry import project_readiness_inquiry
 from ..logic.runtime_status import valid_runtime_status_envelope, valid_runtime_target_inventory
 from .owner_observation import OwnerStatusObserver, OwnerStatusResult
-from .research import resolve_research_capability
 
 _OWNER_ROLES = {
     "runtime.linux": "physical execution owner",
@@ -43,12 +41,11 @@ _OWNER_ROLES = {
     "runtime.harness": "issuer-fenced execution profile of the Linux Runtime owner",
     "host": "external semantic continuity owner",
     "skills": "procedural Skill discovery and exact binding owner",
-    "research.composition": "non-authoritative Research composition metadata",
 }
 
 
 class CapabilityCatalog:
-    """Read-only capability discovery and composition resolution over natural owners.
+    """Read-only capability discovery over natural owners.
 
     This catalog observes owners but never owns their execution, state or completion.
     The GatewayService API is a compatibility façade over this boundary.
@@ -85,17 +82,13 @@ class CapabilityCatalog:
                 owner_id=owner_id,
                 role=role,
                 configured=(
-                    True
-                    if owner_id == "research.composition"
-                    else (
-                        _configured(self._caller, "host")
-                        or (
-                            host_read_transport_route(self._caller) == "host.read"
-                            and _configured(self._caller, "host.read")
-                        )
-                        if owner_id == "host"
-                        else _configured(self._caller, owner_id)
+                    _configured(self._caller, "host")
+                    or (
+                        host_read_transport_route(self._caller) == "host.read"
+                        and _configured(self._caller, "host.read")
                     )
+                    if owner_id == "host"
+                    else _configured(self._caller, owner_id)
                 ),
             )
             for owner_id, role in _OWNER_ROLES.items()
@@ -187,26 +180,6 @@ class CapabilityCatalog:
                         configuration_error=_configuration_error(self._caller, route.owner_id)
                         if not owner_configured
                         else None,
-                    )
-                )
-                continue
-
-            if route.category == "research":
-                values.append(
-                    CapabilityDescriptor(
-                        capability=route.capability,
-                        owner_id=route.owner_id,
-                        category=route.category,
-                        configured=True,
-                        # Local Research metadata is queryable/resolvable; this
-                        # does not establish live provider readiness.
-                        available=False,
-                        context_mode=route.context_mode,  # type: ignore[arg-type]
-                        observation_error=(
-                            "Research composition route only; live provider readiness "
-                            "UNKNOWN. Use capability.resolve for advisory selection."
-                        ),
-                        truth_boundary=route.truth_boundary,
                     )
                 )
                 continue
@@ -449,19 +422,4 @@ class CapabilityCatalog:
             ranking=ranking,
             limit=limit,
             include_unavailable=include_unavailable,
-        )
-
-    async def capability_resolve(
-        self,
-        *,
-        capability: str,
-        workspace_id: str | None = None,
-        agent_id: str | None = None,
-    ) -> CapabilityResolution:
-        return await resolve_research_capability(
-            self._caller,
-            self._routes,
-            capability=capability,
-            workspace_id=workspace_id,
-            agent_id=agent_id,
         )

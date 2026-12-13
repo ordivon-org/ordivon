@@ -284,22 +284,6 @@ def test_host_status_read_does_not_establish_work_get_permission() -> None:
     assert owners.calls == [("host", "host.status", {"detail": "summary"})]
 
 
-def test_research_inquiry_does_not_perform_external_owner_effect() -> None:
-    owners = Owners({})
-    result = asyncio.run(
-        GatewayService(owners).capability_inquire(
-            capability="research.statistical.analysis",
-        )
-    )
-    assert result.readiness_state == "unknown"
-    assert facts(result)["research.composition", "research.provider_effect_ready"] == "unobserved"
-    assert any(
-        c.direction == "reverse" and c.action == "verify_domain_evidence"
-        for c in result.inquiry.next_checks
-    )
-    assert owners.calls == []
-
-
 def test_release_inquiry_separates_configuration_installation_and_grant() -> None:
     response = runtime("local_linux")
     response["node"] = {"nodeId": "linux-pg", "platform": "linux", "native": True}
@@ -325,12 +309,13 @@ def test_native_mcp_inquiry_preserves_structured_facts_without_owner_calls() -> 
             listed = {t.name for t in tools}
             assert "capability.inquire" in listed
             response = await client.call_tool(
-                "capability.inquire", {"capability": "research.statistical.analysis"}
+                "capability.inquire", {"capability": "execution.linux"}
             )
             assert response.is_error is False
             content = response.structured_content
             assert content["kind"] == "ordivon.gateway-capability-inquiry"
-            assert content["inquiry"]["facts"][0]["state"] == "supported"
+            assert content["inquiry"]["facts"]
+            assert content["readiness_state"] != "ready"
             assert content["inquiry"]["next_checks"]
             assert owners.calls == []
 

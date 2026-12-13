@@ -44,16 +44,13 @@ def explore() -> dict[str, int]:
         for key, value in default.items()
     )
 
-    # Default route composition has multiple source domains. A new Research
-    # projection must never silently replace a natural Owner route merely by
-    # reusing its capability key.
-    research = routing_module.research_capabilities()
-    collision = replace(next(iter(research.values())), capability="execution.linux")
-    with patch.object(
-        routing_module,
-        "research_capabilities",
-        return_value={"research.synthetic.nonmatching-key": collision},
-    ):
+    # The remaining natural-owner route list must still reject duplicates.
+    def collide(**kwargs):
+        if kwargs["capability"] == "artifact.runtime":
+            return default["execution.linux"]
+        return CapabilityRoute(**kwargs)
+
+    with patch.object(routing_module, "CapabilityRoute", side_effect=collide):
         try:
             routing_module.default_routes()
         except ValueError:

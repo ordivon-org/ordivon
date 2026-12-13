@@ -100,7 +100,6 @@ def test_windows_context_is_dynamic_data_not_gateway_schema_enum() -> None:
                 "skills.call",
                 "capability.describe",
                 "capability.inquire",
-                "capability.resolve",
                 "capability.search",
                 "execution.submit",
                 "execution.resolve",

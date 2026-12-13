@@ -68,14 +68,6 @@
       "downstreamAuthorization": "UNKNOWN"
     },
     {
-      "name": "capability.resolve",
-      "routeOwner": "skills",
-      "operation": "read",
-      "httpIngress": "verified-principal",
-      "gatewayObjectPep": "none",
-      "downstreamAuthorization": "UNKNOWN"
-    },
-    {
       "name": "capability.search",
       "routeOwner": "gateway",
       "operation": "metadata",

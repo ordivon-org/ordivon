@@ -59,49 +59,15 @@ def test_skills_r21_semantic_node_consumer_source_falsification() -> None:
         qualify_source_symbols(falsified)
 
 
-def test_gateway_native_recipes_exist_and_retired_worker_is_not_an_owner() -> None:
-    import ast
-
+def test_gateway_retired_recipe_and_worker_are_not_current_owners() -> None:
     plan = json.loads(
         (ROOT / "services/gateway/planning/lego-plan-r1.json").read_text(encoding="utf-8")
     )
-    native = {
-        "G08": [
-            ("src/ordivon_gateway/service.py", "GatewayService", "capability_resolve"),
-            ("tests/test_research_capability_resolution.py", None,
-             "test_research_resolve_binds_exact_current_skill_without_executing_it"),
-        ],
-    }
-    for identity, sources in native.items():
-        lego = next(item for item in plan["nodes"] if item["id"] == identity)
-        assert lego["inputs"] and lego["outputs"] and lego["behavioralContract"]
-        assert lego["environmentQualification"]["installed"] == "UNKNOWN"
-        assert lego["formalObligations"]
-        for path, cls_name, method in sources:
-            source = ROOT / "services/gateway" / path
-            assert source.is_file()
-            syntax = ast.parse(source.read_text(encoding="utf-8"))
-            member = syntax.body
-            if cls_name is not None:
-                owner = next(
-                    (item for item in syntax.body
-                     if isinstance(item, ast.ClassDef) and item.name == cls_name),
-                    None,
-                )
-                assert owner is not None
-                member = owner.body
-            assert any(
-                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and item.name == method for item in member
-            ), (identity, path, method)
-    # A retired source can no longer count as an installed or source-qualified LEGO.
-    assert all(node["id"] != "G09" for node in plan["nodes"])
-    assert all("G09" not in (edge["from"], edge["to"]) for edge in plan["edges"])
+    retired = {"G08", "G09"}
+    assert not retired.intersection(node["id"] for node in plan["nodes"])
+    assert all(not retired.intersection((edge["from"], edge["to"])) for edge in plan["edges"])
     assert not (ROOT / "services/gateway/src/ordivon_gateway/external_worker.py").exists()
-    assert not any(
-        edge["from"] == "G08" and edge["to"] == "G03" and edge["type"] == "AUTHORITY"
-        for edge in plan["edges"]
-    )
+    assert not (ROOT / "services/gateway/src/ordivon_gateway/logic/research_routes.py").exists()
 
 
 def test_composition_r21_crossdomain_consumers_are_actual_source_symbols() -> None:
