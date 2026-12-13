@@ -1,72 +1,97 @@
 from __future__ import annotations
 
 import asyncio
+from itertools import product
 
 from mcp import Client
 
+from ordivon_gateway.logic.host_tool_contracts import HOST_READ_TOOLS
 from ordivon_gateway.mcp_server import build_server
-
-# Consumer-driven contract: reflect the Host owner's byte envelope in
-# MCP tools/list, so agents can choose a legal response budget first try.
-_HOST_COLLECTION_TOOLS = (
-    "work.list",
-    "space.list",
-    "space.subject.list",
-    "space.participation.list",
-    "topic.list",
-    "message.relation.list",
-    "subscription.list",
-    "attention.get",
-    "attention.delta",
-    "attention.reentry",
-)
-_HOST_MESSAGE_TOOLS = ("topic.resume", "message.search")
+from ordivon_gateway.service import GatewayService
 
 
-def test_host_forwarded_byte_budgets_are_advertised_by_the_real_sdk() -> None:
-    async def scenario() -> None:
-        async with Client(build_server(), raise_exceptions=True) as client:
-            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            expected = {
-                **dict.fromkeys(_HOST_COLLECTION_TOOLS, 16_384),
-                **dict.fromkeys(_HOST_MESSAGE_TOOLS, 131_072),
-                "space.get": 1_048_576,
-            }
-            for name, minimum in expected.items():
-                assert name in tools
-                field = tools[name].input_schema["properties"]["maxBytes"]
-                assert field["minimum"] == minimum, name
-                assert field["maximum"] == 4_194_304, name
+def _page_fields(name):
+    # Independent Host V1 intervals and omission defaults. Never derive the
+    # expected value from the Gateway schema or its forwarding implementation.
+    if name == "space.get":
+        return {
+            "maxBytes": (1_048_576, 4_194_304, 2_097_152),
+            "participantLimit": (1, 200, 200),
+            "topicLimit": (1, 200, 200),
+        }
+    messages = name in {"topic.resume", "message.search"}
+    small = name in {"space.list", "message.search", "work.list"}
+    default = 50 if small or messages else 200 if name == "subscription.list" else 100
+    return {
+        "maxBytes": (131_072, 4_194_304, 524_288) if messages else (16_384, 4_194_304, 262_144),
+        "limit": (1, 200 if small else 500, default),
+    }
 
-    asyncio.run(scenario())
 
+def test_public_sdk_host_pagination_matches_owner_intervals_defaults_and_forwarding():
+    calls = []
 
-def test_sdk_rejects_illegal_owner_budgets_before_any_host_call() -> None:
-    from ordivon_gateway.service import GatewayService
-
-    class OwnerSpy:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, str]] = []
-
-        def is_configured(self, owner_id: str) -> bool:
+    class RecordingOwner:
+        def is_configured(self, owner_id):
             return True
 
-        async def call_tool(self, owner_id: str, tool_name: str, arguments: dict):
-            self.calls.append((owner_id, tool_name))
-            raise AssertionError("invalid input must never reach an owner")
+        async def call_tool(self, owner_id, tool_name, arguments):
+            calls.append((owner_id, tool_name, arguments))
+            return {"forwarded": tool_name}
 
-    async def scenario() -> None:
-        caller = OwnerSpy()
-        async with Client(build_server(GatewayService(caller)), raise_exceptions=True) as client:
-            for name, payload in (
-                ("topic.resume", {"topicRef": "topic:fixture", "maxBytes": 16_384}),
-                ("message.search", {"query": "fixture", "maxBytes": 4_194_305}),
-                ("space.get", {"spaceRef": "space:fixture", "maxBytes": 262_144}),
-                ("work.list", {"maxBytes": 1}),
-            ):
-                result = await client.call_tool(name, payload)
-                assert result.is_error is True, (name, result)
-            assert caller.calls == []
+    async def scenario():
+        selectors = {
+            "work.list": {},
+            "space.get": {"spaceRef": "space:fixture"},
+            "space.list": {},
+            "space.subject.list": {"spaceRef": "space:fixture"},
+            "space.participation.list": {"spaceRef": "space:fixture"},
+            "topic.list": {"spaceRef": "space:fixture"},
+            "topic.resume": {"topicRef": "topic:fixture"},
+            "message.search": {"query": "fixture"},
+            "message.relation.list": {"messageRef": "message:fixture"},
+            "subscription.list": {"actorRef": "actor:fixture"},
+            "attention.get": {"actorRef": "actor:fixture"},
+            "attention.delta": {"actorRef": "actor:fixture", "afterSequence": 0},
+            "attention.reentry": {"actorRef": "actor:fixture"},
+        }
+        server = build_server(GatewayService(RecordingOwner()))
+        async with Client(server, raise_exceptions=False) as client:
+            schemas = {t.name: t.input_schema for t in (await client.list_tools()).tools}
+            pages = {n for n in HOST_READ_TOOLS if "maxBytes" in schemas[n]["properties"]}
+            assert pages == selectors.keys()
+            for name, args in selectors.items():
+                schema = schemas[name]
+                assert set(schema.get("required", ())) == args.keys(), name
+                fields = _page_fields(name)
+                for field, (low, high, default) in fields.items():
+                    spec = schema["properties"][field]
+                    assert spec["type"] == "integer"
+                    assert (spec["minimum"], spec["maximum"], spec["default"]) == (
+                        low,
+                        high,
+                        default,
+                    ), (name, field)
+                    # Reject another page family's smaller byte budget too.
+                    smaller = (n for n in (1, 16_384, 262_144) if n < low)
+                    wrong_types = (True, False, float(low), str(low), None)
+                    for bad in (low - 1, high + 1, *wrong_types, *smaller):
+                        result = await client.call_tool(name, {**args, field: bad})
+                        assert result.is_error and not calls, (name, field, bad, calls)
+
+                # Omission is distinct from explicit null. Vary limits and bytes
+                # together so defaults and cross-field substitutions are observable.
+                choices = [(None, lo, (lo + hi) // 2, hi) for lo, hi, _ in fields.values()]
+                for values in product(*choices):
+                    overrides = {k: v for k, v in zip(fields, values, strict=True) if v is not None}
+                    result = await client.call_tool(name, {**args, **overrides})
+                    assert not result.is_error and len(calls) == 1, (name, overrides, result)
+                    owner, tool, forwarded = calls.pop()
+                    assert (owner, tool) == ("host", name)
+                    assert args.items() <= forwarded.items(), (name, forwarded)
+                    for key, (_, _, default) in fields.items():
+                        assert type(forwarded[key]) is int
+                        assert forwarded[key] == overrides.get(key, default), (name, overrides, key)
 
     asyncio.run(scenario())
 
@@ -124,83 +149,5 @@ def test_gateway_topic_archive_forwarding_uses_existing_owner_tool() -> None:
             )
             assert calls[-1][0] == "topic.list"
             assert calls[-1][1]["includeArchived"] is True
-
-    asyncio.run(scenario())
-
-
-def test_gateway_pagination_projection_rejects_non_exact_budgets_and_limits():
-    from mcp.server import MCPServer
-    from mcp_types import CallToolResult, TextContent
-
-    from ordivon_gateway.capabilities.host.attention import register_host_attention_tools
-    from ordivon_gateway.capabilities.host.social import register_host_social_tools
-    from ordivon_gateway.capabilities.host.work import register_host_work_tools
-    from ordivon_gateway.logic.owner_protocol import OwnerCallError
-
-    async def scenario():
-        calls = []
-
-        async def owner(tool, args):
-            calls.append((tool, args))
-            return {"acceptedByFixture": True}
-
-        def project_error(error: OwnerCallError):
-            return CallToolResult(
-                is_error=True, content=[TextContent(type="text", text=str(error))]
-            )
-
-        server = MCPServer("pagination-projection-fixture", version="1.0")
-        register_host_social_tools(server, owner)
-        register_host_attention_tools(server, owner)
-        register_host_work_tools(server, owner, project_error)
-        selectors = {
-            "work.list": {},
-            "space.get": {"spaceRef": "space:fixture"},
-            "space.list": {},
-            "space.subject.list": {"spaceRef": "space:fixture"},
-            "space.participation.list": {"spaceRef": "space:fixture"},
-            "topic.list": {"spaceRef": "space:fixture"},
-            "topic.resume": {"topicRef": "topic:fixture"},
-            "message.search": {"query": "fixture"},
-            "message.relation.list": {"messageRef": "message:fixture"},
-            "subscription.list": {"actorRef": "actor:fixture"},
-            "attention.get": {"actorRef": "actor:fixture"},
-            "attention.delta": {"actorRef": "actor:fixture", "afterSequence": 0},
-            "attention.reentry": {"actorRef": "actor:fixture"},
-        }
-        async with Client(server, raise_exceptions=False) as client:
-            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            for name, args in selectors.items():
-                minimum = (
-                    1_048_576
-                    if name == "space.get"
-                    else 131_072
-                    if name in _HOST_MESSAGE_TOOLS
-                    else 16_384
-                )
-                fields = [("maxBytes", minimum, 4_194_304)]
-                if name == "space.get":
-                    fields.extend([("participantLimit", 1, 200), ("topicLimit", 1, 200)])
-                else:
-                    fields.append(
-                        (
-                            "limit",
-                            1,
-                            200 if name in {"space.list", "message.search", "work.list"} else 500,
-                        )
-                    )
-                for field, low, high in fields:
-                    spec = tools[name].input_schema["properties"][field]
-                    assert (spec["minimum"], spec["maximum"]) == (low, high), (name, field)
-                    for invalid in (low - 1, high + 1, True, False, float(low), str(low), None):
-                        result = await client.call_tool(name, {**args, field: invalid})
-                        assert result.is_error and not calls, (name, field, invalid, calls)
-                    for valid in (low, high, None):
-                        payload = args if valid is None else {**args, field: valid}
-                        result = await client.call_tool(name, payload)
-                        assert not result.is_error and len(calls) == 1
-                        tool, forwarded = calls.pop()
-                        assert tool == name and type(forwarded[field]) is int
-                        assert forwarded[field] == (spec["default"] if valid is None else valid)
 
     asyncio.run(scenario())

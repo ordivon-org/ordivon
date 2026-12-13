@@ -153,8 +153,17 @@ def test_invalid_object_selector_is_rejected_before_security_pdp(invalid) -> Non
         resolve_authorization_target("work.get", invalid)
 
 
-def test_real_authzen_positive_and_negative_object_read_consumer() -> None:
+@pytest.mark.parametrize("scoped", [False, True])
+def test_real_authzen_positive_and_negative_object_read_consumer(scoped: bool) -> None:
     request = READ_REQUESTS["topic.resume"]
+    if scoped:
+        request = {
+            **request,
+            "afterSequence": {
+                "topicRef": request["topicRef"],
+                "afterSequence": request["afterSequence"],
+            },
+        }
     target = resolve_authorization_target("topic.resume", request)
     assert target is not None
     resource = target.authzen_resource()
@@ -184,10 +193,28 @@ def test_real_authzen_positive_and_negative_object_read_consumer() -> None:
     assert entered == []
 
     changed = {**request, "afterSequence": 6}
-    mismatch, entered, _ = asyncio.run(run(_decision(resource, "ALLOW"), arguments=changed))
-    assert mismatch.is_error is True
-    assert mismatch.structured_content["error"]["code"] == ("CAPABILITY_AUTHZ_BINDING_MISMATCH")
-    assert entered == []
+    variants = [changed]
+    if scoped:
+        variants.extend(
+            (
+                {**request, "afterSequence": {**request["afterSequence"], "afterSequence": 6}},
+                {
+                    **request,
+                    "afterSequence": {**request["afterSequence"], "topicRef": "topic:other"},
+                },
+            )
+        )
+    for variant in variants:
+        changed_target = resolve_authorization_target("topic.resume", variant)
+        assert changed_target is not None
+        assert changed_target.resource_id != target.resource_id
+        assert changed_target.authzen_resource()["properties"]["requestedSelectors"] == {
+            "topicRef": request["topicRef"]
+        }
+        mismatch, entered, _ = asyncio.run(run(_decision(resource, "ALLOW"), arguments=variant))
+        assert mismatch.is_error is True
+        assert mismatch.structured_content["error"]["code"] == "CAPABILITY_AUTHZ_BINDING_MISMATCH"
+        assert entered == []
 
 
 def test_exact_message_digest_is_part_of_host_read_pdp_target() -> None:
