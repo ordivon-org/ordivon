@@ -11,7 +11,7 @@ from pydantic import Field, model_validator
 from ordivon_capital.markets import coverage_rotation, usdm_universe
 from ordivon_capital.research import adaptive_paper as ap
 from ordivon_capital.research import execution_routing as routing
-from ordivon_capital.research import flow_wake
+from ordivon_capital.research import flow_wake, stopping_study
 from ordivon_capital.research.flow_contract import Config, Ranked, Scan, normalize
 from ordivon_capital.research.flow_credibility import Report
 from ordivon_capital.research.flow_lifecycle import BOUNDS
@@ -58,7 +58,23 @@ class FlowQuery(Model):
                 "workerActive": "NOTIFY",
                 "timerActive": "FALLBACK",
             },
-            "x-ranking": "QUALIFIED_TRIMMED_AND_RECENT_STRESS_THEN_SCENARIO",
+            "x-ranking": "OOS_QUALIFIED_THEN_SEQUENTIAL_EXPLORATION",
+            "x-stopping": {
+                "entry": "PRECOMMITTED_CONDITIONAL_POLICY",
+                "read": "history.labels.study.receipt.trace",
+                "plan": "last.adaptive.study",
+                "evaluation": "PREQUENTIAL_BEFORE_WINDOW_WITH_EMBARGO",
+                "state": ["SPLIT_WINDOW", "REGIME", "SIDE", "VISIBLE_LIQUIDATION_BPS", "HOLD_MS"],
+                "actions": {"OBSERVE": "SHADOW_ONLY", "ENTER": "STOP_POLICY"},
+                "execution": "TAKER_IOC",
+                "stop": ["HOLD", "EXIT", "CENSORED"],
+                "cash": "stoppingLedger",
+                "funding": "BINANCE_USDM_PUBLIC_FUNDING_HISTORY",
+                "unknown": "CENSORED",
+                "effects": list(REQUIRED),
+                "fixedExecution": "PROBES_ONLY",
+                "live": False,
+            },
             "x-autoReduction": {
                 "actions": ["PLAN", "SETTLE"],
                 "ledger": "SEPARATE",
@@ -144,7 +160,7 @@ Resume = FlowResume
 
 class Round(Model):
     ordinal: int
-    action: Literal["REGISTER", "QUEUE", "SAMPLE", "REFRESH"]
+    action: Literal["REGISTER", "QUEUE", "SAMPLE", "REFRESH", "STOP_POLICY"]
     atMs: int
     nextMs: int
     screen: Key | None
@@ -216,7 +232,7 @@ class FlowStatus(Model):
     residuals: list[ap.Residual]
     pendingWork: list[Literal["IOC_SETTLEMENT", "SHADOW_REPLAY", "QUEUE_SETTLEMENT", "RESIDUAL"]]
     strategyCredibility: Report
-    eligibilityBasis: Literal["SELECT_ONLY_OR_LEGACY"] = "SELECT_ONLY_OR_LEGACY"
+    eligibilityBasis: Literal["SELECT_ONLY_OR_LEGACY", "STOP_ENTER_ONLY"] = "SELECT_ONLY_OR_LEGACY"
     strategyCostBasis: Literal["INTENDED_SIZE_MISSES_CHARGED_IN_STRESS", "LEGACY_IOC"]
     outcomes: dict[str, int]
     unregistered: int
@@ -235,6 +251,7 @@ class FlowStatus(Model):
     schedule: flow_wake.Schedule
     researchComplete: bool
     queueLedger: routing.QueueLedger
+    stoppingLedger: stopping_study.Ledger
     mode: Literal["CONTINUOUS_L2_IOC_PAPER"] = "CONTINUOUS_L2_IOC_PAPER"
     fundingIncluded: Literal[False] = False
     enrollment: Literal["FREEZE_POLICY_RESCAN_EACH_ROUND"] = "FREEZE_POLICY_RESCAN_EACH_ROUND"

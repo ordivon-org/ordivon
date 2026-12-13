@@ -19,6 +19,18 @@ DEPTH = "depth20@100ms"
 AGG = "aggTrade"
 
 
+class Split(TypedDict):
+    earlyFrames: int
+    lateFrames: int
+    depthRetentionBps: str | None
+    earlyVarianceBps2: str
+    lateVarianceBps2: str
+    earlyMoveBps: str
+    lateMoveBps: str
+    lateNetBps: str
+    lateShiftBps: str
+
+
 class Window(TypedDict):
     symbol: str
     startMs: int
@@ -43,6 +55,8 @@ class Window(TypedDict):
     tradeKind: Literal["aggTrade"]
     digest: str
     quietIntervals: NotRequired[int]
+    split: NotRequired[Split]
+    observedMs: NotRequired[int]
 
 
 def closed(start: int, stop: int, now: int, public: int, market: int) -> bool:
@@ -162,7 +176,7 @@ def _events(root, symbol, kind, start, end, gap, digest, as_of=None, quiet=None)
                 )
             )
         if quiet is not None:
-            quiet.append(True)
+            quiet.append(b["received_ns"])
 
     depth = kind == DEPTH
     source = "DEPTH" if depth else "AGG"
@@ -207,6 +221,11 @@ def _aggregate(root, symbol, start_ms, end_ms, gap_ms, as_of=None):
         _encoded(["flow.window.v1", symbol, start_ms, end_ms, gap_ms, DEPTH, AGG])
     )
     bounds = start_ms * MS, end_ms * MS, gap_ms * MS, digest
+    halfway = (start_ms + end_ms) * MS // 2
+    sizes = [D(0), D(0)]
+    counts = [0, 0]
+    squares = [D(0), D(0)]
+    signed = [D(0), D(0)]
     for frames, row in enumerate(_events(root, symbol, DEPTH, *bounds), 1):
         data = row["data"]
         require(type(data["pu"]) is int and type(data["U"]) is int, "BAD_DEPTH_IDS")
@@ -215,8 +234,15 @@ def _aggregate(root, symbol, start_ms, end_ms, gap_ms, as_of=None):
         require(bid < ask, "INVALID_FLOW_DEPTH")
         mid = (bid + ask) / 2
         if frames == 1:
-            initial = mid
+            previous = pivot = initial = mid
             first_depth = row["update_id"]
+        half = int(row["received_ns"] >= halfway)
+        counts[half] += 1
+        sizes[half] += min(bid_size, ask_size)
+        squares[half] += (mid - previous) ** 2
+        previous = mid
+        if not half:
+            pivot = mid
     require(frames >= 2, "INSUFFICIENT_DEPTH")
     depth = row
     buy = sell = D(0)
@@ -237,6 +263,7 @@ def _aggregate(root, symbol, start_ms, end_ms, gap_ms, as_of=None):
             last = None
         value = _amount(data["p"]) * _amount(data["q"])
         require(type(data.get("m")) is bool, "AGG_INVALID_SIDE")
+        signed[int(row["received_ns"] >= halfway)] += -value if data["m"] else value
         if data["m"]:
             sell += value
         else:
@@ -268,6 +295,20 @@ def _aggregate(root, symbol, start_ms, end_ms, gap_ms, as_of=None):
         lastTradeId=row["update_id"],
         tradeKind=AGG,
         quietIntervals=len(quiet),
+        observedMs=max(end_ms, max(quiet, default=0) // MS + 1),
+        split=Split(
+            earlyFrames=counts[0],
+            lateFrames=counts[1],
+            depthRetentionBps=(
+                fmt(10000 * sizes[1] * counts[0] / (sizes[0] * counts[1])) if all(counts) else None
+            ),
+            earlyVarianceBps2=fmt(10000**2 * squares[0] / initial**2),
+            lateVarianceBps2=fmt(10000**2 * squares[1] / initial**2),
+            earlyMoveBps=fmt(10000 * (pivot - initial) / initial),
+            lateMoveBps=fmt(10000 * (mid - pivot) / initial),
+            lateNetBps=fmt(10000 * signed[1] / (buy + sell)),
+            lateShiftBps=fmt(10000 * (signed[1] - signed[0]) / (buy + sell)),
+        ),
         digest=digest.hexdigest(),
     )
 

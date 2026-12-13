@@ -90,6 +90,31 @@ class Run:
             if "adaptive" in x:
                 p = x["adaptive"]
                 self.panels[self.rounds] = (receipt, p)
+                if "stopping" in self.config:
+                    from ordivon_capital.research import stopping_study as study
+
+                    require(
+                        bool(p["trials"]) == ("study" in p)
+                        and p["mode"] != "SELECT"
+                        and (x["action"] == "STOP_POLICY")
+                        == (p.get("study", {}).get("action") == "ENTER"),
+                        "STOP_ROUTE",
+                    )
+                    if "study" in p:
+                        d = p["study"]
+                        require(
+                            d["regime"]["windowDigest"] == p["windowDigest"]
+                            and x["ranked"][d["allocation"]["index"]] == p["signal"]
+                            and (d["action"] != "ENTER" or p["route"] == "ABSTAIN"),
+                            "STOP_SUBJECT",
+                        )
+                        study.validate(
+                            d,
+                            [t["plan"] for t in p["trials"]],
+                            self.config,
+                            x["atMs"],
+                            self.allowed,
+                        )
                 style = p.get("route", "TAKER" if x["plan"] else "ABSTAIN")
                 if "joint" in self.config:
                     from ordivon_capital.research.execution_routing import route

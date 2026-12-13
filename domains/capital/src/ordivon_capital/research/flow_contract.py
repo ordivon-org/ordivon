@@ -7,12 +7,20 @@ from ordivon_capital.research import adaptive_paper as ap
 from ordivon_capital.research import execution_routing as routing
 from ordivon_capital.research import flow_credibility as cred
 from ordivon_capital.research import flow_lifecycle as life
-from ordivon_capital.research import flow_program
+from ordivon_capital.research import (
+    flow_program,
+    market_regime,
+    optimal_stopping,
+    sequential_allocation,
+)
 from ordivon_capital.research import joint_execution as joint
 from ordivon_capital.trading.usdm_protocol import require
 
 
 class Config(life.Timing):
+    regime: NotRequired[market_regime.Policy]
+    allocation: NotRequired[sequential_allocation.Policy]
+    stopping: NotRequired[optimal_stopping.Policy]
     joint: NotRequired[joint.Policy]
     probeRoutes: NotRequired[list[routing.Style]]
     adaptive: NotRequired[ap.Settings]
@@ -30,7 +38,7 @@ def normalize(raw):
     policy = flow_program.validate(x.pop("program", flow_program.DEFAULT))
     confidence = x.pop("credibility", cred.DEFAULT)
     cred.validate(confidence)
-    adaptive = x.pop("adaptive", ap.DEFAULT)
+    adaptive = ap.validate(x.pop("adaptive", ap.DEFAULT))
     rotation = rotation_model.validate(x.pop("rotation", rotation_model.DEFAULT))
     routes = x.pop("probeRoutes", routing.PROBES)
     require(
@@ -40,14 +48,25 @@ def normalize(raw):
         "INVALID_PROBE_ROUTES",
     )
     cost = joint.validate(x.pop("joint", joint.DEFAULT))
+    regime = market_regime.validate(x.pop("regime", market_regime.DEFAULT))
+    stopping = optimal_stopping.validate(x.pop("stopping", optimal_stopping.DEFAULT))
+    allocation = sequential_allocation.validate(x.pop("allocation", sequential_allocation.DEFAULT))
     timing = life.validate(x)
+    require(
+        stopping["minTrain"] <= adaptive["lookbackRounds"]
+        and stopping["minCell"] <= adaptive["lookbackRounds"],
+        "STOP_UNREACHABLE_TRAINING",
+    )
     return Config(
         **timing,
+        regime=regime,
+        allocation=allocation,
+        stopping=stopping,
         joint=cost,
         probeRoutes=list(routes),
         program=policy,
         credibility=confidence,
-        adaptive=ap.validate(adaptive),
+        adaptive=adaptive,
         rotation=rotation,
     )
 

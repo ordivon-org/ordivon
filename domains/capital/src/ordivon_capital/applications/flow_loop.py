@@ -21,6 +21,7 @@ from ordivon_capital.markets import usdm_selection as selection
 from ordivon_capital.research import execution_routing as routing
 from ordivon_capital.research import flow_credibility as cred
 from ordivon_capital.research import flow_lifecycle as life
+from ordivon_capital.research import stopping_study as study
 from ordivon_capital.research.flow_contract import normalize
 from ordivon_capital.research.opportunity_resume import decision
 from ordivon_capital.research.registration_protocol import identity
@@ -80,14 +81,18 @@ def cycle(db, root, run, revision):
     cfg = run.config
     if m["ranked"] and (at >= m["expiresMs"] or at - now > cfg["maxGapMs"]):
         m.update(ranked=[], reasons=["SCAN_EXPIRED"], rotation=None)
-    panel, chosen, spec = learning.propose(run, m, labels, at)
+    panel, chosen, spec = learning.propose(run, m, labels, at, families=max(1, len(store.runs(db))))
     step = progress(run, heads, at, revision, m | dict(ranked=bool(chosen)))
     boundary = next_slot(run.last["nextMs"] if run.last else now, at, cfg["intervalSec"])
     if panel["trials"]:
         boundary = max(boundary, max(learning.ready_ms(t["plan"]) for t in panel["trials"]))
     r = dict(
         ordinal=run.rounds + 1,
-        action="QUEUE" if panel["route"] == "MAKER" else step.name,
+        action="STOP_POLICY"
+        if panel.get("study", {}).get("action") == "ENTER"
+        else "QUEUE"
+        if panel["route"] == "MAKER"
+        else step.name,
         atMs=at,
         nextMs=boundary,
         adaptive=panel,
@@ -273,7 +278,13 @@ def project(db, root, q, revision):
     preview = None
     if market is not None and "adaptive" in run.config:
         preview = learning.propose(
-            run, market, labels, now, run.enabled or set(REQUIRED) <= set(allowed)
+            run,
+            market,
+            labels,
+            now,
+            (run.enabled and run.revision == revision)
+            or (not exists and set(REQUIRED) <= set(allowed)),
+            max(1, len(store.runs(db)) + int(not exists)),
         )[0]
     action = None
     if not exists:
@@ -354,6 +365,10 @@ def project(db, root, q, revision):
     selected = evidence(
         heads, len(ids), run.config["credibility"], run.screened, (run, labels, receipts)
     )
+    if "stopping" in run.config:
+        selected = study.actual(labels, len(ids), run.config)
+    stopping = study.ledger(run.panels, labels)
+    complete = complete and stopping["entered"] == stopping["settledEntries"]
     learning_state = learning.summary(run, labels)
     pending = []
     if any(h["state"] == "REGISTERED" for h in heads):
@@ -407,9 +422,11 @@ def project(db, root, q, revision):
         review=review,
         evidenceComplete=complete,
         queueLedger=queue,
+        stoppingLedger=stopping,
         schedule=flow_scheduler.schedule(run, heads, labels, residuals, now, revision),
         researchComplete=not pending and complete,
         strategyCredibility=selected,
+        eligibilityBasis="STOP_ENTER_ONLY" if "stopping" in run.config else "SELECT_ONLY_OR_LEGACY",
         strategyCostBasis="INTENDED_SIZE_MISSES_CHARGED_IN_STRESS"
         if "joint" in run.config
         else "LEGACY_IOC",

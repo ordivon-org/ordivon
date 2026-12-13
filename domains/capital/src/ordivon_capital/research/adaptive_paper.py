@@ -6,6 +6,7 @@ from ordivon_capital.research import conditional_edge as edge
 from ordivon_capital.research import execution_routing as routing
 from ordivon_capital.research import joint_execution as joint
 from ordivon_capital.research import passive_queue as maker
+from ordivon_capital.research import stopping_study
 from ordivon_capital.research.flow_exit import Resume, State
 from ordivon_capital.research.opportunity_execution import Plan
 from ordivon_capital.research.perp_experiment import digest
@@ -105,6 +106,7 @@ class Trial(TypedDict):
 
 
 class Panel(TypedDict):
+    study: NotRequired[stopping_study.Decision]
     route: NotRequired[Literal["TAKER", "MAKER", "ABSTAIN"]]
     mode: Literal["SELECT", "PROBE", "SKIP"]
     signal: str | None
@@ -132,6 +134,7 @@ class Outcome(TypedDict):
 
 
 class Labels(TypedDict):
+    study: NotRequired[stopping_study.Label]
     experiment: str
     ordinal: int
     decisionReceipt: str

@@ -13,8 +13,12 @@ from ordivon_capital.applications import (
 from ordivon_capital.applications import (
     opportunity_ledger as ledger,
 )
+from ordivon_capital.markets import stopping_funding as funding
+from ordivon_capital.markets import usdm_tape as tape
 from ordivon_capital.research import adaptive_paper as ap
+from ordivon_capital.research import optimal_stopping as stop
 from ordivon_capital.research import passive_queue
+from ordivon_capital.research import stopping_study as study
 from ordivon_capital.research.opportunity_resume import ready_ms
 from ordivon_capital.research.perp_experiment import digest
 from ordivon_capital.research.registration_protocol import identity
@@ -25,9 +29,8 @@ def _due(p):
     return max(ready_ms(t["plan"]) for t in p["trials"])
 
 
-def _outcome(root, panel, trial, policy):
+def _outcome(root, panel, trial, policy, e):
     spec = trial["plan"]
-    e = p0.replay(spec, root)
     row = ap.Outcome(
         bucket=trial["edge"]["bucket"],
         holdMs=trial["holdMs"],
@@ -83,6 +86,27 @@ def read(db, run):
             and [t["holdMs"] for t in panel[1]["trials"]] == [o["holdMs"] for o in row["outcomes"]],
             "LABEL_MISMATCH",
         )
+        proposal = panel[1].get("study")
+        require(("study" in row) == bool(proposal), "STOP_MISSING")
+        if proposal:
+            label = row["study"]
+            path = label["path"]
+            specs = panel[1]["trials"]
+            require(
+                label["decisionDigest"] == proposal["digest"]
+                and label["action"] == proposal["action"]
+                and label["trained"] == proposal["model"]["trained"]
+                and path["atMs"] == row["atMs"]
+                and path["symbol"] == panel[1]["signal"]
+                and path["startMs"] == specs[0]["plan"]["entry_ms"]
+                and path["endMs"] == _due(panel[1]) - funding.LAG_MS
+                and path["endMs"] + funding.LAG_MS <= path["atMs"]
+                and label["baseline"] == study.grid(run.config).index(run.config["holdMs"])
+                and path["riskUSDT"] == specs[0]["plan"]["planned_risk_usdt"]
+                and study.reconcile(label, proposal)
+                and stop.settle(proposal["model"], path) == label["receipt"],
+                "STOP_RECEIPT_MISMATCH",
+            )
         result[ordinal] = row
         keys[ordinal] = key
     head = digest([])
@@ -102,7 +126,21 @@ def mature(db, root, run, labels):
         if at > ledger._clock(db):
             continue
         key, p = run.panels[n]
-        results = [_outcome(root, p, t, run.config["adaptive"]["maker"]) for t in p["trials"]]
+        plans = [t["plan"] for t in p["trials"]]
+        evidence = [p0.replay(plan, root) for plan in plans]
+        results = [
+            _outcome(root, p, t, run.config["adaptive"]["maker"], e)
+            for t, e in zip(p["trials"], evidence, strict=True)
+        ]
+        if "study" in p:
+            require(set(run.allowed) == {"PUBLIC_CAPTURE", "RESEARCH_PG"}, "STOP_EFFECTS")
+            proof = funding.settle(
+                p["signal"],
+                plans[0]["entry_ms"],
+                at - funding.LAG_MS,
+                ledger._clock(db),
+                isolated=root != tape.ROOT,
+            )
         body = ap.Labels(
             experiment=run.eid,
             ordinal=n,
@@ -110,6 +148,10 @@ def mature(db, root, run, labels):
             atMs=ledger._clock(db),
             outcomes=results,
         )
+        if "study" in p:
+            body["study"] = study.label(
+                p["study"], plans, evidence, proof, body["atMs"], run.config, root=root
+            )
         db.execute(
             "INSERT INTO public.research_flow_labels VALUES (%s,%s,%s,%s)",
             (run.eid, n, digest(body), Jsonb(body)),
@@ -134,11 +176,24 @@ def summary(run, labels):
     )
 
 
-def propose(run, m, labels, now, effects=True):
+def propose(run, m, labels, now, effects=True, families=1):
     cfg = run.config
+    candidates = m["ranked"]
+    proposal = None
+    if candidates and not m["reasons"] and "stopping" in cfg:
+        history = [row["study"] for row in labels.values() if "study" in row]
+        proposal = study.decide(candidates, history, cfg, now, effects, families)
+        candidates = [candidates[proposal["allocation"]["index"]]]
     panel, subject, tests = ap.evaluate(
-        m["ranked"], cfg, run.rounds + 1, labels.values(), now, not m["reasons"], effects
+        candidates, cfg, run.rounds + 1, labels.values(), now, not m["reasons"], effects
     )
+    if proposal:
+        panel["study"] = proposal
+        panel["evaluated"] = len(m["ranked"])
+        if panel["mode"] == "SELECT" or proposal["action"] == "ENTER":
+            panel.update(mode="SKIP", route="ABSTAIN", holdMs=None)
+        if panel["mode"] == "SKIP":
+            panel["reasons"] = proposal["validation"]["reasons"]
     chosen = spec = None
     for h, report, lost in tests:
         plan = discovery.terms(
