@@ -29,15 +29,25 @@ class TemporalDeployTests(unittest.TestCase):
             provision.assert_not_called()
 
     def test_staged_exact_dependencies_do_not_authorize_restarting_old_live_worker(self):
+        import tempfile
         from scripts import temporal_agent_automation_deploy as deploy
         current = {
-            "worker": {"active": True, "runtimeBinding": {"kind": "mismatch"}},
+            "worker": {"active": True, "installed": True,
+                       "runtimeBinding": {"kind": "mismatch"}},
             "runtimeVersionsExact": True,
             "temporalBinaryValid": True,
             "temporalSdkPresent": True,
+            "browserlessConfigPresent": True,
+            "admissionAddress": deploy.PRODUCTION_ADDRESS,
+            "productionCluster": {"healthy": True},
+            "serverActive": True,
         }
+        after = {**current, "worker": {"active": True, "installed": True,
+                                      "runtimeBinding": {"kind": "bound"}}}
         with (
-            patch.object(deploy, "plan", return_value=current),
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(deploy, "SYSTEMD", Path(temp)),
+            patch.object(deploy, "plan", side_effect=[current, after]),
             patch.object(deploy, "provision_runtime_dependencies") as provision,
             patch.object(deploy.subprocess, "run") as invoke,
         ):
@@ -45,6 +55,7 @@ class TemporalDeployTests(unittest.TestCase):
                 deploy.apply()
             provision.assert_not_called()
             invoke.assert_not_called()
+            self.assertFalse((Path(temp) / deploy.WORKER).exists())
 
     def test_worker_packages_derive_exclusively_from_qualified_freeze(self):
         import tempfile
