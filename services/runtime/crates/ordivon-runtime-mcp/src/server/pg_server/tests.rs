@@ -783,3 +783,41 @@ fn goal_key_schema_accepts_plain_legacy_rows() {
         .iter()
         .any(|k| k == field));
 }
+
+#[test]
+fn goal_key_conjunction_respects_empty_and_malformed_required() {
+    use super::{pg_effect_matches, PgEffect};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    let mut t = PgRuntimeServer::catalog()
+        .into_iter()
+        .find(|t| t.name == "job.get")
+        .unwrap();
+    let matches = |t: &rmcp::model::Tool, keys: &[&str]| {
+        pg_effect_matches(
+            std::slice::from_ref(t),
+            &BTreeSet::from([PgEffect::Read]),
+            None,
+            None,
+            None,
+            Some(&keys.iter().map(|s| s.to_string()).collect()),
+        )
+    };
+    let rows = matches(&t, &["job", "artifactRead"]);
+    assert_eq!(rows.len(), 1);
+    let bindings = rows[0].non_null_input_by_success_key.as_ref().unwrap();
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings["artifactRead"], "artifactRead");
+    assert!(matches(&t, &["job", "artifactRead", "unknown"]).is_empty());
+    let mut schema = json!({"oneOf":[{"$ref":"#/$defs/ToolErrorEnvelope"}, {
+        "type":"object","properties":{"artifactRead":{"x-ordivon-if-non-null-input":"artifactRead"}}
+    }]});
+    t.output_schema = Some(std::sync::Arc::new(schema.as_object().unwrap().clone()));
+    assert_eq!(matches(&t, &["artifactRead"]).len(), 1);
+    assert!(matches(&t, &["job", "artifactRead"]).is_empty());
+    for invalid in [json!(false), json!([1]), json!(["job", "job"])] {
+        schema["oneOf"][1]["required"] = invalid;
+        t.output_schema = Some(std::sync::Arc::new(schema.as_object().unwrap().clone()));
+        assert!(matches(&t, &["artifactRead"]).is_empty());
+    }
+}

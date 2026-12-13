@@ -215,7 +215,16 @@ impl<'a> PgInputKeySelection<'a> {
 // Inspect only the direct required keys in the final PG ToolOutcome.
 // Do not infer guarantees from optional properties, nested types or errors.
 fn pg_success_keys(tool: &Tool) -> Option<&[serde_json::Value]> {
-    pg_success_object(tool)?.get("required")?.as_array().map(Vec::as_slice)
+    let Some(keys) = pg_success_object(tool)?.get("required") else {
+        return Some(&[]);
+    };
+    let keys = keys.as_array()?;
+    for (i, key) in keys.iter().enumerate() {
+        if !key.is_string() || keys[..i].contains(key) {
+            return None;
+        }
+    }
+    Some(keys)
 }
 
 fn pg_success_object(tool: &Tool) -> Option<&serde_json::Value> {
