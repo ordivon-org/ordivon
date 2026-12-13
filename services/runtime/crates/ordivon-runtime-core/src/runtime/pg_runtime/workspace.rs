@@ -170,6 +170,9 @@ pub struct PgWorkspaceGetResult {
     close_observation: CloseObservation,
     #[schemars(extend("minItems" = DEFERRED_CLOSE_CHECKS.len(), "uniqueItems" = true))]
     deferred_close_checks: &'static [DeferredCloseCheck],
+    #[serde(skip)]
+    #[schemars(skip)]
+    activity_fence: Option<universal::WorkspaceAge24Fence>,
 }
 
 impl WorkspaceIdentity {
@@ -196,23 +199,33 @@ impl WorkspaceIdentity {
 pub struct PgCloseBinding {
     #[schemars(length(min = universal::WORKSPACE_ID_MIN_LENGTH, max = universal::WORKSPACE_ID_MAX_LENGTH), regex(pattern = universal::WORKSPACE_ID_PATTERN))]
     pub workspace_id: String,
-    pub created_at_ms: u64,
+    #[serde(deserialize_with = "decode_close_activity")]
+    pub age24_fence: universal::WorkspaceAge24Fence,
     #[schemars(length(min = 71, max = 71), regex(pattern = "^sha256:[0-9a-f]{64}$"))]
     pub source_state_digest: String,
 }
 
+// Tagged/flattened Serde inputs buffer values; their content deserializer
+// does not support u128. Reuse the native JSON deserializer for this field.
+fn decode_close_activity<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<universal::WorkspaceAge24Fence, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 impl PgWorkspaceGetResult {
-    pub fn close_binding(&self) -> RuntimeResult<Option<PgCloseBinding>> {
+    pub fn close_binding(&self) -> Option<PgCloseBinding> {
         if self.workspace.dirty
             || !matches!(self.close_observation, CloseObservation::RecheckAtClose)
         {
-            return Ok(None);
+            return None;
         }
-        Ok(Some(PgCloseBinding {
+        Some(PgCloseBinding {
             workspace_id: self.workspace.workspace_id.clone(),
-            created_at_ms: u64::try_from(self.workspace.created_at_ms).map_err(io)?,
+            age24_fence: self.activity_fence.clone()?,
             source_state_digest: self.source_state_digest.clone(),
-        }))
+        })
     }
 }
 
@@ -321,6 +334,7 @@ impl PgRuntime {
     pub fn observe_workspace(
         &self,
         request: &RuntimeWorkspaceGetRequest,
+        include_activity: bool,
     ) -> RuntimeResult<PgWorkspaceGetResult> {
         if request.schema_version != 1 {
             return Err(RuntimeError::invalid(
@@ -338,15 +352,32 @@ impl PgRuntime {
             " ORDER BY j.created_at_ms DESC",
         );
         let root = self.config.executor.canonical_store_root().map_err(io)?;
+        // An action-intent observation binds PG protection and the durable
+        // admission witness in the same statement snapshot. Plain reads keep
+        // the original query and do not depend on the optional migration.
+        let query = if include_activity {
+            format!(
+                "SELECT ARRAY({jobs}), ({HELD_WORKSPACE_CLAIM}), activity.* FROM ({}) activity",
+                retirement::WORKSPACE_ACTIVITY_SQL
+            )
+        } else {
+            format!("SELECT ARRAY({jobs}), ({HELD_WORKSPACE_CLAIM})")
+        };
         let protection = self
             .store()?
             .client
             .query_one(
-                &format!("SELECT ARRAY({jobs}), ({HELD_WORKSPACE_CLAIM})"),
+                &query,
                 &[&request.workspace_id, &root.to_string_lossy().into_owned()],
             )
             .map_err(io)?;
         let active_job_ids: Vec<String> = protection.get(0);
+        let activity_fence = include_activity
+            .then(|| {
+                retirement::WorkspaceActivityObservation::from_row(&protection, 2)
+                    .map(|activity| activity.fence(record.created_unix_ms))
+            })
+            .transpose()?;
         let source_state_digest =
             universal::workspace_source_state_digest(&self.config.executor, &request.workspace_id)
                 .map_err(io)?;
@@ -376,6 +407,7 @@ impl PgRuntime {
             close_blocked_paths: files.sample,
             close_observation,
             deferred_close_checks: DEFERRED_CLOSE_CHECKS,
+            activity_fence,
         })
     }
 
@@ -383,7 +415,7 @@ impl PgRuntime {
         &self,
         request: &RuntimeWorkspaceGetRequest,
     ) -> RuntimeResult<serde_json::Value> {
-        serde_json::to_value(self.observe_workspace(request)?).map_err(io)
+        serde_json::to_value(self.observe_workspace(request, false)?).map_err(io)
     }
 
     /// Fresh PG workspaces only; historical SQLite Workspace registries are deliberately absent.

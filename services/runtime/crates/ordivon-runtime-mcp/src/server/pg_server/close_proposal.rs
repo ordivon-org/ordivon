@@ -81,7 +81,7 @@ impl ReleasedClose {
             workspace_id: binding.workspace_id.clone(),
             consumer_released: true,
             expected_source_state_digest: Some(binding.source_state_digest.clone()),
-            age24_fence: None,
+            age24_fence: Some(binding.age24_fence.clone()),
             force: false,
         };
         request
@@ -96,6 +96,7 @@ fn exact_request(s: &mut schemars::Schema) {
     props["force"]["const"] = json!(false);
     props["consumerReleased"]["const"] = json!(true);
     props["expectedSourceStateDigest"]["type"] = json!("string");
+    props["age24Fence"]["type"] = json!("object");
     s.insert(
         "required".into(),
         json!([
@@ -103,10 +104,10 @@ fn exact_request(s: &mut schemars::Schema) {
             "schemaVersion",
             "force",
             "consumerReleased",
-            "expectedSourceStateDigest"
+            "expectedSourceStateDigest",
+            "age24Fence"
         ]),
     );
-    s.insert("not".into(), json!({"required":["age24Fence"]}));
 }
 
 fn proposal_laws(s: &mut schemars::Schema) {
@@ -152,16 +153,11 @@ impl PgWorkspaceGet {
         visible: bool,
     ) -> Result<WorkspaceInspection, ToolError> {
         let observation = runtime
-            .observe_workspace(&self.base)
+            .observe_workspace(&self.base, visible && self.close_intent.is_some())
             .map_err(ToolError::from)?;
         let close_proposal = self
             .close_intent
-            .map(|intent| {
-                intent.project(
-                    visible,
-                    observation.close_binding().map_err(ToolError::from)?,
-                )
-            })
+            .map(|intent| intent.project(visible, observation.close_binding()))
             .transpose()?;
         Ok(WorkspaceInspection {
             observation,
@@ -191,16 +187,20 @@ fn exact_close_matches_lean() {
     let mut expected = oracle.lines();
     let binding = |bits: u8| PgCloseBinding {
         workspace_id: format!("ws-{}", bits & 1),
-        created_at_ms: 10 + u64::from((bits >> 1) & 1),
+        age24_fence: ordivon_runtime_core::WorkspaceAge24Fence {
+            created_ms: 10 + u128::from((bits >> 1) & 1),
+            activity_generation: 1 + i64::from((bits >> 3) & 1),
+            last_created_ms: Some(20 + i64::from((bits >> 4) & 1)),
+        },
         source_state_digest: format!(
             "sha256:{}",
             if bits & 4 == 0 { "a" } else { "b" }.repeat(64)
         ),
     };
     for visible in [false, true] {
-        for c in 0..=8 {
-            for r in 0..=8 {
-                let intent = if r == 8 {
+        for c in 0..=32 {
+            for r in 0..=32 {
+                let intent = if r == 32 {
                     CloseIntent::Inspect {}
                 } else {
                     CloseIntent::ReleasedExactSource {
@@ -208,7 +208,7 @@ fn exact_close_matches_lean() {
                     }
                 };
                 let result = json!(intent
-                    .project(visible, (c < 8).then(|| binding(c)))
+                    .project(visible, (c < 32).then(|| binding(c)))
                     .unwrap());
                 let kind = expected.next().unwrap();
                 assert_eq!(result["kind"], kind, "visible={visible} c={c} r={r}");
@@ -221,7 +221,8 @@ fn exact_close_matches_lean() {
                         args.expected_source_state_digest,
                         Some(binding(c).source_state_digest)
                     );
-                    assert!(!args.force && args.consumer_released && args.age24_fence.is_none());
+                    assert!(!args.force && args.consumer_released);
+                    assert_eq!(args.age24_fence, Some(binding(c).age24_fence));
                 } else {
                     assert!(result.get("arguments").is_none() && result.get("name").is_none());
                 }

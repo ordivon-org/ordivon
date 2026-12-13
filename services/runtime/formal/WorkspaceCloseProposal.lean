@@ -65,10 +65,10 @@ def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "output")
   let mut rows := #[]
   for v in [false, true] do
-    for c in [:9] do
-      for r in [:9] do
-        let current := if c = 8 then none else some c
-        let intent := if r = 8 then Intent.inspect else Intent.released r
+    for c in [:33] do
+      for r in [:33] do
+        let current := if c = 32 then none else some c
+        let intent := if r = 32 then Intent.inspect else Intent.released r
         let kind := match WorkspaceCloseProposal.decide v current intent with
           | .hidden => "not_visible"
           | .blocked => "blocked"

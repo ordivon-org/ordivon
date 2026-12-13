@@ -57,6 +57,58 @@ pub(super) fn require_recent_pg_job_consumer_continuation(
 // Durable admission generation persists even when terminal Job rows are pruned.
 use universal::WorkspaceAge24Fence;
 
+// One native witness query for the authoritative close and advisory proposal.
+pub(super) const WORKSPACE_ACTIVITY_SQL: &str =
+    "SELECT COALESCE(g.generation,0), g.last_created_at_ms,
+                        FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint,
+                        (SELECT COUNT(*)::bigint FROM jobs WHERE workspace_id=$1),
+                        (SELECT MAX(created_at_ms) FROM jobs WHERE workspace_id=$1)
+                   FROM (SELECT $1::text AS workspace_id) w
+                   LEFT JOIN workspace_job_activity g USING(workspace_id)";
+
+pub(super) struct WorkspaceActivityObservation {
+    generation: i64,
+    last_created_ms: Option<i64>,
+    server_now_ms: i64,
+}
+
+impl WorkspaceActivityObservation {
+    pub(super) fn from_row(row: &postgres::Row, offset: usize) -> RuntimeResult<Self> {
+        let generation: i64 = row.get(offset);
+        let last: Option<i64> = row.get(offset + 1);
+        let now: i64 = row.get(offset + 2);
+        let job_count: i64 = row.get(offset + 3);
+        let latest_job: Option<i64> = row.get(offset + 4);
+        if generation < 0
+            || (generation == 0) != last.is_none()
+            || last.is_some_and(|t| t < 0)
+            || now < 0
+            || generation < job_count
+            || latest_job.is_some_and(|t| last.is_none_or(|g| g < t))
+        {
+            return Err(RuntimeError::new(
+                RuntimeErrorCode::WorkspaceStateMismatch,
+                "missing or inconsistent durable Workspace admission generation",
+                Some("age24Fence"),
+                false,
+            ));
+        }
+        Ok(Self {
+            generation,
+            last_created_ms: last,
+            server_now_ms: now,
+        })
+    }
+
+    pub(super) fn fence(&self, created_ms: u128) -> WorkspaceAge24Fence {
+        WorkspaceAge24Fence {
+            created_ms,
+            activity_generation: self.generation,
+            last_created_ms: self.last_created_ms,
+        }
+    }
+}
+
 const WORKSPACE_AGE_24H_MS: u128 = 86_400_000;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -190,50 +242,29 @@ impl PgRuntime {
         // Job admission, not from the earlier external scan.
         let age_observed = if age24.is_some() {
             let row = tx
-                .query_one(
-                    "SELECT COALESCE(g.generation,0), g.last_created_at_ms,
-                        FLOOR(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint,
-                        (SELECT COUNT(*)::bigint FROM jobs WHERE workspace_id=$1),
-                        (SELECT MAX(created_at_ms) FROM jobs WHERE workspace_id=$1)
-                   FROM (SELECT $1::text AS workspace_id) w
-                   LEFT JOIN workspace_job_activity g USING(workspace_id)",
-                    &[&request.workspace_id],
-                )
+                .query_one(WORKSPACE_ACTIVITY_SQL, &[&request.workspace_id])
                 .map_err(io)?;
-            let generation: i64 = row.get(0);
-            let last: Option<i64> = row.get(1);
-            let now: i64 = row.get(2);
-            let job_count: i64 = row.get(3);
-            let latest_job: Option<i64> = row.get(4);
-            if generation < job_count || latest_job.is_some_and(|t| last.is_none_or(|g| g < t)) {
-                return Err(RuntimeError::new(
-                    RuntimeErrorCode::WorkspaceStateMismatch,
-                    "missing or inconsistent durable Workspace admission generation",
-                    Some("age24Fence"),
-                    false,
-                ));
-            }
-            Some((generation, last, now))
+            Some(WorkspaceActivityObservation::from_row(&row, 0)?)
         } else {
             None
         };
         let check = |created_ms: u128| {
-            if let (Some(expected), Some((generation, latest, now))) = (age24, &age_observed) {
-                let observed = WorkspaceAge24Fence {
-                    created_ms,
-                    activity_generation: *generation,
-                    last_created_ms: *latest,
-                };
-                check_age24(expected, &observed, *now, request.consumer_released).map_err(
-                    |reason| {
-                        universal::UniversalExecError::new(
-                            universal::UniversalExecErrorCode::RevisionMismatch,
-                            format!("age-qualified retirement rejected: {reason:?}"),
-                            Some("workspaceId"),
-                            true,
-                        )
-                    },
-                )?;
+            if let (Some(expected), Some(activity)) = (age24, &age_observed) {
+                let observed = activity.fence(created_ms);
+                check_age24(
+                    expected,
+                    &observed,
+                    activity.server_now_ms,
+                    request.consumer_released,
+                )
+                .map_err(|reason| {
+                    universal::UniversalExecError::new(
+                        universal::UniversalExecErrorCode::RevisionMismatch,
+                        format!("age-qualified retirement rejected: {reason:?}"),
+                        Some("workspaceId"),
+                        true,
+                    )
+                })?;
             }
             Ok(())
         };

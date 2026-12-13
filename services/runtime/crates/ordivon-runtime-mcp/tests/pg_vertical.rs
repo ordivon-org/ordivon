@@ -178,6 +178,18 @@ impl Fixture {
             ordinary_contained_only: false,
         }
     }
+    fn install_workspace_activity(&mut self) {
+        self.db
+            .batch_execute(include_str!(
+                "../../ordivon-runtime-core/sql/pg_workspace_activity_generation_r1.sql"
+            ))
+            .unwrap();
+        self.db
+            .batch_execute(
+                "GRANT SELECT, INSERT, UPDATE ON fresh.workspace_job_activity TO runtime_app",
+            )
+            .unwrap();
+    }
     fn endpoint(&mut self) -> String {
         self.endpoint_for_principal("pg-consumer")
     }
@@ -3400,6 +3412,7 @@ fn pg_input_key_selection_is_not_admission() {
 #[ignore = "launches an isolated native PostgreSQL cluster and real Git worktree"]
 fn pg_workspace_get_is_evidence_not_a_close_permit() {
     let mut fixture = Fixture::new();
+    fixture.install_workspace_activity();
     let repo = fixture.repo();
     fs::write(repo.join(".git/info/exclude"), "delivery.bin\ntarget/\n").unwrap();
     let endpoint = fixture.endpoint();
@@ -3477,13 +3490,22 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
     let needs = inspect(&endpoint, preview.clone());
     assert_eq!(needs["kind"], "requires_consumer_release", "{needs}");
     assert!(needs.get("arguments").is_none());
-    for key in ["workspaceId", "createdAtMs", "sourceStateDigest"] {
+    for key in ["workspaceId", "sourceStateDigest"] {
         assert_eq!(needs["binding"][key], clean[key]);
     }
+    assert_eq!(
+        needs["binding"]["age24Fence"],
+        json!({
+            "createdMs": clean["createdAtMs"], "activityGeneration": 0, "lastCreatedMs": null
+        })
+    );
     let released = json!({"kind":"released_exact_source","binding":needs["binding"]});
     for (key, other) in [
         ("workspaceId", json!("ws-other")),
-        ("createdAtMs", json!(1)),
+        (
+            "age24Fence",
+            json!({"createdMs":1,"activityGeneration":0,"lastCreatedMs":null}),
+        ),
         (
             "sourceStateDigest",
             json!(format!("sha256:{}", "e".repeat(64))),
@@ -3494,8 +3516,8 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
         assert_eq!(inspect(&endpoint, stale), json!({"kind":"stale_binding"}));
     }
     for invalid in [
-        json!({"kind":"released_exact_source","binding":{"workspaceId":id,"createdAtMs":1,"sourceStateDigest":"invalid"}}),
-        json!({"kind":"released_exact_source","binding":{"workspaceId":"","createdAtMs":1,"sourceStateDigest":clean["sourceStateDigest"]}}),
+        json!({"kind":"released_exact_source","binding":{"workspaceId":id,"age24Fence":{"createdMs":1,"activityGeneration":0,"lastCreatedMs":null},"sourceStateDigest":"invalid"}}),
+        json!({"kind":"released_exact_source","binding":{"workspaceId":"","age24Fence":{"createdMs":1,"activityGeneration":0,"lastCreatedMs":null},"sourceStateDigest":clean["sourceStateDigest"]}}),
         Value::Null,
         json!({"kind":"released_exact_source"}),
         json!({"kind":"inspect","force":true}),
@@ -3520,7 +3542,7 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
     assert_eq!(
         request,
         json!({"schemaVersion":1,"workspaceId":id,"consumerReleased":true,"force":false,
-                         "expectedSourceStateDigest":clean["sourceStateDigest"]})
+                         "expectedSourceStateDigest":clean["sourceStateDigest"], "age24Fence":needs["binding"]["age24Fence"]})
     );
     let output = fixture
         .root
@@ -3577,6 +3599,155 @@ fn pg_workspace_get_is_evidence_not_a_close_permit() {
         proposal["arguments"].clone(),
     );
     assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
+}
+
+#[test]
+#[ignore = "requires disposable PG18 and native Runner"]
+fn pg_workspace_close_proposal_rechecks_settled_activity() {
+    let mut fixture = Fixture::new();
+    fixture.host_visible_test_runner = true;
+    fixture.install_workspace_activity();
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let id = "ws-close-proposal-activity";
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":id,"sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let get = |intent: Value| {
+        let r = call(
+            &endpoint,
+            "workspace.get",
+            json!({"workspaceId":id,"closeIntent":intent}),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        r["structuredContent"].clone()
+    };
+    let inspect = || get(json!({"kind":"inspect"}));
+    let before = inspect();
+    assert_eq!(before["closeProposal"]["kind"], "requires_consumer_release");
+    let release =
+        |b: &Value| json!({"kind":"released_exact_source","binding":b["closeProposal"]["binding"]});
+    let original = get(release(&before));
+    assert_eq!(original["closeProposal"]["kind"], "proposed");
+    let old_args = original["closeProposal"]["arguments"].clone();
+    let job = call(
+        &endpoint,
+        "workspace.exec",
+        json!({
+            "clientRequestId":"post-proposal-new-activity",
+            "execution":{"workspaceId":id,"executable":"/usr/bin/printf",
+                         "args":["isolated-activity"],"cwdRelative":".","timeoutMs":20000},
+            "waitMs":10000
+        }),
+    );
+    assert_ne!(job["isError"], true, "{job}");
+    let job_id = job["structuredContent"]["jobId"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = call(
+            &endpoint,
+            "job.observe",
+            json!({"jobId":job_id,"waitMs":1000}),
+        );
+        assert_ne!(r["isError"], true, "{r}");
+        if r["structuredContent"]["executionTerminal"] == true {
+            assert_eq!(
+                r["structuredContent"]["executionDisposition"], "succeeded",
+                "{r}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{r}");
+    }
+    let after = inspect();
+    assert_eq!(after["sourceStateDigest"], before["sourceStateDigest"]);
+    assert_eq!(after["activeJobIds"], json!([]));
+    let prior_fence = &before["closeProposal"]["binding"]["age24Fence"];
+    let next_fence = &after["closeProposal"]["binding"]["age24Fence"];
+    assert_eq!(prior_fence["activityGeneration"], 0);
+    assert_eq!(next_fence["activityGeneration"], 1);
+    assert_eq!(next_fence["createdMs"], prior_fence["createdMs"]);
+    assert!(next_fence["lastCreatedMs"].as_u64().is_some());
+    let row=fixture.db.query_one(
+        "SELECT generation,last_created_at_ms FROM fresh.workspace_job_activity WHERE workspace_id=$1",
+        &[&id]
+    ).unwrap();
+    assert_eq!(next_fence["activityGeneration"], row.get::<_, i64>(0));
+    assert_eq!(next_fence["lastCreatedMs"], row.get::<_, i64>(1));
+
+    let worktree = fixture.root.join("store/workspaces").join(id);
+    assert!(worktree.is_dir());
+    let outcome = call(&endpoint, "workspace.close", old_args.clone());
+    assert_eq!(
+        outcome["isError"], true,
+        "the old proposal must not cover newly settled activity: {outcome}"
+    );
+    assert!(
+        worktree.is_dir(),
+        "stale proposal must preserve the physical workspace"
+    );
+    assert_eq!(
+        get(release(&before))["closeProposal"]["kind"],
+        "stale_binding"
+    );
+    let fresh = get(release(&after));
+    assert_eq!(fresh["closeProposal"]["kind"], "proposed");
+    let args = fresh["closeProposal"]["arguments"].clone();
+    let removed = call(&endpoint, "workspace.close", args.clone());
+    assert_eq!(
+        removed["structuredContent"]["closureDisposition"], "removed",
+        "{removed}"
+    );
+    assert!(!worktree.exists());
+    let replay = call(&endpoint, "workspace.close", args);
+    assert_eq!(
+        replay["structuredContent"]["closureDisposition"], "already_closed",
+        "{replay}"
+    );
+    let stale = call(&endpoint, "workspace.close", old_args);
+    assert_eq!(stale["isError"], true, "{stale}");
+}
+
+#[test]
+#[ignore = "launches an isolated native PostgreSQL cluster and real Git worktree"]
+fn pg_workspace_action_intent_requires_durable_activity() {
+    let mut fixture = Fixture::new();
+    let repo = fixture.repo();
+    let endpoint = fixture.endpoint();
+    let id = "ws-no-activity-projection";
+    let opened = call(
+        &endpoint,
+        "workspace.open",
+        json!({"workspaceId":id,"sourceRepo":repo,"sourceRevision":"HEAD"}),
+    );
+    assert_ne!(opened["isError"], true, "{opened}");
+    let read = || call(&endpoint, "workspace.get", json!({"workspaceId":id}));
+    let inspect = || {
+        call(
+            &endpoint,
+            "workspace.get",
+            json!({"workspaceId":id,"closeIntent":{"kind":"inspect"}}),
+        )
+    };
+    let prior = read();
+    assert_ne!(prior["isError"], true, "{prior}");
+    let missing = inspect();
+    assert_eq!(
+        missing["isError"], true,
+        "missing witness must not manufacture a proposal: {missing}"
+    );
+    assert!(fixture.root.join("store/workspaces").join(id).is_dir());
+    fixture.install_workspace_activity();
+    let observed = inspect();
+    assert_ne!(observed["isError"], true, "{observed}");
+    assert_eq!(
+        observed["structuredContent"]["closeProposal"]["kind"],
+        "requires_consumer_release"
+    );
+    assert_eq!(read()["structuredContent"], prior["structuredContent"]);
 }
 
 #[test]
@@ -3804,7 +3975,8 @@ check(dict(base, deferredCloseChecks=checks[::-1]), True)
 inp = json.loads(sys.argv[2])
 Draft202012Validator.check_schema(inp)
 request = Draft202012Validator(inp)
-binding = {k:base[k] for k in ("workspaceId","createdAtMs","sourceStateDigest")}
+binding = {k:base[k] for k in ("workspaceId","sourceStateDigest")}
+binding["age24Fence"] = dict(createdMs=base["createdAtMs"], activityGeneration=0, lastCreatedMs=None)
 release = dict(kind="released_exact_source", binding=binding)
 read = dict(workspaceId="ws-a")
 request.validate(read)
@@ -3812,11 +3984,12 @@ request.validate(dict(read, closeIntent={"kind":"inspect"}))
 request.validate(dict(read, closeIntent=release))
 for malformed in (None, {}, {"kind":"released_exact_source"}, dict(release, force=True),
                   dict(release, binding=dict(binding, sourceStateDigest="invalid")),
-                  dict(release, binding=dict(binding, createdAtMs=-1))):
+                  dict(release, binding=dict(binding, age24Fence=dict(binding["age24Fence"], createdMs=-1))),
+                  dict(release, binding=dict(binding, age24Fence=dict(binding["age24Fence"], activityGeneration=1)))):
     assert not request.is_valid(dict(read, closeIntent=malformed)), malformed
 
 args = dict(schemaVersion=1,workspaceId="ws-a",force=False,consumerReleased=True,
-            expectedSourceStateDigest=binding["sourceStateDigest"])
+            expectedSourceStateDigest=binding["sourceStateDigest"], age24Fence=binding["age24Fence"])
 proposed = dict(kind="proposed", name="workspace.close", arguments=args)
 needs = dict(kind="requires_consumer_release",binding=binding)
 obstructed = blocked(base,["held_claim"])
