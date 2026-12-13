@@ -956,3 +956,63 @@ theorem positive_agreement {F : Type} (a b : B) (effects : List Effect)
 #print axioms positive_agreement
 
 end OrdivonR21.ObservationBoundary.Readback.Qualification
+
+namespace OrdivonR21.ObservationBoundary.WheelRoot
+
+open SemanticQueryKey Readback
+
+-- One expected digest for each declared, non-relocated member of the wheel.
+-- A missing installed member cannot contribute positive evidence.
+def compareRoot {Path Digest : Type} [DecidableEq Digest]
+    (metadata : Standing) (comparable : Bool)
+    (members : List (Path × Digest)) (installed : Path → Option Digest) : Standing :=
+  if !comparable then .unsupported
+  else if metadata ≠ .supported then metadata
+  else if members.isEmpty then .unknown
+  else if members.all (fun m => decide (installed m.1 = some m.2)) then .supported
+  else .refuted
+
+theorem supported_iff {P D : Type} [DecidableEq D]
+    (s : Standing) (ok : Bool) (ms : List (P × D)) (actual : P → Option D) :
+    compareRoot s ok ms actual = .supported ↔
+      ok = true ∧ s = .supported ∧ ms ≠ [] ∧ ∀ m ∈ ms, actual m.1 = some m.2 := by
+  cases ok <;> cases s <;> by_cases h : ms = [] <;>
+    simp [compareRoot, h, List.all_eq_true]
+
+theorem missing_blocks {P D : Type} [DecidableEq D]
+    {ms : List (P × D)} {m : P × D} {actual : P → Option D}
+    (member : m ∈ ms) (missing : actual m.1 = none) :
+    compareRoot .supported true ms actual ≠ .supported := by
+  intro supported
+  have h := ((supported_iff _ _ _ _).mp supported).2.2.2 m member
+  rw [missing] at h
+  cases h
+
+structure Sample where
+  version : Nat
+  member : Nat
+  consumed : Bool
+
+def bytes (s : Sample) := (s.version, s.member)
+
+def witness (s : Sample) :=
+  compareRoot .supported true [(0, 1)] (fun _ => some s.member)
+
+theorem version_loses_content :
+    ¬ Adequate Sample.version witness := by
+  intro h
+  have bad : Standing.supported = .refuted := h ⟨1, 1, false⟩ ⟨1, 2, false⟩ rfl
+  cases bad
+
+theorem bytes_lose_consumption :
+    ¬ Adequate bytes Sample.consumed := by
+  intro h
+  have bad : true = false := h ⟨1, 1, true⟩ ⟨1, 1, false⟩ rfl
+  cases bad
+
+#print axioms supported_iff
+#print axioms missing_blocks
+#print axioms version_loses_content
+#print axioms bytes_lose_consumption
+
+end OrdivonR21.ObservationBoundary.WheelRoot
