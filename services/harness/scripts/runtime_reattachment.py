@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from http.client import IncompleteRead
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, TypedDict, cast, get_args
 
@@ -149,6 +149,9 @@ class BoundOutput:
     expected_digest: str
     size: int
     outcome: Literal["succeeded", "failed"]
+    created_at_ms: int
+    source_revision: str | None
+    exit_code: int
 
 
 class ReattachmentError(RuntimeError):
@@ -167,6 +170,8 @@ class ReattachmentError(RuntimeError):
         self.recovery: OwnerRecovery | None = None
         self.candidate = candidate
         self.request: RequestRef | None = None
+        self.submission: SubmissionRef | None = None
+        self.inspection: dict[str, Any] | None = None
         self.owner = "ordivon-runtime"
         self.operation = "resume.stdout"
 
@@ -198,6 +203,13 @@ class ReattachmentError(RuntimeError):
                         "arguments": {**self.request.as_dict(), "limit": 2},
                     }
                 ]
+        if self.submission is not None:
+            result["submission"] = self.submission.as_dict()
+            result["nextChecks"] = []
+            if self.reason in ("unsettled", "response_lost") and self.inspection is not None:
+                result["nextChecks"] = [
+                    {"tool": "job.get", "effect": "read", "arguments": self.inspection}
+                ]
         if self.candidate is not None:
             result["candidateJobId"] = self.candidate
         if self.recovery:
@@ -217,6 +229,22 @@ def _reject(tool: Tool, error: object, *, complete: bool = True) -> Reattachment
     return rejected
 
 
+def response_lost(exc: Exception) -> bool:
+    if isinstance(exc, HTTPError) or hasattr(exc, "tool_name") or hasattr(exc, "error"):
+        return False
+    transport = exc.reason if isinstance(exc, URLError) else exc
+    return isinstance(
+        transport,
+        (
+            TimeoutError,
+            ConnectionResetError,
+            BrokenPipeError,
+            IncompleteRead,
+            ConnectionAbortedError,
+        ),
+    )
+
+
 def _call(client: RuntimeClient, tool: Tool, args: dict[str, Any]) -> dict[str, Any]:
     try:
         reply = client.call_tool(tool, args)
@@ -229,17 +257,7 @@ def _call(client: RuntimeClient, tool: Tool, args: dict[str, Any]) -> dict[str, 
                 getattr(exc, "error", None),
                 complete=getattr(exc, "error_envelope_complete", False) is True,
             ) from None
-        transport = exc.reason if isinstance(exc, URLError) else exc
-        if isinstance(
-            transport,
-            (
-                TimeoutError,
-                ConnectionResetError,
-                BrokenPipeError,
-                IncompleteRead,
-                ConnectionAbortedError,
-            ),
-        ):
+        if response_lost(exc):
             raise ReattachmentError(tool, "response_lost", "response") from None
         raise ReattachmentError(tool, "unavailable", "response") from None
     if not isinstance(reply, dict) or ("error" in reply and len(reply) != 1):
@@ -259,12 +277,7 @@ def _match(tool: Tool, record: object, expected: dict[str, Any]) -> None:
             raise ReattachmentError(tool, "conflict", key)
 
 
-def _lookup(
-    client: RuntimeClient,
-    ref: RequestRef,
-    prior: SubmissionRef | None,
-    page_bytes: int = 0,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+def _candidate(client: RuntimeClient, ref: RequestRef) -> str:
     listing = _call(client, "job.list", {**ref.as_dict(), "limit": 2})
     rows = listing.get("jobs")
     if not isinstance(rows, list) or "nextCursor" not in listing:
@@ -274,36 +287,14 @@ def _lookup(
     if not rows:
         raise ReattachmentError("job.list", "missing", "jobs")
     row = rows[0]
-    _match("job.list", row, prior.as_dict() if prior else ref.as_dict())
+    _match("job.list", row, ref.as_dict())
     if not identity(row.get("jobId")) or not digest(row.get("operationDigest")):
         raise ReattachmentError("job.list", "invalid", "binding")
     if type(row.get("createdAtMs")) is not int or row["createdAtMs"] < 0:
         raise ReattachmentError("job.list", "invalid", "createdAtMs")
     if row.get("sourceRevision") is not None and not identity(row["sourceRevision"]):
         raise ReattachmentError("job.list", "invalid", "sourceRevision")
-    args = {"jobId": row["jobId"], "eventLimit": 1}
-    if prior:
-        if not (
-            row.get("executionTerminal") is True
-            and row.get("resultAvailable") is True
-            and row.get("deliveryDisposition") == "committed"
-            and row.get("recoveryRequired") is False
-        ):
-            raise ReattachmentError("job.list", "unsettled", "delivery")
-        args["artifactRead"] = {"kind": "stdout", "maxBytes": page_bytes}
-    inspection = _call(client, "job.get", args)
-    common = {
-        **ref.as_dict(),
-        "jobId": row["jobId"],
-        "operationDigest": row["operationDigest"],
-        "createdAtMs": row["createdAtMs"],
-    }
-    if "sourceRevision" in row:
-        common["sourceRevision"] = row["sourceRevision"]
-    elif isinstance(inspection.get("job"), dict) and "sourceRevision" in inspection["job"]:
-        raise ReattachmentError("job.list", "missing", "sourceRevision")
-    _match("job.get", inspection.get("job"), common)
-    return row, inspection
+    return row["jobId"]
 
 
 def submit_once(
@@ -323,9 +314,9 @@ def submit_once(
         except ReattachmentError as error:
             if on_response_loss != "lookup" or error.reason != "response_lost":
                 raise
-            row, _ = _lookup(client, ref, None)
+            candidate = _candidate(client, ref)
             raise ReattachmentError(
-                "job.get", "request_only", "originalSubmission", candidate=row["jobId"]
+                "job.list", "request_only", "originalSubmission", candidate=candidate
             ) from None
         _match("workspace.exec", reply, {k: v for k, v in ref.as_dict().items() if k in reply})
         if "operationDigest" in reply and (
@@ -352,70 +343,86 @@ def inspect_stdout(
 ) -> BoundOutput:
     if not isinstance(prior, SubmissionRef):
         raise ValueError("original submission required")
+    if type(page_bytes) is not int or not 4 <= page_bytes <= 4 * 1024 * 1024:
+        raise ValueError("invalid artifactRead.maxBytes")
+    if type(byte_limit) is not int or byte_limit < 1:
+        raise ValueError("invalid artifact byte limit")
+    args = {
+        "jobId": prior.job_id,
+        "eventLimit": 1,
+        "artifactRead": {"kind": "stdout", "maxBytes": page_bytes},
+    }
     try:
-        row, inspection = _lookup(client, prior.request, prior, page_bytes)
-        return _bind(prior, row, inspection, page_bytes, byte_limit)
+        inspection = _call(client, "job.get", args)
+        return _bind(prior, inspection, page_bytes, byte_limit)
     except ReattachmentError as blocked:
         blocked.request = prior.request
+        blocked.submission = prior
+        blocked.inspection = args
         raise
 
 
 def _bind(
     prior: SubmissionRef,
-    row: dict[str, Any],
     inspection: dict[str, Any],
     page_bytes: int,
     byte_limit: int,
 ) -> BoundOutput:
-    outcome = row.get("executionDisposition")
-    exit_code = row.get("exitCode")
-    if (
-        outcome not in ("succeeded", "failed")
-        or type(exit_code) is not int
-        or (exit_code == 0) != (outcome == "succeeded")
-    ):
-        raise ReattachmentError("job.list", "conflict", "executionDisposition")
-    attempt = row.get("attemptId")
-    count = row.get("artifactCount")
-    if not identity(attempt) or type(count) is not int or count < 1:
-        raise ReattachmentError("job.list", "invalid", "attempt")
-    _match(
-        "job.list",
-        row,
-        {
-            "status": outcome,
-            "attemptState": outcome,
-            "semanticCompletionEvaluated": False,
-            "desiredState": "run",
-            "artifactsAvailable": True,
-        },
-    )
+    _match("job.get", inspection, {"schemaVersion": 2})
+    job = inspection.get("job")
     _match(
         "job.get",
-        inspection["job"],
-        {
-            "resolution": outcome,
-            "mechanicallyConverged": True,
-            "semanticCompletionEvaluated": False,
-            "desiredState": "run",
-        },
+        job,
+        {**prior.as_dict(), "desiredState": "run", "semanticCompletionEvaluated": False},
     )
-    _match("job.get", inspection, {"attemptsTruncated": False})
+    created = job.get("createdAtMs")
+    revision = job.get("sourceRevision")
+    if type(created) is not int or created < 0:
+        raise ReattachmentError("job.get", "invalid", "createdAtMs")
+    if revision is not None and not identity(revision):
+        raise ReattachmentError("job.get", "invalid", "sourceRevision")
+    if type(job.get("mechanicallyConverged")) is not bool:
+        raise ReattachmentError("job.get", "invalid", "mechanicallyConverged")
+    if not job["mechanicallyConverged"] or job.get("resolution") is None:
+        raise ReattachmentError("job.get", "unsettled", "delivery")
+    outcome = job["resolution"]
+    if outcome not in ("succeeded", "failed"):
+        raise ReattachmentError("job.get", "unavailable", "resolution")
+    # PG v2 always projects the qualified attempt. The flag concerns other attempts.
+    if type(inspection.get("attemptsTruncated")) is not bool:
+        raise ReattachmentError("job.get", "invalid", "attemptsTruncated")
     attempts = inspection.get("attempts")
-    if not isinstance(attempts, list) or not all(
-        isinstance(a, dict) and identity(a.get("attemptId")) for a in attempts
-    ):
+    if not isinstance(attempts, list):
         raise ReattachmentError("job.get", "invalid", "attempts")
-    current = [a for a in attempts if a["attemptId"] == attempt]
-    if len(current) != 1:
-        raise ReattachmentError("job.get", "ambiguous" if current else "missing", "attemptId")
-    _match(
-        "job.get", current[0], {"state": outcome, "resultAvailable": True, "exitCode": exit_code}
-    )
+    if len(attempts) != 1:
+        raise ReattachmentError("job.get", "ambiguous" if attempts else "missing", "attempts")
+    current = attempts[0]
+    _match("job.get", current, {"state": outcome, "reservationState": "released"})
+    # PgSettlement.result_available() is exactly delivery() == Committed.
+    if current.get("resultAvailable") is not True:
+        raise ReattachmentError(
+            "job.get",
+            "unavailable" if current.get("resultAvailable") is False else "invalid",
+            "resultAvailable",
+        )
+    attempt = current.get("attemptId")
+    if not identity(attempt):
+        raise ReattachmentError("job.get", "invalid", "attemptId")
+    exit_code = current.get("exitCode")
+    if type(exit_code) is not int or (exit_code == 0) != (outcome == "succeeded"):
+        raise ReattachmentError("job.get", "conflict", "exitCode")
     inventory = inspection.get("artifacts")
-    _match("job.get", inventory, {"count": count})
-    if not isinstance(inventory.get("byKind"), dict):
-        raise ReattachmentError("job.get", "invalid", "byKind")
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("byKind"), dict):
+        raise ReattachmentError("job.get", "invalid", "artifacts")
+    count, selected_count = inventory.get("count"), current.get("artifactCount")
+    if (
+        type(count) is not int
+        or type(selected_count) is not int
+        or not 1 <= selected_count <= count
+    ):
+        raise ReattachmentError("job.get", "invalid", "artifactCount")
+    if not inspection["attemptsTruncated"] and selected_count != count:
+        raise ReattachmentError("job.get", "conflict", "artifactCount")
     proposal = inspection.get("artifactRead")
     if not isinstance(proposal, dict):
         raise ReattachmentError("job.get", "missing", "artifactRead")
@@ -442,4 +449,14 @@ def _bind(
         or not digest(args["expectedDigest"])
     ):
         raise ReattachmentError("job.get", "invalid", "arguments")
-    return BoundOutput(prior, attempt, args["artifactId"], args["expectedDigest"], size, outcome)
+    return BoundOutput(
+        prior,
+        attempt,
+        args["artifactId"],
+        args["expectedDigest"],
+        size,
+        outcome,
+        created,
+        revision,
+        exit_code,
+    )
