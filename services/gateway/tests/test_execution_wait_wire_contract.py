@@ -379,3 +379,97 @@ def test_read_proposal_rejects_unknown_keys_without_echo_or_owner_io():
             assert not owner.calls
 
     asyncio.run(run())
+
+
+def test_artifact_proposal_needs_complete_consistent_unambiguous_inventory():
+    class Status:
+        async def call_tool(self, owner_id, tool_name, arguments):
+            assert tool_name == "runtime.describe"
+            return {"schemaVersion": 1, "node": {"nodeId": owner_id}, "targets": []}
+
+    async def run():
+        async with Client(build_server(GatewayService(Status())), raise_exceptions=False) as client:
+            q = {
+                "visibleActions": ["artifact.read"],
+                "predicate": "artifact.bytes_retrievable",
+                "effectBudget": ["read"],
+            }
+            receipt = {
+                "kind": "ordivon.gateway-execution-observation",
+                "schema_version": 1,
+                "capability": "execution.linux",
+                "request_id": "original",
+                "owner_id": "runtime.linux",
+                "operation_ref": "ordivon-exec:v1:runtime.linux:job-one",
+                "native_id": "job-one",
+                "state": "succeeded",
+                "terminal": True,
+                "artifact_ids": ["one"],
+                "artifact_count": 1,
+                "artifacts_available": True,
+                "artifact_projection_complete": True,
+            }
+
+            async def choose(src, **patch):
+                output = await client.call_tool(
+                    "capability.inquire",
+                    {"capability": "artifact.runtime", "readQuery": q | {"receipt": src} | patch},
+                )
+                assert not output.is_error
+                return output.structured_content["readSelection"]
+
+            auto = await choose(receipt)
+            args = {
+                "capability": "execution.linux",
+                "requestId": "original",
+                "operationRef": receipt["operation_ref"],
+                "artifactId": "one",
+            }
+            assert auto["proposal"] == {"name": "artifact.read", "arguments": args}
+            many = receipt | {"artifact_ids": ["two", "one"], "artifact_count": 2}
+            assert (await choose(many, artifactId="one"))["proposal"] == auto["proposal"]
+            for src, issue in [
+                (many, "ambiguous"),
+                (
+                    receipt
+                    | {"artifact_count": 0, "artifact_ids": [], "artifacts_available": False},
+                    "empty",
+                ),
+                (many | {"artifact_ids": ["one", "one"]}, "incomplete"),
+                (receipt | {"artifact_count": 2}, "incomplete"),
+                (receipt | {"artifact_projection_complete": False}, "incomplete"),
+            ]:
+                result = await choose(src)
+                assert result["standing"] == "blocked" and not result.get("proposal")
+                assert result["blocked"][0]["bindingIssue"] == issue
+            assert (await choose(many, artifactId="foreign"))["blocked"][0]["invalidInputs"] == [
+                "artifactId"
+            ]
+            for bad_id in ["界" * 85 + "xx", "a\nb"]:
+                invalid = await choose(receipt | {"artifact_ids": [bad_id]})
+                assert invalid["blocked"][0]["invalidInputs"] == ["artifactId"]
+                explicit = await client.call_tool(
+                    "capability.inquire",
+                    {
+                        "capability": "artifact.runtime",
+                        "readQuery": q | {"arguments": args | {"artifactId": bad_id}},
+                    },
+                )
+                assert explicit.structured_content["readSelection"]["standing"] == "blocked"
+            assert (await choose(receipt | {"artifact_ids": ["界" * 85 + "x"]}))[
+                "standing"
+            ] == "unique"
+            for bad in [
+                receipt | {"schema_version": True},
+                receipt | {"terminal": "false"},
+                receipt | {"kind": "unknown"},
+                {k: v for k, v in receipt.items() if k != "kind"},
+                {k: v for k, v in receipt.items() if k != "schema_version"},
+            ]:
+                rejected = await client.call_tool(
+                    "capability.inquire",
+                    {"capability": "artifact.runtime", "readQuery": q | {"receipt": bad}},
+                )
+                assert rejected.is_error
+
+    asyncio.run(run())

@@ -312,7 +312,7 @@ def _artifact_resource_id(operation_ref: str, artifact_id: str) -> str:
     )
 
 
-def _validate_artifact_id(value: object) -> str:
+def validate_artifact_id(value: object) -> str:
     if not isinstance(value, str):
         raise CapabilityAuthorizationTargetError(
             "CAPABILITY_AUTHZ_TARGET_INVALID",
@@ -383,7 +383,7 @@ def resolve_authorization_target(
             "No Security authorization target is qualified for this artifact owner.",
         )
 
-    artifact_id = _validate_artifact_id(arguments.get("artifactId"))
+    artifact_id = validate_artifact_id(arguments.get("artifactId"))
     return CapabilityAuthorizationTarget(
         capability="artifact.runtime",
         resource_type="ordivon.runtime.artifact",

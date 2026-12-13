@@ -27,6 +27,7 @@ from .contracts import (
     ExecutionResolution,
     ReadArgumentQuery,
     ReadQuery,
+    ReadReceiptQuery,
     ReadSelection,
     RuntimeReleaseAdmission,
     RuntimeReleaseProjection,
@@ -66,6 +67,7 @@ from .security import (
 from .security import (
     verified_execution_request_id as _verified_execution_request_id,
 )
+from .security.authorization_targets import CapabilityAuthorizationTargetError, validate_artifact_id
 from .service import GatewayService
 from .transport.http import build_http_app
 from .transport.owner_error_projection import owner_error_result as _owner_error_result
@@ -111,6 +113,56 @@ def _closed_tool(fn, name: str, **options) -> Tool:
 
 
 def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool) -> list[Tool]:
+    async def execution_submit(
+        capability: str,
+        requestId: NonBlankId,
+        workspaceId: str,
+        executable: str,
+        args: list[str],
+        cwdRelative: str = ".",
+        context: str | dict[str, Any] | None = None,
+        env: dict[str, str] | None = None,
+        timeoutMs: int | None = None,
+        stdoutLimitBytes: int | None = None,
+        stderrLimitBytes: int | None = None,
+        authorityReferences: list[dict[str, Any]] | None = None,
+        budget: dict[str, Any] | None = None,
+        includeRequestId: StrictBool = False,
+        ctx: Context = None,
+    ) -> ExecutionReceipt:
+        """Submit one Owner operation. Preserve capability and requestId for reattachment.
+
+        Use capability.describe to discover current provider contexts. For
+        execution.linux and execution.harness, context is a provider-defined string
+        (not an object); for execution.windows, context may be a provider-defined
+        string or object. Optional budget is the native Runtime execution budget;
+        Runtime validates provider support and scheduling constraints. A receipt
+        is admission/observation, not business completion.
+        """
+        if require_http_execution_identity:
+            _require_http_execution_identity(ctx)
+        owner_request_id = _verified_execution_request_id(requestId, capability, ctx)
+        submitted = await _owner_boundary(
+            gateway.execution_submit(
+                capability=capability,
+                request_id=owner_request_id,
+                workspace_id=workspaceId,
+                executable=executable,
+                args=args,
+                cwd_relative=cwdRelative,
+                context=context,
+                env=env,
+                timeout_ms=timeoutMs,
+                stdout_limit_bytes=stdoutLimitBytes,
+                stderr_limit_bytes=stderrLimitBytes,
+                authority_references=authorityReferences,
+                budget=budget,
+            )
+        )
+        if includeRequestId and isinstance(submitted, ExecutionReceipt):
+            return submitted.model_copy(update={"request_id": requestId})
+        return submitted
+
     async def execution_resolve(
         capability: NonBlankId, requestId: NonBlankId, ctx: Context = None
     ) -> ExecutionResolution:
@@ -157,6 +209,7 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
         operationRef: OperationRef,
         eventLimit: StrictInt = 10,
         waitMs: ObservationWait = 0,
+        includeRequestId: StrictBool = False,
         requestId: NonBlankId = None,
         capability: NonBlankId = None,
         ctx: Context = None,
@@ -171,9 +224,12 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
             _require_http_execution_identity(ctx)
         validate_observation_wait(waitMs)
         await _qualify_gateway_operation_ref(gateway, operationRef, capability, requestId, ctx)
-        return await _owner_boundary(
+        observed = await _owner_boundary(
             gateway.execution_get(operationRef, event_limit=eventLimit, wait_ms=waitMs)
         )
+        if includeRequestId and isinstance(observed, ExecutionObservation):
+            return observed.model_copy(update={"request_id": requestId})
+        return observed
 
     async def artifact_read(
         operationRef: OperationRef,
@@ -220,7 +276,7 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
     async def capability_inquire(
         capability: str,
         verifyReadOnly: StrictBool = False,
-        readQuery: ReadQuery | ReadArgumentQuery | None = None,
+        readQuery: ReadQuery | ReadArgumentQuery | ReadReceiptQuery | None = None,
     ) -> CapabilityInquiryProjection:
         """Optionally re-observe read-only Owner state, never issue a business effect."""
         projection = await gateway.capability_inquire(
@@ -238,6 +294,11 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
                 invalid.update(
                     e["loc"][0] for e in exc.errors(include_input=False) if e["type"] != "missing"
                 )
+            if action == "artifact.read" and "artifactId" in arguments:
+                try:
+                    validate_artifact_id(arguments["artifactId"])
+                except CapabilityAuthorizationTargetError:
+                    invalid.add("artifactId")
             original = arguments.get("capability")
             if original is not None and "capability" not in invalid:
                 try:
@@ -285,6 +346,7 @@ def _bound_tools(gateway: GatewayService, require_http_execution_identity: bool)
         )
     return [
         *observations.values(),
+        _closed_tool(execution_submit, "execution.submit"),
         _closed_tool(execution_cancel, "execution.cancel"),
         _closed_tool(capability_inquire, "capability.inquire"),
     ]
@@ -398,53 +460,6 @@ def build_server(
         _require_http_execution_identity(ctx)
         scoped = _verified_execution_request_id(requestId, "runtime.release.linux", ctx)
         return await _owner_boundary(gateway.runtime_release_get(request_id=scoped))
-
-    @server.tool(name="execution.submit")
-    async def execution_submit(
-        capability: str,
-        requestId: NonBlankId,
-        workspaceId: str,
-        executable: str,
-        args: list[str],
-        cwdRelative: str = ".",
-        context: str | dict[str, Any] | None = None,
-        env: dict[str, str] | None = None,
-        timeoutMs: int | None = None,
-        stdoutLimitBytes: int | None = None,
-        stderrLimitBytes: int | None = None,
-        authorityReferences: list[dict[str, Any]] | None = None,
-        budget: dict[str, Any] | None = None,
-        ctx: Context = None,
-    ) -> ExecutionReceipt:
-        """Submit one Owner operation. Preserve capability and requestId for reattachment.
-
-        Use capability.describe to discover current provider contexts. For
-        execution.linux and execution.harness, context is a provider-defined string
-        (not an object); for execution.windows, context may be a provider-defined
-        string or object. Optional budget is the native Runtime execution budget;
-        Runtime validates provider support and scheduling constraints. A receipt
-        is admission/observation, not business completion.
-        """
-        if require_http_execution_identity:
-            _require_http_execution_identity(ctx)
-        owner_request_id = _verified_execution_request_id(requestId, capability, ctx)
-        return await _owner_boundary(
-            gateway.execution_submit(
-                capability=capability,
-                request_id=owner_request_id,
-                workspace_id=workspaceId,
-                executable=executable,
-                args=args,
-                cwd_relative=cwdRelative,
-                context=context,
-                env=env,
-                timeout_ms=timeoutMs,
-                stdout_limit_bytes=stdoutLimitBytes,
-                stderr_limit_bytes=stderrLimitBytes,
-                authority_references=authorityReferences,
-                budget=budget,
-            )
-        )
 
     register_host_tools(server, gateway, _owner_boundary, _owner_error_result)
 

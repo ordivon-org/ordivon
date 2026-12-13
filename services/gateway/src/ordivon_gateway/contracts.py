@@ -6,6 +6,8 @@ from typing import Annotated, Any, Literal, TypedDict, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, model_validator
 
+from .logic.execution_refs import EXECUTION_REF, format_execution_ref
+
 
 @dataclass(frozen=True)
 class CapabilityRoute:
@@ -456,7 +458,31 @@ class ReadArgumentQuery(_ReadConstraints):
 ReadAction = Annotated[StrictStr, Field(json_schema_extra={"enum": sorted(EXECUTION_READS)})]
 
 
+BindingIssue = Literal["absent", "ambiguous", "incomplete", "empty"]
+
+
+class InspectionArguments(StrictModel):
+    operationRef: str = Field(pattern=EXECUTION_REF.pattern)
+    requestId: str = Field(pattern=r"\S")
+    capability: str = Field(pattern=r"\S")
+
+
+class ArtifactArguments(InspectionArguments):
+    artifactId: str = Field(pattern=r"\S")
+
+
+class InspectionProposal(StrictModel):
+    name: Literal["execution.inspect"]
+    arguments: InspectionArguments
+
+
+class ArtifactProposal(StrictModel):
+    name: Literal["artifact.read"]
+    arguments: ArtifactArguments
+
+
 class BlockedRead(StrictModel):
+    bindingIssue: BindingIssue | None = Field(default=None, exclude_if=lambda v: v is None)
     action: ReadAction
     visibility: Literal["present", "absent"]
     missingInputs: tuple[ReadInput, ...]
@@ -506,6 +532,30 @@ def _selection_schema(schema: dict[str, Any]) -> None:
         }
         for action in EXECUTION_READS
     ]
+    schema["allOf"].append(
+        {
+            "if": {"required": ["proposal"], "properties": {"proposal": {"type": "object"}}},
+            "then": {
+                "properties": {
+                    "standing": {"const": "unique"},
+                    "scope": {"const": "verified_http_arguments_only"},
+                },
+                "required": ["scope"],
+            },
+        }
+    )
+    for action in ("execution.inspect", "artifact.read"):
+        schema["allOf"].append(
+            {
+                "if": {
+                    "required": ["proposal"],
+                    "properties": {
+                        "proposal": {"type": "object", "properties": {"name": {"const": action}}}
+                    },
+                },
+                "then": {"properties": {"matches": {"const": [action]}}},
+            }
+        )
 
 
 class ReadSelection(StrictModel):
@@ -516,10 +566,17 @@ class ReadSelection(StrictModel):
     standing: Literal["route_changed", "no_match", "blocked", "unique", "ambiguous"]
     matches: list[ReadAction]
     blocked: list[BlockedRead]
+    proposal: InspectionProposal | ArtifactProposal | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
     @model_validator(mode="after")
     def validate_partition(self) -> ReadSelection:
         lo, hi, bmin, bmax = _PARTITIONS[self.standing]
+        if self.proposal is not None and (
+            self.scope != "verified_http_arguments_only" or self.matches != [self.proposal.name]
+        ):
+            raise ValueError("proposal must match a unique value-checked read")
         names = [*self.matches, *(r.action for r in self.blocked)]
         if not (
             lo <= len(self.matches) <= hi
@@ -534,15 +591,22 @@ class ReadSelection(StrictModel):
     def select(
         cls,
         projection: CapabilityInquiryProjection,
-        query: ReadQuery | ReadArgumentQuery,
+        query: ReadQuery | ReadArgumentQuery | ReadReceiptQuery,
         validate: Callable[[str, dict], tuple[str, ...]] | None = None,
     ) -> ReadSelection:
         scope = "verified_http_shape_only"
-        if isinstance(query, ReadArgumentQuery):
+        args = None
+        issues = set()
+        issue = None
+        if isinstance(query, (ReadArgumentQuery, ReadReceiptQuery)):
             if validate is None:
                 raise ValueError("argument validation is unavailable")
             scope = "verified_http_arguments_only"
-            known = query.arguments.keys()
+            if isinstance(query, ReadReceiptQuery):
+                args, issues, issue = query.bind()
+            else:
+                args = query.arguments
+            known = args.keys()
         else:
             known = query.availableInputKeys
         if (
@@ -559,12 +623,10 @@ class ReadSelection(StrictModel):
                 continue
             missing = tuple(k for k in op.verifiedHttpRequires if k not in known)
             excess = tuple(e for e in op.effects if e not in query.effectBudget)
-            invalid = (
-                validate(check.action, query.arguments)
-                if isinstance(query, ReadArgumentQuery)
-                else ()
-            )
-            if check.action in visible and not missing and not excess and not invalid:
+            invalid = ()
+            if args is not None:
+                invalid = tuple(sorted(issues.union(validate(check.action, args))))
+            if check.action in visible and not missing and not excess and not invalid and not issue:
                 matches.append(check.action)
             else:
                 blocked.append(
@@ -573,6 +635,7 @@ class ReadSelection(StrictModel):
                         visibility="present" if check.action in visible else "absent",
                         missingInputs=missing,
                         invalidInputs=invalid,
+                        bindingIssue=issue,
                         excessEffects=excess,
                     )
                 )
@@ -583,7 +646,12 @@ class ReadSelection(StrictModel):
                 matches=[],
                 blocked=blocked,
             )
+        proposal = None
+        if isinstance(query, ReadReceiptQuery) and len(matches) == 1:
+            name = matches[0]
+            proposal = {"name": name, "arguments": args}
         return cls(
+            proposal=proposal,
             scope=scope,
             standing="unique" if len(matches) == 1 else "ambiguous",
             matches=matches,
@@ -736,6 +804,8 @@ class RuntimeReleaseAdmission(StrictModel):
 
 
 class ExecutionReceipt(StrictModel):
+    model_config = ConfigDict(strict=True)
+    request_id: StrictStr | None = Field(default=None, exclude_if=lambda v: v is None)
     schema_version: Literal[1] = 1
     kind: Literal["ordivon.gateway-execution-receipt"] = "ordivon.gateway-execution-receipt"
     operation_ref: str
@@ -748,6 +818,7 @@ class ExecutionReceipt(StrictModel):
 
 
 class ExecutionResolution(StrictModel):
+    model_config = ConfigDict(strict=True)
     schema_version: Literal[1] = 1
     kind: Literal["ordivon.gateway-execution-resolution"] = "ordivon.gateway-execution-resolution"
     request_id: str
@@ -807,6 +878,65 @@ class ExecutionObservation(ExecutionReceipt):
     artifact_count: int | None = None
     artifact_ids: list[str] = Field(default_factory=list)
     artifact_projection_complete: bool | None = None
+
+
+class ReadReceiptQuery(_ReadConstraints):
+    predicate: Literal["owner.job_snapshot_observed", "artifact.bytes_retrievable"]
+    receipt: ExecutionResolution | ExecutionObservation | ExecutionReceipt = Field(
+        discriminator="kind", json_schema_extra={"required": ["kind", "schema_version"]}
+    )
+    artifactId: StrictStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_source(cls, data):
+        if isinstance(data, dict):
+            receipt = data.get("receipt")
+            if isinstance(receipt, dict) and type(receipt.get("schema_version")) is not int:
+                raise ValueError("explicit integer receipt version required")
+        return data
+
+    def bind(self) -> tuple[dict[str, str], set[str], BindingIssue | None]:
+        source = self.receipt
+        args = {"capability": source.capability}
+        invalid = set()
+        if source.request_id is not None:
+            args["requestId"] = source.request_id
+        if isinstance(source, ExecutionResolution) and source.resolution != "found":
+            return args, invalid, source.resolution
+        if (
+            source.operation_ref is None
+            or not source.native_id
+            or source.operation_ref != format_execution_ref(source.owner_id, source.native_id)
+        ):
+            invalid.add("operationRef")
+        if source.operation_ref is not None:
+            args["operationRef"] = source.operation_ref
+        if self.predicate != "artifact.bytes_retrievable":
+            if self.artifactId is not None:
+                invalid.add("artifactId")
+            return args, invalid, None
+        if not isinstance(source, ExecutionObservation):
+            return args, invalid, "incomplete"
+        ids = source.artifact_ids
+        if (
+            source.artifact_projection_complete is not True
+            or source.artifact_count != len(ids)
+            or len(set(ids)) != len(ids)
+            or source.artifacts_available is not bool(ids)
+        ):
+            return args, invalid, "incomplete"
+        if not ids:
+            return args, invalid, "empty"
+        if self.artifactId is not None:
+            if self.artifactId not in ids:
+                invalid.add("artifactId")
+            args["artifactId"] = self.artifactId
+        elif len(ids) == 1:
+            args["artifactId"] = ids[0]
+        else:
+            return args, invalid, "ambiguous"
+        return args, invalid, None
 
 
 class ArtifactChunk(StrictModel):
