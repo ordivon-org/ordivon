@@ -83,12 +83,25 @@ def test_prospective_abstention_restart(tmp_path, monkeypatch):
         now[0] = x["nextMs"]
         prepare(tmp_path, now[0])
         assert loop.tick(db, tmp_path, eid, rev) == "SAMPLE"
-        assert loop.tick(db, tmp_path, eid, rev) == "COMPLETE"
+        assert loop.tick(db, tmp_path, eid, rev) == "RECOVER"
         y = loop.query(db, tmp_path, x["historyEntry"]["args"]["query"], rev)
         assert y["learning"]["closed"] == 3 and y["learning"]["pending"] == 1
         assert y["history"]["labels"]["decisionReceipt"] == x["receipt"]
         assert all(t["edge"]["count"] == 1 for t in y["last"]["adaptive"]["trials"])
         assert y["outcomes"] == {} and y["executionLedger"] is None
+        assert y["pendingWork"] == ["SHADOW_REPLAY"] and y["step"] == "RECOVER"
+        from psycopg.types.json import Jsonb
+
+        from ordivon_capital.research.perp_experiment import digest
+
+        rewritten = y["history"]["labels"]
+        rewritten["outcomes"][0]["sample"]["netBps"] = "9999"
+        db.execute(
+            "UPDATE public.research_flow_labels SET receipt=%s,body=%s WHERE experiment=%s",
+            (digest(rewritten), Jsonb(rewritten), eid),
+        )
+        with pytest.raises(ValueError, match="FLOW_LABEL_REWRITE"):
+            loop.query(db, tmp_path, x["resume"]["args"]["query"], rev)
         db.execute(
             "UPDATE public.research_flow_labels SET receipt=%s WHERE experiment=%s", ("0" * 64, eid)
         )

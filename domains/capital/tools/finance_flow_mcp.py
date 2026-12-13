@@ -197,6 +197,7 @@ class FlowStatus(Model):
     preview: ap.Panel | None
     learning: ap.Learning
     residuals: list[ap.Residual]
+    pendingWork: list[Literal["IOC_SETTLEMENT", "SHADOW_REPLAY", "RESIDUAL"]]
     strategyCredibility: Report
     eligibilityBasis: Literal["SELECT_ONLY_OR_LEGACY"] = "SELECT_ONLY_OR_LEGACY"
     outcomes: dict[str, int]

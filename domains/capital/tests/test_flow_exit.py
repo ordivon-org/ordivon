@@ -266,3 +266,30 @@ def test_pg_round_trip_after_restart(tmp_path, monkeypatch, sym):
         run(due["call"]["args"])
     with psycopg.connect(dsn, autocommit=True) as db:
         assert ledger.inspect_registration(db, h["opportunity"]) == original
+
+
+def test_no_decision_book_with_future_exchange_event():
+    report = attempt(
+        source(),
+        [],
+        NOW,
+        fault=lambda rows: rows[0].update(event_ms=rows[0]["received_ns"] // MS + 1),
+    )
+    assert report["lastLeg"] is None and report["remaining"] == "76"
+
+
+def test_recovery_rejects_bool_as_sequence_even_if_dict_equality_would_pass():
+    h = source()
+    events = []
+    attempt(h, events, NOW)
+    events[1]["sequence"] = True
+    with pytest.raises(ValueError):
+        exit.project(h, events, NOW + 50000)
+
+
+def test_listing_expires_before_planned_decision():
+    h = source()
+    near_expiry = contract()
+    near_expiry["instrument"]["deliveryDate"] = NOW + 1
+    with pytest.raises(ValueError):
+        exit.propose(h, exit.project(h, [], NOW), NOW, near_expiry)

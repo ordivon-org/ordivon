@@ -31,7 +31,7 @@ def next_slot(anchor, at, interval):
     return anchor + ((at - anchor) // ms + 1) * ms
 
 
-def progress(run, heads, now, revision, market=None, allowed=()):
+def progress(run, heads, now, revision, market=None, allowed=(), draining=False):
     actions = {h["opportunity"]: decision(h, now)["nextAction"] for h in heads}
     pending = any(
         a not in {"COMPLETE", "EXCLUDE_INTERVAL", "REVIEW_REMAINDER", "REVIEW_RULES"}
@@ -44,7 +44,7 @@ def progress(run, heads, now, revision, market=None, allowed=()):
         run.seq >= 0,
         run.enabled,
         run.revision == revision,
-        pending,
+        pending or (spent and draining),
         spent,
         due,
         market is None or not market["reasons"],
@@ -67,7 +67,10 @@ def cycle(db, root, run, revision):
     now = ledger._clock(db)
     residuals = learning.residuals(db, root, run, heads, now, revision, advance=True)
     now = ledger._clock(db)
-    step = progress(run, heads, now, revision)
+    draining = bool(
+        learning.pending(run, labels) or any(r["state"] != "COMPENSATED" for r in residuals)
+    )
+    step = progress(run, heads, now, revision, draining=draining)
     if step != life.Step.SAMPLE:
         return step.name
     m = inspect_market(run, residuals, root, now)
@@ -199,10 +202,13 @@ def project(db, root, q, revision):
     require("config" not in q or config == run.config, "FLOW_CONFIG_MISMATCH")
     heads = run.heads(db)
     now = ledger._clock(db)
-    step = progress(run, heads, now, revision, allowed=allowed)
     residuals = learning.residuals(db, root, run, heads, now, revision)
     market = inspect_market(run, residuals, root, now) if goal == "DISCOVER" else None
     labels = learning.read(db, run)
+    draining = bool(
+        learning.pending(run, labels) or any(r["state"] != "COMPENSATED" for r in residuals)
+    )
+    step = progress(run, heads, now, revision, allowed=allowed, draining=draining)
     preview = None
     if market is not None and "adaptive" in run.config:
         preview = learning.propose(
@@ -283,8 +289,16 @@ def project(db, root, q, revision):
     report = evidence(heads, len(ids), run.config["credibility"], run.plans)
     selected = evidence(heads, len(ids), run.config["credibility"], run.screened)
     learning_state = learning.summary(run, labels)
-    draining = bool(
-        learning_state["pending"]
+    pending = []
+    if any(h["state"] == "REGISTERED" for h in heads):
+        pending.append("IOC_SETTLEMENT")
+    if learning_state["pending"]:
+        pending.append("SHADOW_REPLAY")
+    if any(row["state"] != "COMPENSATED" for row in residuals):
+        pending.append("RESIDUAL")
+    work_due = (
+        run.rounds < run.config["cycles"]
+        or learning_state["pending"]
         or any(r["nextAction"] != "REVIEW" or r["state"] == "WAIT" for r in residuals)
     )
     return dict(
@@ -326,11 +340,12 @@ def project(db, root, q, revision):
         evidenceComplete=complete,
         strategyCredibility=selected,
         residuals=residuals,
+        pendingWork=pending,
         eligibility=selected["state"] if complete else "INCOMPLETE",
         measuredSymbols=sorted(run.measured),
         rotationAttempts=sorted(run.attempts),
         serviceEffects=list(run.allowed)
-        if run.enabled and run.revision == revision and (step != life.Step.COMPLETE or draining)
+        if run.enabled and run.revision == revision and work_due
         else [],
         credibility=report,
         executionLedger=ledger.execution_ledger(heads) if heads else None,

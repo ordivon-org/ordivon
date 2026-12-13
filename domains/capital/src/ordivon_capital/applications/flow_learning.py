@@ -62,6 +62,7 @@ def _outcome(root, panel, trial, policy):
 
 def read(db, run):
     result = {}
+    keys = {}
     for ordinal, key, row in db.execute(
         "SELECT ordinal,receipt,body FROM public.research_flow_labels WHERE experiment=%s ORDER BY ordinal",
         (run.eid,),
@@ -79,6 +80,12 @@ def read(db, run):
             "LABEL_MISMATCH",
         )
         result[ordinal] = row
+        keys[ordinal] = key
+    head = digest([])
+    for n, (_, panel) in run.panels.items():
+        require(panel["historyRoot"] == head, "FLOW_LABEL_REWRITE")
+        if n in keys:
+            head = digest([head, keys[n]])
     return result
 
 

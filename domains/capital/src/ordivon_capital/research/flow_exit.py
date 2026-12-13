@@ -184,6 +184,11 @@ def propose(head: dict, r: Report, at: int, contract: dict) -> dict:
     latency = max(100, spec["latency_ms"])
     gap = min(2000, spec["max_gap_ms"])
     t = at + LEAD_MS
+    rules = contract["instrument"]
+    require(
+        rules.get("onboardDate", 0) <= at and t + latency + gap < rules.get("deliveryDate", 2**63),
+        "OUTSIDE_LISTING",
+    )
     p = ExitPlan(
         registeredMs=at,
         decisionMs=t,
@@ -234,7 +239,7 @@ def complete(
             qty = D(r["remaining"])
             fill = validate_leg(matched, qty, p["side"], D(limit), fee, t, lag, gap)
             fresh = all(
-                frame.received_ns > p["registeredMs"] * MS and frame.event_ms > p["registeredMs"]
+                p["registeredMs"] * MS < frame.event_ms * MS <= frame.received_ns
                 for frame in (window.decision, window.arrival)
             )
             require(
@@ -275,6 +280,11 @@ def project(head: dict, events: list[dict], at: int) -> Report:
     last = head["settledMs"]
     with localcontext(prec=72):
         for event in events:
+            require(
+                digest({key: v for key, v in event.items() if key != "receipt"})
+                == event["receipt"],
+                "EXIT_RECEIPT_CONFLICT",
+            )
             ts = event["atMs"]
             require(type(ts) is int and last <= ts <= at and remaining > 0, "EXIT_TIME_OR_QUANTITY")
             r["remaining"] = _s(remaining)

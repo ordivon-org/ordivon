@@ -112,6 +112,7 @@ class Panel(TypedDict):
     reasons: list[str]
     evaluated: int
     labelDigest: str
+    historyRoot: str
 
 
 class Outcome(TypedDict):
@@ -144,6 +145,13 @@ class Learning(TypedDict):
     independentLedger: Literal[True]
 
 
+def history_root(labels):
+    key = digest([])
+    for row in labels:
+        key = digest([key, digest(row)])
+    return key
+
+
 def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
     params = config["adaptive"]
     horizons = sorted({config["holdMs"], *params["holdsMs"]})
@@ -151,6 +159,7 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
     rows = {ms: [] for ms in horizons}
     missing = {ms: [] for ms in horizons}
     used = []
+    labels = [b for b in labels if b["atMs"] <= cutoff and b["ordinal"] < ordinal]
     for bundle in labels:
         if (
             bundle["atMs"] > cutoff
@@ -175,6 +184,7 @@ def evaluate(ranked, config, ordinal, labels, cutoff, fresh, effects):
         evaluated=len(ranked),
         reasons=[],
         labelDigest=digest(used),
+        historyRoot=history_root(labels),
     )
     if not fresh or not ranked:
         panel["reasons"] = ["STALE_INPUT" if not fresh else "NO_READY_CANDIDATE"]
