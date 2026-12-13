@@ -20,10 +20,6 @@ SCHEMA = Path(__file__).resolve().parents[2] / "schemas/asset.schema.json"
 PREFIX = "ordivon-asset://"
 
 
-def _digest(raw: bytes) -> str:
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
-
-
 def _time_value(value: Any) -> dict[str, float] | None:
     return None if value is None else {"value": value.value, "rate": value.rate}
 
@@ -48,7 +44,8 @@ def verify_editorial_assets(
     from jsonschema import Draft202012Validator
 
     timeline_raw, manifest_raw = timeline_path.read_bytes(), manifest_path.read_bytes()
-    timeline_digest, manifest_digest = _digest(timeline_raw), _digest(manifest_raw)
+    timeline_digest = "sha256:" + hashlib.sha256(timeline_raw).hexdigest()
+    manifest_digest = "sha256:" + hashlib.sha256(manifest_raw).hexdigest()
     for label, actual, expected in (
         ("timeline", timeline_digest, expected_timeline_digest),
         ("manifest", manifest_digest, expected_manifest_digest),

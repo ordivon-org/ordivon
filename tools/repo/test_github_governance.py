@@ -11,9 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.formal.verify import SOURCE_FILES as _FORMAL_SOURCE_FILES
-
 ROOT = Path(__file__).resolve().parents[2]
+_FORMAL_SOURCE_FILES = json.loads((ROOT / "tools/formal/source-files.json").read_text())
 SCRIPT = ROOT / "tools/repo/check_github_governance.py"
 DEPENDABOT = ROOT / ".github/dependabot.yml"
 
@@ -814,6 +813,8 @@ exit 0
                 '#!/usr/bin/env bash\n'
                 'if [[ "$1" == --cd && "$3" == config && "$4" == ls ]]; then '
                 'exec "$MISE_NATIVE_FOR_CONFIG" "$@"; fi\n'
+                'if [[ "$1" == where && "$2" == github:verus-lang/verus ]]; then\n'
+                '  echo "$FORMAL_FAKE_BINARY_DIR"; exit 0; fi\n'
                 'if [[ "$1" == which ]]; then\n'
                 '  if [[ "$2" == --version && -f "$FORMAL_FAKE_BINARY_DIR/$3" ]]; then\n'
                 '    printf "fixture\\n"; exit 0; fi\n'
@@ -834,7 +835,10 @@ exit 0
             # The real CI installs pinned Verus rustup tooling. Tests must
             # not mutate the host toolchain or download from the network.
             fake_rustup = folder / "bin/rustup"
-            fake_rustup.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_rustup.write_text(
+                '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$RUNNER_TEMP/rustup.args"\n',
+                encoding="utf-8",
+            )
             fake_rustup.chmod(0o755)
             with fake.open("a", encoding="utf-8") as script:
                 script.write(
@@ -847,6 +851,16 @@ exit 0
                     ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
                 ).strip(), folder / "fake-formal-tool-binaries",
             )), encoding="utf-8")
+            import tomllib
+            manifest = tomllib.loads((ROOT / "tools/formal/mise.toml").read_text())
+            version = manifest["tools"]["github:verus-lang/verus"]["version"]
+            target = "1.88.9-x86_64-unknown-linux-gnu"  # deliberately not Runtime
+            sidecar = folder / "fake-formal-tool-binaries/version.json"
+            sidecar.write_text(json.dumps({"verus": {
+                "version": version, "profile": "release", "toolchain": target,
+                "platform": {"os": "linux", "arch": "x86_64"},
+                "commit": version.rsplit(".", 1)[-1].ljust(40, "0"),
+            }}), encoding="utf-8")
             tasks = folder / "ordivon-affected-tasks.txt"
             log = folder / "mise.log"
             env = os.environ.copy()
@@ -899,6 +913,10 @@ exit 0
                 timeout=60, check=False,
             )
             self.assertEqual(dedicated.returncode, 0, dedicated.stderr)
+            self.assertEqual(
+                (folder / "rustup.args").read_text().splitlines(),
+                ["toolchain", "install", target, "--profile", "minimal"],
+            )
             published = json.loads((folder / "ordivon-core-formal-report.json").read_text())
             origin = published["githubExecutionOrigin"]
             self.assertEqual(origin["sourceCut"], source_cut)
@@ -911,6 +929,22 @@ exit 0
                 ["run runtime:verify", "run host:queue",
                  "install", "-C tools/formal exec -- kani --version", "run formal:verify"],
             )
+
+            # Invalid metadata must stop before any rustup or proof invocation.
+            valid_metadata = sidecar.read_text()
+            sidecar.write_text(valid_metadata.replace(target, "stable"))
+            (folder / "rustup.args").unlink()
+            log.write_text("")
+            rejected = subprocess.run(
+                ["/usr/bin/bash", "-c", formal_step["run"]],
+                cwd=ROOT, env=env, capture_output=True, text=True,
+                timeout=60, check=False,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Expected one exact stable Linux Verus toolchain", rejected.stderr)
+            self.assertFalse((folder / "rustup.args").exists())
+            self.assertEqual(log.read_text().splitlines(), ["install"])
+            sidecar.write_text(valid_metadata)
 
             # An unsuccessful Kani cold bootstrap cannot execute a real
             # proof or produce any apparently valid Formal receipt.
@@ -1010,6 +1044,13 @@ exit 0
             forged_blob = copy.deepcopy(full_report)
             forged_blob["sourceBlobs"]["tools/formal/Proof.qnt"] = "0" * 40
             invalid_receipts["fake-proof-source-blob"] = json.dumps(forged_blob)
+            unexpected_source = copy.deepcopy(full_report)
+            extra = ".github/workflows/ci.yml"
+            self.assertNotIn(extra, unexpected_source["sourceBlobs"])
+            unexpected_source["sourceBlobs"][extra] = subprocess.check_output(
+                ["git", "--no-replace-objects", "rev-parse", "HEAD:" + extra], cwd=ROOT, text=True,
+            ).strip()
+            invalid_receipts["exact-but-out-of-scope-blob"] = json.dumps(unexpected_source)
             invalid_receipts["duplicate-JSON-kind"] = (
                 '{"kind":"incorrect",' + json.dumps(full_report)[1:]
             )
@@ -1211,6 +1252,8 @@ exit 0
                          repo / ".github/workflows/ci.yml")
             shutil.copy2(ROOT / "tools/repo/ci_mise_source_witness.py",
                          fixture_registry / "ci_mise_source_witness.py")
+            shutil.copyfile(ROOT / "tools/formal/source-files.json",
+                            repo / "tools/formal/source-files.json")
             # The real verifier consumes a declared source readset; the disposable
             # Git fixture must contain the same declared source universe.
             for rel in _FORMAL_SOURCE_FILES:
@@ -1483,7 +1526,7 @@ exit 0
             "tools/repo/convergence_plan.py",
             "tools/repo/affected_owners.py",
             "tools/repo/pg_issuer_consumer.py",
-            "tools/formal/verify.py",
+            "tools/formal/verify.py", "tools/formal/source-files.json",
             "docs/architecture/structure-r2-transition-r1.json",
             "tools/repo/owners.toml",
             "tools/repo/dependency_contracts.toml",
@@ -1563,7 +1606,7 @@ exit 0
             self.assertEqual(invoke().returncode, 0)
             for relative in (
                 "tools/repo/pg_issuer_consumer.py",
-                "tools/formal/verify.py",
+                "tools/formal/verify.py", "tools/formal/source-files.json",
                 "docs/architecture/structure-r2-transition-r1.json",
             ):
                 with self.subTest(event="merge_group", source=relative):
@@ -1602,9 +1645,7 @@ exit 0
         self.assertEqual(rows[0].get("queue_verify_task", "capital:verify"), "capital:verify")
 
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        route = root_tasks["capital:verify"]["run"]
-        self.assertIn("cd domains/capital", route)
-        self.assertIn("mise run verify", route)
+        self.assertEqual(root_tasks["capital:verify"]["depends"], ["//domains/capital:verify"])
         capital_mise = tomllib.loads((ROOT / "domains/capital/mise.toml").read_text())
         self.assertEqual(capital_mise["tools"]["python"], "3.15.1")
         verify = capital_mise["tasks"]["verify"]["run"]
@@ -1649,9 +1690,7 @@ exit 0
         self.assertEqual(host[0]["root"], "services/host/")
         self.assertEqual(host[0]["queue_verify_task"], "host:queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root["tasks"]["host:queue"]["run"]
-        self.assertIn("cd services/host", queue)
-        self.assertIn("mise run queue", queue)
+        self.assertEqual(root["tasks"]["host:queue"]["depends"], ["//services/host:queue"])
         host_mise = tomllib.loads((ROOT / "services/host/mise.toml").read_text())
         self.assertIn("tools/host_queue_verify.sh", host_mise["tasks"]["queue"]["run"])
         actual = (ROOT / "services/host/tools/host_queue_verify.sh").read_text()
@@ -1697,9 +1736,9 @@ exit 0
         )
         top = tomllib.loads((ROOT / "mise.toml").read_text())
         self.assertNotIn("next:verify", top["tasks"])
-        self.assertIn(
-            "cd catalogs/authorities",
-            top["tasks"]["authority-catalog:verify"]["run"],
+        self.assertEqual(
+            top["tasks"]["authority-catalog:verify"]["depends"],
+            ["//catalogs/authorities:verify"],
         )
         authority_native = tomllib.loads(
             (ROOT / "catalogs/authorities/mise.toml").read_text()
@@ -1714,8 +1753,8 @@ exit 0
             self.assertIn(requirement, checks)
         self.assertIn("verify_reasoning_providers.py",
                       top["tasks"]["capability-catalog:verify"]["run"])
-        self.assertIn("episode-store",
-                      top["tasks"]["experimental-episodes:verify"]["run"])
+        self.assertEqual(top["tasks"]["experimental-episodes:verify"]["depends"],
+                         ["//studies/experimental-episodes/episode-store:verify"])
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         steps = required_ci_steps(workflow)
         scripts = {step.get("name"): step.get("run", "") for step in steps}
@@ -1786,9 +1825,7 @@ exit 0
         self.assertEqual(media[0]["root"], "capabilities/media/")
         self.assertEqual(media[0]["verify_task"], "media:verify")
         top = tomllib.loads((ROOT / "mise.toml").read_text())
-        route = top["tasks"]["media:verify"]["run"]
-        self.assertIn("cd capabilities/media", route)
-        self.assertIn("mise run verify", route)
+        self.assertEqual(top["tasks"]["media:verify"]["depends"], ["//capabilities/media:verify"])
         native = tomllib.loads((ROOT / "capabilities/media/mise.toml").read_text())
         checks = native["tasks"]["verify"]["run"]
         for requirement in (
@@ -1831,9 +1868,7 @@ exit 0
         self.assertEqual(network[0]["root"], "platform/network/")
         self.assertEqual(network[0]["verify_task"], "network:ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text())
-        queue = root_mise["tasks"]["network:ci"]["run"]
-        self.assertIn("cd platform/network", queue)
-        self.assertIn("mise run ci", queue)
+        self.assertEqual(root_mise["tasks"]["network:ci"]["depends"], ["//platform/network:ci"])
         native = tomllib.loads((ROOT / "platform/network/mise.toml").read_text())
         self.assertEqual(native["tools"]["shellcheck"], root_mise["tools"]["shellcheck"])
         checks = native["tasks"]["ci"]["run"]
@@ -1868,9 +1903,7 @@ exit 0
         self.assertEqual(distribution[0]["root"], "capabilities/distribution/")
         self.assertEqual(distribution[0]["verify_task"], "distribution:verify")
         root_tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
-        wrapper = root_tasks["distribution:verify"]["run"]
-        self.assertIn("cd capabilities/distribution", wrapper)
-        self.assertIn("mise run verify", wrapper)
+        self.assertEqual(root_tasks["distribution:verify"]["depends"], ["//capabilities/distribution:verify"])
         native = tomllib.loads(
             (ROOT / "capabilities/distribution/mise.toml").read_text()
         )["tasks"]["verify"]["run"]
@@ -2023,8 +2056,13 @@ exit 0
             (ROOT / ".github/workflows/runtime-release.yml").read_text()
         )
         steps = release["jobs"]["release-source"]["steps"]
-        self.assertEqual(release["jobs"]["runtime-release"]["needs"], "release-source")
-        self.assertEqual(release["jobs"]["arch-lifecycle-source"]["needs"], "release-source")
+        # A failure in one producer must not suppress a sibling. In particular,
+        # a Linux transparency-log outage used to prevent any Windows build.
+        for producer in ("runtime-release", "arch-lifecycle-source",
+                         "windows-postgresql-runtime-release"):
+            job = release["jobs"][producer]
+            self.assertEqual(job["needs"], "release-source", producer)
+            self.assertNotIn("if", job, producer)  # source success is mandatory
         name = "Require Runtime tag source to be reachable from protected main"
         matches = [step for step in steps if step.get("name") == name]
         self.assertEqual(len(matches), 1)
@@ -2350,7 +2388,12 @@ exit 0
                 )
 
     def test_historical_uv_lock_update_authority_failures_remain_rejected(self) -> None:
-        """Local-only 2eaaf11f: prove the current Renovate owner rejects historical drift modes."""
+        """Exercise missing, overlapping and duplicate update routes through the real checker."""
+        import yaml
+
+        updates = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))["updates"]
+        native = next(item for item in updates if item["package-ecosystem"] == "uv")
+        native_manifest = native["directories"][0].lstrip("/") + "/pyproject.toml"
         baseline = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
         valid = self.run_contract(invalid=False, optimized=False)
         self.assertEqual(valid.returncode, 0, valid.stdout + valid.stderr)
@@ -2361,6 +2404,13 @@ exit 0
             return copy
 
         fault_cases = (
+            ("missing_pep621_scope", mutated("pep621", {}), "Renovate pep621 must cover"),
+            ("missing_residual_root", mutated("pep621", {
+                "includePaths": baseline["pep621"]["includePaths"][1:]
+            }), "Renovate pep621 must cover"),
+            ("overlapping_updaters", mutated("pep621", {
+                "includePaths": baseline["pep621"]["includePaths"] + [native_manifest]
+            }), "Renovate pep621 must cover"),
             ("missing_pep621", mutated("enabledManagers", []), "Renovate must own Python PEP 621"),
             (
                 "missing_mise",
@@ -2392,7 +2442,7 @@ exit 0
             invalid=False, optimized=False, duplicate_uv=True
         )
         self.assertNotEqual(duplicate.returncode, 0, duplicate.stdout + duplicate.stderr)
-        self.assertIn("Dependabot uv duplicates Renovate pep621 ownership", duplicate.stderr)
+        self.assertIn("uv: expected exactly one root update entry", duplicate.stderr)
 
     def test_native_git_path_inventory_keeps_newlines_and_non_utf8_bytes(self) -> None:
         """Git file identity is NUL-delimited bytes, not display lines."""
@@ -2780,8 +2830,7 @@ exit 0
         self.assertEqual(artifact[0]["queue_verify_task"], "artifact:queue")
         root = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for task_name, native in (("artifact:queue", "queue"), ("artifact:verify", "verify")):
-            self.assertIn("cd capabilities/artifact", root["tasks"][task_name]["run"])
-            self.assertIn(f"mise run {native}", root["tasks"][task_name]["run"])
+            self.assertEqual(root["tasks"][task_name]["depends"], [f"//capabilities/artifact:{native}"])
         artifact_mise = tomllib.loads(
             (ROOT / "capabilities/artifact/mise.toml").read_text(encoding="utf-8")
         )
@@ -2825,9 +2874,7 @@ exit 0
         self.assertEqual(records[0]["verify_task"], "workstation:ci")
         root_mise = tomllib.loads((ROOT / "mise.toml").read_text(encoding="utf-8"))
         for outer, inner in (("workstation:ci", "ci"), ("workstation:verify", "verify")):
-            cmd = root_mise["tasks"][outer]["run"]
-            self.assertIn("cd platform/workstation", cmd)
-            self.assertIn(f"mise run {inner}", cmd)
+            self.assertEqual(root_mise["tasks"][outer]["depends"], [f"//platform/workstation:{inner}"])
         native = tomllib.loads((ROOT / "platform/workstation/mise.toml").read_text(encoding="utf-8"))
         self.assertEqual(native["tools"]["python"], "3.15.1")
         self.assertEqual(native["tools"]["pnpm"], "12.16.1")

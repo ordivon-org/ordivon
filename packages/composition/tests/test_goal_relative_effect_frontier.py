@@ -87,7 +87,24 @@ def test_native_cli_goal_projection(tmp_path, capsys, monkeypatch):
         ],
     )
     assert main() == 0
-    assert json.loads(capsys.readouterr().out) == qualify([["proof:consumer"], ["proof:media"]])
+    full = json.loads(capsys.readouterr().out)
+    assert full == qualify([["proof:consumer"], ["proof:media"]])
+    monkeypatch.setattr(
+        sys, "argv", [*sys.argv, "--actions-only", "--previous-observation", paths[0]]
+    )
+    assert main() == 0
+    compact = json.loads(capsys.readouterr().out)
+    assert compact["operationRef"] == OP
+    assert compact["recommendedNextRead"] == "RECONCILE_ORIGINAL_OPERATION"
+    assert compact["selectionBasisDigest"] == full["selection"]["basisDigest"]
+    assert compact["navigationComparison"]["standing"] == "UNCHANGED_NAVIGATION"
+    assert not compact["providerEffectEstablished"] and not compact["automaticRetryAdmissible"]
+    assert not compact["proofReuseAdmissible"] and not compact["fullImpactIncluded"]
+    assert compact["goalNavigation"]["alternatives"][1]["additionalActions"] == []
+    assert "selection" not in compact
+    monkeypatch.setattr(sys, "argv", [*sys.argv[:5], "--actions-only"])
+    with pytest.raises(SystemExit, match="2"):
+        main()
 
 
 def test_exhaustive_finite_graph_antichain_matches_independent_set_oracle():
@@ -121,5 +138,99 @@ def test_exhaustive_finite_graph_antichain_matches_independent_set_oracle():
             frozenset(x["dependencyRefs"]) for x in observed["goalNavigation"]["alternatives"]
         }
         assert actual == expected
+        # Compute cycle membership independently by reachability, then
+        # intersect BEFORE pruning. The consumer must reconstruct each row.
+        reach = {n: set(deps[n]) for n in nodes}
+        for _ in nodes:
+            for n in nodes:
+                reach[n] |= set().union(*(deps.get(r, set()) for r in reach[n]))
+
+        def expected_work(closure):
+            work = {
+                ("DISCHARGE_RECURSIVE_OBLIGATIONS", n)
+                for n in nodes
+                if n in closure and n in reach[n]
+            }
+            if EFFECT in closure:
+                work.add(("REOBSERVE_EXACT_REFERENCES", EFFECT))
+            return work
+
+        def pairs(actions):
+            return {(a["nextAction"], r) for a in actions for r in a["refs"]}
+
+        nav = observed["goalNavigation"]
+        shared = pairs(nav["commonActions"])
+        assert shared == set.intersection(*(expected_work(c) for c in closures))
+        for row in nav["alternatives"]:
+            local = pairs(row["additionalActions"])
+            assert not shared & local
+            assert shared | local == expected_work(row["dependencyRefs"])
         assert observed["goalNavigation"]["proofAcceptanceEstablished"] is False
         assert observed["automaticRetryAdmissible"] is False
+
+
+def test_frozen_goal_navigation_comparison_distinguishes_navigation_from_effect():
+    from ordivon_composition.effect_reconciliation_r1 import compare_execution_effect_navigation
+
+    old = gateway_observation()
+    new = dict(
+        old,
+        terminal=True,
+        state="succeeded",
+        delivery_disposition="committed",
+        recovery_required=False,
+        execution_disposition="succeeded",
+        exit_code=0,
+    )
+    inputs = dict(
+        expected_operation_ref=OP,
+        proof_graph=graph(),
+        goal_alternatives=[["proof:consumer"], ["proof:media"]],
+    )
+    same = compare_execution_effect_navigation(
+        previous_observation=old, observation=dict(old, exit_code=7), **inputs
+    )
+    assert same["navigationComparison"]["standing"] == "UNCHANGED_NAVIGATION"
+    changed = compare_execution_effect_navigation(
+        previous_observation=old, observation=new, **inputs
+    )
+    assert changed["navigationComparison"]["standing"] == "CHANGED_NAVIGATION"
+    assert changed["recommendedNextRead"] == "VERIFY_DOMAIN_EFFECT_WITH_OWNER"
+    for result in (same, changed):
+        assert result["navigationComparison"]["goalProgressEstablished"] is False
+        assert result["navigationComparison"]["domainAcceptanceEstablished"] is False
+        assert result["navigationComparison"]["effectAuthorityGranted"] is False
+        assert result["providerEffectEstablished"] is False
+        assert result["automaticRetryAdmissible"] is False
+    with pytest.raises(CircuitContractError):
+        compare_execution_effect_navigation(
+            previous_observation=dict(old, operation_ref=OP + "-other"), observation=new, **inputs
+        )
+
+
+def test_actions_keep_both_causes_for_one_reference_and_factor_shared_work():
+    g = graph(indexed=False)
+    g["obligations"][0].update(dependsOn=["proof:write"], dependenciesComplete=False)
+    nav = qualify([["proof:consumer"], ["proof:media"]], g)["goalNavigation"]
+    assert nav["commonActions"] == [
+        {
+            "kind": "UNINDEXED_REFERENCE",
+            "nextAction": "QUALIFY_REFERENCE_MEMBERSHIP",
+            "refs": [EFFECT],
+        }
+    ]
+    by_goal = {r["goalRefs"][0]: r["additionalActions"] for r in nav["alternatives"]}
+    assert by_goal["proof:media"] == []
+    assert by_goal["proof:consumer"] == [
+        {
+            "kind": "DEPENDENCY_READSET_INCOMPLETE",
+            "nextAction": "QUALIFY_DEPENDENCY_READSET",
+            "refs": ["proof:write"],
+        },
+        {
+            "kind": "RECURSIVE_ASSUMPTION",
+            "nextAction": "DISCHARGE_RECURSIVE_OBLIGATIONS",
+            "refs": ["proof:write"],
+        },
+    ]
+    assert nav["proofAcceptanceEstablished"] is False

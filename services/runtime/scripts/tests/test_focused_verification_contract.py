@@ -9,7 +9,7 @@ import unittest
 
 RUNTIME_ROOT = Path(__file__).resolve().parents[2]
 TAXONOMY = RUNTIME_ROOT / "planning" / "test-taxonomy-r1.json"
-POSITIVE_TEST = "nonterminal_native_transition_requires_reconciliation"
+POSITIVE_TEST = "settlement_refines_the_product_of_lifecycle_custody_and_result"
 LEGACY_TEST = "public_requests_reject_unknown_fields_and_path_escape"
 ZERO_MATCH_TEST = "ordivon_zero_match_probe_must_not_exist"
 

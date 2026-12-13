@@ -266,6 +266,20 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
     }
     assert result["proofReuseAdmissible"] is False
 
+    goals = tmp_path / "alternatives.json"
+    goals.write_text(
+        json.dumps({"alternatives": [["proof:changed"], ["proof:changed", "proof:independent"]]})
+    )
+    view = json.loads(
+        subprocess.check_output([*args, "--goal-alternatives", str(goals), "--actions-only"])
+    )
+    assert view["selectionBasisDigest"] == result["basisDigest"]
+    assert view["goalNavigation"]["commonActions"] == [
+        {"kind": "RECHECK_REQUIRED", "nextAction": "RECHECK_OBLIGATIONS", "refs": ["proof:changed"]}
+    ]
+    assert not view["proofReuseAdmissible"]
+    assert not view["goalNavigation"]["proofAcceptanceEstablished"]
+
     # Native Git source is immutable, but the producer CLI was previously
     # invoked from mutable checkout bytes without any source qualification.
     # A changed running producer must not claim exact provenance via the same
@@ -292,7 +306,7 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
     local_producer_dir = source_repo / "tools/repo"
     sibling_modules = {path.stem for path in local_producer_dir.glob("*.py")}
     static_imports = {}
-    for entry in ("source_history_legos", "affected_owners"):
+    for entry in ("source_history_legos", "affected_owners", "source_content_facets"):
         tree = ast.parse((local_producer_dir / (entry + ".py")).read_text())
         used = set()
         for node in ast.walk(tree):
@@ -302,22 +316,24 @@ def test_phase2_exact_git_impact_cli_rejects_ambiguous_proof_input(tmp_path) -> 
                 used.update(alias.name for alias in node.names if alias.name in sibling_modules)
         static_imports[entry] = used
     assert static_imports == {
-        "source_history_legos": {"affected_owners"},
+        "source_history_legos": {"affected_owners", "source_content_facets"},
+        "source_content_facets": set(),
         "affected_owners": set(),
     }, "native query acquired a local Python import outside qualified readset"
 
-    imported_producer = source_repo / "tools/repo/affected_owners.py"
-    original_imported = imported_producer.read_bytes()
-    try:
-        imported_producer.write_bytes(
-            original_imported + b"\n# uncommitted direct imported producer drift\n"
-        )
-        denied = select()
-        assert denied.returncode != 0
-        assert "native Git query producer differs from its Git SourceCut" in denied.stderr
-        assert "Traceback" not in denied.stderr
-    finally:
-        imported_producer.write_bytes(original_imported)
+    for imported in ("affected_owners.py", "source_content_facets.py"):
+        imported_producer = local_producer_dir / imported
+        original_imported = imported_producer.read_bytes()
+        try:
+            imported_producer.write_bytes(
+                original_imported + b"\n# uncommitted direct imported producer drift\n"
+            )
+            denied = select()
+            assert denied.returncode != 0
+            assert "native Git query producer differs from its Git SourceCut" in denied.stderr
+            assert "Traceback" not in denied.stderr
+        finally:
+            imported_producer.write_bytes(original_imported)
 
     for ambiguous in (
         f'[{{"id":"proof:skipped","id":"proof:changed",'

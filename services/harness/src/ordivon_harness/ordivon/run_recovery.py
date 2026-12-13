@@ -124,35 +124,14 @@ def _advance_turn_evidence(
     action_progress = bool(
         observed_tool_names - observation_only_tool_names
     )
-    new_evidence = False
     calls_by_id = {call.tool_call_id: call for call in calls}
+    new_evidence = False
     for observation in turn_observations:
-        if observation.status != "observed":
-            continue
-        call = calls_by_id.get(observation.tool_call_id)
-        if observation.tool_name == "search_workspace" and call is not None:
-            for search_key, matches in _search_evidence(call, observation):
-                query, relative_path = search_key
-                subsuming = [
-                    retained_matches
-                    for (
-                        retained_query,
-                        retained_path,
-                    ), retained_matches in search_evidence.items()
-                    if retained_query == query
-                    and _path_subsumes(retained_path, relative_path)
-                ]
-                if not subsuming or not any(
-                    matches.issubset(retained_matches)
-                    for retained_matches in subsuming
-                ):
-                    new_evidence = True
-                search_evidence.setdefault(search_key, set()).update(matches)
-            continue
-        signature = _observation_evidence_signature(observation)
-        if signature not in evidence_signatures:
+        if _retain_observation_evidence(
+            observation, calls_by_id.get(observation.tool_call_id),
+            evidence_signatures, search_evidence,
+        ):
             new_evidence = True
-            evidence_signatures.add(signature)
     return _TurnEvidenceTransition(
         observation_only=observation_only,
         action_progress=action_progress,
@@ -160,6 +139,53 @@ def _advance_turn_evidence(
         evidence_signatures=evidence_signatures,
         search_evidence=search_evidence,
     )
+
+
+def _retain_observation_evidence(
+    observation: HarnessToolObservation,
+    call: AgentToolCall | None,
+    signatures: set[str],
+    search: dict[tuple[str, str], set[str]],
+) -> bool:
+    """Fold admitted evidence into a local Run projection, not domain truth.
+
+    Both live and restored Runs use the same fold. Physical receipts remain
+    in the original journal; only the read-only search projection can
+    quotient transport identity under its exact observation contract.
+    """
+    if observation.status != "observed":
+        return False
+    if observation.tool_name == "search_workspace" and call is not None:
+        novel = False
+        for (query, path), matches in _search_evidence(call, observation):
+            if not any(
+                matches.issubset(retained)
+                for (old_query, old_path), retained in search.items()
+                if old_query == query and _path_subsumes(old_path, path)
+            ):
+                novel = True
+            search.setdefault((query, path), set()).update(matches)
+        return novel
+    signature = _observation_evidence_signature(observation)
+    novel = signature not in signatures
+    signatures.add(signature)
+    return novel
+
+
+def _restore_evidence(
+    observations: list[HarnessToolObservation],
+    calls: dict[str, AgentToolCall],
+    *,
+    exclude_call_ids: frozenset[str] | set[str] = frozenset(),
+) -> tuple[set[str], dict[tuple[str, str], set[str]]]:
+    signatures: set[str] = set()
+    search: dict[tuple[str, str], set[str]] = {}
+    for observation in observations:
+        if observation.tool_call_id not in exclude_call_ids:
+            _retain_observation_evidence(
+                observation, calls.get(observation.tool_call_id), signatures, search,
+            )
+    return signatures, search
 
 
 @dataclass(frozen=True, slots=True)
@@ -463,6 +489,48 @@ def _full_search_stdout(
     return len(data) == size and receipt.get("digest") == "sha256:" + sha256(data).hexdigest()
 
 
+def _verified_raw_search_evidence(
+    call: AgentToolCall,
+    observation: HarnessToolObservation,
+    content: dict[str, JsonValue],
+    relative_path: str,
+) -> tuple[tuple[tuple[str, str], set[str]], ...] | None:
+    """Quotient a complete, successful native scalar search receipt only."""
+    if (
+        call.name == observation.tool_name == "search_workspace"
+        and call.tool_call_id == observation.tool_call_id
+        and call.argument_error is None
+        and observation.status == "observed"
+        and content.get("executionDisposition") == "succeeded"
+        and content.get("deliveryDisposition") == "committed"
+        and content.get("recoveryRequired") is False
+        and content.get("resultAvailable") is True
+        and type(content.get("exitCode")) is int
+        and content.get("exitCode") == 0
+        and type(content.get("stderrAvailableBytes")) is int
+        and content.get("stderrAvailableBytes") == 0
+        and content.get("stderrTail", "") == ""
+        and _full_search_stdout(content, observation.runtime_job_ref)
+    ):
+        raw = content.get("stdoutTail", "")
+        assert isinstance(raw, str)
+        subject = canonical_digest({
+            "kind": "native-search-request",
+            "arguments": call.arguments,
+        })
+        evidence = canonical_digest({
+            "kind": "native-search-retained-result",
+            "stdoutDigest": "sha256:" + sha256(raw.encode("utf-8")).hexdigest(),
+            "outcome": _search_outcome_evidence(
+                content.get("exitCode"), content.get("executionDisposition"),
+            ),
+            "deliveryDisposition": content.get("deliveryDisposition"),
+            "recoveryRequired": content.get("recoveryRequired"),
+        })
+        return (((subject, relative_path), {evidence}),)
+    return None
+
+
 def _search_evidence(
     call: AgentToolCall,
     observation: HarnessToolObservation,
@@ -478,6 +546,10 @@ def _search_evidence(
         return (((call.digest, "."), {_observation_evidence_signature(observation)}),)
     if isinstance(query, str) and raw_queries is None:
         raw_matches = content.get("matches")
+        if not isinstance(raw_matches, list):
+            verified = _verified_raw_search_evidence(call, observation, content, relative_path)
+            if verified is not None:
+                return verified
         matches = (
             {
                 canonical_digest(match)

@@ -35,10 +35,9 @@ from .provider_lifecycle import ProviderCallLifecycle, ProviderLifecycleError
 from .run_contract import AgentLoopResult, RunBudget, RunStopCode
 from .run_recovery import (
     _decide_turn_progress,
-    _observation_evidence_signature,
     _recover_tool_batch,
     _retained_tool_calls,
-    _search_evidence,
+    _restore_evidence,
 )
 from .run_store_port import (
     HarnessProviderCallRecoveryRequired,
@@ -403,17 +402,7 @@ class OrdivonAgentLoop:
         )
 
         retained_calls = _retained_tool_calls(messages)
-        evidence_signatures: set[str] = set()
-        search_evidence: dict[tuple[str, str], set[str]] = {}
-        for observation in observations:
-            if observation.status != "observed":
-                continue
-            call = retained_calls.get(observation.tool_call_id)
-            if observation.tool_name == "search_workspace" and call is not None:
-                for search_key, matches in _search_evidence(call, observation):
-                    search_evidence.setdefault(search_key, set()).update(matches)
-            else:
-                evidence_signatures.add(_observation_evidence_signature(observation))
+        evidence_signatures, search_evidence = _restore_evidence(observations, retained_calls)
 
         observed_wall_time_ms = self.clock_ms()
         if observed_wall_time_ms < 0:
@@ -1205,26 +1194,9 @@ class OrdivonAgentLoop:
             recovered_prior_ids = {
                 observation.tool_call_id for observation in recovered.prior_observations
             }
-            evidence_signatures.clear()
-            search_evidence.clear()
-            for retained_observation in observations:
-                if (
-                    retained_observation.status != "observed"
-                    or retained_observation.tool_call_id in recovered_prior_ids
-                ):
-                    continue
-                retained_call = retained_calls.get(retained_observation.tool_call_id)
-                if (
-                    retained_observation.tool_name == "search_workspace"
-                    and retained_call is not None
-                ):
-                    for search_key, matches in _search_evidence(
-                        retained_call,
-                        retained_observation,
-                    ):
-                        search_evidence.setdefault(search_key, set()).update(matches)
-                else:
-                    evidence_signatures.add(_observation_evidence_signature(retained_observation))
+            evidence_signatures, search_evidence = _restore_evidence(
+                observations, retained_calls, exclude_call_ids=recovered_prior_ids,
+            )
 
             if execution_deadline_expired():
                 return stop(

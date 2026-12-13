@@ -16,7 +16,6 @@ class ProcessingOwnerToolResolutionTests(unittest.TestCase):
         # Actual provider execution is covered by the native smoke suite.
         cases = (
             ("otiotool-pinned.sh", "opentimelineio==0.18.1", "otiotool", "3.13"),
-            ("ttconv-pinned.sh", "ttconv==1.2.3", "tt", ""),
         )
         arguments = ["--help", "two words", ""]
         for script, package, command, python in cases:

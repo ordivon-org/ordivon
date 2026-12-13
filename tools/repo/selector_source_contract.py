@@ -22,20 +22,22 @@ SELECTOR_INPUTS = (
     "tools/repo/pg_issuer_consumer.py",
     "tools/repo/owners.toml",
     "tools/repo/dependency_contracts.toml",
-    "tools/formal/verify.py",
+    "tools/formal/verify.py", "tools/formal/source-files.json",
     "docs/architecture/structure-r2-transition-r1.json",
     "mise.toml",
 )
 
+SOURCE_HISTORY_INPUTS = ("tools/repo/source_history_legos.py", "tools/repo/source_content_facets.py")
+
 SCOPE_INPUTS = {
     "ci": (".github/workflows/ci.yml", "tools/repo/ci_owner_shards.py", "tools/repo/ci_pr_execution_range.py"),
-    "projection": ("tools/repo/exhaustive_coverage.py", "tools/repo/source_history_legos.py"),
+    "projection": ("tools/repo/exhaustive_coverage.py", *SOURCE_HISTORY_INPUTS),
     "evidence": (
         "tools/repo/evidence_validity.py",
         "tools/repo/evidence_github_checks.py", "tools/repo/evidence_check_decision.py",
         "tools/repo/evidence_formal_archive.py",
         "tools/repo/formal_github_origin.py",
-        "tools/repo/source_history_legos.py", "tools/repo/ci_telemetry.py",
+        *SOURCE_HISTORY_INPUTS, "tools/repo/ci_telemetry.py",
         "tools/repo/github_workflow_observation.py",
     ),
 }

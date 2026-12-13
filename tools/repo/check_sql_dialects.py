@@ -538,7 +538,7 @@ def supported_postgres_client_version(version: str) -> bool:
     return major == baseline_major and minor >= baseline_minor
 
 
-def check(root: Path) -> tuple[list[str], list[str]]:
+def check(root: Path, *, sqlite_executable: str = "sqlite3") -> tuple[list[str], list[str]]:
     issues: list[str] = []
     facts: list[str] = []
     issues.extend(host_postgres_only_sources(root))
@@ -566,7 +566,7 @@ def check(root: Path) -> tuple[list[str], list[str]]:
         issues.append("one or more expected SQL dialect groups absent; mapping changed")
     # In-memory SQLite only: NEVER point at the live Registry.
     try:
-        sqlite = run_bounded(["sqlite3", "--version"], cwd=root)
+        sqlite = run_bounded([sqlite_executable, "--version"], cwd=root)
         version = sqlite.stdout.split()[0] if sqlite.returncode == 0 and sqlite.stdout else "UNAVAILABLE"
         if version != EXPECTED["sqlite"]:
             issues.append(f"SQLite CLI {version} != latest {EXPECTED['sqlite']}")
@@ -578,7 +578,7 @@ def check(root: Path) -> tuple[list[str], list[str]]:
             sql = "PRAGMA foreign_keys=ON;\n" + "\n".join(
                 (root / name).read_text(encoding="utf-8") for name in sorted(migrations) + sorted(storage)
             ) + "\nPRAGMA integrity_check;\nSELECT COUNT(*) FROM sqlite_schema WHERE type='table';\n"
-            result = run_bounded(["sqlite3", "-batch", "-bail", ":memory:"], cwd=root, stdin=sql)
+            result = run_bounded([sqlite_executable, "-batch", "-bail", ":memory:"], cwd=root, stdin=sql)
             if result.returncode != 0 or result.stdout.splitlines()[:1] != ["ok"]:
                 issues.append("SQLite latest in-memory DDL/integrity failure: " +
                               (result.stderr or result.stdout)[-250:])
@@ -667,9 +667,11 @@ def check(root: Path) -> tuple[list[str], list[str]]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--sqlite-executable", default="sqlite3",
+                        help="Native SQLite executable selected by the caller")
     args = parser.parse_args()
     try:
-        issues, facts = check(ROOT)
+        issues, facts = check(ROOT, sqlite_executable=args.sqlite_executable)
     except (ValueError, SyntaxError) as exc:
         print(f"SQL dialect acceptance: NONCOMPLIANT ({exc})")
         return 2

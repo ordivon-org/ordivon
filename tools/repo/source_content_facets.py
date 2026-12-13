@@ -24,6 +24,72 @@ SOURCE_EXTENSIONS = frozenset({".py",".rs",".ts",".tsx",".js",".mjs",".sh",".ps1
 TOPIC_HINTS = frozenset({"kind","schemaVersion","id","name","type","status","subjectRef","sourceCut","sourceRevision"})
 
 
+def _source_git_env() -> dict[str, str]:
+    # .git/info/grafts alters Git ancestry even with --no-replace-objects.
+    # Bind source-history reads to the literal commit DAG, never this local overlay.
+    # The CLI accepts an explicit --repo. An inherited GIT_DIR or object
+    # directory from an Agent's parent process must not redirect native Git
+    # away from that repository or spoof the source/consumer DAG.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GIT_")}
+    env["GIT_GRAFT_FILE"] = os.devnull
+    # A source-history projection is observational: a promisor/partial clone
+    # must fail closed on missing objects instead of fetching them implicitly.
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
+def current_tree(
+    repo: Path, revision: str, *, prefix: str | None = None,
+    paths: tuple[str, ...] | None = None,
+) -> dict[str, str]:
+    if paths is not None and prefix is not None:
+        raise ValueError("exact member paths and directory prefix are exclusive")
+    # A bounded literal pathspec is a projection, not a namespace query.
+    # Retain the complete-tree fallback for noncanonical or oversized input.
+    scoped = paths is not None and bool(paths) and all(
+        "\0" not in path and path == "/".join(Path(path).parts)
+        and not path.startswith("/") and ".." not in Path(path).parts
+        for path in paths
+    ) and sum(len(os.fsencode(path)) + 1 for path in paths) <= 32768
+    command = ["git", "--no-replace-objects", "--literal-pathspecs", "-C", str(repo),
+               "ls-tree", "-z", "--full-tree"]
+    raw = subprocess.check_output(
+        [*command, "-r", revision, *(["--", *paths] if scoped else
+                                  ["--", prefix] if prefix is not None else [])],
+        env=_source_git_env(),
+    )
+    result = _tree_members(raw)
+    if paths is not None:
+        return {path: result[path] for path in paths if path in result}
+    if prefix is not None:
+        # Git can return the gitlink itself for a directory pathspec.
+        # An empty result can mean absence OR a non-directory ancestor.
+        parts = prefix[:-1].split("/")
+        ancestors = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+        boundary = result or _tree_members(subprocess.check_output(
+            [*command, revision, "--", *ancestors], env=_source_git_env(),
+        ))
+        for ancestor in ancestors:
+            if ancestor in boundary:
+                raise ValueError(f"query crosses a non-directory source boundary: {ancestor}")
+    return result
+
+
+def _tree_members(raw: bytes) -> dict[str, str]:
+    result = {}
+    for entry in raw.split(b"\x00"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.decode("ascii").split()
+        if kind in ("blob", "commit"):
+            result[name.decode("utf-8", errors="surrogateescape")] = (
+                mode + ":" + kind + ":" + oid
+            )
+    return result
+
+
 def _local_git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
     """Read exact local Git objects; acquisition is a distinct effect.
 

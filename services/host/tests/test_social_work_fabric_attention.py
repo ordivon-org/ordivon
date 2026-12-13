@@ -150,14 +150,6 @@ def test_attention_never_ranks(monkeypatch) -> None:
     assert "ORDER BY change_sequence,event_kind,source_ref" in ATTENTION_DELTA_SQL
 
 
-def test_subscription_is_routing_preference_not_assignment() -> None:
-    source = ATTENTION.read_text().lower()
-    assert (
-        "attention routing preference only; not assignment, priority, ownership, or authorization"
-        in source
-    )
-
-
 def test_attention_change_clock_is_transactional_not_postgres_sequence() -> None:
     migration = MIGRATION.read_text().lower()
     source = ATTENTION.read_text().lower()

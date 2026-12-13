@@ -614,20 +614,27 @@ def explain_source_impacts(
             raise ValueError("noncanonical source impact: changed-path verification selection")
     inventory = source_tools.classification(repo, cut)
     problems = source_tools.derived_problem_legos(inventory, repo=repo)
-    imports = source_tools.static_python_import_frontier(repo, cut)
-    relations = source_tools.source_problem_relation_projection(problems, imports)
     indexed = {row["path"]: row for row in inventory["sourcePaths"]}
+    # Only a Python path in this exact tree can be an AST provider. An
+    # empty intersection says nothing about other consumers or queue tasks.
+    providers = {path for path in paths
+                 if path in indexed and source_tools.is_python_source(indexed[path])}
     by_provider: dict[str, list[dict[str, object]]] = {}
-    for edge in relations["staticPythonImportCandidates"]:
-        by_provider.setdefault(edge["providerPath"], []).append({
-            "relation": edge["relation"],
-            "consumerPath": edge["consumerPath"],
-            "consumerCellRef": edge["consumerCellRef"],
-            "consumerProblemRef": edge["consumerProblemRef"],
-            "line": edge["line"],
-            "syntax": edge["syntax"],
-            "runtimeCallStanding": "UNKNOWN",
-        })
+    if providers:
+        imports = source_tools.static_python_import_frontier(repo, cut)
+        relations = source_tools.source_problem_relation_projection(problems, imports)
+        for edge in relations["staticPythonImportCandidates"]:
+            if edge["providerPath"] not in providers:
+                continue
+            by_provider.setdefault(edge["providerPath"], []).append({
+                "relation": edge["relation"],
+                "consumerPath": edge["consumerPath"],
+                "consumerCellRef": edge["consumerCellRef"],
+                "consumerProblemRef": edge["consumerProblemRef"],
+                "line": edge["line"],
+                "syntax": edge["syntax"],
+                "runtimeCallStanding": "UNKNOWN",
+            })
     issue_by_cell = {
         row["sourceCellRef"]: row["problemRef"]
         for row in problems["problemLegos"]

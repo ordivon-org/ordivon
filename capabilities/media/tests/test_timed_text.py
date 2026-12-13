@@ -7,6 +7,7 @@ from itertools import product
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from ordivon_studio.models import _validator
 from ordivon_studio.timed_text import (
     CueIntervalCollapsed,
     DeliveryIssueCode,
@@ -40,6 +41,23 @@ DOCUMENT = {
 
 
 class TimedTextTests(unittest.TestCase):
+    def test_native_schema_and_exporter_have_distinct_obligations(self) -> None:
+        validator = _validator("timed-text.schema.json")
+        document = {"schemaVersion": 1, "id": "timed-text-consumer", **DOCUMENT}
+        self.assertTrue(validator.is_valid(document))
+        self.assertIn("00:00:00.000 --> 00:00:01.250", export_webvtt(document))
+        self.assertIn("00:00:01,500 --> 00:00:03,000", export_srt(document))
+
+        boolean_tick = {**document, "timeBase": {"ticksPerSecond": True}}
+        self.assertFalse(validator.is_valid(boolean_tick))
+        duplicate_id = {**document, "cues": [document["cues"][0], document["cues"][0]]}
+        self.assertTrue(validator.is_valid(duplicate_id))
+        for invalid in (boolean_tick, duplicate_id):
+            for export in (export_webvtt, export_srt):
+                with self.subTest(invalid=invalid, export=export.__name__):
+                    with self.assertRaises(ValueError):
+                        export(invalid)
+
     def test_exports_webvtt(self) -> None:
         result = export_webvtt(DOCUMENT)
         self.assertIn("WEBVTT", result)

@@ -17,25 +17,25 @@ def digestVerdict {α : Type} [DecidableEq α] (declared observed : Option α) :
     if expected = actual then .verified else .falsified
   | _, _ => .unknown
 
-theorem no_declared_digest (observed : Option Nat) :
+theorem no_declared_digest {α : Type} [DecidableEq α] (observed : Option α) :
     digestVerdict none observed = .unknown := by
   cases observed <;> rfl
 
-theorem no_observed_digest (declared : Option Nat) :
+theorem no_observed_digest {α : Type} [DecidableEq α] (declared : Option α) :
     digestVerdict declared none = .unknown := by
   cases declared <;> rfl
 
-theorem identical_digests_are_verified (digest : Nat) :
+theorem identical_digests_are_verified {α : Type} [DecidableEq α] (digest : α) :
     digestVerdict (some digest) (some digest) = .verified := by
   simp [digestVerdict]
 
-theorem different_digests_are_falsified
-    (declared observed : Nat) (h : declared ≠ observed) :
+theorem different_digests_are_falsified {α : Type} [DecidableEq α]
+    (declared observed : α) (h : declared ≠ observed) :
     digestVerdict (some declared) (some observed) = .falsified := by
   simp [digestVerdict, h]
 
-theorem verified_requires_equal_observed_digests
-    (declared observed : Option Nat)
+theorem verified_requires_equal_observed_digests {α : Type} [DecidableEq α]
+    (declared observed : Option α)
     (h : digestVerdict declared observed = .verified) :
     ∃ digest, declared = some digest ∧ observed = some digest := by
   cases declared with
@@ -49,8 +49,8 @@ theorem verified_requires_equal_observed_digests
         exact ⟨d, rfl, rfl⟩
       · simp [digestVerdict, hEqual] at h
 
-theorem falsified_requires_two_different_observed_digests
-    (declared observed : Option Nat)
+theorem falsified_requires_two_different_observed_digests {α : Type} [DecidableEq α]
+    (declared observed : Option α)
     (h : digestVerdict declared observed = .falsified) :
     ∃ d o, declared = some d ∧ observed = some o ∧ d ≠ o := by
   cases declared with

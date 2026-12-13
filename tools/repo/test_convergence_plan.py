@@ -961,6 +961,25 @@ class ConvergencePlanTests(unittest.TestCase):
             finally:
                 source.write_bytes(original)
 
+    def test_impact_without_a_present_python_provider_needs_no_ast_scan(self) -> None:
+        cut = MODULE._git("rev-parse", "HEAD")
+        lean = "tools/formal/RecursiveLegoRefinement.lean"
+        missing = "tools/repo/definitely-absent.py"
+        for plan in (
+            MODULE.build_plan(base=cut, head=cut),
+            MODULE.build_plan(changed_files=[lean, missing]),
+        ):
+            with self.subTest(paths=plan["changedPaths"]), mock.patch(
+                "ast.parse", side_effect=AssertionError("unrelated Python source parsed")
+            ):
+                result = MODULE.explain_source_impacts(plan, source_cut=cut)
+                self.assertEqual(result["staticPythonCandidateCount"], 0)
+                self.assertEqual(result["queueVerifyTasks"], plan["queueVerifyTasks"])
+                self.assertEqual(result["unindexedChangedPaths"],
+                                 [missing] if plan["changedPaths"] else [])
+                self.assertFalse(result["impactClosureAdmissible"])
+                self.assertFalse(result["proofReuseAdmissible"])
+
     def test_self_hosted_impact_explanation_binds_real_source_and_verification(self) -> None:
         source = "tools/repo/affected_owners.py"
         plan = MODULE.build_plan(changed_files=[source])

@@ -92,7 +92,6 @@ def _check(
     predicate: str,
     *,
     request: dict[str, Any] | None = None,
-    effect: str = "read_only",
 ) -> ReadinessCheck:
     return ReadinessCheck(
         direction=direction,  # type: ignore[arg-type]
@@ -100,7 +99,6 @@ def _check(
         action=action,
         expected_evidence=predicate,
         request=request,
-        effect=effect,  # type: ignore[arg-type]
     )
 
 
@@ -273,7 +271,6 @@ def _record_invalid_payload_witness(
     observations: list[ReadinessOwnerStatusWitness],
     owner_observations: Mapping[str, OwnerObservation],
     facts: list[ReadinessFact],
-    unresolved: list[str],
     checks: list[ReadinessCheck],
 ) -> None:
     for witness in observations:
@@ -282,10 +279,6 @@ def _record_invalid_payload_witness(
             continue
         predicate = "owner.status_payload_canonicalizable"
         facts.append(_fact(witness.owner_id, predicate, "invalid", witness.tool_name))
-        unresolved.append(
-            f"{witness.owner_id}: {predicate} failed; a response was received "
-            "but cannot be bound to a JSON digest"
-        )
         checks.append(
             _check(
                 "reverse",
@@ -353,16 +346,12 @@ def project_readiness_inquiry(
                 ("runtime_release_admission_and_receipt", "runtime.release.get"),
             ):
                 facts.append(_fact(owner_id, predicate, "unobserved", "not_inspected"))
-                unresolved.append(f"{owner_id}: {predicate} not established by runtime.describe")
                 checks.append(
                     _check(
                         "reverse",
                         owner_id,
                         action,
                         predicate,
-                        effect="requires_authorized_context"
-                        if action != "inspect_installed_tools_list"
-                        else "read_only",
                     )
                 )
         elif descriptor.readiness_state == "ready":
@@ -380,7 +369,6 @@ def project_readiness_inquiry(
                     owner_id,
                     "workspace.exec",
                     "A particular authorized Job is accepted and physically observed",
-                    effect="requires_authorized_context",
                 )
             )
             checks.append(
@@ -389,7 +377,6 @@ def project_readiness_inquiry(
                     owner_id,
                     "execution.get",
                     "Existing OperationRef resolves to native Job/Attempt and process evidence",
-                    effect="requires_authorized_context",
                 )
             )
 
@@ -447,7 +434,6 @@ def project_readiness_inquiry(
                 "runtime.dynamic",
                 "artifact.read",
                 "Bytes returned by the producing Runtime for an existing operation",
-                effect="requires_authorized_context",
             )
         )
 
@@ -545,7 +531,6 @@ def project_readiness_inquiry(
                 "host",
                 "work.get",
                 "A caller-authorized exact Work read",
-                effect="requires_authorized_context",
             )
         )
 
@@ -574,7 +559,6 @@ def project_readiness_inquiry(
                 "skills",
                 "capability.resolve",
                 "Advisory exact Skill/recipe binding, not research completion",
-                effect="requires_authorized_context",
             )
         )
         checks.append(
@@ -583,7 +567,6 @@ def project_readiness_inquiry(
                 "research.composition",
                 "verify_domain_evidence",
                 "Research Owner verifies method, data and output",
-                effect="requires_authorized_context",
             )
         )
     else:
@@ -593,15 +576,27 @@ def project_readiness_inquiry(
         )
         unresolved.append("No Owner-specific readiness observer is implemented")
 
-    _record_invalid_payload_witness(observations, owner_observations, facts, unresolved, checks)
+    _record_invalid_payload_witness(observations, owner_observations, facts, checks)
 
     # A status-only "ready" must not silently drop an unsatisfied proof
     # obligation. Do not create a second classifier: enumerate each existing
     # missing predicate in the same Owner/source evidence representation.
+    seen: set[tuple[str, str, str, str]] = set()
     for fact in facts:
-        if fact.state in {"unobserved", "invalid", "contradictory"} and not any(
-            fact.predicate in item for item in unresolved
-        ):
+        key = fact.owner_id, fact.predicate, fact.source, fact.state
+        if fact.state not in {"unobserved", "invalid", "contradictory"} or key in seen:
+            continue
+        seen.add(key)
+        if fact.predicate == "owner.status_payload_canonicalizable":
+            unresolved.append(
+                f"{fact.owner_id}: {fact.predicate} failed; a response was received "
+                "but cannot be bound to a JSON digest"
+            )
+        elif fact.source == "not_inspected":
+            unresolved.append(
+                f"{fact.owner_id}: {fact.predicate} not established by runtime.describe"
+            )
+        else:
             unresolved.append(
                 f"{fact.owner_id}: {fact.predicate} remains {fact.state}"
                 f" (source: {fact.source}); investigate with natural Owner evidence"

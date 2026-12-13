@@ -17,7 +17,8 @@ param(
     [string]$ExpectedActiveUserSid = '',
     [string]$ExpectedAttemptId = '',
     [string]$ExpectedClientRequestId = '',
-    [string]$ExpectedMarker = ''
+    [string]$ExpectedMarker = '',
+    [ValidateNotNull()][hashtable]$ExpectedServicePair
 )
 
 $ErrorActionPreference = 'Stop'
@@ -66,6 +67,72 @@ function Get-PgReadbackInstance {
 
 function Assert-PgReadbackInstance {
     if ((Get-PgReadbackInstance) -cne $script:PgReadbackInstance) { throw 'PG SCM instance changed during readback.' }
+}
+
+# Operator-supplied commitments, not values learned from the running services.
+# Pair evidence adds a generation witness to a read-only Session 1 receipt;
+# neither a signed release nor a PG writer fence is inferred from this check.
+function Get-PgServicePair {
+    $plan=$ExpectedServicePair
+    foreach ($field in @('PackageRoot','SourceCommit','ManifestSha256','RuntimeSha256',
+        'LauncherSha256','BrokerService','DatabaseService','RuntimeImage','BrokerImage')) {
+        if ($plan[$field] -isnot [string] -or [string]::IsNullOrWhiteSpace($plan[$field])) {
+            throw "Missing pair commitment: $field"
+        }
+    }
+    $broker=$plan.BrokerService
+    if ($broker -cnotmatch '^[A-Za-z0-9_.-]{1,96}$' -or $broker -ieq $ServiceName -or
+        $plan.DatabaseService -in @($broker,$ServiceName) -or -not [IO.Path]::IsPathRooted($plan.PackageRoot)) {
+        throw 'Invalid pair service identity.'
+    }
+    $root=(Resolve-Path -LiteralPath $plan.PackageRoot -ErrorAction Stop).ProviderPath
+    $runtimePath=Join-Path $root 'ordivon-runtime-pg.exe'
+    $launcher=Join-Path $root 'ordivon-windows-pg-job-launcher.exe'
+    $brokerPath=Join-Path $root 'ordivon-windows-privileged-broker.exe'
+    $bound=@{PackageRoot=$root;ManifestPath=(Join-Path $root 'manifest.json')
+        ExpectedSourceCommit=$plan.SourceCommit;ExpectedManifestSha256=$plan.ManifestSha256
+        RuntimePath=$runtimePath;LauncherPath=$launcher
+        ExpectedRuntimeSha256=$plan.RuntimeSha256;ExpectedLauncherSha256=$plan.LauncherSha256}
+    $proof=Get-OrdivonWindowsPgReleaseProvenance @bound
+    # A stale operator plan can agree with SCM yet point at an old launcher.
+    # Accept only the original canonical Broker argument order and one pin.
+    $launcherArg=[regex]::Escape($launcher)
+    if ($launcher -notmatch '\s') { $launcherArg='(?:'+$launcherArg+'|"'+$launcherArg+'")' }
+    else { $launcherArg='"'+$launcherArg+'"' }
+    $binding=' --launcher-path '+$launcherArg+' --launcher-sha256 '+$plan.LauncherSha256.ToLowerInvariant()+' --allowed-client-sid '
+    if ($plan.BrokerImage -cnotmatch $binding -or
+        [regex]::Matches($plan.BrokerImage,' --launcher-(?:path|sha256) ').Count -ne 2) {
+        throw 'PG pair launcher binding differs.'
+    }
+    $depends=@((Get-Service -Name $ServiceName -ErrorAction Stop).RequiredServices | ForEach-Object { $_.Name })
+    if ($depends.Count -ne 2 -or $depends -inotcontains $broker -or $depends -inotcontains $plan.DatabaseService) {
+        throw 'PG pair dependency differs.'
+    }
+    $result=[ordered]@{sourceCommit=$proof.sourceCommitClaim;manifestSha256=$proof.manifestSha256}
+    foreach ($role in @('runtime','broker')) {
+        if ($role -eq 'runtime') {
+            $name=$ServiceName; $account="NT SERVICE\$name"; $exe=$runtimePath; $image=$plan.RuntimeImage
+        } else {
+            $name=$broker; $account='LocalSystem'; $exe=$brokerPath; $image=$plan.BrokerImage
+        }
+        $command=[regex]::Match($image,'^(?:"([^"]+)"|([^\s"]+))\s')
+        if (-not $command.Success -or ($command.Groups[1].Value+$command.Groups[2].Value) -ine $exe) {
+            throw 'PG pair image is outside the selected package.'
+        }
+        $svc=Get-CimInstance Win32_Service -Filter "Name='$name'" -ErrorAction Stop
+        if (-not $svc -or $svc.Name -ine $name -or $svc.State -ne 'Running' -or $svc.ProcessId -le 0 -or
+            $svc.StartName -ine $account -or $svc.StartMode -ne 'Auto' -or $svc.DelayedAutoStart -ne $false) {
+            throw 'PG pair service identity or start mode differs.'
+        }
+        $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+[uint32]$svc.ProcessId) -ErrorAction Stop
+        if (-not $proc -or -not $proc.CreationDate -or $proc.ExecutablePath -ine $exe -or
+            $proc.CommandLine -cne $image -or $svc.PathName -cne $image) {
+            throw 'PG pair image or command binding differs.'
+        }
+        $result[$role]=[ordered]@{service=$name;pid=$svc.ProcessId;startUtcTicks=$proc.CreationDate.ToUniversalTime().Ticks}
+    }
+    if ($result.runtime.pid -eq $result.broker.pid) { throw 'PG pair service processes must be distinct.' }
+    return $result
 }
 
 function Read-BearerToken {
@@ -611,10 +678,27 @@ function Invoke-PgSession1Readback {
         throw 'PgSession1Readback requires explicit Job, Attempt, request and probe marker identities.'
     }
     $runtime = Get-RuntimeDescribe -Id 410
+    if ($null -ne $ExpectedServicePair) {
+        $targets=@($runtime.targets)
+        if ($targets.Count -ne 1 -or $targets[0].target -cne 'windows_native' -or
+            $targets[0].available -isnot [bool] -or -not $targets[0].available -or
+            $targets[0].executionProvider.contract -cne 'windows_native_launcher_v1' -or
+            $targets[0].executionProvider.executableDigest -cne ('sha256:'+$ExpectedServicePair.LauncherSha256.ToLowerInvariant())) {
+            throw 'PG pair provider differs from the committed Launcher.'
+        }
+    }
     $inspection = Invoke-McpTool -Name 'job.get' -Arguments @{
         schemaVersion = 1; jobId = $JobId; eventLimit = 200
     } -Id 411
     Assert-PgSession1Projection $inspection $JobId $ExpectedAttemptId $ExpectedClientRequestId
+    if ($null -ne $ExpectedServicePair) {
+        $created=$inspection.job.createdAtMs
+        $bound=[Math]::Max($runtimePair.runtime.startUtcTicks,$runtimePair.broker.startUtcTicks)
+        if (($created -isnot [long] -and $created -isnot [int]) -or
+            [DateTimeOffset]::FromUnixTimeMilliseconds($created).UtcDateTime.Ticks -le $bound) {
+            throw 'Job predates the observed PG pair generation.'
+        }
+    }
     $artifact = Invoke-McpTool -Name 'artifact.read' -Arguments @{
         schemaVersion = 1; jobId = $JobId; artifactId = "$ExpectedAttemptId.stdout"; offset = 0; maxBytes = 4096
     } -Id 412
@@ -627,6 +711,10 @@ function Invoke-PgSession1Readback {
     }
 }
 
+if ($null -ne $ExpectedServicePair) {
+    if ($Mode -ne 'PgSession1Readback') { throw 'Service pair evidence is read-only.' }
+    . (Join-Path $PSScriptRoot '../packaging/windows/windows-pg-release-provenance.ps1')
+}
 # Production may read a pre-existing receipt, never create a fixture or a Job.
 if ($Mode -eq 'PgSession1Readback' -and $ServiceName -ieq 'OrdivonRuntimePg') {
     if ($ExpectedNodeId -cne 'windows-main-pg' -or $Endpoint -match ':8897(?:/|$)') {
@@ -643,6 +731,7 @@ if ($Mode -ne 'PrepareFixture') {
         throw 'An exact loopback MCP endpoint and expected PG node are required.'
     }
     if ($Mode -eq 'PgSession1Readback') { $script:PgReadbackInstance = Get-PgReadbackInstance }
+    if ($null -ne $ExpectedServicePair) { $runtimePair=Get-PgServicePair }
     $script:BearerToken = Read-BearerToken
 }
 
@@ -664,6 +753,13 @@ switch ($Mode) {
     'PgSession1Readback' {
         $receipt = Invoke-PgSession1Readback
         Assert-PgReadbackInstance
+        if ($null -ne $ExpectedServicePair) {
+            $again=Get-PgServicePair
+            if (($runtimePair | ConvertTo-Json -Compress -Depth 4) -cne ($again | ConvertTo-Json -Compress -Depth 4)) {
+                throw 'PG pair changed during readback.'
+            }
+            $receipt.servicePair=$runtimePair
+        }
         $receipt | ConvertTo-Json -Depth 16
     }
 }

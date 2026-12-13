@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from mcp import Client
 
+from ordivon_gateway.contracts import ReadinessCheck
 from ordivon_gateway.mcp_server import build_server
 from ordivon_gateway.service import GatewayService
 
@@ -410,3 +411,75 @@ def test_received_noncanonical_status_is_not_stable_qualified_evidence() -> None
         for check in result.inquiry.next_checks
     )
     assert len(owners.calls) == 2
+
+
+def test_same_missing_predicate_survives_for_each_artifact_owner() -> None:
+    owners = SequencedOwners({})
+    item = asyncio.run(GatewayService(owners).capability_inquire(capability="artifact.runtime"))
+    for owner in ("runtime.linux", "runtime.windows"):
+        assert any(
+            q.startswith(f"{owner}: owner.status_observed ")
+            for q in item.inquiry.unresolved_questions
+        )
+    assert owners.calls == []
+
+
+@pytest.mark.parametrize(
+    ("capability", "expected"),
+    [
+        ("execution.linux", {"workspace.exec": "submission", "execution.get": "receipt"}),
+        (
+            "runtime.release.linux",
+            {
+                "inspect_installed_tools_list": "configuration",
+                "inspect_current_security_decision": "authorization",
+                "runtime.release.get": "receipt",
+            },
+        ),
+        (
+            "artifact.runtime",
+            {"artifact.read": "artifact", "inspect_owner_configuration": "configuration"},
+        ),
+        ("continuity.external", {"work.get": "resource"}),
+        (
+            "research.statistical.analysis",
+            {
+                "capability.resolve": "binding",
+                "verify_domain_evidence": "acceptance",
+            },
+        ),
+    ],
+)
+def test_next_check_distinguishes_evidence_from_authority_without_invocation(capability, expected):
+    owners = SequencedOwners(
+        {
+            "runtime.linux": [runtime("local_linux")],
+            "host": [{"schemaVersion": 3, "kind": "ordivon.host-status"}],
+        }
+    )
+    item = asyncio.run(GatewayService(owners).capability_inquire(capability=capability))
+    checks = item.inquiry.next_checks
+    assert expected.items() <= {c.action: c.purpose for c in checks}.items()
+    for c in checks:
+        assert c.execution_state == "proposed_not_executed"
+        assert (c.effect == "read_only") == (c.purpose in {"configuration", "status"})
+    assert all(tool in {"host.status", "runtime.describe"} for _, tool, _ in owners.calls)
+
+
+def test_proposal_round_trip_cannot_relabel_an_effect_as_a_read():
+    proposal = dict(
+        owner_id="runtime.linux",
+        action="workspace.exec",
+        direction="forward",
+        expected_evidence="Job",
+    )
+    check = ReadinessCheck.model_validate(proposal)
+    assert ReadinessCheck.model_validate(check.model_dump()) == check
+    for change in (
+        {"purpose": "receipt"},
+        {"effect": "read_only"},
+        {"action": "unclassified"},
+        {"execution_state": "authorized"},
+    ):
+        with pytest.raises(ValueError):
+            ReadinessCheck.model_validate(proposal | change)

@@ -84,19 +84,20 @@ class SourceBoundaryContractTests(unittest.TestCase):
                 result = self.verify(valid, optimized=optimized)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_owner_local_lego_plan_requires_explicit_manifest_admission(self) -> None:
-        """A newly added planning artifact is normal payload, never a free bypass."""
+    def test_tracked_payload_requires_explicit_manifest_admission(self) -> None:
+        """A real tracked payload is not admitted merely because it exists."""
         valid = json.loads(BOUNDARY.read_text(encoding="utf-8"))
-        assert "planning/lego-plan-r1.json" in valid["includedPaths"]
-        assert (BOUNDARY.parent / "planning/lego-plan-r1.json").is_file()
+        relative = "config/archivematica-preservation-r10.compose.yml"
+        self.assertIn(relative, valid["includedPaths"])
+        self.assertTrue((BOUNDARY.parent / relative).is_file())
         for optimized in (False, True):
             with self.subTest(optimized=optimized):
                 altered = copy.deepcopy(valid)
-                altered["includedPaths"].remove("planning/lego-plan-r1.json")
+                altered["includedPaths"].remove(relative)
                 result = self.verify(altered, optimized=optimized)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("escaped SOURCE_BOUNDARY", result.stderr)
-                self.assertIn("planning/lego-plan-r1.json", result.stderr)
+                self.assertIn(relative, result.stderr)
 
     def test_patterns_do_not_match_across_directory_boundaries(self) -> None:
         import importlib.util
@@ -178,64 +179,6 @@ class SourceBoundaryContractTests(unittest.TestCase):
                     f"{result.stdout}{result.stderr}",
                 )
 
-
-
-
-class FormalLegoDeclarationTests(unittest.TestCase):
-    """The four consumed Preservation LEGO seams need explicit proof obligations.
-
-    These are source-test witnesses, not a model-checker PASS or installed Fixity.
-    """
-
-    def test_pv_contracts_have_scoped_unproven_formal_obligations(self) -> None:
-        import importlib.util
-
-        # Reuse the canonical phase-1 declaration predicate, not another schema.
-        native_path = BOUNDARY.parent.parents[1] / "tools/repo/exhaustive_coverage.py"
-        spec = importlib.util.spec_from_file_location("native_coverage", native_path)
-        assert spec is not None and spec.loader is not None
-        native = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(native)
-
-        plan = json.loads(
-            (BOUNDARY.parent / "planning/lego-plan-r1.json").read_text(encoding="utf-8")
-        )
-        nodes = {node["id"]: node for node in plan["nodes"]}
-        self.assertEqual(set(nodes), {"PV00", "PV01", "PV02", "PV03"})
-        for name, node in nodes.items():
-            with self.subTest(node=name):
-                self.assertEqual(
-                    node.get("formalQualification"),
-                    "DECLARED_SOURCE_ONLY_TESTED_NOT_MATHEMATICALLY_PROVED",
-                )
-                obligations = node.get("formalObligations")
-                self.assertIsInstance(obligations, list)
-                self.assertTrue(obligations)
-                for item in obligations:
-                    self.assertEqual(
-                        set(item),
-                        {"id", "predicate", "scope", "nativeWitness", "proofStanding"},
-                    )
-                    self.assertTrue(item["id"].startswith(name + ":"))
-                    self.assertTrue(item["predicate"].strip())
-                    self.assertEqual(item["scope"], "ORIGINAL_GIT_SOURCE_ONLY")
-                    self.assertEqual(item["proofStanding"], "FINITE_NATIVE_TEST_NOT_FORMAL_PROOF")
-                    class_name, test_name = item["nativeWitness"].split(".", 1)
-                    cls = globals()[class_name]
-                    self.assertTrue(callable(getattr(cls, test_name, None)))
-                # An omitted obligation cannot remain a qualified declaration
-                # merely because the owner has acceptance or source evidence.
-                self.assertTrue(
-                    native.declared_values(node, native.FIELDS["FORMAL"])
-                )
-                stripped = {
-                    key: value
-                    for key, value in node.items()
-                    if key not in ("formalObligations", "formalQualification")
-                }
-                self.assertFalse(
-                    native.declared_values(stripped, native.FIELDS["FORMAL"])
-                )
 
 # Source-only negative controls: no Docker/Systemd mutation and no reading
 # of private credential environment bytes. Under -O the same verifier must

@@ -1,0 +1,17 @@
+[project]
+name = "ordivon-data"
+version = "0.1.0"
+description = "Read-only cross-owner data-product interoperability helpers."
+requires-python = ">=3.14,<3.16"
+dependencies = []
+
+[project.scripts]
+ordivon-project-owned-products = "ordivon_data.projection_cli:main"
+ordivon-data-inspect = "ordivon_data.inspect_federation:main"
+
+[dependency-groups]
+dev = ["pytest>=9.1.1,<10", "hypothesis>=6,<7"]
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"

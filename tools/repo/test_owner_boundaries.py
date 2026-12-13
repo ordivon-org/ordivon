@@ -17,6 +17,25 @@ OWNERS = MODULE.load_owners()
 SEAMS = MODULE.load_policy()
 
 
+class RegistrationTests(unittest.TestCase):
+    def test_unknown_and_ambiguous_paths_have_distinct_structured_errors(self):
+        policy = {
+            "owners": [{"name": "repo", "root": "pkg/"}],
+            "source_regions": [
+                {"name": "test", "paths": ["tests/"]},
+                {"name": "test-data", "paths": ["tests/data/"]},
+            ],
+        }
+        actual = MODULE.registration_gaps(
+            ("pkg/lib.py", "tests/example.py", "tests/data/a.csv", "new/path.md"), policy
+        )
+        self.assertEqual(actual, [
+            {"path": "tests/data/a.csv", "standing": "AMBIGUOUS",
+             "matches": ["REGION:test", "REGION:test-data"]},
+            {"path": "new/path.md", "standing": "UNASSIGNED", "matches": []},
+        ])
+
+
 class OwnerBoundaryTests(unittest.TestCase):
     def finding(self, source_path: str, line: str):
         findings = MODULE.findings_for_text(source_path, line, OWNERS)
@@ -42,7 +61,7 @@ class OwnerBoundaryTests(unittest.TestCase):
                 target.write_text('const source = "platform/security";\n', encoding="utf-8")
             subprocess.run(["git", "-C", folder, "add", "--all"], check=True)
             with patch.object(MODULE, "ROOT", root):
-                actual = set(MODULE.tracked_active_files())
+                actual = set(filter(MODULE.is_active_path, MODULE.tracked_files()))
                 self.assertEqual(actual, set(paths))
                 for name in paths:
                     source = (root / name).read_text(encoding="utf-8")

@@ -15,7 +15,6 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[3]
 import sys
 
-sys.path.insert(0, str(ROOT / "packages/data/src"))
 
 from ordivon_data.catalog import inspect_catalog
 from ordivon_data.git_sources import committed_owner_products, tracked_owner_products
@@ -432,9 +431,9 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 committed_owner_products(repo, "--help")
 
     def test_exact_current_repo_git_view_matches_committed_owner_metadata(self) -> None:
-        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        command = [sys.executable, "-I", "-m", "ordivon_data.projection_cli", "--repo-root", str(ROOT)]
         source = subprocess.run(
-            [sys.executable, str(script), "--at-commit", "HEAD"],
+            [*command, "--at-commit", "HEAD"],
             check=True,
             capture_output=True,
             text=True,
@@ -450,8 +449,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
         self.assertEqual(json.loads(source.stdout), project_catalog(self.sources))
         invalid = subprocess.run(
             [
-                sys.executable,
-                str(script),
+                *command,
                 "--at-commit",
                 "HEAD",
                 "--product",
@@ -466,10 +464,10 @@ class OwnerProductProjectionTests(unittest.TestCase):
         self.assertIn("mutually exclusive", invalid.stderr)
 
     def test_explicit_source_repo_is_immutable_and_exact(self) -> None:
-        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        command = [sys.executable, "-I", "-m", "ordivon_data.projection_cli", "--repo-root", str(ROOT)]
         def invoke(*args: str) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                [sys.executable, str(script), *args],
+                [*command, *args],
                 capture_output=True, text=True, timeout=20,
             )
         baseline = invoke("--at-commit", "HEAD")
@@ -656,10 +654,9 @@ class OwnerProductProjectionTests(unittest.TestCase):
     def test_cli_verified_binding_is_read_only_and_missing_is_unknown(self) -> None:
         import subprocess
 
-        script = ROOT / "packages/data/scripts/project_owned_products.py"
+        command = [sys.executable, "-I", "-m", "ordivon_data.projection_cli", "--repo-root", str(ROOT)]
         cmd = [
-            sys.executable,
-            str(script),
+            *command,
             "--bind-local",
             "d14d7457-c9aa-59e0-8bf5-7783cea39c1c",
             "public-shadow-json",
@@ -761,10 +758,10 @@ class OwnerProductProjectionTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             catalog = Path(temp) / "qualified.jsonld"
             catalog.write_text(json.dumps(projected), encoding="utf-8")
-            script = ROOT / "packages/data/scripts/inspect_federation.py"
+            script = "ordivon_data.inspect_federation"
             base = [
                 sys.executable,
-                str(script),
+                "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                 "--catalog",
                 str(catalog),
                 "--verify-local",
@@ -817,7 +814,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
                 return subprocess.run(
                     [
                         sys.executable,
-                        str(script),
+                        "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                         "--catalog",
                         str(contaminated_path),
                         "--verify-local",
@@ -852,7 +849,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             selected_bad_result = subprocess.run(
                 [
                     sys.executable,
-                    str(script),
+                    "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                     "--catalog",
                     str(selected_bad_path),
                     "--verify-local",
@@ -909,7 +906,7 @@ class OwnerProductProjectionTests(unittest.TestCase):
             unverified = subprocess.run(
                 [
                     sys.executable,
-                    str(script),
+                    "-I", "-B", "-m", script, "--repo-root", str(ROOT),
                     "--catalog",
                     str(catalog),
                     "--require-port",

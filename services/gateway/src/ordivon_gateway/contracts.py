@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 @dataclass(frozen=True)
@@ -37,14 +37,60 @@ class ReadinessFact(StrictModel):
     source: str
 
 
+ReadinessPurpose = Literal[
+    "configuration",
+    "status",
+    "authorization",
+    "binding",
+    "submission",
+    "receipt",
+    "artifact",
+    "resource",
+    "acceptance",
+]
+
+_CHECK_PURPOSE: dict[str, ReadinessPurpose] = {
+    "inspect_owner_configuration": "configuration",
+    "inspect_owner_write_configuration": "configuration",
+    "inspect_installed_tools_list": "configuration",
+    "runtime.describe": "status",
+    "host.status": "status",
+    "inspect_current_security_decision": "authorization",
+    "capability.resolve": "binding",
+    "workspace.exec": "submission",
+    "execution.get": "receipt",
+    "runtime.release.get": "receipt",
+    "artifact.read": "artifact",
+    "work.get": "resource",
+    "verify_domain_evidence": "acceptance",
+}
+
+
 class ReadinessCheck(StrictModel):
     direction: Literal["forward", "reverse"]
     owner_id: str
     action: str
     expected_evidence: str
-    effect: Literal["read_only", "requires_authorized_context"] = "read_only"
+    purpose: ReadinessPurpose
+    effect: Literal["read_only", "requires_authorized_context"]
     execution_state: Literal["proposed_not_executed"] = "proposed_not_executed"
     request: dict[str, Any] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def classify_proposal(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        action = data.get("action")
+        if not isinstance(action, str) or action not in _CHECK_PURPOSE:
+            raise ValueError("unclassified readiness action")
+        purpose = _CHECK_PURPOSE[action]
+        effect = (
+            "read_only" if purpose in {"configuration", "status"} else "requires_authorized_context"
+        )
+        if data.get("purpose", purpose) != purpose or data.get("effect", effect) != effect:
+            raise ValueError("readiness proposal conflicts with action")
+        return {**data, "purpose": purpose, "effect": effect}
 
 
 class ReadinessOwnerStatusWitness(StrictModel):
@@ -84,7 +130,6 @@ class CapabilityDescriptor(StrictModel):
     tags: list[str] = Field(default_factory=list)
 
     readiness_state: Literal["ready", "not_ready", "unknown"] = "unknown"
-    _readiness_inquiry: ReadinessInquiry | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def derive_readiness_state(self) -> CapabilityDescriptor:
@@ -159,8 +204,11 @@ class CapabilityInquiryProjection(StrictModel):
     verification: ReadinessVerification | None = None
 
 
+MatchKind = Literal["exact", "prefix", "token", "substring"]
+
+
 class CapabilitySearchMatch(StrictModel):
-    match_kind: Literal["exact", "prefix", "token", "substring"]
+    match_kind: MatchKind
     capability: CapabilityDescriptor
 
 

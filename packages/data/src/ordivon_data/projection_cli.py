@@ -8,9 +8,6 @@ import json
 import sys
 from pathlib import Path
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-REPO = PACKAGE_ROOT.parents[1]
-sys.path.insert(0, str(PACKAGE_ROOT / "src"))
 from ordivon_data.git_sources import committed_owner_products, tracked_owner_products
 from ordivon_data.local_evidence import LocalEvidenceBinding
 from ordivon_data.odps_projection import project_catalog
@@ -18,6 +15,7 @@ from ordivon_data.odps_projection import project_catalog
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo-root", required=True, type=Path, help="Existing repository checkout for default producer discovery")
     parser.add_argument(
         "--product",
         action="append",
@@ -74,11 +72,11 @@ def main() -> int:
     try:
         if args.at_commit:
             revision, source_files = committed_owner_products(
-                args.source_repo or REPO, args.at_commit
+                args.source_repo or args.repo_root, args.at_commit
             )
         else:
             revision = None
-            source_files = args.product or tracked_owner_products(REPO)
+            source_files = args.product or tracked_owner_products(args.repo_root)
         projected = project_catalog(source_files, bindings=bindings)
     except (
         OSError,
