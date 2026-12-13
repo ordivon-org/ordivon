@@ -540,14 +540,18 @@ def main() -> None:
     source = ROOT / "RecursiveLegoRefinement.lean"
     variation = ROOT / "RecursiveLegoVariationFrame.lean"
     retirement_challenge = ROOT / "RecursiveLegoRetirementChallenge.lean"
-    claim_support = REPO / "packages/composition/formal/ClaimSupport.lean"
+    composition = REPO / "packages/composition/formal"
+    composition_proofs = {
+        composition / "ClaimSupport.lean": ("claim support and withdrawal", "claim support"),
+        composition / "ManifestGoal.lean": ("manifest goal navigation", "manifest goal navigation"),
+    }
     media_proof = REPO / "capabilities/media/formal/MediaNativeProcessingAdmission.lean"
     media_library_proof = REPO / "capabilities/media/formal/CreativeLibraryAcceptance.lean"
     media_timed_text_proof = REPO / "capabilities/media/formal/TimedTextDeliveryPrecision.lean"
     media_output_proof = REPO / "capabilities/media/formal/ProductionOutputByteIdentity.lean"
     media_dependency_proof = REPO / "capabilities/media/formal/ProductionDependencyImpact.lean"
     media_archive_visual_proof = REPO / "capabilities/media/formal/ArchiveVisualSourcePreservation.lean"
-    for proof_file in (source, variation, retirement_challenge, claim_support, media_proof,
+    for proof_file in (source, variation, retirement_challenge, *composition_proofs, media_proof,
                        media_library_proof, media_output_proof, media_dependency_proof,
                        media_archive_visual_proof, media_timed_text_proof):
         if re.search(r"\b(sorry|admit|axiom)\b", proof_file.read_text()):
@@ -596,17 +600,20 @@ def main() -> None:
             [executable("leanchecker"), "RecursiveLegoVariationFrame"],
             env_overlay=checker_env, timeout=40,
         ))
-        probes.append(run(
-            "Lean kernel Composition claim support and withdrawal",
-            [executable("lean"), "-DwarningAsError=true", f"--root={claim_support.parent}",
-             "-o", str(tmp / "ClaimSupport.olean"), str(claim_support)],
-            env_overlay=checker_env,
-        ))
-        probes.append(run(
-            "Leanchecker replays Composition claim support",
-            [executable("leanchecker"), "ClaimSupport"],
-            env_overlay=checker_env, timeout=40,
-        ))
+        for module, (kernel_label, replay_label) in composition_proofs.items():
+            if module.relative_to(REPO).as_posix() not in source_before["sourceBlobs"]:
+                raise ValueError(f"Composition proof outside the qualified source cut: {module}")
+            probes.append(run(
+                f"Lean kernel Composition {kernel_label}",
+                [executable("lean"), "-DwarningAsError=true", f"--root={module.parent}",
+                 "-o", str(tmp / module.with_suffix(".olean").name), str(module)],
+                env_overlay=checker_env,
+            ))
+            probes.append(run(
+                f"Leanchecker replays Composition {replay_label}",
+                [executable("leanchecker"), module.stem],
+                env_overlay=checker_env, timeout=40,
+            ))
         # Actual known dishonest proof: elaborator's skipKernelTC and
         # #print axioms both pass; post-elaboration leanchecker MUST reject.
         # This is a disposable test file and never a production proof input.

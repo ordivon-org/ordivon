@@ -33,6 +33,7 @@
   "capabilities/media/tests/test_timed_text.py",
   "mise.toml",
   "packages/composition/formal/ClaimSupport.lean",
+  "packages/composition/formal/ManifestGoal.lean",
   "services/harness/src/ordivon_harness/plugin_gateway_effect.py",
   "tools/formal/Proof.als",
   "tools/formal/Proof.dfy",
