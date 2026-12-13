@@ -178,4 +178,80 @@ theorem utf8_progress (boundary : Nat → Prop) (start limit stop budget : Nat)
   have hs := maximal (start + w) edge (by omega)
   omega
 
+
+namespace Reattach
+inductive Result where
+  | absent | exact | conflict
+  deriving DecidableEq
+inductive Cut where
+  | unqualified | live (recover : Bool) | held | released (lost : Bool) (runner : Result)
+  deriving DecidableEq
+inductive Delivery where
+  | inProgress | unknown | committed | reconcile
+  deriving DecidableEq
+
+def delivery : Cut → Delivery
+  | .live _ => .inProgress
+  | .released true _ => .unknown
+  | .released false .exact => .committed
+  | _ => .reconcile
+
+def recovery : Cut → Bool
+  | .live r => r
+  | .released _ r => decide (r = .conflict)
+  | _ => true
+
+def converged : Cut → Bool
+  | .released _ r => decide (r ≠ .conflict)
+  | _ => false
+
+def available (c : Cut) : Bool := decide (delivery c = .committed)
+
+theorem exact_iff (c : Cut) :
+    available c = true ↔ c = .released false .exact := by
+  cases c with
+  | released lost runner => cases lost <;> cases runner <;> decide
+  | _ => simp [available, delivery]
+
+theorem read_implies_settled (c : Cut) (h : available c = true) :
+    converged c = true ∧ recovery c = false ∧ delivery c = .committed := by
+  rw [(exact_iff c).mp h]
+  decide
+
+theorem convergence_insufficient :
+    ∃ c, converged c = true ∧ available c = false :=
+  ⟨.released false .absent, by decide⟩
+
+variable {B : Type}
+
+-- Rows here are already scoped by the authenticated principal and request.
+theorem unique_for_exact {rows : List B} {seen : B}
+    (unique : rows.length ≤ 1) (member : seen ∈ rows) :
+    countMatches rows = .unique seen := by
+  apply unique_iff.mpr
+  match rows with
+  | [] => simp at member
+  | [x] => simp at member; rw [member]
+  | _ :: _ :: _ => simp at unique
+
+theorem inspection_refines_crosscheck
+    {rows : List B} {seen expected : B} {cut : Cut} (rest : Prop)
+    (unique : rows.length ≤ 1) (member : seen ∈ rows) :
+    (seen = expected ∧ available cut = true ∧ rest) ↔
+    (countMatches rows = .unique expected ∧ seen = expected ∧
+      delivery cut = .committed ∧ recovery cut = false ∧
+      converged cut = true ∧ available cut = true ∧ rest) := by
+  constructor
+  · rintro ⟨rfl, witness, valid⟩
+    obtain ⟨finished, clear, committed⟩ := read_implies_settled cut witness
+    exact ⟨unique_for_exact unique member, rfl, committed, clear, finished, witness, valid⟩
+  · rintro ⟨_, same, _, _, _, witness, valid⟩
+    exact ⟨same, witness, valid⟩
+
+theorem ambiguity_counterexample :
+    countMatches [1, 2] = .ambiguous ∧
+    countMatches ([1, 2].filter (· == 1)) = .unique 1 := by decide
+
+end Reattach
+
 end ArtifactSelection
