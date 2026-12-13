@@ -2,14 +2,15 @@
 //! is a join of independently collected facts for ONE release. The caller must
 //! supply the original PG intent, fenced Operator trace, SCM and Session 1 reads.
 //! No evidence here authorizes mutation or establishes a unique PG writer.
-use super::{decide, DispatcherAction, EffectSnapshot, ReceiptStanding};
+use super::{DispatcherAction, EffectSnapshot, ReceiptStanding, decide};
 use crate::runtime::{
+    ReleaseStateContract, RuntimeNodeIdentity, RuntimeNodePlatform, RuntimeReleaseRequest,
     runtime_release_effect_id, runtime_release_request_identity_digest,
     types::{is_sha256_digest, validate_logical_id},
-    ReleaseStateContract, RuntimeNodeIdentity, RuntimeNodePlatform, RuntimeReleaseRequest,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +107,82 @@ struct Readback {
     service_pair: Pair,
 }
 
+/// Windows-specific descriptor for the *existing* V1 candidate digest. Not the
+/// builder manifest; introducing this projection does not publish a candidate.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowsDeploymentManifest {
+    schema_version: u32,
+    kind: String,
+    commit: String,
+    repository_commit: String,
+    runtime_tree: String,
+    windows_archive_sha256: String,
+    windows_builder_manifest_sha256: String,
+}
+
+/// Exact sourceBinding shape from the existing Stage helper.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StagedSourceBinding {
+    schema_version: u32,
+    repository_commit: String,
+    owner_commit: String,
+    runtime_tree: String,
+    builder_manifest_sha256: String,
+    dispatch_authorized: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WindowsSourceEvidence {
+    /// From the immutable PG execution plan, not current Workspace HEAD.
+    workspace_source_revision: String,
+    /// Exact UTF-8 candidate bytes, not a reserialization. The CLI limits the
+    /// whole input to 64 KiB before parsing.
+    deployment_manifest_json: String,
+    /// Digest observed by the separate archive consumer. Not a signature.
+    observed_archive_sha256: String,
+    staged_source_binding: StagedSourceBinding,
+}
+
+fn lowercase_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl WindowsSourceEvidence {
+    fn qualify(&self, request: &RuntimeReleaseRequest) -> Option<WindowsDeploymentManifest> {
+        let raw = self.deployment_manifest_json.as_bytes();
+        if request.candidate_manifest_digest
+            != format!("sha256:{}", hex::encode(Sha256::digest(raw)))
+        {
+            return None;
+        }
+        let d: WindowsDeploymentManifest = serde_json::from_slice(raw).ok()?;
+        let s = &self.staged_source_binding;
+        (d.schema_version == 1
+            && d.kind == "ordivon.windows-pg-deployment-manifest"
+            && s.schema_version == 1
+            && !s.dispatch_authorized
+            && lowercase_hex(&d.commit, 40)
+            && lowercase_hex(&d.repository_commit, 40)
+            && lowercase_hex(&d.runtime_tree, 40)
+            && lowercase_hex(&d.windows_archive_sha256, 64)
+            && lowercase_hex(&d.windows_builder_manifest_sha256, 64)
+            && d.commit == request.commit
+            && d.commit == s.owner_commit
+            && d.repository_commit == s.repository_commit
+            && d.repository_commit == self.workspace_source_revision
+            && d.runtime_tree == s.runtime_tree
+            && d.windows_archive_sha256 == self.observed_archive_sha256
+            && d.windows_builder_manifest_sha256 == s.builder_manifest_sha256)
+            .then_some(d)
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Evidence {
@@ -120,6 +197,7 @@ pub struct Evidence {
     target: Target,
     live: Option<Live>,
     readback: Option<Readback>,
+    windows_source_evidence: Option<WindowsSourceEvidence>,
 }
 
 /// What evidence remains to be observed, never an instruction to execute.
@@ -175,10 +253,26 @@ impl Evidence {
             && runtime_release_request_identity_digest(r).is_ok_and(|d| d == self.request_digest)
     }
 
-    fn witnessed(&self, w: &Readback) -> bool {
+    fn witnessed(&self, w: &Readback, windows: Option<&WindowsDeploymentManifest>) -> bool {
         let Some(live) = &self.live else { return false };
         let t = &self.target;
         let pair = &w.service_pair;
+        // Existing same-identity traces retain the old narrow comparison;
+        // distinct repo/owner or builder/deployment must use the typed join.
+        let source_matches = match windows {
+            Some(d) => {
+                pair.source_commit == d.repository_commit
+                    && pair.manifest_sha256 == d.windows_builder_manifest_sha256
+            }
+            None => {
+                pair.source_commit == self.request.commit
+                    && self
+                        .request
+                        .candidate_manifest_digest
+                        .strip_prefix("sha256:")
+                        == Some(&pair.manifest_sha256)
+            }
+        };
         w.schema_version == 1
             && w.mode == "PgSession1Readback"
             && w.node.native
@@ -191,12 +285,7 @@ impl Evidence {
             && w.session1_artifact_qualified
             && !w.unique_writer_qualified
             && !w.cutover_accepted
-            && pair.source_commit == self.request.commit
-            && self
-                .request
-                .candidate_manifest_digest
-                .strip_prefix("sha256:")
-                == Some(&pair.manifest_sha256)
+            && source_matches
             && pair.runtime == live.runtime
             && pair.broker == live.broker
             && pair.runtime.service == t.runtime_service
@@ -211,6 +300,13 @@ impl Evidence {
         if !self.bound() {
             return RejectBinding;
         }
+        let windows = match &self.windows_source_evidence {
+            None => None,
+            Some(source) => match source.qualify(&self.request) {
+                Some(manifest) => Some(manifest),
+                None => return RejectBinding,
+            },
+        };
         let action = decide(self.effect);
         if action == D::Idle {
             return Idle;
@@ -228,7 +324,9 @@ impl Evidence {
             D::ClaimAndDispatch if original && self.operator == Unclaimed => ObserveDispatch,
             D::SettleRolledBack if original => VerifyRestoration,
             D::SettleNotCommitted if original => VerifyNoEffect,
-            D::SettleDeployed if n == PATH.len() && self.operator == Healthy => self.consumer(true),
+            D::SettleDeployed if n == PATH.len() && self.operator == Healthy => {
+                self.consumer(true, windows.as_ref())
+            }
             // ReconcileOnly is still the dispatcher verdict. The original
             // live Operator can observe its work, never claim a second time.
             D::ReconcileOnly
@@ -248,7 +346,7 @@ impl Evidence {
                     (Fenced, 7) => VerifyHealth,
                     (Healthy, 7) => ObserveBrokerAuto,
                     (Healthy, 8) => ObserveRuntimeAuto,
-                    (Healthy, 9) => self.consumer(false),
+                    (Healthy, 9) => self.consumer(false, windows.as_ref()),
                     _ => ReconcileOriginal,
                 }
             }
@@ -256,11 +354,11 @@ impl Evidence {
         }
     }
 
-    fn consumer(&self, deployed: bool) -> Obligation {
+    fn consumer(&self, deployed: bool, windows: Option<&WindowsDeploymentManifest>) -> Obligation {
         use Obligation::*;
         match &self.readback {
             None => ReadConsumer,
-            Some(w) if !self.witnessed(w) => RejectWitness,
+            Some(w) if !self.witnessed(w, windows) => RejectWitness,
             Some(_) if deployed => VerifySettlement,
             Some(_) => ReadReceipt,
         }

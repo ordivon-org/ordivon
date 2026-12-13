@@ -3,7 +3,7 @@ use ordivon_runtime_core::release_dispatch::windows_pair::{
     Evidence,
     Obligation::{self, *},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -258,5 +258,166 @@ fn cli_is_offline_bounded_and_never_authorizes_cutover() {
     for input in [padded, b"{".to_vec()] {
         let result = run(input);
         assert!(!result.status.success() && result.stdout.is_empty());
+    }
+}
+
+fn fix_release_commitment(doc: &mut Value) {
+    use ordivon_runtime_core::{
+        runtime_release_effect_id, runtime_release_request_identity_digest,
+    };
+    use sha2::{Digest, Sha256};
+    let bytes = doc["windowsSourceEvidence"]["deploymentManifestJson"]
+        .as_str()
+        .unwrap();
+    doc["request"]["candidateManifestDigest"] =
+        json!(format!("sha256:{}", hex::encode(Sha256::digest(bytes))));
+    let request = serde_json::from_value(doc["request"].clone()).unwrap();
+    doc["effectId"] = json!(runtime_release_effect_id(&request));
+    doc["requestDigest"] = json!(runtime_release_request_identity_digest(&request).unwrap());
+}
+
+fn with_windows_source() -> Value {
+    let mut doc = complete();
+    let (repo, owner, tree, archive, builder) = (
+        "c".repeat(40),
+        "a".repeat(40),
+        "d".repeat(40),
+        "e".repeat(64),
+        "b".repeat(64),
+    );
+    let manifest = json!({
+        "schemaVersion":1, "kind":"ordivon.windows-pg-deployment-manifest",
+        "repositoryCommit":repo, "commit":owner, "runtimeTree":tree,
+        "windowsArchiveSha256":archive, "windowsBuilderManifestSha256":builder
+    });
+    doc["readback"]["servicePair"]["sourceCommit"] = json!(repo);
+    doc["windowsSourceEvidence"] = json!({
+        "workspaceSourceRevision":repo, "deploymentManifestJson":manifest.to_string(),
+        "observedArchiveSha256":archive,
+        "stagedSourceBinding":{
+            "schemaVersion":1, "repositoryCommit":repo, "ownerCommit":owner, "runtimeTree":tree,
+            "builderManifestSha256":builder, "dispatchAuthorized":false
+        }
+    });
+    fix_release_commitment(&mut doc);
+    doc
+}
+
+#[test]
+fn windows_cross_manifest_checks_separate_identities_and_generations() {
+    let doc = with_windows_source();
+    assert_eq!(inspect(&doc), VerifySettlement);
+    for (path, new, expected) in [
+        (
+            "/windowsSourceEvidence/workspaceSourceRevision",
+            json!("f".repeat(40)),
+            RejectBinding,
+        ),
+        (
+            "/windowsSourceEvidence/stagedSourceBinding/repositoryCommit",
+            json!("f".repeat(40)),
+            RejectBinding,
+        ),
+        (
+            "/windowsSourceEvidence/stagedSourceBinding/ownerCommit",
+            json!("f".repeat(40)),
+            RejectBinding,
+        ),
+        (
+            "/windowsSourceEvidence/stagedSourceBinding/runtimeTree",
+            json!("f".repeat(40)),
+            RejectBinding,
+        ),
+        (
+            "/windowsSourceEvidence/stagedSourceBinding/builderManifestSha256",
+            json!("f".repeat(64)),
+            RejectBinding,
+        ),
+        (
+            "/windowsSourceEvidence/stagedSourceBinding/dispatchAuthorized",
+            json!(true),
+            RejectBinding,
+        ),
+        (
+            "/windowsSourceEvidence/observedArchiveSha256",
+            json!("f".repeat(64)),
+            RejectBinding,
+        ),
+        (
+            "/readback/servicePair/sourceCommit",
+            json!("a".repeat(40)),
+            RejectWitness,
+        ),
+        (
+            "/readback/servicePair/manifestSha256",
+            json!("f".repeat(64)),
+            RejectWitness,
+        ),
+        (
+            "/readback/servicePair/broker/startUtcTicks",
+            json!(1),
+            RejectWitness,
+        ),
+    ] {
+        let mut next = doc.clone();
+        *next.pointer_mut(path).unwrap() = new;
+        assert_eq!(inspect(&next), expected, "{path}");
+    }
+    let mut missing = doc.clone();
+    missing
+        .as_object_mut()
+        .unwrap()
+        .remove("windowsSourceEvidence");
+    assert_eq!(inspect(&missing), RejectWitness);
+}
+
+#[test]
+fn windows_cross_manifest_checks_raw_bytes_even_when_the_json_is_equivalent() {
+    let doc = with_windows_source();
+    let raw = doc["windowsSourceEvidence"]["deploymentManifestJson"]
+        .as_str()
+        .unwrap();
+    let mut changed = doc.clone();
+    changed["windowsSourceEvidence"]["deploymentManifestJson"] = json!(format!("{raw} "));
+    assert_eq!(inspect(&changed), RejectBinding);
+    let mut malformed = doc.clone();
+    malformed["windowsSourceEvidence"]["deploymentManifestJson"] =
+        json!(format!("{{\"schemaVersion\":1,{}", &raw[1..]));
+    fix_release_commitment(&mut malformed);
+    assert_eq!(inspect(&malformed), RejectBinding);
+    let mut new_owner = doc.clone();
+    let mut parsed: Value = serde_json::from_str(raw).unwrap();
+    parsed["commit"] = json!("f".repeat(40));
+    new_owner["windowsSourceEvidence"]["deploymentManifestJson"] = json!(parsed.to_string());
+    fix_release_commitment(&mut new_owner);
+    assert_eq!(inspect(&new_owner), RejectBinding);
+}
+
+#[test]
+fn windows_cross_manifest_real_cli_never_reports_signature_or_scm_authority() {
+    let mut child = Command::new(BINARY)
+        .arg("--inspect-pair-evidence")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&with_windows_source()).unwrap())
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let output: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(output["obligation"], "verify_settlement");
+    for field in [
+        "executionReady",
+        "canApply",
+        "uniqueWriterQualified",
+        "cutoverAccepted",
+        "archiveAttestationVerified",
+    ] {
+        assert_eq!(output[field], false);
     }
 }

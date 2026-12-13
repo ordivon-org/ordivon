@@ -36,7 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "schemaVersion":1,
                     "obligation":evidence.inspect(),
                     "canApply":false, "executionReady":false,
-                    "uniqueWriterQualified":false, "cutoverAccepted":false
+                    "uniqueWriterQualified":false, "cutoverAccepted":false,
+                    "archiveAttestationVerified":false
                 })
             );
             Ok(())
